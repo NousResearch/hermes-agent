@@ -92,6 +92,14 @@ class CardAdapter(PluginAdapter):
 
 See [`PluginAdapter`](./platform.md#plugin-adapter).
 
+### CardAdapter.group_access_grant [#card-adapter-group-access-grant]
+
+What the user's settings list by name: `"sender"` (this person in this group), `"chat"` (this group) or None. Answer from the live settings; an `open` policy, a wildcard or a blocklist names no one. The gateway admits `"sender"`, and `"chat"` while no user allowlist is set.
+
+```python
+CardAdapter.group_access_grant(source: Any) -> Optional[str]
+```
+
 ### CardAdapter.connect [#card-adapter-connect]
 
 Connect the transport and mark the platform connected.
@@ -686,6 +694,14 @@ PluginAdapter(config: PlatformConfig, platform: Platform, transport: PlatformAda
 ```
 
 See [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter).
+
+### PluginAdapter.group_access_grant [#plugin-adapter-group-access-grant]
+
+What the user's settings list by name: `"sender"` (this person in this group), `"chat"` (this group) or None. Answer from the live settings; an `open` policy, a wildcard or a blocklist names no one. The gateway admits `"sender"`, and `"chat"` while no user allowlist is set.
+
+```python
+PluginAdapter.group_access_grant(source: Any) -> Optional[str]
+```
 
 ### PluginAdapter.opus_voice [#plugin-adapter-opus-voice]
 

@@ -20,10 +20,12 @@ import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from gateway.platforms.access_policy_mixin import GroupAccessGrants
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -1484,10 +1486,8 @@ class _ExtractedResponse:
     staging_failed: bool = False
 
 
-_PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?gateway[.!?\s]*$", re.IGNORECASE),
-    re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?hermes\s+gateway[.!?\s]*$", re.IGNORECASE),
-    re.compile(r"^(?:please\s+)?restart\s+hermes[.!?\s]*$", re.IGNORECASE))
+_PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(phrase, re.IGNORECASE) for phrase in RESTART_PHRASES)
 
 
 def coerce_plaintext_gateway_command(event: MessageEvent) -> None:
@@ -1716,7 +1716,7 @@ _strip_media_directives = _strip_media_tag_directives
 
 
 
-class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
+class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # Paths removed after delivery. Deferred transports must retain their own copy.
@@ -1861,10 +1861,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def enforces_own_access_policy(self) -> bool:
         """Whether this adapter enforces its own config-driven access policy at intake
         (``dm_policy``/``group_policy``/``allow_from``: WeCom, WhatsApp, plugin adapters such as Weixin and QQ Bot…). The
-        gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when
-        the effective policy is a real ``"allowlist"`` — never ``"open"`` (the default), which would
-        be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires
-        ``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``."""
+        gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY under a real
+        ``"allowlist"`` policy, never ``"open"`` (the default): a network-exposed fail-open (SECURITY.md
+        §2.6) that still requires ``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``."""
         return False
 
     @property

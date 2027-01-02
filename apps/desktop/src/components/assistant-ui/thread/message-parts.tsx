@@ -21,12 +21,19 @@ import { setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { ThemeTool } from '@/components/assistant-ui/theme-picker/theme-tool'
 import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/assistant-ui/thread/agent-delivery'
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
+import { ResponseLineReveal } from '@/components/assistant-ui/thread/response-reveal'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { noteFolded, partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
+import {
+  noteFolded,
+  partFolded,
+  TurnWorkFoldContext,
+  workLineAt
+} from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
+import { delegateGoals } from '@/components/assistant-ui/tool/delegate-model'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
-import { parseMaybeObject, toolCallBlocked, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
+import { failedCallNeedsUser, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { formatElapsed, useElapsedSeconds, useMeasuredDuration } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { GeneratedImage } from '@/components/chat/generated-image-result'
@@ -80,7 +87,12 @@ const DelegateToolPart: FC<TimelineToolCallProps> = props => {
   // has to be read too. Without it a rejected batch still listed one row per
   // goal it was handed — rows a sibling retry's live children then matched by
   // goal text, so the same subagents painted twice.
-  if (toolCallFailed(props) || settledWithoutResult(props)) {
+  //
+  // A call that names no task (`action: 'continue'`, `'list'`) has nothing to
+  // list until it answers, and a continued child can hold the turn for long.
+  const unlisted = props.result === undefined && delegateGoals(props.args).length === 0
+
+  if (toolCallFailed(props) || settledWithoutResult(props) || unlisted) {
     return <ToolFallback {...props} />
   }
 
@@ -140,19 +152,6 @@ const TOOL_CARDS: Record<CardToolName, FC<TimelineToolCallProps>> = {
   manage_connections: ConnectionsToolPart,
   set_theme: ThemeToolPart,
   setup_beat: SetupBeatToolPart
-}
-
-// A failure the user still has to see. The gateway's tool.complete carries the
-// failure inside `result`, never as the top-level error that sets isError, so
-// this reads the body like the run summary does. A non-zero exit_code counts
-// too, matching the gateway's _tool_result_needs_user, which forwards terminal
-// {output, exit_code: 1, error: null} even with display.tool_progress off. A
-// refused call is not a failure (it never ran), but the user still has to read
-// that it did not run, and a refused execute_code carries no exit_code.
-const failedCallNeedsUser = (part: TimelineToolCallProps): boolean => {
-  const exitCode = parseMaybeObject(part.result).exit_code
-
-  return toolCallFailed(part) || toolCallBlocked(part) || (typeof exitCode === 'number' && exitCode !== 0)
 }
 
 const ChainToolFallback: FC<TimelineToolCallProps> = props => {
@@ -230,6 +229,13 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
   const { query } = useAui().part
   const index = query && 'index' in query ? Number(query.index) : -1
   const messageId = useAuiState(s => s.message.id)
+  const messageRunning = useAuiState(s => s.message.status?.type === 'running')
+  const sawRunningRef = useRef(messageRunning)
+
+  if (messageRunning) {
+    sawRunningRef.current = true
+  }
+
   const fold = use(TurnWorkFoldContext)
   // A run of work that opens with this note draws its "Worked for" line here.
   const line = workLineAt(fold, messageId, index, index)
@@ -242,11 +248,15 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
     return line
   }
 
+  const revealEnabled = sawRunningRef.current && !messageRunning && fold?.folded === true
+
   return (
     <>
       {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
-      <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
+      <ResponseLineReveal enabled={revealEnabled}>
+        <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
+      </ResponseLineReveal>
     </>
   )
 }
@@ -545,7 +555,6 @@ function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string 
 
   return ''
 }
-
 
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly

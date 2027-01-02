@@ -119,21 +119,36 @@ def coerce_content_text(raw: Any) -> str:
     return str(raw)
 
 
+def _moa_aggregator_for_hook(agent: Any) -> dict[str, str] | None:
+    """Provider and model that wrote a MoA turn's response, or None off the MoA path: the payload's own
+    ``provider``/``model`` name the virtual preset, which has no price."""
+    from agent.moa_loop import MoAClient
+
+    client = agent.client
+    slot = client.last_aggregator_slot if isinstance(client, MoAClient) else None
+    if not isinstance(slot, dict) or not slot.get("model"):
+        return None
+    return {"provider": slot.get("provider") or "", "model": slot["model"]}
+
+
 def _fire_post_api_request_hook(
     agent: Any, response: Any, assistant_message: Any, finish_reason: Any, *, api_messages: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
     effective_task_id: Any, turn_id: Any,
 ) -> None:
     from agent.conversation_loop import _moa_reference_metrics_for_hook
+    from agent.prompt_cache_clock import sent_write_tier
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
         from agent.auxiliary_hooks import end_loop_aux_attempt
         end_loop_aux_attempt(agent, response, normalized=(
-            assistant_message, finish_reason, agent._usage_summary_for_api_request_hook(response)))
+            assistant_message, finish_reason,
+            agent._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(agent))))
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            write_tier = sent_write_tier(agent)
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,
@@ -156,14 +171,15 @@ def _fire_post_api_request_hook(
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),
                 response=agent._api_response_payload_for_hook(
-                    response, assistant_message, finish_reason=finish_reason
+                    response, assistant_message, finish_reason=finish_reason, write_tier=write_tier
                 ),
-                usage=agent._usage_summary_for_api_request_hook(response),
+                usage=agent._usage_summary_for_api_request_hook(response, write_tier=write_tier),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,
                 assistant_content_chars=len(assistant_message.content or ""),
                 assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
                 moa_references=_moa_reference_metrics_for_hook(agent),
+                moa_aggregator=_moa_aggregator_for_hook(agent),
             )
     except Exception:
         pass

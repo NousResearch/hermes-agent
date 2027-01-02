@@ -695,6 +695,9 @@ class GatewaySlashCommandsMixin(
         processes = chat_process_ids(  # before any yield: a later turn's stay
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
                                      getattr(self._running_agents.get(run_key), "session_id", None)))
+        from agent.subagents.background import interrupt_for_session, withdraw_waiting
+        session_id = str(getattr(session_entry, "session_id", "") or "")
+        withdrawn = withdraw_waiting("/stop", session_key=session_key, parent_session_id=session_id)
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
 
         async def _stop(key: str, invalidation_reason: str) -> None:
@@ -771,9 +774,8 @@ class GatewaySlashCommandsMixin(
         # Interrupt background delegations and schedule durable cleanup synchronously, then
         # terminate snapshotted chat processes BEFORE awaiting durable cleanup so cancelling
         # idle /stop while SQLite is stalled never leaves delegations or processes alive.
-        from agent.subagents.background import interrupt_for_session
-        interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
-                                            parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
+        interrupted = withdrawn + interrupt_for_session(
+            session_key=session_key, reason="stop_command", parent_session_id=session_id)
         # Idle /stop clears only pre-await armed resume_pending targets on this route (never an
         # active_turn_token that may still protect an undelivered reply handed off to delivery).
         idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
@@ -1190,11 +1192,17 @@ class GatewaySlashCommandsMixin(
         stat = result.get("stat", "")
         diff = result.get("diff", "")
         untracked = result.get("untracked", [])
-        if result.get("empty") or (not stat and not diff and not untracked):
+        staged_stat, staged_diff = result.get("staged_stat", ""), result.get("staged_diff", "")
+        if result.get("empty") or (not stat and not diff and not untracked and not staged_stat):
             return t("gateway.diff.no_changes")
         out: list[str] = []
+        if staged_stat:  # the working-mode view's staged section, then label the rest as unstaged
+            out.append(f"**{t('cli.commands.diff.label_staged')}:**\n```\n{staged_stat}\n```")
+            if not stat_only and staged_diff:
+                out.append(self._fenced_truncated_diff(staged_diff))
         if stat:
-            out.append(f"```\n{stat}\n```")
+            label = f"**{t('cli.commands.diff.label_working')}:**\n" if staged_stat else ""
+            out.append(f"{label}```\n{stat}\n```")
         if untracked:
             shown = "\n".join(f"+ {rel}" for rel in untracked[:15])
             more = t("gateway.diff.more_untracked", count=len(untracked) - 15) if len(untracked) > 15 else ""

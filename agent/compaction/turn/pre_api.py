@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 
 from agent.compaction.turn import preflight_flow as flow
-from agent.compaction.turn.overflow_holds import deferral_reason, note_cooldown_resend, overflow_hold
+from agent.compaction.turn.overflow_holds import (
+    deferral_reason, note_cooldown_resend, overflow_hold, rebuilt_request_fits_window,
+)
 from agent.compaction.turn.preflight_flow import PreflightGateVerdict, TurnCompactionGuard, logger
 from agent.compaction.turn.projection import _project_instead_of_summary
 from agent.compaction.types import (
@@ -352,6 +354,11 @@ def run_preflight_gate(
     overflow = bool(_provider_overflow_recovery_pending) and overflow_needs_pass(
         decision_session(agent), request_pressure_tokens,
     )
+    if overflow and rebuilt_request_fits_window(agent, request_pressure_tokens):
+        # Over the threshold but inside the window the provider just vouched for: no forced pass.
+        overflow = False
+        if cooldown := flow._active_cooldown(compressor):
+            note_cooldown_resend(agent, cooldown)
     if _provider_overflow_recovery_pending and not overflow:
         v._provider_overflow_recovery_pending = False
     if _made_too_little_progress(_last_preflight_pressure, request_pressure_tokens, threshold):

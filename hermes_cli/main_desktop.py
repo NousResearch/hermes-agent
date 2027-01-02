@@ -21,7 +21,7 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli import desktop_parked_update as parked_update
+from hermes_cli import desktop_parked_update as parked_update, macos_app_swap as mac_swap
 from hermes_cli.desktop_console import (
     desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
 )
@@ -128,9 +128,9 @@ def _desktop_build_needed(desktop_dir: Path, project_root: Path, *, source_mode:
         print("  ⚠ The packaged desktop app has no node-pty native binary; rebuilding it")
         return True
 
-    from hermes_cli.source_build import source_product_current
+    from hermes_cli.desktop_build_reuse import desktop_product_current
 
-    return dist_dir is None or not source_product_current(project_root, "desktop", dist_dir)
+    return dist_dir is None or not desktop_product_current(project_root, dist_dir)
 
 
 def _packaged_desktop_current_for_head(desktop_dir: Path, project_root: Path) -> bool:
@@ -948,37 +948,6 @@ def _app_asar_hash(app_path: Path) -> str | None:
         return None
 
 
-def _swap_in_new_macos_bundle(tmp: Path, target: Path, old: Path) -> None:
-    """Move a staged macOS bundle into place without losing the old bundle."""
-    moved_old = False
-    if target.exists():
-        try:
-            target.rename(old)
-        except OSError:
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
-        moved_old = True
-
-    try:
-        tmp.rename(target)
-    except OSError as install_error:
-        rollback_error: OSError | None = None
-        if moved_old:
-            try:
-                old.rename(target)
-            except OSError as exc:
-                rollback_error = exc
-        shutil.rmtree(tmp, ignore_errors=True)
-        if rollback_error is not None:
-            raise OSError(
-                f"installing the staged bundle failed and rollback remains at {old}: "
-                f"{rollback_error}"
-            ) from install_error
-        raise
-
-    shutil.rmtree(old, ignore_errors=True)
-
-
 def _running_macos_app_bundles() -> set[Path]:
     """``.app`` bundles of every live Hermes Desktop process. A running bundle is never swapped
     under: Electron loads ``app.asar`` chunks and helper apps lazily, so renaming its bundle away
@@ -1143,6 +1112,7 @@ def _install_rebuilt_macos_bundles(
         # between its renames; recover before judging what is installed.
         _recover_interrupted_swap(app, app.parent / f"{app.name}.hermes-update-old")
         _recover_interrupted_swap(app, app.parent / f"{app.name}.old")
+        mac_swap.discard_spent_staging(app)
         if app.is_dir() and _app_asar_hash(app) == rebuilt_hash:
             continue
         if app.resolve() in running:
@@ -1157,14 +1127,9 @@ def _install_rebuilt_macos_bundles(
                 if downgrade:
                     problems.append(f"{app} not refreshed: {downgrade}")
                     continue
-        tmp = app.parent / f"{app.name}.hermes-update-new"
-        old = app.parent / f"{app.name}.hermes-update-old"
-        shutil.rmtree(tmp, ignore_errors=True)
         try:
-            _stage_macos_bundle_copy(rebuilt_app, tmp)
-            _swap_in_new_macos_bundle(tmp, app, old)
+            mac_swap.install_staged_bundle(rebuilt_app, app, _stage_macos_bundle_copy)
         except (OSError, subprocess.CalledProcessError) as exc:
-            shutil.rmtree(tmp, ignore_errors=True)
             kept = "; the previous app was kept" if app.exists() else ""
             problems.append(f"{app} could not be installed ({exc}){kept}")
             continue

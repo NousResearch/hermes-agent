@@ -241,6 +241,8 @@ _DEFAULT_PAYLOADS = {
         # Per-advisor metrics on a MoA turn, None otherwise: MoA returns only the aggregator's
         # response, so without this an observer cannot see or price the fan-out.
         "moa_references": None,
+        # {"provider", "model"} of the aggregator on a MoA turn, whose own provider/model name the preset.
+        "moa_aggregator": None,
     },
     "pre_auxiliary_call": {
         "aux_task": "title_generation", "session_id": "test-session", "task_id": "test-task",

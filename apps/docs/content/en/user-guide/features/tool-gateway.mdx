@@ -198,6 +198,8 @@ browser:
   cloud_provider: nous   # cloud browser via the Tool Gateway
 ```
 
+Speech-to-text is not set to `nous` for you: it runs on your machine for free unless you pick the **Nous Subscription** row or run `hermes config set stt.provider nous`.
+
 The runtime **always uses the stored selection** — credential presence never selects or reroutes a category. A `FAL_KEY` sitting in `.env` is ignored while `image_gen.provider: nous`; conversely, `image_gen.provider: fal` with no `FAL_KEY` set produces a clear error instead of silently falling back to the gateway:
 
 ```

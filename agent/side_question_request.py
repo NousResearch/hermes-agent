@@ -204,6 +204,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     refusal / a cancelled call."""
     from agent import relay_llm
     from agent.auxiliary_hooks import finish_aux_call_hooks, start_aux_call_hooks
+    from agent.prompt_cache_clock import sent_write_tier
     from agent.side_question import trim_snapshot_for_fork
     from agent.turn_api_call import perform_api_call
     from agent.turn_api_request import build_request_payload
@@ -268,7 +269,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
             assistant_message = normalize_response_for_agent(fork, response)
             # The reply is in the transport's native shape: observers get the normalized view.
             normalized = (assistant_message, assistant_message.finish_reason,
-                          fork._usage_summary_for_api_request_hook(response))
+                          fork._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(fork)))
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         relay_llm.complete_logical_call(api_request_id, outcome="failed")

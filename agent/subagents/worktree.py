@@ -73,8 +73,17 @@ def _ensure_gitignore_entry(repo_root: str) -> None:
         logger.debug("subagent worktree: could not update .gitignore: %s", exc)
 
 
-def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None) -> Optional[dict[str, str]]:
-    """Create an isolated worktree for one child; None (silent downgrade) outside git/on failure."""
+def head_commit(cwd: Optional[str]) -> Optional[str]:
+    """The commit checked out at *cwd*; None outside git."""
+    repo_root = resolve_repo_root(cwd)
+    base = _run_git(["rev-parse", "HEAD"], cwd=repo_root) if repo_root else None
+    return base.stdout.strip() or None if base is not None and base.returncode == 0 else None
+
+
+def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None,
+                             base_commit: Optional[str] = None) -> Optional[dict[str, str]]:
+    """Create an isolated worktree for one child off *base_commit* (default: HEAD now); None (silent downgrade)
+    outside git/on failure."""
     repo_root = resolve_repo_root(parent_cwd)
     if not repo_root:
         return None
@@ -89,15 +98,15 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     try:
         wt_path.parent.mkdir(parents=True, exist_ok=True)
         _ensure_gitignore_entry(repo_root)
-        base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
-        base_commit = base.stdout.strip() if base.returncode == 0 else ""
+        start = base_commit or "HEAD"
+        base_commit = base_commit or head_commit(repo_root) or ""
         # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
         from hermes_cli._subprocess_compat import workspace_git
         add = workspace_git(repo_root, worktree_add=True)
         if add is None:
             logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
             return None
-        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, "HEAD"], cwd=repo_root, env=add[1],
+        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, start], cwd=repo_root, env=add[1],
                           git=add[0])
     except Exception as exc:
         logger.warning("subagent worktree: creation failed: %s", exc)

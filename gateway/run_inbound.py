@@ -663,6 +663,8 @@ class GatewayInboundMixin(
             if _cmd_def_inner.name == "stop":
                 self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
+                from agent.subagents.background import withdraw_waiting
+                withdraw_waiting(f"/{_cmd_def_inner.name}", session_key=_quick_key)
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
@@ -1359,7 +1361,7 @@ class GatewayInboundMixin(
         # Enter admission on this task without yielding to the transport: _route_turn
         # takes the stop fence and FIFO position before its first suspension. The ack
         # can run while we wait for the turn, but must not outlive it.
-        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice, True))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             return True, await admit_message(authority, event)
         finally:

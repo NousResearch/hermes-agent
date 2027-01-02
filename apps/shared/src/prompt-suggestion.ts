@@ -80,17 +80,36 @@ export interface ComposerSuggestionContext {
   blocked?: boolean
   /** The agent is working (a turn, compaction, a queued send in flight). */
   busy?: boolean
-  /** The draft holds text or attachments. */
+  /** Current text draft for match-as-you-type prefix completion; when omitted, `hasDraft` gates empty-only. */
+  draft?: string
+  /** Non-text draft (attachments/chips) when `draft` is supplied, or any draft when `draft` is omitted. */
   hasDraft: boolean
 }
 
-/** The ghost text to paint now, or null. */
-export function offeredPromptSuggestion(track: PromptSuggestionTrack, composer: ComposerSuggestionContext): null | string {
-  if (track.text === null || track.dismissed || !track.turnDone || composer.hasDraft || composer.busy || composer.blocked) {
+/** The remaining suffix of `suggestion` after `draft` (case-insensitive prefix match), or null. */
+export function promptSuggestionSuffix(suggestion: string, draft: string): null | string {
+  if (!draft) {
+    return suggestion
+  }
+
+  if (draft.includes('\n') || draft.includes('\r') || draft.length >= suggestion.length) {
     return null
   }
 
-  return track.text
+  return suggestion.slice(0, draft.length).toLowerCase() === draft.toLowerCase() ? suggestion.slice(draft.length) : null
+}
+
+/** The ghost text (full suggestion on an empty draft, or remaining suffix on a matching prefix) to paint now, or null. */
+export function offeredPromptSuggestion(track: PromptSuggestionTrack, composer: ComposerSuggestionContext): null | string {
+  if (track.text === null || track.dismissed || !track.turnDone || composer.busy || composer.blocked) {
+    return null
+  }
+
+  if (composer.draft !== undefined) {
+    return composer.hasDraft ? null : promptSuggestionSuffix(track.text, composer.draft)
+  }
+
+  return composer.hasDraft ? null : track.text
 }
 
 export interface SuggestionKeyEvent {
@@ -102,12 +121,15 @@ export interface SuggestionKeyEvent {
   shiftKey?: boolean
 }
 
-/** Whether a key press accepts a painted suggestion: plain Tab or Right arrow, never during IME
- *  composition, and never while a completion menu or picker owns the keys. */
-export function acceptsPromptSuggestion(event: SuggestionKeyEvent, { menuOpen = false }: { menuOpen?: boolean } = {}): boolean {
+/** Whether a key press accepts a painted suggestion: plain Tab, or Right arrow when the caret is
+ *  at the end of the draft — never during IME composition or while a completion menu owns the keys. */
+export function acceptsPromptSuggestion(
+  event: SuggestionKeyEvent,
+  { cursorAtEnd = true, menuOpen = false }: { cursorAtEnd?: boolean; menuOpen?: boolean } = {}
+): boolean {
   if (menuOpen || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return false
   }
 
-  return event.key === 'Tab' || event.key === 'ArrowRight'
+  return event.key === 'Tab' || (event.key === 'ArrowRight' && cursorAtEnd)
 }

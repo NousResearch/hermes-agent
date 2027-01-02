@@ -207,6 +207,9 @@ def _request_stop(
     except Exception as exc:  # the child's own interrupt hook: any failure leaves the stop flag set
         logger.debug("interrupt_child(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False
+    if never_starts:  # one waiting for a pool slot has no run to read the flag: its result is due now
+        from agent.subagents.background import release_stopped_waiting  # health: allow PLC0415 -- background reaches this module through auto_resume
+        release_stopped_waiting(agent)
     # A child that never starts is stopped by the flag alone, whatever its interrupt hook did.
     return ok or never_starts, never_starts
 

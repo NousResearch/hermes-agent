@@ -898,8 +898,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if self._active_session_lease is not None:
             return True
         try:
-            from hermes_cli.active_sessions import format_refusal_stderr, try_acquire_active_session
+            from hermes_cli.active_sessions import format_refusal_stderr, shared_session_ids, try_acquire_active_session
 
+            if self.session_id in shared_session_ids:
+                return True
             lease, message = try_acquire_active_session(
                 session_id=self.session_id,
                 surface=surface,

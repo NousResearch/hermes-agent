@@ -1089,13 +1089,13 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     return last_id
 
 
-def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
+def _resolve_last_session(source: str | list[str] = "cli", skip: frozenset[str] = frozenset()) -> Optional[str]:
     """Look up the most recently-used session ID for a source.
 
     Scoped to the current workspace first (git repo root, else cwd) so
     ``hermes -c`` from repo A continues repo A's last session rather than the
     global MRU. Falls back to the unscoped MRU when no session matches the
-    current workspace, preserving the old behaviour for fresh directories.
+    current workspace (fresh directories). ``skip``: ids open elsewhere, passed over in that scope.
     """
     # A finite `hermes -z`/`chat -q` run is CLI history too: `hermes -z … --resume latest` chains on it.
     if source == "cli":
@@ -1103,13 +1103,10 @@ def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
         source = sorted(CLI_FAMILY_SOURCES)
     with _session_db() as db:
         ws_key = _resolve_workspace_key()
-        if ws_key:
-            sessions = db.search_sessions(source=source, limit=1, workspace_key=ws_key, skip_launch_stubs=True)
-            if sessions:
-                return sessions[0]["id"]
-        # Fallback: global MRU for this source.
-        sessions = db.search_sessions(source=source, limit=1, skip_launch_stubs=True)
-        return sessions[0]["id"] if sessions else None
+        for scope in ({"workspace_key": ws_key}, {}) if ws_key else ({},):  # then the global MRU
+            rows = db.search_sessions(source=source, limit=50 if skip else 1, skip_launch_stubs=True, **scope)
+            if rows:
+                return next((r["id"] for r in rows if not skip or db.persistence.lineage.tip(r["id"]) not in skip), None)
     return None
 
 
@@ -1253,7 +1250,8 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
     # --resume latest: same resolution as bare `-c`. The keyword wins over a
     # session literally titled "latest" (still reachable by ID or `-c latest`).
     _resume_raw = getattr(args, "resume", None)
-    if isinstance(_resume_raw, str) and _resume_raw.strip().lower() == "latest":
+    unnamed = str(_resume_raw).strip().lower() == "latest" if _resume_raw else getattr(args, "continue_last", None) is True
+    if unnamed and _resume_raw:
         _last_id = _latest_session_id(use_tui)
         if _last_id:
             args.resume = _last_id
@@ -1265,7 +1263,9 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     _resolve_continue_arg(args, use_tui=use_tui)
 
-    from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree
+    from hermes_cli.main_resume_args import import_foreign_resume, offer_past_open_chat, recreate_resumed_tui_worktree
+    if unnamed and not use_tui:  # the TUI shares an open chat without asking
+        offer_past_open_chat(args, lambda open_ids: _resolve_last_session(skip=open_ids))
     import_foreign_resume(args)
 
     resume_val = getattr(args, "resume", None)

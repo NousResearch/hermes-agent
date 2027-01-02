@@ -24,7 +24,8 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
 import type { QueueEditState } from '../composer-utils'
-import { type ComposerTarget, getActiveComposer, markActiveComposer } from '../focus'
+import { type ComposerTarget, getActiveComposer, markActiveComposer, requestComposerSetDraft } from '../focus'
+import { forgetLandedWords, holdsLandedWords } from '../land-dictation'
 import { caretOffsetInEditor, composerPlainText } from '../rich-editor'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -113,6 +114,27 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     expect(takeSessionDraft('session-A').text).toBe('normal draft')
     queueEditRef.current = null
     expect(requestComposerDraftSync('flush', 'main', 'session-A')).toBe(true)
+  })
+
+  it("a plugin's setDraft counts as words nobody typed, and emptying the draft does not", async () => {
+    function Composer() {
+      const { editorRef } = useComposerDraft({
+        activeQueueSessionKey: 'session-A',
+        focusKey: null,
+        inputDisabled: false,
+        queueEditRef: { current: null },
+        sessionId: 'session-A'
+      })
+
+      return <div contentEditable ref={editorRef} suppressContentEditableWarning />
+    }
+
+    render(<Composer />)
+    await act(async () => expect(await requestComposerSetDraft(['session-A'], '')).toBe(true))
+    expect(holdsLandedWords('session-A', 'Restart Hermes')).toBe(false)
+    await act(async () => expect(await requestComposerSetDraft(['session-A'], 'Restart Hermes')).toBe(true))
+    expect(holdsLandedWords('session-A', 'Restart Hermes')).toBe(true)
+    forgetLandedWords('session-A')
   })
 
   it('clears the outgoing session attachments by the layout phase right after switching sessions', () => {

@@ -41,10 +41,12 @@ async function settleScroll(ticks: number) {
   })
 }
 
+/** One for the whole file: `useResizeObserver` keeps the first observer it made for every later test. */
+const observers = new Map<Element, Set<ResizeObserverCallback>>()
+
 /** ResizeObserver stub: jsdom lays nothing out, so the test says when the transcript changed height. */
 function installRecordingResizeObserver() {
   const previous = globalThis.ResizeObserver
-  const observers = new Map<Element, Set<ResizeObserverCallback>>()
 
   vi.stubGlobal(
     'ResizeObserver',
@@ -66,9 +68,9 @@ function installRecordingResizeObserver() {
   )
 
   return {
-    deliverContentResize() {
+    deliverContentResize(selector = '[data-slot="aui_thread-content"]') {
       for (const [target, callbacks] of observers) {
-        if (target.getAttribute('data-slot') === 'aui_thread-content') {
+        if (target.matches(selector)) {
           const entry = { target, contentRect: { height: scrollHeightValue } } as unknown as ResizeObserverEntry
 
           callbacks.forEach(callback => callback([entry], {} as ResizeObserver))
@@ -346,6 +348,38 @@ describe('when a closed "Worked for" line leaves the view short of the end', () 
       await settleScroll(10)
       expect(line(1).getAttribute('aria-expanded')).toBe('true')
       expect(viewport.dataset.following).toBe('false')
+    } finally {
+      observer.restore()
+    }
+  })
+
+  it('stays at the top of a long command answer the reader opened, and follows again once it is folded', async () => {
+    const observer = installRecordingResizeObserver()
+
+    const answer = {
+      ...notice('slash', 'slash:/help\nfirst line\nlast line'),
+      metadata: { custom: {} }
+    } as unknown as ThreadMessage
+
+    try {
+      const { container, findByRole } = render(<Chat messages={[answer, ...exchange('next')]} sessionKey="command" />)
+      await settleScroll(10)
+      act(() => observer.deliverContentResize('[data-slot="aui_command-output"] *'))
+      const viewport = container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+      const before = viewport.scrollTop
+
+      fireEvent.click(await findByRole('button', { name: 'Expand' }))
+      scrollHeightValue = SCROLL_H + 2000
+      act(() => observer.deliverContentResize())
+      await settleScroll(10)
+      expect(viewport.dataset.following).toBe('false')
+      expect(viewport.scrollTop).toBe(before)
+
+      fireEvent.click(await findByRole('button', { name: 'Collapse' }))
+      scrollHeightValue = SCROLL_H
+      act(() => observer.deliverContentResize())
+      await settleScroll(10)
+      expect(viewport.dataset.following).toBe('true')
     } finally {
       observer.restore()
     }

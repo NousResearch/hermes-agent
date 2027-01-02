@@ -235,6 +235,11 @@ class TruncationVerdict:
     compression_attempts: int
 
 
+def _cut_as_loop(response) -> bool:
+    """Hermes stopped this response itself because it was repeating."""
+    return bool(getattr(response, "_runaway_repetition", False))
+
+
 @dataclass(kw_only=True)
 class _Trunc(TruncationVerdict):
     """Working state for the truncation phases — the verdict itself, plus the read-only
@@ -266,10 +271,15 @@ class _Trunc(TruncationVerdict):
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
-        return self.done("return", stamp_failure(partial_result(
+        result = stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
             final_response, error, failed=failed, answer_kept=answer_kept,
-        ), *failure))
+        ), *failure)
+        # ``failure_reason="truncated"`` also covers a dropped stream, a full context window and a loop
+        # Hermes cut itself; only this says the model's own output cap ended the turn (ACP ``max_tokens``).
+        result["output_capped"] = not (
+            self.is_stub or self.window_filled or _cut_as_loop(self.response))
+        return self.done("return", result)
 
     @property
     def is_stub(self) -> bool:
@@ -515,7 +525,7 @@ def recover_from_truncation(
         truncated_tool_call_retries=truncated_tool_call_retries, retry_count=retry_count,
         compression_attempts=compression_attempts,
     )
-    if getattr(response, "_runaway_repetition", False):
+    if _cut_as_loop(response):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
         # whatever the partial or its tool calls look like.
         line, user_response, error = _REPETITION_STREAM_CUT
@@ -767,9 +777,10 @@ def continue_codex_incomplete(
     agent._codex_incomplete_retries = 0
     agent._codex_reasoning_only_streak = 0
     agent._persist_session(messages, conversation_history)
-    return partial_result(
-        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts"
-    )
+    result = partial_result(
+        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts")
+    result["output_capped"] = responses_stream_ending(response).hit_output_cap
+    return result
 
 
 @dataclass

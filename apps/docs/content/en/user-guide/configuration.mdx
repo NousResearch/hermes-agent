@@ -1722,7 +1722,7 @@ External-process providers (a model reached through a CLI child process, such as
 
 The **socket read timeout** controls how long httpx waits for the next chunk of data from the provider. Local LLMs can take minutes for prefill on large contexts before producing the first token, so Hermes raises this to 30 minutes when it detects a local endpoint. If you explicitly set `HERMES_STREAM_READ_TIMEOUT`, that value is always used regardless of endpoint detection.
 
-The **stale stream detection** kills connections that receive SSE keep-alive pings but no actual content. For local providers (which don't send keep-alive pings during prefill) the default is raised to a finite 900-second ceiling instead of the 180s base — configurable via `agent.local_stream_stale_timeout` or the `HERMES_LOCAL_STREAM_STALE_TIMEOUT` env var.
+The **stale stream detection** kills connections that receive SSE keep-alive pings but no actual content. While pings keep arriving, the built-in default waits four times as long (180s becomes 12 minutes), once per request, because the model behind a proxy may still be thinking. A timeout you set, a run budget and the local ceiling are never extended. For local providers (which don't send keep-alive pings during prefill) the default is raised to a finite 900-second ceiling instead of the 180s base — configurable via `agent.local_stream_stale_timeout` or the `HERMES_LOCAL_STREAM_STALE_TIMEOUT` env var.
 
 The **Responses first-event watchdog** (Codex / `codex_responses` transport, including custom providers declared with the Responses transport) aborts and reconnects a request that accepts the connection but emits no stream event within 120 seconds. A local server prefilling a large context legitimately stays silent longer than that, so on local endpoints the implicit default is raised to the same ceiling as the stale stream detector (`agent.local_stream_stale_timeout` / `HERMES_LOCAL_STREAM_STALE_TIMEOUT`, 900s). An explicit `HERMES_CODEX_TTFB_TIMEOUT_SECONDS` is always used as-is (`0` disables the watchdog).
 
@@ -2957,6 +2957,8 @@ Recordings over the provider's per-request upload limit (25 MB for OpenAI/Groq/D
 
 An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. When no provider has ever been selected, Hermes transcribes on your machine, whether or not you are signed in to Nous Portal. Only where no local engine can run does it use the Nous Subscription route, if your plan includes speech-to-text. A cloud API key alone (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini) never selects that paid provider: set `stt.provider` to use it.
 
+Older versions set speech-to-text to the Nous Subscription for signed-in subscribers. Config version 69 unsets that selection once, so those agents transcribe on your machine too. It stays when you chose another speech model (such as `gpt-4o-transcribe`), your own endpoint or key, when speech-to-text is off, and where TinyASR cannot run or cannot write the language you set. To use your subscription again, pick **Nous Subscription** in the Voice settings or `hermes tools`, or run `hermes config set stt.provider nous`; that choice is kept.
+
 Groq and OpenAI model overrides are environment-driven:
 
 ```bash
@@ -3532,7 +3534,7 @@ delegation:
   #     provider:
   #       sort: throughput
   max_iterations: null                      # Tool-calling turns per child; null = unlimited (default), same values as agent.max_turns, a positive int caps.
-  max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling).
+  max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling); further background calls wait for a slot.
   prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when their cache group's first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
   max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.

@@ -3,6 +3,7 @@
 
 import os
 import sys
+from collections.abc import Callable
 
 
 def apply_in_dir(args) -> None:
@@ -34,6 +35,50 @@ def apply_in_dir(args) -> None:
         from hermes_cli.terminal_env import claim_session_cwd
         claim_session_cwd(_target_dir)
     args.no_restore_cwd = True
+
+
+def _quoted_title(session_id: str) -> str:
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence_reader
+    with open_persistence_reader(get_hermes_home()) as store:
+        row = store.sessions.summary(session_id)
+    return f'"{(row and (row.session.title or row.preview)) or session_id}"'
+
+
+def offer_past_open_chat(args, next_chat: Callable[[frozenset[str]], str | None]) -> None:
+    """Bare ``-c`` / ``--resume latest`` found a chat another terminal holds: name it and ask whether to
+    open the next chat or this one here too (as ``/resume`` allows). Without a terminal the refusal that
+    follows stands, with the command for the next chat. *next_chat* is the MRU lookup past open ids."""
+    from hermes_cli.active_sessions import active_session_registry_snapshot, shared_session_ids
+    try:
+        open_ids = frozenset(str(entry.get("session_id") or "") for entry in active_session_registry_snapshot())
+    except (OSError, ValueError, RuntimeError):  # the claim that follows reports an unreadable registry
+        return
+    if args.resume not in open_ids:
+        return
+    other = next_chat(open_ids)
+    busy = f"Your latest chat, {_quoted_title(args.resume)}, is open in another terminal."
+    if (not (sys.stdin.isatty() and sys.stdout.isatty())
+            or getattr(args, "quiet", False) or getattr(args, "oneshot_exit", False)):
+        hint = f" To continue the one before it, {_quoted_title(other)}: hermes --resume {other}" if other else ""
+        print(busy + hint, file=sys.stderr)
+        return
+    from hermes_cli.curses_ui import flush_stdin
+    print(f"{busy}\n  1. Open it here too (the other terminal will not show what you send here)")
+    if other:
+        print(f"  2. Open the one before it, {_quoted_title(other)}")
+    flush_stdin()  # keys typed while Hermes started are not an answer
+    try:
+        print(f"Choose {'1 or 2' if other else '1'}, or press Enter to cancel: ", end="", flush=True)
+        reply = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        reply = ""
+    if reply == "1":
+        shared_session_ids.add(args.resume)
+    elif reply == "2" and other:
+        args.resume = other
+    else:
+        sys.exit(1)
 
 
 def import_foreign_resume(args) -> None:

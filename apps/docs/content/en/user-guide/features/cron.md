@@ -688,11 +688,15 @@ run-nows (`cronjob run`, dashboard Run), whose one-off prompt is used up by the
 failed run and whose pending scheduled slot must stay in place. Their failure
 alerts as usual.
 
+A one-time job gets the same 5, 15 and 30 minute re-runs when the provider was
+down, but only if it may run late (`--catch-up on`), and only for that cause.
+Any other one-time job fails once and alerts. A run in which the model replied
+even once is never repeated, so the task is not done twice.
+
 While a re-run is pending, the interim failure notice is suppressed — you get
 the real result when a re-run succeeds, or a normal failure alert once the
 ladder is exhausted. Any run that gets past the transient gate (success or
-failure) resets the ladder. One-shot jobs are excluded: their dispatch
-accounting is at-most-times and a consumed dispatch is never resurrected.
+failure) resets the ladder.
 Retries never fire past the schedule's own next occurrence when that comes
 sooner.
 

@@ -44,7 +44,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, oneshot_retry, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2134,7 +2134,9 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         # the record from the stale-error re-arm while no longer describing where it is
         # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
         from cron.quota_hold import clear_state as _clear_quota_hold
+        from cron.unreachable_retry import clear_state as _clear_retry
         _clear_quota_hold(updated)
+        _clear_retry(updated)  # a re-run parked under the old schedule
     elif "timezone" in updates and updated.get("state") != "paused":
         # The instant on file was computed in the OLD zone; leaving it would make the new
         # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
@@ -2150,6 +2152,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     if shown_next_run and updated.get("next_run_at") != shown_next_run and effective_job_state(updated) != "paused":
         updated["next_run_at"] = shown_next_run
         updated.pop("pending_slot", None)
+    extra_fire.keep_moved_slot(job, updated, _hermes_now())
     _reject_terminal_activation(job, updated, job_id)
     return updated
 
@@ -2571,6 +2574,8 @@ def mark_job_run(
                     job_id)
                 return False
         now = _hermes_now().isoformat()
+        from cron.unreachable_retry import clear_state, drop_retry, keep_retry, plan_retry
+
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
         _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
@@ -2579,16 +2584,17 @@ def mark_job_run(
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
         if extra:  # a manual run: repeat budget and pending occurrence untouched
+            if success:
+                drop_retry(job)
             extra_fire.settle(job, now)
-        else:
+        elif success or not model_unreachable or not oneshot_retry.park(job):
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
-        from cron.unreachable_retry import clear_state, plan_retry
 
         if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
             plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
-        else:
-            # Any run past the transient gate (either outcome) resets the re-run ladder.
+        elif success or not extra or not keep_retry(job, now, extra):  # a failed run-now keeps the parked re-run
+            # Any other run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
         if not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
@@ -2806,7 +2812,8 @@ def claim_job_for_fire(
         if (instant is not None
                 and datetime.fromisoformat(instant) - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)):
             instant = None
-        if not manual_fire and redelivered_occurrence_taken(job, occurrence, instant):
+        if not manual_fire and (extra_fire.moved_away(job, occurrence)
+                                or redelivered_occurrence_taken(job, occurrence, instant)):
             return False
         if instant and completed_occurrence(job, instant):
             if job.get("schedule", {}).get("kind") in {"cron", "interval"}:

@@ -50,7 +50,7 @@ from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from utils import base_url_hostname
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -1523,6 +1523,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         """Run the queued / interrupting follow-up as the next turn (recursive ``_run_agent``)."""
         from gateway.run import _preserve_queued_followup_history_offset
         source, session_id, session_key, run_generation = (turn_ctx.source, turn_ctx.session_id, turn_ctx.session_key, turn_ctx.run_generation)
+        # Compression can publish a child ID while the turn context and raw result still name the parent.
+        session_id = (response.get("session_id") if isinstance(response, dict) else None) or result.get("session_id") or session_id
         _interrupt_depth, history, _status_thread_metadata = (turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata)
         logger.debug("Processing pending message: '%s...'", (pending or "")[:40])
 
@@ -1577,17 +1579,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             next_persist_message = durable_user_text(pending_event, next_message)
             next_message_id = self._reply_anchor_for_event(pending_event)
             next_inbound_id = str(pending_event.message_id) if getattr(pending_event, "message_id", None) else None
-            next_channel_prompt, next_source = self._pinned_channel_inputs(
-                next_session_key, pending_event.channel_prompt, next_source,
-                internal=pending_event.internal or getattr(pending_event, "inherit_channel_pin", False),
-            )
-            if not pending_event.internal:
-                # A drained human turn re-pins its channel inputs; make them durable like a first turn.
-                await self._persist_prompt_pins(next_session_key, session_id)
+            next_context_prompt, next_channel_prompt, next_source = await self._prepare_queued_followup_prompts(
+                pending_event, next_source, next_session_key, session_id)
             next_message_type = getattr(pending_event, "message_type", None)
         else:
             # Event-less interrupt/steer follow-ups continue the effective prompt of the turn they follow.
-            next_channel_prompt = turn_ctx.channel_prompt
+            next_context_prompt, next_channel_prompt = turn_ctx.context_prompt, turn_ctx.channel_prompt
             with self._follow_up_turn_event(next_source, session_key, source, None, pending) as (_hook_adapter, _turn_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 pass  # no text to prepare: the claim is for the turn's processing hooks
 
@@ -1626,9 +1623,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 # the steer is accepted, so close it only when the next turn actually starts.
                 if seal := getattr(turn_ctx, "seal_streamed_reply", None):
                     seal()
+                # The outer run supplies the context prompt and launch ID on the turn context.
                 followup_result = await self._run_agent(
-                    message=next_message, context_prompt=turn_ctx.context_prompt, history=updated_history,
-                    source=next_source, session_id=session_id, session_key=next_session_key,
+                    message=next_message, context_prompt=cast(str, next_context_prompt), history=updated_history,
+                    source=next_source, session_id=cast(str, session_id), session_key=next_session_key,
                     run_generation=run_generation, _interrupt_depth=_interrupt_depth + 1,
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from gateway.config import Platform, PlatformConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
@@ -186,7 +186,7 @@ async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monke
                         ("_base_url", None)):
         setattr(runner, name, value)
     runner.hooks = SimpleNamespace(loaded_hooks=False)
-    runner.config = SimpleNamespace(thread_sessions_per_user=False, group_sessions_per_user=False, stt_enabled=False)
+    runner.config = GatewayConfig(thread_sessions_per_user=False, group_sessions_per_user=False, stt_enabled=False)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="4242", chat_type="dm")
     key = build_session_key(source)
     queued = MessageEvent(text="queued question", source=source, message_id=None if internal else "m-queued",

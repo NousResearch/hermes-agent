@@ -151,6 +151,14 @@ Replies are sent via SMTP with proper email threading:
 - **Message-ID** generated with the agent's domain
 - Responses are sent as plain text (UTF-8)
 
+If your relay takes more than 30 seconds to acknowledge a message, the gateway
+can report a timeout even after the relay has accepted it. Check the relay logs
+before resending. To give the relay more time, set
+`platforms.email.extra.smtp_send_timeout` in `config.yaml` to a positive number
+of seconds (for example, `120`). This applies to each socket operation during
+delivery for both gateway replies and standalone sends. Connection and login
+timeouts stay unchanged.
+
 ### File Attachments
 
 The agent can send file attachments in replies. Include `MEDIA:/path/to/file` in the response and the file is attached to the outgoing email.

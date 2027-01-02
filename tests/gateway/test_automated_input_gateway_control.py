@@ -138,7 +138,7 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
         adapter._routes['fixture']['prompt'] = 'edited {text}'
         assert (await post('ordinary text')).status == 202
         adapter._routes['fixture']['prompt'] = '{text}'
-        assert (await post('ordinary text')).status == 503
+        assert (await post('ordinary text')).status == 409
         runner = adapter._message_handler.__self__
         row, _edited = raw_holder(runner.session_authority.persistence)._read_all(
             'SELECT payload_json FROM session_admissions ORDER BY seq')

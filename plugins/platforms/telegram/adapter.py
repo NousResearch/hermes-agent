@@ -79,9 +79,9 @@ async def _await_with_thread_deadline(
     return result.value
 
 
-def _iter_exception_graph(error: BaseException) -> Iterator[BaseException]:
+def _iter_exception_graph(error: BaseException, *, implicit: bool = True) -> Iterator[BaseException]:
     """Yield ``error`` and every ``__cause__``/``__context__`` ancestor (DFS, cycle-safe) —
-    PTB wraps httpx errors, so classifiers must inspect the whole graph."""
+    PTB wraps httpx errors, so classifiers must inspect the whole graph. ``implicit=False``: ``raise ... from`` links only."""
     seen: set[int] = set()
     stack: list[BaseException] = [error]
     while stack:
@@ -91,7 +91,7 @@ def _iter_exception_graph(error: BaseException) -> Iterator[BaseException]:
             continue
         seen.add(ident)
         yield cur
-        stack.extend(x for x in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None)) if x is not None)
+        stack.extend(x for x in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None) if implicit else None) if x is not None)
 
 
 async def _shutdown_abandoned_app(app) -> None:
@@ -1117,25 +1117,25 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return isinstance(error, OSError)
 
     @staticmethod
-    def _exception_graph_matches(error: Exception, name_marker: str, *text_markers: str) -> bool:
+    def _exception_graph_matches(error: Exception, name_marker: str, *text_markers: str, implicit: bool = True) -> bool:
         """True when any exception in ``error``'s cause/context graph matches by class name or text."""
-        for cur in _iter_exception_graph(error):
+        for cur in _iter_exception_graph(error, implicit=implicit):
             text = str(cur).lower()
             if name_marker in cur.__class__.__name__.lower() or any(m in text for m in text_markers):
                 return True
         return False
 
     @classmethod
-    def _looks_like_connect_timeout(cls, error: Exception) -> bool:
+    def _looks_like_connect_timeout(cls, error: Exception, *, implicit: bool = True) -> bool:
         """True when a TimedOut wraps a ConnectTimeout: TCP never connected, so re-sending is safe
         (a plain TimedOut may have reached Telegram and must not be re-sent)."""
-        return cls._exception_graph_matches(error, "connecttimeout", "connect timeout", "connect timed out")
+        return cls._exception_graph_matches(error, "connecttimeout", "connect timeout", "connect timed out", implicit=implicit)
 
     @staticmethod
-    def _looks_like_pool_timeout(error: Exception) -> bool:
+    def _looks_like_pool_timeout(error: Exception, *, implicit: bool = True) -> bool:
         """True when a TimedOut wraps ``httpx.PoolTimeout``: PTB says "Request was *not* sent", so
         re-sending cannot duplicate. Matches class AND text to survive rewording."""
-        for cur in _iter_exception_graph(error):
+        for cur in _iter_exception_graph(error, implicit=implicit):
             name = cur.__class__.__name__.lower()
             text = str(cur).lower()
             if "pooltimeout" in name or "pool timeout" in text or ("connection pool" in text and "occupied" in text):

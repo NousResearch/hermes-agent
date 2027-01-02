@@ -966,8 +966,19 @@ function isEscapedAt(text: string, index: number): boolean {
 // but they never write inside one.
 function insideInlineCode(text: string): (index: number) => boolean {
   const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
+  let next = 0
 
-  return index => spans.some(([start, end]) => index > start && index < end)
+  // Both callers walk `$` left to right, so a forward cursor keeps the scan linear
+  // when many prices sit beside inline code.
+  return index => {
+    while (next < spans.length && index >= spans[next][1]) {
+      next += 1
+    }
+
+    const span = spans[next]
+
+    return Boolean(span && index > span[0] && index < span[1])
+  }
 }
 
 /**

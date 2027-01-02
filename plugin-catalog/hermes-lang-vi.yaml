@@ -9,6 +9,8 @@ requires_hermes: '>=0.21.6'
 docs_url: https://github.com/moken627-hub/hermes-lang-vi#readme
 version: "1.1.1"
 platforms: []
+provides_locales: [vi]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

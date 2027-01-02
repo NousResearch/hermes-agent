@@ -19,6 +19,8 @@ docs_url: https://github.com/Adolanium/hermes-lang-he#readme
 version: "0.1.1"
 image: https://raw.githubusercontent.com/Adolanium/hermes-lang-he/88b9bf5db371ad9b481fbf71e33353b4f95151c0/assets/catalog-banner.png
 platforms: []
+provides_locales: [he]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -8214,6 +8214,7 @@
     "starmap.viewGraph",
     "statusStack.agents",
     "statusStack.background",
+    "statusStack.backgroundSummary",
     "statusStack.backgroundTask",
     "statusStack.coding.agentShip",
     "statusStack.coding.agentShipPrompt",

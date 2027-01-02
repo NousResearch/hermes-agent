@@ -10,6 +10,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
+import { applyBackgroundSummarySnapshot } from '@/store/background-summary'
 import { clearClarifyRequest } from '@/store/clarify'
 import { $focusedWindowProfile } from '@/store/focused-agent'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -359,6 +360,8 @@ function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
   }
 
   const runtimeId = event.session_id || ''
+  // Its end may be among the missed events, and a closed tab gets no snapshot; an open chat's names it again.
+  applyBackgroundSummarySnapshot(runtimeId, undefined)
 
   const storedSessionId = runtimeId ? deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId : null
 

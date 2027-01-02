@@ -18,9 +18,8 @@ import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-ima
 import { parseErrorSurface } from '@/lib/error-surface'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { applyBackgroundSummarySnapshot } from '@/store/background-summary'
 import { ownerOnAnotherMachine } from '@/store/locate-chats'
-import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
-import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { allProjectTreeSessions } from '@/store/project-tree'
 import {
@@ -66,7 +65,6 @@ import { $sessionStates, runtimeSessionOwner, sessionTileOwnerRoute } from '@/st
 // it from here; the canonical definition lives in @/store/session.
 export { sessionMatchesStoredId }
 import { sessionOwnerRouteFromRow, type SessionOwnerScope } from '@/store/session-request-router'
-import { reportBackendContract, reportInstallMethodWarning } from '@/store/updates'
 import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
@@ -113,7 +111,7 @@ import {
 } from './pending-turn-identity'
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { carryRowIdentity } from './row-identity'
-import { reconcileOwnerApprovalMode } from './runtime-owner'
+import { reportRuntimeInfoAppState } from './runtime-info-app-state'
 import { publishSessionUsage, runtimeInfoUsage } from './session-usage'
 import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
 export {
@@ -1974,23 +1972,6 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
   }
 }
 
-/** Session-independent side effects of one runtime info snapshot. */
-function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwnerScope): void {
-  if (info.stored_session_id) {
-    reconcileRuntimeInfoPending(info.stored_session_id, info)
-  }
-
-  // App/profile-level reporting is session-independent — a tile's runtime
-  // reports backend skew and credential warnings just as usefully.
-  reportBackendContract(info.desktop_contract, info.desktop_protocol)
-
-  reconcileOwnerApprovalMode(info, owner)
-
-  requestDesktopOnboardingForCredentialWarning(info.credential_warning)
-
-  reportInstallMethodWarning(info.install_warning)
-}
-
 export function applyRuntimeInfo(
   info: SessionRuntimeInfo | undefined,
   { foreground = true, owner, sessionId }: ApplyRuntimeInfoOptions = {}
@@ -2006,6 +1987,7 @@ export function applyRuntimeInfo(
   if (sessionId) {
     // Before publishing: the composer globals and the caller's spread both read this patch.
     fenceRuntimeSnapshotPatch(sessionState, $sessionStates.get()[sessionId], modelPickKey(sessionId, null, null))
+    applyBackgroundSummarySnapshot(sessionId, info)
   }
 
   if (info.branch !== undefined) {

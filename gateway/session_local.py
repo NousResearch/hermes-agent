@@ -744,6 +744,7 @@ def local_session_info(authority, ref):
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
             'profile_name': served_profile_name(authority.profile_id),
+            'background_summary_started_at': authority.background_summaries.get(ref.session_id),
             **({'cwd': policy.cwd} if policy else {}),
             # The backend this session's frozen terminal policy runs on, not the gateway's own: clients
             # gate host workspace features (Files, Git) on ``local``.

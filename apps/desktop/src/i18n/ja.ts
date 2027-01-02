@@ -3111,6 +3111,7 @@ export const jaOverrides = {
     previousTodos: (done, total) => `以前のタスク ${done}/${total}`,
     running: '実行中',
     tasksRunning: count => `${count} 件のタスクを実行中`,
+    backgroundSummary: '以前のメッセージをバックグラウンドで要約中',
     stop: '停止',
     dismiss: '閉じる',
     exit: code => `終了コード ${code}`,

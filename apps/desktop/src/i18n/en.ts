@@ -4013,6 +4013,7 @@ export const en: Translations = {
     previousTodos: (done, total) => `Previous tasks ${done}/${total}`,
     running: 'Running',
     tasksRunning: count => `${count} task${count === 1 ? '' : 's'} running`,
+    backgroundSummary: 'Summarizing earlier messages in the background',
     stop: 'Stop',
     dismiss: 'Dismiss',
     exit: code => `exit ${code}`,

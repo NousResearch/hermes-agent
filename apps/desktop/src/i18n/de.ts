@@ -4519,6 +4519,7 @@ export const deOverrides = {
     previousTodos: (done, total) => `Frühere Aufgaben ${done}/${total}`,
     running: 'Läuft',
     tasksRunning: count => (count === 1 ? '1 Aufgabe läuft' : `${count} Aufgaben laufen`),
+    backgroundSummary: 'Zusammenfassung früherer Nachrichten läuft im Hintergrund',
     stop: 'Stopp',
     dismiss: 'Verwerfen',
     exit: code => `exit ${code}`,

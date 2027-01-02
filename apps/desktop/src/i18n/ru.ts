@@ -3331,6 +3331,7 @@ export const ruOverrides = {
     previousTodos: (done, total) => `Прошлые задачи ${done}/${total}`,
     running: 'Выполняется',
     tasksRunning: count => `${count} ${RU_PLURAL(count, 'задача выполняется', 'задачи выполняются', 'задач выполняются')}`,
+    backgroundSummary: 'Краткое изложение предыдущих сообщений создаётся в фоне',
     stop: 'Стоп',
     dismiss: 'Скрыть',
     exit: code => `exit ${code}`,

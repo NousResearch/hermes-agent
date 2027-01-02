@@ -218,6 +218,31 @@ describe('StatusRule background-subagent indicator', () => {
     expect(textContent(element)).not.toContain('resumes when')
   })
 
+  it('says that earlier messages are compacted in the background, before the readouts on a full bar', () => {
+    const fullBar = {
+      ...baseProps,
+      bgCount: 1,
+      cwdLabel: '~/projects/repository',
+      liveSessionCount: 2,
+      sessionStartedAt: 1,
+      usage: { ...baseProps.usage, avg_latency_s: 2.5, avg_tps: 40, cache_hit_pct: 80, compressions: 1 }
+    }
+
+    for (const props of [baseProps, { ...baseProps, busy: true }, fullBar]) {
+      expect(textContent(StatusRule({ ...props, backgroundSummary: true }))).toContain('│ compacting')
+      expect(textContent(StatusRule(props))).not.toContain('compacting')
+    }
+
+    // 80 columns in a titled chat's live turn: the title yields, not the only sign of the summary.
+    const narrow = { ...baseProps, busy: true, cols: 80, sessionTitle: 'A long chat title of forty characters yes' }
+    expect(textContent(StatusRule({ ...narrow, backgroundSummary: true }))).toContain('│ compacting')
+    // No room at all: the model and the context are never crushed for it.
+    expect(textContent(StatusRule({ ...narrow, backgroundSummary: true, cols: 40 }))).not.toContain('│ compacting')
+
+    // The turn's own compaction already says the word.
+    expect(textContent(StatusRule({ ...baseProps, backgroundSummary: true, compacting: true }))).not.toContain('│ comp')
+  })
+
   it('drops the subagent segment before the bg segment on a narrow terminal', () => {
     // cols=44 is below the subagents breakpoint (92) but the bg breakpoint
     // (88) too — both gone. Assert the lower-priority subagent indicator is

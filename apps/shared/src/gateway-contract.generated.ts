@@ -562,6 +562,7 @@ export interface SessionLiveInfo {
   personality?: string
   running?: boolean
   turn_started_at?: number | null
+  background_summary_started_at?: number | null
   title?: string
   stored_session_id?: string
   desktop_contract?: number | string | null
@@ -4047,6 +4048,7 @@ export interface SessionCwdSetResult {
   personality?: string
   running?: boolean
   turn_started_at?: number | null
+  background_summary_started_at?: number | null
   title?: string
   stored_session_id?: string
   desktop_contract?: number | string | null
@@ -6102,6 +6104,7 @@ export interface CanonicalSnapshotInfo {
   started_at?: number | null
   last_active_at?: number | null
   turn_started_at?: number | null
+  background_summary_started_at?: number | null
   yolo?: boolean | null
   approval_mode?: string | null
   api_mode?: string | null

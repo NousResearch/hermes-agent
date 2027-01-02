@@ -19,12 +19,12 @@ from agent.session_activity import format_iteration_progress
 from bisect import bisect_left
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from functools import partial
 from gateway.config import Platform
 from gateway.run_compression_hold import (
     DetachedHygiene, compression_active_for_decision, confirmed_holder, detached_marker,
     hold_for_inflight_compression, note_turn_hold_observed, read_lock_bounded, register_detached_hygiene,
 )
+from gateway.hygiene_viewer_status import HygieneViewerStatus
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -56,25 +56,6 @@ def _attempt_committed(future, agent, session_id) -> bool:
         return False
     return (bool(getattr(agent, "_last_compaction_in_place", False))
             or getattr(agent, "session_id", session_id) != session_id)
-
-
-def _local_viewer_status(runner, source, kind: str, text: str) -> None:
-    """Publish a status of the detached compressor to a local (Desktop/TUI) session's viewers, as a live turn's
-    own compaction does. The compressor has no turn, so a compaction of minutes was invisible (#177891).
-    Only the compaction's start, heartbeat and end: a warning quotes the summary service's error.
-    Called from the compressor's worker thread; never fails it."""
-    from agent.compaction.conversation_compression import compaction_status_kind
-    kind = compaction_status_kind(kind, text)
-    if source.platform != Platform.LOCAL or kind not in ("compacting", "compacted"):
-        return
-    try:
-        from gateway.session_authorities import active_authority
-        authority = active_authority(runner)
-        live = authority.sessions.get(source.chat_id) if authority is not None else None
-        if live is not None:
-            live.event_stream.publish(source.chat_id, {"kind": kind, "text": str(text)}, event_type="status.update")
-    except Exception:
-        logger.debug("hygiene status to local viewer failed", exc_info=True)
 
 
 def _route(hs) -> tuple[str | None, str | None, str | None]:
@@ -914,7 +895,7 @@ class GatewayTurnHygieneMixin:
         _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(
             _hyg_model, _hyg_runtime, session_entry, source, session_key)
         attempt.agent = _hyg_agent
-        _hyg_agent.status_callback = partial(_local_viewer_status, self, source)
+        viewer = _hyg_agent.status_callback = HygieneViewerStatus(self, source)
         try:
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
@@ -960,11 +941,7 @@ class GatewayTurnHygieneMixin:
             # stop() close/checkpoint state.db under its late write (mirrors run_codex_hygiene_compaction).
             self._track_deferred_agent_worker(attempt.future, _hyg_agent)
 
-            def _hyg_local_end(_fut, _sid=session_entry.session_id):
-                # A committed attempt sent its own ``compacted``; one that ended without a commit sends nothing.
-                if not _attempt_committed(_fut, _hyg_agent, _sid):
-                    _local_viewer_status(self, source, "compacted", "ready")
-            attempt.future.add_done_callback(_hyg_local_end)
+            attempt.future.add_done_callback(viewer.worker_ended)
             attempt.wait_started = time.monotonic()
             try:
                 _compressed = await self._hmwa_hygiene_wait_for_summary(attempt, hs, session_entry)
@@ -984,6 +961,8 @@ class GatewayTurnHygieneMixin:
                 run_generation=run_generation,
             )
         finally:
+            if attempt.future is not None and not attempt.future.done():  # turn hold, timeout or Stop
+                viewer.release_turn(time.time() - (time.monotonic() - attempt.wait_started), attempt.commit_fence)
             # Evict the cached agent so the next turn rebuilds its system prompt.
             self._evict_cached_agent(session_key)
             if not attempt.cleanup_deferred:

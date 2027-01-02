@@ -191,6 +191,9 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     last_active_at: float | None = None
     # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
     turn_started_at: float | None = None
+    # Epoch seconds the summary now running in the background, beside the chat's turns, started; null while none
+    # runs, absent from an owner that predates it.
+    background_summary_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None

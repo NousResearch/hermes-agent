@@ -140,6 +140,9 @@ class SessionLiveInfo(OpenModel):
     personality: str = ""
     running: bool = False
     turn_started_at: float | None = None
+    # Epoch seconds the summary now running in the background, beside the chat's turns, started; null while none
+    # runs, absent from an owner that predates it.
+    background_summary_started_at: float | None = None
     title: str = ""
     stored_session_id: str = ""
     desktop_contract: int | str | None = None

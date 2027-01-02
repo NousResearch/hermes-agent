@@ -3967,6 +3967,7 @@ export const zhOverrides = {
     previousTodos: (done, total) => `以往任务 ${done}/${total}`,
     running: '运行中',
     tasksRunning: count => `${count} 个任务运行中`,
+    backgroundSummary: '正在后台总结较早的消息',
     stop: '停止',
     dismiss: '关闭',
     exit: code => `退出码 ${code}`,

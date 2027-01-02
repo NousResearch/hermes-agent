@@ -3455,6 +3455,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     running: string
     /** Simple layout: the one-line count of hidden background work (processes + subagents). */
     tasksRunning: (count: number) => string
+    /** A long chat's earlier messages are summarized while the chat goes on. */
+    backgroundSummary: string
     stop: string
     dismiss: string
     exit: (code: number) => string

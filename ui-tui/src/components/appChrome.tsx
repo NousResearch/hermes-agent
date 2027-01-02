@@ -510,6 +510,25 @@ interface PauseSegmentsProps {
   warmUntil?: null | number
 }
 
+/** One plain muted segment of the tail, or nothing when it has nothing to say or the budget is used up. */
+function tailSegment(active: boolean, text: string, t: Theme, fits: (width: number) => boolean): ReactNode {
+  return active && fits(stringWidth(' │ ') + stringWidth(text)) ? (
+    <Text color={t.color.muted} wrap="truncate-end">
+      {' │ '}
+      {text}
+    </Text>
+  ) : null
+}
+
+/** The background summary's segment, and the essentials' width with it: the title on the right yields to the only
+ *  sign of that work, the model and the context do not. */
+function reserveSummary(active: boolean, pinnedWidth: number, cols: number, t: Theme) {
+  const text = tr('status.compacting')
+  const summary = tailSegment(active, text, t, width => pinnedWidth + width <= cols)
+
+  return { essentialWidth: summary ? pinnedWidth + stringWidth(` │ ${text}`) : pinnedWidth, summary }
+}
+
 /** The two read-outs about the pause before your next message, each taking tail budget in turn (the
  *  caller's priority order): the idle clock since the last final response (hidden while busy, where the
  *  FaceTicker's elapsed tail covers the live turn, and before the first turn completes), then the prompt
@@ -606,6 +625,7 @@ export function StatusRule({
   cols,
   busy,
   compacting = false,
+  backgroundSummary,
   status,
   statusBarFields = null,
   statusColor,
@@ -682,7 +702,7 @@ export function StatusRule({
       ? noticeReserve
       : stringWidth(status)
 
-  const essentialWidth =
+  const pinnedWidth =
     stringWidth('─ ') +
     batteryWidth +
     slotWidth +
@@ -690,6 +710,7 @@ export function StatusRule({
     stringWidth(modelText) +
     (ctxLabel ? stringWidth(' │ ') + stringWidth(ctxLabel) : 0)
 
+  const { essentialWidth, summary } = reserveSummary(!!backgroundSummary && !compacting, pinnedWidth, cols, t)
   const rightLabel = sessionTitle && ok('title') ? ` ${sessionTitle} ` : cwdLabel
   const { leftWidth, rightWidth, separatorWidth } = statusRuleWidths(cols, rightLabel, essentialWidth)
 
@@ -746,7 +767,7 @@ export function StatusRule({
 
   const showVoice = segs.voice && ok('voice') && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
   const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
-  const showBg = segs.bg && ok('bg_tasks') && bgCount > 0 && fits(SEP + stringWidth(T.status.bgTasks(bgCount)))
+  const bgTasks = tailSegment(segs.bg && ok('bg_tasks') && bgCount > 0, T.status.bgTasks(bgCount), t, fits)
   const subagentCount = typeof usage.active_subagents === 'number' ? usage.active_subagents : 0
 
   const showSubagents =
@@ -908,12 +929,8 @@ export function StatusRule({
           </Text>
         ) : null}
         {showSessionCount ? sessionCountNode : null}
-        {showBg ? (
-          <Text color={t.color.muted} wrap="truncate-end">
-            {' │ '}
-            {T.status.bgTasks(bgCount)}
-          </Text>
-        ) : null}
+        {bgTasks}
+        {summary}
         {showSubagents ? (
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}⛓ {subagentCount}
@@ -1055,6 +1072,8 @@ interface StatusRuleProps {
   busy: boolean
   // Context compaction in progress — FaceTicker freezes on "compacting".
   compacting?: boolean
+  /** A summary that outlived its turn's wait runs on beside the chat. A turn's own compaction already says the word. */
+  backgroundSummary?: boolean
   cols: number
   cwdLabel: string
   model: string

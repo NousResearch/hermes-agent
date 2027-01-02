@@ -66,6 +66,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { once } from "node:events";
 import { patchSpectrumTs } from "./patch-spectrum-mixed-attachments.mjs";
+import { enableMessageHeartbeats } from "./message-heartbeats.mjs";
 import { chooseSendFormat } from "./send-format.mjs";
 import {
   classifyProbeRejection,
@@ -99,13 +100,8 @@ const STREAM_DEGRADED_RESTART_MS =
   Number(process.env.PHOTON_STREAM_DEGRADED_RESTART_MS) || 90 * 1000;
 const STREAM_INTERRUPTED_DEGRADE_COUNT =
   Number(process.env.PHOTON_STREAM_INTERRUPTED_DEGRADE_COUNT) || 3;
-// Zombie-stream (half-open gRPC) watchdog. The inbound iterator can hang
-// forever without erroring; we track when it last yielded and, once it has
-// been silent past this threshold, drive a cheap authenticated probe. Silence
-// alone NEVER degrades the stream (shared lines can be quiet for hours) and a
-// rejected probe is INCONCLUSIVE, never proof either way — degradation
-// requires silence past the threshold plus a probe-proven live channel.
-// A non-positive threshold disables the watchdog.
+// Silence threshold for the legacy fallback only. Preserve the existing
+// non-positive setting as the opt-out for both watchdog modes.
 const STREAM_SILENCE_PROBE_MS = (() => {
   const raw = Number(process.env.PHOTON_STREAM_SILENCE_PROBE_MS);
   return Number.isFinite(raw) ? raw : 10 * 60 * 1000;
@@ -115,6 +111,10 @@ const STREAM_PROBE_COOLDOWN_MS =
 const STREAM_PROBE_TIMEOUT_MS =
   Number(process.env.PHOTON_STREAM_PROBE_TIMEOUT_MS) || 10 * 1000;
 const STREAM_WATCHDOG_TICK_MS = 30 * 1000;
+// Photon sends heartbeats about every 30s. Allow three missed beats plus
+// slack, with a check every 5s so exit 75 does not add the old 90s delay.
+const MESSAGE_STALL_MS = 110 * 1000;
+const MESSAGE_WATCHDOG_TICK_MS = 5 * 1000;
 
 const streamHealth = {
   state: "starting",
@@ -125,6 +125,7 @@ const streamHealth = {
   issueCount: 0,
 };
 let streamRestartTimer = null;
+let messageHeartbeats;
 
 // Zombie-watchdog runtime state (see stream-staleness.mjs for the rules).
 const staleness = {
@@ -150,6 +151,12 @@ function stalenessSnapshot(now) {
         : null,
     lastProbeOutcome: staleness.lastProbeOutcome,
     zombieSuspected: staleness.zombieSuspected,
+    watchdogMode: STREAM_SILENCE_PROBE_MS <= 0 ? "disabled" :
+      messageHeartbeats ? "heartbeat" : "silence-probe",
+    heartbeatStallThresholdMs: messageHeartbeats ? MESSAGE_STALL_MS : null,
+    ...(messageHeartbeats?.snapshot() ?? {
+      heartbeatCount: 0, lastHeartbeatAt: null, activeMessageSubscriptions: 0,
+    }),
   };
 }
 
@@ -263,9 +270,9 @@ console.log = (...args) => {
 };
 
 // Upstream liveness probe (see `/probe` handler). A synthetic DM space id +
-// a unique-per-probe bogus message id drive a cheap unary read over the same
-// gRPC channel the inbound stream uses, so we can tell a live channel from a
-// half-open ("zombie") one. `space.get` is purely local in shared/dedicated
+// a unique-per-probe bogus message id drive a cheap unary read. This checks
+// the upstream service, not the messages subscription itself.
+// `space.get` is purely local in shared/dedicated
 // mode (no chat is created or messaged); only the message read hits the wire.
 const PROBE_SPACE_ID = process.env.PHOTON_PROBE_SPACE_ID || "any;-;+10000000000";
 
@@ -327,6 +334,15 @@ try {
       (e && e.stack ? e.stack : String(e))
   );
   process.exit(3);
+}
+
+if (STREAM_SILENCE_PROBE_MS > 0) {
+  try {
+    messageHeartbeats = enableMessageHeartbeats();
+  } catch (e) {
+    const reason = String(e?.message ?? e).split(/\r?\n/, 1)[0];
+    console.error(`photon-sidecar: message heartbeat hook unavailable; falling back to silence probes: ${reason}`);
+  }
 }
 
 const app = await Spectrum({
@@ -729,21 +745,7 @@ function inboundStreamErrorMessage(e) {
 })();
 
 // ---------------------------------------------------------------------------
-// Zombie-stream watchdog: detect a half-open gRPC stream the SDK can't see.
-//
-// The inbound iterator above can hang forever on a half-open socket — no
-// error, no end — so the re-subscribe loop never fires and classifyStreamLog
-// never sees a "[spectrum.stream]" line. We track the iterator's last yield
-// (noteInboundYield) and, once it has been silent past
-// STREAM_SILENCE_PROBE_MS, drive a cheap unary read (space.getMessage on a
-// synthetic id) over the same authenticated channel. Decision rules (see
-// stream-staleness.mjs):
-//   probe proves connectivity while the stream is silent -> the stream itself
-//     is the dead part -> markStreamDegraded -> existing exit-75 restart path.
-//   probe inconclusive (rejected/hung) -> do NOTHING: the network may just be
-//     down, and in that case the iterator eventually throws and the
-//     re-subscribe loop recovers on its own. Never restart on silence alone —
-//     shared lines can be legitimately quiet for hours.
+// Unary liveness probe: used by /probe and the legacy watchdog fallback only.
 
 async function probeUpstream() {
   if (typeof app?.stop !== "function") {
@@ -779,7 +781,7 @@ async function probeUpstream() {
 }
 
 let watchdogProbeInFlight = false;
-async function zombieWatchdogTick() {
+async function silenceProbeWatchdogTick() {
   if (watchdogProbeInFlight) return;
   const now = Date.now();
   const silentForMs = now - staleness.lastInboundAt;
@@ -804,7 +806,7 @@ async function zombieWatchdogTick() {
       console.error("photon-sidecar: " + reason);
       markStreamDegraded(reason);
     }
-    // Inconclusive: deliberately no action (see block comment above).
+    // Inconclusive: deliberately no action.
   } catch (e) {
     console.error(
       "photon-sidecar: zombie watchdog tick failed: " +
@@ -815,8 +817,22 @@ async function zombieWatchdogTick() {
   }
 }
 
+function messageWatchdogTick() {
+  const stalledForMs = messageHeartbeats.longestWaitMs();
+  if (stalledForMs < MESSAGE_STALL_MS || stopping || staleness.zombieSuspected) return;
+  staleness.zombieSuspected = true;
+  const reason = `message subscription stalled: no frame for ${Math.floor(stalledForMs)}ms`;
+  console.error(`photon-sidecar: ${reason}`);
+  // Keep the existing no-process-exit override. The normal 90s degraded
+  // delay is already covered by the message RPC's own stall deadline.
+  if (STREAM_DEGRADED_RESTART_MS > 0) process.exit(75);
+  markStreamDegraded(reason);
+}
+
 if (STREAM_SILENCE_PROBE_MS > 0) {
-  const watchdogTimer = setInterval(zombieWatchdogTick, STREAM_WATCHDOG_TICK_MS);
+  const watchdogTimer = messageHeartbeats
+    ? setInterval(messageWatchdogTick, MESSAGE_WATCHDOG_TICK_MS)
+    : setInterval(silenceProbeWatchdogTick, STREAM_WATCHDOG_TICK_MS);
   watchdogTimer.unref();
 }
 
@@ -1038,8 +1054,7 @@ const server = http.createServer(async (req, res) => {
       return ok(res, { stream: streamHealthSnapshot() });
     }
     if (req.url === "/probe") {
-      // Upstream liveness probe. Drives a cheap unary read over the SAME gRPC
-      // channel the inbound stream uses. STRICT semantics: only a completed
+      // Upstream liveness probe. Drives a cheap unary read. Only a completed
       // round-trip (resolution, or a not-found rejection for our synthetic
       // id) counts as alive; any other rejection or a timeout is
       // INCONCLUSIVE — never reported as alive.

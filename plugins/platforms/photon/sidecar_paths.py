@@ -32,6 +32,7 @@ _MIRROR_FILES = (
     "patch-spectrum-mixed-attachments.mjs",
     "send-format.mjs",
     "stream-staleness.mjs",
+    "message-heartbeats.mjs",
     ".npmrc",
 )
 # Tests monkeypatch these module globals directly; the accessors honor a non-None value.

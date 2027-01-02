@@ -801,3 +801,38 @@ def test_a_recursive_tool_keeps_parameters_named_like_schema_keywords_through_bo
         "type": {"type": "string"}, "format": {"type": "string", "enum": ["pdf", "csv"]},
         "pattern": {"type": "string"}, "$ref": {"type": "string"}, "tree": {"$ref": "#/$defs/n"},
         "opts": {"type": "object", "default": {"$ref": "#", "format": "x"}}}
+
+
+def test_freeform_object_param_stays_open_for_the_model():
+    """#153097 / #96734: a free-form object parameter keeps ``properties: {}`` for llama.cpp
+    and gains ``additionalProperties: true``, so models don't read it as "no fields" and
+    send ``{}``. An explicit ``additionalProperties`` (closed or typed) is left alone."""
+    params = sanitize_tool_schemas([_tool("t", {"type": "object", "properties": {
+        "findings": {"type": "object", "description": "keys: title, tags"},
+        "maybe": {"type": ["object", "null"]},
+        "sealed": {"type": "object", "additionalProperties": False},
+        "typed": {"type": "object", "additionalProperties": {"type": "string"}},
+    }})])[0]["function"]["parameters"]["properties"]
+    for name in ("findings", "maybe"):
+        assert params[name]["properties"] == {}
+        assert params[name]["additionalProperties"] is True, name
+    assert params["sealed"]["additionalProperties"] is False
+    assert params["typed"]["additionalProperties"] == {"type": "string"}
+
+
+def test_mcp_freeform_param_stays_open_and_shaped_objects_are_not_reopened():
+    """MCP schemas get ``properties: {}`` before this sanitizer runs, so they are marked there too. An
+    object its author shaped or closed without a direct ``properties`` map must not accept extra keys."""
+    from tools.mcp.schema import _normalize_mcp_input_schema
+    source = {"type": "object", "$defs": {"Shape": {"type": "object", "properties": {"b": {"type": "integer"}}}},
+              "properties": {
+                  "filters": {"type": "object", "description": "free-form filter dict"},
+                  "maybe": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                  "none": {"type": "object", "properties": {}},
+                  "closed": {"type": "object", "allOf": [{"properties": {"a": {"type": "string"}}}],
+                             "unevaluatedProperties": False},
+                  "ref": {"type": "object", "$ref": "#/$defs/Shape"}}}
+    normalized = _normalize_mcp_input_schema(copy.deepcopy(source))
+    props = sanitize_tool_schemas([_tool("mcp__srv__t", normalized)])[0]["function"]["parameters"]["properties"]
+    assert {name for name, schema in props.items() if "additionalProperties" in schema} == {"filters", "maybe"}
+    assert props["filters"]["additionalProperties"] is True and props["filters"]["properties"] == {}

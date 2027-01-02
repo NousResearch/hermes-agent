@@ -64,6 +64,7 @@ _REAL_PROFILE_EXTRA_FLAGS = ("--disable-hang-monitor", "--disable-popup-blocking
 _MIN_SURVIVING_COOKIE_SHARE = 0.1
 _CHROME_EPOCH_OFFSET_S = 11644473600  # Chromium stores cookie times in microseconds since 1601-01-01
 _JAR_QUERY_TIMEOUT_S = 10.0
+_COPIED_COOKIES_FILE = ".hermes-copied-cookies"  # the cookie count the copy started with, for a later attach
 
 
 def real_profile_fallback_note(err: str) -> str:
@@ -285,27 +286,50 @@ def _launch(browser_name: str, source: str) -> tuple[Optional[str], Optional[str
     except OSError as exc:
         return None, f"{_RP}{_unknown_copy_error(exc)}"
 
+    def forget_cookie_count() -> None:
+        try:
+            Path(copy_dir, _COPIED_COOKIES_FILE).unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("real-profile: could not remove the saved cookie count in %s: %s", copy_dir, exc)
+
     def overlay() -> Optional[str]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
         # step on the copy dir: never beside another process's copy, never under a live copy-browser (maybe
         # from an earlier Hermes process; the launcher ATTACHES to that one instead).
+        forget_cookie_count()  # an earlier copy's count must not outlive it if saving the new one fails
         copied, err = snapshot_real_profile(browser_name, choice=(browser_name, source), dst=copy_dir)
         if err or not copied:
             snapshot_failure.append(_snapshot_error(err))
             return snapshot_failure[0]
         copied_cookies.append(_snapshot_cookie_rows(copied))
+        # Saved beside the copy: a later process attaching to its browser has no other record of the count
+        # (the source profile is locked on Windows while the browser is open).
+        with contextlib.suppress(OSError):
+            Path(copy_dir, _COPIED_COOKIES_FILE).write_text(str(copied_cookies[0]), encoding="utf-8")
         return None
+
+    def saved_cookie_count() -> int:
+        if copied_cookies:
+            return copied_cookies[0]
+        try:
+            return int(Path(copy_dir, _COPIED_COOKIES_FILE).read_text(encoding="utf-8-sig").strip())
+        except (OSError, ValueError):
+            return 0
 
     def jar_survived(launched) -> Optional[str]:
         # Inside the launcher's step too: another process must not attach to a copy that lost its cookies.
-        if not copied_cookies or not copied_cookies[0]:
+        expected = saved_cookie_count()
+        if not expected:
             return None
         live = _live_cookie_count(launched.cdp_url)
-        if live is None or live >= copied_cookies[0] * _MIN_SURVIVING_COOKIE_SHARE:
+        if live is None:  # unanswered: the saved count stays, so the next attach checks again
+            return None
+        if live >= expected * _MIN_SURVIVING_COOKIE_SHARE:
+            forget_cookie_count()  # Chrome purges only at startup: cookies lost after this are the user's doing
             return None
         logger.warning("real-profile: %s deleted the snapshot's cookies at startup (%d of %d left)",
-                       browser_name, live, copied_cookies[0])
-        snapshot_failure.append(_purged_copy_error(browser_name, copy_dir, copied_cookies[0], live))
+                       browser_name, live, expected)
+        snapshot_failure.append(_purged_copy_error(browser_name, copy_dir, expected, live))
         return snapshot_failure[0]
 
     ensure_screen_for_headed_chromium()

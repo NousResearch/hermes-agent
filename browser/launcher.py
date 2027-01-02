@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -706,9 +706,30 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, v
                     _discard_fresh_launch(key, launched)
                     return None, refused
             return launched, err
+        if verify is not None:
+            try:
+                refused = verify(attached)
+            except BaseException:  # re-raised: an interrupted verify must not leave this hold behind
+                _release_attached(attached, stop=False)
+                raise
+            if refused:
+                _release_attached(attached, stop=True)
+                return None, refused
         with _lock:  # registered under the lock too: another key's stop must see this key as its heir
             _browsers[key] = attached
     return attached, None
+
+
+def _release_attached(browser: LaunchedBrowser, *, stop: bool) -> None:
+    """Let go of an attached ``browser`` that was never registered, inside the records lock :func:`_start_shared`
+    holds (``stop_browser`` would take it again). It is stopped only by its last holder (:func:`_last_holder_out`);
+    another process's, a foreign or a human's browser is left running."""
+    record = _record_path(browser)
+    if record is None or _heir_key(browser) is not None:  # no hold of ours on record, or another key keeps it
+        return
+    if _last_holder_out(record, browser) and stop:
+        _terminate(browser.pid, browser.start_time, None)
+        record.unlink(missing_ok=True)
 
 
 def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir: Optional[str] = None,
@@ -727,8 +748,8 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     right before a fresh launch, inside the same cross-process step, never when attaching: a profile copy
     written there can neither race another process's copy nor land under a browser that just came up; a
     message it returns is the launch's error, as is. ``verify`` (a persistent dir only) checks a fresh launch
-    in that same step, before another process can attach; a message it returns stops that browser and is the
-    launch's error."""
+    or an attached browser in that same step, before another process can attach; a message it returns is the
+    launch's error, and stops that browser unless another Hermes process holds it (or Hermes did not start it)."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from hermes_constants import hermes_home_key
     if (refused := run_elsewhere_refusal()) is not None:  # that backend writes browser.executable_path
@@ -822,11 +843,23 @@ def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:
 def _abandon_launch(proc: subprocess.Popen, starting: LaunchedBrowser) -> None:
     with _lock:
         _launching.pop(proc.pid, None)
-    if proc.poll() is None:  # one that already exited is reaped by poll(); its pid is no longer ours
+    exited = proc.poll() is not None  # reaped by poll(); its pid is no longer ours
+    if not exited:
         _terminate(proc.pid, starting.start_time, proc)
     _remove_record(starting)
     if starting.ephemeral:
         shutil.rmtree(starting.user_data_dir, ignore_errors=True)
+    elif exited:
+        _record_survivor(starting)
+
+
+def _record_survivor(starting: LaunchedBrowser) -> None:
+    """Record the browser an exited launch left running on its shared profile under another pid, so its last
+    holder can still stop it. One that started before the launch, or cannot be dated, is not ours to record."""
+    pid = _pid_naming_dir(starting.user_data_dir)
+    start_time = _start_time(pid) if pid is not None else None
+    if start_time is not None and starting.start_time is not None and start_time >= starting.start_time:
+        _write_record(replace(starting, pid=pid, start_time=start_time))
 
 
 # ── Lookup / stop ────────────────────────────────────────────────────────────────────────────────────

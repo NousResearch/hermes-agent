@@ -918,12 +918,15 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
     // `hermes update` themselves. Land on a dedicated manual state so the
     // overlay shows the command + copy button instead of a dead retry loop.
     if (result?.manual) {
+      // A packaged app has no terminal update, so it gets no command to copy.
+      const command = result.command ?? (result.bundled ? null : 'hermes update')
+
       $updateApply.set({
         ...IDLE,
         applying: false,
         stage: 'manual',
-        message: result.message ?? result.command ?? 'hermes update',
-        command: result.command ?? 'hermes update'
+        message: result.message ?? command ?? translateNow('updates.unsupportedMessage'),
+        command
       })
 
       return result

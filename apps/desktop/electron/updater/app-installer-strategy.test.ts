@@ -591,6 +591,44 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
   })
 })
 
+it('installs the pre-staged MSIX when the package check stops naming its source before apply', async (): Promise<void> => {
+  let sourceKnown = true
+  let registeredHandoff: unknown
+  const events: string[] = []
+
+  const { deps, calls } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    feedBaseUrl: '',
+    checkPackage: async () =>
+      sourceKnown
+        ? { available: true, sourceUri: 'https://registered.example/channel.appinstaller' }
+        : { available: null, error: 'availability unknown: UNKNOWN' },
+    emitUpdateProgress: event => void events.push(event.stage),
+    stagePackage: async () => ({
+      stagedFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+      version: '26.1201.2.4413'
+    }),
+    registerPendingRelaunch: async (_from, handoff) => {
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+
+  sourceKnown = false
+  const result = await strategy.apply()
+  expect(result).toMatchObject({ ok: true, manual: false, handedOff: true })
+  expect(events).not.toContain('manual')
+  expect(calls).toContain('quit')
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'update.appinstaller'
+  })
+})
+
 describe('work that starts while the update downloads', () => {
   const chat = { kind: 'chat', title: 'Long report' }
   let now = 0

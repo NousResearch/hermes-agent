@@ -156,7 +156,10 @@ function OverlayBody({
   }
 
   if (phase === 'manual') {
-    return <ManualView command={apply.command ?? null} isBackend={isBackend} message={apply.message} onDone={onClose} />
+    // A packaged app updates through Windows, so a manual stage there is a refusal, not a terminal step.
+    const refused = isBackend || (!apply.command && status?.mechanism === 'app-installer')
+
+    return <ManualView command={apply.command ?? null} isBackend={refused} message={apply.message} onDone={onClose} />
   }
 
   if (phase === 'guiSkew') {

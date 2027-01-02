@@ -1309,9 +1309,9 @@ export interface DesktopUpdateApplyResult {
   error?: string
   message?: string
 
-  /** True when no staged updater exists (CLI install) and the user should run
-   *  `hermes update` themselves. `command` is the exact line to run. */
+  /** The user finishes the update by hand: `command` is the line to run; `bundled` is a packaged app with none. */
   manual?: boolean
+  bundled?: boolean
   command?: string
   hermesRoot?: string
   /** True when the backend was updated but the GUI couldn't be relaunched in

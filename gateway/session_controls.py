@@ -326,6 +326,7 @@ _HANDLER_MODULES = (
     'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
     'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
     'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
+    'mcp_apps',
 )
 
 
@@ -548,6 +549,8 @@ class AuthorityConnection:
         handlers.update(inbox_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
         handlers.update(worktree_handlers(self))
+        from gateway.session_mcp_apps import handlers as mcp_app_handlers
+        handlers.update(mcp_app_handlers(self))
         return handlers
 
     async def dispatch(self, request):

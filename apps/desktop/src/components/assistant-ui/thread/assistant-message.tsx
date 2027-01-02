@@ -95,6 +95,7 @@ import {
 } from '@/lib/icons'
 import { extractPreviewTargets } from '@/lib/preview-targets'
 import { markAssistantIdSpoken } from '@/lib/spoken-reply'
+import { hasMcpApp } from '@/lib/tool-render-class'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
@@ -236,12 +237,15 @@ const InterAgentCollapsedNotice: FC<{ sender: string }> = ({ sender }) => (
  * vary: settling is now a prop change React applies in place.
  */
 const InterAgentAssistantMessage: FC<AssistantMessageProps & { sender: string }> = ({ sender, ...props }) => {
-  const isRunning = useAuiState(s => s.message.status?.type === 'running')
+  // Switching to the notice would move the parts under <details> and reload the frame.
+  const keepOpen = useAuiState(
+    s => s.message.status?.type === 'running' || s.message.content.some(part => part.type === 'tool-call' && hasMcpApp(part))
+  )
 
   return (
     <AssistantMessageBody
       {...props}
-      collapsedNotice={isRunning ? null : <InterAgentCollapsedNotice sender={sender} />}
+      collapsedNotice={keepOpen ? null : <InterAgentCollapsedNotice sender={sender} />}
     />
   )
 }

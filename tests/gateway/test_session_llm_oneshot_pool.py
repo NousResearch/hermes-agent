@@ -230,6 +230,25 @@ def test_the_call_runs_in_the_handlers_context_and_its_result_is_checked_before_
     assert 'violates its contract' in frames['checked']['error']['message']
 
 
+def test_a_refusal_keeps_its_own_code_and_a_waiting_call_does_not_hold_the_next_request():
+    """An MCP App's tool call waits for an approval that arrives on the same socket."""
+    from gateway.session_mcp_apps import McpAppRefusal
+    answered = threading.Event()
+
+    def waits():
+        assert answered.wait(10)
+        raise McpAppRefusal(5034, 'Denied')
+
+    async def scenario():
+        connection = _connection(SimpleNamespace())
+        oneshot.DeferredReply(waits).start(connection, 'app')
+        answered.set()  # reached at once: ``start`` did not wait for the call
+        await async_wait_until(lambda: connection.transport.frames)
+        return connection.transport.frames[0]['error']
+    error = asyncio.run(scenario())
+    assert (error['code'], error['message']) == (5034, 'Denied')
+
+
 def test_a_worker_that_cannot_start_gives_its_slot_back(monkeypatch):
     """Thread exhaustion at spawn: the call fails with the start error, and its admission and the
     worker count go back, so the owner does not answer ``oneshot_busy`` for good after 16 of them."""

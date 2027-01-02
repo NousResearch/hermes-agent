@@ -51,7 +51,7 @@ import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } f
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { parseExactJson } from '@/lib/json-precision'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
-import { toolResultRecord } from '@/lib/tool-result-metadata'
+import { toolResultRecord, type ToolResultSource } from '@/lib/tool-result-metadata'
 import { toolInputEntries, type ToolInputEntry, toolPrimaryTarget, toolServiceSubject } from '@/lib/tool-service-logo'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
@@ -104,6 +104,7 @@ import {
   type ToolView
 } from './fallback-model'
 import { MAX_TOOL_RENDER_CHARS } from './fallback-model/format'
+import { McpAppSlot } from './mcp-app-card'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import { ToolRunTrail } from './run-trail'
 import {
@@ -961,6 +962,7 @@ function ToolEntry({ part }: ToolEntryProps) {
           view={view}
         />
       </ToolDrawerBody>
+      <McpAppSlot mcpApp={toolResultMetadata?.mcp_app} pending={isPending} />
     </div>
   )
 }
@@ -1825,12 +1827,8 @@ function ToolRunFrame({
 // not the receipt text, in the selector key.
 const KEEP_KEY_SUFFIX = '\u0001keep'
 
-function toolGroupKey(part: {
-  args: ToolCallMessagePartProps['args']
-  result?: ToolCallMessagePartProps['result']
-  toolName: string
-}): string {
-  const { args, result, toolName } = part
+function toolGroupKey(part: Pick<ToolCallMessagePartProps, 'args' | 'toolName'> & ToolResultSource): string {
+  const { args, result, toolName, toolResultMetadata } = part
   const card =
     connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
       ? CONNECTION_CARD_KEY
@@ -1838,7 +1836,7 @@ function toolGroupKey(part: {
         ? SET_THEME_TOOL
         : toolName
 
-  return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
+  return keepsWhenWorkFolded({ result, toolName: card, toolResultMetadata }) ? `${card}${KEEP_KEY_SUFFIX}` : card
 }
 
 function toolGroupPart(key: string): { keep: boolean; toolName: string } {

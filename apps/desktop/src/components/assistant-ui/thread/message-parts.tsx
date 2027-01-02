@@ -42,7 +42,7 @@ import { mcpTargets, toolLabels } from '@/lib/connector-tools'
 import { generatedImageFromResult } from '@/lib/generated-images'
 import { hasReadableReasoning, reasoningDisplayText } from '@/lib/reasoning-blocks'
 import { isTodoToolName } from '@/lib/todos'
-import { type CardToolName, isCardTool, isCardToolName } from '@/lib/tool-render-class'
+import { type CardToolName, hasMcpApp, isCardTool, isCardToolName } from '@/lib/tool-render-class'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { onboardingChatStore } from '@/store/onboarding-session'
@@ -195,14 +195,14 @@ const ChainToolFallback: FC<TimelineToolCallProps> = props => {
     return <ThemeToolPart {...props} />
   }
 
-  if (toolLabels(props.args).length > 0) {
+  if (!hasMcpApp(props) && toolLabels(props.args).length > 0) {
     return <ConnectorExecution {...props} />
   }
 
   // The tool feed (reads, searches, commands) follows display.tool_progress,
   // never show_reasoning. Cards, approvals, and failed calls the user must act
   // on remain regardless.
-  if (!showToolActivity && !failedCallNeedsUser(props) && !isCardTool(props.toolName)) {
+  if (!showToolActivity && !hasMcpApp(props) && !failedCallNeedsUser(props) && !isCardTool(props.toolName)) {
     return null
   }
 

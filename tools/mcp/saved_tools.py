@@ -5,6 +5,7 @@ import logging
 import threading
 from typing import Any, Callable, Iterable
 
+from tools.mcp import app_host as _app_host
 from tools.mcp import schema as _schema
 from tools.mcp.models import get_runtime_store, mcp_field
 
@@ -52,6 +53,7 @@ def write_schema_cache(name: str, server: Any, config: dict, should_register: Ca
                 "name": t.name, "description": t.description or "",
                 "inputSchema": schema_obj if isinstance(schema_obj, dict) else {},
                 "annotations": {"readOnlyHint": _registration._annotation_read_only_hint(t)},
+                **({"ui": ui} if (ui := _app_host.tool_ui(t)) else {}),  # a saved list hides app-only tools too
             })
         utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
                            for e in _registration._select_utility_schemas(name, server, config)]

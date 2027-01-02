@@ -623,6 +623,7 @@
     "assistant.tool.inputTruncated",
     "assistant.tool.loadFullOutputFailed",
     "assistant.tool.loadingFullOutput",
+    "assistant.tool.mcpAppUnavailable",
     "assistant.tool.memoryWriteNoted",
     "assistant.tool.nativeTitles.delegate_task.done",
     "assistant.tool.nativeTitles.delegate_task.pending",

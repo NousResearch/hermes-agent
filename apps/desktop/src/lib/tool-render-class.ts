@@ -1,4 +1,5 @@
 import { connectorText, recordOf } from './connector-tools'
+import type { ToolResultSource } from './tool-result-metadata'
 
 /**
  * Which surface a tool call renders as.
@@ -65,6 +66,11 @@ const VISIBLE_WHEN_WORK_FOLDED = new Set<string>(['image_generate', 'manage_cata
 // task list, never again beside the answer.
 const WORK_SUMMARY_ONLY_TOOLS: Record<string, true> = { delegate_task: true }
 
+// An MCP server can attach a view to any call. Its name alone cannot identify a card.
+export function hasMcpApp(part: ToolResultSource): boolean {
+  return Boolean(part.toolResultMetadata?.mcp_app)
+}
+
 /**
  * Whether a card stays outside a finished turn's folded work.
  *
@@ -73,8 +79,12 @@ const WORK_SUMMARY_ONLY_TOOLS: Record<string, true> = { delegate_task: true }
  * history. Once it settles it is the work the summary names, so it folds with
  * everything else.
  */
-export function keepsWhenWorkFolded(part: { result?: unknown; toolName: string }): boolean {
-  const { result, toolName } = part
+export function keepsWhenWorkFolded(part: ToolResultSource & { toolName?: string }): boolean {
+  const { result, toolName = '' } = part
+
+  if (hasMcpApp(part)) {
+    return true
+  }
 
   if (WORK_SUMMARY_ONLY_TOOLS[toolName] === true) {
     return false

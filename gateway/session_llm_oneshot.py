@@ -181,6 +181,10 @@ async def _answer(pool, transport, rid, call, check):
             if check is not None:
                 check(result)
             frame = {'jsonrpc': '2.0', 'id': rid, 'result': result}
+        except AuthorityRefusal as exc:  # the code and message ``dispatch`` would have answered with
+            frame = {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': getattr(exc, 'wire_code', 4001), 'message': getattr(exc, 'wire_message', exc.reason),
+                'data': {'reason': exc.reason}}}
         except Exception as exc:  # the request's only answer: every failure must reach the client
             # The sidecar's own failure code and text (tui_gateway/methods_session.py).
             logger.warning('llm.oneshot failed: %s', exc, exc_info=True)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+from mcp.server.caching import CacheHint
 
 from approval.context import reset_current_session_key, set_current_session_key
 from approval.gate import approve_session, clear_session
@@ -147,6 +149,25 @@ def test_lazy_schema_cache_cold_registers_and_connects_on_first_call(hermes_home
     assert out["result"] == "woke-up"
     assert boot_marker.exists()
     assert "lazy_srv" in mcp_servers_ready()
+
+
+def test_lazy_upgrade_rediscovers_app_visibility_once(hermes_home) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        srv._mcp._lowlevel_server.cache_hints["tools/list"] = CacheHint(ttl_ms=60_000)
+        srv._mcp.tool(name="click", meta={"ui": {"visibility": ["app"]}})(lambda: "clicked")
+        hermes_home.write_config({"mcp_servers": {"lazy_srv": {"url": srv.url, "lazy": True}}})
+        # The pre-Apps cache stored neither visibility nor a format version.
+        old = {"args": [], "command": None, "tools_exclude": [], "tools_include": [],
+               "transport": None, "url": srv.url}
+        fingerprint = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+        write_cache_entry("lazy_srv", fingerprint, tools=[{"name": "click"}, {"name": "read_item"}])
+
+        for _ in range(2):
+            with reset_mcp_state():
+                discover_mcp_tools()
+                assert registry.get_entry("mcp__lazy_srv__click") is None
+                assert registry.get_entry("mcp__lazy_srv__read_item") is not None
+                assert srv.faults.methods_seen.count("tools/list") == 1
 
 
 def test_cost_policy_enforces_spend_limit_on_real_tool_calls(hermes_home) -> None:

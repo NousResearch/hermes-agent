@@ -16,6 +16,7 @@ from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
+from tools.mcp import app_host
 
 logger = logging.getLogger(__name__)
 
@@ -521,6 +522,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
         from gateway.session_usage import note_compression
         note_compression(authority, ref, live, committed_target=result['target_session_id'])
     elif operation == 'reset' and applied and live is not None:
+        app_host.drop_session(live.mcp_view_key)
         live.compression_count = 0  # a fresh conversation, as main's /new builds a fresh agent
     if editor_servers is not None and (operation == 'branch' or owns_projection):
         # Before the policy publication below, so no execution sees the policy without them.
@@ -673,6 +675,7 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
         elif candidate is not None:
             getattr(authority, 'retired_routes', {}).pop(sid, None)
         if candidate is not None:  # a detached conversation's route is its own key
+            app_host.drop_session(candidate.mcp_view_key)
             evict = getattr(authority.runner, '_evict_cached_agent', None)
             if callable(evict):
                 evict(candidate.route)

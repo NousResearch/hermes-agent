@@ -6,7 +6,7 @@ import { firstStringField, normalize } from '@/lib/text'
 import { isTodoToolName, parseTodos } from '@/lib/todos'
 import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { isCardToolName } from '@/lib/tool-render-class'
-import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import { mcpAppRef, type ToolResultMetadata } from '@/lib/tool-result-metadata'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
@@ -328,9 +328,16 @@ function toolResultMetadata(
     ...(payload?.message !== undefined ? { message: payload.message } : {}),
     ...(payload?.preview !== undefined ? { preview: payload.preview } : {}),
     ...(payload?.duration_s !== undefined ? { duration_s: payload.duration_s } : {}),
+    ...withMcpApp(payload),
     ...carryTodos(payload, prevResult, prevArgs),
     ...(payload?.error !== undefined ? { error: payload.error } : {})
   }
+}
+
+function withMcpApp(payload: GatewayEventPayload | undefined): Pick<ToolResultMetadata, 'mcp_app'> {
+  const ref = mcpAppRef(payload?.mcp_app)
+
+  return ref ? { mcp_app: ref } : {}
 }
 
 function completeOpenStreamParts(parts: ChatMessagePart[], completedAt: number): ChatMessagePart[] {

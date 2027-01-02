@@ -18,6 +18,7 @@ import { connectorTitle } from '@/lib/connector-tools'
 import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
+import type { ToolResultSource } from '@/lib/tool-result-metadata'
 import {
   externalServiceIdentity,
   formatIntegrationRunHeadline,
@@ -338,16 +339,14 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   }
 }
 
-interface WorkPart {
+interface WorkPart extends ToolResultSource {
   args?: unknown
   completedAt?: number
   isError?: boolean
-  result?: unknown
   text?: unknown
   timestamp?: number
   toolCallId?: string
   toolName?: string
-  toolResultMetadata?: { duration_s?: unknown }
   type: string
 }
 
@@ -516,7 +515,6 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
 
 const isProse = (part: WorkPart) => part.type === 'text' && typeof part.text === 'string' && part.text.trim() !== ''
 const isDrawnCall = (part: WorkPart) => part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
-const isKeptCard = (part: WorkPart) => keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })
 const isReadableThought = (part: WorkPart) =>
   part.type === 'reasoning' && typeof part.text === 'string' && hasReadableReasoning(part.text)
 
@@ -546,7 +544,7 @@ function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
     const span = spans.at(-1)!
     const call = isDrawnCall(part)
 
-    if (isProse(part) || (call && isKeptCard(part))) {
+    if (isProse(part) || (call && keepsWhenWorkFolded(part))) {
       const next = spanFrom(index + 1)
 
       if (!call) {
@@ -628,7 +626,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
       lastWorkBeforeTextIndex = lastWorkIndex
     }
 
-    if (drawnCall && !isKeptCard(part)) {
+    if (drawnCall && !keepsWhenWorkFolded(part)) {
       tools += 1
       actions.push(turnWorkAction(id, index, part))
     }
@@ -775,7 +773,7 @@ export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
       part.type === 'text'
         ? part.text.trim() === '' || noteFolded(fold, id, index)
         : part.type === 'tool-call'
-          ? !keepsWhenWorkFolded({ result: part.result, toolName: part.toolName }) &&
+          ? !keepsWhenWorkFolded(part) &&
             (isSilentTool(part.toolName) || partFolded(fold, id, index))
           : beforeLastWork || partFolded(fold, id, index)
     )

@@ -5923,6 +5923,7 @@ export const esOverrides = {
       statusRecovered: 'Recuperado',
       statusDone: 'Listo',
       resultUnavailable: 'Resultado no disponible',
+      mcpAppUnavailable: 'Esta vista de la app no se puede mostrar aquí; el resultado de texto de arriba es lo que vio el modelo.',
       resultInterrupted: 'Interrumpido',
       connectorOutcome: {
         unknown: 'Resultado desconocido',

@@ -1,8 +1,10 @@
 import type { ThreadMessage } from '@assistant-ui/react'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $activeSessionId } from '@/store/session'
+import * as gateway from '@/store/gateway'
+import { $activeSessionId, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
@@ -145,9 +147,46 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $activeSessionId.set(null)
+  $showToolActivity.set(true)
+  _resetSessionOwnerHintsForTests()
+  vi.restoreAllMocks()
 })
 
 describe('a finished turn keeps the order it happened in', () => {
+  it.each([
+    { prompt: 'Show the board', activity: true },
+    { prompt: 'Message from 🤖 Hermes (@hermes): Show the board', activity: false }
+  ])('keeps the same MCP App frame when the reply settles (tool activity: $activity)', async ({ prompt, activity }) => {
+    $showToolActivity.set(activity)
+    setSessionOwnerHint('sess-in-place', { connectionId: 'local', profile: 'default' })
+    const request = vi.spyOn(gateway, 'requestGatewayForAgent').mockResolvedValue({ status: 'result', html: '<p>Board</p>' })
+    const app = {
+      ...part('call', 1),
+      toolName: 'mcp__demo__show',
+      args: {},
+      argsText: '{}',
+      result: 'Board',
+      toolResultMetadata: { mcp_app: { view_token: 'board', resource_uri: 'ui://demo/board' } }
+    }
+    const work = [part('call', 0), app]
+    const reply = (message: ThreadMessage) => (
+      <ThreadRuntime messages={[userMessage('u', prompt), message]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+    const { container, findByText, rerender } = render(reply({ ...bubble('a', work), status: { type: 'running' } }))
+    const frame = () => container.querySelector('[data-slot="mcp-app-frame"]')
+
+    await waitFor(() => expect(frame()).toBeTruthy())
+    const original = frame()
+    const stored = { ...app, args: { hermes_tool_labels: [{ app: 'Demo', text: 'Board' }] } }
+    rerender(reply(bubble('a', [work[0], stored, part('note', 2)])))
+    await findByText('Note 2.')
+    expect(frame()).toBe(original)
+    expect(original?.closest('details:not([open])')).toBeNull()
+    expect(request.mock.calls.filter(([, , method]) => method === 'mcp.app.view')).toHaveLength(1)
+  })
+
   it.each([
     ['one stored bubble', stored],
     ['a bubble per note', bubblePerNote],

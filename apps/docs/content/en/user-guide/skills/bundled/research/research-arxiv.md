@@ -16,7 +16,7 @@ Search arXiv papers by keyword, author, category, or ID.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/research/arxiv` |
-| Version | `1.0.0` |
+| Version | `1.0.1` |
 | Author | Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -44,7 +44,7 @@ Search and retrieve academic papers from arXiv via their free REST API. No API k
 
 ## Searching Papers
 
-The API returns Atom XML. Parse with `grep`/`sed` or pipe through `python` for clean output.
+The API returns Atom XML. Save the response to a file first, then parse it with `python` — don't pipe network output straight into an interpreter.
 
 ### Basic search
 
@@ -55,10 +55,11 @@ curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+
 ### Clean output (parse XML to readable format)
 
 ```bash
-curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+learning&max_results=5&sortBy=submittedDate&sortOrder=descending" | python -c "
-import sys, xml.etree.ElementTree as ET
+python scripts/fetch_and_parse.py "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+learning&max_results=5&sortBy=submittedDate&sortOrder=descending" -- python -c "
+import xml.etree.ElementTree as ET
+import sys
 ns = {'a': 'http://www.w3.org/2005/Atom'}
-root = ET.parse(sys.stdin).getroot()
+root = ET.parse(sys.argv[1]).getroot()
 for i, entry in enumerate(root.findall('a:entry', ns)):
     title = entry.find('a:title', ns).text.strip().replace('\n', ' ')
     arxiv_id = entry.find('a:id', ns).text.strip().split('/abs/')[-1]
@@ -131,14 +132,14 @@ curl -s "https://export.arxiv.org/api/query?id_list=2402.03300,2401.12345,2403.0
 
 ## BibTeX Generation
 
-After fetching metadata for a paper, generate a BibTeX entry:
+Fetch metadata and generate a BibTeX entry from the response:
 
 &#123;% raw %&#125;
 ```bash
-curl -s "https://export.arxiv.org/api/query?id_list=1706.03762" | python -c "
+python scripts/fetch_and_parse.py "https://export.arxiv.org/api/query?id_list=1706.03762" -- python -c "
 import sys, xml.etree.ElementTree as ET
 ns = {'a': 'http://www.w3.org/2005/Atom', 'arxiv': 'http://arxiv.org/schemas/atom'}
-root = ET.parse(sys.stdin).getroot()
+root = ET.parse(sys.argv[1]).getroot()
 entry = root.find('a:entry', ns)
 if entry is None: sys.exit('Paper not found')
 title = entry.find('a:title', ns).text.strip().replace('\n', ' ')
@@ -222,43 +223,43 @@ arXiv doesn't provide citation data or recommendations. Use the **Semantic Schol
 ### Get paper details + citations
 
 ```bash
-# By arXiv ID
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300?fields=title,authors,citationCount,referenceCount,influentialCitationCount,year,abstract" | python -m json.tool
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300?fields=title,authors,citationCount,referenceCount,influentialCitationCount,year,abstract" -- python -m json.tool
 
 # By Semantic Scholar paper ID or DOI
-curl -s "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234/example?fields=title,citationCount"
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234/example?fields=title,citationCount" -- python -m json.tool
 ```
 
 ### Get citations OF a paper (who cited it)
 
 ```bash
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/citations?fields=title,authors,year,citationCount&limit=10" | python -m json.tool
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/citations?fields=title,authors,year,citationCount&limit=10" -- python -m json.tool
 ```
 
 ### Get references FROM a paper (what it cites)
 
 ```bash
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/references?fields=title,authors,year,citationCount&limit=10" | python -m json.tool
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/references?fields=title,authors,year,citationCount&limit=20" -- python -m json.tool
 ```
 
 ### Search papers (alternative to arXiv search, returns JSON)
 
 ```bash
-curl -s "https://api.semanticscholar.org/graph/v1/paper/search?query=GRPO+reinforcement+learning&limit=5&fields=title,authors,year,citationCount,externalIds" | python -m json.tool
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/search?query=GRPO+reinforcement+learning&limit=5&fields=title,authors,year,citationCount,externalIds" -- python -m json.tool
 ```
 
 ### Get paper recommendations
 
 ```bash
-curl -s -X POST "https://api.semanticscholar.org/recommendations/v1/papers/" \
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/recommendations/v1/papers/" \
   -H "Content-Type: application/json" \
-  -d '{"positivePaperIds": ["arXiv:2402.03300"], "negativePaperIds": []}' | python -m json.tool
+  -d '{"positivePaperIds": ["arXiv:2402.03300"], "negativePaperIds": []}' \
+  -- python -m json.tool
 ```
 
 ### Author profile
 
 ```bash
-curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun&fields=name,hIndex,citationCount,paperCount" | python -m json.tool
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun&fields=name,hIndex,citationCount,paperCount" -- python -m json.tool
 ```
 
 ### Useful Semantic Scholar fields
@@ -270,12 +271,12 @@ curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun
 ## Complete Research Workflow
 
 1. **Discover**: `python scripts/search_arxiv.py "your topic" --sort date --max 10`
-2. **Assess impact**: `curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:ID?fields=citationCount,influentialCitationCount"`
+2. **Assess impact**: Fetch paper details including `citationCount` and `influentialCitationCount` (see "Get paper details + citations")
 3. **Read abstract**: `web_extract(urls=["https://arxiv.org/abs/ID"])`
 4. **Read full paper**: `web_extract(urls=["https://arxiv.org/pdf/ID"])`
-5. **Find related work**: `curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:ID/references?fields=title,citationCount&limit=20"`
-6. **Get recommendations**: POST to Semantic Scholar recommendations endpoint
-7. **Track authors**: `curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=NAME"`
+5. **Find related work**: Fetch up to 20 references (see "Get references FROM a paper")
+6. **Get recommendations**: POST to Semantic Scholar (see "Get paper recommendations")
+7. **Track authors**: Search author profiles (see "Author profile")
 
 ## Rate Limits
 
@@ -286,8 +287,9 @@ curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun
 
 ## Notes
 
-- arXiv returns Atom XML — use the helper script or parsing snippet for clean output
-- Semantic Scholar returns JSON — pipe through `python -m json.tool` for readability
+- **Portable temp files**: `scripts/fetch_and_parse.py` uses `tempfile.TemporaryDirectory()` to remove each response after the parser exits.
+- arXiv returns Atom XML — use `scripts/search_arxiv.py` for direct searches or `scripts/fetch_and_parse.py` for custom parsing.
+- Semantic Scholar returns JSON — use `scripts/fetch_and_parse.py` with `python -m json.tool` to format responses.
 - arXiv IDs: old format (`hep-th/0601001`) vs new (`2402.03300`)
 - PDF: `https://arxiv.org/pdf/{id}` — Abstract: `https://arxiv.org/abs/{id}`
 - HTML (when available): `https://arxiv.org/html/{id}`

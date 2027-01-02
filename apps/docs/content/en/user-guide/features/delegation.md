@@ -381,7 +381,15 @@ Listing an agent in `delegation.backends.profile_routes` lets this agent's subag
 ```
 /review                       # review whatever the last 10 messages presented
 /review focus on security     # add extra instructions for the reviewer
+/review uncommitted           # review everything changed since the last commit
+/review base main             # review every commit on this branch since it left main
+/review commit abc1234        # review one commit
+/review --deep base main      # think harder for this review; --quick thinks less
 ```
+
+`uncommitted`, `base <branch>` and `commit <sha>` must come first; instructions can follow. When `base` or `commit` is followed by a word that names no branch or commit, as in `/review commit messages for clarity`, the whole text is taken as instructions. The reviewer then gets the list of changed files and the diff itself, next to the conversation excerpt, so it sees the whole change and not only what the chat mentioned. The diff is read from the chat's working folder and cut at 100,000 characters, with a note where it was cut. `uncommitted` also includes new files that git does not track yet: up to 20,000 bytes of each and 60,000 in total. Ignored files are left out, and binary files and symbolic links are only named. Files that may hold credentials (`.env` and the like) are named without their contents, also when the change renames them. They are recognized by name: a secret in an ordinary file is not. When there is nothing to review, Hermes says so and starts no reviewer. Git targets need commands to run on this machine: with a Docker or SSH terminal, describe the change in words instead.
+
+`--quick` and `--deep` set the reviewer's reasoning effort to `low` or `high` for that one review, over the configured level. Put the flag first, or right after the target.
 
 What happens:
 
@@ -403,7 +411,10 @@ auxiliary:
   review:
     provider: openrouter               # or nous, anthropic, a direct base_url, ...
     model: anthropic/claude-opus-4.6   # a strong reviewer model
+    reasoning_effort: medium           # optional: thinking level for /review only
 ```
+
+`reasoning_effort` works with or without a pinned model. Left empty (or set to a level Hermes does not know), the reviewer thinks at `delegation.reasoning_effort`, then at the chat's own level, like any other subagent.
 
 Credentials resolve exactly like a `delegation.provider` pin (full runtime-provider bundle: base_url, api key, api_mode). `provider: auto` with an empty `model` means "inherit the main agent's model" — the default.
 

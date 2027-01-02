@@ -10,8 +10,10 @@ import json
 import time
 from unittest.mock import MagicMock
 
+import hermes_yaml as yaml
 import pytest
 
+import run_agent
 from agent import review_engine as re_mod
 from agent.review_engine import (
     build_review_task,
@@ -20,6 +22,7 @@ from agent.review_engine import (
     start_review,
 )
 from agent.subagents import background as ad
+from hermes_constants import get_hermes_home
 from terminal_backends.process_registry import process_registry
 
 @pytest.fixture(autouse=True)
@@ -519,3 +522,48 @@ def test_format_dispatch_note_sync_warns_on_incomplete_non_budget_stop():
     budget_note = format_dispatch_note({"status": "completed", "results": [budget_entry]}, "")
     assert "Review stopped early" in budget_note
     assert "iteration budget" in budget_note
+
+
+# ---------------------------------------------------------------------------
+# reviewer reasoning effort
+# ---------------------------------------------------------------------------
+
+class _Built(RuntimeError):
+    pass
+
+
+def _reviewer_reasoning(monkeypatch, config, prompt=""):
+    """The ``reasoning_config`` the reviewer agent is really constructed with under *config*."""
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    built = {}
+
+    def construct(**kwargs):
+        built.update(kwargs)
+        raise _Built
+
+    monkeypatch.setattr(run_agent, "AIAgent", construct)
+    parent = _fake_parent()
+    parent.model, parent.provider, parent.base_url, parent.api_key = "m", "custom", "http://127.0.0.1:9/v1", "k"
+    parent.api_mode, parent.acp_command, parent.acp_args = "chat_completions", None, []
+    parent.reasoning_config, parent._fallback_chain = {"enabled": True, "effort": "xhigh"}, []
+    with pytest.raises(_Built):
+        start_review(parent, [{"role": "user", "content": "check the parser"}], prompt)
+    return built["reasoning_config"]
+
+
+@pytest.mark.parametrize(("effort", "expected"), [
+    ("medium", {"enabled": True, "effort": "medium"}),
+    (False, {"enabled": False}),
+    ("hgih", {"enabled": True, "effort": "max"}),
+])
+def test_review_effort_beats_the_delegation_effort(monkeypatch, effort, expected):
+    config = {"auxiliary": {"review": {"reasoning_effort": effort}}, "delegation": {"reasoning_effort": "max"}}
+    assert _reviewer_reasoning(monkeypatch, config) == expected
+
+
+@pytest.mark.parametrize(("prompt", "effort"), [
+    ("--deep focus on errors", "high"), ("--quick", "low"), ("does --deep work?", "medium"),
+])
+def test_depth_flag_beats_the_configured_review_effort(monkeypatch, prompt, effort):
+    config = {"auxiliary": {"review": {"reasoning_effort": "medium"}}}
+    assert _reviewer_reasoning(monkeypatch, config, prompt) == {"enabled": True, "effort": effort}

@@ -14,6 +14,7 @@ tool calls or reasoning.
 import logging
 import time
 import weakref
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -714,7 +715,8 @@ def delegate_task(
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
     credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
-    model: Any = None, provider: Any = None, sender_id: Optional[str] = None,
+    model: Any = None, provider: Any = None, sender_id: Optional[str] = None, reasoning_effort: Any = None,
+    context_echo: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
@@ -724,7 +726,8 @@ def delegate_task(
     (``dispatch_receipts``). ``model``/``provider`` never choose a route: a value the tasks would not run on refuses
     the call (``routes.resolve_task_routes``), and a continue refuses any. ``sender_id``: the messaging user who
     asked, for hooks only, from a caller whose ``parent_agent`` may be another speaker's (``/review``); None takes
-    the parent's."""
+    the parent's. ``reasoning_effort``: an internal caller's level (``/review``), over the one each route carries.
+    ``context_echo``: what the completion notice repeats instead of a long *context*."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -755,11 +758,12 @@ def delegate_task(
     payload.update(requested)  # only when sent: receipts written without them keep their digest
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission, requested, sender_id))
+        credentials_cfg, admission, requested, sender_id, reasoning_effort, context_echo))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission, requested, sender_id=None) -> str:
+           credentials_cfg, admission, requested, sender_id=None, reasoning_effort=None,
+           context_echo=None) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -802,6 +806,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent, requested)
     if err:
         return tool_error(err)
+    if reasoning_effort is not None:
+        routes = [replace(r, reasoning_effort=reasoning_effort) for r in routes]
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)
     # Fail closed per task: a task its backend cannot route is refused alone (its entry carries the error); the call
     # is a tool error only when no task can run.
@@ -859,7 +865,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
             raise
     batch = _Batch(
-        task_list, children, parent_agent, creds, context, top_role, max_children,
+        task_list, children, parent_agent, creds, context_echo or context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
         live_home=_live_home, refused=refused, admission=admission,
     )

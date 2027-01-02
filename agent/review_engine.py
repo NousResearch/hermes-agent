@@ -1,7 +1,8 @@
 """Shared engine for the /review command — every surface calls this.
 
 /review spawns an independent, full-privilege background subagent (the same async rail as
-``delegate_task(background=true)``) to review whatever the recent conversation presented;
+``delegate_task(background=true)``) to review whatever the recent conversation presented, plus the
+git changes the command names (``agent.review.targets``);
 its result re-enters the spawning session as a normal async-delegation completion.
 Model routing: ``auxiliary.review`` when configured, else the parent agent's credentials,
 passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers, api_mode
@@ -16,6 +17,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.review.targets import UnknownRef, git_changes, parse_request
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 logger = logging.getLogger(__name__)
@@ -99,9 +101,9 @@ def collect_parent_loaded_skills(parent_agent, messages: list[dict[str, Any]], l
 
 
 def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None,
-                      image_count: int = 0) -> tuple:
+                      image_count: int = 0, git_target: str = "", git_context: str = "") -> tuple:
     """Compose a viewer-friendly goal and the complete reviewer briefing."""
-    focus = " ".join(user_prompt.split())
+    focus = " ".join([*git_target.split(), *user_prompt.split()])
     goal = f"Review: {focus}" if focus else "Review recent work"
     if len(goal) > 80:
         goal = goal[:79].rstrip() + "…"
@@ -118,6 +120,9 @@ def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loa
     for message in snapshot:
         lines += [f"[{'USER' if message['role'] == 'user' else 'PRIMARY AGENT'}]", message["text"], ""]
     lines.append("--- End of conversation excerpt ---")
+    if git_context:
+        lines += ["", "The user asked for a review of these git changes. Review all of them, not only what the "
+                  "conversation mentions:", "", "--- Git changes ---", git_context, "--- End of git changes ---"]
     if loaded_skills:
         skill_list = ", ".join(loaded_skills)
         lines += [
@@ -161,6 +166,20 @@ def _load_review_credentials_cfg() -> Optional[dict[str, Any]]:
     return cfg
 
 
+def _review_reasoning_effort() -> Any:
+    """``auxiliary.review.reasoning_effort``, or None to inherit (empty, or a level Hermes does not know)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import parse_reasoning_effort
+    review = (load_config_readonly().get("auxiliary") or {}).get("review")
+    effort = review.get("reasoning_effort") if isinstance(review, dict) else None
+    if effort in (None, ""):
+        return None
+    if parse_reasoning_effort(effort) is None:
+        logger.warning("Unknown auxiliary.review.reasoning_effort '%s', using the subagent level", effort)
+        return None
+    return effort
+
+
 def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "",
                  images: Optional[list[str]] = None, sender_id: Optional[str] = None) -> dict[str, Any]:
     """Dispatch the reviewer subagent; returns the parsed ``delegate_task`` dict (``status: "dispatched"`` +
@@ -172,13 +191,27 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
-    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages),
-                                      image_count=len(images or []))
+    effort, target, instructions = parse_request(user_prompt)
+    changes = ""
+    try:
+        changes = git_changes(target) if target else ""
+    except UnknownRef:
+        if not instructions:
+            raise
+        # "commit messages for clarity" is a sentence, not a commit.
+        target, instructions = None, f"{' '.join(target or ())} {instructions}"
+    skills = collect_parent_loaded_skills(parent_agent, messages)
+    goal, context = build_review_task(snapshot, instructions, skills, image_count=len(images or []),
+                                      git_target=" ".join(target or ()), git_context=changes)
+    # The finished review comes back with its briefing. The chat would pay for the diff on every later turn.
+    _, echo = build_review_task(snapshot, instructions, skills, image_count=len(images or []),
+                                git_context="(the reviewer got the diff; it is not repeated here)" if changes else "")
     credentials_cfg = _load_review_credentials_cfg()
 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
-                        images=list(images) if images else None, sender_id=sender_id)
+                        images=list(images) if images else None, sender_id=sender_id,
+                        reasoning_effort=effort or _review_reasoning_effort(), context_echo=echo)
     try:
         result = json.loads(raw)
     except Exception:

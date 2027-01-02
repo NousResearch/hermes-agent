@@ -32,6 +32,8 @@ export interface WorkTaskRowModel {
   /** The child's own session id, when it reported one — opens its watch window. */
   sessionId?: string
   status: WorkTaskStatus
+  /** The answer or error itself, when `activity` ends with a notice after it. */
+  result?: string
   /** The latest tool call, as a line of text. */
   step?: string
   /** Its tool calls over time; without it the row has no line. */
@@ -107,7 +109,7 @@ function useQuietMs(trace: AgentTrace | undefined, working: boolean): number {
 /** What the row says on the right: the latest step, or how it ended. */
 function taskDetail(task: WorkTaskRowModel, quietMs: number, waiting: boolean, t: Translations): string {
   if (task.status !== 'checking') {
-    return headline(task.activity.at(-1))
+    return headline(task.result ?? task.activity.at(-1))
   }
 
   if (waiting) {

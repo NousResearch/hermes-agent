@@ -24,7 +24,7 @@ import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from './work-task
 const rowTasks = new WeakMap<DelegateRow, WorkTaskRowModel>()
 
 /** The task-list view of a row; the same row gives the same object, so its task row can skip a render. */
-function taskOf(row: DelegateRow): WorkTaskRowModel {
+export function taskOf(row: DelegateRow): WorkTaskRowModel {
   const known = rowTasks.get(row)
 
   if (known) {
@@ -37,6 +37,7 @@ function taskOf(row: DelegateRow): WorkTaskRowModel {
     goal: row.goal,
     ...(row.helper ? { helper: row.helper } : {}),
     id: row.id,
+    ...(row.result ? { result: row.result } : {}),
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     status: workTaskStatus(row.status),
     ...(row.step ? { step: row.step } : {}),

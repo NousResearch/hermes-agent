@@ -4,7 +4,8 @@ import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { cronCreatedJobs } from '@/components/assistant-ui/tool/cron-undo'
-import { delegateRowsFromCall, traceOfChild } from '@/components/assistant-ui/tool/delegate-model'
+import { taskOf } from '@/components/assistant-ui/tool/delegate'
+import { delegateRowsFromCall, traceOfChild, withHelperRows } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { useTranscriptMcpServerLogos } from '@/components/assistant-ui/tool/use-transcript-mcp-logos'
@@ -26,7 +27,7 @@ import {
 } from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $portalShell } from '@/store/shell-variant'
-import { $subagentsBySession } from '@/store/subagents'
+import { $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 
 /**
  * A finished turn reads as one "Worked for 1m 3s" line, then its final message.
@@ -470,6 +471,7 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
             ...(childDuration !== undefined ? { durationSeconds: childDuration } : {}),
             goal: row.goal,
             id: row.id,
+            ...(row.result ? { result: row.result } : {}),
             ...(row.sessionId ? { sessionId: row.sessionId } : {}),
             status: workTaskStatus(row.status)
           }
@@ -798,15 +800,21 @@ export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
 })
 
 const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly TurnWorkTask[] }) {
-  const live = useSessionSlice($subagentsBySession, useStore(useSessionView().$runtimeId))
-  const rows = useMemo(() => {
-    if (live.length === 0) {
+  const runtimeId = useStore(useSessionView().$runtimeId)
+  const live = useSessionSlice($subagentsBySession, runtimeId)
+  // The next turn prunes finished children from the live list; their lines and helpers stay here.
+  const settled = useSessionSlice($settledSubagentsBySession, runtimeId)
+
+  const rows = useMemo((): readonly WorkTaskRowModel[] => {
+    const children = [...live, ...settled]
+
+    if (children.length === 0) {
       return tasks
     }
 
-    return tasks.map((task, index) => {
+    return tasks.flatMap((task, index): WorkTaskRowModel[] => {
       // A later turn can repeat the goal. Only enrich from this call's own child.
-      const child = live.find(
+      const child = children.find(
         row =>
           row.id === `delegate-tool:${task.id}` ||
           (task.delegationId &&
@@ -816,20 +824,28 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       )
 
       if (!child) {
-        return task
+        return [task]
       }
 
       const steps = child.stream.filter(entry => entry.kind !== 'summary').map(entry => entry.text)
       const sessionId = task.sessionId ?? child.sessionId
 
-      return {
-        ...task,
-        ...(sessionId ? { sessionId } : {}),
-        activity: [...steps, ...task.activity],
-        trace: traceOfChild(child)
-      }
+      const trace = traceOfChild(child)
+      const run = { activity: [], goal: task.goal, id: child.id, status: child.status, trace }
+
+      return [
+        {
+          ...task,
+          ...(sessionId ? { sessionId } : {}),
+          activity: [...steps, ...task.activity],
+          // Helpers name the agent that started them by its own id.
+          id: child.id,
+          trace
+        },
+        ...withHelperRows([run], children).slice(1).map(taskOf)
+      ]
     })
-  }, [live, tasks])
+  }, [live, settled, tasks])
 
   return <WorkTaskList tasks={rows} />
 })

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
-import { clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import { clearSessionSubagents, pruneFinishedSessionSubagents, upsertSubagent } from '@/store/subagents'
 import { $toolDisclosureStates, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
@@ -173,6 +173,35 @@ describe('a settled delegation', () => {
     fireEvent.click(await findByRole('button', { name: /1 task complete/ }))
     fireEvent.click(await findByRole('button', { name: /Check files/ }))
     expect(container.querySelector('[data-slot="aui_work-task-activity"]')?.textContent).toContain('ls data/')
+  })
+
+  it('keeps its helpers and lines after the next turn prunes finished agents', async () => {
+    const goal = 'Check files'
+    const child = { subagent_id: 'worker', delegation_id: 'batch', goal, task_index: 0 }
+    const helper = { subagent_id: 'helper', parent_id: 'worker', delegation_id: 'inner', goal: 'Read docs', task_index: 0 }
+    upsertSubagent('sess-prose-fold', child, true, 'subagent.start')
+    upsertSubagent('sess-prose-fold', helper, true, 'subagent.start')
+    upsertSubagent('sess-prose-fold', { ...helper, status: 'completed', summary: 'Nothing new' }, false, 'subagent.complete')
+    upsertSubagent('sess-prose-fold', { ...child, status: 'completed' }, false, 'subagent.complete')
+    pruneFinishedSessionSubagents('sess-prose-fold')
+    const delegate = {
+      ...call,
+      toolName: 'delegate_task',
+      args: { goal },
+      argsText: JSON.stringify({ goal }),
+      // The notice comes after the answer; the row still says the answer.
+      result: { delegation_id: 'batch', results: [{ missed_steer: 'stop', status: 'ok', summary: 'Files checked' }] }
+    }
+    const { container, findByRole } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [delegate, text(CLOSER)])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    fireEvent.click(await findByRole('button', { name: /1 task complete/ }))
+    const details = [...container.querySelectorAll('[data-slot="aui_work-task-detail"]')].map(node => node.textContent)
+    expect(details).toEqual(['Files checked', 'Nothing new'])
+    expect(container.querySelector('[data-traced]')).not.toBeNull()
   })
 
   it('summarizes a skipped connection offer as Skipped instead of Could not connect', async () => {

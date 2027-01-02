@@ -130,6 +130,8 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
     box = null
     ink = null
     paintedAt = 0
+    // Else a frame inside the paint budget parks the loop again before it has drawn the change.
+    parked = false
     loop.wake()
   }
 

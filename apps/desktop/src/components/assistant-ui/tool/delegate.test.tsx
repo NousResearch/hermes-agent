@@ -231,6 +231,20 @@ describe('live rows', () => {
 
       expect(card('deleg_trace')).toEqual(['Two gaps found', 'Nothing new'])
       expect(card('deleg_again')).toEqual(['Dates confirmed'])
+
+      // The continued agent starts a helper and continues that one too: its newest answer counts, pruned or not.
+      upsertSubagent(SESSION, child('Audit', { delegation_id: 'deleg_third' }), true, 'subagent.start')
+
+      for (const [delegation_id, summary] of [['inner_1', 'First answer'], ['inner_2', 'Newer answer']]) {
+        vi.advanceTimersByTime(1_000)
+        const run = { delegation_id, parent_id: 'Audit' }
+        upsertSubagent(SESSION, child('Count files', run), true, 'subagent.start')
+        upsertSubagent(SESSION, child('Count files', { ...run, status: 'completed', summary }), false, 'subagent.complete')
+      }
+
+      upsertSubagent(SESSION, child('Audit', { delegation_id: 'deleg_third', status: 'completed', summary: 'Counted' }), false, 'subagent.complete')
+      pruneFinishedSessionSubagents(SESSION)
+      expect(card('deleg_third')).toEqual(['Counted', 'Newer answer'])
     } finally {
       vi.useRealTimers()
     }

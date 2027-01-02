@@ -31,6 +31,8 @@ export interface DelegateRow {
   /** No child was ever built for this task (its backend, or the whole call,
    *  was refused), so no live or settled child can describe it. */
   refused?: boolean
+  /** The answer or error itself, when `activity` ends with a notice after it. */
+  result?: string
   /** The latest tool call, as a line of text. */
   step?: string
   /** When it started, ended and called its tools; absent when nothing live ever described it. */
@@ -177,6 +179,7 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
       id,
       model: entry ? field(entry, 'model') || undefined : undefined,
       ...(fromHandle?.refused ? { refused: true } : {}),
+      ...(summary && missed ? { result: summary } : {}),
       status: entry ? settledRowStatus(field(entry, 'status')) : idle
     }
   })
@@ -467,11 +470,20 @@ export function withHelperRows(rows: readonly DelegateRow[], children: readonly 
   const add = (row: DelegateRow, depth: number) => {
     out.push(row)
 
+    // A helper can be continued too: its newest run stands for it, in its first run's place.
+    const helpers = new Map<string, DelegateChild>()
+
     for (const child of byParent.get(row.id) ?? []) {
-      if (!own.has(child.id) && startedInRun(child, row, children)) {
-        own.add(child.id)
-        add(helperRow(child, row.id, depth + 1), depth + 1)
+      const known = helpers.get(child.id)
+
+      if (!own.has(child.id) && !(known && known.startedAt >= child.startedAt) && startedInRun(child, row, children)) {
+        helpers.set(child.id, child)
       }
+    }
+
+    for (const child of helpers.values()) {
+      own.add(child.id)
+      add(helperRow(child, row.id, depth + 1), depth + 1)
     }
   }
 

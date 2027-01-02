@@ -1087,6 +1087,10 @@ mapping, or a cap that is not a whole number. So a `max_spawn: 0` pause holds th
 The interval, failure limit, stale timeout, orphan reconcile and default assignee settings are
 read once at gateway start.
 
+While a requested gateway restart or update waits for running work to finish, the dispatcher starts no
+new cards, also not after an edit in the Desktop board, and decomposes no triage cards. Running cards finish (or reach their time limit) as usual, and
+the waiting ones start after the restart, or on the next tick if the restart is cancelled.
+
 ### Scheduled parks wake on their deadline
 
 `hermes kanban schedule <id>` (or a worker's `kanban_schedule` tool call) parks a card in

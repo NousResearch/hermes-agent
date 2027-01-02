@@ -556,6 +556,22 @@ def test_dispatch_nudge_honours_configured_caps(client, kanban_home, caps, spawn
     body = client.post("/api/plugins/kanban/dispatch?dry_run=true").json()
     assert len(body["spawned"]) == spawned
 
+
+@pytest.mark.parametrize("state", ["_restart_requested", "_draining", "_external_drain_active", None])
+def test_dispatch_nudge_starts_nothing_while_its_gateway_waits_to_restart(client, kanban_home, state, monkeypatch):
+    """A board edit in Desktop during the wait started ready cards, which the restart then waited for (#176560)."""
+    from gateway.run import GatewayRunner
+    runner = object.__new__(GatewayRunner)
+    if state:
+        setattr(runner, state, True)
+    client.app.state.gateway_runner = runner
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._default_spawn", lambda *a, **k: 4242)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="t", assignee="default")
+    assert client.post("/api/plugins/kanban/dispatch?max=8").status_code == 200
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).status == ("ready" if state else "running")
+
 # ---------------------------------------------------------------------------
 # Triage column (new v1 status)
 # ---------------------------------------------------------------------------

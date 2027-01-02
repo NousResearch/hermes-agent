@@ -1797,6 +1797,7 @@ def _memory_pressure_level(sample: Optional[Mapping[str, Any]] = None) -> str:
 def dispatch_once(
     conn: sqlite3.Connection,
     *,
+    hold_starts: Callable[[], bool] = lambda: False,
     spawn_fn=None,
     ttl_seconds: Optional[int] = None,
     dry_run: bool = False,
@@ -1815,20 +1816,15 @@ def dispatch_once(
     so two dispatchers on one ``kanban.db`` never race a write tick on WAL
     frames. The loser returns an empty ``DispatchResult`` with
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
-    resolved DB path so unrelated boards tick in parallel.
+    resolved DB path so unrelated boards tick in parallel. The gateway can
+    hold new claims while the tick still reaps workers and enforces time limits.
     """
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
-            conn,
-            spawn_fn=spawn_fn,
-            ttl_seconds=ttl_seconds,
-            dry_run=dry_run,
-            max_spawn=max_spawn,
-            max_in_progress=max_in_progress,
-            failure_limit=failure_limit,
-            stale_timeout_seconds=stale_timeout_seconds,
-            board=board,
-            default_assignee=default_assignee,
+            conn, board=board, spawn_fn=spawn_fn, hold_starts=hold_starts,
+            ttl_seconds=ttl_seconds, dry_run=dry_run, default_assignee=default_assignee,
+            max_spawn=max_spawn, max_in_progress=max_in_progress,
+            failure_limit=failure_limit, stale_timeout_seconds=stale_timeout_seconds,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
         )
@@ -1865,6 +1861,7 @@ def _dispatch_lane_task(
     assignee: str,
     result: DispatchResult,
     *,
+    hold_starts: Callable[[], bool],
     lane: str,
     dry_run: bool,
     ttl_seconds: Optional[int],
@@ -1903,21 +1900,14 @@ def _dispatch_lane_task(
         return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
-    if per_profile_cap is not None:
-        current = per_profile_running.get(assignee, 0)
-        if current >= per_profile_cap:
-            result.skipped_per_profile_capped.append((task_id, assignee, current))
-            return False
+    current = per_profile_running.get(assignee, 0)
+    if per_profile_cap is not None and current >= per_profile_cap:
+        result.skipped_per_profile_capped.append((task_id, assignee, current))
+        return False
     guard_reason = check_respawn_guard(conn, task_id, lane=lane, board=board)
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
@@ -1935,6 +1925,9 @@ def _dispatch_lane_task(
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
+    # A drain can start during the profile and respawn checks, even on the first card.
+    if hold_starts():
+        return False
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
     if claimed is None:
@@ -2138,6 +2131,7 @@ def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
 def _dispatch_once_locked(
     conn: sqlite3.Connection,
     *,
+    hold_starts: Callable[[], bool],
     spawn_fn=None,
     ttl_seconds: Optional[int] = None,
     dry_run: bool = False,
@@ -2160,6 +2154,8 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
+    if hold_starts():
+        return result
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
@@ -2191,7 +2187,7 @@ def _dispatch_once_locked(
         ):
             per_profile_running[prow["assignee"]] = int(prow["n"])
     lane_kwargs: dict[str, Any] = dict(
-        dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
+        hold_starts=hold_starts, dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
@@ -2203,16 +2199,17 @@ def _dispatch_once_locked(
     tried: set[str] = set()
     for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
                                   per_profile_running=per_profile_running):
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if hold_starts() or (spawn_budget is not None and spawned >= spawn_budget):
             break
         if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
             tried.add(row["id"])
             spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
     for row in ready_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if hold_starts() or (spawn_budget is not None and spawned >= spawn_budget):
             break
         row_assignee = row["assignee"]
         if not row_assignee:
+            # Persist the configured fallback so the board shows who owns the card (#27145).
             row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
             if not row_assignee:
                 continue
@@ -2223,7 +2220,7 @@ def _dispatch_once_locked(
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
     # checks the same shared ``spawn_budget``: the reviews above already count.
     for row in review_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if hold_starts() or (spawn_budget is not None and spawned >= spawn_budget):
             break
         if row["id"] in tried:
             continue

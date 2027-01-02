@@ -51,6 +51,13 @@ class GatewayKanbanWatchersMixin:
         self._kanban_dispatcher_lock_handle = None
         _release_singleton_lock(handle)
 
+    def holds_kanban_starts(self) -> bool:
+        """A restart or drain waits for this gateway to be idle. The wait still serves turns, notices and board
+        edits, so new workers from a busy board could keep it from ever being idle. Running cards finish; the
+        rest start after it."""
+        return (getattr(self, "_restart_requested", False) or getattr(self, "_draining", False)
+                or getattr(self, "_external_drain_active", False))
+
     async def _sleep_between_ticks(self, interval: float) -> None:
         """Sleep *interval* (floored to 1s); stop() ends it at once."""
         await interruptible_sleep(self, max(interval, 1.0))
@@ -280,7 +287,9 @@ class GatewayKanbanWatchersMixin:
         bad_ticks = 0
         last_warn_at = 0
         results: Optional[list] = None
-        dispatcher = _KanbanDispatcher(_kb, settings)
+
+        hold_starts = self.holds_kanban_starts
+        dispatcher = _KanbanDispatcher(_kb, settings, hold_starts=hold_starts)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
         while self._running:
@@ -308,12 +317,12 @@ class GatewayKanbanWatchersMixin:
                     # is what strands in-flight workers.
                     await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
                     # See #49638.
-                    if _ad_enabled:
+                    if _ad_enabled and not hold_starts():
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned and not hold_starts() else 0
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))

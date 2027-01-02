@@ -93,6 +93,7 @@ from agent.iteration_budget import IterationBudget
 from agent.child_identity import ChildIdentity
 from hermes_cli.env_loader import load_hermes_dotenv
 import home_retirement
+from agent import request_pacing
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
@@ -1042,6 +1043,7 @@ class AIAgent(
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
         blocks the rest."""
+        request_pacing.end_waits(self)
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming

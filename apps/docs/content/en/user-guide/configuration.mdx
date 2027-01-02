@@ -249,15 +249,15 @@ Leaving these unset keeps the legacy defaults (`HERMES_API_TIMEOUT=1800`s, `HERM
 
 When a provider answers 429, every agent of that Hermes process using the same login and model slows down together instead of retrying at the same moment. Nothing needs to be configured, and nothing changes until the first 429:
 
-- They all pause for what the provider asked (`Retry-After`), or for a short growing pause when it named none. Then they resume one after another at the rate the provider was just seen to accept, and speed up again with each accepted request.
-- Your own chat goes first, then auxiliary calls (summaries, titles, vision), then subagents and cron jobs. A waiting agent says so in its status line, and Stop ends the wait at once.
-- A 429 received while other agents on the login are being served sends the request back to the queue without spending one of its `agent.api_max_retries` attempts (at most 12 times per request).
+- They all pause for what the provider asked (`Retry-After`). When it named no pause, subagents and cron jobs take a short growing one; your own chat does not and keeps its normal retry timing. Then the background agents resume one after another at the rate the provider was just seen to accept, and speed up again with each accepted request.
+- Your own chat goes first, then auxiliary calls (summaries, titles, vision), then subagents and cron jobs. A waiting agent says so in its status line. Stop, closing the session, or typing a correction ends the wait at once, and the waiting request is never sent.
+- A 429 received while other agents on the login are being served sends the request back to the queue without spending one of its `agent.api_max_retries` attempts, until it has waited 30 seconds longer than the longest pause the provider asked for. After that, refusals count as usual.
 - If the provider accepts nothing for about 90 seconds (or a repeated long `Retry-After` adds up to 10 minutes), the queue opens and each agent gets its own answer, as before. A `Retry-After` above 10 minutes is a spent plan window, not a busy minute, and is not queued for.
 - An agent that can rotate to another [pool credential](./features/credential-pools.md) or still has a [fallback model](./features/fallback-providers.md) does that instead of waiting. A second login is never slowed by the first one's limit.
 
 The limit is learned per process. Two Hermes processes on one login (a Kanban worker and the gateway, for example) each find their own share from the 429s they receive.
 
-To cap the requests open to one provider at once, for a relay or a local server that allows only a few, set `max_in_flight`. It is unset by default, counts every model on that provider, and applies per profile and process:
+To cap the requests open to one provider at once, for a relay or a local server that allows only a few, set `max_in_flight`. It is unset by default, counts every model on that provider and a streamed reply until it ends, and applies per profile and process:
 
 ```yaml
 providers:

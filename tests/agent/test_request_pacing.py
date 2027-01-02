@@ -1,4 +1,5 @@
 """Agents on one login share its rate limit: they queue together, the user's chat first, and nobody else waits."""
+import io
 import json
 import threading
 import time
@@ -100,6 +101,10 @@ def clock(monkeypatch):
     return clock
 
 
+def _client(api_key):
+    return SimpleNamespace(api_key=api_key, base_url="http://p/v1")
+
+
 def _ticket(lane, owner, priority=pacing.BACKGROUND):
     return pacing.Ticket(lane, owner, priority, next(pacing._sequence))
 
@@ -110,6 +115,12 @@ def _refuse(ticket, wait=None):
         ticket.lane.refuse(ticket, wait, pacing.time.monotonic())
 
 
+def _in_thread(work):
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread
+
+
 def _started(clock, seconds):
     clock.now += seconds
     with pacing._lock:
@@ -117,7 +128,7 @@ def _started(clock, seconds):
 
 
 def test_a_limited_lane_pauses_together_lets_the_user_first_and_leaves_other_logins_alone(clock):
-    lane, other = (pacing._lane_for(key, "http://p/v1", "m") for key in ("k1", "k2"))
+    lane, other = (pacing._lane_for(_client(key), "m") for key in ("k1", "k2"))
     first = [_ticket(lane, i) for i in range(10)]
     assert all(pacing._enqueue(t) for t in first)  # nothing refused yet: nothing waits
     _refuse(first[9], wait=20)
@@ -148,7 +159,7 @@ def test_a_limited_lane_pauses_together_lets_the_user_first_and_leaves_other_log
 
 def test_a_provider_that_accepts_nothing_stops_holding_agents(clock):
     """A lane must not turn a dead quota into an endless queue: after a full window each call gets its own answer."""
-    lane = pacing._lane_for("k", "http://p/v1", "m")
+    lane = pacing._lane_for(_client("k"), "m")
     agents = [_ticket(lane, i) for i in range(5)]
     held_s = 0
     for ticket in agents:
@@ -174,32 +185,135 @@ def _agent(**over):
 
 
 def _limit_for(agent, wait):
-    ticket = _ticket(pacing._lane_for(agent.api_key, agent.base_url, agent.model), 1)
+    ticket = _ticket(pacing._lane_for(agent, agent.model), 1)
     pacing._enqueue(ticket)
     _refuse(ticket, wait)
 
 
-def test_stop_ends_the_wait_and_an_agent_with_a_fallback_never_waits():
+@pytest.fixture
+def waiting_chat(provider, monkeypatch):
+    """A chat whose first request waits out a pause of ``seconds``; ``asked`` lists the model requests that left."""
+    from run_agent import AIAgent
+
+    asked, original = [], _Provider.do_POST
+
+    def record(handler):
+        raw = handler.rfile.read(int(handler.headers["Content-Length"]))
+        if b'"messages"' in raw:
+            asked.append(raw.decode())
+        handler.rfile = io.BytesIO(raw)
+        original(handler)
+
+    monkeypatch.setattr(_Provider, "do_POST", record)
+    with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+            patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(api_key="sk-test-login", base_url=f"http://127.0.0.1:{provider.server_port}/v1", model="m1",
+                        provider="custom", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    agent._disable_streaming = True
+
+    def start(seconds):
+        _limit_for(agent, seconds)
+        thread = _in_thread(lambda: agent.run_conversation("paint it red"))
+        wait_until(lambda: any(t.owner == id(agent) for t in pacing._waiting), timeout=20)
+        return agent, thread, asked
+
+    yield start
+    agent.close()
+
+
+@pytest.mark.parametrize("end", ["interrupt", "close"])
+def test_whatever_ends_the_turn_ends_the_wait_and_nothing_is_sent(waiting_chat, end):
+    agent, thread, asked = waiting_chat(3)
+    getattr(agent, end)()
+    thread.join(timeout=15)
+    assert not thread.is_alive() and not asked
+
+
+def test_an_agent_with_a_fallback_never_waits():
     _limit_for(_agent(), 60)
     with pacing.request_turn(_agent(_has_pending_fallback=lambda: True), TurnRetryState()) as waited:
         assert waited == 0.0
 
-    agent, outcome = _agent(), []
 
-    def wait_for_turn():
-        try:
-            with pacing.request_turn(agent, TurnRetryState()):
-                outcome.append("sent")
-        except InterruptedError:
-            outcome.append("stopped")
+def test_a_correction_typed_while_the_request_waits_replaces_it(waiting_chat):
+    agent, thread, asked = waiting_chat(4)
+    assert agent.redirect("paint it blue") is True
+    thread.join(timeout=30)
+    assert len(asked) == 1 and "paint it blue" in asked[0]
 
-    thread = threading.Thread(target=wait_for_turn, daemon=True)
-    thread.start()
-    wait_until(lambda: agent.notices, timeout=10)
-    assert "asked for a pause" in agent.notices[0]
-    agent._interrupt_requested = agent.is_interrupted = True
-    thread.join(timeout=5)
-    assert outcome == ["stopped"] and not pacing._waiting
+
+def test_a_guessed_pause_is_for_background_agents_only_and_ends_with_the_burst(clock):
+    lane = pacing._lane_for(_client("k"), "m")
+    for _ in range(5):  # one chat refused five times, no Retry-After
+        chat = _ticket(lane, 1, pacing.USER)
+        assert pacing._enqueue(chat)
+        clock.now += 0.1
+        _refuse(chat)
+    assert pacing._enqueue(_ticket(lane, 1, pacing.USER)) and pacing._enqueue(_ticket(lane, 1, pacing.AUXILIARY))
+    agent = _ticket(lane, 2)
+    assert not pacing._enqueue(agent)
+    assert lane.open_at - clock.now <= pacing.PAUSE_BASE_S  # the chat's retries did not stretch it
+    pacing._release(agent)
+
+    for _ in range(3):
+        clock.now = lane.open_at + 0.1
+        agent = _ticket(lane, 2)
+        pacing._enqueue(agent)
+        for other in list(lane.in_flight - {agent}):
+            pacing._release(other)
+        _started(clock, 0.1)
+        _refuse(agent)
+    assert lane.pause > pacing.PAUSE_BASE_S
+    clock.now = lane.open_at + 2 * pacing.RECENT_S
+    agent = _ticket(lane, 2)
+    pacing._enqueue(agent)
+    clock.now += 0.1
+    _refuse(agent)
+    assert lane.pause == pacing.PAUSE_BASE_S
+
+
+def _rate_limited(retry_after=None):
+    from agent.error_classifier import FailoverReason
+
+    headers = {} if retry_after is None else {"retry-after": str(retry_after)}
+    error = RuntimeError("Too many requests")
+    error.status_code, error.response = 429, SimpleNamespace(status_code=429, headers=headers)
+    return SimpleNamespace(retryable=True, reason=FailoverReason.rate_limit), error
+
+
+@pytest.mark.parametrize("asked", [600, None])
+def test_refusals_stop_being_free_once_the_provider_kept_the_call_longer_than_it_said(clock, asked):
+    agent, retry = _agent(), TurnRetryState()
+    classified, error = _rate_limited(asked)
+    served = _ticket(pacing._lane_for(agent, agent.model), 1)
+    pacing._enqueue(served)
+    first, free = clock.now, 0
+    for _ in range(20):
+        ticket = retry.pacing_ticket = _ticket(served.lane, id(agent))
+        ticket.open, ticket.started = True, clock.now
+        served.lane.start(ticket, clock.now)
+        clock.now += 0.1
+        pacing._release(ticket)
+        if not pacing.note_refusal(agent, retry, classified, error, None):
+            break
+        free += 1
+        clock.now = served.lane.open_at + 0.1
+    assert free and clock.now - first <= (asked or 0) + pacing.SPARE_MARGIN_S + 1
+
+
+def test_logins_known_only_by_a_token_source_never_share_a_limit():
+    from agent.command_token_source import build_command_token_provider
+
+    def lane(api_key, **fields):
+        return pacing._lane_for(SimpleNamespace(api_key=api_key, base_url="http://p/v1", **fields), "m")
+
+    first, second = (build_command_token_provider(f"printf {who}") for who in ("a", "b"))
+    assert lane(first) is lane(build_command_token_provider("printf a")) is not lane(second)
+    assert lane("", _api_key_provider=first) is lane(first)  # the OpenAI client keeps its token source there
+    unnamed = lambda: "token"
+    assert lane(unnamed) is not lane(unnamed)  # Entra ID, Vertex: nothing says whose token it is
+    agent = SimpleNamespace(api_key=unnamed, base_url="http://p/v1")
+    assert pacing._lane_for(agent, "m") is pacing._lane_for(agent, "m")
 
 
 def test_max_in_flight_caps_the_requests_open_to_one_provider():
@@ -211,7 +325,7 @@ def test_max_in_flight_caps_the_requests_open_to_one_provider():
     def call(i):
         # A nested auxiliary call to the same provider belongs to the request already counted.
         with pacing.request_turn(_agent(provider="custom:relay", model=f"m{i}"), TurnRetryState()), \
-                pacing.auxiliary_turn(SimpleNamespace(api_key="k", base_url="http://p/v1"), "m", "relay"):
+                pacing.auxiliary_turn(_client("k"), "m", "relay"):
             sent.append(i)
             finish.wait(timeout=20)
         done.append(i)
@@ -225,3 +339,26 @@ def test_max_in_flight_caps_the_requests_open_to_one_provider():
     for thread in threads:
         thread.join(timeout=20)
     assert len(done) == 8 and not pacing._open_per_provider
+
+
+@pytest.mark.parametrize("end", ["read", "close", "drop"])
+def test_a_streaming_auxiliary_call_keeps_its_slot_until_the_stream_is_over(end):
+    from agent import auxiliary_client
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text("providers:\n  relay:\n    base_url: http://p/v1\n    max_in_flight: 1\n", encoding="utf-8")
+    client = _client("k")
+    client.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **_: (c for c in ("a", "b"))))
+    stream = auxiliary_client._relay_sync_stream(client, {"model": "m", "messages": [], "stream": True}, provider="relay")
+    second = []
+    thread = _in_thread(lambda: second.append(auxiliary_client._relay_sync_stream(
+        client, {"model": "m", "messages": [], "stream": True}, provider="relay")))
+    wait_until(lambda: pacing._waiting, timeout=10)
+    assert next(stream) == "a" and not second
+    if end == "read":
+        assert list(stream) == ["b"]
+    elif end == "close":
+        stream.close()
+    del stream
+    thread.join(timeout=10)
+    assert len(second) == 1

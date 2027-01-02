@@ -70,11 +70,12 @@ class TurnRetryState:
     # Transport / rate-limit recovery
     primary_recovery_attempted: bool = False
     has_retried_429: bool = False
-    # Shared rate-limit pacing (agent/request_pacing.py): this call's place in the queue, the request in hand, and
-    # the refusals that cost no attempt because other agents on the same login were being served.
+    # Shared rate-limit pacing (agent/request_pacing.py): this call's place in the queue, the request in hand,
+    # when its refusals began to cost no attempt (others on the login were served) and the longest pause asked for.
     pacing_order: int | None = None
     pacing_ticket: Any = None
-    pacing_spared: int = 0
+    pacing_spared_since: float = 0.0
+    pacing_asked_s: float = 0.0
     # Credit-limited 402 ("can only afford N tokens") already retried with a lowered output cap.
     affordable_402_clamp_attempted: bool = False
     # Persistent 401/403 already escalated to the fallback chain once this attempt.

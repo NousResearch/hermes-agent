@@ -245,7 +245,8 @@ def test_stop_closes_the_running_request_and_a_new_message_does_not(tmp_path, mo
     assert state._entry is None and state._pending is None
 
 
-def test_a_closed_chat_leaves_its_checkpoint_to_the_next_agent_and_keeps_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("oversized", [False, True], ids=["usable", "oversized-on-restore"])
+def test_a_closed_chat_leaves_its_checkpoint_to_the_next_agent_and_keeps_nothing(tmp_path, monkeypatch, oversized):
     server, db = _Server(), storage_handle(tmp_path)
     seed_session(db, "S-CKPT", "test")
     rows = _rows()
@@ -259,6 +260,16 @@ def test_a_closed_chat_leaves_its_checkpoint_to_the_next_agent_and_keeps_nothing
     second = _agent(tmp_path, monkeypatch, server, persistence=db, session_id="S-CKPT")
     second._cached_system_prompt = "You are Hermes."
     from agent.compaction.modes.native import try_native_manual_compaction
+
+    if oversized:
+        # A checkpoint saved by a previous version bypasses the current request's response validation.
+        from agent.encrypted_content import EncryptedContentTooLarge
+
+        monkeypatch.setattr("agent.encrypted_content.MAX_ENCRYPTED_CONTENT_CHARS", len("sealed-1") - 1)
+        with pytest.raises(EncryptedContentTooLarge, match="prepared checkpoint"):
+            try_native_manual_compaction(second, rows, system_message=None, force=False, focus_topic=None)
+        assert not _checkpoints(rows) and len(server.asked) == 1
+        return
 
     compacted = try_native_manual_compaction(second, rows, system_message=None, force=False, focus_topic=None)
     assert _checkpoints(compacted) == {len(rows) - 1: "sealed-1"} and len(server.asked) == 1

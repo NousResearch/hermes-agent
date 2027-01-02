@@ -51,8 +51,8 @@ def check_turn_checkpoint(agent: Any, history: Any) -> None:
         raise OversizedCheckpointAtTurnStart(history)
 
 
-def validate_encrypted_fields(items: Any) -> None:
-    """Validate selected wire items, including auxiliary sends outside normal preflight."""
+def validate_encrypted_fields(items: Any, *, source: str = "input") -> None:
+    """Check selected wire items and replacement checkpoints before they displace usable context."""
     if not isinstance(items, list):
         return
     for index, item in enumerate(items):
@@ -61,7 +61,7 @@ def validate_encrypted_fields(items: Any) -> None:
         encrypted = item.get("encrypted_content")
         if isinstance(encrypted, str) and len(encrypted) > MAX_ENCRYPTED_CONTENT_CHARS:
             raise EncryptedContentTooLarge(
-                f"Responses input[{index}].encrypted_content ({item['type']}, {len(encrypted)} chars) "
+                f"Responses {source}[{index}].encrypted_content ({item['type']}, {len(encrypted)} chars) "
                 f"exceeds the {MAX_ENCRYPTED_CONTENT_CHARS}-character limit. "
                 "Encrypted context cannot be truncated or silently removed."
             )

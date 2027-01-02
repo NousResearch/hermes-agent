@@ -109,6 +109,46 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
     agent._compress_context.assert_not_called()
 
 
+def test_remote_field_rejection_closes_the_stored_turn_before_the_next_prompt(monkeypatch, session_store):
+    import run_agent
+    from tests.fixtures.storage_read import conversation
+
+    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: [])
+    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    agent = run_agent.AIAgent(
+        model="gpt-5.6", provider="openai-codex", api_mode="codex_responses",
+        base_url="https://chatgpt.com/backend-api/codex", api_key="synthetic-unused",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, skip_background_review=True,
+        session_db=session_store, persistence=session_store,
+    )
+    agent._cleanup_task_resources = lambda task_id: None
+    agent._save_trajectory = MagicMock()
+    monkeypatch.setattr("agent.title_generator._auto_title_enabled", lambda: False)
+    rejected = RuntimeError("Synthetic field rejection")
+    rejected.status_code = 400
+    rejected.body = {"code": "string_above_max_length", "param": "input[0].encrypted_content"}
+    response = SimpleNamespace(
+        status="completed", model=agent.model,
+        output=[SimpleNamespace(type="message", role="assistant", status="completed",
+                content=[SimpleNamespace(type="output_text", text="Second answer.")])],
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2, total_tokens=12),
+    )
+    agent._interruptible_api_call = MagicMock(side_effect=[rejected, response])
+    first = agent.run_conversation("First request.")
+    assert first["failure_reason"] == "encrypted_content_too_large"
+    stored = conversation(session_store, agent.session_id)
+    assert [row["role"] for row in stored] == ["user", "assistant"]
+    assert first["messages"][-1]["display_kind"] == "failed_turn"
+    second = agent.run_conversation("Different request.", conversation_history=stored)
+    assert second["completed"] and agent._interruptible_api_call.call_count == 2
+    wire = agent._interruptible_api_call.call_args.args[0]["input"]
+    prompts = [str(item["content"]) for item in wire if item.get("role") == "user"]
+    assert len(prompts) == 2 and "First request." in prompts[0] and "Different request." in prompts[1]
+    assert [m["role"] for m in conversation(session_store, agent.session_id)] == [
+        "user", "assistant", "user", "assistant",
+    ]
+
+
 @pytest.mark.parametrize("model,native,capable,replay,issuer", [
     ("gpt-6-astra-900k", False, False, True, "codex_backend"),
     ("gpt-5.6", False, True, True, "codex_backend"),

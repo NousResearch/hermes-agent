@@ -1940,7 +1940,8 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
             return
         if (
             result.get("compression_exhausted") or result.get("compression_deferred")
-            or result.get("failure_reason") in ("context_overflow", "content_policy_blocked", "encrypted_content_too_large")
+            or result.get("failure_reason") in ("context_overflow", "content_policy_blocked")
+            or result.get("turn_exit_reason") == "encrypted_content_limit_before_turn"
         ):
             return
         messages = result.get("messages")

@@ -327,6 +327,39 @@ def test_manual_compaction_neither_sends_nor_summarizes_oversized_replay():
     assert messages[1]["codex_reasoning_items"][0]["encrypted_content"] is blob
 
 
+def test_native_compaction_rejects_an_oversized_replacement_before_promotion(monkeypatch, tmp_path):
+    from agent.encrypted_content import EncryptedContentTooLarge
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setattr("agent.encrypted_content.MAX_ENCRYPTED_CONTENT_CHARS", 64)
+    messages = _sample_messages()
+    previous = {"type": "compaction", "encrypted_content": "previous"}
+    messages[1]["codex_reasoning_items"] = [previous]
+    sent = []
+
+    def replace(**kwargs):
+        sent.append(kwargs.get("input") or kwargs["extra_body"]["input"])
+        item = SimpleNamespace(type="compaction", encrypted_content="x" * 65)
+        return SimpleNamespace(status="completed", output=[item])
+
+    agent = _make_agent(responses_create=replace)
+    monkeypatch.setattr(agent.context_compressor, "compress", lambda *a, **kw: pytest.fail("local fallback"))
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        agent._session_db = agent.persistence = store
+        seed_session(store, agent.session_id, "cli", model=agent.model)
+        seed_messages(store, agent.session_id, *messages)
+        before = conversation(store, agent.session_id)
+        assert before[1]["codex_reasoning_items"] == [previous]
+        with pytest.raises(EncryptedContentTooLarge, match="output"):
+            compress_context(agent, messages, "Sys", force=True, focus_topic=None)
+        assert conversation(store, agent.session_id) == before
+    assert len(sent) == 1 and previous in sent[0]
+    assert messages[1]["codex_reasoning_items"] == [previous]
+    assert not agent.context_compressor.awaiting_real_usage_after_compression
+
+
 def test_remote_encrypted_field_limit_never_falls_back_to_local_summary():
     def rejected(**kwargs):
         error = RuntimeError("Synthetic rejection")

@@ -201,6 +201,7 @@ from plugins.platforms.telegram.telegram_replacement import TelegramReplacementM
 from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingProbeMixin
 from plugins.platforms.telegram.telegram_intake import effective_update_message
 from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
+from plugins.platforms.telegram import telegram_reaction_replies as reaction_replies
 from plugins.platforms.telegram.telegram_media_group import (
     add_item_note, append_note, flush_media_group_event, inline_item_text, queue_media_group_event)
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
@@ -1053,8 +1054,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         async with self._media_send_slot(send_kwargs.get("chat_id")):
             while True:  # anchor drop / same thread once / chat root, so it ends
                 try:
-                    return await _await_with_thread_deadline(
+                    result = await _await_with_thread_deadline(
                         send_fn(**send_kwargs), timeout=deadline or _MEDIA_SEND_DEADLINE, label="telegram-media-send", dump_on_blocked_loop=False)
+                    await reaction_replies.remember_media(self, result, send_kwargs)
+                    return result
                 except Exception as send_err:
                     gone = dead_topic_may_reroute(send_kwargs.get("chat_id"), metadata) and topic_gone(send_kwargs.get("chat_id"), send_err)
                     if self._should_retry_without_dm_topic_reply_anchor(send_err, metadata, send_kwargs.get("reply_to_message_id")):
@@ -1406,6 +1409,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return idless_send_result(self.name, chat_id, "sendRichMessage")
         message_id = sent_message_id(msg)
         await self._record_sent_text(chat_id, message_id, content)
+        await reaction_replies.remember(self, msg)
         return SendResult(success=True, message_id=message_id)
 
     def _rich_payload_base(self, chat_id: str, content: str) -> dict[str, Any]:
@@ -2581,6 +2585,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         admission = getattr(self, "_update_admission", None)
         if admission is None or admission.get() is None:
             self._updates_dispatched_total = getattr(self, "_updates_dispatched_total", 0) + 1
+        if getattr(update, "message_reaction", None):
+            try:
+                await reaction_replies.dispatch(self, update, Message)
+            except Exception:
+                logger.exception("Telegram reaction reply failed; preserving platform observer")
         handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]] = getattr(self, "_platform_event_handler", None)
         if handler is None:
             return
@@ -3461,6 +3470,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             delivered.append(sent_message_id(msg))
             # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
             await self._record_sent_text(chat_id, delivered[-1], quotable_text(chunk, mdv2=True))
+            await reaction_replies.remember(self, msg)
         await self._retrigger_typing(chat_id, metadata)
         return SendResult(
             success=True, message_id=delivered[0] if delivered else None,
@@ -6610,7 +6620,7 @@ def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
             extras.setdefault(key, value)
         _set_env(env, value)
 
-    for _topic_key in ("disable_topic_auto_rename", "dm_topic_auto_transfer"):
+    for _topic_key in ("disable_topic_auto_rename", "dm_topic_auto_transfer", "reaction_triggers"):
         if _topic_key in telegram_cfg:
             extras.setdefault(_topic_key, telegram_cfg[_topic_key])
     _effective_rm = telegram_cfg.get("require_mention", yaml_cfg.get("require_mention"))

@@ -54,6 +54,7 @@ from gateway.platforms.helpers import (
     skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks, tag_safe_display_name,
     unescape_md_link_label)
 from plugins.platforms.slack.adapter_config_readers import _extra_or_env_channel_set_getter, _extra_or_env_flag_getter
+from gateway.platforms.reaction_triggers import parse_reaction_triggers, reaction_target
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, approval_expired_text, approval_kind_scope, ea_t,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -3926,15 +3927,11 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
                     "event_ts": event.get("event_ts"), "raw_event": event})
             except Exception:  # pragma: no cover - hook contract is non-blocking
                 logger.debug("[Slack] reaction hook forwarding failed", exc_info=True)
-        # None → routing disabled; empty set → all emoji; non-empty → allowlist.
-        triggers = self._slack_reaction_triggers()
-        if triggers is None:
-            return
-        explicit_allowlist = bool(triggers)
-        if explicit_allowlist and reaction_name.strip(":") not in triggers:
+        target = reaction_target(self._slack_reaction_triggers(), reaction_name.strip(":"), allowlist_on_any=True)
+        if target is None:
             return
         thread_ts = await self._reaction_thread_ts(
-            client, channel_id, msg_ts, event, team_id, explicit_allowlist)
+            client, channel_id, msg_ts, event, team_id, target == "any")
         if thread_ts is None:
             return
         synthetic = self._synthetic_reaction_event(event, action, thread_ts, team_id)
@@ -4049,18 +4046,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         raw = self.config.extra.get("reaction_triggers")
         if raw is None:
             raw = _get_scoped_secret("SLACK_REACTION_TRIGGERS") or None
-        if raw is None:
-            return None
-        if isinstance(raw, bool):
-            return set() if raw else None
-        if isinstance(raw, (list, tuple, set)):
-            return {str(p).strip().strip(":") for p in raw if str(p).strip().strip(":")}
-        text = str(raw or "").strip()
-        if not text or text.lower() in {"false", "0", "no", "off"}:
-            return None
-        if text.lower() in {"true", "1", "yes", "on", "all", "*"}:
-            return set()
-        return {p.strip().strip(":") for p in re.split(r"[,\s]+", text) if p.strip().strip(":")}
+        return parse_reaction_triggers(raw, slack_compat=True)
 
     def _slack_reaction_trigger_target(self) -> tuple[str, str]:
         """Optional (channel, thread) reaction handoff target: ``C123`` or ``C123:<ts>``.

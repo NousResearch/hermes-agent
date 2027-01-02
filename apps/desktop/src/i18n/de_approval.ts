@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const deApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes-Gateway ist nicht verbunden',
   sendFailed: 'Genehmigungsantwort konnte nicht gesendet werden',
+  alreadyAnswered: 'Diese Anfrage wurde bereits beantwortet. Ihre Auswahl wurde nicht bestätigt.',
+  permanentUnconfirmed: 'Diese Anfrage wurde bereits beantwortet. Der dauerhafte Zugriff wurde nicht bestätigt.',
   reconnect: 'Neu verbinden',
   timedOutSystemLine:
     'Die Freigabe ist abgelaufen — der Befehl wurde nicht ausgeführt. Bitten Sie Hermes, es erneut zu versuchen, oder erhöhen Sie das Limit unter Einstellungen → Sicherheit → Freigabe-Timeout.',
@@ -41,15 +43,41 @@ export const deApproval: Partial<ApprovalCopy> = {
     alwaysDescription:
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
   },
+  spoken: {
+    asksCommand: who => `${who} möchte einen Befehl ausführen`,
+    asksAccess: who => `${who} bittet um Zugriff auf einen Ordner`,
+    asksNetwork: who => `${who} bittet um Zugriff auf eine Website`,
+    position: (index, total) => `${index} von ${total}`,
+    needed: card => `Genehmigung erforderlich: ${card}`,
+    runLasts: run => `${run} erlaubt es nur dieses eine Mal.`,
+    allowLasts: (allow, until) => `${allow}: ${until}.`,
+    approvedOnce: target => `Einmal genehmigt: ${target}`,
+    allowed: target => `Erlaubt: ${target}`,
+    allowedSession: target => `Für diese Sitzung erlaubt: ${target}`,
+    alwaysAllowed: target => `Immer erlaubt: ${target}`,
+    rejected: target => `Abgelehnt: ${target}`,
+    denied: target => `Verweigert: ${target}`
+  },
   device: {
     badge: 'Dein Computer',
     badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.',
     askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
     askBody:
       'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    askBodyUnsaved:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. Deine Antwort wird nicht gespeichert: „Erlauben“ gilt für diesen Chat, „Nicht erlauben“ nur für diese Anfrage.',
     allow: 'Erlauben',
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'
+  },
+  fileEdit: {
+    title: 'Diese Dateiänderung erlauben?',
+    partial: 'Diese Änderung ist zu lang, um sie ganz anzuzeigen: Der mittlere Teil fehlt.'
+  },
+  spend: {
+    title: 'Dieses kostenpflichtige Video starten?',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — das Video wurde nicht gestartet und nichts wurde berechnet. Bitte Hermes, es erneut zu versuchen, wenn du es noch willst.'
   },
   schedule: {
     title: 'Diesen Job planen?',

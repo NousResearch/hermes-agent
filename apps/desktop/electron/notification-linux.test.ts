@@ -120,6 +120,7 @@ function setup(alreadyRunning = false, activatable = !alreadyRunning) {
         NameHasOwner: activated,
         ListActivatableNames: activatable ? ['org.freedesktop.DBus', 'org.freedesktop.Notifications'] : ['org.freedesktop.DBus'],
         GetCapabilities: ['actions', 'body'],
+        Get: true, // `Inhibited`
         Notify: message.member === 'Notify' ? ++id : id
       }
 
@@ -225,6 +226,37 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllEnvs()
+})
+
+it('reads Do Not Disturb from the running service only, and never holds the chime for one that hangs', async () => {
+  vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE')
+
+  const ask = async () => {
+    const answer = host.handle.mock.calls.find(([channel]) => channel === 'hermes:do-not-disturb')![1]()
+    await vi.dynamicImportSettled()
+    await vi.advanceTimersByTimeAsync(150)
+
+    return Promise.race([answer, 'still waiting'])
+  }
+
+  const running = setup(true)
+  expect(await ask()).toBe(true)
+  expect(running.calls.at(-1)).toMatchObject({ member: 'Get', destination: ':1.20' })
+
+  const stopped = setup()
+  expect(await ask()).toBe(false)
+  expect(stopped.calls.at(-1)?.member).toBe('GetNameOwner')
+
+  for (const method of ['Hello', 'GetNameOwner', 'Get']) {
+    setup(true).stall(method)
+    expect(await ask()).toBe(false)
+  }
+
+  setup()
+  host.createClient.mockImplementation(() => {
+    throw new Error('unsupported bus address')
+  })
+  expect(await ask()).toBe(false)
 })
 
 it('bounds failed delivery without dropping older callbacks, and retries only on a later request', async () => {

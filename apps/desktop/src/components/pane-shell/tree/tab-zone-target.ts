@@ -1,11 +1,17 @@
+import { enterPane } from '@/store/fronted-chat'
+
 import { $layoutEditMode } from '../edit-mode'
 
-import { type GroupNode } from './model'
+import { findGroup, type GroupNode } from './model'
 import {
+  $activeTreeGroup,
   $collapsedTreeSides,
+  $hoveredTreeGroup,
+  $layoutTree,
   activateTreePane,
   displayedPaneInGroup,
   isHideOnlyPane,
+  isSessionStripPane,
   shownPanesInGroup,
   tabTargetGroup,
   treeSideOfPane
@@ -44,6 +50,21 @@ export function treeTabSlotTarget(): GroupNode | null {
   return tabTargetGroup(isVisibleTabStrip)
 }
 
+/** A keyboard switch in a chat strip is work in that zone, like clicking its tab: without the note, "the chat
+ *  in front" stays on another split. A focused side panel keeps its focus unless the pointer picked the strip. */
+function switchTreeTab(group: GroupNode, paneId: string): void {
+  const tree = $layoutTree.get()
+  const focusedId = $activeTreeGroup.get()
+  const focused = focusedId && tree ? findGroup(tree, focusedId) : null
+  const hostsChat = (zone: GroupNode) => zone.panes.some(isSessionStripPane)
+
+  activateTreePane(group.id, paneId)
+
+  if (hostsChat(group) && (!focused || hostsChat(focused) || $hoveredTreeGroup.get() === group.id)) {
+    enterPane(group.id, paneId)
+  }
+}
+
 /** ⌘1…⌘9: activate the Nth *visible* tab of the target zone — the first of
  *  hovered / focused / workspace that is a visible tab strip (≥2 shown panes).
  *  Pointing at a lone pane, a minimized zone, or a collapsed side therefore
@@ -59,7 +80,7 @@ export function activateTreeTabSlot(slot: number): null | string {
     return null
   }
 
-  activateTreePane(group.id, panes[slot - 1])
+  switchTreeTab(group, panes[slot - 1])
 
   return panes[slot - 1]
 }
@@ -70,11 +91,15 @@ export function activateTreeTabSlot(slot: number): null | string {
  *  sidebar's sessions / Bots): there ⌃Tab keeps meaning "recent session".
  *  Returns the activated pane id (see `activateTreeTabSlot` — landing on the
  *  workspace under a full page must route back to the chat), or null so the
- *  caller falls back to the recent-session switcher when no zone qualifies. */
-export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
-  const group = tabTargetGroup(
-    candidate => isVisibleTabStrip(candidate) && !shownPanesInGroup(candidate).every(isHideOnlyPane)
-  )
+ *  caller falls back to the recent-session switcher when no zone qualifies.
+ *  `onlyGroupId`: the key was pressed in that zone's page, wherever the pointer is. */
+export function cycleTreeTabInFocusedZone(direction: 1 | -1, onlyGroupId?: null | string): null | string {
+  const qualifies = (candidate: GroupNode) =>
+    isVisibleTabStrip(candidate) && !shownPanesInGroup(candidate).every(isHideOnlyPane)
+
+  const tree = $layoutTree.get()
+  const only = onlyGroupId && tree ? findGroup(tree, onlyGroupId) : null
+  const group = onlyGroupId ? (only && qualifies(only) ? only : null) : tabTargetGroup(qualifies)
 
   if (!group) {
     return null
@@ -86,7 +111,7 @@ export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
   // (Files collapsed mid-cycle), and the zone then shows a stand-in chip.
   const idx = Math.max(0, panes.indexOf(displayedPaneInGroup(group)))
   const nextId = panes[(idx + direction + panes.length) % panes.length]
-  activateTreePane(group.id, nextId)
+  switchTreeTab(group, nextId)
 
   // No strip repair here: cycling needs two shown tabs, which is exactly when
   // auto shows a strip anyway. A zone the user deliberately set to `never`

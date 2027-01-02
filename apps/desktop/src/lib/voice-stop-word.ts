@@ -8,14 +8,16 @@
 // instead of submitting it.
 //
 // Deliberately conservative: it only fires when the WHOLE utterance is a stop
-// phrase (optionally addressed to Hermes), so a real turn that merely contains
+// phrase, said once or repeated (optionally addressed to Hermes), so a real turn that merely contains
 // the word "stop" — e.g. "stop the docker container" or "how do I stop a
 // running process" — is never swallowed.
 //
 // Config: a customised `voice.stop_phrases` replaces the built-in English list
 // (any language). Absent or left at the backend default, the English list below
-// is used. An explicit empty list disables spoken stop entirely — mirroring
-// `speech.voice.mode.is_voice_stop_phrase` (#117801).
+// is used. An explicit empty list disables spoken stop entirely (#117801).
+//
+// Python twin: `is_voice_stop_phrase` (speech/voice_mode_transcript.py).
+// tests/fixtures/voice_stop_phrases.json holds both to the same answers.
 
 import { $voiceStopPhraseConfig, type VoiceStopPhraseConfig } from '@/store/voice-prefs'
 
@@ -27,7 +29,6 @@ const STOP_PHRASES: readonly string[] = [
   'stop it',
   'stop please',
   'please stop',
-  'stop stop',
   'that is all',
   "that's all",
   'never mind',
@@ -41,14 +42,14 @@ const STOP_PHRASES: readonly string[] = [
 ]
 
 // Optional address prefixes so "hermes stop" / "ok stop" / "hey hermes, stop"
-// still count. Stripped before matching the core phrase.
-const ADDRESS_PREFIXES: readonly string[] = ['hey hermes', 'hey hermes,', 'hermes', 'hermes,', 'ok', 'okay', 'hey']
+// still count. Stripped before matching the core phrase; longest first.
+const ADDRESS_PREFIXES: readonly string[] = ['hey hermes', 'hermes', 'okay', 'ok', 'hey']
 
 // Normalise: Unicode-compose (so an NFD "отбой" from STT equals the NFC phrase
 // in config.yaml), lowercase, turn punctuation from ANY script into spaces
 // ("стоп!", "«отбой»", "停止。"), collapse whitespace. Transcripts and
-// configured phrases go through the same function, so the match stays exact —
-// like the backend's `is_voice_stop_phrase` — just punctuation-insensitive.
+// configured phrases go through the same function, so the match stays exact,
+// just punctuation-insensitive.
 function normalize(text: string): string {
   return text
     .normalize('NFKC')
@@ -73,6 +74,30 @@ function stripAddress(text: string): string {
   return text
 }
 
+/** What follows `phrase` at the start of `words`; `null` when it is not there as words of its own
+ *  ("bonbon" is not "bon"). Scripts without capital letters may write no space ("停止停止"). */
+function afterPhrase(words: string, phrase: string): null | string {
+  const rest = words.slice(phrase.length)
+
+  if (!words.startsWith(phrase) || (rest && !rest.startsWith(' ') && phrase !== phrase.toUpperCase())) {
+    return null
+  }
+
+  return rest.trimStart()
+}
+
+/** True when `words` is `phrase` one or more times, each time optionally addressed to Hermes. Both
+ *  arguments are normalized. */
+function onlyRepeats(words: string, phrase: string): boolean {
+  let rest: null | string = words
+
+  while (rest) {
+    rest = afterPhrase(rest, phrase) ?? afterPhrase(stripAddress(rest), phrase)
+  }
+
+  return rest === ''
+}
+
 const DEFAULT_PHRASES = STOP_PHRASES.map(normalize)
 
 function phrasesForConfig(config: VoiceStopPhraseConfig): readonly string[] | null {
@@ -88,8 +113,8 @@ function phrasesForConfig(config: VoiceStopPhraseConfig): readonly string[] | nu
 }
 
 /**
- * True when the entire spoken utterance is a stop command (optionally addressed
- * to Hermes). Returns false for anything that merely contains "stop" as part of
+ * True when the entire spoken utterance is a stop command, said once or repeated
+ * (optionally addressed to Hermes). Returns false for anything that merely contains "stop" as part of
  * a longer, substantive request.
  *
  * Pass `config` in tests; production reads `$voiceStopPhraseConfig`.
@@ -98,7 +123,8 @@ export function isVoiceStopCommand(
   transcript: string,
   config: VoiceStopPhraseConfig = $voiceStopPhraseConfig.get()
 ): boolean {
-  if (!transcript) {
+  // A typed "/stop" is the command, not the phrase.
+  if (!transcript || transcript.trimStart().startsWith('/')) {
     return false
   }
 
@@ -110,22 +136,7 @@ export function isVoiceStopCommand(
 
   const normalized = normalize(transcript)
 
-  if (!normalized) {
-    return false
-  }
-
-  // Match with the address prefix stripped, and also as-is (so a bare "stop"
-  // with no prefix still matches, and "please stop" — where "please" isn't a
-  // prefix — matches directly).
-  const candidates = new Set([normalized, stripAddress(normalized)])
-
-  for (const candidate of candidates) {
-    if (phrases.includes(candidate)) {
-      return true
-    }
-  }
-
-  return false
+  return normalized.length > 0 && phrases.some(phrase => onlyRepeats(normalized, phrase))
 }
 
 // Said while a task runs, these stop the TASK (the chat goes on). English only, like the defaults.

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -18,6 +19,10 @@ interface FirstRunRemoteSetupProps {
   lightWelcome?: boolean
   onBack: () => void
 }
+
+// Near the centre while the form is empty, but fixed from the top: a centred card would move the address
+// field each time a row below it comes or goes (#173947).
+const CARD_POSITION = 'mx-auto mt-[max(0px,calc(50dvh-10.25rem))] mb-auto'
 
 // Electron reconnects only the main window after an apply; any other still names its old gateway.
 const finishFor = (close: () => void) => (isMainWindow() ? close : reloadWithoutLaunchRoute)
@@ -86,7 +91,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
   if (light) {
     return (
       <div className="light-setup light-setup-remote fixed inset-0 z-(--z-setup) flex overflow-y-auto bg-background/90 p-4">
-        <div className="light-setup-card m-auto min-w-0 rounded-2xl bg-card p-5 shadow-nous">
+        <div className={`light-setup-card ${CARD_POSITION} min-w-0 rounded-2xl bg-card p-5 shadow-nous`}>
           <header className="mb-10">
             <h2 className="light-setup-title">{light.remoteTitle}</h2>
             <p className="mt-1 text-sm text-muted-foreground">{light.remoteHelp}</p>
@@ -97,9 +102,14 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
     )
   }
 
-  return (
-    <div className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-background/90 p-4 backdrop-blur-md" ref={setStage}>
-      <div className="flex max-h-full w-full max-w-xl flex-col overflow-auto rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous">
+  // Keep the setup stage and its portaled account menu together above the modal shield.
+  return createPortal(
+    <div
+      className="fixed inset-0 z-(--z-setup) flex overflow-y-auto bg-background/90 p-4 backdrop-blur-md"
+      data-modal-inert=""
+      ref={setStage}
+    >
+      <div className={`${CARD_POSITION} w-full max-w-xl rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous`}>
         <div className="flex items-start gap-4">
           <BrandMark className="size-11 shrink-0" />
           <div className="min-w-0">
@@ -117,6 +127,7 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
           ) : fields}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

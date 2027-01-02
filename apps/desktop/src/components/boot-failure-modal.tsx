@@ -2,6 +2,7 @@ import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ReactNode, useState } from 'react'
 
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
 // Recovery surface for a hard boot failure (gateway never came up, backend
 // exited during startup, bootstrap latched, …). Without this the app shell
@@ -17,6 +18,7 @@ export function BootFailureModal({
   title?: string
 }) {
   const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null)
+  const isOpen = useOpenAfterAppQuestion(true)
 
   return (
     <DialogPrimitive.Root
@@ -25,7 +27,7 @@ export function BootFailureModal({
           onDismiss()
         }
       }}
-      open
+      open={isOpen}
     >
       <DialogPrimitive.Portal>
         <DialogPrimitive.Content aria-describedby={undefined} aria-modal="true" asChild ref={setContentNode}>

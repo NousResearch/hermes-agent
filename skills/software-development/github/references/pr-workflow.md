@@ -4,14 +4,14 @@ Complete guide for managing the PR lifecycle. Each section shows the `gh` way fi
 
 ## Prerequisites
 
-- Authenticated with GitHub (see `github-auth` skill)
+- Authenticated with GitHub (see `references/auth.md`)
 - Inside a git repository with a GitHub remote
 
 ### Quick Auth Detection
 
 ```bash
 # Determine which method to use throughout this workflow
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
   AUTH="gh"
 else
   AUTH="git"
@@ -20,7 +20,7 @@ else
     if _hermes_env="${HERMES_HOME:-$HOME/.hermes}/.env"; [ -f "$_hermes_env" ] && grep -q "^GITHUB_TOKEN=" "$_hermes_env"; then
       GITHUB_TOKEN=$(grep "^GITHUB_TOKEN=" "$_hermes_env" | head -1 | cut -d= -f2 | tr -d '\n\r')
     elif grep -q "github.com" ~/.git-credentials 2>/dev/null; then
-      GITHUB_TOKEN=$(uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/github/github-auth/scripts/git-credential-token.py")
+      GITHUB_TOKEN=$(uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/software-development/github/scripts/git-credential-token.py")
     fi
   fi
 fi
@@ -243,10 +243,12 @@ Then `read_file` the job logs under `ci-logs/` (`search_files` for `error|FAILED
 After identifying the issue, use file tools (`patch`, `write_file`) to fix it:
 
 ```bash
-git add <fixed_files>
-git commit -m "fix: resolve CI failure in <check_name>"
+git add -- <fixed_files>
+git commit -m "fix: resolve CI failure in <check_name>" -- <fixed_files>
 git push
 ```
+
+During a merge, cherry-pick or rebase, stage the resolved files by name and finish with `git -c core.editor=true merge --continue` (or `cherry-pick` / `rebase`) instead: Git refuses named files on `git commit` there.
 
 ### Step 3: Verify
 
@@ -259,7 +261,7 @@ When asked to auto-fix CI, follow this loop:
 1. Check CI status → identify failures
 2. Read failure logs → understand the error
 3. Use `read_file` + `patch`/`write_file` → fix the code
-4. `git add . && git commit -m "fix: ..." && git push`
+4. `git add -- <fixed_files> && git commit -m "fix: ..." -- <fixed_files> && git push` (only the files you fixed, never `git add .`)
 5. Wait for CI → re-check status
 6. Repeat if still failing (up to 3 attempts, then ask the user)
 

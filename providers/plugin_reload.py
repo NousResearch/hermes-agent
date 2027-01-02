@@ -179,10 +179,12 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
 
 
 def tree_fingerprint(plugin_dir: Path) -> str:
-    """Digest of the plugin's Python files and manifest (path, size, mtime): it moves whenever an update
-    rewrites them, however the plugin was installed."""
+    """Digest of the plugin's Python files and manifest (path, size, mtime) and of the folder that holds it: it
+    moves whenever an update rewrites them, however the plugin was installed. ``plugins/x`` and
+    ``plugins/model-providers/x`` load under one name, so a copy or move that keeps the times is still another tree.
+    The home in front is left out: a linked profile's changes when the link is renamed."""
     walk_root = long_root(plugin_dir)
-    entries = []
+    entries = ["/".join(plugin_dir.parts[-2:])]
     for root, dirs, files in os.walk(walk_root):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
         for name in sorted(files):
@@ -295,11 +297,21 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
                         plugin_dir.name)
         return
     # A failed import leaves the previous version serving; drop what it half-loaded so a retry is clean.
+    layer.published_names.pop(module_name, None)
     prefix = module_name + "."
     for name in [m for m in sys.modules if m.startswith(prefix)]:
         del sys.modules[name]
     if error := staging.errors.get(plugin_dir.name):
         layer.errors[plugin_dir.name] = error
+
+
+def forget_home(home_digest: str) -> None:
+    """Drop the packages of a home that is gone, imported and completed; its layer goes with them."""
+    prefix = f"_hermes_user_provider_{home_digest}_"
+    for name in [m for m in list(sys.modules) if m.startswith(prefix)]:
+        sys.modules.pop(name, None)
+    for name in [m for m in list(_completed) if m.startswith(prefix)]:
+        _completed.pop(name, None)
 
 
 def withdraw(layer, base_name: str) -> None:
@@ -324,6 +336,12 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
             layer.publications.pop(base_name, None)
         else:
             layer.publications[base_name] = staging
+            # Compared with pool names, which fold case. A tree with a refused profile did not load whole.
+            if staging.errors:
+                layer.published_names.pop(tree[1], None)
+            else:
+                layer.published_names[tree[1]] = frozenset(
+                    name.strip().lower() for name in (*staging.registry, *staging.aliases))
         taken = set()
         for name, profile in staging.registry.items():
             if live is not None and layer.owner.get(name, base_name) != base_name:

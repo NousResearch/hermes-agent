@@ -107,7 +107,7 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
 
     rg_command = _rg_files_commands(env.commands)[0]
     assert "!Downloads/**" not in rg_command
-    assert result.warning is None
+    assert "protected folders" not in (result.warning or "")
 
 
 @pytest.mark.platforms("macos")

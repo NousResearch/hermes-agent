@@ -2,6 +2,14 @@ export const arUpdateWait = {
   preflightHeading: (count: number) => (count === 1 ? 'تعمل مهمة نشطة واحدة حاليًا' : `تعمل ${count} مهام نشطة حاليًا`),
   preflightBody:
     'لا يتم مقاطعة العمل الجاري أبدًا. بدء التحديث الآن ينتظر انتهاء هذه المهام قبل إعادة التشغيل.',
+  windowsAppBody:
+    'سيُغلق Hermes ريثما ينتهي هذا العمل، لمدة تصل إلى 10 دقائق، ثم يُحدَّث ويُعاد فتحه. وسيتم إيقاف أي عمل لا يزال جاريًا بعد ذلك.',
+  sourceAppBody:
+    'سيُغلق Hermes وينتظر انتهاء هذا العمل، لمدة تصل عادةً إلى 30 دقيقة، ثم يُحدَّث ويُعاد فتحه.',
+  sourceStopNote:
+    'إذا أوقفته بدلًا من ذلك، فلن تُستأنف الردود المقطوعة في هذا التطبيق أو في الطرفية تلقائيًا: أرسل رسالتك مرة أخرى.',
+  sourceConfirmBody:
+    'سيوقف هذا كل ما يشغّله Hermes على هذا الكمبيوتر، بما في ذلك ما بدأ بعد ظهور هذه القائمة.',
   preflightErrorHeading: 'تعذر التحقق من المهام النشطة',
   retryCheck: 'إعادة المحاولة',
   updateWhenIdle: 'التحديث عند الخمول',
@@ -32,5 +40,12 @@ export const arUpdateWait = {
   kindRoutine: 'روتين قيد التشغيل',
   kindSubagent: 'وكيل فرعي',
   kindProcess: 'أمر في الخلفية',
+  kindApi: 'طلب API',
+  kindDeferred: 'عمل متبقٍ من دور سابق',
+  kindMutation: 'تغيير في محادثة',
+  kindNotice: 'نتيجة وكيل فرعي بانتظار التسليم',
+  kindBackgroundPrompt: 'طلب في الخلفية',
+  kindSideQuestion: 'سؤال جانبي',
+  kindPreviewRestart: 'إعادة تشغيل المعاينة',
   kindWork: 'مهمة نشطة'
 }

@@ -161,7 +161,7 @@ def test_remove_clears_only_disappearing_web_selections(home, monkeypatch, layou
     assert read_web_capability_selection("extract") == expected.get("extract_backend", expected.get("backend"))
 
 
-@pytest.mark.parametrize("survivor", [None, "copy", "link", "registered", "nous"])
+@pytest.mark.parametrize("survivor", [None, "copy", "disabled", "link", "registered", "nous"])
 @pytest.mark.parametrize("pin", ["probe-web", "${TEST_WEB_BACKEND}"])
 def test_remove_routes_web_search_to_a_surviving_provider(home, monkeypatch, survivor, pin):
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
@@ -175,16 +175,20 @@ def test_remove_routes_web_search_to_a_surviving_provider(home, monkeypatch, sur
     _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
     removed = "probe"
     enabled = ["probe", "safe-other"]
-    if survivor in {"copy", "registered"}:
-        _write_web_plugin(plugins, "alternative", "alternative", provider, declare=survivor == "copy")
-        enabled.append("alternative")
+    plugin_config = {"enabled": enabled}
+    if survivor in {"copy", "disabled", "registered"}:
+        _write_web_plugin(plugins, "alternative", "alternative", provider, declare=survivor != "registered")
+        if survivor == "disabled":
+            plugin_config["disabled"] = ["alternative"]
+        else:
+            enabled.append("alternative")
     elif survivor == "link":
         removed = "alias"
         (plugins / removed).symlink_to(target, target_is_directory=True)
     web = {"backend": "safe-web", "search_backend": pin, "extract_backend": "${KEEP_BACKEND}",
            "keyless_fallback": False}
     monkeypatch.setenv("KEEP_BACKEND", "safe-web")
-    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled}, "web": web}),
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": plugin_config, "web": web}),
                                       encoding="utf-8")
     manager = get_plugin_manager()
     try:
@@ -192,7 +196,9 @@ def test_remove_routes_web_search_to_a_surviving_provider(home, monkeypatch, sur
         assert plugins_cmd.dashboard_remove_user_plugin(removed)["ok"]
         expected = web if survivor else {key: value for key, value in web.items() if key != "search_backend"}
         assert _config(home)["web"] == expected
-        if survivor != "nous":
+        if survivor == "disabled":
+            assert _config(home)["plugins"]["disabled"] == ["alternative"]
+        elif survivor != "nous":
             expected_provider = provider if survivor else "safe-web"
             assert json.loads(web_search_tool("after uninstall"))["source"] == expected_provider
     finally:

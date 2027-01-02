@@ -1,6 +1,9 @@
 // Heuristic JSON → human summary for tool results. Default view; technical
 // mode still gets the raw JSON section.
 
+import { clipUnits } from '@hermes/shared/text-clip'
+
+import { ExactNumber, isNumeric, parseExactJson } from '@/lib/json-precision'
 import { capitalize, normalize } from '@/lib/text'
 
 const WRAPPER_KEYS = ['data', 'result', 'output', 'response', 'payload'] as const
@@ -31,7 +34,8 @@ const NON_ERROR_TEXT = new Set(['', '0', 'false', 'none', 'null', 'nil', 'ok', '
 
 type Json = Record<string, unknown>
 
-const isRecord = (v: unknown): v is Json => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+const isRecord = (v: unknown): v is Json =>
+  Boolean(v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof ExactNumber))
 
 function tryJson(value: string): unknown {
   const t = value.trim()
@@ -45,7 +49,7 @@ function tryJson(value: string): unknown {
   }
 
   try {
-    return JSON.parse(t)
+    return parseExactJson(t)
   } catch {
     return value
   }
@@ -65,7 +69,7 @@ const pluralize = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'
 function clipInline(value: string, max = 180): string {
   const c = value.replace(/\s+/g, ' ').trim()
 
-  return c.length > max ? `${c.slice(0, max - 1)}…` : c
+  return c.length > max ? `${clipUnits(c, max - 1)}…` : c
 }
 
 function clipBlock(value: string, maxChars = 1800, maxLines = 18): string {
@@ -80,7 +84,7 @@ function clipBlock(value: string, maxChars = 1800, maxLines = 18): string {
   const clipped = lines.length > maxLines || text.length > maxChars
 
   if (text.length > maxChars) {
-    text = text.slice(0, maxChars - 1).trimEnd()
+    text = clipUnits(text, maxChars - 1).trimEnd()
   }
 
   return clipped && !text.endsWith('…') ? `${text}…` : text
@@ -113,7 +117,7 @@ function summarizeScalar(v: unknown): string {
     return clipInline(v)
   }
 
-  if (typeof v === 'number' || typeof v === 'boolean') {
+  if (isNumeric(v) || typeof v === 'boolean') {
     return String(v)
   }
 
@@ -161,7 +165,7 @@ function summarizeListItem(item: unknown, depth: number): string {
     return clipInline(v)
   }
 
-  if (typeof v === 'number' || typeof v === 'boolean') {
+  if (isNumeric(v) || typeof v === 'boolean') {
     return String(v)
   }
 
@@ -299,7 +303,7 @@ function formatSummaryValue(value: unknown, depth: number): string {
     return clipBlock(v)
   }
 
-  if (typeof v === 'number' || typeof v === 'boolean') {
+  if (isNumeric(v) || typeof v === 'boolean') {
     return String(v)
   }
 
@@ -354,8 +358,8 @@ function hasMeaningfulErrorValue(value: unknown): boolean {
     return v
   }
 
-  if (typeof v === 'number') {
-    return v !== 0
+  if (isNumeric(v)) {
+    return Number(v) !== 0
   }
 
   if (Array.isArray(v)) {

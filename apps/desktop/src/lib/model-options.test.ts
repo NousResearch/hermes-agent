@@ -4,7 +4,7 @@ import { getGlobalModelOptions } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 
 import {
-  cachedDeclaredEffortLevels,
+  cachedModelCapabilities,
   catalogProviderMatches,
   customDefaultSupersedesPick,
   moaPickRemoved,
@@ -49,7 +49,11 @@ describe('requestModelOptions', () => {
   })
 
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
-    const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
+    const gatewayPayload = {
+      model: 'hermes-local',
+      provider: 'hermes-local',
+      serving_fallback: { model: 'backup', provider: 'other' }
+    }
 
     const restPayload = {
       model: 'profile-default',
@@ -65,8 +69,7 @@ describe('requestModelOptions', () => {
 
     await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'session-1' })).resolves.toEqual({
       ...restPayload,
-      model: 'hermes-local',
-      provider: 'hermes-local'
+      ...gatewayPayload
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
@@ -232,7 +235,7 @@ describe('modelOptionsQueryKey', () => {
   })
 })
 
-describe('cachedDeclaredEffortLevels', () => {
+describe('cachedModelCapabilities', () => {
   const catalog = (levels: string[]) => ({
     providers: [{ capabilities: { m: { reasoning_efforts: levels } }, models: ['m'], name: 'Local', slug: 'local' }]
   })
@@ -241,13 +244,18 @@ describe('cachedDeclaredEffortLevels', () => {
 
   it("reads only the owner's own catalog (#164122), never another profile's", () => {
     queryClient.setQueryData(modelOptionsQueryKey('other', null), catalog(['low', 'high']))
-    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
+    expect(cachedModelCapabilities({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
 
     queryClient.setQueryData(modelOptionsQueryKey('work', null), catalog(['medium', 'high']))
-    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['medium', 'high'])
+    expect(cachedModelCapabilities({ profile: 'work', sessionId: 's1' }, 'local', 'm')?.reasoning_efforts).toEqual([
+      'medium',
+      'high'
+    ])
 
     queryClient.setQueryData(modelOptionsQueryKey('work', 's1'), catalog(['xhigh']))
-    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['xhigh'])
+    expect(cachedModelCapabilities({ profile: 'work', sessionId: 's1' }, 'local', 'm')?.reasoning_efforts).toEqual([
+      'xhigh'
+    ])
   })
 })
 

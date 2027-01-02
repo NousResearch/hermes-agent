@@ -113,10 +113,16 @@ def build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> d
     if not isinstance(reasoning_config, dict):
         return None
     normalized_model = bare_gemini_model_id(model).lower()
-    # Gemini-only; Gemma/PaLM on the same provider 400 on the field even as ``{"includeThoughts": False}``. (#17426)
+    effort = str(reasoning_config.get("effort", "medium") or "medium").strip().lower()
+    if normalized_model.startswith(("gemma-4", "gemma4")):
+        # Gemma 4 thinks by default and takes only ``thinkingLevel`` minimal/high: every other level and any
+        # ``thinkingBudget`` is HTTP 400. ``minimal`` spends no thought tokens, so it is the off switch.
+        disabled = reasoning_config.get("enabled") is False or effort == "none"
+        level = "high" if effort in _HIGH_EFFORTS and not disabled else "minimal"
+        return {"includeThoughts": not disabled, "thinkingLevel": level}
+    # Older Gemma/PaLM on the same provider 400 on the field even as ``{"includeThoughts": False}``. (#17426)
     if not normalized_model.startswith("gemini"):
         return None
-    effort = str(reasoning_config.get("effort", "medium") or "medium").strip().lower()
     if gemini_version(normalized_model) >= (4, 0):
         # Gemini 4+ always thinks: a disable request gets the floor level with thoughts hidden.
         levels = (

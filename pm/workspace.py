@@ -12,7 +12,8 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -168,7 +169,41 @@ def _published_store_entries(directory: Path) -> frozenset[str]:
     return frozenset(name for name in names if (directory / name).is_dir())
 
 
-_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog"})
+_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog", "agent-catalog"})
+
+
+def _copy_payload_file(src, dst):
+    # copy2 calls CopyFile2 on recent Windows Python. For MSIX files its
+    # per-file overhead can exceed the desktop startup budget in aggregate.
+    shutil.copyfile(src, dst)
+    shutil.copystat(src, dst)
+    return dst
+
+
+def _copy_trees(copies: Sequence[Callable[[], object]]) -> None:
+    """Run each directory copy: at once on Windows and macOS, where most of the time goes to opening and closing
+    ~8,000 small files; in turn on Linux, where threads make the copy slower."""
+    if sys.platform not in ("win32", "darwin"):
+        for copy in copies:
+            copy()
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for copied in [pool.submit(copy) for copy in copies]:
+            copied.result()
+
+
+def _editable_build_document(document: dict) -> dict:
+    """*document* with only the top-level packages listed. An editable install maps just those, and setuptools
+    compares every listed package with every other (37,000 path resolutions for core's subpackages)."""
+    find = document.get("tool", {}).get("setuptools", {}).get("packages", {})
+    find = find.get("find", {}) if isinstance(find, dict) else {}
+    include = find.get("include", [])
+    kept = [pattern for pattern in include if not (pattern.endswith(".*") and pattern[:-2] in include)]
+    if kept:
+        find["include"] = kept
+    return document
 
 
 def _copy_core_inputs(source: Path, destination: Path) -> None:
@@ -205,11 +240,16 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
         return [name for name in names if name in nested_excluded or name.startswith(".")
                 or name in published or name.endswith(".egg-info") or (Path(directory) / name).is_symlink()]
 
+    from pm.environments import payload_root
+
+    copy_file = _copy_payload_file if sys.platform == "win32" and payload_root(source) else shutil.copy2
+
     # Runtime data dirs ride the same one-pass directory sweep: they are read beside the
     # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py),
     # not as package data, and are deliberately not setuptools packages. Naming them here
     # keeps a single copy even when the include patterns (or their
     # ["*"] default) already match — a second pass would collide with the copied directory.
+    copies = []
     for entry in source.iterdir():
         if (entry.is_dir() and not entry.is_symlink() and entry.name not in excluded
                 and not entry.name.startswith(".") and entry.resolve() != destination.resolve()
@@ -217,7 +257,9 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                      or entry.name in _ROOT_DATA_DIRS
                      or any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in package_roots))):
             target = destination / entry.name
-            shutil.copytree(long_root(entry), long_root(target), ignore=ignore)
+            copies.append(partial(shutil.copytree, long_root(entry), long_root(target), ignore=ignore,
+                                  copy_function=copy_file))
+    _copy_trees(copies)
     for name in files:
         entry = source / name
         if not entry.is_file() or entry.is_symlink():
@@ -226,7 +268,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
             raise InstallError("venv", f"build input escapes the core project: {name}")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(entry, target)
+        copy_file(entry, target)
 
 
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,
@@ -271,7 +313,7 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
         # to every member, renamed virtual ones included.
         uv_policy.setdefault("sources", {})[document["project"]["name"]] = {"workspace": True}
         _solve_only_for(uv_policy, target)
-        text = tomli_w.dumps(document)
+        text = tomli_w.dumps(_editable_build_document(document))
     else:
         # A member-less generation syncs frozen against core's own lock.
         text = core_text.rstrip("\n") + "\n"

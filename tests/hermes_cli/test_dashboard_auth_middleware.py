@@ -153,6 +153,27 @@ def test_other_public_api_paths_are_public_under_gate(gated_app, path):
         )
 
 
+@pytest.mark.parametrize("gated", [True, False], ids=["sign-in-gate", "session-token"])
+def test_the_route_map_is_served_to_authenticated_callers_only(gated_app, monkeypatch, tmp_path, gated):
+    """The OpenAPI document (every route, installed plugins' included) follows the ``/api/`` rule on
+    both gates. FastAPI's root documents are gone, so ``/docs`` is the dashboard's own page."""
+    (tmp_path / "index.html").write_text("<html><head></head><body>spa-page</body></html>", encoding="utf-8")
+    monkeypatch.setattr(web_server.app.state, "web_dist", tmp_path, raising=False)
+    monkeypatch.setattr(web_server.app.state, "auth_required", gated)
+
+    assert gated_app.get("/api/openapi.json").status_code == 401
+    if gated:
+        _complete_stub_login(gated_app)
+    else:
+        for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+            anonymous = gated_app.get(path)
+            assert "/api/status" not in anonymous.text and "openapi" not in anonymous.text.lower(), path
+        gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+
+    assert "/api/status" in gated_app.get("/api/openapi.json").json()["paths"]
+    assert "spa-page" in gated_app.get("/docs").text
+
+
 def test_plugin_assets_pass_gate_while_api_stays_gated(gated_app):
     """Plugin JS/CSS bundles are mounted at ``/dashboard-plugins/*`` and loaded
     by the SPA via ``<script src>`` / ``<link href>`` tags, which cannot carry

@@ -1206,7 +1206,7 @@ kanban:
 
 ### メッセージングでの出力の切り詰め
 
-ゲートウェイプラットフォームには実用的なメッセージ長の上限があります。`/kanban list`、`/kanban show`、`/kanban tail`が約3800文字を超える出力を生成した場合、レスポンスは`… (truncated; use \`hermes kanban …\` in your terminal for full output)`というフッターとともに切り詰められます。CLI接点にはそのような上限はありません。
+ゲートウェイプラットフォームには実用的なメッセージ長の上限があります。`/kanban list`、`/kanban show`、`/kanban tail`が約3800文字を超える出力を生成した場合、レスポンスは``… (truncated; use `hermes kanban …` in your terminal for full output)``というフッターとともに切り詰められます。CLI接点にはそのような上限はありません。
 
 ### オートコンプリート
 

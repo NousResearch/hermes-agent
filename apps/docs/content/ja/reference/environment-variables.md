@@ -724,7 +724,7 @@ Nodeサイドカーを介して、Hermesを [Photon](https://photon.codes/) / Sp
 | `PHOTON_MARKDOWN` | エージェントの返信をMarkdownとして送信 — iMessageはネイティブにレンダリングし、その他のSpectrumプラットフォームではプレーンテキストに劣化します（`true`/`false`、デフォルト `true`）。 |
 | `PHOTON_REACTIONS` | 処理状況としてメッセージに👀/👍/👎のTapbackを付け、ボットのメッセージへのTapbackをエージェントにルーティングします（`true`/`false`、デフォルト `false`）。 |
 | `PHOTON_READ_RECEIPTS` | Hermesに転送した後、受信したiMessageを既読にします（`true`/`false`、デフォルト `true`）。 |
-| `PHOTON_TELEMETRY` | サイドカーでSpectrum SDKのテレメトリを有効化（`true`/`false`、デフォルト `false`。`hermes photon telemetry on|off` で切り替え）。 |
+| `PHOTON_TELEMETRY` | サイドカーでSpectrum SDKのテレメトリを有効化（`true`/`false`、デフォルト `false`。`hermes photon telemetry on\|off` で切り替え）。 |
 | `PHOTON_SIDECAR_PORT` | Nodeサイドカーの制御 + 受信チャネル用のループバックポート（デフォルト `8789`）。 |
 | `PHOTON_SIDECAR_AUTOSTART` | 接続時にNodeサイドカーを起動（`true`/`false`、デフォルト `true`）。 |
 | `PHOTON_DASHBOARD_HOST` | Photon Dashboard APIのホスト（デフォルト `https://app.photon.codes`）。 |

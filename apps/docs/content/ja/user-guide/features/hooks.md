@@ -551,8 +551,8 @@ def register(ctx):
 | フック | 追加フィールド |
 |------|--------------|
 | `on_stream_start` | なし |
-| `on_stream_delta` | `delta: str`、`kind: "text" | "reasoning"` |
-| `on_stream_end` | `final_text: str`、`finished: bool`、`error: str | None` |
+| `on_stream_delta` | `delta: str`、`kind: "text" \| "reasoning"` |
+| `on_stream_end` | `final_text: str`、`finished: bool`、`error: str \| None` |
 | `on_interim_message` | `text: str`、`already_streamed: bool` |
 
 `on_interim_message` は非ストリーミングの応答の後にも発火することがあるため、このフックだけを登録してもプロバイダー呼び出しがストリーミング転送に強制されることはありません。

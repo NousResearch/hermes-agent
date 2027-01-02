@@ -3281,7 +3281,7 @@ web:
 
 **SearXNG** は、70 以上の検索エンジンに問い合わせる、無料でセルフホスト型の、プライバシーを尊重するメタ検索エンジンです。API キーは不要です — `SEARXNG_URL` を自分のインスタンス（例: `http://localhost:8080`）に設定するだけです。SearXNG は検索専用です。`web_extract` には別の抽出プロバイダーが必要です（`web.extract_backend` を設定）。Docker でのセットアップ手順は [Web 検索のセットアップガイド](./features/web-search.md)を参照してください。
 
-**セルフホストの Firecrawl:** 自分のインスタンスを指すように `FIRECRAWL_API_URL` を設定します。カスタムの URL が設定されている場合、API キーは任意になります（認証を無効にするには、サーバーで `USE_DB_AUTHENTICATION=*** を設定します）。
+**セルフホストの Firecrawl:** 自分のインスタンスを指すように `FIRECRAWL_API_URL` を設定します。カスタムの URL が設定されている場合、API キーは任意になります（認証を無効にするには、サーバーで `USE_DB_AUTHENTICATION=false` を設定します）。
 
 **Parallel の検索モード:** 検索の動作を制御するには `PARALLEL_SEARCH_MODE` を設定します — `fast`、`one-shot`、または `agentic`（デフォルト: `agentic`）。
 

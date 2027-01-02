@@ -182,6 +182,10 @@ def _auto_sso_response(request: Request) -> Response | None:
     """
     if request.url.path.startswith("/api/") or not _is_document_navigation(request):
         return None
+    # Background fetches must leave the one-shot guard for the next navigation.
+    dest = request.headers.get("sec-fetch-dest")
+    if dest is not None and dest.lower() not in {"document", "iframe"}:
+        return None
     gateway = webapp_sign_in.cookie_gateway(request)
     if read_sso_attempt_cookie(request, gateway):
         resp = _unauth_response(request, reason="no_cookie")

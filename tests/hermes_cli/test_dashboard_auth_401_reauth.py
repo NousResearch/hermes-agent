@@ -285,16 +285,28 @@ class TestAutoSsoRedirect:
 
     from hermes_cli.dashboard_auth.cookies import SSO_ATTEMPT_COOKIE
 
-    def test_unauth_html_load_auto_redirects_to_oauth(self, gated_app):
+    @pytest.mark.parametrize("headers", [{}, {"Sec-Fetch-Dest": "IFRAME"}], ids=["no-header", "iframe"])
+    def test_unauth_html_load_auto_redirects_to_oauth(self, gated_app, headers):
         """Common case: clicked a dashboard link, no local session cookie.
         We bounce straight to /auth/login (the OAuth-initiation route) rather
         than the /login interstitial, and arm the one-shot guard cookie."""
-        r = gated_app.get("/sessions", follow_redirects=False)
+        r = gated_app.get("/sessions", headers=headers, follow_redirects=False)
         assert r.status_code == 302
         assert r.headers["location"].startswith("/auth/login?provider=stub")
         # The one-shot loop-guard marker is set on the redirect.
         set_cookie = r.headers.get_list("set-cookie")
         assert any(self.SSO_ATTEMPT_COOKIE in c for c in set_cookie)
+
+    @pytest.mark.parametrize("dest", ["serviceworker", "manifest", "empty", ""])
+    def test_subresource_leaves_auto_sso_for_document(self, gated_app, dest):
+        resource = gated_app.get("/sessions", headers={"Sec-Fetch-Dest": dest}, follow_redirects=False)
+        assert resource.status_code == 302
+        assert resource.headers["location"].startswith("/login?")
+        assert not any(self.SSO_ATTEMPT_COOKIE in c for c in resource.headers.get_list("set-cookie"))
+
+        page = gated_app.get("/sessions", headers={"Sec-Fetch-Dest": "document"}, follow_redirects=False)
+        assert page.status_code == 302
+        assert page.headers["location"].startswith("/auth/login?provider=stub")
 
     def test_second_unauth_load_with_guard_falls_back_to_login(self, gated_app):
         """Loop-guard: the user came back from the portal STILL
@@ -328,8 +340,8 @@ class TestAutoSsoRedirect:
         outcomes, no third bounce."""
         first = gated_app.get("/dashboard", follow_redirects=False)
         assert first.headers["location"].startswith("/auth/login?provider=stub")
-        # Carry the guard cookie the first response set into the next request
-        # (TestClient persists set-cookie automatically). A second unauth load:
+        # A background fetch during the portal round trip must leave the guard in place.
+        gated_app.get("/dashboard", headers={"Sec-Fetch-Dest": "manifest"}, follow_redirects=False)
         second = gated_app.get("/dashboard", follow_redirects=False)
         assert second.headers["location"].startswith("/login")
         assert "/auth/login" not in second.headers["location"]

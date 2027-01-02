@@ -55,6 +55,9 @@ type KanbanMessages = {
   assign: string
   unassignAction: string
   archive: string
+  archiveDoneTip: (n: number) => string
+  archiveDoneTitle: string
+  archiveDoneBody: (n: number) => string
   clearSelection: string
   refused: string
   bulkFailed: (failed: number, total: number, err: string) => string
@@ -320,6 +323,9 @@ export const en: KanbanMessages = {
   assign: 'Assign',
   unassignAction: 'Unassign',
   archive: 'Archive',
+  archiveDoneTip: n => `Archive all ${n} done cards`,
+  archiveDoneTitle: 'Archive all done cards?',
+  archiveDoneBody: n => `${n} done cards move to the archive. Turn on "Show archived" to see them again.`,
   clearSelection: 'Clear selection (Esc)',
   refused: 'refused',
   bulkFailed: (failed, total, err) => `${failed} of ${total} failed — ${err}. Failed cards stay selected.`,
@@ -586,6 +592,9 @@ const ja: KanbanMessages = {
   assign: '割り当て',
   unassignAction: '割り当て解除',
   archive: 'アーカイブ',
+  archiveDoneTip: n => `完了したカード ${n} 件をすべてアーカイブ`,
+  archiveDoneTitle: '完了したカードをすべてアーカイブしますか？',
+  archiveDoneBody: n => `完了したカード ${n} 件がアーカイブに移ります。「アーカイブを表示」をオンにすると再表示できます。`,
   clearSelection: '選択をクリア（Esc）',
   refused: '拒否されました',
   bulkFailed: (failed, total, err) => `${total} 件中 ${failed} 件が失敗 — ${err}。失敗したカードは選択されたままです。`,
@@ -850,6 +859,9 @@ const zh: KanbanMessages = {
   assign: '分配',
   unassignAction: '取消分配',
   archive: '归档',
+  archiveDoneTip: n => `归档全部 ${n} 张已完成卡片`,
+  archiveDoneTitle: '归档全部已完成卡片？',
+  archiveDoneBody: n => `${n} 张已完成卡片将移入归档。打开「显示已归档」可再次查看。`,
   clearSelection: '清除选择（Esc）',
   refused: '被拒绝',
   bulkFailed: (failed, total, err) => `${total} 个中有 ${failed} 个失败 — ${err}。失败的卡片仍保持选中。`,
@@ -1112,6 +1124,9 @@ const zhHant: KanbanMessages = {
   assign: '指派',
   unassignAction: '取消指派',
   archive: '封存',
+  archiveDoneTip: n => `封存全部 ${n} 張已完成卡片`,
+  archiveDoneTitle: '封存全部已完成卡片？',
+  archiveDoneBody: n => `${n} 張已完成卡片將移入封存。開啟「顯示已封存」可再次查看。`,
   clearSelection: '清除選取（Esc）',
   refused: '被拒絕',
   bulkFailed: (failed, total, err) => `${total} 個中有 ${failed} 個失敗 — ${err}。失敗的卡片仍保持選取。`,

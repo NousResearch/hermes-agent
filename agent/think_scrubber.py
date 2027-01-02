@@ -11,9 +11,9 @@ boundary (stream start / after a newline / whitespace-only line so far), so pros
 from __future__ import annotations
 
 import re
-from typing import Tuple
 
-__all__ = ["THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_TAG_NAMES", "StreamingThinkScrubber"]
+__all__ = ["THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_TAG_NAMES", "TOOL_CALL_TAG_NAMES",
+           "MarkdownMask", "StreamingThinkScrubber", "mask_code"]
 
 # The one list of model reasoning tag names. Every surface that hides reasoning (this scrubber,
 # the CLI stream filter, the gateway stream filter, the final-response regex stripper) binds to
@@ -27,6 +27,118 @@ THINK_TAG_NAMES: tuple[str, ...] = (
 )
 THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_TAG_NAMES)
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
+
+
+TOOL_CALL_TAG_NAMES = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
+_NS = r"(?:[\w.-]+:)?"
+_FENCE = re.compile(r"[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)")
+_TICKS = re.compile(r"`+")
+_TOKEN = re.compile(
+    rf"`+|<({'|'.join(THINK_TAG_NAMES)})>|<{_NS}({'|'.join(TOOL_CALL_TAG_NAMES)})\b"
+    r"|<(function)\b(?=[^<>]*\bname\s*=)", re.IGNORECASE,
+)
+_CLOSE = {name.lower(): re.compile(rf"</{_NS if name in TOOL_CALL_TAG_NAMES else ''}{name}>", re.IGNORECASE)
+          for name in (*THINK_TAG_NAMES, *TOOL_CALL_TAG_NAMES, "function")}
+
+
+def _inline_ends(line: str) -> dict[int, int]:
+    """Next equal-width run on this line. Never backtrack over unmatched runs."""
+    ends, previous = {}, {}
+    for tick in _TICKS.finditer(line):
+        width = tick.end() - tick.start()
+        if width in previous:
+            ends[previous[width]] = tick.end()
+        previous[width] = tick.start()
+    return ends
+
+
+class MarkdownMask:
+    """Protect literal '<' in visible code before running the existing tag filters.
+
+    Whichever opens first owns its contents: in particular a private listing cannot
+    hide a real closing tag. Remember only the current line and the active delimiter.
+    """
+
+    def __init__(self) -> None:
+        self._fence = ""
+        self._close: re.Pattern[str] | None = None
+        self._line: list[str] = []
+        self._sent = 0
+        self._held = False
+        self._delimiter = False
+
+    @property
+    def in_hidden_block(self) -> bool:
+        return self._close is not None
+
+    def _mask_line(self, line: str, marker: str) -> str:
+        fence = _FENCE.match(line) if self._close is None else None
+        if self._fence:
+            if fence and fence[1].startswith(self._fence) and not fence[2].strip():
+                self._fence = ""
+            return line.replace("<", marker)
+        if fence and (fence[1][0] == "~" or "`" not in fence[2]):
+            self._fence = fence[1]
+            return line.replace("<", marker)
+        if "<" not in line:
+            return line
+        ends = _inline_ends(line) if "`" in line else {}
+        parts = []
+        pos = start = 0
+        while pos < len(line):
+            if self._close is not None:
+                close = self._close.search(line, pos)
+                if close is None:
+                    break
+                self._close = None
+                pos = close.end()
+            elif match := _TOKEN.search(line, pos):
+                pos = match.end()
+                if match.lastindex:
+                    self._close = _CLOSE.get(match[match.lastindex].lower())
+                elif match.start() in ends:
+                    pos = ends[match.start()]
+                    parts.extend((line[start:match.start()], line[match.start():pos].replace("<", marker)))
+                    start = pos
+            else:
+                break
+        return "".join((*parts, line[start:])) if parts else line
+
+    def feed(self, text: str, *, final: bool = False) -> tuple[str, str]:
+        """Return ready text and its escape character. Ordinary prose streams immediately;
+        a possible delimiter needs the rest of its line (info string or inline partner).
+        Never re-scan the growing tail on each delta.
+        """
+        complete, nl, tail = (text, "", "") if final else text.rpartition("\n")
+        self._delimiter = (not nl and self._delimiter) or "`" in tail or "~" in tail
+        # Never split a delta containing a closed pair just to hold its last line:
+        # that could turn a hidden mid-sentence pair into a visible unmatched tag.
+        self._held = not final and ((not nl and self._held) or (self._delimiter and "<" in tail))
+        if self._held:
+            self._line.append(text)
+            return "", "<"
+        ready, sent = "", 0
+        if nl or final:
+            ready, sent = "".join(self._line) + complete + nl, self._sent
+            self._line, self._sent = [], 0
+        if tail:
+            self._line.append(tail)
+            self._sent += len(tail)
+        if not ready and not self._fence:
+            return tail, "<"
+        marker = "\x00"
+        if marker in ready or marker in tail:
+            used = set(ready + tail)
+            marker = next(chr(i) for i in range(1, 0x110000) if chr(i) not in used)
+        if ready:
+            ready = "\n".join(self._mask_line(line, marker) for line in ready.split("\n"))[sent:]
+        return ready + (tail.replace("<", marker) if self._fence else tail), marker
+
+
+def mask_code(text: str) -> tuple[str, str]:
+    if "<" not in text or ("`" not in text and "~~~" not in text):
+        return text, "<"
+    return MarkdownMask().feed(text, final=True)
 
 
 class StreamingThinkScrubber:
@@ -52,7 +164,9 @@ class StreamingThinkScrubber:
 
     def reset(self) -> None:
         """Reset all state.  Call at the top of every new turn."""
-        self._in_block: bool = False
+        self._markdown = MarkdownMask()
+        self._in_block = ""  # matching closing tag
+        self._saw_marker = False
         self._buf: str = ""
         self._last_emitted_ended_newline: bool = True
         # Reasoning text the most recent feed() stripped from inside think blocks (tags excluded).
@@ -67,6 +181,11 @@ class StreamingThinkScrubber:
 
     def feed(self, text: str) -> str:
         """Feed one delta; return the scrubbed visible portion ("" when it is all reasoning or held back)."""
+        self._saw_marker = self._saw_marker or "`" in text or "~" in text
+        masked, marker = self._markdown.feed(text)
+        return self._filter(masked).replace(marker, "<")
+
+    def _filter(self, text: str) -> str:
         self.last_hidden = ""
         if not text:
             return ""
@@ -77,14 +196,16 @@ class StreamingThinkScrubber:
 
         while buf:
             if self._in_block:
-                close_idx, close_len = self._find_first_tag(buf, self._CLOSE_TAGS)
+                # A different closing tag in a private example cannot end this block.
+                tags = (self._in_block,) if self._saw_marker else self._CLOSE_TAGS
+                close_idx, close_len = self._find_first_tag(buf, tags)
                 if close_idx == -1:
                     # No close yet: hold back a possible partial close-tag prefix; the rest is reasoning.
-                    hidden.append(self._hold_partial(buf, self._CLOSE_TAGS))
+                    hidden.append(self._hold_partial(buf, tags))
                     break
                 hidden.append(buf[:close_idx])
                 buf = buf[close_idx + close_len:]
-                self._in_block = False
+                self._in_block = ""
                 continue
 
             # Priority 1: closed <tag>X</tag> pair anywhere (even inline pairs are almost
@@ -100,7 +221,7 @@ class StreamingThinkScrubber:
                 continue
             if open_idx != -1:
                 self._emit(out, buf[:open_idx])
-                self._in_block = True
+                self._in_block = "</" + buf[open_idx + 1:open_idx + open_len].lower()
                 buf = buf[open_idx + open_len:]
                 continue
 
@@ -123,11 +244,14 @@ class StreamingThinkScrubber:
         partial reasoning is worse than a truncated answer), otherwise the tail is emitted verbatim.
         Always resets the boundary flag — intra-turn retries flush then stream again without ``reset()``,
         and a stale False flag made the new stream's opening ``<think>`` look mid-line."""
+        masked, marker = self._markdown.feed("", final=True)
+        visible = self._filter(masked).replace(marker, "<") if masked else ""
         tail = "" if self._in_block else self._buf
-        self._buf = ""
-        self._in_block = False
+        self._markdown = MarkdownMask()
+        self._saw_marker = False
+        self._buf = self._in_block = ""
         self._last_emitted_ended_newline = True
-        return self._strip_orphan_close_tags(tail) if tail else ""
+        return visible + self._strip_orphan_close_tags(tail)
 
     # ── internal helpers ───────────────────────────────────────────────
 

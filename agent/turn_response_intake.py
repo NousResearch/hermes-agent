@@ -18,7 +18,7 @@ from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
-from agent.think_scrubber import THINK_TAG_NAMES
+from agent.think_scrubber import THINK_TAG_NAMES, mask_code
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -204,7 +204,7 @@ def _reasoning_preview(agent: Any, content: str, assistant_message: Any = None) 
     if not content:
         return ""
     return "\n\n".join(
-        block.strip() for block in _INLINE_REASONING_RE.findall(content) if block and block.strip()
+        block.strip() for block in _INLINE_REASONING_RE.findall(mask_code(content)[0]) if block and block.strip()
     )
 
 
@@ -296,7 +296,7 @@ def normalize_model_response(
 
     # Incomplete <REASONING_SCRATCHPAD> (opened, never closed): the model ran out of
     # output tokens mid-reasoning — retry up to 2 times, then save as partial.
-    if has_incomplete_scratchpad(content or ""):
+    if has_incomplete_scratchpad(mask_code(content or "")[0]):
         agent._incomplete_scratchpad_retries += 1
         agent._buffer_vprint("⚠️  Incomplete <REASONING_SCRATCHPAD> detected (opened but never closed)")
         if agent._incomplete_scratchpad_retries <= 2:

@@ -10,6 +10,8 @@ from __future__ import annotations
 import html
 import re
 
+from agent.think_scrubber import mask_code
+
 # Sentinel appended to former heading lines so smooth_whitespace_for_tts folds the
 # heading into the sentence after it ("Weather, it will be sunny") instead of a bare
 # "Weather." label.
@@ -270,9 +272,10 @@ def strip_nonspoken_blocks(text: str) -> str:
     """Remove ``<think>`` reasoning blocks, the file-mutation verifier footer and directive lines."""
     if not text:
         return ""
+    text, marker = mask_code(text)
     for pattern in (_THINK_BLOCK_RE, _THINK_BLOCK_OPEN_RE, _VERIFIER_FOOTER_RE):
         text = pattern.sub(" ", text)
-    return _DIRECTIVE_LINE_RE.sub(lambda m: m.group(1) or "", text)
+    return _DIRECTIVE_LINE_RE.sub(lambda m: m.group(1) or "", text.replace(marker, "<"))
 
 
 def flatten_newlines_for_payload(text: str) -> str:

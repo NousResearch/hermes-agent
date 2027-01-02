@@ -529,6 +529,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
             agent_cb(attr, f"{attr} raised", args=(text,))
 
     def _fire_agent_message_completed(item: dict) -> None:
+        agent_cb("_flush_stream_tail", "_flush_stream_tail raised")
         text = item.get("text") or ""
         # display.show_commentary=false keeps mid-turn narration off the interim path too (codex_responses contract).
         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):
@@ -1745,6 +1746,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 if agent._codex_streamed_text_parts and _request_is_current() and _writer_is_current():
                     # The retry streams the reply again: mark that and forget the first copy, as chat completions does.
                     agent._codex_streamed_text_parts.clear()
+                    agent._flush_stream_tail()
                     carry_shown_text(agent)
                     notice = f"{CODEX_RECONNECTING_NOTICE}\n\n" if agent._warning_presentation_enabled() else ""
                     agent._fire_stream_delta(f"\n\n{notice}")

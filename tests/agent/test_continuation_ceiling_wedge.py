@@ -214,3 +214,26 @@ class TestTruncatedPartJoining:
         assert _join_truncated_parts([("only", False)]) == "only"
         assert _join_truncated_parts([("a", True), ("", True), ("b", False)]) == "a\nb"
         assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "ab"
+
+    def test_continuation_reasoning_stays_hidden_inside_open_code(self, loop_agent):
+        from tests.agent.test_run_agent import _mock_response
+        loop_agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="Script:\n```python\ndef area(w, h):\n", finish_reason="length"),
+            _mock_response(content="<think>PLAN</think>    return w * h\n```\nDone.", finish_reason="stop"),
+        ]
+        result = _run(loop_agent, "write a script")
+        assert result["final_response"] == "Script:\n```python\ndef area(w, h):\n    return w * h\n```\nDone."
+
+    def test_ceiling_does_not_save_continuation_reasoning(self, loop_agent):
+        """The last continuation is cut while still thinking."""
+        loop_agent.client.chat.completions.create.side_effect = [
+            _stub("Script:\n```\na\n"), _stub("<think>PLAN</think>b\n"),
+            _stub("<think>PLAN</think>c\n"), _stub("<mm:think>PLAN"),
+        ]
+        result = _run(loop_agent, "write a script")
+        assert result["messages"][-1]["content"] == "Script:\n```\na\nb\nc"
+
+    def test_continuation_that_finishes_open_reasoning_keeps_its_closing_tag(self):
+        from agent.conversation_loop import _join_truncated_parts
+        parts = ["Hi.\n<think>PLAN A ", "<think>PLAN B</think>Answer."]
+        assert _join_truncated_parts([(part, False) for part in parts]) == "".join(parts)

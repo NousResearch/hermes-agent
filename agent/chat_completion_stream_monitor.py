@@ -240,6 +240,8 @@ class StreamingWaitMonitor:
         EMPTY and the loop would ask the model to continue from nowhere, so it repeats the
         lost step (#112419). Reset delivery so the failure is handled as undelivered (retry
         the unchanged request) instead. Returns whether a partial tool call is in flight."""
+        if self.deltas_were_sent["yes"]:
+            self._quiet(self.agent._flush_stream_tail)  # a held line is visible text too
         tool_in_flight = bool(self.result.get("partial_tool_names")) or self.provider_tool_in_flight["yes"]
         if self.deltas_were_sent["yes"] and not tool_in_flight and not self._visible_text_delivered():
             logging.getLogger("agent.chat_completion_helpers").warning(

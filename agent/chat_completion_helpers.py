@@ -40,6 +40,7 @@ from agent.dsml_markup import strip_dsml_markup
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
+from agent.think_scrubber import mask_code
 from agent.turn_request_assembly import project_wire_messages
 from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -1537,16 +1538,13 @@ def _assistant_reasoning_text(agent, assistant_message) -> Optional[str]:
     """Structured reasoning, else inline ``<think>`` blocks embedded in content."""
     reasoning_text = agent._extract_reasoning(assistant_message)
     if not reasoning_text:
-        content = flatten_message_text(getattr(assistant_message, "content", None))
-        think_blocks = re.findall(r'<think>(.*?)</think>', content, flags=re.DOTALL)
-        if think_blocks:
+        content, _ = mask_code(flatten_message_text(getattr(assistant_message, "content", None)))
+        if think_blocks := re.findall(r'<think>(.*?)</think>', content, flags=re.DOTALL):
             reasoning_text = "\n\n".join(b.strip() for b in think_blocks if b.strip()) or None
     if reasoning_text and agent.verbose_logging:
         logging.debug(f"Captured reasoning ({len(reasoning_text)} chars): {reasoning_text}")
-    # When streaming is active the reasoning was already displayed during the
-    # stream (structured deltas or <think> tag extraction); fire only for
-    # non-streaming modes (gateway, batch, quiet). Anything not shown during
-    # streaming is caught by the CLI post-response fallback.
+    # Streaming already displayed structured or inline reasoning. Only fire here
+    # for non-streaming modes; the CLI has its own post-response fallback.
     if reasoning_text and agent.reasoning_callback and not agent.stream_delta_callback and not agent._stream_callback:
         with contextlib.suppress(Exception):
             agent.reasoning_callback(reasoning_text)
@@ -2171,7 +2169,8 @@ def handle_max_iterations(
             if not text:
                 continue
             if "<think>" in text:
-                text = re.sub(r'<think>.*?</think>\s*', '', text, flags=re.DOTALL).strip()
+                text, marker = mask_code(text)
+                text = re.sub(r'<think>.*?</think>\s*', '', text, flags=re.DOTALL).replace(marker, "<").strip()
             if text:
                 summary_call_outcome = "success"
                 append_message(messages, {"role": "assistant", "content": text})
@@ -3792,19 +3791,19 @@ class _StreamingCall(StreamingWaitMonitor):
 
 
 def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None):
-    """Streaming variant of _interruptible_api_call: fires the delta callbacks per
-    text token (tool-call turns suppress them) and returns a SimpleNamespace in
-    the non-streaming response shape. codex_responses delegates to the already-
-    streaming codex runner; cron turns and delegated children run inline."""
+    """Streaming variant of _interruptible_api_call: fires the delta callbacks per text token (tool-call turns
+    suppress them) and returns the non-streaming response shape. Cron turns and delegated children run inline."""
     if agent._interrupt_requested:
         raise InterruptedError("Agent interrupted before streaming API call")
-    if agent.api_mode == "codex_responses":
-        return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
-    if agent.api_mode == "bedrock_converse":
-        return _BedrockStream(agent, api_kwargs, on_first_delta).run()
-    # Cross-turn stale-stream circuit breaker (see ``_stale_streak()``).
-    _check_stale_giveup(agent)
-    return _StreamingCall(agent, api_kwargs, on_first_delta).run()
+    try:
+        if agent.api_mode == "codex_responses":
+            return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
+        if agent.api_mode == "bedrock_converse":
+            return _BedrockStream(agent, api_kwargs, on_first_delta).run()
+        _check_stale_giveup(agent)  # cross-turn stale-stream circuit breaker (see ``_stale_streak()``)
+        return _StreamingCall(agent, api_kwargs, on_first_delta).run()
+    finally:
+        agent._flush_stream_tail()
 
 
 __all__ = [

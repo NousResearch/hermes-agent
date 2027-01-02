@@ -19,7 +19,7 @@ from pathlib import Path
 from rich.markup import escape as _escape
 
 from agent.i18n import t
-from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS, MarkdownMask, StreamingThinkScrubber
 from hermes_cli.cli_stream_output import worker_output
 
 # Model-generated reasoning tags: suppressed during streaming (they'd display as raw XML;
@@ -101,6 +101,7 @@ class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
     final_response_markdown: str  # "render", "strip" or "raw"; set by the CLI's init
+    show_reasoning: bool
 
     @worker_output
     def _on_thinking(self, text: str) -> None:
@@ -414,14 +415,18 @@ class CLIStreamMixin:
         if not text:
             return
         self._stream_started = True
+        if not hasattr(self, "_stream_markdown"):
+            self._stream_markdown = MarkdownMask()
+        self._filter_stream_text(*self._stream_markdown.feed(text))
+
+    def _filter_stream_text(self, text: str, marker: str) -> None:
+        if not text:
+            return
         self._stream_prefilt = getattr(self, "_stream_prefilt", "") + text
 
         # Open tags only count at a "block boundary" (stream start / after a newline plus
         # optional whitespace) so prose that *mentions* a tag — "(/think not producing
         # <think> tags)" — is not swallowed. _stream_last_was_newline tracks the boundary.
-        if not hasattr(self, "_stream_last_was_newline"):
-            self._stream_last_was_newline = True
-
         if not getattr(self, "_in_reasoning_block", False):
             # Lowercased view catches mixed-case variants (<Think>, <THINKING>, …).
             prefilt_lower = self._stream_prefilt.lower()
@@ -439,7 +444,7 @@ class CLIStreamMixin:
                         "\n" in preceding or getattr(self, "_stream_last_was_newline", True))
                     if is_block_boundary:
                         if preceding:
-                            self._emit_stream_text(preceding)
+                            self._emit_stream_text(preceding.replace(marker, "<"))
                             self._stream_last_was_newline = preceding.endswith("\n")
                         self._in_reasoning_block = True
                         self._stream_prefilt = self._stream_prefilt[idx + len(tag):]
@@ -450,15 +455,10 @@ class CLIStreamMixin:
 
             if not getattr(self, "_in_reasoning_block", False):
                 # Hold back a possible partial open tag at the end (case-insensitive).
-                safe = self._stream_prefilt
-                for tag in _OPEN_TAGS:
-                    tag_lower = tag.lower()
-                    for i in range(1, len(tag)):
-                        if prefilt_lower.endswith(tag_lower[:i]):
-                            safe = self._stream_prefilt[:-i]
-                            break
+                held = StreamingThinkScrubber._max_partial_suffix(self._stream_prefilt, _OPEN_TAGS)
+                safe = self._stream_prefilt[:len(self._stream_prefilt) - held]
                 if safe:
-                    self._emit_stream_text(safe)
+                    self._emit_stream_text(safe.replace(marker, "<"))
                     self._stream_last_was_newline = safe.endswith("\n")
                     self._stream_prefilt = self._stream_prefilt[len(safe):]
                 return
@@ -478,7 +478,7 @@ class CLIStreamMixin:
                     after = self._stream_prefilt[idx + len(tag):]
                     self._stream_prefilt = ""
                     if after:  # re-filter: the remainder could contain another open tag
-                        self._stream_delta(after)
+                        self._filter_stream_text(after, marker)
                     return
             # Stream reasoning live when show_reasoning is on; keep only a possible partial
             # close-tag tail.
@@ -656,6 +656,8 @@ class CLIStreamMixin:
         """``_flush_stream``'s body; the caller holds the stream output lock (``seal_worker``'s owed flush)."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import _ACCENT, _RST, _cprint
+        if markdown := getattr(self, "_stream_markdown", None):
+            self._filter_stream_text(*markdown.feed("", final=True))
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
         # mentioned a tag in prose and never closed it): recover the buffer as regular text.
         if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -714,6 +716,7 @@ class CLIStreamMixin:
         self._stream_started = False
         self._stream_box_opened = False
         self._stream_text_ansi = ""
+        self._stream_markdown = MarkdownMask()
         self._stream_prefilt = ""
         self._in_reasoning_block = False
         self._stream_last_was_newline = True

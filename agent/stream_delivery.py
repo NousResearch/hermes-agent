@@ -188,8 +188,8 @@ class StreamDeliveryMixin:
         except Exception:
             logger.debug("%s plugin hook enqueue failed", label or event, exc_info=True)
 
-    def _reset_stream_delivery_tracking(self) -> None:
-        """Reset tracking for text delivered during the current model response.
+    def _flush_stream_tail(self) -> None:
+        """A provider stream ended: show the text the scrubbers still hold, such as an unfinished line.
 
         Flushes the think scrubber's benign tail first, routed through the context scrubber (a span
         straddling the boundary must still be caught), then the context scrubber's own tail.
@@ -197,11 +197,6 @@ class StreamDeliveryMixin:
         think_scrubber = getattr(self, "_stream_think_scrubber", None)
         dsml_scrubber = getattr(self, "_stream_dsml_scrubber", None)
         ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
-        # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
-        # arrived for this model response (#89647).
-        self._native_reasoning_streamed = False
-        # Next stream re-reads plugins.stream_reasoning_deltas (config edits land per request).
-        self._stream_reasoning_hooks_enabled = None
 
         def deliver(tail: str) -> None:
             # Recorded only once shown (as ``_fire_stream_delta``): a held tail must not become an
@@ -226,6 +221,15 @@ class StreamDeliveryMixin:
             deliver(ctx_scrubber.feed(think_tail) if think_tail and ctx_scrubber is not None else think_tail)
         if ctx_scrubber is not None:
             deliver(ctx_scrubber.flush())
+
+    def _reset_stream_delivery_tracking(self) -> None:
+        """Reset tracking for text delivered during the current model response, after showing its tail."""
+        # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
+        # arrived for this model response (#89647).
+        self._native_reasoning_streamed = False
+        # Next stream re-reads plugins.stream_reasoning_deltas (config edits land per request).
+        self._stream_reasoning_hooks_enabled = None
+        self._flush_stream_tail()
         # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
         # the display as that response's interim message instead.
         if (hold := _handoff_hold(self)) is not None:

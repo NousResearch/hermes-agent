@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS, MarkdownMask
 from agent.think_scrubber import StreamingThinkScrubber as _Scrubber
 
 logger = logging.getLogger("gateway.stream_consumer")
@@ -49,12 +49,19 @@ class StreamThinkFilterMixin:
                 search_start = idx + 1
         return best_idx, best_len
 
-    def _filter_and_accumulate(self, text: str) -> None:
+    def _filter_and_accumulate(self, text: str | None) -> None:
         """Append a delta to the buffer, discarding think blocks.
 
         Partial tags at buffer boundaries are held in ``_think_buffer`` until
-        enough characters arrive to decide.
+        enough characters arrive to decide. None ends the current Markdown segment.
         """
+        if text is None:
+            text, marker = self._think_markdown.feed("", final=True)
+            self._think_markdown = MarkdownMask()
+        else:
+            text, marker = self._think_markdown.feed(text)
+        if not text:
+            return
         buf = self._think_buffer + text
         self._think_buffer = ""
 
@@ -74,19 +81,19 @@ class StreamThinkFilterMixin:
             else:
                 best_idx, best_len = self._earliest_open_tag(buf, lower_buf)
                 if best_len:
-                    self._append_accumulated(buf[:best_idx])
+                    self._append_accumulated(buf[:best_idx].replace(marker, "<"))
                     self._in_think_block = True
                     buf = buf[best_idx + best_len:]
                 else:
                     # Hold back a partial open tag at the tail.
                     held_back = _Scrubber._max_partial_suffix(buf, self._OPEN_THINK_TAGS)
                     if held_back:
-                        self._append_accumulated(buf[:-held_back])
+                        self._append_accumulated(buf[:-held_back].replace(marker, "<"))
                         self._think_buffer = buf[-held_back:]
                     else:
                         # An orphan </think> (thinking-mode toggle dropped the open, or
                         # incomplete upstream stripping) is noise.
-                        self._append_accumulated(self._strip_orphan_close_tags(buf))
+                        self._append_accumulated(self._strip_orphan_close_tags(buf).replace(marker, "<"))
                     return
 
     @staticmethod
@@ -96,6 +103,7 @@ class StreamThinkFilterMixin:
 
     def _flush_think_buffer(self) -> None:
         """On stream end, flush text held back waiting for a possible open tag."""
+        self._filter_and_accumulate(None)
         if self._think_buffer and not self._in_think_block:
             self._append_accumulated(self._strip_orphan_close_tags(self._think_buffer))
             self._think_buffer = ""

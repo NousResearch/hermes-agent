@@ -897,6 +897,14 @@ def _make_consumer() -> GatewayStreamConsumer:
 class TestFilterAndAccumulate:
     """Unit tests for _filter_and_accumulate think-block suppression."""
 
+    def test_quoted_tags_reach_stream(self) -> None:
+        consumer = _make_consumer()
+        text = "```xml\n<think>example</think>\n```\nUse `</think>`."
+        for char in text:
+            consumer._filter_and_accumulate(char)
+        consumer._flush_think_buffer()
+        assert consumer._accumulated == text
+
     def test_opening_tag_split_across_deltas(self):
         c = _make_consumer()
         c._filter_and_accumulate("<thi")

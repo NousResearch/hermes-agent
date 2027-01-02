@@ -12,6 +12,7 @@ from persistence import JsonValue, ProfileScope, SessionId
 from persistence.conversation.sessions import (
     CANONICAL_BOT_CHAT_TITLE,
     END_REASON_COMPRESSION,
+    MAX_TITLE_LENGTH,
     RECOVERABLE_END_REASONS,
     RUNTIME_LOCK_KEY,
     YOLO_KEY,
@@ -116,8 +117,8 @@ class SessionTitlesConfigMixin:
             table[sid].update(title=None, title_source=None)
         return held
 
-    def _resolve_title_conflict(self, scope: ProfileScope, table: dict[str, dict[str, Any]], session_id: str, title: str) -> Optional[str]:
-        """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it to its continuation, a retired canonical Bot Chat and an ended empty visible ghost yield it. Returns the id whose title was cleared."""
+    def _resolve_title_conflict(self, scope: ProfileScope, table: dict[str, dict[str, Any]], session_id: str, title: str, *, user_rename: bool = False) -> Optional[str]:
+        """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it to its continuation, a retired canonical Bot Chat and an ended empty visible ghost yield it, and on a user's rename an ordinary visible archived row moves to ``"<title> (previous)"``. Returns the id whose title was cleared or changed."""
         holder = next((row for row in table.values() if row["title"] == title and row["session_id"] != session_id), None)
         if holder is None:
             return None
@@ -129,6 +130,10 @@ class SessionTitlesConfigMixin:
         if retired_bot_chat or (self._is_empty_ended(scope, holder) and not holder["hidden"]):
             holder["title"] = None
             holder["title_source"] = None
+            return holder_id
+        if user_rename and holder["archived"] and not holder["hidden"] and title != CANONICAL_BOT_CHAT_TITLE:
+            base = title[:MAX_TITLE_LENGTH - len(" (previous) #9999")].rstrip()
+            holder["title"] = self.next_title_in_lineage(f"{base} (previous)")
             return holder_id
         raise TitleConflict(title, SessionId(holder_id))
 
@@ -147,7 +152,7 @@ class SessionTitlesConfigMixin:
         if not is_user and row["title"] is not None and _TITLE_RANK[row["title_source"]] >= _TITLE_RANK[source]:
             if not (clean and source is row["title_source"] is TitleSource.DERIVED):
                 return []
-        freed = self._resolve_title_conflict(scope, table, str(session_id), clean) if clean else None
+        freed = self._resolve_title_conflict(scope, table, str(session_id), clean, user_rename=is_user) if clean else None
         row["title"] = clean
         row["title_source"] = source if clean else None
         return [*([freed] if freed else []), str(session_id)]

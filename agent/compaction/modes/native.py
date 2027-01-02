@@ -706,7 +706,13 @@ def _build_compacted_messages(
         compacted.append({"role": "assistant", "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE})
     row = compacted[at]
     existing = row.get("codex_reasoning_items")
-    row["codex_reasoning_items"] = list(compaction_items) + [
+    transferred = [
+        {k: v for k, v in item.items() if k != "_codex_output_index"}
+        if isinstance(item, dict)
+        else item
+        for item in compaction_items
+    ]
+    row["codex_reasoning_items"] = transferred + [
         item for item in (existing if isinstance(existing, list) else []) if not is_compaction_item(item)]
     drop_shadowed_checkpoints(compacted)
     return compacted

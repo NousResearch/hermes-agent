@@ -498,3 +498,45 @@ def test_manual_native_compaction_rejects_truncated_stream_and_missing_status():
     assert try_native_manual_compaction(
         agent_no_status, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
     ) is None
+
+
+def test_transferred_checkpoint_clears_codex_output_index_before_tool_calls():
+    from agent.codex_responses_adapter import _chat_messages_to_responses_input
+    from agent.compaction.modes.native import _build_compacted_messages
+
+    calls = [
+        {
+            "id": f"call_{n}",
+            "type": "function",
+            "_codex_output_index": n,
+            "function": {"name": "lookup", "arguments": "{}"},
+        }
+        for n in range(2)
+    ]
+    rows = [
+        {"role": "user", "content": "Check both"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        *({"role": "tool", "tool_call_id": c["id"], "content": "ok"} for c in calls),
+    ]
+    cp = {
+        "type": "compaction",
+        "encrypted_content": "opaque",
+        "_issuer_kind": "codex_backend",
+        "_codex_output_index": 1,
+    }
+    history = _build_compacted_messages(rows, [cp])
+    assert "_codex_output_index" not in history[1]["codex_reasoning_items"][0]
+    assert cp["_codex_output_index"] == 1
+
+    wire = _chat_messages_to_responses_input(
+        history,
+        current_issuer_kind="codex_backend",
+        native_compaction_eligible=True,
+    )
+    assert [(item["type"], item["call_id"]) for item in wire if "call_id" in item] == [
+        ("function_call", "call_0"),
+        ("function_call", "call_1"),
+        ("function_call_output", "call_0"),
+        ("function_call_output", "call_1"),
+    ]
+

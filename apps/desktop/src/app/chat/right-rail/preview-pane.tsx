@@ -1558,7 +1558,7 @@ export function PreviewPane({
           />
         )}
 
-        {usesBrowserIframe && !isBlankPage && <PreviewBrowserFrameHint target={target} />}
+        {usesBrowserIframe && !isBlankPage && <PreviewBrowserFrameHint target={{ ...target, url: currentUrl }} />}
 
         {webSurface && (
           <PreviewBrowserToolbar

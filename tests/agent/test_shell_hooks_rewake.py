@@ -41,6 +41,22 @@ def _clean(monkeypatch, tmp_path):
     _drain(process_registry.completion_queue)
 
 
+def test_routing_probe_failure_fails_closed(monkeypatch):
+    """A capability probe that raises must not wake a session that otherwise has a route."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    tokens = set_session_vars(platform="telegram", chat_id="123",
+                              session_key="agent:main:telegram:dm:123", session_id="s1")
+    try:
+        assert rewake._route({"session_id": "s1"}) == ("s1", "agent:main:telegram:dm:123")
+        monkeypatch.setattr(
+            "gateway.session_context.async_delivery_supported",
+            lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+        assert rewake._route({"session_id": "s1"}) is None
+    finally:
+        clear_session_vars(tokens)
+
+
 def _drain(q: queue.Queue) -> list:
     events = []
     while not q.empty():

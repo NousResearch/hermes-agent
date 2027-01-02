@@ -5,10 +5,13 @@ Replaces the old ``os.environ``-based ``HERMES_SESSION_*`` state with task-local
 other's routing ids.  ``get_session_env`` is a drop-in for ``os.getenv``.
 """
 
+import logging
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
+
+logger = logging.getLogger(__name__)
 
 # "Never set here" (falls back to os.environ for CLI/cron) vs "" = explicitly cleared (no fallback).
 _UNSET: Any = object()
@@ -369,6 +372,24 @@ def async_delivery_supported() -> bool:
         return False
     value = _SESSION_ASYNC_DELIVERY.get()
     return True if value is _UNSET else bool(value)
+
+
+def async_delivery_supported_or_false() -> bool:
+    """``async_delivery_supported()`` that fails closed when the probe raises.
+
+    A capability read that cannot complete proves nothing about the session's
+    ability to deliver a detached result, so callers must treat it as
+    unsupported instead of letting the raw exception abort the tool call or
+    leave a process tracked without a delivery route.
+    """
+    try:
+        return async_delivery_supported()
+    except Exception:
+        logger.warning(
+            "async_delivery_supported probe failed; treating the session as unable to deliver detached work",
+            exc_info=True,
+        )
+        return False
 
 
 def session_history_delivery_supported() -> bool:

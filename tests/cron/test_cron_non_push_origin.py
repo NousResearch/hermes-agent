@@ -31,6 +31,44 @@ def test_non_push_session_stamps_no_origin_and_gets_creation_notice():
         clear_session_vars(tokens)
 
 
+def test_probe_failure_stamps_no_origin(monkeypatch):
+    """An unprovable capability read must not abort job creation or stamp an origin."""
+    from cron.job_args import _origin_from_env
+
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    tokens = set_session_vars(platform="telegram", chat_id="777", session_key="tg",
+                              async_delivery=True)
+    try:
+        assert _origin_from_env() is None
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_probe_failure_notice_is_capability_neutral(monkeypatch):
+    """A failed probe in a push-capable session must not be described as a stateless HTTP API
+    session; the explicit deliver=origin still resolves to the configured home channel."""
+    from cron import scheduler_delivery as sd
+    from cron.job_args import _local_delivery_notice, _origin_from_env
+
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "12345")
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    tokens = set_session_vars(platform="telegram", chat_id="777", session_key="tg", async_delivery=True)
+    try:
+        job = {"id": "j", "deliver": "origin", "origin": _origin_from_env()}
+        assert job["origin"] is None
+        assert [(t["platform"], t["chat_id"], t["_resolved_from"])
+                for t in sd._resolve_delivery_targets(job)] == [("telegram", "12345", "origin_fallback")]
+        notice = _local_delivery_notice(job, None)
+    finally:
+        clear_session_vars(tokens)
+    assert notice and "telegram:12345" in notice
+    assert "stateless HTTP API" not in notice
+
+
 def test_stamped_api_server_origin_falls_back_to_home_channel(monkeypatch):
     from cron import scheduler_delivery as sd
 

@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.child_identity import ChildIdentity
+from agent.delegation_context import delegation_call_fields
 from agent.prompt_cache_lifecycle.miss import bind_child_root
 from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
@@ -263,6 +264,7 @@ def _build_child_agent(
     base_prompts: Optional[dict[tuple, str]] = None,  # one fan-out's base prompts by exact input (_base_system_prompt)
     sender_id: Optional[str] = None,  # who asked, when the parent agent may be someone else's (/review)
     delegated_from: Optional[str] = None,  # the session a continued child was first delegated from
+    parent_tool_call_id: Optional[str] = None,  # the delegate_task call that starts this run, for hooks
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -345,7 +347,7 @@ def _build_child_agent(
         # settlement must not take the old child's cost (``settle_child_cost``).
         parent_epoch=session_reset_epoch(parent_agent),
         # A continued child keeps the parent it was first delegated from (``continuation``).
-        delegated_from=delegated_from or parent_sid,
+        delegated_from=delegated_from or parent_sid, parent_tool_call_id=parent_tool_call_id,
     )
     with delegated_profile_scope(profile_home):
         rt = _resolve_child_runtime(
@@ -457,6 +459,7 @@ def _build_child_agent(
             parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
             child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
             child_role=effective_role, child_goal=goal, sender_id=sender,
+            **delegation_call_fields(parent_tool_call_id, task_index),
         )
     return child
 
@@ -603,6 +606,7 @@ def _build_children(
     top_role: str, max_iterations: int, parent_agent,
     live_deleg_id: Optional[str], live_writers: list, task_images: Optional[list[Optional[list[str]]]] = None,
     rebuild: Optional[list[dict[str, Any]]] = None, sender_id: Optional[str] = None,
+    parent_tool_call_id: Optional[str] = None,
 ) -> tuple[list[tuple], Optional[str]]:
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
@@ -623,7 +627,7 @@ def _build_children(
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
-                base_prompts=base_prompts, sender_id=sender_id,
+                base_prompts=base_prompts, sender_id=sender_id, parent_tool_call_id=parent_tool_call_id,
                 **_route_overrides(route),
                 # A spawn inherits the parent's toolsets (narrowed by a route cap); a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
@@ -737,7 +741,8 @@ def delegate_task(
         if refusal := continue_route_refusal(requested, tasks):
             return tool_error(refusal)
         from agent.subagents.continuation import continue_subagent
-        return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
+        return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False),
+                                 request_id=request_id)
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action and normalized_action != "spawn":
@@ -755,11 +760,11 @@ def delegate_task(
     payload.update(requested)  # only when sent: receipts written without them keep their digest
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission, requested, sender_id))
+        credentials_cfg, admission, requested, sender_id, request_id))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission, requested, sender_id=None) -> str:
+           credentials_cfg, admission, requested, sender_id=None, request_id=None) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -843,6 +848,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     children, err = _build_children(
         task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
         live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, sender_id=sender_id,
+        parent_tool_call_id=request_id,
     )
     if err:
         return tool_error(err)

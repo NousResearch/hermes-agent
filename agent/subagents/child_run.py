@@ -679,6 +679,7 @@ def _validate_child_output_schema(
         from agent.subagents.routes import child_profile_scope
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+            parent_tool_call_id=getattr(child, "_delegate_parent_tool_call_id", None),
         ):
             _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
@@ -1229,6 +1230,7 @@ class _ChildRun:
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(
                 str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+                parent_tool_call_id=getattr(child, "_delegate_parent_tool_call_id", None),
             ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,

@@ -31,6 +31,7 @@ class ChildIdentity:
     turn_origin: str | None = None  # turn-log tag for a fork sharing its parent's session id
     parent_ref: Callable[[], Any] | None = None  # weakref to the delegating agent
     parent_epoch: Any = None  # the parent's session-reset epoch the child's spend belongs to
+    parent_tool_call_id: str | None = None  # the delegate_task call that started this run, for hooks
     delegated_from: str | None = None  # parent session the child's row is marked as delegated from
 
 
@@ -48,6 +49,7 @@ _FIELDS: tuple[tuple[str, str], ...] = (
     ("turn_origin", "_turn_origin"),
     ("parent_ref", "_delegate_parent_ref"),
     ("parent_epoch", "_delegate_parent_epoch"),
+    ("parent_tool_call_id", "_delegate_parent_tool_call_id"),
 )
 
 

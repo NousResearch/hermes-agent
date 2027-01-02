@@ -14,7 +14,9 @@ import queue
 import re
 import subprocess
 import threading
+import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from agent.deadline import kill_process_tree
@@ -83,6 +85,15 @@ def _reap_snapshotted(descendants: list[Any]) -> None:
             child.kill()
 
 
+def _hermes_tools_registered(codex_home: str) -> bool:
+    """Whether *codex_home* registers Hermes' MCP server: an ``env`` override for a missing entry stops codex's start."""
+    try:
+        config = tomllib.loads((Path(codex_home) / "config.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return HERMES_TOOLS_MCP_SERVER_NAME in (config.get("mcp_servers") or {})
+
+
 class CodexAppServerClient:
     """Minimal synchronous JSON-RPC 2.0 client for ``codex app-server`` over stdio.
 
@@ -108,8 +119,8 @@ class CodexAppServerClient:
 
         cmd = [codex_bin, "app-server", *(extra_args or [])]
         from agent.delegation_context import (
-            DELEGATED_CHILD_ENV_MARKER, KANBAN_ENV_KEYS,
-            delegated_child_subprocess_env, is_dispatcher_owned_worker_context,
+            DELEGATED_CHILD_ENV_MARKER, KANBAN_ENV_KEYS, PARENT_TOOL_CALL_ENV,
+            delegated_child_subprocess_env, is_dispatcher_owned_worker_context, tool_hook_fields,
         )
         # Native shell children remain unowned. Only Hermes' managed MCP tool
         # endpoint acts for this worker; grant it scope via its existing per-server
@@ -121,6 +132,11 @@ class CodexAppServerClient:
                 if key in os.environ:
                     cmd += ["-c", f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{key}={json.dumps(os.environ[key])}"]
             cmd += ["-c", f'mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{DELEGATED_CHILD_ENV_MARKER}=""']
+        # A delegated child's tool hooks fire in that endpoint's process, so the delegate_task call id goes there too.
+        call_id = tool_hook_fields().get("parent_tool_call_id")
+        default_home = os.path.join(spawn_env.get("HOME") or os.path.expanduser("~"), ".codex")
+        if call_id and _hermes_tools_registered(spawn_env.get("CODEX_HOME") or default_home):
+            cmd += ["-c", f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{PARENT_TOOL_CALL_ENV}={json.dumps(call_id)}"]
         spawn_env = delegated_child_subprocess_env(spawn_env)
         # Kanban workers must write handoff/status to the board DB outside the
         # workspace: keep the sandbox on, add the Kanban root as writable.

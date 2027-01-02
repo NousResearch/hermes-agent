@@ -5,7 +5,12 @@ from __future__ import annotations
 import logging
 from typing import Any, List
 
+from agent.delegation_context import tool_hook_fields
+
 logger = logging.getLogger(__name__)
+
+# Hooks about one tool call: a delegated child's calls also name the ``delegate_task`` call that started the child.
+_TOOL_HOOKS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call", "transform_tool_result"})
 
 
 def _observe(hook_name: str, **kwargs: Any) -> None:
@@ -33,6 +38,8 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 
     if safe_worker_enabled():
         return []
+    if hook_name in _TOOL_HOOKS:
+        kwargs.update(tool_hook_fields())
     _observe(hook_name, **kwargs)
     return _plugin_hooks(hook_name, **kwargs)
 

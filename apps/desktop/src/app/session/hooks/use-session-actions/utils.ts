@@ -445,7 +445,7 @@ const localPendingSupersedes = (local: ChatMessage, authoritative: ChatMessage):
     return false
   }
 
-  if (authoritative.error) {
+  if (authoritative.error || (local.pending !== true && local.error)) {
     return false
   }
 
@@ -677,8 +677,18 @@ export function preserveLocalPendingTurnMessages(
 
     const isOptimisticUser = message.role === 'user' && message.id.startsWith('user-')
 
+    // Settled failed stream bubbles (pending !== true && message.error) belong
+    // to `preserveLocalAssistantErrors`, not pending-turn preservation. Keeping
+    // them here first inserts their id into `nextMessages` so the error
+    // reconciler skips them — bypassing orphan removal on rewind/compaction and
+    // successor-based chronological placement.
+    const isSettledFailedAssistant =
+      message.role === 'assistant' && message.pending !== true && Boolean(message.error)
+
     const isPendingAssistant =
-      message.role === 'assistant' && (message.pending === true || message.id.startsWith('assistant-stream-'))
+      message.role === 'assistant' &&
+      !isSettledFailedAssistant &&
+      (message.pending === true || message.id.startsWith('assistant-stream-'))
 
     // A page that brings its own assistant row for this same reply ordinal has
     // rotated or compacted the transcript: that answer owns the slot, so the
@@ -687,7 +697,9 @@ export function preserveLocalPendingTurnMessages(
     // replacement. A stale page ends at the prompt (the reply is uncommitted),
     // so the ordinal stays empty there and the only copy still survives.
     const isSettledUnpersistedAssistant =
-      isSettledUnpersistedTail(previousMessages, index) && !nextByRoleOrdinal.has(`assistant:${ordinal}`)
+      !isSettledFailedAssistant &&
+      isSettledUnpersistedTail(previousMessages, index) &&
+      !nextByRoleOrdinal.has(`assistant:${ordinal}`)
 
     if (!isOptimisticUser && !isPendingAssistant && !isSettledUnpersistedAssistant) {
       continue

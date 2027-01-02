@@ -723,20 +723,26 @@ function storedFailedTurnIndex(
 function localAssistantErrorIdsToPreserve(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
-): Set<string> {
+): { anchoredUserIds: Map<string, string>; preserveIds: Set<string> } {
   // Most publishes carry no local failure at all. Bail before the id sets,
   // reversed scan and per-error turn matching below.
   if (!currentMessages.some(message => message.role === 'assistant' && !message.hidden && Boolean(message.error))) {
-    return new Set()
+    return { anchoredUserIds: new Map(), preserveIds: new Set() }
   }
 
   const existingIds = new Set(mergedNextMessages.map(message => message.id))
   const hydratedIdFor: (message: ChatMessage) => string | undefined = hydratedIdResolver(mergedNextMessages)
 
   const preserveIds = new Set<string>()
+  const anchoredUserIds = new Map<string, string>()
   const tailUserInNext = [...mergedNextMessages].reverse().find(message => message.role === 'user' && !message.hidden)
   const tailUserText = tailUserInNext ? normalizedMessageText(tailUserInNext) : ''
   const tailUserRefs = tailUserInNext ? (tailUserInNext.attachmentRefs ?? []).join('\n') : ''
+  const tailUserIndexInNext = tailUserInNext ? mergedNextMessages.lastIndexOf(tailUserInNext) : -1
+  const tailUserCanAnchor =
+    Boolean(tailUserInNext) &&
+    !currentMessages.some(message => hydratedIdFor(message) === tailUserInNext!.id) &&
+    !mergedNextMessages.slice(tailUserIndexInNext + 1).some(message => message.role === 'assistant' && !message.hidden)
 
   // A pasted attachment is rewritten on the durable side (marker lines + injected
   // memory-context) while the optimistic local row keeps the bare caption and a
@@ -804,21 +810,30 @@ function localAssistantErrorIdsToPreserve(
         continue
       }
 
-      if (candidate.role === 'user' && hydratedIdFor(candidate) === undefined && !matchesTailUserInNext(candidate)) {
-        preserveIds.add(candidate.id)
+      if (candidate.role === 'user' && hydratedIdFor(candidate) === undefined) {
+        if (!matchesTailUserInNext(candidate)) {
+          preserveIds.add(candidate.id)
+        } else if (
+          tailUserCanAnchor &&
+          tailUserInNext &&
+          !currentMessages.slice(index + 1).some(later => later.role === 'user' && !later.hidden)
+        ) {
+          anchoredUserIds.set(candidate.id, tailUserInNext.id)
+        }
       }
 
       break
     }
   }
 
-  return preserveIds
+  return { anchoredUserIds, preserveIds }
 }
 
 function insertPreservedErrorRuns(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[],
-  preserveIds: Set<string>
+  preserveIds: Set<string>,
+  anchoredUserIds: Map<string, string>
 ): ChatMessage[] {
   if (preserveIds.size === 0) {
     return mergedNextMessages
@@ -844,7 +859,9 @@ function insertPreservedErrorRuns(
       lastRun && lastRun.after === anchor && lastRun.before === undefined && !lastRun.droppedLaterTurn
         ? lastRun
         : undefined
-    const hydratedId = preserveIds.has(message.id) ? undefined : hydratedIdFor(message)
+    const hydratedId = preserveIds.has(message.id)
+      ? undefined
+      : (hydratedIdFor(message) ?? anchoredUserIds.get(message.id))
 
     if (hydratedId !== undefined) {
       if (open) {
@@ -903,9 +920,9 @@ export function preserveLocalAssistantErrors(
 ): ChatMessage[] {
   const reconciled: ChatMessage[] = reconcileLocalAssistantTimeline(nextMessages, currentMessages)
   const merged: ChatMessage[] = mergeStoredAssistantErrors(reconciled, currentMessages)
-  const preserveIds: Set<string> = localAssistantErrorIdsToPreserve(merged, currentMessages)
+  const { anchoredUserIds, preserveIds } = localAssistantErrorIdsToPreserve(merged, currentMessages)
 
-  return insertPreservedErrorRuns(merged, currentMessages, preserveIds)
+  return insertPreservedErrorRuns(merged, currentMessages, preserveIds, anchoredUserIds)
 }
 
 /**

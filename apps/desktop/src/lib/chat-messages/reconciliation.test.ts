@@ -536,6 +536,24 @@ it('drops an unpersisted error when rewind removes the durable turns that follow
   expect(merged.map(message => message.id)).toEqual(['u1', 'a1'])
 })
 
+it('anchors a fresh failed tail after its newly persisted prompt when ids differ', () => {
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('u1', 'user', 'first q', { rowId: 10 }),
+      row('a1', 'assistant', 'first a', { rowId: 11 }),
+      row('u2-stored', 'user', 'second q', { rowId: 12 })
+    ],
+    [
+      row('u1', 'user', 'first q', { rowId: 10 }),
+      row('a1', 'assistant', 'first a', { rowId: 11 }),
+      row('user-opt-2', 'user', 'second q'),
+      row('assistant-stream-2', 'assistant', 'partial answer', { error: 'upstream timeout' })
+    ]
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['u1', 'a1', 'u2-stored', 'assistant-stream-2'])
+})
+
 // #126422: the fallback-switch notice is a client-local `system` row the
 // stored page cannot carry; the post-turn refresh rebuilds from stored rows
 // and must re-graft it instead of silently dropping it.

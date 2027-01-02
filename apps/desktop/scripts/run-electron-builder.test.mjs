@@ -205,6 +205,7 @@ test('unsigned Windows dir builds remove stale staged winCodeSign while signed a
     assert.equal(fs.existsSync(stagedKit), false)
     assert.equal(calls[0].args.some(arg => arg.startsWith('-c.toolsets.winCodeSign.url=')), false)
     assert.equal(calls[0].env.DOTNET_ROOT, process.env.DOTNET_ROOT)
+    assert.equal(calls[0].args.some(arg => arg.endsWith('/patch-electron-builder-held-exe.mjs')), process.platform === 'win32')
 
     const kitSrc = path.join(root, 'kit-src')
     const dotnetRoot = path.join(root, 'dotnet')

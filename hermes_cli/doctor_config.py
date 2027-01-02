@@ -50,6 +50,10 @@ def collect_deprecated_env_vars(env_map: dict | None) -> list[tuple[str, str]]:
             if env_map.get(name) is not None and str(env_map[name]).strip() != ""]
 
 
+# MoA settings that may also be written as a mapping (``moa_config._coerce_fanout``, ``_reference_slots``) -> its fields.
+_MOA_MAPPINGS = {"fanout": ("mode", "n"), "reference_models": ("provider", "model", "reasoning_effort", "enabled")}
+
+
 def collect_unknown_config_keys(raw_config: dict | None) -> list[tuple[str, str | None]]:
     """``(dotted_path, did_you_mean)`` for on-disk config keys the runtime never reads.
 
@@ -64,29 +68,45 @@ def collect_unknown_config_keys(raw_config: dict | None) -> list[tuple[str, str 
     A dot inside a key (a model id such as ``gpt-4.1``) is escaped the way ``config set`` takes it.
     Values are never echoed.
     """
+    from gateway.config_loader import _TOPLEVEL_BRIDGE, _is_platform_name
     from hermes_cli.config import _validate_config_key
     from hermes_cli.config_runtime_keys import is_runtime_read_section
 
     findings: list[tuple[str, str | None]] = []
     if not isinstance(raw_config, dict):
         return findings
+    bridged = {row[0]: row[2] for row in _TOPLEVEL_BRIDGE}
 
-    def _walk(node: dict, prefix: str, parents: tuple[str, ...] = ()) -> None:
+    def _dotted(path: tuple[str, ...]) -> str:
+        return ".".join(part.replace(".", "\\.") for part in path)
+
+    def _walk(node: dict, shown: tuple[str, ...], schema: tuple[str, ...]) -> None:
+        """``shown`` is the path in the file, ``schema`` the one it is checked as: the gateway reads
+        ``gateway.streaming`` as ``streaming`` (``bridge_toplevel_keys``)."""
         for key, value in node.items():
             if not isinstance(key, str) or key.startswith("_"):
                 continue
-            if not prefix and key.isupper() and not isinstance(value, (dict, list)):
+            path, known_as, section = (*shown, key), (*schema, key), isinstance(value, dict)
+            if not shown and key.isupper() and not isinstance(value, (dict, list)):
                 continue  # ``TELEGRAM_HOME_CHANNEL: ...``: root scalars become env vars (bridge_config_scalars)
-            segment = key.replace(".", "\\.")
-            path = f"{prefix}.{segment}" if prefix else segment
-            is_known, suggestion = _validate_config_key(path)
-            if not is_known and not (isinstance(value, dict) and is_runtime_read_section([*parents, key])):
-                findings.append((path, suggestion))
+            if shown in ((), ("gateway",)):
+                if section and _is_platform_name(key):
+                    continue  # a platform's block (``merge_platform_sections``); its adapter owns the fields
+                if key in bridged and (shown or bridged[key] != "nested"):
+                    if section and _validate_config_key(_dotted((key,)))[0]:
+                        _walk(value, path, (key,))
+                    continue
+            fields = _MOA_MAPPINGS.get(key) if section and known_as[0] == "moa" else None
+            if fields:
+                findings.extend((_dotted((*path, str(child))), None) for child in value if child not in fields)
                 continue
-            if isinstance(value, dict):
-                _walk(value, path, (*parents, key))
+            is_known, suggestion = _validate_config_key(_dotted(known_as))
+            if not is_known and not (section and is_runtime_read_section(list(known_as), [str(c) for c in value])):
+                findings.append((_dotted(path), suggestion))
+            elif section:
+                _walk(value, path, known_as)
 
-    _walk(raw_config, "")
+    _walk(raw_config, (), ())
     return findings
 
 
@@ -94,7 +114,7 @@ def unknown_config_key_lines(raw_config: dict | None, limit: int = 15) -> list[s
     """One warn line per unrecognized key (``hermes doctor`` and ``hermes config check`` both print these)."""
     unknown = collect_unknown_config_keys(raw_config)
     lines = [f"Unrecognized config key '{path}' "
-             + (f"(did you mean '{hint}'?)" if hint else "(Hermes never reads it: typo or obsolete key)")
+             + (f"(did you mean '{hint}'?)" if hint else "(no reader found: a typo, an obsolete key or a plugin's own key)")
              for path, hint in unknown[:limit]]
     if len(unknown) > limit:
         lines.append(f"... and {len(unknown) - limit} more unrecognized keys")

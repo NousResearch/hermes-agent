@@ -1584,44 +1584,68 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `agent.personalities` | no default |  |  | [Deliverable Mode (Artifacts in Chat)](../user-guide/features/deliverable-mode.md) |
 | `agent.reasoning_effort` | no default |  | `--reasoning` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.system_prompt` | no default |  |  | [Personality & SOUL.md](../user-guide/features/personality.md) |
 | `allow_all_users` | no default |  |  | [Buzz](../user-guide/messaging/buzz.md) |
 | `always_log_local` | no default |  |  |  |
 | `auxiliary.*.fallback_chain` | no default |  |  |  |
 | `auxiliary.*.max_concurrency` | no default |  |  |  |
+| `auxiliary.background_review.defer` | no default |  |  | [Persistent Memory](../user-guide/features/memory.md) |
+| `auxiliary.background_review.defer_max_age_s` | no default |  |  | [Persistent Memory](../user-guide/features/memory.md) |
+| `auxiliary.background_review.extra_tools` | no default |  |  | [Event Hooks](../user-guide/features/hooks.md) |
+| `auxiliary.background_review.max_input_tokens` | no default |  |  | [Plugin LLM Access](../developer-guide/plugin-llm-access.md) |
 | `browser.cloud_provider` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `browser.use_gateway` | no default |  |  |  |
 | `code_execution.max_tool_calls` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `code_execution.timeout` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.in_place` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `computer_use.backend` | no default |  |  | [Computer Use](../user-guide/features/computer-use.md) |
+| `cron.cleanup_timeout_seconds` | no default |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `cron.failure_nudge_threshold` | no default |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `cron.misfire_grace_minutes` | no default |  |  | [Chronos Managed-Cron Contract](../developer-guide/chronos-managed-cron-contract.md) |
+| `cron.retry_unreachable` | no default |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `cron.standalone_send_timeout_seconds` | no default |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `custom_providers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `dashboard.font` | no default |  |  | [Extending the Dashboard](../user-guide/features/extending-the-dashboard.md) |
+| `dashboard.kanban` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
+| `dashboard.oauth` | no default |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.sessions` | no default |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `dashboard.ssh_isolated_idle_grace_s` | no default |  |  | [Connecting Desktop to Many Hermes Instances](../user-guide/multi-connection-desktop.md) |
 | `delegation.worktree_isolation` | no default |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `desktop.ssh_connect_timeout` | no default |  |  | [Hermes Desktop](../user-guide/desktop.md) |
+| `desktop.ssh_forward_timeout` | no default |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `display.busy_ack_enabled` | no default | `HERMES_GATEWAY_BUSY_ACK_ENABLED` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
+| `display.busy_text_debounce_seconds` | no default |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
+| `display.busy_text_hard_cap_seconds` | no default |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `display.busy_text_mode` | no default | `HERMES_GATEWAY_BUSY_TEXT_MODE` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  |  |
 | `display.cleanup_progress` | no default |  |  |  |
 | `display.details_mode` | no default |  |  | [TUI](../user-guide/tui.mdx) |
 | `display.in_app_tips` | no default |  |  | [Built-in Tools Reference](./tools-reference.md) |
 | `display.in_app_tours` | no default |  |  | [Built-in Tools Reference](./tools-reference.md) |
 | `display.mouse_tracking` | no default |  |  | [TUI](../user-guide/tui.mdx) |
+| `display.sections` | no default |  |  | [TUI](../user-guide/tui.mdx) |
 | `display.tool_progress` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.tool_progress_overrides` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `display.tool_progress_overrides.*` | no default |  |  |  |
 | `fallback_model` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `filter_silence_narration` | no default |  |  |  |
 | `gateway.detached_workers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `gateway.standalone` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `gateway.telemetry` | no default |  |  | [Built-in Plugins](../user-guide/features/built-in-plugins.md) |
 | `group_sessions` | no default |  |  | [Sessions](../user-guide/sessions.mdx) |
 | `group_sessions_per_user` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
+| `hosted_rooms.profiles` | no default |  |  | [Agents](../user-guide/bot-mode.md) |
 | `image_gen` | no default |  |  | [Tools & Toolsets](../user-guide/features/tools.md) |
 | `image_gen.backend` | no default |  |  |  |
 | `image_gen.cloud_provider` | no default |  |  |  |
 | `image_gen.provider` | no default |  |  | [Image Generation](../user-guide/features/image-generation.md) |
 | `image_gen.use_gateway` | no default |  |  |  |
+| `kanban.auto_promote_children` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
 | `known_builtin_toolsets` | no default |  |  |  |
 | `known_plugin_toolsets` | no default |  |  |  |
 | `mcp_servers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `moa.aggregator` | no default |  |  |  |
 | `moa.aggregator_temperature` | no default |  |  |  |
 | `moa.degraded_reference_policy` | no default |  |  |  |
 | `moa.enabled` | no default |  |  |  |
@@ -1650,15 +1674,19 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `model.streaming` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `model.supports_vision` | no default |  |  | [LLM and Model Providers](../integrations/providers.md) |
 | `model.switch_context_confirm_tokens` | no default |  |  | [Configuring Models](../user-guide/configuring-models.md) |
+| `model_aliases` | no default |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `multiplex_profiles` | no default |  |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
 | `platform_toolsets` | no default |  | `--toolsets` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `platforms` | no default |  |  | [Event Hooks](../user-guide/features/hooks.md) |
 | `profile_routes` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `provider_routing` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `require_mention` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `reset_triggers` | no default |  |  |  |
 | `signal` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `skills.config` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `skills.creation_nudge_interval` | no default |  |  | [Event Hooks](../user-guide/features/hooks.md) |
 | `skills.disabled` | no default |  |  | [Curator](../user-guide/features/curator.md) |
+| `skills.platform_disabled` | no default |  |  | [FAQ & Troubleshooting](./faq.md) |
 | `stt.backend` | no default |  |  |  |
 | `stt.cloud_provider` | no default |  |  |  |
 | `stt.elevenlabs.base_url` | no default |  |  |  |
@@ -1670,10 +1698,12 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `stt.openai.base_url` | no default |  |  |  |
 | `stt.prompt` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.provider` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `stt.providers` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `stt.use_gateway` | no default |  |  | [WhatsApp Business (Cloud API)](../user-guide/messaging/whatsapp-cloud.md) |
 | `stt.xai.base_url` | no default |  |  |  |
 | `stt_echo_transcripts` | no default |  |  |  |
 | `telemetry.shared_metrics.offer_version` | no default |  |  |  |
+| `terminal.credential_files` | no default |  |  | [Egress credential-injection proxy (iron-proxy)](../user-guide/egress/iron-proxy.md) |
 | `terminal.docker_orphan_reaper` | no default | `TERMINAL_DOCKER_ORPHAN_REAPER` |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `terminal.docker_persist_across_processes` | no default | `TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES` |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `terminal.env_type` | no default |  |  |  |
@@ -1687,6 +1717,8 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `timeouts` | no default |  |  |  |
 | `tool_budget.mcp_result_size_chars` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_gateway_declined_tools` | no default |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
+| `tools.connectors` | no default |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
+| `tts.*.max_text_length` | no default |  |  |  |
 | `tts.*.speed` | no default |  |  |  |
 | `tts.backend` | no default |  |  |  |
 | `tts.cloud_provider` | no default |  |  |  |
@@ -1694,6 +1726,7 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `tts.elevenlabs.streaming_model_id` | no default |  |  |  |
 | `tts.elevenlabs.wss_url` | no default |  |  |  |
 | `tts.gemini.base_url` | no default |  |  | [Hermes Agent with Gemini](../guides/google-gemini.md) |
+| `tts.kittentts.clean_text` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.minimax.base_url` | no default |  |  |  |
 | `tts.minimax.bitrate` | no default |  |  |  |
 | `tts.minimax.emotion` | no default |  |  |  |
@@ -1712,18 +1745,22 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `tts.piper.use_cuda` | no default |  |  |  |
 | `tts.piper.voices_dir` | no default |  |  |  |
 | `tts.piper.volume` | no default |  |  |  |
+| `tts.providers` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.speed` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `tts.streaming.provider` | no default |  |  | [Streaming TTS Internals](../developer-guide/streaming-tts.md) |
 | `tts.use_gateway` | no default |  |  |  |
 | `tts.xai.base_url` | no default |  |  |  |
 | `tts.xai.speech_tags` | no default |  |  |  |
 | `tts.xai.text_normalization` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `unauthorized_dm_behavior` | no default |  |  | [WhatsApp](../user-guide/messaging/whatsapp.md) |
 | `unauthorized_dm_decline_message` | no default |  |  | [Security](../user-guide/security.md) |
+| `update` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `video_gen` | no default |  |  | [CLI Commands Reference](./cli-commands.md) |
 | `video_gen.backend` | no default |  |  |  |
 | `video_gen.cloud_provider` | no default |  |  |  |
 | `video_gen.provider` | no default |  |  | [Video Generation Provider Plugins](../developer-guide/video-gen-provider-plugin.md) |
 | `video_gen.use_gateway` | no default |  |  |  |
 | `web.use_gateway` | no default |  |  |  |
+| `web.xai` | no default |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `worktree` | no default |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `worktree_sync` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

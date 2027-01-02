@@ -56,6 +56,22 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "display.in_app_tips": "tools/tip_tool.py",
     "display.in_app_tours": "tools/tour_tool.py",
     "display.tool_progress_overrides": "gateway/display_config.py (deprecated)",
+    "display.tool_progress_overrides.*": "gateway/display_config.py (deprecated, per platform)",
+    "desktop.ssh_connect_timeout": "apps/desktop/electron/desktop-ssh-budgets.ts",
+    "desktop.ssh_forward_timeout": "apps/desktop/electron/desktop-ssh-budgets.ts",
+    "gateway.standalone": "gateway/host_attach.py",
+    "display.busy_text_debounce_seconds": "gateway/run_config_loaders.py",
+    "display.busy_text_hard_cap_seconds": "gateway/run_config_loaders.py",
+    **{f"auxiliary.background_review.{key}": "agent/background_review.py / agent/review_idle_queue.py" for key in (
+        "defer", "defer_max_age_s", "extra_tools", "max_input_tokens")},
+    **{f"cron.{key}": "cron/ (scheduler, scheduler_delivery, scheduler_provider, unreachable_retry)" for key in (
+        "cleanup_timeout_seconds", "failure_nudge_threshold", "misfire_grace_minutes", "retry_unreachable",
+        "standalone_send_timeout_seconds")},
+    "kanban.auto_promote_children": "hermes_cli/kanban_decompose.py",
+    "terminal.credential_files": "terminal_backends/credential_files.py",
+    "tts.*.max_text_length": "speech/synthesis/delivery.py",
+    "tts.kittentts.clean_text": "speech/synthesis/local.py",
+    "tts.streaming.provider": "speech/synthesis/streaming.py",
     **{f"moa.{key}": "hermes_cli/moa_config.py (one unnamed preset, written flat)" for key in (
         "enabled", "reference_models", "reference_temperature", "reference_timeout", "aggregator_temperature",
         "fanout", "degraded_reference_policy")},
@@ -91,6 +107,14 @@ CORE_RUNTIME_SUBTREES: dict[str, str] = {
     "provider_routing": "agent/chat_completion_helpers.py (aggregator routing preferences)",
     "skills.platform_disabled": "agent/skill_utils.py (per-platform lists)",
     "skills.config": "agent/skill_utils.py (settings SKILL.md frontmatter declares)",
+    "agent.system_prompt": "hermes_cli/personality.py",
+    "dashboard.oauth": "plugins/dashboard_auth/ (sign-in provider settings)",
+    "gateway.telemetry": "agent/relay_runtime.py (session span segmentation)",
+    "hosted_rooms.profiles": "tui_gateway/hosted_room_service.py (user-named profiles)",
+    "web.xai": "plugins/web/xai/provider.py",
+    "model_aliases": "hermes_cli/model_switch_providers.py (user-named aliases)",
+    "stt.providers": "speech/transcription/command.py (user-named command providers)",
+    "tts.providers": "speech/synthesis/delivery.py (user-named command providers)",
     "tools.connectors": "tools/connectors/gateway/config.py",
     "update": "hermes_cli/bundle_migration/ (written and read by the install move)",
 }
@@ -172,12 +196,20 @@ def plugin_declared_config_keys() -> frozenset[str]:
     return frozenset(keys)
 
 
-def is_runtime_read_section(parts: list[str]) -> bool:
+def is_runtime_read_section(parts: list[str], children: Iterable[str]) -> bool:
     """True when a MAPPING at ``parts`` holds keys the runtime reads, though ``parts`` itself is no setting: a named
-    MoA preset, or the parent of a registered key. For a walk over a file; ``config set`` writes values, not these."""
+    MoA preset, or the parent of a registered key. For a walk over a file; ``config set`` writes values, not these.
+    Below a ``*`` (``auxiliary.<name>``) any name fits, so there one of ``children`` must be a key that is read."""
+    from tools.tool_backend_helpers import selection_config_keys
+
     if parts[:2] == ["moa", "presets"] and len(parts) == 3:
         return bool(parts[2]) and parts[2] == parts[2].strip()
-    return any(path.split(".")[:len(parts)] == parts for path in CORE_RUNTIME_KEYS)
+    paths = [path.split(".") for path in (
+        *CORE_RUNTIME_KEYS, *CORE_RUNTIME_SUBTREES, *selection_config_keys(), *plugin_declared_config_keys())]
+    if any(path[:len(parts)] == parts for path in paths):
+        return True
+    return any(len(path) > len(parts) and all(p in ("*", k) for p, k in zip(path, parts)) for path in paths) and any(
+        is_runtime_read_key([*parts, child]) for child in children)
 
 
 def is_runtime_read_key(parts: list[str]) -> bool:

@@ -102,7 +102,8 @@ def _count_live(cls_name: str) -> int:
 
 
 def _snap(pid: int, db_path: str) -> dict:
-    st = open(f"/proc/{pid}/status", encoding="utf-8").read()
+    with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+        st = fh.read()
     g = lambda k: int(st.split(k + ":")[1].split()[0])
     try:
         sockets = subprocess.run(["ss", "-tanp"], capture_output=True, text=True, timeout=30, check=False).stdout

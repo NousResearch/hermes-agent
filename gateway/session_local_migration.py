@@ -219,6 +219,19 @@ def managed_workers_on(config):
     return isinstance(gateway, dict) and gateway.get('managed_workers') is True
 
 
+def _frozen_json_object(raw, *, field: str, context: str) -> dict | None:
+    """Parse a JSON object field from a frozen ``LocalSessionPolicy``, or log and return ``None``."""
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        logger.warning('Ignoring corrupt frozen session %s in %s: %s', field, context, exc)
+        return None
+    if not isinstance(parsed, dict):
+        logger.warning('Ignoring non-object frozen session %s in %s: %s', field, context, type(parsed).__name__)
+        return None
+    return parsed
+
+
 def desktop_bot_chat(authority, session_id, policy):
     """*policy* on the Desktop surface when it is the canonical Bot Chat committed on a terminal
     one (its delivery door, a CLI titled create or an adoption by an earlier build), else *policy*
@@ -236,16 +249,20 @@ def desktop_bot_chat(authority, session_id, policy):
     if (policy.ignore_user_config or policy.source not in TERMINAL_SURFACES
             or policy.platform != SURFACES[policy.source]):
         return policy
+    request = _frozen_json_object(policy.request_json, field='request_json', context='desktop_bot_chat')
+    frozen_config = _frozen_json_object(policy.config_json, field='config_json', context='desktop_bot_chat')
+    if request is None or frozen_config is None:
+        return policy
     if managed_workers_on(policy.config()):  # the frozen snapshot, as ``policy_if_managed`` reads it
         return policy
     if not canonical_bot_chat(authority_persistence(authority), session_id):
         return policy
     toolsets = policy.toolsets
-    if 'toolsets' not in json.loads(policy.request_json) and policy.editor_mcp_json is None:
+    if 'toolsets' not in request and policy.editor_mcp_json is None:
         # The Desktop's own toolsets, under ``_resolve_toolsets``'s rule for an unpicked selection.
         from agent.skill_utils import parse_config_string_list
         from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-        agent = json.loads(policy.config_json).get('agent')
+        agent = frozen_config.get('agent')
         disabled = set(parse_config_string_list((agent if isinstance(agent, dict) else {}).get('disabled_toolsets')))
         toolsets = tuple(sorted(set(toolsets) | (set(CLIENT_SURFACE_TOOLSETS) - (disabled - {'desktop_ui'}))))
     return replace(policy, source='gui', platform=SURFACES['gui'], toolsets=toolsets)
@@ -290,8 +307,10 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
     reaches the profile's route.
     """
     from gateway.session_policy import FOLLOW_ADOPTED, SESSION_PINS, present_sections, profile_target
-    if (policy.follows_profile or policy.ignore_user_config
-            or 'follow_profile_config' in json.loads(policy.request_json)):
+    if policy.follows_profile or policy.ignore_user_config:
+        return policy
+    request = _frozen_json_object(policy.request_json, field='request_json', context='follow_bot_chat')
+    if request is None or 'follow_profile_config' in request:
         return policy
     store = authority_persistence(authority)
     owner = store.sessions.get(session_id)
@@ -303,13 +322,17 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
         if titled.session_id not in store.bindings.conversation_ids(session_id):
             return policy
     live = present_sections(live)
-    config = json.loads(policy.config_json)
-    model = config.get('model') if isinstance(config.get('model'), dict) else {}
+    config = _frozen_json_object(policy.config_json, field='config_json', context='follow_bot_chat')
+    if config is None:
+        return policy
+    raw_model = config.get('model')
+    model = raw_model if isinstance(raw_model, dict) else {}
     if composer_pick_holds(owner, live) or ('model' in picked and model.get('selection_profile') is None):
         # Recorded the way a create records a pick: it holds until the profile's model or provider moves.
         # A ``/model`` committed while the chat was frozen is such a pick too (its receipt, in *picked*).
-        config.setdefault('model', {})['selection_profile'] = list(profile_target(live))
-    pins = config.get(SESSION_PINS) if isinstance(config.get(SESSION_PINS), dict) else {}
+        config['model'] = {**model, 'selection_profile': list(profile_target(live))}
+    raw_pins = config.get(SESSION_PINS)
+    pins = raw_pins if isinstance(raw_pins, dict) else {}
     if 'reasoning' in picked and not isinstance(pins.get('reasoning'), bool):
         config[SESSION_PINS] = {**pins, 'reasoning': True}
     return replace(policy, config_json=json.dumps({**config, FOLLOW_ADOPTED: True}))
@@ -319,8 +342,11 @@ def trial_chat(authority, session_id, policy):
     """Whether *policy* carries ``FOLLOW_ADOPTED`` because the chat was created on the welcome trial and has
     not left it, not because it is a Bot Chat an earlier build froze (``follow_bot_chat``) or a branch of one."""
     from gateway.session_policy import FOLLOW_ADOPTED
-    if (not policy.follows_profile or json.loads(policy.config_json).get(FOLLOW_ADOPTED) is not True
-            or 'follow_profile_config' in json.loads(policy.request_json)):
+    if not policy.follows_profile:
+        return False
+    config = _frozen_json_object(policy.config_json, field='config_json', context='trial_chat')
+    request = _frozen_json_object(policy.request_json, field='request_json', context='trial_chat')
+    if config is None or request is None or config.get(FOLLOW_ADOPTED) is not True or 'follow_profile_config' in request:
         return False
     store, seen = authority_persistence(authority), set()
     while session_id and session_id not in seen and (row := store.sessions.get(session_id)) is not None:

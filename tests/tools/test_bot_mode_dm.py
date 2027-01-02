@@ -124,10 +124,18 @@ def test_restores_allowlist_when_schema_survives_surface_refresh(tmp_path):
     "title",
     ["", "My research chat", "Group: room-abc123", "handoff-12ab34cd"],
 )
-def test_never_injects_outside_bot_chat(tmp_path, title):
-    """CLI sessions, ordinary chats, group-room member sessions: no tool."""
+def test_injects_whatever_the_session_title(tmp_path, title):
+    """CLI sessions, ordinary chats, group-room member sessions: the tool is there."""
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title=title)
+    assert ensure_message_agent_tool(agent) is True
+    assert agent.valid_tool_names == {MESSAGE_AGENT_TOOL_NAME}
+
+
+def test_never_injects_into_delegated_subagent(tmp_path):
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home)
+    agent._delegate_depth = 1
     assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
     assert agent.valid_tool_names == set()

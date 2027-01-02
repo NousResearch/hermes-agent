@@ -217,6 +217,15 @@ def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, A
     return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
 
 
+def _kept_seat_repoints_to_peer(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """A kept seat may be re-pointed at a Bot on another gateway: same identity (id, profile, handle), only
+    its ``target`` becomes a ``peer`` one. Any other field change is still refused by the identity check."""
+    if (member.get("target") or {}).get("kind") != "peer":
+        return False
+    return {key: value for key, value in member.items() if key != "target"} == \
+           {key: value for key, value in old.items() if key != "target"}
+
+
 def repin_peer_member(members: list[dict[str, Any]], link: RoomLinkRecord) -> list[dict[str, Any]] | None:
     """``members`` with the link's peer member pinned to the link catalog's digest; None when it already is.
     The seat keeps its machine and profile: a link to another one refuses ``RoomNotFoundError``."""
@@ -232,21 +241,27 @@ def repin_peer_member(members: list[dict[str, Any]], link: RoomLinkRecord) -> li
     raise RoomNotFoundError("the room has no such peer member")
 
 
+def _kept_seat_identity(member: Mapping[str, Any]) -> tuple:
+    """The fields that identify a Bot across a roster edit: its id, profile and handle. A kept seat may
+    change its target (adopt a local target, or point at a Bot on another gateway) but never its identity."""
+    return member.get("member_id"), member.get("profile"), member.get("handle")
+
+
 def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
                       former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
-    """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
-    member's handle or id to a different Bot, or removes the lead. ``former_rosters`` is each
-    earlier ``room.members_changed`` event's ``previous_members``."""
+    """Refuse a roster edit that changes a kept seat's identity, gives a former member's handle or id to a
+    different Bot, or removes the lead. A seat may be added or re-pointed to a Bot on another gateway
+    (``target.kind == "peer"``) after the room is created; only dropping a peer seat is still refused.
+    ``former_rosters`` is each earlier ``room.members_changed`` event's ``previous_members``."""
     proposed = {member["member_id"].casefold(): member for member in members}
     retained = {member["member_id"].casefold(): member for member in previous}
     for member_id, member in proposed.items():
         old = retained.get(member_id)
         if old == member:
             continue
-        if (member.get("target") or {}).get("kind") == "peer" and (
-                old is None or (old.get("target") or {}).get("kind") != "peer"):
-            raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
-        if old is not None and not _kept_seat_gains_local_target(old, member):
+        if old is not None and _kept_seat_identity(old) != _kept_seat_identity(member):
+            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
+        if old is not None and not _kept_seat_gains_local_target(old, member) and not _kept_seat_repoints_to_peer(old, member):
             raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
     if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
            for member_id, member in retained.items()):

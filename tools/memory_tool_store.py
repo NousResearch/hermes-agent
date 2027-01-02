@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_constants import _container_or_chmod_skipped, get_default_hermes_root, get_hermes_home, get_managed_system
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
 from tools.context import host_feature_enabled
@@ -27,6 +28,16 @@ MEMORY_BLOCK_HEADERS = {
     "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}
 
 ENTRY_DELIMITER = "\n§\n"
+
+
+def _new_file_mode() -> int | None:
+    """Mode for a memory file or snapshot Hermes creates: owner-only, since it holds private notes. ``None`` (the
+    umask decides) where files are shared between accounts on purpose, as in ``hermes_cli.config._secure_file``.
+    NixOS marks only the root home as managed, so a named profile asks that one too."""
+    if get_managed_system() or _container_or_chmod_skipped():
+        return None
+    root = get_default_hermes_root(home=get_hermes_home())
+    return None if get_managed_system(root, use_process_env=False) else 0o600
 
 
 def _disk_text(text: str) -> str:
@@ -1224,7 +1235,8 @@ class MemoryStore:
         hold ``_file_lock`` (via ``_mutate``): a bare write from an earlier snapshot
         drops concurrent entries (#119668)."""
         try:
-            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_", before_replace=before_replace)
+            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_",
+                              create_mode=_new_file_mode(), before_replace=before_replace)
         except OSError as e:
             raise RuntimeError(f"Failed to write memory file {path}: {e}")
 
@@ -1243,11 +1255,12 @@ class MemoryStore:
         each other, since a later delete's snapshot no longer holds what an earlier one removed."""
         path = self._path_for(target)
         stem = path.suffix + f".bak.{int(time.time())}"
+        mode = _new_file_mode() or 0o666
         n = 0
         while True:
             bak_path = path.with_suffix(stem + (f".{n}" if n else ""))
             try:
-                with open(bak_path, "x", encoding="utf-8") as fh:
+                with open(bak_path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, mode)) as fh:
                     fh.write(raw)
                 return str(bak_path)
             except FileExistsError:

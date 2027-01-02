@@ -442,6 +442,18 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
     from hermes_cli.profiles_config import _strip_update_installs
     drop_other_access(profile_dir / "config.yaml")
     _strip_update_installs(profile_dir / "config.yaml")
+    # Memory files and their snapshots carry it too. Never through a link --clone-all kept: its target is shared.
+    # So are the files of a managed install, and NixOS marks only the root home, not the launcher's profile.
+    from hermes_cli.config import _secure_file
+    from hermes_constants import get_default_hermes_root, get_managed_system
+    from pm.filesystem import is_junction
+    memories = profile_dir / "memories"
+    shared = (memories.is_symlink() or is_junction(memories)
+              or get_managed_system(get_default_hermes_root(home=profile_dir), use_process_env=False))
+    for pattern in () if shared else ("MEMORY.md", "USER.md", "MEMORY.md.bak.*", "USER.md.bak.*"):
+        for note in memories.glob(pattern):
+            if note.is_file() and not note.is_symlink():
+                _secure_file(note)
 
     # Default SOUL.md to customize immediately (skipped when a clone already provided one).
     with contextlib.suppress(Exception):  # best-effort — don't fail profile creation over this

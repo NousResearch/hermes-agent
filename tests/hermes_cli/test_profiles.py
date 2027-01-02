@@ -205,6 +205,94 @@ class TestCreateProfile:
         assert (profile_dir / ".env").read_text(encoding="utf-8-sig").strip() == "KEY=val"
         assert (profile_dir / "SOUL.md").read_text(encoding="utf-8-sig") == "Be helpful."
 
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("clone", ["clone_config", "clone_all"])
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_cloned_memory_files_are_owner_only(self, profile_env, monkeypatch, clone, shared):
+        """A copy keeps the source's mode, and older versions created memory files world-readable. A container
+        shares its files between accounts, so there the modes stay."""
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: shared)
+        memories = profile_env / ".hermes" / "memories"
+        memories.mkdir()
+        names = ["MEMORY.md", "USER.md", *(["MEMORY.md.bak.1700000000"] if clone == "clone_all" else [])]
+        for name in names:
+            (memories / name).write_text("a private note", encoding="utf-8")
+            (memories / name).chmod(0o644)
+        (memories / "MEMORY.md.bak.d").mkdir(mode=0o755)  # the user's own folder and script stay usable
+        (memories / "MEMORY.md.sh").touch(mode=0o755)
+
+        cloned = create_profile("coder", no_alias=True, **{clone: True}) / "memories"
+
+        assert {name: (cloned / name).read_text(encoding="utf-8") for name in names} == dict.fromkeys(names, "a private note")
+        assert {stat.S_IMODE((cloned / name).stat().st_mode) for name in names} == {0o644 if shared else 0o600}
+        assert {stat.S_IMODE((memories / name).stat().st_mode) for name in names} == {0o644}  # the source is left alone
+        if clone == "clone_all":
+            assert all((cloned / name).stat().st_mode & stat.S_IXUSR for name in ("MEMORY.md.bak.d", "MEMORY.md.sh"))
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("managed, mode", [(True, 0o644), (False, 0o600)])
+    @pytest.mark.parametrize("clone", ["clone_config", "clone_all"])
+    def test_memory_files_cloned_from_a_named_profile_follow_the_root_home(self, profile_env, monkeypatch, clone, managed, mode):
+        """NixOS marks only the root home as managed. A clone started from a named profile in a shell without the
+        service's ``HERMES_MANAGED`` must still see that the install shares its files between accounts."""
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        root = profile_env / ".hermes"
+        source = create_profile("coder", no_alias=True)
+        (source / "memories" / "MEMORY.md").write_text("a shared note", encoding="utf-8")
+        (source / "memories" / "MEMORY.md").chmod(0o644)
+        if managed:
+            (root / ".managed").write_text("nixos", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(source))
+
+        cloned = create_profile("writer", clone_from="coder", no_alias=True, **{clone: True})
+
+        assert cloned.parent == root / "profiles"
+        assert stat.S_IMODE((cloned / "memories" / "MEMORY.md").stat().st_mode) == mode
+
+    @pytest.mark.platforms("windows")
+    def test_clone_all_leaves_the_target_of_a_memory_junction_alone(self, profile_env, monkeypatch):
+        """chmod clears the read-only flag on Windows, and a kept junction leads to the shared folder."""
+        import _winapi
+        from pm.filesystem import is_junction
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        outside = profile_env / "outside"
+        outside.mkdir()
+        note = outside / "MEMORY.md"
+        note.write_text("a shared note", encoding="utf-8")
+        note.chmod(stat.S_IREAD)
+        _winapi.CreateJunction(str(outside), str(profile_env / ".hermes" / "memories"))
+        try:
+            cloned = create_profile("coder", clone_all=True, no_alias=True)
+
+            assert is_junction(cloned / "memories")
+            assert (cloned / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "a shared note"
+            assert not note.stat().st_mode & stat.S_IWRITE
+        finally:
+            note.chmod(stat.S_IWRITE)  # so the temporary folder can be removed
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("linked", ["file", "folder"])
+    def test_clone_all_leaves_the_target_of_a_memory_link_alone(self, profile_env, monkeypatch, linked):
+        """A linked memory file or folder points outside the profile (a dotfiles repository, a shared folder)."""
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+        outside = profile_env / "outside"
+        outside.mkdir()
+        (outside / "MEMORY.md").write_text("a shared note", encoding="utf-8")
+        (outside / "MEMORY.md").chmod(0o644)
+        memories = profile_env / ".hermes" / "memories"
+        if linked == "folder":
+            memories.symlink_to(outside)
+        else:
+            memories.mkdir()
+            (memories / "MEMORY.md").symlink_to(outside / "MEMORY.md")
+
+        cloned = create_profile("coder", clone_all=True, no_alias=True)
+
+        assert (cloned / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "a shared note"
+        assert stat.S_IMODE((outside / "MEMORY.md").stat().st_mode) == 0o644
+
     def test_clone_config_copies_only_the_active_memory_providers_config(self, profile_env):
         """#120115: --clone carried ``memory.provider: hindsight`` but not hindsight's own config,
         so the clone booted with memory silently unavailable. Only the ACTIVE provider's

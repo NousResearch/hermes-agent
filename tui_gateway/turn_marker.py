@@ -85,11 +85,18 @@ def marker_writer_state(entry: dict) -> str:
 
 def _load(path: Path) -> dict[str, dict]:
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        for attempt in range(3):
+            try:
+                with open(path, encoding="utf-8-sig") as f:
+                    data = json.load(f)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.025)
     except FileNotFoundError:
         return {}
-    except Exception:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         logger.debug("unreadable turn-marker file %s; starting fresh", path, exc_info=True)
         return {}
     return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}

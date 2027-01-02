@@ -639,7 +639,7 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
     for transport in targets:
         try:
             post_frame(transport, frame)
-        except Exception:  # disconnect teardown unregisters a dead peer
+        except Exception:  # one wedged peer must not stall the rest; disconnect teardown unregisters it
             logger.debug("global-event broadcast write failed type=%s", event, exc_info=True)
 
 

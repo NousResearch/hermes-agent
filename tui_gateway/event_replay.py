@@ -50,7 +50,7 @@ STREAMING_EVENT_TYPES = frozenset({"message.delta", "reasoning.delta", "thinking
 _replay_lock = threading.Lock()
 # dashboard.replay_coalesce_deltas: one process-wide ring, so one listener-level setting (like ws_ping_*).
 _coalesce_deltas = False
-# sid -> deque of (seq, entry, retained bytes). A record's entry is its frozen params JSON bytes
+# sid -> deque of (seq, entry, retained bytes, event type). A record's entry is its frozen params JSON bytes
 # without the server-owned seq: bytes detach the ring from the live event object, so later caller
 # mutation cannot grow or rewrite an already-accounted cache entry. A delta run's entry is its
 # DeltaRun (detached text chunks) and its seq is the run's newest chunk.
@@ -250,6 +250,12 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
     return read_since(sid, last_seen)[0]
 
 
+def replay_snapshot(sid: str, last_seen: int) -> tuple[list[dict], int, bool]:
+    """Return all unseen events, the latest seq and truncation status from the same ring snapshot."""
+    events, latest, truncated, _more = _read_since(sid, last_seen, None)
+    return events, latest, truncated
+
+
 def _wire_size(entry: bytes | DeltaRun, size: int, last_seen: int) -> int:
     return entry.unseen_wire_bytes(last_seen) if isinstance(entry, DeltaRun) else size
 
@@ -261,9 +267,17 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
     a reader that pages always advances; ``0`` only asks whether anything is there. Decoded after
     releasing the ring lock so a large replay cannot block concurrent event stamping.
     """
+    events, _latest, _truncated, more = _read_since(sid, last_seen, max_bytes)
+    return events, more
+
+
+def _read_since(sid: str, last_seen: int, max_bytes: int | None) -> tuple[list[dict], int, bool, bool]:
     more, taken = False, 0
     with _replay_lock:
         buf = _replay_buffers.get(sid or "")
+        # Decoding can race a new stamp or eviction. Report only the watermarks we observed here.
+        latest = _replay_next_seq.get(sid or "", 0)
+        truncated = last_seen < _replay_evicted_through.get(sid or "", 0)
         snapshots = []
         for seq, entry, size, _etype in buf or ():
             if seq <= last_seen:
@@ -281,7 +295,7 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
             events.append(_thaw_params(entry, seq))
         elif (built := catch_up(*entry)) is not None:
             events.append({**built[1], "seq": built[0]})
-    return events, more
+    return events, latest, truncated, more
 
 
 def unseen_bytes(sid: str, last_seen: int) -> int:

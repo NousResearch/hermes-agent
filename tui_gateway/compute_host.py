@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection
 
 from agent.deadline import poll_until
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 from tui_gateway.turn_claim import TurnClaim
@@ -65,7 +66,7 @@ class ComputeHost:
     _FRAME_HANDLERS: dict[str, str] = {
         "turn.start": "_handle_turn_start", "interrupt": "_handle_interrupt",
         "respond": "_handle_respond", "reload_mcp": "_handle_reload_mcp",
-        "control": "_handle_control", "shutdown": "_handle_shutdown"}
+        "control": "_handle_control", "session.close": "_handle_session_close", "shutdown": "_handle_shutdown"}
 
     def __init__(
         self, *, stdout: Any = None, max_workers: int | None = None,
@@ -203,17 +204,28 @@ class ComputeHost:
         return self._missed_stops.pop(sid, 0) if take_missed or not starting else 0
 
     def _take_queue_generation(self, sid: str, session: dict, claim: TurnClaim, baseline: Any) -> int:
-        """Under ``history_lock``: the session's queue generation once this turn stops starting up. The parent
-        owns the queue, so a session not yet seeded starts from the parent's generation (``baseline``, read when
-        the frame was built); a Stop that reached a starting turn before the session was seeded (it is
-        missed) counts once on top, as the parent's latch counted it. A seeded session counts its own Stops."""
-        with self._starting_lock:  # the seeded flag flips under the lock _handle_interrupt counts missed Stops in
+        """Seed from the parent without undoing a local rotation or Stop. A Stop missed before the child
+        had a seeded session counts once on top of the generation sent in the frame."""
+        with self._starting_lock:
             missed = self._drop_starting(sid, claim, take_missed=True)
-            seeded = bool(session.get("_queue_generation_seeded"))
             own = int(session.get("_queued_prompt_generation", 0))
-            current = (int(baseline) if baseline is not None and not seeded else own) + missed
+            current = max(own, int(baseline) if baseline is not None else own) + missed
             session["_queued_prompt_generation"], session["_queue_generation_seeded"] = current, True
             return current
+
+    def _handle_session_close(self, frame: dict[str, Any]) -> None:
+        # A turn may still be building its session. Waiting must occupy neither the reader
+        # nor a second turn worker, even when the turn outlasts the parent's close grace.
+        with self._turn_futures_lock:
+            turns = [f for f, owner in self._turn_futures.items() if owner == frame.get("sid")]
+
+        def close(server: Any, sid: str, request_id: Any) -> None:
+            concurrent.futures.wait(turns)
+            closed = server._close_session_by_id(sid, end_reason="compute_host_release")
+            self._reply("control.ack", sid, request_id, closed=closed)
+
+        spawn_context_thread(self._guarded, name="compute-host-close",
+                             args=(frame, "control.error", close)).start()
 
     def _guarded(
         self, frame: dict[str, Any], error_kind: str, body: Callable, *,
@@ -302,7 +314,8 @@ class ComputeHost:
                 current_gen = self._take_queue_generation(sid, session, claim, frame.get("queue_generation"))
                 queued_gen = frame.get("queued_prompt_generation")
                 if queued_gen is not None and current_gen != int(queued_gen):
-                    self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns())
+                    self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns(),
+                                queue_rejected=True, **_history_meta(session))
                     return
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
@@ -601,6 +614,7 @@ def _history_meta(session: dict) -> dict[str, Any]:
     return {
         "session_key": str(session.get("session_key") or ""),
         "history_version": int(session.get("history_version", 0)),
+        "queue_generation": int(session.get("_queued_prompt_generation", 0)),
         "message_count": len(session.get("history") or [])}
 
 

@@ -16,6 +16,7 @@ refreshes it periodically.  This file verifies:
 from __future__ import annotations
 
 import io
+import threading
 
 import pytest
 
@@ -130,11 +131,9 @@ class TestEntryAndWsWiring:
 
         from tui_gateway import server, ws as ws_mod
 
-        started = {"n": 0}
-        monkeypatch.setattr(
-            server, "_start_backend_heartbeat_refresher",
-            lambda: started.__setitem__("n", started["n"] + 1),
-        )
+        started = []
+        monkeypatch.setattr(server, "_start_backend_heartbeat_refresher",
+                            lambda: started.append(threading.get_ident()))
         monkeypatch.setattr(server, "resolve_skin", lambda: "default")
         monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
         monkeypatch.setattr(server, "register_live_transport", lambda *_a, **_k: None)
@@ -154,4 +153,4 @@ class TestEntryAndWsWiring:
                 pass
 
         asyncio.run(ws_mod.handle_ws(FakeWS()))
-        assert started["n"] == 1
+        assert len(started) == 1 and started[0] != threading.get_ident()

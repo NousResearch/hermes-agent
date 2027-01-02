@@ -18,6 +18,8 @@ def _session_turn_admission(session: dict):
     from hermes_cli.backend_retirement import retirement
 
     with retirement.work() as admitted, session["history_lock"]:
+        # The fence admission only: closing/finalized/rollback state is each caller's own gate (the
+        # notification claim must still claim a closing session so its prompt admission can refuse).
         yield admitted
 
 
@@ -553,8 +555,9 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
                 agent.commit_memory_session(history)
         # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
         # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
-        session["_end_msgs"] = _notify_session_boundary(
-            "on_session_finalize", session_id, _session_source(session), end_reason) or []
+        if end_reason != "compute_host_release":
+            session["_end_msgs"] = _notify_session_boundary(
+                "on_session_finalize", session_id, _session_source(session), end_reason) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.
@@ -565,7 +568,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
                         if _desktop_automatic_cleanup and session_id
                         else contextlib.nullcontext(bool(session.get("_lease_taken_over"))))
     with _lifecycle_guard as _other_runtime_owns_lifecycle:
-        _tui_owns_lifecycle = not _other_runtime_owns_lifecycle
+        # The parent owns the durable close decision, including automatic cleanup and lease takeover.
+        _tui_owns_lifecycle = not _other_runtime_owns_lifecycle and end_reason != "compute_host_release"
         if _other_runtime_owns_lifecycle:
             logger.info("Preserving session %s during %s: another backend owns an active lease", session_id, end_reason)
         if session_id:
@@ -741,6 +745,8 @@ def _teardown_popped_session(session: dict | None, *, end_reason: str = "tui_clo
             logger.debug("failed waiting for session turn thread", exc_info=True)
     if end_reason != "tui_shutdown":
         _settle_isolated_turn_before_close(session)
+        if session.get("_compute_host_active"):
+            _release_compute_host_runtime(_lifecycle_own_sid(session))  # ty: ignore[unresolved-reference]  # server globals
     try:
         _teardown_session(session, end_reason=end_reason)
     finally:
@@ -914,22 +920,50 @@ def _interrupt_session_turn(
     # abort it nor clear `running` under it, or the next submit is admitted idle and loses its reply (#133504).
     compressing = bool(session.get("_manual_compress_active"))
     should_interrupt = bool(session.get("running")) and not compressing
-    run_thread_alive = False
     if use_compute_host:
-        # Under the lock the isolated dispatch checks its claim in (_submit_prompt_to_compute_host): a turn still
-        # unsent is cancelled here and never sent, and one already sent gets this interrupt behind its frame.
-        with _compute_host_dispatch_lock(session):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-            # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
-            # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a
-            # child to interrupt.
-            if should_interrupt or session.get("_compute_host_active"):
-                _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+        with session["history_lock"]:
+            inflight_at_interrupt = session.get("inflight_turn")
+        interrupt_failed = False
+        # The dispatch lock orders a concurrent Stop after the frame. A reentrant Stop on the
+        # sending thread must defer its interrupt until submit_turn finishes writing.
+        with _compute_host_dispatch_lock(session):  # ty: ignore[unresolved-reference]  # server globals
+            pending = session.get("_compute_host_dispatch_pending")
+            if pending is not None:
+                session["_compute_host_pending_interrupt"] = (pending, request_id)
+            elif session.get("_compute_host_active") or session.get("_compute_host_turn_id") or (
+                    should_interrupt and session.get("_turn_claim") is None):
+                try:
+                    _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+                except Exception as exc:  # health: allow BLE001 -- an exiting/dead host must not skip the Stop latch; its pending turn fails on its own or is recovered below
+                    logger.warning("compute-host interrupt failed sid=%s: %s", sid, exc)  # ty: ignore[unresolved-reference]  # server globals
+                    interrupt_failed = True
             with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
                 pass
+        if interrupt_failed:
+            # The host could not take the Stop (exiting/dead). If it owes no completion for a turn this
+            # Stop saw, clear the stuck busy flag here: callers like lease takeover never re-run recovery.
+            try:
+                pending_turn = _get_compute_host_supervisor().has_pending_turn(sid)  # ty: ignore[unresolved-reference]  # server globals
+            except Exception:  # health: allow BLE001 -- an unreadable supervisor is not proof the turn ended; fail closed
+                pending_turn = True
+            if not pending_turn:
+                with session["history_lock"]:
+                    if (session.get("running") and inflight_at_interrupt is not None
+                            and session.get("inflight_turn") is inflight_at_interrupt):
+                        session["running"] = False
+                        _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
     else:
-        run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
         with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
-            pass
+            run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
+            stopped_token = session.get("_turn_token")
+            # Transfer an unpublished submit to Stop for settlement. A synthesized turn or a
+            # live worker still owns its claim and will settle at its own gate.
+            unstarted = (should_interrupt and not run_thread_alive and claim is not None
+                         and stopped_token is claim)
+            if unstarted:
+                session.pop("_turn_token")
+        if unstarted:
+            _settle_unstarted_turn(sid, session, claim)  # ty: ignore[unresolved-reference]  # server globals
     if should_interrupt:
         # Sibling of gateway/run_agent_cache.py::_interrupt_and_clear_session: a user-initiated stop of a
         # live TUI/desktop turn is the same "loop is gone" event for plugins holding per-turn external
@@ -950,11 +984,11 @@ def _interrupt_session_turn(
         if should_interrupt and claim is None:
             from agent.interrupt_compat import request_hard_interrupt
             request_hard_interrupt(session.get("agent"))
-        if not run_thread_alive and not compressing:
+        if not run_thread_alive and not compressing and claim is None:
             with session["history_lock"]:
-                # Only a stuck flag is freed: a held claim token means its claimant is still on the way to
-                # its gate (a synthesized turn registers no run thread before its worker), and it releases.
-                if session.get("running") and session.get("_turn_claim") is None:
+                # A successor may have claimed the session while the Stop hook ran.
+                if (session.get("running") and session.get("_turn_claim") is None
+                        and session.get("_turn_token") is stopped_token):
                     session["running"] = False
                     _clear_inflight_turn(session)
     # Sibling of the #102895 finalize-path fix above: an explicit /stop (or the WS-orphan reaper's

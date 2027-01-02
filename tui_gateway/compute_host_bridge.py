@@ -64,6 +64,7 @@ def _compute_host_turn_frame(
     with session["history_lock"]:
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
+        pending_switch = session.get("pending_model_switch")
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
@@ -87,7 +88,7 @@ def _compute_host_turn_frame(
         # pop-and-drop it against agent=None. COPIED (not popped): the stash is
         # cleared only after a successful isolated turn (_on_compute_host_turn_done),
         # so the fail-open in-process path can still apply it if the host dispatch fails.
-        "pending_model_switch": session.get("pending_model_switch"),
+        "pending_model_switch": pending_switch,
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
@@ -134,6 +135,9 @@ def _compute_host_adopt_frame_meta(session: dict, frame: dict) -> None:
             logger.warning("Compression session lease did not re-anchor: sid=%s old_session_id=%s new_session_id=%s",
                            frame.get("sid"), session.get("session_key"), new_key)
         _adopt_continuation_key(session, new_key)
+    if "queue_generation" in frame:
+        session["_queued_prompt_generation"] = max(
+            int(session.get("_queued_prompt_generation", 0)), int(frame["queue_generation"]))
     if frame.get("history_version") is not None:
         with contextlib.suppress(Exception):
             session["history_version"] = max(int(session.get("history_version", 0)),
@@ -307,18 +311,26 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, sent_switch: dict | None = None) -> None:
+def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict,
+                               sent_switch: dict | None = None, *, queued_batch: list[dict] | None = None,
+                               staged: dict[str, list[str]] | None = None) -> None:
+    # A rejected batch never ran. Otherwise retire the sent pick before the next turn can start.
+    if frame.get("type") == "turn.end" and not frame.get("queue_rejected"):
+        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
+        if frame.get("queue_rejected"):
+            # Only a generation refusal proves the child never ran the batch. Stop still wins.
+            if queued_batch and not session.get("_turn_cancel_requested") and not session.get("_closing"):
+                for key, paths in (staged or {}).items():
+                    session[key] = paths + list(session.get(key) or ())
+                newer = [session.get("queued_prompt"), *(session.get("queued_prompts") or [])]
+                _ac_set_queue(session, [*queued_batch, *(e for e in newer if e)])  # ty: ignore[unresolved-reference]  # server globals
+        session.pop("_turn_claim", None)
         session["running"] = False
         session["last_active"] = time.time()
         _clear_inflight_turn(session)
         session.pop("_compute_host_open_request", None)
-    # The isolated turn carried the queued model switch to the compute host, whose
-    # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
-    # (kept on error so the fail-open in-process path can still apply it). A pick made meanwhile stays.
-    if frame.get("type") != "turn.error":
-        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
@@ -336,10 +348,37 @@ def _compute_host_dispatch_lock(session: dict) -> threading.RLock:
     return session.setdefault("_compute_host_dispatch_lock", threading.RLock())
 
 
+def _send_isolated_turn(session, cfg, frame, staged, on_complete) -> None:
+    """Under the dispatch lock, send the frame before any interrupt requested reentrantly."""
+    turn_id = frame["turn_id"]
+    session["_compute_host_dispatch_pending"] = turn_id
+    try:
+        supervisor = _get_compute_host_supervisor(cfg)
+        supervisor.submit_turn(frame, on_complete=on_complete)
+    except Exception:
+        with session["history_lock"]:
+            if session.get("_compute_host_turn_id") == turn_id:
+                session.pop("_compute_host_turn_id", None)
+                for key, paths in staged.items():
+                    session[key] = paths + list(session.get(key) or ())
+        raise
+    finally:
+        if session.get("_compute_host_dispatch_pending") == turn_id:
+            session.pop("_compute_host_dispatch_pending")
+        pending = session.get("_compute_host_pending_interrupt")
+        if pending is not None and pending[0] == turn_id:
+            session.pop("_compute_host_pending_interrupt")
+    if pending is not None and pending[0] == turn_id:
+        with contextlib.suppress(Exception):
+            supervisor.interrupt(frame["sid"], request_id=pending[1])
+
+
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None, goal_reply=None) -> dict:
+    display_metadata: dict | None = None, goal_reply=None, queued_batch: list[dict] | None = None,
+    turn_claim: Any = None) -> dict:
+    claim = turn_claim if turn_claim is not None else session.get("_turn_claim")
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
@@ -349,6 +388,7 @@ def _submit_prompt_to_compute_host(
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
     # dispatch lifetime token, installed before a fast child can send activity.
     turn_id = frame["turn_id"] = frame["request_id"] = uuid.uuid4().hex
+    staged = {key: frame[key] for key in ("attached_images", "attached_media")} if image_paths is None else {}
 
     def _complete(done: dict) -> None:
         # submit_turn reports a synchronous pipe failure via the callback before re-raising;
@@ -359,39 +399,62 @@ def _submit_prompt_to_compute_host(
                     return
                 session.pop("_compute_host_turn_id", None)
                 session.pop("_compute_host_activity_ns", None)
-            _on_compute_host_turn_done(rid, sid, session, done, frame["pending_model_switch"])
+            _on_compute_host_turn_done(rid, sid, session, done, sent_switch=frame["pending_model_switch"],
+                                       queued_batch=queued_batch, staged=staged)
+
     # The user's Stop takes the same lock (_interrupt_session_turn): a claim it cancelled is never sent, and a
     # Stop after the send reaches the child behind this frame, where it cancels the starting turn.
     with _compute_host_dispatch_lock(session):
-        with session["history_lock"]:
-            claim = session.get("_turn_claim")
+        with session["history_lock"], _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+            if session.get("_turn_claim") is not claim:
+                return _ok(rid, {"status": "cancelled"})  # ty: ignore[unresolved-reference]  # server globals
+            # Pair publication with _pop_session_by_id: close holds the lease once it sees the id.
+            closed = session.get("_closing") or session.get("_finalized")
             stopped = claim is not None and claim.reason is not None
-            if not stopped:
+            if not closed and not stopped:
                 session["_compute_host_turn_id"] = turn_id
                 session.pop("_compute_host_activity_ns", None)
-        if not stopped:
+                # A fast rejection may re-drain the queue before submit_turn returns.
+                for key, paths in staged.items():
+                    sent = set(paths)
+                    session[key] = [p for p in session.get(key) or () if p not in sent]
+        if not closed and not stopped:
             try:
-                _get_compute_host_supervisor(cfg).submit_turn(frame, on_complete=_complete)
+                _send_isolated_turn(session, cfg, frame, staged, _complete)
             except Exception as exc:
-                with session["history_lock"]:
-                    if session.get("_compute_host_turn_id") == turn_id:
-                        session.pop("_compute_host_turn_id", None)
-                        session.pop("_compute_host_activity_ns", None)
                 return _err(rid, 5019, f"compute-host dispatch failed: {exc}")
-    if stopped:
-        # Settled unrun outside the lock (a one-shot restore may restart workers); not an error, so the caller
-        # neither falls back inline nor counts the attachments as sent.
-        if _settle_unstarted_turn(sid, session, claim):  # ty: ignore[unresolved-reference]  # server globals
+        with session["history_lock"]:
+            if session.get("_turn_token") is claim:
+                session.pop("_turn_token", None)
+    if closed or stopped:
+        # Model restores may restart workers. Settle outside the dispatch lock.
+        settled = _settle_unstarted_turn(sid, session, claim, error="session closed" if closed else None)  # ty: ignore[unresolved-reference]  # server globals
+        if closed:
+            return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
+        if settled:
             _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # a prompt queued after the Stop
         return _ok(rid, {"status": "cancelled", "turn_isolation": True})  # ty: ignore[unresolved-reference]  # server globals
     with session["history_lock"]:
+        closed_during_dispatch = session.get("_closing") and not session.get("_compute_host_active")
         session["_compute_host_active"] = True
-        if image_paths is None:
-            # Only what this frame carried: a paste staged while it dispatched waits for the next turn.
-            for key in ("attached_images", "attached_media"):
-                sent = set(frame.get(key) or ())
-                session[key] = [p for p in session.get(key) or () if p not in sent]
+    if closed_during_dispatch:
+        # The first submit can finish writing after teardown saw an unbuilt lazy session.
+        _release_compute_host_runtime(sid)
     return _ok(rid, {"status": "streaming", "turn_isolation": True})
+
+
+def _release_compute_host_runtime(sid: str) -> None:
+    supervisor = _compute_host_supervisor
+    if supervisor is None or not supervisor.is_running():
+        return
+    try:
+        ack = supervisor.close_session(sid, timeout=_TURN_SETTLE_BEFORE_CLOSE_SECONDS)  # ty: ignore[unresolved-reference]  # server globals
+        if ack.get("type") != "control.ack":
+            logger.warning("compute host close failed sid=%s: %s", sid, ack.get("message"))  # ty: ignore[unresolved-reference]  # server globals
+    except queue.Empty:  # ty: ignore[unresolved-reference]  # server globals
+        logger.warning("compute host close still pending sid=%s", sid)  # ty: ignore[unresolved-reference]  # server globals
+    except (OSError, RuntimeError):
+        logger.warning("compute host unavailable during close sid=%s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
 
 
 def _send_compute_host_control(

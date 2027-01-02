@@ -555,10 +555,11 @@ def _start_backend_heartbeat_refresher() -> None:
         if _heartbeat_refresher_started:
             return
         _heartbeat_refresher_started = True
-    try:
-        _refresh_backend_heartbeat()
-    except Exception:
-        logger.debug("initial backend heartbeat write failed", exc_info=True)
+        # Another connection must not schedule its orphan sweep ahead of the first registration.
+        try:
+            _refresh_backend_heartbeat()
+        except Exception:
+            logger.debug("initial backend heartbeat write failed", exc_info=True)
     if _HEARTBEAT_REFRESH_S <= 0:
         return
     stop_event = threading.Event()

@@ -553,6 +553,7 @@ def test_isolated_stop_before_turn_start_never_sends_the_stopped_prompt(isolated
     the parent. The stopped prompt (and its attachment) never reaches the child, the cancelled claim is settled
     there, and the prompt queued after the Stop is sent alone with its own attachment."""
     session, supervisor, entered, release = isolated_window
+    session["_compute_host_active"] = True  # An existing child receives Stop even before the next frame.
     result: dict = {}
     if path == "submit":
         session["attached_images"] = ["old.png"]
@@ -575,6 +576,32 @@ def test_isolated_stop_before_turn_start_never_sends_the_stopped_prompt(isolated
         assert result["result"]["status"] == "cancelled", result
     assert session.get("queued_prompt") is None
     assert session["running"] is True, "the follow-up's isolated turn is in flight"
+
+
+def test_isolated_admission_stop_drains_a_successor_queued_in_the_gap(isolated_window):
+    """Turn isolation: a Stop while an isolated admission is still uncommitted clears the queue and
+    cancels its claim, and a successor submit that sees the stale ``running`` flag queues — it must be
+    drained by the cancelled admission's settlement, not stranded (or overtaken by a later prompt)."""
+    session, supervisor, entered, release = isolated_window
+    result: dict = {}
+    worker = threading.Thread(target=lambda: result.update(_submit("old")), daemon=True)
+    worker.start()
+    assert entered.wait(_WAIT_S)
+    assert _stop()["result"]["status"] == "interrupted"
+    assert session["running"] is True, "Stop freed a claim its admission still holds"
+    # The successor arrives in the gap before the stopped admission reaches its commit point.
+    successor = _submit("next", queued=True)
+    assert successor["result"]["status"] == "queued", successor
+    assert session.get("queued_prompt") and session["queued_prompt"]["text"] == "next"
+    release.set()
+    worker.join(_WAIT_S)
+    assert not worker.is_alive()
+
+    _wait_for(lambda: supervisor.sent, "the cancelled admission to drain the queued successor")
+    assert supervisor.sent == [("turn.start", "next", [])], supervisor.sent
+    assert result["result"]["status"] == "cancelled", result
+    assert session.get("queued_prompt") is None
+    assert session["running"] is True, "the drained successor's isolated turn is in flight"
 
 
 def test_isolated_stop_after_turn_start_reaches_the_child_behind_the_frame(isolated_window, monkeypatch):

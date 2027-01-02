@@ -104,7 +104,8 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
             session["_auto_continue_scheduled"] = False
             return
         with session["history_lock"]:
-            if session.get("running") or session.get("_turn_cancel_requested") or session.get("_finalized"):
+            if (session.get("running") or session.get("_rollback_active") or session.get("_turn_cancel_requested")
+                    or session.get("_closing") or session.get("_finalized")):
                 session["_auto_continue_scheduled"] = False  # a real user prompt beat us; it clears the marker
                 return
             session["running"] = True
@@ -611,7 +612,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
     message wins). ``unready_error``: why the agent is still missing (a build wait that gave up), the error the
     admission gate ends the turn with if it is."""
     with _session_turn_admission(session) as admitted:
-        if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
+        if not admitted or session.get("_closing") or session.get("_finalized") or session.get("_rollback_active") \
+                or not session.get("queued_prompt") or session.get("running"):
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
         batch = _ac_claim_batch(session)
@@ -657,8 +659,9 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
         kwargs["display_kind"] = display_kind
     # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
-    if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
-        kwargs["image_paths"] = image_paths
+    # ALWAYS explicit (including []): None means "consume the session's currently staged
+    # attachments", which would let a queued text prompt steal media staged for a later message.
+    kwargs["image_paths"] = [p for e in batch for p in (e.get("image_paths") or [])]
     from session_rules.voice_transcripts import merged_batch_display_metadata
     if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
         kwargs["display_metadata"] = metadata
@@ -691,7 +694,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
                 claim.start_text = human_text  # message.start shows the user's words, not the notes
             accepted = _run_prompt_submit(rid, sid, session, text, user_prompt=True, **kwargs, **author_kwargs)
         elif (resp := _submit_prompt_to_compute_host(
-                rid, sid, session, text, queued_prompt_generation=queue_generation, **kwargs)).get("error"):
+                rid, sid, session, text, queued_prompt_generation=queue_generation, queued_batch=batch,
+                **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
                 _clear_inflight_turn(session)
@@ -744,10 +748,14 @@ def _inflight_snapshot(session: dict) -> dict | None:
 
 
 def _emit_terminal_turn_error(
-    sid: str, session: dict, error: Any, error_surface: Optional[dict] = None, *, retire_marker: bool = True) -> None:
+    sid: str, session: dict, error: Any, error_surface: Optional[dict] = None, *, retire_marker: bool = True,
+    turn_token: Any = None) -> bool:
     """Close a failed turn with the same ``status: "error"`` ``message.complete`` frame as the returned-error path,
     retaining the turn so a client that missed the frame recovers it from ``session.resume``'s ``inflight``.
-    ``error_surface`` ({layer, code, retryable}) is classified from an exception if absent."""
+    ``error_surface`` ({layer, code, retryable}) is classified from an exception if absent.
+
+    Check ownership under the same lock as the snapshot write. The claim's settlement releases
+    ``running`` only after it has dealt with the turn's attachments and hosted receipt."""
     agent = session.get("agent")
     if error_surface is None and isinstance(error, BaseException):
         with contextlib.suppress(Exception):
@@ -756,7 +764,11 @@ def _emit_terminal_turn_error(
                 error, provider=str(getattr(agent, "provider", "") or ""), model=str(getattr(agent, "model", "") or ""),
                 api_key=getattr(agent, "api_key", None))
     with session["history_lock"]:
+        if turn_token is not None and session.get("_turn_token") is not turn_token:
+            return False
         _fail_inflight_turn(session, error, error_surface=error_surface)
+        if retire_marker:
+            _retire_turn_marker(session)
         turn = session.get("inflight_turn") or {}
         message, partial = str(turn.get("error") or "turn failed"), str(turn.get("assistant") or "")
         cols = int(session.get("cols", 80))
@@ -767,9 +779,8 @@ def _emit_terminal_turn_error(
     payload = {"text": text, "usage": _get_usage(agent) if agent is not None else {}, "status": "error",
                "error": message, "recoverable": True, **({"error_surface": error_surface} if error_surface else {}),
                **({"partial": True} if partial else {}), **({"rendered": rendered} if rendered else {})}
-    if retire_marker:
-        _retire_turn_marker(session)
     _emit("message.complete", sid, payload)
+    return True
 
 
 def _restore_agent_history_after_turn_error(session: dict, agent) -> bool:

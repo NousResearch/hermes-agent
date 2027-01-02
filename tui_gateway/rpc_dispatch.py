@@ -16,18 +16,18 @@ def _capture_undo_origin(params):
     sid = params.get("session_id")
     session = _sessions.get(sid) if isinstance(sid, str) else None  # ty: ignore[unresolved-reference]  # server binding
     _undo_origin.set((session, session.get("history_version", 0) if session else None,
-                      bool(session and session.get("running"))))
+                      bool(session and (session.get("running") or session.get("_rollback_active")))))
 
 
 def _undo_target_error(rid, session, busy):
     # Under history_lock: close can detach the record while undo waits for agent readiness.
     if session.get("_closing") or session.get("_finalized"):
         return _err(rid, 4001, "session not found")  # ty: ignore[unresolved-reference]  # server binding
-    if session.get("running"):
+    if session.get("running") or session.get("_rollback_active"):
         return busy
     if (origin := _undo_origin.get()) is not None:
-        original, version, was_running = origin
-        if original is not session or was_running or version != session.get("history_version", 0):
+        original, version, was_busy = origin
+        if original is not session or was_busy or version != session.get("history_version", 0):
             return busy
     return None
 

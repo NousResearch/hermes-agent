@@ -139,7 +139,7 @@ def _mcp_config_server_or_error(rid, params):
 
 
 def _busy_error(rid, session, cmd: str):
-    if session.get("running"):
+    if session.get("running") or session.get("_rollback_active"):
         return _err(rid, 4009, busy_message(cmd, bool(session.get("_manual_compress_active"))))
     return None
 
@@ -1087,9 +1087,7 @@ def _(rid, params: dict) -> dict:
         target = base if base in _PENDING_INPUT_COMMANDS else _bundle_key_for(base)
     if target is not None:
         return _methods["command.dispatch"](rid, {"name": target.lstrip("/"), "arg": arg, "session_id": sid})
-    # Recognized skills keep the 4018 gate so clients command.dispatch. A scan
-    # exception must not fail open into the worker: return the dispatch payload
-    # (or a hard error) here, or the loading banner swallows the prompt.
+    # Recognized skills keep the 4018 gate: a scan exception must not fail open into the worker.
     skill_hit = _profile_skill_command(session, base)
     if skill_hit is True:
         return _err(rid, 4018, f"skill command: use command.dispatch for /{base}")
@@ -1176,10 +1174,6 @@ def _(rid, params: dict, session) -> dict:
     if params.get("all") is not None and not isinstance(params["all"], bool):  # the owner's rule: null is omitted
         return _err(rid, 4001, "invalid_params",
                     data={"reason": "invalid_params", "field": "all", "detail": "must be a boolean"})
-    # Full-history rollback mutates session history → rejected mid-turn (prompt.submit
-    # would drop the agent's output or clobber it). File-scoped only touches disk.
-    if not file_path and session.get("running"):
-        return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
 
     def go(mgr, cwd):
         if reason := _container_checkpoint_refusal(session, mgr, cwd):
@@ -1203,10 +1197,19 @@ def _(rid, params: dict, session) -> dict:
                         raise RuntimeError(f"checkpoint restored, but session history rewind failed: {exc}") from exc
             result["history_removed"] = removed
         return result
-    # A whole-tree restore may rewind the transcript, so it claims the chat BEFORE touching the workspace: a chat
-    # another surface took answers 4090 with neither files nor history changed (its turns may have just edited them).
-    with contextlib.nullcontext() if file_path else _transcript_claim(session):
+    if file_path:  # file-scoped restore touches disk only: no transcript claim, no busy gate
         return _ok(rid, _with_checkpoints(session, go))
+    with session["history_lock"]:  # whole-tree restore claims the chat FIRST, else answers 4090
+        if session.get("_closing") or session.get("_finalized"):
+            return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
+        if busy := _busy_error(rid, session, "rollback restore"):
+            return busy
+        session["_rollback_active"] = True
+    try:
+        with _transcript_claim(session):  # ty: ignore[unresolved-reference]  # server globals
+            return _ok(rid, _with_checkpoints(session, go))  # ty: ignore[unresolved-reference]  # server globals
+    finally:
+        session.pop("_rollback_active", None)  # single dict op; lock not needed to publish the clear
 
 
 @_rpc("rollback.diff", live_session=True, fail_code=5022)

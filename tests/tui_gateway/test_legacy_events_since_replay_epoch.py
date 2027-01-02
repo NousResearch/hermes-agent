@@ -21,6 +21,25 @@ def _clean_replay_ring():
     event_replay.reset_replay_state()
 
 
+def test_replay_watermark_excludes_event_emitted_during_decode(monkeypatch):
+    from tui_gateway import server
+
+    def emit():
+        event_replay._stamp_event({"method": "event", "params": {"type": "message.delta", "session_id": "sid"}})
+
+    thaw = event_replay._thaw_params
+
+    def emit_during_decode(payload, seq):
+        emit()
+        return thaw(payload, seq)
+
+    emit()
+    monkeypatch.setattr(event_replay, "_thaw_params", emit_during_decode)
+    result = server._methods["session.events.since"]("r", {"session_id": "sid"})["result"]
+    assert result["latest_seq"] == result["events"][-1]["seq"] == 1
+    assert event_replay.latest_seq("sid") == 2
+
+
 def test_legacy_events_since_dispatch_refuses_other_unknown_keys():
     # Through the production dispatch, not just the model: ``replay_epoch`` is the only new key.
     from tui_gateway import server

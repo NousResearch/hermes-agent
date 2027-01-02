@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -456,6 +457,40 @@ def test_approve_names_the_entry_a_remove_deleted(hermes_home, shape):
     out = handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
     assert _REVIEWED not in load_on_disk_store().memory_entries, out
     assert _REVIEWED in out
+
+
+def test_approve_says_what_changed_before_the_old_text(hermes_home):
+    """#174384: the answer was only a dump of the entries as they used to be, without the new size. The
+    old text still follows, since the answer is the only place that has it."""
+    from tools.memory_tool import load_on_disk_store
+    _review_stages_remove("single")
+    wa.stage_write(wa.MEMORY, {"action": "add", "target": "user", "content": "Likes tea"}, summary="a", origin="foreground")
+    refused = wa.stage_write(wa.MEMORY, {"action": "remove", "target": "memory", "old_text": "x",
+                                         "matched_entry": "x, which is no longer there"}, summary="b", origin="foreground")
+    out = commands.handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=load_on_disk_store())
+
+    before, after = len(_KEPT) + len("\n\u00a7\n") + len(_REVIEWED), len(_KEPT)
+    lines = out.splitlines()
+    assert lines[:5] == [
+        "Approved 2 memory write(s).",
+        f"Agent notes: {before:,} \u2192 {after:,} of 2,200 characters ({2200 - after:,} free)",
+        "User profile: 0 \u2192 9 of 1,375 characters (1,366 free)",
+        "Still waiting for approval: 1",
+        "Removed entry (re-add anything you still need):",
+    ]
+    assert _REVIEWED in lines[5]
+    assert refused["id"] in out.split("Failed:")[1]
+
+
+def test_approve_leaves_no_copy_of_a_removed_entry_in_the_profile(hermes_home):
+    """A reset or an exported profile must not hold an entry its owner removed."""
+    from tools.memory_tool import load_on_disk_store
+    _store, pid = _review_stages_remove("single")
+    out = commands.handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
+    assert "Approved 1" in out
+    files = [path for path in Path(hermes_home).rglob("*") if path.is_file()]
+    assert any(path.name == "MEMORY.md" for path in files)
+    assert [str(path) for path in files if _REVIEWED.encode() in path.read_bytes()] == []
 
 
 def test_approve_refuses_unpinned_legacy_remove(hermes_home):

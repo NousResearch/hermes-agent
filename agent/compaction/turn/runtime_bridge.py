@@ -170,10 +170,13 @@ def _report_compression_timeout(
             logger.debug("compress_context timeout activity touch failed", exc_info=True)
     # Same timeout cooldown ladder as summary-LLM timeouts: avoid re-burning the full idle budget every turn.
     # A single optional capability: an engine that publishes only this method keeps the ladder.
-    record = getattr(getattr(agent, "context_compressor", None), "record_timeout_failure", None)
-    if callable(record):
+    # The cancelled worker may still be unwinding (it is never joined on an idle stall), so its pre-attempt
+    # rollback can land after this record; ``_stall_record`` keeps the record through that rollback.
+    compressor = getattr(agent, "context_compressor", None)
+    if callable(getattr(compressor, "record_timeout_failure", None)):
+        from agent.compaction._stall_record import _record_host_timeout_failure
         try:
-            record(failure, failure_kind=kind)
+            _record_host_timeout_failure(compressor, failure, kind)
         except Exception:
             logger.debug("failed to record compress_context timeout cooldown", exc_info=True)
     if isinstance(agent, WarningSink):

@@ -38,6 +38,7 @@ from agent.compaction.conversation_compression import (
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+from gateway.run_first_login import cron_login_hold
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
 from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
@@ -3996,8 +3997,7 @@ def _housekeeping_checkpoint_prune() -> None:
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
     """Drain each profile's worker queue through its own bots or, on platforms it doesn't own,
     through the primary's routed native bots or the shared Relay."""
-    from cron import scheduler as cron_scheduler
-    from cron import scheduler_preflight as sched_preflight
+    from cron import scheduler as cron_scheduler, scheduler_preflight as sched_preflight
 
     if runner is None:
         if adapters is not None:
@@ -4013,7 +4013,7 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
                 def _owned(name=profile_name):
                     return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
                 profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
-            cron_scheduler.drain_delivery_queue(profile_adapters, loop)
+            cron_scheduler.drain_delivery_queue(profile_adapters, loop, **cron_login_hold(runner, profile_name))
 
 
 def _start_gateway_housekeeping(

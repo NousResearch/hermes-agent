@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -15,11 +16,13 @@ import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
+import { closeModals } from '@/components/ui/close-modals'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertCircle, AlertTriangle, CheckCircle2, type IconComponent, Info } from '@/lib/icons'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { cn } from '@/lib/utils'
 import { noticeIdForToast, recordFriction } from '@/store/desktop-metrics'
 import type { ErrorOrigin } from '@/store/error-origin'
@@ -81,6 +84,34 @@ function partitionNotifications(notifications: AppNotification[]) {
   }
 
   return { bottomRightStack, defaultStack }
+}
+
+const NOTICE_STACK_HEIGHT = '--notice-stack-height'
+
+/** Publishes how much of its corner the stack takes, so an open sheet can scroll clear of it (ui/sheet.css). */
+function useNoticeStackHeight(shown: boolean) {
+  const [stack, setStack] = useState<HTMLElement | null>(null)
+
+  useRootAttribute('data-notice-stack', shown)
+
+  useLayoutEffect(() => {
+    if (!stack || !shown) {
+      return
+    }
+
+    const { style } = document.documentElement
+    const publish = () => style.setProperty(NOTICE_STACK_HEIGHT, `${stack.offsetHeight}px`)
+    const observer = new ResizeObserver(publish)
+    observer.observe(stack)
+    publish()
+
+    return () => {
+      observer.disconnect()
+      style.removeProperty(NOTICE_STACK_HEIGHT)
+    }
+  }, [shown, stack])
+
+  return setStack
 }
 
 export function NotificationStack() {
@@ -213,6 +244,7 @@ function BottomRightStack({
   notifications: AppNotification[]
 }) {
   const [expanded, setExpanded] = useState(false)
+  const stackRef = useNoticeStackHeight(notifications.length > 0)
   const older = notifications.slice(1)
 
   useEffect(() => {
@@ -229,11 +261,12 @@ function BottomRightStack({
       aria-live={anchored ? 'off' : undefined}
       className={cn(
         REGION_BASE,
-        anchored ? 'hermes-toast-region' : 'right-4 bottom-4',
+        anchored ? 'hermes-toast-region' : 'right-4 bottom-[calc(var(--toast-floor-height,0px)+1rem)]',
         'w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
       data-toast-region=""
+      ref={stackRef}
       role="region"
     >
       {older.length > 0 && (
@@ -323,8 +356,9 @@ function AskSlot({ notification, stack }: { notification: AppNotification; stack
       notification={{ ...notification, origin }}
       onAsk={ask => {
         void stack.depart(() => {
-          ask()
           dismissNotification(notification.id)
+          // The chat opens on the page. A press here closes only the top one of a dialog over a sheet.
+          void closeModals().then(ask)
         })
       }}
     />

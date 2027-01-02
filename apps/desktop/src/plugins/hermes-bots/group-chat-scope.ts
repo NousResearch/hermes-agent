@@ -7,7 +7,8 @@
  * hands a private room to whoever else connects there (a team's shared
  * agent reached through Portal auto-connect, a colleague's gateway).
  *
- * Evidence that gateway G runs member M, strongest first:
+ * Turns and what this Desktop WRITES to a gateway need proof (`memberProvenAt`). What it keeps of a
+ * gateway's own mirror does not. Evidence there that gateway G runs member M, strongest first:
  *  1. install_id: the gateway's own identity, the same on every Desktop.
  *  2. connection id: only for a room driven on THIS Desktop, and only for
  *     members this Desktop seated. A member copied in from another Desktop's
@@ -17,6 +18,7 @@
  *     gateway has and so proves nothing.
  */
 
+import { groupSessionMemberKey } from './group-membership'
 import type { GroupChat, GroupMember, RosterRow } from './types'
 
 export interface GatewayHosting {
@@ -62,6 +64,69 @@ function servesName(gateway: GatewayHosting, name: string) {
   return Boolean(name) && name !== 'default' && gateway.profiles.has(name)
 }
 
+/** Agents of an untagged (single-device) roster are keyed by bare name. */
+const scopedMember = (key: string) => (key.includes('::') ? key : `local::${key}`)
+
+/** The names the agent behind a live row answers to. */
+export const servedAgents = (bot?: RosterRow) => bot && [bot.targetProfile || bot.route?.targetProfile || bot.name, ...(bot.previous_names || [])]
+
+/** Older group chats saved no install id with a member, but its replies name the machine they came from. They
+ *  carry a label, not the connection, so they prove nothing while a namesake shares that label. */
+function lastReplyFrom(member: GroupMember, room: Partial<GroupChat> | undefined, talked: string[]) {
+  const label = member.connectionLabel || member.connectionId
+  const own = `${member.connectionId || 'local'}::${member.name}`
+  const labels = new Map((room?.members || []).map(seat => [`${seat.connectionId || 'local'}::${seat.name}`, seat.connectionLabel || seat.connectionId]))
+
+  const shared = [...labels.keys(), ...talked].some(key =>
+    key !== own && key.endsWith(`::${member.name}`) && (labels.get(key) ?? label) === label)
+
+  return shared ? undefined : (room?.log || []).filter(({ from }) =>
+    from.kind === 'member' && from.gateway && from.name === member.name && from.source === label).at(-1)?.from.gateway
+}
+
+/** Connection ids are only this Desktop's names for machines: the same one can reach another machine on
+ *  another Desktop, or after it was changed. A member is certain when its saved install id AND served agent
+ *  are the connected ones. Without an id to compare, only when the person placed it here, or this Desktop has
+ *  already talked to this very agent over that connection in this group chat, never to another one there.
+ *  `machine` is what the connection reaches now, `agents` the names its agent answers to. */
+export function memberProvenAt(member: GroupMember, machine: Partial<GatewayHosting> & { agents?: string[] }, room?: Partial<GroupChat>): boolean {
+  const connection = member.connectionId || 'local'
+  const own = `${connection}::${member.name}`
+  const owner = Object.entries(room?.sessionOwners || {}).find(([key]) => scopedMember(groupSessionMemberKey(key)) === own)?.[1]
+  const agent = member.targetProfile || owner?.route?.targetProfile || member.name
+
+  if (machine.agents && !machine.agents.includes(agent)) {return false}
+
+  // Watermarks are `<thread>::<member key>` and outlive an expired session.
+  const talked = [
+    ...Object.keys(room?.sessions || {}).map(groupSessionMemberKey),
+    ...Object.keys(room?.watermarks || {}).map(key => key.slice(key.indexOf('::') + 2))
+  ].map(scopedMember)
+
+  // A saved id that the machine does not confirm just now is no proof.
+  if (member.installId) {return member.installId === machine.installId}
+  const repliedFrom = lastReplyFrom(member, room, talked)
+
+  if (repliedFrom && machine.installId) {return repliedFrom === machine.installId}
+
+  if (connection !== (machine.connectionId || 'local')) {return false}
+
+  if (member.placed || talked.includes(own)) {return true}
+
+  // This computer is always `local` here, so an own group chat needs no talk with each of its agents.
+  return !member.mirrored && connection === 'local' && (talked.length > 0 || !room?.log?.length)
+}
+
+/** What proves this Desktop's own seat, kept when a gateway's compact copy of it lacks that. */
+export function ownProof(own: GroupMember | undefined, copy: GroupMember): Partial<GroupMember> {
+  const agent = copy.targetProfile || copy.route?.targetProfile
+
+  if (!own || (own.installId && copy.installId && own.installId !== copy.installId) ||
+    (agent && agent !== (own.targetProfile || own.route?.targetProfile || own.name))) {return {}}
+
+  return JSON.parse(JSON.stringify({ installId: own.installId, placed: own.placed, targetProfile: own.targetProfile }))
+}
+
 export function memberHostedOn(member: Partial<GroupMember>, gateway: GatewayHosting, ownNames = false): boolean {
   if (member?.installId && gateway.installId) {
     return member.installId === gateway.installId
@@ -80,15 +145,15 @@ export function roomHostedOn(room: Seated | null | undefined, gateway: GatewayHo
 /** The room as the mirror on `gateway` should carry it: a member this
  *  Desktop places there by connection gets that gateway's install_id, so
  *  other Desktops can tell where the room belongs. */
-export function stampMemberHosts<T extends Seated>(room: T, gateway: GatewayHosting): T {
-  if (!gateway.installId || !drivenHere(room)) {
+export function stampMemberHosts<T extends Partial<GroupChat>>(room: T, gateway: GatewayHosting): T {
+  if (!gateway.installId) {
     return room
   }
 
   return {
     ...room,
     members: (room.members || []).map(member =>
-      !member?.installId && !member?.mirrored && member?.connectionId && member.connectionId === gateway.connectionId
+      !member?.installId && memberProvenAt(member, gateway, room)
         ? { ...member, installId: gateway.installId }
         : member
     )

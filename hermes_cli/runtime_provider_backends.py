@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Dict, Optional
 
 from agent.azure_identity_adapter import is_token_provider
@@ -575,6 +576,45 @@ def _login_url(rp, route: str, model: str, model_cfg: dict[str, Any], entry: Any
     return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")
 
 
+def _stored_rows(route: str, model: Optional[str] = None) -> list[Any]:
+    """*route*'s eligible pool rows, highest priority first, as a start would hydrate them but in memory only: none is
+    saved, probed, refreshed or counted. Empty for a profile that seeds its own rows: it may validate or exchange keys
+    over the network."""
+    from agent.credential_pool import PooledCredential
+    from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
+    from agent.credential_pool_selection import eligible_pool_entries, rows_for_publisher
+    from hermes_cli.config_store import without_config_backups
+
+    if _profile_seeds_pool(route):
+        return []
+    rows = [row for row in _rp().auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+    entries = [PooledCredential.from_dict(route, row) for row in rows]
+    with without_config_backups():
+        hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
+    entries = rows_for_publisher(route, sorted(entries, key=lambda entry: entry.priority))
+    return eligible_pool_entries(entries, model=model or None)
+
+
+def stored_pool(route: str) -> Any:
+    """``load_pool`` for :func:`runtime_provider.stored_logins_only`, never saved. Empty unless every login a turn may
+    pick can go out as it is: a sign-in needs a recorded expiry that has not passed."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, CredentialPool
+    from agent.credential_pool.pool import oauth_entry_needs_refresh
+
+    rp = _rp()
+
+    def ready(entry: Any) -> bool:
+        if route == "nous":
+            return rp._nous_entry_key_usable(entry, rp._nous_min_key_ttl())
+        if entry.auth_type == AUTH_TYPE_OAUTH:
+            expires = (entry.expires_at_ms or 0) / 1000 or rp.auth_mod._decode_jwt_claims(entry.access_token).get("exp")
+            if not isinstance(expires, (int, float)) or expires <= time.time() or oauth_entry_needs_refresh(route, entry):
+                return False
+        return rp.has_usable_secret(rp._pool_entry_api_key(entry))
+    rows = _stored_rows(route)
+    return CredentialPool(route, rows if all(map(ready, rows)) else [])
+
+
 def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[str, Any]) -> set[Optional[str]]:
     """The endpoints of the stored logins ``_resolve_from_pool`` may pick for *route* now; empty when it can pick none, and
     None among them for a login with a placeholder key, which startup picks and then leaves for the configured URL.
@@ -582,21 +622,11 @@ def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[st
     child included, so any eligible login counts. The rows are the ones startup hydrates (``hydrate_pool_rows``), made in
     memory only: none is saved, probed, refreshed or counted. A login whose saved URL cannot be read is skipped, and so
     is a due one the pick passes over because it cannot be refreshed."""
-    from agent.credential_pool import STRATEGY_FILL_FIRST, PooledCredential, get_pool_strategy
+    from agent.credential_pool import STRATEGY_FILL_FIRST, get_pool_strategy
     from agent.credential_pool.pool import pick_skips_unrefreshable
-    from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
-    from agent.credential_pool_selection import eligible_pool_entries
-    from hermes_cli.config_store import without_config_backups
 
-    if _profile_seeds_pool(route):
-        return set()  # the profile may validate or exchange keys over the network; the configured URL decides
     try:
-        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
-        entries = [PooledCredential.from_dict(route, row) for row in rows]
-        with without_config_backups():
-            hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
-        eligible = [entry for entry in eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
-                    if not pick_skips_unrefreshable(route, entry)]
+        eligible = [entry for entry in _stored_rows(route, model) if not pick_skips_unrefreshable(route, entry)]
     except Exception as exc:  # health: allow BLE001 -- startup goes on without a pool it cannot load (_optional_runtime_pool)
         logger.debug("Stored %s logins unreadable: %s", route, type(exc).__name__)
         return set()

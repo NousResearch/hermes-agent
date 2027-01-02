@@ -468,6 +468,17 @@ describe('ConnectionsRegistrySection', () => {
     expect(screen.getByRole('switch', { name: en.settings.connections.launchModeTitle })).toBeTruthy()
   })
 
+  it('a failed SSH test shows its reason in the notice, not folded behind Details', async () => {
+    const g = en.settings.gateway
+    test.mockResolvedValueOnce({ error: `Tailscale SSH ${'x'.repeat(250)}`, reachable: false, sshError: 'interactive-auth' })
+    render(<ConnectionsRegistrySection />)
+
+    const [, remoteTest] = await screen.findAllByRole('button', { name: en.settings.connections.testConnection })
+    fireEvent.click(remoteTest)
+
+    await waitFor(() => expect($notifications.get()[0]?.message).toBe(g.sshErrInteractiveAuth))
+  })
+
   it('sorts a large registry and searches names and endpoints', async () => {
     const largeRegistry: DesktopConnectionsRegistry = {
       ...registry,

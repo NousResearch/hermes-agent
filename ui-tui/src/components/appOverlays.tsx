@@ -13,6 +13,7 @@ import { FloatBox } from './appChrome.js'
 import { BillingOverlay } from './billingOverlay.js'
 import { ConnectionSetupOverlay } from './connectionSetupOverlay.js'
 import { ConnectorsOverlay } from './connectorsOverlay.js'
+import { MailOverlay } from './mailOverlay.js'
 import { SecretPrompt, SudoPrompt, VaultCodePrompt, VaultSaveLoginPrompt, VaultUnlockPrompt } from './maskedPrompt.js'
 import { ModelPicker } from './modelPicker.js'
 import { OverlayHint } from './overlayControls.js'
@@ -412,6 +413,17 @@ export function FloatingOverlays({
             onClose={() => patchOverlayState({ connectors: false })}
             t={theme}
           />
+        </FloatBox>
+      )
+    })
+  }
+
+  if (overlay.mail) {
+    widgets.push({
+      id: 'mail',
+      render: width => (
+        <FloatBox color={theme.color.border}>
+          <MailOverlay gw={gw} maxWidth={width} onClose={() => patchOverlayState({ mail: false })} t={theme} />
         </FloatBox>
       )
     })

@@ -33,7 +33,8 @@ import {
   openGatewaySocket,
   ownPluginRequest,
   recordCanonicalOwner,
-  splitRewindSubmit
+  splitRewindSubmit,
+  withJobFrame
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
 import {
@@ -51,7 +52,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
-import { QuestionSets, reportAnswerReceipt } from './prompt-answers'
+import { QuestionSets, reportAnswerReceipt, trackReply } from './prompt-answers'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -237,9 +238,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
             ? { answer: typeof result.answer === 'string' ? result.answer : '' }
             : { choice: result.choice, ...(Array.isArray(result.include) ? { include: result.include } : {}) }
 
-        void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
-          this.recoverCanonicalPrompt(id, sid, profile, generation)
-        )
+        const reply = this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer })
+        trackReply(id, reply)
+        void reply.catch(() => this.recoverCanonicalPrompt(id, sid, profile, generation))
 
         return true
       },
@@ -1149,11 +1150,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (rewind) {
       return (async () => {
-        if (rewind.rewind) {
-          await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal)
-        }
+        const receipt = rewind.rewind && (await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal))
 
-        return this.request<T>('prompt.submit', rewind.submit, remainingRequestBudget(deadline, signal), signal)
+        return this.request<T>('prompt.submit', withJobFrame(rewind.submit, receipt), remainingRequestBudget(deadline, signal), signal)
       })()
     }
 

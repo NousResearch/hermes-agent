@@ -175,18 +175,19 @@ def _configured_allowlist(platform: str):
 
 
 def _write_allowlist_env(env_var: str, ids: list) -> None:
-    """Best-effort persist (empty list removes the key); the pairing store grant still authorizes via the union."""
+    """Best-effort persist; the pairing store grant still authorizes via the union. An empty list stays as an
+    empty value: without the key, a listed group would admit everybody, the revoked person included."""
     with contextlib.suppress(Exception):
         from agent.secret_scope import current_secret_scope
-        from hermes_cli.config import env_write_refusal, save_env_value, remove_env_value
+        from hermes_cli.config import env_write_refusal, save_env_value
         from hermes_cli.profile_env import is_process_home
-        save_env_value(env_var, ",".join(ids)) if ids else remove_env_value(env_var)
+        save_env_value(env_var, ",".join(ids))
         # The write above leaves the process env alone once several profiles are served, and never updates the
         # frozen launch env. The launch profile's own change has to, or the next one starts from the old list.
         if (current_secret_scope() is None and is_process_home(get_hermes_home())
                 and env_write_refusal(env_var, "set") is None):
             from tui_gateway.launch_profile_policy import publish_launch_env_edit
-            publish_launch_env_edit(env_var, ",".join(ids) or None)
+            publish_launch_env_edit(env_var, ",".join(ids))
 
 
 def _sync_allowlist_add(platform: str, user_id: str) -> None:
@@ -266,7 +267,7 @@ def _sync_live_adapter_allowlist_remove(platform: str, user_id: str) -> None:
                         setattr(adapter, attr, purged)
         extra = getattr(getattr(adapter, "config", None), "extra", None)
         if isinstance(extra, dict):
-            for key in ("allow_from", "allowed_users"):
+            for key in ("allow_from", "allowFrom", "allowed_users"):
                 if key in extra:
                     with contextlib.suppress(Exception):
                         extra[key] = _purge_allowlist_entries(extra.get(key), platform_name, user_id)

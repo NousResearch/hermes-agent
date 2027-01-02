@@ -272,10 +272,13 @@ def builtin_name_user_entry(name: str, providers: Any) -> Optional[str]:
                  if isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)), None)
 
 
-def persisted_provider_id(provider: str, providers: Any) -> str:
+def persisted_provider_id(provider: str, providers: Any, base_url: str = "") -> str:
     """The ``model.provider`` a switch saves: a bare built-in name that resolved to the user's
     ``providers:`` entry persists as that entry's ``custom:<key>`` identity, the name the runtime
-    and every picker read back as the same endpoint. Anything else is kept as given."""
+    and every picker read back as the same endpoint. So does bare ``custom`` where ``providers.custom`` serves
+    *base_url*. Anything else is kept as given."""
+    if named_entry_serving("custom", base_url):
+        return configured_custom(provider, "")
     owner = builtin_name_user_entry(provider, providers)
     return provider if owner is None else custom_provider_slug(owner, owner)
 
@@ -762,6 +765,60 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     return identity or custom_provider_slug(candidate_norm)
 
 
+def custom_endpoint_source() -> str:
+    """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
+    ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
+    Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
+    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
+    try:
+        env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
+        if env_url:
+            return env_url
+        from hermes_cli.runtime_provider import (
+            _config_base_url_trustworthy_for_bare_custom, _get_model_config)
+        model_cfg = _get_model_config() or {}
+        base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
+        provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
+        base = (base or "").strip()
+        return base if base and _config_base_url_trustworthy_for_bare_custom(base, provider) else ""
+    except Exception:  # health: allow BLE001 -- a guard read: unreadable means no configured endpoint, never a failed switch
+        return ""
+
+
+def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The user's entry called *name*, while it still serves *base_url*."""
+    entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
+    return entry if entry and _route_key(_entry_url(entry)) == _route_key(base_url) else None
+
+
+def named_entry_not_serving(name: str, resolved: str, current: str) -> bool:
+    """Whether *name* resolved to its own entry (*resolved*) while the chat runs on another address, *current*."""
+    return _route_key(resolved) != _route_key(current) and named_entry_serving(name, resolved) is not None
+
+
+def configured_custom(provider: Any, origin: Any) -> str:
+    """The name of a saved bare ``custom`` route: ``providers.custom``, unless it was saved as ``typed``. An older
+    version recorded neither, and then as before: a pick in that chat follows the entry."""
+    entry = None
+    if _clean(provider).lower() == "custom" and origin != "typed":
+        entry = _get_named_custom_provider("custom", resolve_credentials=False)
+    return custom_provider_slug(entry["name"], entry.get("provider_key", "")) if entry else provider
+
+
+def route_origin(provider: Any, requested: Any, base_url: Any) -> str:
+    """Who supplied a custom route's address, saved beside it: ``managed`` (the local runtime Hermes runs), ``typed``
+    (the user, with the launch or the pick), or empty when config names the address."""
+    from hermes_cli.providers import on_managed_local_route
+    asked = _clean(requested).lower()
+    if _clean(provider).lower() not in {"custom", *_LLAMACPP_ALIASES} or not base_url or find_custom_provider_identity(base_url):
+        return ""
+    if on_managed_local_route(asked, base_url):
+        return "managed"
+    configured = _is_model_base_url(_rp()._get_model_config(), base_url) or (
+        _route_key(get_secret_str("CUSTOM_BASE_URL", "")) == _route_key(base_url))
+    return "typed" if asked == "custom" and not configured else ""
+
+
 def session_provider_identity(provider: Any, requested_provider: Any, base_url: Any, model: Any = None, *,
                               config: Optional[dict[str, Any]] = None) -> str:
     """A session's identity: the requested entry while it still serves ``base_url``, else the endpoint's
@@ -773,11 +830,14 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     requested = _clean(requested_provider)
     url = _route_key(base_url)
     if url and requested.lower() not in {"", "custom", "auto"}:
-        entry = _get_named_custom_provider(requested, config=config, resolve_credentials=False)
-        if entry and _route_key(_entry_url(entry)) == url:
+        if named_entry_serving(requested, base_url, config=config):
             return requested
     if url:
-        return _endpoint_identity(_clean(base_url)) or adapter
+        from hermes_cli.providers import on_managed_local_route
+        # A stopped or moved local server owns no address, but the chat's own record still names it. Saved as
+        # bare ``custom``, the reopened chat ran on the user's ``providers.custom``.
+        local = "llamacpp" if on_managed_local_route(requested, base_url) else None
+        return _endpoint_identity(_clean(base_url)) or local or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
 
 
@@ -785,10 +845,12 @@ def is_routable_provider(provider: Optional[str]) -> bool:
     """Whether a provider name currently resolves to a routable route. Empty/None/``auto`` is
     vacuously routable (agent build falls back to the configured default). Bare ``custom`` is the
     resolved billing class shared by every named entry — not a routable identity; restore paths
-    must heal it (:func:`canonical_custom_identity`) or fall back. Anything else is routable iff the
-    full chain (built-in -> ``providers:`` -> ``custom_providers:`` -> models.dev) resolves it."""
+    must heal it (:func:`canonical_custom_identity`) or fall back. The local aliases always are: with the
+    server off and no model left, their own resolver says what is missing, and a healed or default route
+    would receive the chat. Anything else is routable iff the full chain (built-in -> ``providers:`` ->
+    ``custom_providers:`` -> models.dev) resolves it."""
     name = str(provider or "").strip()
-    if not name or name.lower() == "auto":
+    if not name or name.lower() in ("auto", *_LLAMACPP_ALIASES):
         return True
     if name.lower() == "custom":
         return False
@@ -1045,10 +1107,40 @@ class LocalRuntimeUnavailableError(ValueError):
     """
 
     error_code = "local_runtime_unavailable"
+    # The picked local model a held chat waits for ("" when unnamed): what failed, not the model it still has.
+    waiting_model: Optional[str] = None
 
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+class LocalPickPendingError(LocalRuntimeUnavailableError):
+    """The user picked the managed local model, and that switch has not taken effect for another reason than its
+    server: it waits for a confirmation, or failed. What they type now is meant for the local model, so the turn
+    stops instead of running on the previous one."""
+
+    error_code = "local_pick_pending"
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(" ".join(filter(None, (
+            "The switch to the local model has not taken effect, so your message was not sent.", reason,
+            "Confirm the switch or pick another model, then send it again."))), retryable=True)
+
+
+class LocalModelNotFoundError(LocalRuntimeUnavailableError):
+    """The managed local server runs, but has no model of the picked name (deleted, or mistyped)."""
+
+    error_code = "local_model_not_found"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} It may have been deleted, or its name mistyped. Pick another model with /model.")
+
+
+def local_pick_error(failed: Any, reason: str) -> LocalRuntimeUnavailableError:
+    """Why a pick of the managed local model failed, from ``ModelSwitchResult.local_pick_failed``."""
+    kinds: dict[Any, type] = {"model": LocalModelNotFoundError, "server": LocalRuntimeUnavailableError}
+    return kinds.get(failed, LocalPickPendingError)(reason)
 
 
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
@@ -1133,11 +1225,21 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
     return "custom", (existing_base or "").strip() or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or target_base
 
 
+def typed_address_provider(requested: str, base_url: str) -> str:
+    """The provider of a route asked for by name AND address. With a local alias that is the user's own server,
+    ``custom``: only a route the managed runtime supplied keeps the local name (``on_managed_local_route``)."""
+    if (requested.strip().lower() in _LLAMACPP_ALIASES and not named_entry_serving(requested, base_url)
+            and _endpoint_identity(base_url) != "llamacpp"):
+        return "custom"
+    return requested
+
+
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
                                   explicit_base_url: str, target_model: Optional[str] = None) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
     base_url = explicit_base_url.strip().rstrip("/")
+    requested_provider = typed_address_provider(requested_provider, base_url)
     # Pool first — mirrors the named-custom path so bare `provider: custom` with a configured
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
@@ -1161,7 +1263,7 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
         base_url, "custom", configured_api_mode)
     if pool_result:
-        pool_result["source"] = "direct-alias"
+        pool_result.update(source="direct-alias", requested_provider=requested_provider)
         return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.
@@ -1240,6 +1342,10 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
                            else _get_named_custom_provider(requested_provider, config=config))
     if not custom_provider:
         return None
+    if requested_norm == "custom" and not explicit_base_url:
+        # The address is config's, and the route says so by the entry's own name from here on: a bare ``custom``
+        # route is one whose address the user typed. Compared with a later config, the two look the same.
+        requested_provider = custom_provider_slug(custom_provider["name"], custom_provider.get("provider_key", ""))
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")
     if not base_url:
         return None

@@ -7,6 +7,7 @@ import { openVoiceMicrophone } from './voice-input-device'
 import {
   chunkForCommentary,
   greetingInstruction,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   progressInstruction,
@@ -16,6 +17,7 @@ import {
   wrapUpInstruction
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
+import { followVoiceMicrophone } from './voice-mic-follow'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
 
 /**
@@ -47,6 +49,7 @@ const NOTICE_REPLY_START_MAX_MS = 3_000
 const APPEND_CHAR_LIMIT = 1_400
 const FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
+const INITIAL_NOISE_FLOOR = 0.01
 
 const MIC_WORKLET_SOURCE = `
 class HermesGeminiMicCapture extends AudioWorkletProcessor {
@@ -207,6 +210,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // Audio capture
   private micStream: null | MediaStream = null
+  private unfollowMic: (() => void) | null = null
   private micCtx: null | AudioContext = null
   private micSource: null | MediaStreamAudioSourceNode = null
   private micWorkletNode: null | AudioWorkletNode = null
@@ -236,7 +240,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private userSpeaking = false
   private userSpeakingTimer: null | ReturnType<typeof setTimeout> = null
   private lastUserVoiceAt = 0
-  private noiseFloor = 0.01
+  private noiseFloor = INITIAL_NOISE_FLOOR
 
   // Deferred goAway rotation
   private goAwayPending = false
@@ -625,12 +629,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   // ── Audio input ─────────────────────────────────────────────────────────────────────────────
 
   private async startMic(): Promise<void> {
-    this.micStream = await openVoiceMicrophone({
-      autoGainControl: true,
-      channelCount: 1,
-      echoCancellation: true,
-      noiseSuppression: true
-    })
+    const audio = { autoGainControl: true, channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    this.micStream = await openVoiceMicrophone(audio)
 
     // start() stops this stream; building the capture graph for a dead call is wasted work.
     if (this.abandoned) {
@@ -666,14 +666,39 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
+    this.listenTo(stream)
+    this.unfollowMic = followVoiceMicrophone({ adopt: next => this.switchMic(next), audio, stream })
+  }
+
+  /** Another microphone feeds the same capture graph: the call never notices. */
+  private switchMic(next: MediaStream): void {
+    const node = this.micWorkletNode ?? this.micScriptNode
+    const source = this.micCtx?.createMediaStreamSource(next) ?? null
+    this.micSource?.disconnect()
+    this.micSource = source
+
+    if (node) {
+      this.micSource?.connect(node)
+    }
+
+    this.micStream = next
+    // How loud the room is differs per microphone: learn it again.
+    this.noiseFloor = INITIAL_NOISE_FLOOR
+    this.listenTo(next)
+  }
+
+  /** The level meter and the talk-over detector read `stream` from now on. */
+  private listenTo(stream: MediaStream): void {
     this.handlers.onMicStream?.(stream)
+    this.talkOverTap?.close()
+    this.talkOverTap = null
     const io = {
       muted: () => this.muted,
       onTalkOver: () => this.talkOver.heard(),
       voiceAudible: () => this.voiceAudible()
     }
     void openTalkOverTap(stream, io).then(tap => {
-      // The mic closed (hangup) while the twin opened.
+      // The mic closed (hangup) or changed while the twin opened.
       if (this.micStream !== stream) {
         tap?.close()
       } else {
@@ -769,6 +794,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private stopMic(): void {
+    this.unfollowMic?.()
+    this.unfollowMic = null
     this.talkOverTap?.close()
     this.talkOverTap = null
 
@@ -931,11 +958,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
 
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }
@@ -1168,11 +1191,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
+    // The gateway keeps a turn's first 600 characters (`history_brief`): send the newest 600.
+    const newest = (text: string) => Array.from(text.replace(/\s+/g, ' ').trim()).slice(-600).join('')
+
     const cleaned = turns
-      .map(turn => ({
-        ...turn,
-        content: [{ ...turn.content[0], text: turn.content[0].text.replace(/\s+/g, ' ').trim().slice(0, 1_200) }]
-      }))
+      .map(turn => ({ ...turn, content: [{ ...turn.content[0], text: newest(turn.content[0].text) }] }))
       .filter(turn => turn.content[0].text.length > 0)
 
     return cleaned.length > 0 ? cleaned.slice(-24) : this.seedHistory

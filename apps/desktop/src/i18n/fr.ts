@@ -543,6 +543,7 @@ export const frOverrides = {
       microphoneNeedsHttps:
         "Le micro nécessite une connexion sécurisée. Ouvrez la Webapp en HTTPS, ou via un tunnel SSH vers 127.0.0.1, pour l'utiliser.",
       microphonePermissionDenied: "L'autorisation du microphone a été refusée.",
+      microphoneBlockedByWindows: 'Windows bloque le microphone. Activez Hermes Agent (ou les applications de bureau) dans Paramètres > Confidentialité et sécurité > Microphone.',
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
@@ -2089,7 +2090,8 @@ export const frOverrides = {
       sshErrPlatform:
         'Plateforme distante non prise en charge. Le mode SSH de Hermes Desktop supporte les hôtes distants Linux, macOS et Windows.',
       sshRetryPaused: (seconds: number) => `Nouvelle tentative suspendue pendant ${seconds} s.`,
-      sshErrTimeout: "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille.",
+      sshErrTimeout:
+        "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille. Si votre clé SSH nécessite une approbation, vérifiez si une demande est en attente.",
       sshErrUpdateRequired: "Mettez à jour Hermes sur l'hôte distant avant de vous connecter avec Desktop SSH.",
       sshErrInteractiveAuth:
         'Tailscale SSH exige une vérification interactive dans le navigateur. Exécutez `ssh <host> true` dans le terminal, terminez la vérification, puis réessayez — Hermes exécute SSH de façon non interactive.',
@@ -2492,6 +2494,9 @@ export const frOverrides = {
       disconnectInTerminal: 'Déconnecter (exécute la commande de suppression dans le terminal)',
       removeConfirm: provider => `Supprimer ${provider} ?`,
       removeExternalGeneric: provider => `${provider} est géré par sa propre CLI — supprimez-le là-bas.`,
+      openDefaultProfile: 'Ouvrir les comptes du profil par défaut',
+      removeInherited: (provider, command) =>
+        `${provider} est connecté via le profil par défaut ; déconnectez-le là-bas. \`${command}\` donne à ce profil une connexion qui lui est propre.`,
       removeKeyManaged: provider => `${provider} est configuré depuis une clé API. Supprimez-le depuis les clés API.`,
       removeTerminalConfirm: (provider, command) =>
         `Déconnecter ${provider} ? Cela exécute « ${command} » dans le terminal pour effacer l'identifiant.`,
@@ -3075,7 +3080,10 @@ export const frOverrides = {
       generatedTag: 'Généré',
       adoptFailed: "Impossible d'adopter cet animal.",
       toggleFailed: enabled => `Impossible d'${enabled ? 'activer' : 'désactiver'} l'animal.`,
-      noneAvailable: "Aucun animal disponible — choisissez-en un ci-dessous pour l'installer."
+      noneAvailable: "Aucun animal disponible — choisissez-en un ci-dessous pour l'installer.",
+      otherConnection: machine => `Cette discussion s'exécute sur ${machine}. Passez à ${machine} pour changer son animal.`,
+      unclearConnection: "Impossible de savoir sur quelle machine cette discussion s'exécute. Ouvrez une autre discussion pour changer l'animal.",
+      madeElsewhere: machine => `Cet animal a été créé sur ${machine}. Passez à ${machine} pour le terminer.`
     },
     generatePet: {
       title: 'Générer un animal',
@@ -3293,6 +3301,8 @@ export const frOverrides = {
       installedDetail: 'Saisissez ses identifiants pour le connecter.',
       installFailed: (name: string) => `Impossible d'installer ${name}`,
       lazyOff: 'Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l\'installe donc pas d\'ici.',
+      pluginNeedsPackage: module => `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez la passerelle.`,
+      pluginNotLoaded: 'Impossible de charger ce plugin. Consultez le journal de la passerelle pour en connaître la cause.',
       runCommand: 'L\'installer depuis un terminal :',
     },
     search: 'Rechercher dans la messagerie...',
@@ -3834,6 +3844,7 @@ export const frOverrides = {
     runAgain: 'Relancer',
     deliveryLabels: {
       local: 'Ce bureau',
+      inbox: 'Boîte de réception',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4075,6 +4086,7 @@ export const frOverrides = {
     results: 'Résultats',
     pinned: 'Épinglées',
     resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    resizeGroupChats: 'Redimensionner les discussions de groupe (double-clic pour réinitialiser)',
     hidePinnedDetails: 'Masquer le profil et le gateway',
     showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
@@ -4278,6 +4290,8 @@ export const frOverrides = {
     voiceAccessNextNous: 'Prochain appel : vos crédits Nous (facturés à la seconde)',
     voiceAccessNextNone: 'Prochain appel : pas encore disponible.',
     voiceAccessNextPinned: 'Prochain appel : indisponible avec ce choix. Connectez-vous ou choisissez une autre option ci-dessus.',
+    voiceAccessVoiceChatGptOnly: 'Cette voix ne fonctionne qu’avec une connexion ChatGPT : les appels utilisent la voix par défaut.',
+    voiceAccessVoiceIgnored: 'Cette voix n’est pas disponible avec votre connexion ChatGPT : les appels utilisent la voix par défaut de ChatGPT.',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
     voiceEngineChainedShort: 'reconnaissance vocale',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4649,6 +4663,11 @@ export const frOverrides = {
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',
       noDiff: 'Aucune différence à afficher',
+      noDiffBecause: {
+        failed: 'Impossible de charger les modifications.',
+        outside: 'Ce fichier se trouve en dehors du dossier qui peut être affiché ici.',
+        refused: 'Ce fichier est protégé et ne peut pas être affiché ici.'
+      },
       scopeUncommitted: 'Non validé',
       scopeBranch: 'Branche',
       scopeLastTurn: 'Dernier tour',
@@ -4932,6 +4951,7 @@ export const frOverrides = {
   },
   onboarding: frOnboarding,
   pageDescriptions: {
+    inbox: 'Les résultats envoyés par vos agents, les plus récents en premier.',
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
@@ -5338,6 +5358,10 @@ export const frOverrides = {
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes y fonctionne comme tableau de bord sans terminaux. Sur cet ordinateur, exécutez `hermes gateway migrate --backends --apply`, puis ouvrez un nouveau terminal.',
+    terminalGatewayNoTerminalBody:
+      'Cette adresse n’a ouvert aucun terminal, sans dire pourquoi : elle n’en propose peut-être pas, ou son Hermes est trop ancien. Vérifiez l’adresse et mettez Hermes à jour là-bas.',
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalPasteRefused:
       'Votre navigateur a bloqué le collage. Appuyez sur Maj+Inser, ou autorisez le collage dans les réglages du navigateur et réessayez.',
@@ -5967,7 +5991,8 @@ export const frOverrides = {
         session_search: { done: 'Anciennes discussions parcourues', pending: 'Recherche dans les discussions' },
         skill_manage: { done: 'Compétence mise à jour', pending: 'Mise à jour d’une compétence' },
         skill_view: { done: 'Compétence chargée', pending: 'Chargement d’une compétence' },
-        skills_list: { done: 'Compétences vérifiées', pending: 'Vérification des compétences' }
+        skills_list: { done: 'Compétences vérifiées', pending: 'Vérification des compétences' },
+        text_to_speech: { done: 'Audio vocal généré', pending: 'Génération de l’audio vocal' }
       },
       actions: {
         read: 'Lu',
@@ -6217,6 +6242,8 @@ export const frOverrides = {
     editFailed: 'Échec de la modification',
     editTurnUnavailable:
       "Ce tour ne figure plus dans l'historique du serveur (il a peut-être été supprimé lors de la compaction).",
+    rewindTargetUnknown:
+      'Hermes n’a pas trouvé ce message dans la discussion enregistrée, donc rien n’a été modifié. Réessayez dans un instant.',
     resumeFailed: 'Échec de la reprise',
     readOnlyTranscriptTitle: 'Ouverte en lecture seule',
     readOnlyTranscriptBody:
@@ -6282,6 +6309,8 @@ export const frOverrides = {
     attachImages: 'Joindre des images',
     clipboard: 'Presse-papiers',
     noClipboardImage: 'Aucune image trouvée dans le presse-papiers',
+    clipboardFileElsewhere:
+      'Le fichier copié n’est pas enregistré sur cet ordinateur (il vient peut-être du Bureau à distance) et ne peut donc pas être collé ici. Collez-le d’abord dans un dossier de cet ordinateur, puis joignez-le depuis ce dossier.',
     clipboardPasteFailed: 'Échec du collage depuis le presse-papiers',
     dropFiles: 'Déposer des fichiers',
     dropFilesMore: (count: number) => `et ${count} de plus`,
@@ -6291,6 +6320,7 @@ export const frOverrides = {
       systemNote: platform => `↻ Transféré vers ${platform} — reprenez ici à tout moment.`,
       failed: error => `Échec du transfert : ${error}`,
       timedOut: "Délai d'expiration en attendant la Gateway. `hermes gateway` est-il en cours d'exécution ?",
+      waitingForLogin: platform => `En attente de la connexion de ${platform}. Le transfert démarre juste après.`,
       startMessaging: 'Démarrer la messagerie'
     }
   },

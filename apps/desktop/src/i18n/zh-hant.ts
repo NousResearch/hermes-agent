@@ -79,6 +79,7 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: '官方', verified: '已驗證', community: '社群' },
     searchCategories: '搜尋分類',
     noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
     clearSearch: '清除搜尋',
@@ -329,6 +330,7 @@ export const zhHantOverrides = {
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
   pageDescriptions: {
+    inbox: '你的智能體傳來的結果，最新的在最前面。',
     library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
     agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
     providers: '此智慧體所依賴的 AI 服務。使用帳號登入或新增金鑰。',

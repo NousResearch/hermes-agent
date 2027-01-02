@@ -47,6 +47,8 @@ describe('formatDuration (completed stage)', () => {
     expect(formatDuration(999)).toBe('999ms')
     expect(formatDuration(1500)).toBe('1.5s')
     expect(formatDuration(2 * MIN + 5 * SEC)).toBe('2m 5s')
+    // Rounds up to a full minute: never "1m 60s".
+    expect(formatDuration(119_700)).toBe('2m 0s')
   })
 
   it('rolls over to hours past 60 minutes', () => {

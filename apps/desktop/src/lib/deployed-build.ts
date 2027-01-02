@@ -44,8 +44,7 @@ export interface ApplyConditions {
 /**
  * Whether opening a new chat may load the new build. A reload there loses nothing on screen (the
  * new chat is empty), but it would cut the live view of a turn running in another chat or a reply
- * being spoken, so it waits for those to finish: the next new chat after them applies it. The same
- * work keeps a desktop window from quitting (store/active-work.ts).
+ * being spoken, so it waits for those to finish: the next new chat after them applies it.
  */
 export function mayApplyOnNewChat(conditions: ApplyConditions): boolean {
   return conditions.workingChats === 0 && !conditions.voiceActive

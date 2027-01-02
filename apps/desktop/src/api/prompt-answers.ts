@@ -25,6 +25,28 @@ export function reportAnswerReceipt(method: string, params: Record<string, unkno
   }
 }
 
+/** Whether the gateway used an answer. False: the request had already ended (`already_resolved` from
+ *  the session owner, `resolved: 0` from the approval queue). An older gateway's bare reply counts. */
+export function answerCounts(receipt: unknown): boolean {
+  const { resolved, status } = (receipt ?? {}) as { resolved?: unknown; status?: unknown }
+
+  return status !== 'already_resolved' && resolved !== 0
+}
+
+const replies = new Map<string, Promise<boolean>>()
+
+/** Keep the reply to prompt *id*'s answer for `answerCounted` while it is on its way. */
+export function trackReply(id: string, reply: Promise<unknown>): void {
+  replies.set(
+    id,
+    reply.then(answerCounts, () => false).finally(() => replies.delete(id))
+  )
+}
+
+/** Whether the answer just sent for prompt *id* was used. A wire without a receipt counts it as used. */
+export const answerCounted = (id: string | undefined): Promise<boolean> =>
+  replies.get(id ?? '') ?? Promise.resolve(true)
+
 /**
  * The chat behind each open question set (`srq-…`). `clarify.lock` names only the question, and the gateway
  * takes it only from a socket attached to that chat: after a redial the client has to know which one to

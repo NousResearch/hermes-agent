@@ -27,6 +27,8 @@ STATUS_EXHAUSTED = "exhausted"
 # rotation unconditionally and only clear when an explicit write-side sync
 # (e.g. ``_save_codex_tokens`` after a fresh device-code login) rewrites tokens.
 STATUS_DEAD = "dead"
+# ``failure_reason`` of a DEAD row that was signed out on request: kept until it is reinstated or removed.
+EXPLICIT_SIGN_OUT = "explicit_sign_out"
 
 # OAuth error reasons that mean the credential is permanently invalid
 # server-side (OpenAI Codex, Anthropic, xAI, Google OAuth, RFC 6749/6750/7009).
@@ -186,6 +188,8 @@ class PooledCredential:
     extra: dict[str, Any] = field(default_factory=dict)
     # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
     claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)
+    # What auth.json keeps while ``base_url`` is only a fallback ("" for no address); None: ``base_url`` itself.
+    saved_base_url: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.extra is None:
@@ -223,11 +227,15 @@ class PooledCredential:
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for field_def in fields(self):
-            if field_def.name in {"provider", "extra", "claude_owner"}:
+            if field_def.name in {"provider", "extra", "claude_owner", "saved_base_url"}:
                 continue
             value = getattr(self, field_def.name)
             if value is not None or field_def.name in _CLEAR_STATUS:
                 result[field_def.name] = value
+        if self.saved_base_url is not None:
+            result.pop("base_url", None)
+            if self.saved_base_url:
+                result["base_url"] = self.saved_base_url
         for k, v in self.extra.items():
             if v is not None:
                 result[k] = v
@@ -325,6 +333,16 @@ def _next_priority(entries: list[PooledCredential]) -> int:
 def _is_manual_source(source: str) -> bool:
     normalized = (source or "").strip().lower()
     return normalized == SOURCE_MANUAL or normalized.startswith(f"{SOURCE_MANUAL}:")
+
+
+def _signed_out_on_request(entry: PooledCredential) -> bool:
+    """A login its owner paused, which can be reinstated, rather than one whose grant failed."""
+    return entry.last_status == STATUS_DEAD and entry.failure_reason == EXPLICIT_SIGN_OUT
+
+
+def _prunable_manual_login(entry: PooledCredential) -> bool:
+    return (_is_manual_source(entry.source) and not _signed_out_on_request(entry)
+            and not auth_mod.pool_is_per_profile(entry.provider))
 
 
 def _exhausted_ttl(

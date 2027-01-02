@@ -57,6 +57,7 @@ export const jaCatalog = {
   updatedDate: '更新日',
   repository: 'リポジトリ',
   documentation: 'ドキュメント',
+  tierLabels: { official: '公式', verified: '検証済み', community: 'コミュニティ' },
   noResults: '一致する項目がありません',
   tryAnother: '別の検索を試すか、フィルターをクリアしてください。',
   clearFilters: 'フィルターをクリア',

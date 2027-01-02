@@ -71,11 +71,12 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows, hasMissingReceiptUserRow } from './receipt-user-rows'
+import { bindReceiptUserRows, hasMissingReceiptUserRow, withoutRedrawnReply } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
 import { measuredTurnSeconds } from './turn-length'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
+import { updateAboveWaitingSends } from './waiting-sends'
 
 function shouldHydrateCompletedTurn({
   adoptedRunningTurn,
@@ -331,8 +332,14 @@ export function useMessageStream({
   refreshHermesConfig,
   refreshSessions,
   sessionStateByRuntimeIdRef,
-  updateSessionState
+  updateSessionState: updateSession
 }: MessageStreamOptions) {
+  const updateSessionState = useCallback<MessageStreamOptions['updateSessionState']>(
+    (sessionId, updater, storedSessionId, liveDelta) =>
+      updateSession(sessionId, state => updateAboveWaitingSends(state, updater), storedSessionId, liveDelta),
+    [updateSession]
+  )
+
   const sessionInterrupted = useCallback(
     (sessionId: string) => sessionStateByRuntimeIdRef.current.get(sessionId)?.interrupted ?? false,
     [sessionStateByRuntimeIdRef]
@@ -1300,6 +1307,7 @@ export function useMessageStream({
           message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
+        nextMessages = withoutRedrawnReply(nextMessages, state.turnAnchorId, persistedTurn)
 
         const hasInlineError = nextMessages.some(
           (m, index) => index > lastUserIndex && m.role === 'assistant' && m.error && !m.hidden

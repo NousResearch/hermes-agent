@@ -223,6 +223,7 @@ export const ruOverrides = {
       microphoneNeedsHttps:
         'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
+      microphoneBlockedByWindows: 'Windows блокирует микрофон. Включите Hermes Agent (или классические приложения) в Параметры > Конфиденциальность и защита > Микрофон.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
@@ -1439,7 +1440,8 @@ export const ruOverrides = {
       sshErrPlatform:
         'Неподдерживаемая удалённая платформа. SSH-режим Hermes Desktop поддерживает удалённые хосты Linux, macOS и Windows.',
       sshRetryPaused: (seconds: number) => `Повторная попытка приостановлена на ${seconds} с.`,
-      sshErrTimeout: 'SSH-соединение истекло. Хост может быть недоступен или «спит».',
+      sshErrTimeout:
+        'SSH-соединение истекло. Хост может быть недоступен или «спит». Если для использования SSH-ключа требуется подтверждение, проверьте, нет ли ожидающего запроса.',
       sshErrUpdateRequired: 'Перед подключением через SSH обновите Hermes на удалённой машине.',
       sshErrInteractiveAuth:
         'Tailscale SSH требует интерактивной проверки в браузере. Выполните `ssh <host> true` в терминале, завершите проверку и повторите попытку — Hermes запускает SSH неинтерактивно.',
@@ -1565,6 +1567,9 @@ export const ruOverrides = {
       disconnectInTerminal: 'Отключить (выполнит команду удаления в терминале)',
       removeConfirm: provider => `Удалить ${provider}?`,
       removeExternalGeneric: provider => `${provider} управляется собственным CLI — удалите его там.`,
+      openDefaultProfile: 'Открыть аккаунты профиля по умолчанию',
+      removeInherited: (provider, command) =>
+        `Вход в ${provider} выполнен через профиль по умолчанию — отключите его там. \`${command}\` даст этому профилю собственный вход.`,
       removeKeyManaged: provider => `${provider} настроен по API-ключу. Удалите его в разделе API-ключи.`,
       removeTerminalConfirm: (provider, command) =>
         `Отключить ${provider}? В терминале будет выполнена команда "${command}" для сброса учётных данных.`,
@@ -2017,7 +2022,10 @@ export const ruOverrides = {
       generatedTag: 'Сгенерирован',
       adoptFailed: 'Не удалось усыновить этого питомца.',
       toggleFailed: enabled => `Не удалось ${enabled ? 'включить' : 'отключить'} питомца.`,
-      noneAvailable: 'Питомцев пока нет — выберите ниже для установки.'
+      noneAvailable: 'Питомцев пока нет — выберите ниже для установки.',
+      otherConnection: machine => `Этот чат работает на ${machine}. Переключитесь на ${machine}, чтобы изменить питомца.`,
+      unclearConnection: 'Непонятно, на каком компьютере работает этот чат. Откройте другой чат, чтобы изменить питомца.',
+      madeElsewhere: machine => `Этот питомец создан на ${machine}. Переключитесь на ${machine}, чтобы закончить.`
     },
     generatePet: {
       title: 'Сгенерировать питомца',
@@ -2206,6 +2214,8 @@ export const ruOverrides = {
       installedDetail: 'Введите учётные данные, чтобы подключить его.',
       installFailed: (name: string) => `Не удалось установить ${name}`,
       lazyOff: 'Автоматическая установка плагинов отключена (security.allow_lazy_installs), поэтому Hermes не устанавливает его отсюда.',
+      pluginNeedsPackage: module => `Этому плагину нужен пакет Python ${module}, но он не установлен. Обновите или переустановите плагин, затем перезапустите шлюз.`,
+      pluginNotLoaded: 'Не удалось загрузить этот плагин. Причину смотрите в журнале шлюза.',
       runCommand: 'Установите из терминала:',
     },
     search: 'Поиск в сообщениях...',
@@ -2656,6 +2666,7 @@ export const ruOverrides = {
     },
     deliveryLabels: {
       local: 'Это приложение',
+      inbox: 'Входящие',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -2892,6 +2903,7 @@ export const ruOverrides = {
     results: 'Результаты',
     pinned: 'Закреплённые',
     resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
+    resizeGroupChats: 'Изменить размер групповых чатов (двойной щелчок — сброс)',
     hidePinnedDetails: 'Скрыть профиль и шлюз',
     showPinnedDetails: 'Показать профиль и шлюз',
     sessions: 'Сеансы',
@@ -3087,6 +3099,8 @@ export const ruOverrides = {
     voiceAccessNextNous: 'Следующий звонок: ваши кредиты Nous (посекундная оплата)',
     voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
     voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
+    voiceAccessVoiceChatGptOnly: 'Этот голос работает только при входе через ChatGPT, поэтому в звонках звучит голос по умолчанию.',
+    voiceAccessVoiceIgnored: 'Этот голос недоступен при входе через ChatGPT, поэтому в звонках звучит голос ChatGPT по умолчанию.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: 'Движок голосового чата',
     voiceEngineChained: 'Распознавание речи + голос Hermes',
@@ -3451,6 +3465,11 @@ export const ruOverrides = {
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
       noDiff: 'Нет diff для показа',
+      noDiffBecause: {
+        failed: 'Не удалось загрузить изменения.',
+        outside: 'Этот файл находится за пределами папки, которую можно показывать здесь.',
+        refused: 'Этот файл защищён, его нельзя показать здесь.'
+      },
       scopeUncommitted: 'Незакоммиченные',
       scopeBranch: 'Ветка',
       scopeLastTurn: 'Последний ход',
@@ -4009,6 +4028,10 @@ export const ruOverrides = {
     terminalGatewayNoShellBody:
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes работает там как панель управления без терминалов. На том компьютере выполните `hermes gateway migrate --backends --apply`, затем откройте новый терминал.',
+    terminalGatewayNoTerminalBody:
+      'Этот адрес не открыл терминал и не назвал причину: возможно, он их не предоставляет или Hermes там слишком старый. Проверьте адрес и обновите там Hermes.',
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalPasteRefused:
       'Браузер заблокировал вставку. Нажмите Shift+Insert или разрешите вставку в настройках браузера и попробуйте снова.',
@@ -4440,7 +4463,8 @@ export const ruOverrides = {
         session_search: { done: 'Искал в прошлых чатах', pending: 'Ищет в прошлых чатах' },
         skill_manage: { done: 'Обновил навык', pending: 'Обновляет навык' },
         skill_view: { done: 'Загрузил навык', pending: 'Загружает навык' },
-        skills_list: { done: 'Проверил навыки', pending: 'Проверяет навыки' }
+        skills_list: { done: 'Проверил навыки', pending: 'Проверяет навыки' },
+        text_to_speech: { done: 'Озвучил текст', pending: 'Озвучивает текст' }
       },
       actions: {
         read: 'Чтение',
@@ -4594,6 +4618,8 @@ export const ruOverrides = {
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',
+    rewindTargetUnknown:
+      'Hermes не нашёл это сообщение в сохранённом чате, поэтому ничего не изменено. Повторите попытку чуть позже.',
     resumeFailed: 'Возобновление не удалось',
     machineUnreachable: machine => (machine ? `Нет связи с ${machine}` : 'Нет связи с машиной'),
     chatUpdatesPaused: 'Обновления и отправка приостановлены',
@@ -4651,6 +4677,8 @@ export const ruOverrides = {
     attachImages: 'Прикрепить изображения',
     clipboard: 'Буфер обмена',
     noClipboardImage: 'Изображение в буфере обмена не найдено',
+    clipboardFileElsewhere:
+      'Скопированный файл не сохранён на этом компьютере (возможно, он скопирован через удалённый рабочий стол), поэтому вставить его сюда нельзя. Сначала вставьте его в папку на этом компьютере, затем прикрепите оттуда.',
     clipboardPasteFailed: 'Вставка из буфера обмена не удалась',
     dropFiles: 'Перетащите файлы',
     dropFilesMore: (count: number) => `и ещё ${count}`,
@@ -4693,6 +4721,7 @@ export const ruOverrides = {
     }
   },
   pageDescriptions: {
+    inbox: 'Результаты, которые прислали ваши агенты, сначала новые.',
     library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
     agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
     providers: 'Сервисы ИИ, на которых работает этот агент. Войдите в аккаунт или добавьте ключ.',

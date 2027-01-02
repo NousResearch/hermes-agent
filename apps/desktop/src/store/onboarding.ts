@@ -42,14 +42,19 @@ import {
 import { followHandoff, handoffStillMoving } from '@/store/free-tier-sign-in'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewayBootGeneration } from '@/store/live-sync'
-import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
 import { captureOnboardingScope, chatOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
-import { requestRoute } from '@/store/recovery-requests'
-import { $connection, setModelPickerOpen } from '@/store/session'
+import {
+  dismissReadinessNotices,
+  isLocalRuntimeUnavailable,
+  notifyLocalRuntimeDown,
+  settleReadinessNotices,
+  withdrawReadinessNotices
+} from '@/store/readiness-notices'
+import { $connection } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
@@ -242,8 +247,13 @@ function signInDidNotFinish(provider: OAuthProvider, raw: unknown): { message: s
   return { message: translateNow('onboarding.signInDidNotFinish', provider.name), detail: detail || undefined }
 }
 
-const patch = (update: Partial<DesktopOnboardingState>) =>
+const patch = (update: Partial<DesktopOnboardingState>) => {
+  if (update.requested) {
+    withdrawReadinessNotices()
+  }
+
   $desktopOnboarding.set({ ...$desktopOnboarding.get(), ...update })
+}
 
 const setFlow = (flow: OnboardingFlow) => patch(flow.status === 'idle' ? { flow } : { flow, reason: null })
 
@@ -344,56 +354,14 @@ function shouldPreserveConfiguredOnBootRace(runtime: RuntimeReadinessResult, sta
   )
 }
 
-// The selected model is the managed local runtime and its server is down (Desktop closed and took
-// its server with it, still loading, or switched off). The provider IS set up, and provider sign-in
-// cannot start a local server, so this never opens onboarding: the app stays usable, the status bar
-// reads "inference unavailable", and a notice names the cause with the way forward.
-const LOCAL_RUNTIME_UNAVAILABLE = 'local_runtime_unavailable'
-const LOCAL_MODELS_ROUTE = '/settings?tab=providers&pview=local'
-
-const LOCAL_RUNTIME_NOTICE_ID = 'local-runtime-unavailable'
-
 function isLocalRuntimeDown(runtime: RuntimeReadinessResult, state: DesktopOnboardingState): boolean {
-  return runtime.source === 'runtime_check' && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE && !state.requested
+  return runtime.source === 'runtime_check' && isLocalRuntimeUnavailable(runtime) && !state.requested
 }
 
-/** True while the verdict is "the local model server is down": a server that is starting or being
- *  switched back on announces nothing to this window, so the readiness tracker keeps re-checking. */
-export function isLocalRuntimeUnavailable(runtime: RuntimeReadinessResult | null): boolean {
-  return runtime?.ready === false && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE
-}
-
-/** Readiness answered ready: the server came up, so the notice raised while it was down goes. The
- *  onboarding exemption means no onboarding round runs on recovery to clear it there. */
-export function settleLocalRuntimeNotice(runtime: RuntimeReadinessResult) {
-  if (runtime.ready) {
-    dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
-  }
-}
-
-// The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
-// offer is another model, and the sentence must not send the user to a pane they cannot open.
-const WEBAPP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't running. Install or start the runtime in the Hermes desktop app or run `hermes model` in a terminal, or choose another model."
-
-// Desktop has the pane, so its notice names it next to the button that opens it.
-const DESKTOP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't running. Check Settings → Providers → Local models. If the runtime is missing, choose Install runtime."
-
-function keepConfiguredWithLocalRuntimeDown(reason: string) {
-  const pane = $localModelsEnabled.get()
-
+/** The app stays open: a notice carries the way forward, not first-time setup. */
+function keepConfigured(reason: string) {
   writeCachedConfigured(true)
   patch({ configured: true, reason })
-  notify({
-    action: pane
-      ? { label: 'Open Local models', onClick: () => requestRoute(LOCAL_MODELS_ROUTE) }
-      : { label: 'Choose another model', onClick: () => setModelPickerOpen(true) },
-    id: LOCAL_RUNTIME_NOTICE_ID,
-    kind: 'warning',
-    message: pane ? DESKTOP_LOCAL_RUNTIME_DOWN : WEBAPP_LOCAL_RUNTIME_DOWN,
-    title: 'Local model unavailable'
-  })
 }
 
 function notifyReady(provider: string) {
@@ -954,7 +922,7 @@ export function closeManualOnboarding() {
 export function completeDesktopOnboarding(connected = false) {
   clearPoll()
   dismissNotification('runtime-not-ready')
-  dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
+  dismissReadinessNotices()
   writeCachedConfigured(true)
 
   if (connected) {
@@ -1057,10 +1025,12 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  settleReadinessNotices(runtime, !state.requested)
   const reason = runtime.reason || state.reason || DEFAULT_ONBOARDING_REASON
 
   if (isLocalRuntimeDown(runtime, state)) {
-    keepConfiguredWithLocalRuntimeDown(reason)
+    keepConfigured(reason)
+    notifyLocalRuntimeDown()
 
     return false
   }
@@ -1073,6 +1043,14 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  if (runtime.otherProvider && runtime.provider && !state.requested) {
+    // First-time setup would hide a working provider and every chat behind a sign-in (#176266).
+    keepConfigured(reason)
+
+    return false
+  }
+
+  dismissReadinessNotices()
   writeCachedConfigured(false)
   patch({ configured: false, reason })
 

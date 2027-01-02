@@ -74,10 +74,11 @@ export function createQuitHold(options: QuitHoldOptions) {
     }
 
     wasAsked = true
-    const leaves = await confirmQuit(prompt, pageWindow(), prompts, true, noteShown)
+    const askedIn = pageWindow()
+    const leaves = await confirmQuit(prompt, askedIn, prompts, true, noteShown)
 
-    // The app must not go on running where nobody sees it.
-    if (!leaves && !windows().some(isOnScreen)) {
+    // The app must not go on running where nobody sees it, unless the user has just put that window away.
+    if (!leaves && !askedIn && !windows().some(isOnScreen)) {
       options.showMainWindow()
     }
 
@@ -108,6 +109,8 @@ export function createQuitHold(options: QuitHoldOptions) {
     hasPages: () => pages().length > 0,
     /** True when the quit was stopped to ask; the confirm button quits again. */
     hold,
-    isSettled
+    isSettled,
+    /** A window stays after all, so the quit that was let go is off, and the next one asks again. */
+    release: () => void (isSettled() && release())
   }
 }

@@ -98,7 +98,7 @@ def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
 
 # ── STT ──
 # provider -> (env var, default-model attr on transcription_common, base_url).
-# ``base_url`` is a transcription_common attr name or a literal URL.
+# ``base_url`` is the env var that overrides the vendor's address, or a literal URL.
 _STT_KEYED: dict[str, tuple[str, str, str]] = {
     "groq": ("GROQ_API_KEY", "DEFAULT_GROQ_STT_MODEL", "GROQ_BASE_URL"),
     "mistral": ("MISTRAL_API_KEY", "DEFAULT_MISTRAL_STT_MODEL", "https://api.mistral.ai/v1"),
@@ -154,7 +154,7 @@ def _resolve_stt_client_config() -> dict[str, Any]:
         api_key = tt._resolve_provider_key(env_var, provider)
         if not api_key:
             return _relay("no credentials")
-        base_url = getattr(tc, base, base)
+        base_url = tc.env_base_url(base, tc.GROQ_BASE_URL) if provider == "groq" else base
         return direct(STT_WIRE_OPENAI, base_url, api_key,
                       tc.served_stt_model(provider, section.get("model") or getattr(tc, default_model), base_url),
                       {} if provider == "mistral" else prompt_field)
@@ -167,8 +167,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             return _relay(f"openai resolution failed: {exc}")
         if tc.is_managed_audio_gateway(base_url):
             return _relay(MANAGED_GATEWAY_RELAY)
-        return direct(STT_WIRE_OPENAI, base_url, api_key,
-                      tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url),
+        from speech.transcription.cloud import served_openai_model
+        model = tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url)
+        return direct(STT_WIRE_OPENAI, base_url, api_key, served_openai_model(api_key, model, base_url),
                       prompt_field)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and

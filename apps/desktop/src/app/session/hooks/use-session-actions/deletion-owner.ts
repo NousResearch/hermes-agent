@@ -22,6 +22,7 @@ import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import {
   $connection,
   $cronSessions,
@@ -37,7 +38,12 @@ import {
 } from '@/store/session'
 import { clearSessionControl } from '@/store/session-control'
 import { type CapturedPinSync, capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
-import { beginSessionMutation, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import {
+  beginSessionMutation,
+  type SessionRemovalOwnerSource,
+  tombstoneSessions,
+  untombstoneSessions
+} from '@/store/session-removal'
 import {
   isSessionOwnerRoute,
   profileScopeForSessionOwner,
@@ -362,6 +368,7 @@ function ownerScopedDeletion(
   // Every id a compressed chat has had: a send is journaled under the tip of its time.
   let lineageIds: readonly string[] = []
   let forgetLibraryRecords: ReturnType<typeof captureLibraryRecords> | undefined
+  let removedFrom: SessionRemovalOwnerSource
   const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameDeletionOwner(owner, candidate))
 
   const canClearId = (id: string): boolean => {
@@ -419,6 +426,7 @@ function ownerScopedDeletion(
     // A search-result row carries no lineage ids; the loaded row does.
     lineageIds = removed?._lineage_ids ?? rowsAtStart.find(matchesRemoved)?._lineage_ids ?? []
     forgetLibraryRecords = captureLibraryRecords(owner, removed)
+    removedFrom = removed ?? owner
     // Taken before the request: the journal is shared across profiles and revisions, so only the
     // edit this deletion saw is its own to drop once the RPC lands. The route the DELETE uses names
     // the owner, which a listed/search row can omit.
@@ -511,6 +519,7 @@ function ownerScopedDeletion(
       .filter((id): id is string => Boolean(id && canClearId(id)))
       .forEach(id => forgetPinSyncState(id, pinEdits))
     forgetLibraryRecords?.([...removedIds, ...lineageIds])
+    forgetRemovedChat(removedFrom, [...removedIds, ...lineageIds])
 
     // With no twin claiming the id, sweep every scope (#94914: the save-path and delete-path
     // scopes derive from different sources); a twin keeps its own tail.
@@ -594,6 +603,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
   let lineageIds: readonly string[] = []
   let owner: SessionOwnerScope = profile
   let forgetLibraryRecords: ReturnType<typeof captureLibraryRecords> | undefined
+  let removedFrom: SessionRemovalOwnerSource
 
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const previousPinned = $pinnedSessionIds.get()
@@ -613,6 +623,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // Only the row's own: the listed row may be another profile's chat with this id.
     lineageIds = removed?._lineage_ids ?? []
     owner = sessionOwnerRouteFromRow(removed) ?? profile
+    removedFrom = removed ?? profile
     forgetLibraryRecords = captureLibraryRecords(
       removed?.connection_id
         ? { connectionId: removed.connection_id, profile: removed.profile || 'default' }
@@ -660,6 +671,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // newer one keeps its own).
     removedIds.filter((id): id is string => Boolean(id)).forEach(id => forgetPinSyncState(id, pinEdits))
     forgetLibraryRecords?.([...removedIds, ...lineageIds])
+    forgetRemovedChat(removedFrom, [...removedIds, ...lineageIds])
     dropTranscriptTailEverywhere(storedSessionId)
     // Only after the RPC lands — the optimistic eviction above can roll
     // back, and a rolled-back row must keep its watermark/marker.

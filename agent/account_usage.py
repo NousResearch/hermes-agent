@@ -11,6 +11,7 @@ import httpx
 
 from agent.anthropic_credentials import _is_oauth_token
 from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
+from agent.i18n_styles import styled
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
@@ -233,9 +234,9 @@ def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, mark
         return _render_persistent_usage_lines(snapshot, policy)
     if snapshot.usage_window:
         return _render_usage_window_lines(snapshot)
-    bold = "**" if markdown else ""
+    title = styled(snapshot.title, "strong") if markdown else snapshot.title
     plan = f" ({snapshot.plan})" if snapshot.plan else ""
-    lines = [f"📈 {bold}{snapshot.title}{bold}", f"Provider: {snapshot.provider}{plan}"]
+    lines = [f"📈 {title}", f"Provider: {snapshot.provider}{plan}"]
     for window in snapshot.windows:
         if window.used_percent is None:
             base = f"{window.label}: unavailable"

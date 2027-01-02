@@ -22,7 +22,7 @@ from typing import Optional
 
 from agent.i18n import t
 from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
-from hermes_cli.goals.no_reply import ended_without_reply
+from hermes_cli.goals.no_reply import ended_without_reply, failed_turn_reason
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
@@ -235,6 +235,7 @@ class CLIChatTurnMixin:
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
         self._last_turn_failed = self._last_turn_no_reply = False
+        self._last_turn_failure = ""
         if getattr(self, "_abandoned_turn", None) is not None:
             waited = wait_for_abandoned_turn(self)
             # The TUI still shows a turn running while the wait is up, so anything typed then sits in
@@ -900,6 +901,8 @@ class CLIChatTurnMixin:
         if result.get("unsaved"):
             self._unsaved_reply = (self.session_id, result["unsaved"])
             warning = warning or result.get("warning")
+        if result.get("compression_exhausted"):  # the chat stays; the gateway says when it paused its /loop
+            warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
         if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
@@ -920,6 +923,7 @@ class CLIChatTurnMixin:
         # ... and on a failed or cut-off one (a refused turn, a provider error, no result): nothing to judge.
         self._last_turn_failed = outcome == "unfinished"
         self._last_turn_no_reply = ended_without_reply(turn.result)
+        self._last_turn_failure = failed_turn_reason(turn.result)
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
             _show_interrupt_marker = bool(response and pending_message)
@@ -1069,8 +1073,9 @@ def print_reply_box(cli, response, *, mode=None):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
             from agent.markdown_tables import mark_line_breaks
+            from hermes_cli.cli_render import math_as_unicode
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(mark_line_breaks(response) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(math_as_unicode(response)) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

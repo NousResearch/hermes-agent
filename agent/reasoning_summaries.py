@@ -15,7 +15,8 @@ from typing import Any
 
 from session_rules.turns import flatten_message_text
 
-__all__ = ["append_streamed_reasoning_detail", "redact_reasoning_fields", "separate_glued_reasoning_blocks"]
+__all__ = ["append_streamed_reasoning_detail", "readable_reasoning_text", "redact_reasoning_fields",
+           "separate_glued_reasoning_blocks"]
 
 
 def separate_glued_reasoning_blocks(previous: str, delta: Any) -> str:
@@ -106,6 +107,12 @@ def _redact_reasoning_text(text: str) -> str:
     parts = _ENCRYPTED_REASONING_BLOCK.split(text)
     # split() with one capture group alternates readable text (even) and sealed blocks (odd).
     return "".join(p if i % 2 else redact_sensitive_text(p) for i, p in enumerate(parts))
+
+
+def readable_reasoning_text(text: str) -> str:
+    """The part of *text* a person can read, redacted; inline encrypted-reasoning blocks are left out."""
+    from agent.redact import redact_sensitive_text
+    return redact_sensitive_text(_ENCRYPTED_REASONING_BLOCK.sub("", text)).strip()
 
 
 def redact_reasoning_fields(msg: dict) -> None:

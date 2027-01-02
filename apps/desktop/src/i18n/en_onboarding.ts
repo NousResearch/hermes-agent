@@ -14,6 +14,11 @@ export const enOnboarding: Translations['onboarding'] = {
   haveApiKey: 'I have an API key',
   chooseLater: "I'll choose a provider later",
   recommended: 'Recommended',
+  otherProvider: {
+    title: provider => `${provider} can’t be used right now`,
+    message: other => `${other} is still connected. Choose one of its models to keep chatting.`,
+    chooseModel: 'Choose a model'
+  },
   connected: 'Connected',
   featuredPitch: 'One subscription, 300+ frontier models — the recommended way to run Hermes',
   fireworksPitch: 'Direct model API — Fireworks-hosted frontier models',

@@ -3,6 +3,7 @@ import '@/app/redesign/tokens/index.css'
 import '@/app/redesign/portal-floating.css'
 import '@/app/redesign/portal-shell.css'
 
+import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
@@ -12,6 +13,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $layoutTree, $newSessionTabAction } from '@/components/pane-shell/tree/store'
+import { Codicon } from '@/components/ui/codicon'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n/context'
@@ -21,7 +23,7 @@ import { setTabStripDefault } from '@/store/tabstrip-prefs'
 import { ThemeProvider } from '@/themes/context'
 
 // The real tab strip, conversation header and stylesheet around made-up tabs. The address picks the row:
-// `chats` (how many), `front` (a pane id), `extra` (tool tabs after the chats), `side` (pixels taken by
+// `chats` (how many, 0 for a tool panel), `front` (a pane id), `extra` (tool tabs after the chats), `side` (pixels taken by
 // sidebars), `mode`, `marks` (every chat shows a status mark), and `beside` (another zone with a chat and a
 // file tab, at the `start` or the `end` of the row's zone).
 const query = new URLSearchParams(window.location.search)
@@ -39,11 +41,17 @@ const CHATS = [
   'Water the balcony plants'
 ]
 
-const EXTRAS: Record<string, { id: string; title: string }> = {
+const glyph = (name: string) => () => <Codicon name={name} size="0.8125rem" />
+
+const EXTRAS: Record<string, { id: string; source?: string; tabLead?: () => ReactNode; title: string }> = {
   browser: { id: 'preview-tile:site', title: 'wiki.invalid' },
+  extension: { id: 'scribe:pane', source: 'plugin:scribe', title: 'Scribe notes' },
   file: { id: 'preview-tile:readme', title: 'README.md' },
+  files: { id: 'files', tabLead: glyph('files'), title: 'Files' },
+  logs: { id: 'logs', title: 'Logs' },
+  page: { id: 'route-tile:/artifacts', title: 'Artifacts' },
   plugin: { id: 'plugin-workspace:scribe', title: 'Scribe' },
-  terminal: { id: 'terminal', title: 'Terminal' }
+  terminal: { id: 'terminal', tabLead: glyph('terminal'), title: 'Terminal' }
 }
 
 // As wide as the real working / needs-input mark.
@@ -51,29 +59,34 @@ const mark = () => <span className="inline-block size-[13px] rounded-full bg-cur
 
 const chats = CHATS.slice(0, Number(query.get('chats') ?? 3)).map((title, index) => ({
   id: index ? `session-tile:chat-${index}` : 'workspace',
+  source: undefined,
   tabLead: query.has('marks') ? mark : undefined,
   title,
   uncloseable: false
 }))
 
-const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ ...EXTRAS[name]!, tabLead: undefined }))
+const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ source: undefined, tabLead: undefined, ...EXTRAS[name]! }))
 const tabs = [...chats, ...extras]
 const others = query.has('beside')
   ? [
-      { id: 'session-tile:beside', tabLead: undefined, title: 'Tea' },
-      { id: 'preview-tile:beside', tabLead: undefined, title: 'notes.md' }
+      { id: 'session-tile:beside', source: undefined, tabLead: undefined, title: 'Tea' },
+      { id: 'preview-tile:beside', source: undefined, tabLead: undefined, title: 'notes.md' }
     ]
   : []
 
-for (const { id, tabLead, title } of [...tabs, ...others]) {
+for (const { id, source, tabLead, title } of [...tabs, ...others]) {
   registry.register({
     area: 'panes',
     data: { placement: 'main', tabLead },
     id,
     render: () => <div className="p-6">{title}</div>,
+    source,
     title
   })
 }
+
+// Closing a plugin's only pane switches the plugin off; this one has a second.
+registry.register({ area: 'panes', id: 'scribe:other', render: () => null, source: 'plugin:scribe', title: 'Other' })
 
 provideZoneHeader(usePortalZoneHeader)
 installShellAttribute()

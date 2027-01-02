@@ -309,6 +309,7 @@ import {
 } from './find-in-page'
 import { createFirstPaintRecovery } from './first-paint-recovery'
 import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
+import { createForcedLocalBackendDialer } from './forced-local-backend'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout, pathKind, resolveVersionRoot } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
@@ -464,6 +465,7 @@ import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } fr
 import {
   asUserWake,
   canShowInteractiveOauthLogin,
+  isUserWake,
   mintGatewayWsTicketWithRetries,
   requestWithOauthFallback,
   withoutInteractiveOauthLogin
@@ -9247,9 +9249,15 @@ async function ensureBackend(
   return connection
 }
 
-const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
-  assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
-  dialForcedLocal: dialPoolBackend, globalRemote: key => primaryRemote.thisDeviceApart() || Boolean(backendPool.get(key)?.remote), logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+const registryLocalBackendDeps: RegistryLocalBackendDeps = {
+  assertCanStart: key => profileDeletionGate.assertCanStart(key),
+  delegate: ensureBackend,
+  dialForcedLocal: createForcedLocalBackendDialer({
+    pool: backendPool,
+    start: (profile, entry, poolKey) => dialPoolBackend(profile, entry, { forceLocal: true, poolKey }),
+    onError: (profile, error) => logPoolSpawnFailure(`"${profile}" (forced-local)`, error)
+  }),
+  globalRemote: key => primaryRemote.thisDeviceApart() || Boolean(backendPool.get(key)?.remote),
   localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
   profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
 }
@@ -9274,7 +9282,7 @@ async function ensureRegistryBackend(
   connectionId,
   profile,
   managedUpdateCorrelation = '',
-  opts: { authHost?: boolean; passive?: boolean; thisDeviceOnly?: boolean } = {}
+  opts: { authHost?: boolean; passive?: boolean; retryLocal?: boolean; thisDeviceOnly?: boolean } = {}
 ) {
   const passive = Boolean(opts.passive)
   const registry = readAvailableConnections()
@@ -12539,7 +12547,11 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // shared (backendConnectionState), so the renderer's getConnection() joins
   // this in-flight boot instead of duplicating it; early boot-progress events
   // the renderer misses are recovered by its getBootProgress() pull on mount.
-  const startup = defaultRoute ? connectDesktopProfileRoute(defaultRoute) : startHermes()
+  const startup = defaultRoute
+    ? connectDesktopProfileRoute(defaultRoute, undefined, {
+        retryLocal: defaultRoute.connectionId === LOCAL_CONNECTION_ID
+      })
+    : startHermes()
   startup.catch(error => rememberLog(error.stack || error.message))
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -12550,25 +12562,44 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 }
 
-ipcMain.handle('hermes:connection', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, profile, opts) => {
-  const source = windowConnectionRoutes.get(event.sender.id) ?? null
-  const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
+ipcMain.handle(
+  'hermes:connection',
+  withCloudSignInSentinel(
+    withSshGatewayAttachKind(async (event, profile, opts) => {
+      const source = windowConnectionRoutes.get(event.sender.id) ?? null
+      const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
 
-  // A profile-less request follows the primary even though the route carries its name.
-  return asUserWake(opts?.wake === true, () => connectDesktopProfileRoute(route, event.sender, desktopConnectionRequestInheritsPrimary(profile, source)))
-})))
+      // A profile-less request follows the primary even though the route carries its name.
+      return asUserWake(opts?.wake === true, () =>
+        connectDesktopProfileRoute(route, event.sender, {
+          inheritsPrimary: desktopConnectionRequestInheritsPrimary(profile, source)
+        })
+      )
+    })
+  )
+)
 
-async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: Electron.WebContents, inherits = false) {
+async function connectDesktopProfileRoute(
+  route: DesktopProfileRoute,
+  sender?: Electron.WebContents,
+  { inheritsPrimary = false, retryLocal = false } = {}
+) {
   // Coalesce concurrent renderer dials for one profile scope (#90812): the
   // renderer-side reconnect lock is per-window, so two windows waking at once
   // both land here. The claim key mirrors ensureBackend()'s own profile
   // normalization so every spelling of the primary coalesces onto one dial.
-  const inheritsPrimary = !route.connectionId && inherits
+  inheritsPrimary = !route.connectionId && inheritsPrimary
+  retryLocal = route.connectionId === LOCAL_CONNECTION_ID && (retryLocal || isUserWake())
 
-  const connection = await backendDials.run(route.connectionId, route.profile, () =>
-    route.connectionId
-      ? ensureRegistryBackend(route.connectionId, route.profile)
-      : ensureBackend(route.profile, { inheritsPrimary }), { inheritsPrimary })
+  const connection = await backendDials.run(
+    route.connectionId,
+    route.profile,
+    () =>
+      route.connectionId
+        ? ensureRegistryBackend(route.connectionId, route.profile, '', { retryLocal })
+        : ensureBackend(route.profile, { inheritsPrimary }),
+    { inheritsPrimary, retryLocal }
+  )
 
   // Every republish carries LIVE window state (#102451): the backend pool entry
   // (and the getWindowState() snapshot startHermes baked into it) outlives
@@ -12601,13 +12632,24 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
 // ensureBackend when the v1 route is local, and attaches to this machine's
 // canonical gateway when the v1 global mode is remote (the registry 'local'
 // entry always means this machine) unless the profile is remote-only.
-ipcMain.handle('hermes:connection:for', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, payload) => {
-  const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
-  const registry = readDesktopConnectionsRegistry()
-  const id = registryDialConnectionId(connectionId, registry.primary)
+ipcMain.handle(
+  'hermes:connection:for',
+  withCloudSignInSentinel(
+    withSshGatewayAttachKind(async (event, payload) => {
+      const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+      const registry = readDesktopConnectionsRegistry()
+      const id = registryDialConnectionId(connectionId, registry.primary)
 
-  return asUserWake(payload?.wake === true, () => connectDesktopProfileRoute({ connectionId: id, profile: String(profile ?? '').trim() || 'default' }, event.sender))
-})))
+      return asUserWake(payload?.wake === true, () =>
+        connectDesktopProfileRoute(
+          { connectionId: id, profile: String(profile ?? '').trim() || 'default' },
+          event.sender,
+          { retryLocal: payload?.retryLocal === true }
+        )
+      )
+    })
+  )
+)
 
 const windowConnectionRoutes = new WindowConnectionRouteRegistry()
 const windowConnectionRouteOwners = new Set<number>()
@@ -13934,7 +13976,9 @@ registerPreviewSignins({
   resolveRoute: async (sender, profile, connectionId) => {
     const source = windowConnectionRoutes.get(sender.id) ?? null
     const route = connectionId ? { connectionId, profile: profile || 'default' } : resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
-    const connection = await connectDesktopProfileRoute(route, sender, !connectionId && desktopConnectionRequestInheritsPrimary(profile, source))
+    const connection = await connectDesktopProfileRoute(route, sender, {
+      inheritsPrimary: !connectionId && desktopConnectionRequestInheritsPrimary(profile, source)
+    })
 
     return { profile: route.profile, local: connection.mode !== 'remote' }
   },

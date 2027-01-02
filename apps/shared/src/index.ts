@@ -73,6 +73,7 @@ export {
   type GatewayFailureKind,
   gatewayFailureKind,
   GatewayTransportError,
+  isGatewayTicketDnsError,
   isRelayGatewayCloseCode,
   requestTimedOutText,
   WS_CLOSE_GATEWAY_LOST,

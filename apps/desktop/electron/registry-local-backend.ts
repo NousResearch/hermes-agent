@@ -1,6 +1,14 @@
-import { forgetFailedDescriptor } from './backend-descriptor-cache'
 import { backendScopePrefix, LOCAL_CONNECTION_ID, type RegistryLocalRoute, resolveRegistryLocalRoute } from './connection-registry'
-import { assertNotPassiveSpawn } from './host-backend-singleton'
+
+export interface RegistryLocalDialIntent {
+  authHost?: boolean
+  retryLocal?: boolean
+  thisDeviceOnly?: boolean
+}
+
+export function retriesForcedLocal({ authHost, retryLocal, thisDeviceOnly }: RegistryLocalDialIntent): boolean {
+  return Boolean(authHost || retryLocal || thisDeviceOnly)
+}
 
 /**
  * Every cache key a 'local' registry descriptor for `profileKey` can live under: the forced-local
@@ -11,26 +19,19 @@ export function registryLocalDescriptorKeys(profileKey: string, primaryProfileKe
   return [`${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}`, profileKey, primaryProfileKey]
 }
 
-interface RegistryLocalPoolEntry {
-  connectionPromise: Promise<any> | null
-}
-
 /** main.ts state and dialers the registry 'local' route needs; injected so this module owns no process. */
-export interface RegistryLocalBackendDeps<TEntry extends RegistryLocalPoolEntry> {
+export interface RegistryLocalBackendDeps {
   assertCanStart: (profileKey: string) => void
-  backendPool: Map<string, TEntry>
   delegate: (profile: unknown, opts: { passive: boolean }) => Promise<any>
-  dialForcedLocal: (profileKey: string, entry: TEntry, opts: { forceLocal: true; poolKey: string }) => Promise<any>
+  dialForcedLocal: (profileKey: string, poolKey: string, opts: { passive: boolean; retry?: boolean }) => Promise<any>
   /** The agent's v1 route is, or was left on, another machine without a saved remote of its own. */
   globalRemote: (profileKey: string) => boolean
   localProfileExists: (rawProfile: string) => boolean
-  logSpawnFailure: (label: string, error: unknown) => void
-  newEntry: () => TEntry
   profileRemoteOverride: (profileKey: string) => boolean
 }
 
 export function registryLocalRoute(
-  deps: Pick<RegistryLocalBackendDeps<any>, 'globalRemote' | 'localProfileExists' | 'profileRemoteOverride'>,
+  deps: Pick<RegistryLocalBackendDeps, 'globalRemote' | 'localProfileExists' | 'profileRemoteOverride'>,
   profile: unknown,
   opts: { authHost?: boolean; thisDeviceOnly?: boolean }
 ): RegistryLocalRoute {
@@ -55,10 +56,10 @@ export function registryLocalRoute(
  * when the v1 route is genuinely local; otherwise spawn/reuse a forced-local child pooled under the
  * composite 'conn:local::<profile>' key so it can't collide with a v1 remote descriptor at the bare key.
  */
-export function ensureRegistryLocalBackend<TEntry extends RegistryLocalPoolEntry>(
-  deps: RegistryLocalBackendDeps<TEntry>,
+export function ensureRegistryLocalBackend(
+  deps: RegistryLocalBackendDeps,
   profile: unknown,
-  opts: { authHost?: boolean; passive: boolean; thisDeviceOnly?: boolean }
+  opts: RegistryLocalDialIntent & { passive: boolean }
 ): Promise<any> {
   const profileKey = String(profile ?? '').trim() || 'default'
 
@@ -74,23 +75,10 @@ export function ensureRegistryLocalBackend<TEntry extends RegistryLocalPoolEntry
     return deps.delegate(profile, { passive: opts.passive })
   }
 
-  const poolKey = localRoute.poolKey
-  const existing = deps.backendPool.get(poolKey)
-
-  if (existing) {
-    return existing.connectionPromise as Promise<any>
-  }
-
-  assertNotPassiveSpawn(opts.passive, poolKey)
-  const entry = deps.newEntry()
-
-  entry.connectionPromise = deps.dialForcedLocal(profileKey, entry, { forceLocal: true, poolKey }).catch(error => {
-    // Same trace rule as the v1 path: a forced-local dial that rejects must still land in desktop.log.
-    deps.logSpawnFailure(`"${profileKey}" (forced-local)`, error)
-    forgetFailedDescriptor(deps.backendPool, poolKey, entry)
-    throw error
+  // A confirmed This device mutation may retry after repair without waiting out an automatic
+  // start refusal. The dialer still enforces the passive no-start guard before considering retry.
+  return deps.dialForcedLocal(profileKey, localRoute.poolKey, {
+    passive: opts.passive,
+    retry: retriesForcedLocal(opts)
   })
-  deps.backendPool.set(poolKey, entry)
-
-  return entry.connectionPromise
 }

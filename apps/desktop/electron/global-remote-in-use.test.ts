@@ -41,13 +41,10 @@ function dialling(primary: Primary) {
     ensureRegistryLocalBackend(
       {
         assertCanStart: () => undefined,
-        backendPool: new Map(),
         delegate: async () => (await state.getPromise()) ?? { machine: 'laptop', mode: 'local' },
         dialForcedLocal: async () => ({ machine: 'laptop', mode: 'local' }),
         globalRemote: checks.thisDeviceApart,
         localProfileExists: name => name === 'default',
-        logSpawnFailure: () => undefined,
-        newEntry: () => ({ connectionPromise: null }),
         profileRemoteOverride: name => name === 'default' && saved.profileOverride
       },
       profile,

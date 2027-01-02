@@ -75,6 +75,37 @@ const TEXT_KINDS: ReadonlyArray<readonly [RegExp, GatewayFailureKind]> = [
 // Electron rewraps an IPC rejection as "Error invoking remote method 'x': Error: <message>".
 const IPC_WRAPPER_RE = /^Error invoking remote method '[^']+': (?:\w*Error: )?/
 
+// Electron only preserves error text through invoke(). The ticket handlers use
+// this fixed diagnosis so the renderer can re-arm a DNS-failed boot on online.
+export const GATEWAY_TICKET_DNS_MESSAGE =
+  'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: ' +
+  'the hostname could not be resolved (DNS). Check your network/VPN path and the gateway URL, then reconnect.'
+
+export function isGatewayTicketDnsError(error: unknown): boolean {
+  // An IPC message must name the ticket boundary, not just any failed lookup
+  // (for example one from a local install or an SSH child).
+  if (typeof error === 'string') {
+    return error.replace(IPC_WRAPPER_RE, '') === GATEWAY_TICKET_DNS_MESSAGE
+  }
+  if (!(error instanceof Error)) {
+    return false
+  }
+  const { code, statusCode, needsOauthLogin } = error as Error & {
+    code?: string
+    statusCode?: number
+    needsOauthLogin?: boolean
+  }
+  if (Number.isInteger(statusCode) || needsOauthLogin) {
+    return false
+  }
+  return (
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    error.message === 'net::ERR_NAME_NOT_RESOLVED' ||
+    isGatewayTicketDnsError(error.message)
+  )
+}
+
 /** The transport failure behind `error`, or null for anything else (a gateway refusal, a bug, an abort). */
 export function gatewayFailureKind(error: unknown): GatewayFailureKind | null {
   if (error instanceof GatewayTransportError) {

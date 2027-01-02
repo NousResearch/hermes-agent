@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopBootstrapState, DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '@/lib/with-timeout'
-import { $desktopBoot } from '@/store/boot'
+import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
 import {
   $connectionsRegistry,
   _resetConnectionsForTests,
@@ -2055,6 +2055,161 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect(desktop.getConnection.mock.calls.length).toBeGreaterThan(1)
     expect($gatewayState.get()).toBe('open')
     expect($desktopBoot.get().error).toBeNull()
+  })
+
+  describe('parked remote DNS boot', () => {
+    const dns = new Error(
+      'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: the hostname could not be resolved (DNS). Check your network/VPN path and the gateway URL, then reconnect.'
+    )
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const online = () => {
+      window.dispatchEvent(new Event('online'))
+    }
+
+    beforeEach(() => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    async function parkBoot({ earlyOnline = false } = {}) {
+      const desktop = { ...fakeDesktop(), api: vi.fn(async () => ({ profiles: [] })) }
+      desktop.getConnection.mockRejectedValue(dns)
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+      const view = render(<Harness />)
+      await flushAsync()
+      if (earlyOnline) {
+        act(online)
+      }
+      // Five fast retries with 50% jitter, then the recovery screen.
+      await advance(22_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(6)
+      expect($desktopBoot.get()).toMatchObject({ error: dns.message, running: false, visible: true })
+      return { desktop, view }
+    }
+
+    it('backs off through a sustained DNS outage and recovers without another online event', async () => {
+      // The OS sees a usable interface before the gateway's hostname resolves.
+      const { desktop } = await parkBoot({ earlyOnline: true })
+      await advance(14_999)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(6)
+      await advance(1)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+      await advance(29_999)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+      await advance(1)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(8)
+      await advance(5 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(13)
+      expect($desktopBoot.get()).toMatchObject({ error: dns.message, running: false, visible: true })
+      expect(notifyError).toHaveBeenCalledTimes(1)
+
+      desktop.getConnection.mockResolvedValue(remotePrimaryConn)
+      await advance(60_001)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(14)
+      expect($gatewayState.get()).toBe('open')
+      expect($desktopBoot.get().error).toBeNull()
+      await advance(2 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(14)
+    })
+
+    it.each(['online', 'manual', 'timer'] as const)(
+      'coalesces overlapping recovery triggers when %s starts first',
+      async first => {
+        const { desktop } = await parkBoot()
+        const pending = deferred<typeof remotePrimaryConn>()
+        desktop.getConnection.mockReturnValue(pending.promise)
+        if (first === 'timer') {
+          await advance(15_000)
+          expect($desktopBoot.get()).toMatchObject({ error: dns.message, running: false })
+        } else {
+          act(() => {
+            ;(first === 'online' ? online : triggerInPlaceBootRetry)()
+          })
+        }
+        act(() => {
+          online()
+          triggerInPlaceBootRetry()
+          online()
+        })
+        await advance(16_000) // The original automatic timer cannot dial alongside this attempt.
+        expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+        pending.resolve(remotePrimaryConn)
+        await flushAsync()
+        expect(FakeWebSocket.instances).toHaveLength(1)
+        expect($gatewayState.get()).toBe('open')
+      }
+    )
+
+    it('does not let repeated online events fast-loop a still-unresolvable hostname', async () => {
+      const { desktop } = await parkBoot()
+      for (let i = 0; i < 5; i += 1) {
+        act(online)
+        await advance(100)
+      }
+      expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+      expect($desktopBoot.get().error).toBe(dns.message)
+    })
+
+    it('cancels the parked timer on unmount', async () => {
+      const { desktop, view } = await parkBoot()
+      view.unmount()
+      await advance(2 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(6)
+    })
+
+    it.each(['pending', 'in flight'] as const)('retires the DNS probe on gateway apply (%s)', async state => {
+      const { desktop } = await parkBoot()
+      const pending = deferred<typeof remotePrimaryConn>()
+      if (state === 'in flight') {
+        desktop.getConnection.mockReturnValueOnce(pending.promise)
+        await advance(15_000)
+      }
+      const replacement = { ...coderConn, mode: 'remote' as const }
+      desktop.getConnection.mockResolvedValue(replacement)
+      desktop.getGatewayWsUrl.mockResolvedValue(coderConn.wsUrl)
+      act(() => connectionApplied?.())
+      await flushAsync()
+      expect($connection.get()?.connectionId).toBe(coderConn.connectionId)
+      if (state === 'in flight') {
+        pending.reject(dns)
+      }
+      await advance(2 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(state === 'pending' ? 7 : 8)
+      expect(FakeWebSocket.instances.map(socket => socket.url)).toEqual([coderConn.wsUrl])
+      expect($desktopBoot.get().error).toBeNull()
+    })
+
+    it('surfaces confirmed reauth instead of continuing DNS probes', async () => {
+      const { desktop } = await parkBoot()
+      desktop.getConnection.mockResolvedValue({ ...remotePrimaryConn, authMode: 'oauth' })
+      desktop.getGatewayWsUrl.mockRejectedValue(Object.assign(new Error('Sign in again'), { needsOauthLogin: true }))
+      await advance(15_000)
+      expect($desktopBoot.get().error).toContain('session has expired')
+      act(online)
+      await advance(3 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+      expect(desktop.getGatewayWsUrl).toHaveBeenCalledTimes(1)
+      expect(FakeWebSocket.instances).toHaveLength(0)
+    })
+
+    it('retires a parked DNS probe when native progress confirms reauth', async () => {
+      const { desktop } = await parkBoot()
+      const error = 'Your remote gateway session has expired. Open Settings -> Gateway and click "Sign in" again.'
+      act(() =>
+        desktop.emitBootProgress({
+          error,
+          message: error,
+          phase: 'backend.error',
+          progress: 24,
+          running: false,
+          timestamp: Date.now()
+        })
+      )
+      act(online)
+      await advance(3 * 60_000)
+      expect(desktop.getConnection).toHaveBeenCalledTimes(6)
+      expect($desktopBoot.get().error).toBe(error)
+    })
   })
 
   it('RETRY CONTRACT: a resolved remote whose first renderer gateway dial fails retries even when main still reports stale non-retryable ready progress', async () => {

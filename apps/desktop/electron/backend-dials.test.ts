@@ -7,13 +7,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { createBackendConnectionState } from './backend-connection-state'
 import { BackendDialClaims } from './backend-dial-claim'
 import { createBackendDials } from './backend-dials'
+import { createForcedLocalBackendDialer } from './forced-local-backend'
 import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createLaunchedProfileHost } from './launched-profile-host'
 import { sendRegistryApiRequest } from './registry-api-redial'
 import { ensureRegistryLocalBackend, registryLocalRoute } from './registry-local-backend'
 
 type Backend = { baseUrl?: string; machine: string; mode: 'local' | 'remote' }
-type Entry = { connectionPromise: Promise<any> | null; remote?: boolean }
+type Entry = { connectionPromise: Promise<any> | null; remote?: boolean; remoteBaseUrl: string | null }
 
 const laptop: Backend = { machine: 'laptop', mode: 'local' }
 const studio: Backend = { machine: 'studio', mode: 'remote' }
@@ -60,7 +61,11 @@ function desktop(primaryAgent = 'default') {
       return state.getPromise()!
     }
 
-    const entry = pool.get(profile) ?? { connectionPromise: goesToStudio(profile) ? studioDial.promise : laptopDial(), remote: goesToStudio(profile) }
+    const entry = pool.get(profile) ?? {
+      connectionPromise: goesToStudio(profile) ? studioDial.promise : laptopDial(),
+      remote: goesToStudio(profile),
+      remoteBaseUrl: null
+    }
     pool.set(profile, entry)
 
     return entry.connectionPromise!
@@ -68,13 +73,10 @@ function desktop(primaryAgent = 'default') {
 
   const localDeps = {
     assertCanStart: () => undefined,
-    backendPool: pool,
     delegate: ensure,
-    dialForcedLocal: laptopDial,
+    dialForcedLocal: createForcedLocalBackendDialer({ pool, start: laptopDial, onError: () => undefined }),
     globalRemote: (key: string) => primary.thisDeviceApart() || Boolean(pool.get(key)?.remote),
     localProfileExists: () => true,
-    logSpawnFailure: () => undefined,
-    newEntry: (): Entry => ({ connectionPromise: null }),
     profileRemoteOverride: (key: string) => saved.own.has(key)
   }
 
@@ -111,6 +113,26 @@ function desktop(primaryAgent = 'default') {
 const soon = <T>(work: Promise<T>) => Promise.race([work, new Promise(resolve => setTimeout(resolve, 50, 'waits for Studio'))])
 
 describe('a save for This device while a dial to another machine is in flight', () => {
+  it.each(['local-first', 'remote-first'])(
+    'a failed local start does not fail HTTPS boot or an independent SSH dial (%s)',
+    async order => {
+      const app = desktop()
+      app.saved.primary = 'studio'
+      const failure = new Error('Gateway inaccessible (service_start_failed)')
+      app.laptopDial.mockRejectedValueOnce(failure)
+
+      const openLocal = () => expect(app.save('default')).rejects.toThrow(failure.message)
+      const openPrimary = () => expect(app.reconnect('default')).resolves.toBe(studio)
+      const pending = order === 'local-first' ? [openLocal(), openPrimary()] : [openPrimary(), openLocal()]
+      const ssh = { machine: 'ssh', mode: 'remote' }
+      await expect(app.dials.run('ssh', 'default', () => ssh)).resolves.toBe(ssh)
+      app.studioDial.resolve(studio)
+      await Promise.all(pending)
+      expect(app.laptopDial).toHaveBeenCalledOnce()
+      expect(app.wrote).toEqual([])
+    }
+  )
+
   it.each(['studio', 'local'])('lands here during a slow reconnect that names the agent (saved primary now: %s)', async primary => {
     const app = desktop()
     app.saved.primary = 'studio'

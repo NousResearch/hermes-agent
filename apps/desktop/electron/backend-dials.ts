@@ -1,12 +1,16 @@
 import type { BackendDialClaims } from './backend-dial-claim'
-import { backendScopeKey, LOCAL_CONNECTION_ID, type RegistryLocalRoute } from './connection-registry'
+import {
+  backendScopeKey,
+  backendScopePrefix,
+  LOCAL_CONNECTION_ID,
+  type RegistryLocalRoute
+} from './connection-registry'
 import { assertConnectionAllowed } from './desktop-remote-route'
 import { primaryDialClaimKey } from './primary-boot-join'
+import { type RegistryLocalDialIntent, retriesForcedLocal } from './registry-local-backend'
 
-export interface DialScope {
-  authHost?: boolean
+export interface DialScope extends RegistryLocalDialIntent {
   inheritsPrimary?: boolean
-  thisDeviceOnly?: boolean
 }
 
 export interface BackendDialsDeps {
@@ -19,6 +23,7 @@ export interface BackendDialsDeps {
 }
 
 const remoteKey = (profile: string) => `${profile}\u0000remote`
+const localRetryKey = (poolKey: string) => `${poolKey}\u0000retry`
 
 /**
  * Every shared backend dial. A caller joins a dial already in flight only when both go to the same machine: the key
@@ -40,7 +45,9 @@ export function createBackendDials({ claims, localRoute, primaryProfile, ridesRe
     const route = isThisDevice(connectionId) ? localRoute(profile, scope) : null
 
     if (route && !route.delegate) {
-      return route.poolKey
+      // An explicit retry cannot inherit an automatic cooldown rejection.
+      // Both claims still join an actual start through the descriptor pool.
+      return retriesForcedLocal(scope) ? localRetryKey(route.poolKey) : route.poolKey
     }
 
     const name = named(profile)
@@ -61,12 +68,16 @@ export function createBackendDials({ claims, localRoute, primaryProfile, ridesRe
 
   return {
     checked,
-    /** Drop the dials in flight for an agent's own route, whichever machine they go to. */
+    /** A route edit invalidates claims made under the old decision, including for This device. */
     forget: (profile: string) => {
       for (const held of [profile, remoteKey(profile)]) {
         claims.forget(held)
         claims.forget(primaryDialClaimKey(held, true))
       }
+
+      const local = `${backendScopePrefix(LOCAL_CONNECTION_ID)}${profile}`
+      claims.forget(local)
+      claims.forget(localRetryKey(local))
     },
     key,
     run: async <T>(connectionId: null | string | undefined, profile: null | string | undefined, dial: () => Promise<T> | T, scope: DialScope = {}) =>

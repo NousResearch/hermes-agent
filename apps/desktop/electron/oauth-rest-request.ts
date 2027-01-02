@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { CLOUD_WAKE_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+import { isGatewayTicketDnsError } from '../../shared/src/gateway-failure'
+import { reconnectBackoffDelayMs } from '../../shared/src/reconnect-backoff'
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { isCloudRateLimited, isCloudSignInRequired } from './cloud-auth-errors'
@@ -230,6 +232,108 @@ export async function mintGatewayWsTicket(
   })
 }
 
+interface TicketDnsState {
+  /** Zero while the first EAI_AGAIN is eligible for a single quick probe. */
+  failures: number
+  retryAt: number
+  pending?: Promise<string>
+  releaseWait?: () => void
+}
+
+// Below the renderer's 20s reconnect IPC budget. This is a minimum gap between
+// transport attempts, not another retry loop; demand from the existing caller
+// drives recovery. Different base URLs (including path prefixes) never wait on
+// each other.
+const TICKET_DNS_BACKOFF = { baseDelayMs: 1_000, capMs: 8_000, jitter: false }
+const TICKET_DNS_QUICK_RETRY_MS = 250
+const TICKET_DNS_IDLE_MS = 60_000
+const ticketDnsByRoute = new Map<string, TicketDnsState>()
+
+/** An explicit retry advances a waiting dial, but never replaces one already on the wire. */
+function resumeGatewayTicketDnsRetry(baseUrl: string): void {
+  const state = ticketDnsByRoute.get(baseUrl)
+  if (state) {
+    state.retryAt = Math.min(state.retryAt, Date.now())
+    state.releaseWait?.()
+  }
+}
+
+async function mintWithSharedDnsCheck(baseUrl: string, mint: () => Promise<string>): Promise<string> {
+  const now = Date.now()
+  for (const [url, state] of ticketDnsByRoute) {
+    if (!state.pending && now - state.retryAt > TICKET_DNS_IDLE_MS) {
+      ticketDnsByRoute.delete(url)
+    }
+  }
+  const state = ticketDnsByRoute.get(baseUrl)
+  if (!state) {
+    // Healthy routes must not queue one window's authentication and ticket
+    // behind another's. Only serialize probes after a confirmed DNS failure.
+    try {
+      return await mint()
+    } catch (error) {
+      if (isGatewayTicketDnsError(error)) {
+        const temporary = (error as Error & { code?: string }).code === 'EAI_AGAIN'
+        const failure = ticketDnsByRoute.get(baseUrl)
+        if (!failure) {
+          ticketDnsByRoute.set(baseUrl, {
+            failures: temporary ? 0 : 1,
+            retryAt: Date.now() + (temporary ? TICKET_DNS_QUICK_RETRY_MS : TICKET_DNS_BACKOFF.baseDelayMs)
+          })
+        }
+        // EAI_AGAIN is explicitly temporary. Callers still in the first wave
+        // can join one short probe; if it fails, only the shared backoff runs.
+        if (temporary && (!failure || failure.failures === 0)) {
+          return mintWithSharedDnsCheck(baseUrl, mint)
+        }
+      }
+      throw error
+    }
+  }
+  if (state.pending) {
+    try {
+      await state.pending
+    } catch (error) {
+      if (isGatewayTicketDnsError(error)) {
+        throw error
+      }
+    }
+    // A ticket is one-use and the caller owns its authentication context.
+    // Never return another window's ticket or its auth verdict.
+    return mintWithSharedDnsCheck(baseUrl, mint)
+  }
+
+  const run = async () => {
+    const delay = Math.min(state.retryAt - now, TICKET_DNS_BACKOFF.capMs)
+    if (delay > 0) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, delay)
+        state.releaseWait = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      state.releaseWait = undefined
+    }
+    try {
+      const ticket = await mint()
+      ticketDnsByRoute.delete(baseUrl)
+      return ticket
+    } catch (error) {
+      if (isGatewayTicketDnsError(error)) {
+        state.retryAt = Date.now() + reconnectBackoffDelayMs(state.failures++, TICKET_DNS_BACKOFF)
+      } else {
+        ticketDnsByRoute.delete(baseUrl)
+      }
+      throw error
+    } finally {
+      state.pending = undefined
+    }
+  }
+  state.pending = run()
+  return state.pending
+}
+
 /**
  * main.ts's ws-ticket mint: the replay-safe mint above inside the transient
  * retry loop. Transport blips (brief host unreachable, 5xx, timeouts) retry so
@@ -248,13 +352,20 @@ export function mintGatewayWsTicketWithRetries(
 ): Promise<string> {
   // The user's own open of a scale-to-zero Cloud machine: one mint that waits out the cold start
   // inside the budget both shells share, not three short attempts that give up mid-boot.
-  if ((wake || isUserWake()) && deps.isCloudAgentUrl?.(baseUrl) === true) {
+  const cloud = deps.isCloudAgentUrl?.(baseUrl) === true
+  const userInitiated = wake || isUserWake()
+  if (userInitiated && cloud) {
     return mintGatewayWsTicket(baseUrl, deps, headers, CLOUD_WAKE_TIMEOUT_MS)
   }
+  if (userInitiated) {
+    resumeGatewayTicketDnsRetry(baseUrl)
+  }
 
-  return withTransientRetries(() => mintGatewayWsTicket(baseUrl, deps, headers), {
+  const mint = () => mintGatewayWsTicket(baseUrl, deps, headers)
+  return withTransientRetries(cloud ? mint : () => mintWithSharedDnsCheck(baseUrl, mint), {
     ...retry,
     isRetryable: (error: unknown) =>
+      (cloud || !isGatewayTicketDnsError(error)) &&
       !(error instanceof NativeAuthChangedError) &&
       !isGatewayAuthRejection(error) &&
       !isCloudRateLimited(error) &&

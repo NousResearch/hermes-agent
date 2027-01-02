@@ -19,6 +19,7 @@
  */
 
 import { type HermesIpcResult, ipcOk } from '../../shared/src/cloud-signin-ipc'
+import { GATEWAY_TICKET_DNS_MESSAGE, isGatewayTicketDnsError } from '../../shared/src/gateway-failure'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 // Bare + prefixed variants of the session cookies the gateway may set,
@@ -140,12 +141,15 @@ function isStaleAppTokenRejection(error: unknown) {
  * connection a stopped gateway, DNS a wrong hostname.
  */
 export function gatewayTicketTransportMessage(error: unknown): string {
+  if (isGatewayTicketDnsError(error)) {
+    return GATEWAY_TICKET_DNS_MESSAGE
+  }
   const code =
     error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
       ? (error as { code: string }).code
       : ''
 
-  if (['ETIMEDOUT', 'ETIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'EAI_AGAIN', 'ENOTFOUND'].includes(code)) {
+  if (['ETIMEDOUT', 'ETIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code)) {
     return (
       'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: ' +
       'the connection timed out or the host could not be resolved. ' +
@@ -258,7 +262,11 @@ async function gatewayWsUrlIpcResult(
     }
 
     return ipcOk({
-      error: error instanceof Error ? error.message : String(error),
+      error: isGatewayTicketDnsError(error)
+        ? GATEWAY_TICKET_DNS_MESSAGE
+        : error instanceof Error
+          ? error.message
+          : String(error),
       ...(isGatewayAuthRejection(error) ? { needsOauthLogin: true as const } : {}),
       ok: false as const
     })

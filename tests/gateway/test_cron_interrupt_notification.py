@@ -13,11 +13,16 @@ adapters are still connected — the same window
 saw cron work because cron runs outside ``_running_agents`` (#60432).
 """
 
-from unittest.mock import patch
+import asyncio
+import time
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gateway.config import Platform
+from gateway.platforms.base import SendResult
+from gateway.run import GatewayRunner
+from gateway.run_shutdown import _effective_watchdog_leash
 from tests.gateway.restart_test_helpers import make_restart_runner
 from browser import session_lifecycle as bt_lifecycle
 
@@ -51,6 +56,10 @@ def _bind_notifier(runner):
         GatewayRunner._thread_metadata_for_target.__get__(runner, GatewayRunner)
     )
     return runner
+
+async def _hang(*_args, **_kwargs):
+    await asyncio.Event().wait()
+
 
 class TestNotifyInterruptedCronJobs:
     @pytest.mark.asyncio
@@ -191,6 +200,46 @@ class TestNotifyInterruptedCronJobs:
 
         assert sent == 1
         assert len(adapter.sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_hanging_send_stays_inside_the_stop_budget(self):
+        """The network can go down between the drain and this notice (#156127)."""
+        runner, adapter = make_restart_runner()
+        _bind_notifier(runner)
+        runner._stop_requested_by_signal = True
+        runner._launchd_exit_timeout_s = 2.2
+        adapter.send = AsyncMock(side_effect=_hang)
+        job = _telegram_job()
+
+        with patch("cron.jobs.get_job", return_value=job), \
+             patch("cron.scheduler._resolve_delivery_targets",
+                   return_value=[_telegram_target(), _telegram_target("654321")]):
+            sent = await asyncio.wait_for(runner._notify_interrupted_cron_jobs([job["id"]]), timeout=2)
+
+        assert sent == 0
+        adapter.send.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_drain_past_half_the_leash_still_leaves_the_cron_notice_a_budget(self, monkeypatch):
+        """The drain usually outlasts the first pass's deadline, so this pass is armed on its own."""
+        runner, adapter = make_restart_runner()
+        adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="1"))
+        _bind_notifier(runner)
+        leash = _effective_watchdog_leash(runner)
+        runner._shutdown_notice_deadline = 0.0  # the session notices' pass, long expired
+        job = _telegram_job()
+
+        ctx = GatewayRunner._StopContext(deferred_count=lambda: 0)
+        ctx.started_at = time.monotonic() - leash * 0.75
+        monkeypatch.setattr(GatewayRunner, "_stop_kill_tool_subprocesses_off_loop",
+                            staticmethod(AsyncMock(return_value=[job["id"]])))
+        with patch("cron.jobs.get_job", return_value=job), \
+             patch("cron.scheduler._resolve_delivery_targets",
+                   return_value=[_telegram_target()]):
+            await runner._stop_interrupt_remaining_work(ctx)
+
+        adapter.send.assert_awaited_once()
+
 
 class TestShutdownDeliversNoticeBeforeDisconnect:
     @pytest.mark.asyncio

@@ -243,7 +243,7 @@ def test_estimates_charge_exactly_the_thinking_the_wire_replays(tmp_path, monkey
         monkeypatch, _select_canonical_clone if case == "context_selection_clone" else None
     )
     if case == "usage_anchor":
-        monkeypatch.setattr(assembly, "anchored_context_tokens", lambda messages, anchor: 1234)
+        monkeypatch.setattr(assembly, "anchored_context_tokens", lambda messages, anchor, **_: 1234)
         agent._usage_anchor = object()
 
     def history(size):

@@ -28,10 +28,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from agent.compaction.route_plan import summary_floor_tokens
+from agent.compaction.modes.prepared import _checkpoint_route
+from agent.compaction.route_plan import route_plan_for_agent, summary_floor_tokens
 from agent.compaction.session import CompactionSession
 from agent.compaction.turn.preflight_flow import idle_compaction_admission, overflow_noop_deferral_reason
 from agent.compaction.turn.runtime_bridge import agent_compaction_session, reset_engine_compaction_session
+from agent.compaction.ui.display import offer_codex_native_compaction
 from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.prompt_cache_lifecycle.edge import _grew_enough
@@ -91,6 +93,87 @@ def _hosted(engine: ContextEngine, home: Path) -> Any:
     host = PluginHost(SimpleNamespace(home_path=home, owner_home=home, _plugins={}))
     host._channel = cast(Any, SimpleNamespace(call=lambda m, p, timeout=None: getattr(runtime, f"op_{m}")(p), closed_reason=None))
     return host._object_proxy(ref, ContextEngine)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_plugin_takeover_replays_plaintext_until_explicit_native_opt_in(tmp_path, monkeypatch, hosted, caplog):
+    from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
+    from agent.turn_context import _reset_per_turn_agent_state
+    from agent.turn_request_assembly import assemble_api_request
+    from run_agent import AIAgent
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "context:\n  engine: missing-engine\ncompression:\n  codex_responses_compact_threshold: 2048\n",
+        encoding="utf-8",
+    )
+    agent = AIAgent(model="gpt-5.6", provider="openai-codex", api_mode="codex_responses",
+                    base_url="https://chatgpt.com/backend-api/codex", api_key="test-key",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[])
+    checkpoint = {"type": "compaction", "encrypted_content": "sealed"}
+    history = [
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+            {**checkpoint, "_issuer_kind": "codex_backend", "_issuer_model": agent.model}]},
+        {"role": "user", "content": "next"},
+    ]
+
+    def request():
+        kwargs = agent._build_api_kwargs(history, tools_for_api=[])
+        return agent._get_transport().preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+
+    def pressure():
+        return assemble_api_request(
+            agent, messages=history, current_turn_user_idx=len(history) - 1, _ext_prefetch_cache={},
+            _plugin_user_context="", active_system_prompt="", pending_moa_prepared_request=None,
+            request_logger=logging.getLogger(__name__),
+        ).request_pressure_tokens
+
+    # A configured plugin that failed to load leaves the built-in engine in charge.
+    assert "missing-engine" in caplog.text
+    assert isinstance(agent.context_compressor, ContextCompressor)
+    original = request()
+    assert original["context_management"] == [{"type": "compaction", "compact_threshold": 2048}]
+    assert original["input"][0] == checkpoint
+    _reset_per_turn_agent_state(agent)
+    set_usage_anchor(agent, capture_usage_anchor(110_000, 10, history))
+    assert pressure() == 110_010
+
+    agent.context_compressor = _hosted(PluginEngine(), tmp_path) if hosted else PluginEngine()
+    assert pressure() < 110_000 and agent._usage_anchor is None
+    local = request()
+    assert "context_management" not in local
+    assert _checkpoint_route(agent) is None
+    assert not any(item.get("type") == "compaction" for item in local["input"])
+    assert [item["content"][0]["text"] for item in local["input"]] == [row["content"] for row in history]
+
+    agent.codex_responses_native_compaction = False
+    notices = []
+    agent.platform, agent._emit_startup_warning = "cli", notices.append
+    offer_codex_native_compaction(agent)
+    assert not notices  # the old opt-out notice would suggest auto, which leaves this engine local
+    set_usage_anchor(agent, capture_usage_anchor(130_000, 10, history, agent=agent))
+    assert pressure() == 130_010
+
+    _apply_live_compression_config(agent, _cfg({
+        "codex_responses_native": "on", "codex_responses_compact_threshold": 2048,
+    }))
+    assert route_plan_for_agent(agent).strategy == "native_api"
+    opted_in = request()
+    assert opted_in["context_management"] == original["context_management"]
+    assert opted_in["input"] == original["input"]
+    assert pressure() < 110_000 and agent._usage_anchor is None
+
+    for field, value in (("model", "other-model"), ("api_mode", "chat_completions")):
+        primary = getattr(agent, field)
+        set_usage_anchor(agent, capture_usage_anchor(110_000, 10, history, agent=agent))
+        assert pressure() == 110_010
+        setattr(agent, field, value)
+        assert pressure() < 110_000 and agent._usage_anchor is None
+        setattr(agent, field, primary)
+        assert request()["input"][0] == checkpoint
 
 
 def _overflow_agent(engine: Any) -> SimpleNamespace:

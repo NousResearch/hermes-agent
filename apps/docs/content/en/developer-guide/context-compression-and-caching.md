@@ -323,7 +323,7 @@ compression:
   codex_gpt55_autoraise: true  # gpt-5.5 on Codex OAuth: raise trigger to 85% (default: true)
   codex_gpt55_autoraise_notice: true  # Show the one-time autoraise notice (default: true)
   codex_app_server_auto: native  # native|hermes|off for Codex app-server thread compaction
-  codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
+  codex_responses_native: auto  # Official Codex subscriptions with the built-in compressor
   codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   prepare_ahead: true        # Prepare the next summary in the background (default: true)
 
@@ -351,7 +351,7 @@ auxiliary:
 | `codex_gpt55_autoraise` | `true` | bool | Raise the trigger to 85% for gpt-5.4/5.5/5.6 and gpt-6 Astra on the ChatGPT Codex OAuth route (see below). Set `false` to keep the global `threshold` |
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
-| `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
+| `codex_responses_native` | `auto` | `auto`, `true`, `false` | `auto` requests server-side compaction on official Codex OAuth with the built-in compressor. `true` also enables it with plugin engines and on other eligible Responses routes. `false` disables it. |
 | `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. With `null` on the ChatGPT Codex subscription, Hermes requests the server checkpoint itself when the local trigger is reached, and the server's own trigger sits halfway between that and the full window as a safety net; on other routes `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
@@ -548,10 +548,17 @@ turns, standing in for the pruned history — long-horizon recall without a
 client-side summary pass, and ZDR-friendly (`store: false`, no
 `previous_response_id`).
 
-`compression.codex_responses_native` defaults to `auto`. Hermes checks the active
-route on every request, including after a model switch or fallback:
+`compression.codex_responses_native` defaults to `auto`. With a plugin context
+engine, `auto` leaves compaction to the plugin so it can see the full history
+and decide when to summarize. Hermes skips any saved server checkpoint on the
+request and sends the local history without pruning it around that checkpoint.
+The checkpoint stays in the transcript. Set `true` to request server compaction
+alongside the plugin. If the plugin fails to load, `auto` follows the built-in
+compressor again.
 
-- **Codex subscription OAuth:** Hermes requests compaction for every model,
+Hermes checks the active route on every request, including after a model switch or fallback:
+
+- **Codex subscription OAuth:** Every model is eligible,
   including new releases and `-900k` picker aliases. This requires both the
   `openai-codex` provider and the official `https://chatgpt.com/backend-api/codex`
   endpoint. A proxy cannot opt into this model-independent behavior.

@@ -1,0 +1,45 @@
+name: penguin-commander
+title: Penguin Commander
+description: "Rotate early starts and late nights across time zones. See who takes each turn."
+maintainer: Crystal32378
+tier: community
+category: work
+repo: https://github.com/Crystal32378/hermes-penguin
+sha: "91861dd7d9edd55b76c0ce2e38d9377d9581f492"
+subdir: agents/penguin-commander
+version: "1.0.0"
+requires_hermes: ">=1.1.3"
+plugins:
+  - name: penguin
+    required: true
+tags: [meetings, time-zones, scheduling, remote-work]
+toolsets: [skills]
+job: "I compare meeting rotations and show who gets an early start or a late finish each week."
+not_my_job: "I don't read calendars, save team profiles, send invitations or book meetings."
+instructions: >-
+  Approve the Penguin plugin. Tell me where everyone works, their preferred and
+  acceptable hours, the dates and duration. Who stayed up late last time?
+  Nicknames are fine. Your usual model costs may apply.
+starters:
+  - label: "Share four Tuesdays"
+    prompt: >-
+      Plan four 60-minute Tuesdays from 2027-01-12, anchored in UTC.
+      Taipei accepts 21:00-23:00, prefers 21:00-22:00.
+      London accepts and prefers 13:00-15:00.
+      New York accepts 08:00-10:00, prefers 09:00-10:00.
+      All hours are local on Tuesdays. Use whole-hour starts.
+      Taipei took the late slot last time. Compare two rotations.
+  - label: "Check a clock change"
+    prompt: >-
+      On March 9, 16 and 30, 2027, can a 45-minute call at 09:00 New York
+      time finish by 21:45 in Taipei? Show local start and end times for
+      New York, London and Taipei on all three dates. Just check this cutoff.
+  - label: "Spot the short window"
+    prompt: >-
+      Can we fit 45 minutes on Tuesday 2027-01-12, anchored in UTC?
+      The only allowed local hours that Tuesday are Taipei 21:00-22:00
+      and London 13:30-14:30. No exceptions. Show the overlap.
+playbooks:
+  - name: rotate-meetings
+    title: "Share the inconvenient hours"
+    description: "Check full meetings, compare two schedules when possible and count each person's turns."

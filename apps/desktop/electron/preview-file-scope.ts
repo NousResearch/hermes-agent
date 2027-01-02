@@ -5,6 +5,7 @@ import { domainToUnicode } from 'node:url'
 
 import type { Session, WebContents } from 'electron'
 
+import { pathKind } from './fs-probes'
 import { resolveRequestedPathForIpc, sensitiveFileBlockReason, sensitiveHermesHomes } from './hardening'
 
 /** Where a preview tab's committed `file://` document lives. `file` is null for a directory listing. */
@@ -68,8 +69,8 @@ export function fileUrlHostOutsidePin(url: string, resourceType: string, pin: Pr
   return host !== pinHost && !(resourceType === 'mainFrame' && !host)
 }
 
-// Both sides are fs.realpathSync.native output: absolute, normalized and in the on-disk case
-// (canonical case on macOS and Windows), so names compare exactly and are never trimmed or folded.
+// Both sides are fs.promises.realpath output (OS native realpath): absolute, normalized and in the
+// on-disk case (canonical case on macOS and Windows), so names compare exactly and are never trimmed or folded.
 function pathIsWithin(target: string, root: string, platform: NodeJS.Platform): boolean {
   const separator = platform === 'win32' ? '\\' : '/'
 
@@ -78,11 +79,11 @@ function pathIsWithin(target: string, root: string, platform: NodeJS.Platform): 
 
 // The requested name is checked as well as the real path (the IPC reader does both): a
 // `.env` symlink pointing at an innocuously named file must not lose its name.
-function realLocalPath(value: string): null | string {
+async function realLocalPath(value: string): Promise<null | string> {
   try {
     const requested = resolveRequestedPathForIpc(value, { purpose: 'Preview file load' })
 
-    return sensitiveFileBlockReason(requested) ? null : fs.realpathSync.native(requested)
+    return sensitiveFileBlockReason(requested) ? null : await fs.promises.realpath(requested)
   } catch {
     return null
   }
@@ -92,83 +93,155 @@ function realLocalPath(value: string): null | string {
 // only itself, or it could read its neighbours (the whole home folder, other tasks' temp files).
 // Anywhere inside a Hermes or profile home counts: chat attachments, uploads, gateway media
 // caches and tool output share flat folders across chats, and nothing there needs a sibling.
-function isSharedFolder(root: string): boolean {
+async function isSharedFolder(root: string): Promise<boolean> {
   // no-tmp: ok — the system temp folder stays shared even when TMPDIR points at Hermes scratch.
   const folders = [os.homedir(), os.tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])]
-  const homes: string[] = []
+  const hermesHomes = [...sensitiveHermesHomes()]
 
-  for (const home of sensitiveHermesHomes()) {
-    let profiles: string[] = []
+  const [resolvedFolders, homeLists] = await Promise.all([
+    Promise.all(folders.map(realFolder)),
+    Promise.all(
+      hermesHomes.map(async home => {
+        let profiles: string[] = []
 
-    try {
-      profiles = fs.readdirSync(path.join(home, 'profiles')).map(name => path.join(home, 'profiles', name))
-    } catch {
-      // No profiles directory.
-    }
+        try {
+          profiles = (await fs.promises.readdir(path.join(home, 'profiles'))).map(name =>
+            path.join(home, 'profiles', name)
+          )
+        } catch {
+          // No profiles directory.
+        }
 
-    homes.push(home, ...profiles)
+        return [home, ...profiles]
+      })
+    )
+  ])
+
+  if (resolvedFolders.includes(root)) {
+    return true
   }
 
-  return folders.map(realFolder).includes(root) || homes.map(realFolder).some(home => home !== null && pathIsWithin(root, home, process.platform))
+  const resolvedHomes = await Promise.all(homeLists.flat().map(realFolder))
+
+  return resolvedHomes.some(home => home !== null && pathIsWithin(root, home, process.platform))
 }
 
 // These folders come from the app, not from a page: resolve them as they are on disk, without the
 // request parser (which trims, so a home named with a trailing space would never match). An empty
 // value (HOME set to '') names no folder; resolving it would pick the working directory.
-function realFolder(folder: string): null | string {
+async function realFolder(folder: string): Promise<null | string> {
   if (!folder) {
     return null
   }
 
+  const fallback = path.resolve(folder)
+
   try {
-    return fs.realpathSync.native(folder)
+    return await fs.promises.realpath(folder)
   } catch {
-    return path.resolve(folder)
+    return fallback
   }
 }
 
 /** The pin for a committed main-frame URL; null for non-file pages and files that no longer resolve. */
-export function previewFilePinFor(url: string): null | PreviewFilePin {
-  const real = /^file:/i.test(url) ? realLocalPath(url) : null
+export async function previewFilePinFor(url: string): Promise<null | PreviewFilePin> {
+  const real = /^file:/i.test(url) ? await realLocalPath(url) : null
 
   if (!real) {
     return null
   }
 
-  const file = fs.statSync(real, { throwIfNoEntry: false })?.isDirectory() ? null : real
+  const file = (await pathKind(real)) === 'directory' ? null : real
   const root = file ? path.dirname(real) : real
-  const shared = path.parse(root).root === root || isSharedFolder(root)
+  const shared = path.parse(root).root === root || (await isSharedFolder(root))
 
   return { file, fileOnly: shared, root }
 }
 
+interface GuestPinState {
+  gen: number
+  pending: Promise<void> | undefined
+  pin: PreviewFilePin | undefined
+  wake: (() => void) | undefined
+}
+
 const gatedSessions = new WeakSet<Session>()
-const pins = new Map<number, PreviewFilePin>()
-const trackedGuests = new Set<number>()
+const guestPins = new Map<number, GuestPinState>()
+
+function settlePending(state: GuestPinState): void {
+  const wake = state.wake
+  state.pending = undefined
+  state.wake = undefined
+  wake?.()
+}
 
 // The pin moves only on a cross-document commit. `did-navigate-in-page` (history.pushState)
 // is ignored on purpose: a page can push any file:// URL, so its current URL never sets the root.
-function trackPreviewGuest(guest: WebContents): void {
+function trackPreviewGuest(guest: WebContents): GuestPinState {
   const id = guest.id
+  const existing = guestPins.get(id)
 
-  if (trackedGuests.has(id)) {
-    return
+  if (existing) {
+    return existing
   }
 
-  trackedGuests.add(id)
-  guest.on('did-navigate', (_event, url) => {
-    const pin = previewFilePinFor(url)
+  const state: GuestPinState = { gen: 0, pending: undefined, pin: undefined, wake: undefined }
+  guestPins.set(id, state)
 
-    if (pin) {
-      pins.set(id, pin)
-    } else {
-      pins.delete(id)
+  const onNavigate = (_event: unknown, url: string) => {
+    state.gen += 1
+    const gen = state.gen
+    state.pin = undefined
+    settlePending(state)
+
+    if (!/^file:/i.test(url)) {
+      return
     }
-  })
+
+    const pending = new Promise<void>(resolve => {
+      state.wake = resolve
+    })
+    state.pending = pending
+
+    void previewFilePinFor(url)
+      .catch(() => null)
+      .then(pin => {
+        if (guestPins.get(id) !== state || state.gen !== gen) {
+          return
+        }
+
+        state.pin = pin ?? undefined
+        settlePending(state)
+      })
+  }
+
+  guest.on('did-navigate', onNavigate)
   guest.once('destroyed', () => {
-    trackedGuests.delete(id)
-    pins.delete(id)
+    guest.removeListener('did-navigate', onNavigate)
+
+    if (guestPins.get(id) === state) {
+      guestPins.delete(id)
+    }
+
+    state.gen += 1
+    state.pin = undefined
+    settlePending(state)
   })
+
+  return state
+}
+
+async function currentPin(
+  id: number,
+  state: GuestPinState
+): Promise<{ alive: boolean; gen: number; pin: PreviewFilePin | undefined }> {
+  while (guestPins.get(id) === state && state.pending) {
+    await state.pending
+  }
+
+  return guestPins.get(id) === state
+    ? { alive: true, gen: state.gen, pin: state.pin }
+    : { alive: false, gen: state.gen, pin: undefined }
 }
 
 /**
@@ -195,13 +268,31 @@ export function installPreviewFileScope(session: Session): Session {
       return callback({ cancel: true })
     }
 
-    trackPreviewGuest(guest)
-    const pin = pins.get(guest.id)
-    callback({
-      cancel:
-        fileUrlHostOutsidePin(details.url, details.resourceType, pin) ||
-        !previewFileVerdict(realLocalPath(details.url), details.resourceType, pin)
-    })
+    const state = trackPreviewGuest(guest)
+
+    void (async () => {
+      try {
+        const { alive, gen, pin } = await currentPin(guest.id, state)
+
+        if (!alive || fileUrlHostOutsidePin(details.url, details.resourceType, pin)) {
+          return callback({ cancel: true })
+        }
+
+        if (details.resourceType !== 'mainFrame' && !pin) {
+          return callback({ cancel: true })
+        }
+
+        const target = await realLocalPath(details.url)
+
+        if (guestPins.get(guest.id) !== state || state.gen !== gen) {
+          return callback({ cancel: true })
+        }
+
+        callback({ cancel: !previewFileVerdict(target, details.resourceType, pin) })
+      } catch {
+        callback({ cancel: true })
+      }
+    })()
   })
   session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) =>
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': ["worker-src 'none'"] } })

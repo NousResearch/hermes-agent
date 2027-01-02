@@ -20,6 +20,7 @@ from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
 from hermes_cli.toolset_scope import (
     _TOOLSET_PLATFORM_RESTRICTIONS, toolset_allowed_for_platform as _toolset_allowed_for_platform)
 from hermes_cli.toolset_validation import parse_platform_toolsets_value
+from hermes_constants import hermes_home_key
 from tools.registry import registry as tool_registry
 
 logger = logging.getLogger(__name__)
@@ -713,6 +714,11 @@ def is_parked_mcp_tool_selected(
 # Platforms already warned about an all-invalid platform_toolsets list (warn once, not per resolution).
 _warned_invalid_platform_toolsets: set[str] = set()
 
+# (hermes_home_key, platform, toolset) tuples already surfaced as a known-but-disabled plugin
+# toolset. _enabled_plugin_toolsets runs on every tool resolution, so each active profile emits the
+# diagnostic once per (platform, toolset) pair instead of on every turn.
+_warned_known_plugin_disabled: set[tuple[str, str, str]] = set()
+
 
 # Platform display config derived from the canonical registry (dict-of-dicts for ``PLATFORMS[key]["label"]``).
 PLATFORMS = {k: {"label": info.label, "default_toolset": info.default_toolset} for k, info in _PLATFORMS_REGISTRY.items()}
@@ -966,14 +972,48 @@ def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: list[st
                              scoped: Optional[dict[str, frozenset[str]]] = None) -> set[str]:
     """Plugin toolsets: on by default unless default-off (catalog spotify), registered with
     ``default_platforms`` that leave out this platform, or "known" for this platform
-    (``known_plugin_toolsets``, written on every save) and absent from the saved list."""
-    known_for_platform = set((config.get("known_plugin_toolsets", {}) or {}).get(platform, []) or [])
+    (``known_plugin_toolsets``, recorded when offered by a save, preserved across later saves,
+    or seeded by ``left_core_migration``) and absent from ``platform_toolsets.<platform>``."""
+    known_section = config.get("known_plugin_toolsets")
+    raw_known = known_section.get(platform) if isinstance(known_section, dict) else None
+    known_for_platform = (
+        {k for k in raw_known if isinstance(k, str)}
+        if isinstance(raw_known, (list, tuple, set, frozenset, dict))
+        else set()
+    )
     scoped = _plugin_toolset_default_platforms() if scoped is None else scoped
-    return {
-        pts for pts in plugin_ts_keys
-        if pts in toolset_names or (
-            pts not in _DEFAULT_OFF_TOOLSETS and pts not in known_for_platform and platform in scoped.get(pts, {platform}))
-    }
+    enabled: set[str] = set()
+    profile_key: Optional[str] = None
+    for pts in sorted(plugin_ts_keys):
+        if pts in toolset_names:
+            enabled.add(pts)
+        elif pts in _DEFAULT_OFF_TOOLSETS or platform not in scoped.get(pts, {platform}):
+            continue
+        elif pts not in known_for_platform:
+            enabled.add(pts)
+        elif "all" in toolset_names or "*" in toolset_names:
+            # Wildcards ``all`` / ``*`` pass through and expose registered plugin tools anyway.
+            continue
+        else:
+            # Known for this platform (offered and left unchecked on a save, seeded by
+            # left_core_migration, or manually listed in known_plugin_toolsets.<platform>)
+            # yet absent from platform_toolsets.<platform>: omitted from automatic
+            # enablement. Listing a toolset in known_plugin_toolsets alone does NOT enable
+            # it. Surface once per active profile, platform, and toolset so the skipped
+            # state is diagnosable without repeating on every turn.
+            if profile_key is None:
+                profile_key = hermes_home_key()
+            seen_key = (profile_key, platform, pts)
+            if seen_key not in _warned_known_plugin_disabled:
+                _warned_known_plugin_disabled.add(seen_key)
+                logger.info(
+                    "Plugin toolset '%s' is in known_plugin_toolsets.%s and omitted from "
+                    "platform_toolsets.%s, so it was not auto-enabled for platform '%s'. "
+                    "Run `hermes tools` and enable it (or add '%s' to platform_toolsets.%s "
+                    "in config.yaml if not globally suppressed by agent.disabled_toolsets).",
+                    pts, platform, platform, platform, pts, platform,
+                )
+    return enabled
 
 
 def _context_engine_active(config: dict) -> bool:

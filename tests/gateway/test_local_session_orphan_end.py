@@ -176,6 +176,60 @@ async def test_a_viewer_back_within_the_grace_keeps_the_session_open(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('mid_turn', [False, True])
+async def test_an_orphan_end_waits_while_the_session_is_kept_warm_for_its_own_work(tmp_path, monkeypatch, mid_turn):
+    """Also when the timer fires inside a turn and only that turn starts the work."""
+    import gateway.session_finite as finite
+
+    armed = _capture_timers(monkeypatch)
+    authority, finalized = await _owner(tmp_path, monkeypatch)
+    db, ref = authority.persistence, _create(authority)
+    sid = ref.session_id
+    warmer = SimpleNamespace(waits_on_own_work=not mid_turn)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    viewer, _ = await _attach(authority, sid)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def execute(authority, ref, row):
+        started.set()
+        await release.wait()
+        warmer.waits_on_own_work = True
+        return 'done'
+    monkeypatch.setattr(finite, 'execute_finite_admission', execute)
+    if mid_turn:
+        db.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
+                            session_id=sid, request_id='r1', payload={'text': 'a wake that starts a card'})
+        authority._schedule(ref)
+        await asyncio.wait_for(started.wait(), 10)
+    await viewer.close()
+    armed[-1][1]()
+    if mid_turn:
+        await async_wait_until(lambda: _stored_close(db, sid) is not None)
+        release.set()
+    await async_wait_until(lambda: len(armed) == 2 and _stored_close(db, sid) is None)
+    assert sid in authority.orphan_closes and authority.pending_closes == {}
+    assert session_row(db, sid)['ended_at'] is None and finalized == []
+
+    warmer.waits_on_own_work = False
+    armed[-1][1]()
+    await async_wait_until(lambda: finalized == ['ws_orphan_reap'])
+    assert session_row(db, sid)['ended_at'] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_user_who_closes_a_session_ends_it_although_it_is_kept_warm(tmp_path, monkeypatch):
+    from gateway.session_viewer_close import close_viewer_session
+
+    _capture_timers(monkeypatch)
+    authority, finalized = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority).session_id
+    warmer = SimpleNamespace(waits_on_own_work=True)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    await close_viewer_session(authority, sid, 'cli_close')
+    await async_wait_until(lambda: finalized == ['cli_close'])
+
+
+@pytest.mark.asyncio
 async def test_an_orphan_end_leaves_an_unknown_turn_for_its_user(tmp_path, monkeypatch):
     """Nobody closed the session, so nobody decided to drop the turn a hard-killed owner lost."""
     armed = _capture_timers(monkeypatch)

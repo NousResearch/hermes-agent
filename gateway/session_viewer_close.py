@@ -317,6 +317,18 @@ def cancel_orphan_close(authority, session_id):
         handle.cancel()
 
 
+# How long an orphan close stays off while the session is kept warm for its own background work.
+_WARM_WAIT_POLL_S = 60.0
+
+
+def _kept_warm(authority, live):
+    """Its background work will start the next turn, and until then keep-alives hold its prompt cache
+    (``PromptCacheWarmer.waits_on_own_work``, bounded): ending the session now would release that agent."""
+    lookup = getattr(authority.runner, '_cached_agent_for', None)
+    agent = lookup(live.route) if lookup is not None else None
+    return getattr(getattr(agent, '_prompt_cache_warmer', None), 'waits_on_own_work', False) is True
+
+
 def _fire_orphan_close(authority, session_id, reason):
     authority.orphan_closes.pop(session_id, None)
     live = authority.sessions.get(session_id)
@@ -402,6 +414,12 @@ async def settle_viewer_close(authority, session_id):
     idle_stamp = live.event_stream.execution  # each claim stamps a new one (``_stamp_claim``)
     row = await asyncio.to_thread(authority_persistence(authority).sessions.get, target)
     if not _still_pending(authority, session_id, live, close):
+        return
+    if close.reason in ORPHAN_REASONS and _kept_warm(authority, live):
+        # Nobody closed it: decided here, at the idle point, because the turn that just ended may have started the work.
+        del authority.pending_closes[session_id]
+        arm_orphan_close(authority, session_id, close.reason, _WARM_WAIT_POLL_S)
+        await asyncio.to_thread(forget_persisted_close, authority, session_id, close.record)
         return
     # Claimed with no await since the check: exactly one settler stamps the row and runs the
     # lifecycle, and a close cancelled before its claim never wrote ``ended_at``.

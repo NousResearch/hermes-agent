@@ -25,6 +25,7 @@ from agent.prompt_cache_lifecycle.edge import (
     _Spent,
     human_paced,
 )
+from agent.prompt_cache_lifecycle.own_work import WAIT_SECONDS, awaits_own_work
 from agent.prompt_cache_lifecycle.replay import (
     WARMABLE_API_MODES,
     bounded_chat_replay,
@@ -146,6 +147,10 @@ class _Run:
     stable_prefix_tokens: int = 0
     #: What the last keep-alive was billed (``None`` when unpriced).
     last_billed_usd: Optional[float] = None
+    #: The turn ended on work that will wake the session: until when it is kept warm for that, and whether the
+    #: work still ran at the last keep-alive. Booked like a tool wait, never on the idle budget.
+    wait_until: float = 0.0
+    waiting: bool = False
 
     @property
     def warm_count(self) -> int:
@@ -404,12 +409,30 @@ class PromptCacheWarmer:
         return client, None
 
     def end_turn(self) -> None:
-        """The turn settled: a machine session stops warming (its next request is a guess nobody
-        is about to make); a chat a person types into keeps its budget and warms while idle. An ended
-        budget stays ended: step 2/3 still decides on it."""
+        """The turn settled: a session whose own work will wake it stays warm for that; any other
+        machine session stops warming (its next request is a guess nobody is about to make); a chat a
+        person types into keeps its budget and warms while idle. An ended budget stays ended: step 2/3
+        still decides on it."""
         run = self._run
+        if run is not None and awaits_own_work(self.agent):
+            run.wait_until, run.waiting = time.time() + WAIT_SECONDS, True
+            return
         if run is None or not run.idle_ok:
             self.cancel("agent run settled")
+
+    @property
+    def waits_on_own_work(self) -> bool:
+        """Kept warm now for work that will wake the session (at most :data:`WAIT_SECONDS`): its owner should not
+        release the agent meanwhile."""
+        run = self._run
+        return run is not None and run.waiting and time.time() < run.wait_until
+
+    def _end_wait(self, run: _Run, reason: str) -> None:
+        """No keep-alive goes out for this wait any more; a chat a person types into goes on to step 2/3."""
+        if run.idle_ok:
+            self._end_budget(run, reason, due_at=run.next_warm_at)
+        else:
+            self._stop_if_current(run, reason)
 
     def cancel(self, reason: str = "inactive") -> None:
         self._stop(reason, lifecycle=True)
@@ -563,7 +586,7 @@ class PromptCacheWarmer:
     def _booked_on_run(self, run: _Run) -> bool:
         """A keep-alive now spends this run's wait (a tool call executing, or the reply to the request
         the run was armed on still generating), not the user turn's idle budget."""
-        return run.awaiting_reply or self._tool_running()
+        return run.waiting or run.awaiting_reply or self._tool_running()
 
     def _may_send(self, run: _Run) -> bool:
         """Whether ``run`` may put a request on the wire now: still the live run, not cancelled, still
@@ -618,6 +641,11 @@ class PromptCacheWarmer:
         set_session_context(run.billing.get("session_id") or "")  # the timer thread's log lines name the chat
         with run.lock:
             run.timer = None
+        if run.wait_until:
+            run.waiting = time.time() < run.wait_until and awaits_own_work(self.agent)
+            if not run.waiting and (not run.idle_ok or run.tool_warms >= WARM_BUDGET):
+                self._end_wait(run, "the work this session waited on is over, or took too long")
+                return
         # Pricing may be slow (a pricing fetch); it decides nothing until admission rechecks.
         decision = self._evaluate(run)
         self._last_decision = decision
@@ -648,6 +676,12 @@ class PromptCacheWarmer:
         self._announce()
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)
+            return
+        if miss is not None and run.waiting:
+            # The rewrite this wait was to prevent is paid now; a retry could pay for a second one.
+            if self._miss_ends_warming(run, message):
+                self._disable_warming(run)
+            self._end_wait(run, miss)
             return
         if miss is not None and self._miss_ends_warming(run, message):
             # The entry was gone again and this send re-wrote it: the cache does not live as long as the

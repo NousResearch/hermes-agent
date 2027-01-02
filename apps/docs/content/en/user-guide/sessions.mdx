@@ -1342,7 +1342,8 @@ process's own session between turns).
 **Local sessions nobody closed.** A CLI, TUI or Desktop session whose last
 viewer disappeared without closing it (a killed terminal, a dropped connection,
 or a gateway stop or restart while it was open) is ended by the gateway
-`sessions.orphan_end_grace_s` seconds later (default `300`; `0` never ends it),
+`sessions.orphan_end_grace_s` seconds later (default `300`; `0` never ends it; up to
+about 30 minutes later while its prompt cache is kept warm for background work it started),
 `end_reason: ws_orphan_reap` (or `startup_orphan_reap` after a restart, no
 sooner than 6 hours after its last activity, since an idle classic CLI only
 reconnects when you next use it). While `orphan_end_grace_s` is unset, the

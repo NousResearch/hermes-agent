@@ -504,6 +504,8 @@ def _codex_credits_line(credits: Any) -> Optional[str]:
     except ValueError:
         value = None
     if value is not None and math.isfinite(value) and value > 0:
+        if value < 1:
+            return "Credits balance: <1 credit"  # "0 credits" would read as empty, "1" as a full one
         return f"Credits balance: {math.floor(value + 0.5)} credits"  # Rust ``f64::round`` (half away from zero)
     return "Credits balance: available"
 
@@ -646,6 +648,31 @@ def _codex_reset_outcome(body: dict, available: int, access_token: str) -> Codex
     return CodexResetRedeemResult(status=code, message=message, available_count=count, windows_reset=windows_reset)
 
 
+class _ResetUnconfirmed(Exception):
+    """The redemption was sent but no answer came back, so the reset may or may not have been spent."""
+
+
+def _post_codex_reset(client: httpx.Client, url: str, headers: dict, request_id: str) -> dict:
+    """POST one redemption. An answer lost after sending is asked for once more under the SAME request id, which
+    cannot spend a second reset: ``already_redeemed`` for our own id means the first request went through."""
+    sent = False
+    for _ in range(2):
+        try:
+            resp = client.post(url, headers={**headers, "Content-Type": "application/json"},
+                               json={"redeem_request_id": request_id})
+            if resp.status_code < 500:
+                resp.raise_for_status()
+                body = resp.json() or {}
+                return {**body, "code": "reset"} if sent and body.get("code") == "already_redeemed" else body
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
+            if not sent:
+                raise  # never sent, or refused outright: nothing was spent
+        except (httpx.RequestError, ValueError):  # RequestError: a corrupt compressed body too
+            pass
+        sent = True
+    raise _ResetUnconfirmed
+
+
 def redeem_codex_reset_credit(
     *, base_url: Optional[str] = None, api_key: Optional[str] = None, force: bool = False,
 ) -> CodexResetRedeemResult:
@@ -672,12 +699,7 @@ def redeem_codex_reset_credit(
                     refused = _codex_reset_guard(payload, available, force)
                     if refused is not None:
                         return refused
-                    consume_resp = client.post(
-                        consume_url, headers={**headers, "Content-Type": "application/json"},
-                        json={"redeem_request_id": redeem_request_id},
-                    )
-                    consume_resp.raise_for_status()
-                    body = consume_resp.json() or {}
+                    body = _post_codex_reset(client, consume_url, headers, redeem_request_id)
                 break
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code != 401 or attempt > 0:
@@ -695,6 +717,9 @@ def redeem_codex_reset_credit(
             return _unavailable(f"Codex backend rejected the request (HTTP {code}). Reset credits require ChatGPT-account "
                                 "(OAuth) auth — run `hermes auth` and sign in with your ChatGPT account.")
         return _unavailable(f"Codex backend error (HTTP {code}) — try again shortly.")
+    except _ResetUnconfirmed:
+        return _unavailable("Couldn't confirm whether your reset went through. Check `/usage` before trying again: "
+                            "if your limits are full, the reset was used.")
     except Exception as exc:
         return _unavailable(f"Could not reach the Codex backend: {exc}")
     return _codex_reset_outcome(body, available, token)

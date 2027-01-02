@@ -126,6 +126,7 @@ def test_fetch_account_usage_codex(monkeypatch):
         ({"has_credits": True, "unlimited": False, "balance": None}, "Credits balance: available"),
         ({"has_credits": True, "unlimited": False, "balance": "not-a-number"}, "Credits balance: available"),
         ({"has_credits": True, "unlimited": False, "balance": 1234}, "Credits balance: 1234 credits"),
+        ({"has_credits": True, "unlimited": False, "balance": "0.25"}, "Credits balance: <1 credit"),
         ({"has_credits": False, "unlimited": False, "balance": "0"}, None),
         (None, None),
     ],

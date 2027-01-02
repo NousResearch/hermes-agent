@@ -401,6 +401,34 @@ def test_redeem_clears_only_the_redeeming_credential_pool_cooldown(tmp_path, mon
     assert by_id["cred-still-exhausted"]["last_error_reset_at"] == reset_at
 
 
+@pytest.mark.parametrize("lost", [account_usage.httpx.ReadTimeout, account_usage.httpx.DecodingError])
+@pytest.mark.parametrize(("second_answer", "status"), [("already_redeemed", "reset"), (None, "unavailable")])
+def test_redeem_with_a_lost_answer_asks_again_under_the_same_request_id(monkeypatch, second_answer, status, lost):
+    """The POST may have spent the reset before its answer was lost: never report that as "not reached",
+    and never retry it under an id the backend would count as a second redemption."""
+    sent, unfrozen = [], []
+
+    class Client(_FakeResetClient):
+        def post(self, url, headers=None, json=None):
+            sent.append(json["redeem_request_id"])
+            if len(sent) == 1 or second_answer is None:
+                raise lost("no usable answer")
+            return _FakeResponse({"code": second_answer})
+
+    monkeypatch.setattr(account_usage, "_resolve_codex_usage_credentials",
+                        lambda base_url, api_key, **kwargs: ("tok", "https://chatgpt.com/backend-api/codex", None))
+    monkeypatch.setattr(account_usage.httpx, "Client", lambda timeout: Client([], _usage_payload_with_resets(100, 40, 1)))
+    monkeypatch.setattr("hermes_cli.auth.clear_codex_pool_quota_cooldowns", unfrozen.append)
+
+    result = account_usage.redeem_codex_reset_credit()
+
+    assert (len(sent), len(set(sent))) == (2, 1)
+    assert result.status == status
+    assert unfrozen == (["tok"] if status == "reset" else [])
+    if status == "unavailable":
+        assert "Couldn't confirm" in result.message
+
+
 def test_redeem_missing_credentials_reports_unavailable(monkeypatch):
     monkeypatch.setattr(
         account_usage,

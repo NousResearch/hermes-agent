@@ -62,6 +62,10 @@ export interface SidebarProjectsTranslations {
   lowDiskRepo: string
   lowDiskCreateAnyway: string
   lowDiskCreating: string
+  gitInitTitle: string
+  gitInitBody: string
+  gitInitFolder: string
+  gitInitConfirm: string
   worktreeProjectLabel: string
   worktreeProjectPlaceholder: string
   worktreeProjectNone: string

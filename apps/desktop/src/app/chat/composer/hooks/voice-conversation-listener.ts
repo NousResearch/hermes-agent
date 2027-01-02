@@ -12,7 +12,13 @@ import type { SharedMic } from '@/lib/voice-shared-mic'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { beginVoiceTurnTiming, markVoiceTiming, type VoiceTurnTiming } from '@/lib/voice-timing'
 import { startUtteranceStream, type UtteranceStream } from '@/lib/voice-utterance-stream'
-import { $voiceEndpointMaxMs, $voiceEndpointMs, $voiceSilenceMs, $voiceSilenceOverrideMs } from '@/store/voice-prefs'
+import {
+  $voiceEndpointMaxMs,
+  $voiceEndpointMs,
+  $voiceSilenceMs,
+  $voiceSilenceOverrideMs,
+  subscribeVoiceRecordingCap
+} from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
 
@@ -46,6 +52,33 @@ export interface ConversationListener {
   /** Off: the open mic hears silence from now on, while what it already heard is delivered. */
   setMicEnabled: (enabled: boolean) => void
   beginTake: (owner: ResolvedOwner) => ListenTake
+}
+
+/** A fixed minute cut continuous speech mid-sentence (#140482). As in dictation,
+ *  zero disables the recording limit without disabling silence detection. */
+export function voiceTurnCapMs(seconds: number): number {
+  if (!Number.isFinite(seconds)) {
+    return 60_000
+  }
+
+  return seconds > 0 ? Math.max(1, Math.trunc(seconds)) * 1000 : 0
+}
+
+export function armVoiceTurnCap(owner: ResolvedOwner, onLimit: () => void): () => void {
+  // A late setting changes the deadline, not when the take started.
+  const startedAt = performance.now()
+  let timer: number | undefined
+  const unsubscribe = subscribeVoiceRecordingCap(owner, seconds => {
+    window.clearTimeout(timer)
+    const limit = voiceTurnCapMs(seconds)
+
+    timer = limit ? window.setTimeout(onLimit, Math.max(0, startedAt + limit - performance.now())) : undefined
+  })
+
+  return () => {
+    unsubscribe()
+    window.clearTimeout(timer)
+  }
 }
 
 function legacyHold(): number {

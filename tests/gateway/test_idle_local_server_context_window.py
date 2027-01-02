@@ -82,3 +82,23 @@ async def test_an_idle_chat_on_a_named_provider_shows_that_providers_window(owne
     assert (await owner.call('session.context_breakdown', session_id=sid))['context_max'] == 900_000
     profile(400_000)
     assert (await owner.call('session.context_breakdown', session_id=sid))['context_max'] == 400_000
+
+
+def test_idle_local_window_does_not_seed_a_credential_pool(tmp_path, monkeypatch):
+    """The status-bar meter runs without a resolved route identity. Looking up a local cache row must
+    not resolve (and persist) the route's credential pool: the chat answers from what it saved."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    row = SimpleNamespace(model_config={'_context_route': {
+        'model': MODEL, 'provider': 'custom', 'base_url': SERVER, 'context_length': 65_536}})
+    config = {'model': {'default': MODEL, 'provider': 'basalt-pc', 'base_url': SERVER},
+              'providers': {'basalt-pc': {'api': SERVER, 'api_key': 'sk-local'}}}
+
+    import agent.model_metadata_auth as auth
+
+    def must_not_resolve(*_args, **_kwargs):
+        raise AssertionError("an offline idle read resolved the route credential")
+
+    monkeypatch.setattr(auth, "probe_api_key", must_not_resolve)
+    assert not (tmp_path / 'auth.json').exists()
+    assert _idle_lookup(config, MODEL, row) == 65_536
+    assert not (tmp_path / 'auth.json').exists()

@@ -205,6 +205,25 @@ export function libraryExcludedSessionSourceIds(): string[] {
   return ['cron', 'kanban', 'tool']
 }
 
+// Surfaces a person starts a chat on at their own machine (`HOME_SURFACES` in session_rules/surfaces.py).
+const HOME_SOURCE_IDS = new Set(['cli', 'desktop', 'tui'])
+
+/** The source a chat is filed and badged under. `/handoff` or `/resume` moves a chat started here to a
+ *  messaging app: `source` then names that app, and replies, permissions and unread follow it, but the
+ *  redesigned sidebar keeps the chat where it was (#173114); the classic one files by `source`, as its
+ *  platform sections, totals and paging do. A row that does not say where it was started is filed by
+ *  `source`. */
+export function filedSource(row: {
+  created_source?: null | string
+  source?: null | string
+}): null | string {
+  const created = normalizeSessionSource(row.created_source)
+
+  return created && HOME_SOURCE_IDS.has(created) && isMessagingSource(row.source)
+    ? created
+    : normalizeSessionSource(row.source)
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {

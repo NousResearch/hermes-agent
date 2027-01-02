@@ -37,6 +37,7 @@ import { type AskedCard, askedPrompt, cardToRead, hearsItself, readCard, stopsCh
 import { capturedWords, type HearsItself, isDoubtAnswered, takenWords } from './voice-conversation-heard'
 import { firstAcks, useConversationLanguage } from './voice-conversation-language'
 import {
+  armVoiceTurnCap,
   type ConversationListener,
   createConversationListener,
   type ListenTake,
@@ -49,9 +50,8 @@ import {
   type PendingVoiceResponse,
   useSpokenReply
 } from './voice-conversation-speech'
+import { type CallPhase, type ConversationStatus, spokenParts, useShownStatus } from './voice-conversation-status'
 import { type QuietCount, quietOver, quietTakeMs, useQuietCount } from './wake-call-quiet'
-
-export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
 interface VoiceConversationOptions {
   /** The tool Hermes is running right now (the spoken acknowledgement's kind). */
@@ -316,9 +316,9 @@ export function useVoiceConversation({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
-  const [status, setStatus] = useState<ConversationStatus>('idle')
+  const [status, setStatus] = useState<CallPhase>('idle')
   const [muted, setMuted] = useState(false)
-  const turnTimeoutRef = useRef<number | null>(null)
+  const cancelTurnCapRef = useRef<(() => void) | null>(null)
   const pendingStartRef = useRef(false)
   const turnClosingRef = useRef(false)
   const meterFailuresRef = useRef(0)
@@ -348,7 +348,7 @@ export function useVoiceConversation({
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
   const busyRef = useRef(busy)
-  const statusRef = useRef<ConversationStatus>('idle')
+  const statusRef = useRef<CallPhase>('idle')
   const wasEnabledRef = useRef(enabled)
   const onStopWordRef = useRef(onStopWord)
   const onInterruptRef = useRef(onInterrupt)
@@ -434,8 +434,14 @@ export function useVoiceConversation({
   // would still say "Checking that now." and later progress lines from a closed composer).
   const cancelFallbackPollRef = useRef<(() => void) | null>(null)
 
+  const clearTurnCap = () => {
+    cancelTurnCapRef.current?.()
+    cancelTurnCapRef.current = null
+  }
+
   useEffect(
     () => () => {
+      clearTurnCap()
       cancelFallbackPollRef.current?.()
       ackGate.reset()
       const conversation = conversationRef.current
@@ -453,13 +459,6 @@ export function useVoiceConversation({
     },
     [ackGate, listener]
   )
-
-  const clearTurnTimeout = () => {
-    if (turnTimeoutRef.current) {
-      window.clearTimeout(turnTimeoutRef.current)
-      turnTimeoutRef.current = null
-    }
-  }
 
   const dropBargeTake = () => {
     stopBargePcmRef.current?.()
@@ -633,7 +632,7 @@ export function useVoiceConversation({
       }
 
       turnClosingRef.current = true
-      clearTurnTimeout()
+      clearTurnCap()
       setStatus('transcribing')
       const conversation = conversationRef.current
       const live = () => conversation !== null && conversationRef.current === conversation
@@ -881,13 +880,9 @@ export function useVoiceConversation({
       // cache hit otherwise. The promise is the readiness barrier the
       // transcription paths await before submitting audio.
       conversation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, conversation.owner)
-      // Clear any prior turn-timeout before arming a fresh one. Each listen
-      // cycle reassigns turnTimeoutRef; without clearing first, a stale 60s
-      // timer from an earlier cycle survives and later fires handleTurn() in
-      // the middle of a new listen, cutting it short (or, after enough idle
-      // re-listens, wedging the loop into a state it doesn't re-arm from).
-      clearTurnTimeout()
-      turnTimeoutRef.current = window.setTimeout(() => void handleTurn(), 60_000)
+      // Neither a deadline nor a late config for the previous take may end this one.
+      clearTurnCap()
+      cancelTurnCapRef.current = armVoiceTurnCap(conversation.owner, () => void handleTurn())
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()
@@ -1246,7 +1241,7 @@ export function useVoiceConversation({
       // A listening start still under way must not open a take over this turn.
       statusRef.current = 'transcribing'
       bargedMidTurnRef.current = busyRef.current
-      clearTurnTimeout()
+      clearTurnCap()
       handle.cancel()
       takeRef.current?.cancel()
       takeRef.current = null
@@ -1468,6 +1463,7 @@ export function useVoiceConversation({
       let source = ''
       let responseFinished = false
       let playing = false
+      const nextPart = spokenParts(() => timing.mark('first_audio_play'))
       let settled = false
       let pollTimer: number | null = null
       let ownedSequence = $voicePlayback.get().sequence
@@ -1526,7 +1522,7 @@ export function useVoiceConversation({
         // straight to /api/audio/speak (same server TTS) instead of re-probing.
         const playback = playSpeechText(sentence, {
           ...ownerRef.current,
-          onFirstAudio: () => timing.mark('first_audio_play'),
+          ...nextPart(),
           source: 'voice-conversation',
           syncOnly: true
         })
@@ -1767,7 +1763,7 @@ export function useVoiceConversation({
   const end = useCallback(async () => {
     pendingStartRef.current = false
     stopPendingRef.current = false
-    clearTurnTimeout()
+    clearTurnCap()
     stopVoicePlayback()
     releaseCapture()
     turnClosingRef.current = false
@@ -1803,7 +1799,7 @@ export function useVoiceConversation({
 
   /** Only the microphone goes off: what was said before is still sent, the answer still read aloud. */
   const muteMicrophone = useCallback(() => {
-    clearTurnTimeout()
+    clearTurnCap()
 
     if (bargeCapturePendingRef.current || doubtRef.current) {
       // Words said over the reply: the capture ends on the silence and its utterance closes the mic.
@@ -1901,7 +1897,7 @@ export function useVoiceConversation({
 
     owedRef.current.aside = false
     // A take opened meanwhile is dropped: the composer refuses a submit while that turn runs.
-    clearTurnTimeout()
+    clearTurnCap()
     handle.cancel()
     takeRef.current?.cancel()
     takeRef.current = null
@@ -1989,5 +1985,5 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [callOwner, enabled, end, start])
 
-  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status, stopTurn, toggleMute }
+  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status: useShownStatus(status), stopTurn, toggleMute }
 }

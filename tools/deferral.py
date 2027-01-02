@@ -1059,13 +1059,14 @@ def _resolve_active_context_length() -> int:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
                 rt = resolve_runtime_provider(requested=provider, target_model=model_id) or {}
                 base_url = str(rt.get("base_url") or base_url or "").strip()
-                api_key = str(rt.get("api_key") or "").strip()
+                key = rt.get("api_key") or ""
+                api_key = key.strip() if isinstance(key, str) else key  # a key_cmd source stays a source
             except Exception as rt_exc:
                 logger.debug("Runtime credential resolution failed for tool-search "
                              "context gate (provider=%s): %s — using config values only", provider, rt_exc)
         if config_ctx is None and base_url:
             try:
-                cached_ctx = get_cached_context_length(model_id, base_url)
+                cached_ctx = get_cached_context_length(model_id, base_url, api_key=api_key)
                 if isinstance(cached_ctx, int) and cached_ctx > 0:
                     return cached_ctx
             except Exception:

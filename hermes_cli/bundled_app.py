@@ -125,9 +125,10 @@ def resolve_bundle_layout(
     # the whole store: callers protect it as installed code, and every sibling
     # build in it belongs to some AppImage.
     # payloadCopiesRoot always ends in hermes/bundles, even with a custom
-    # XDG_DATA_HOME. A missing marker must not turn a build into an unpacked app.
+    # XDG_DATA_HOME, and Hermes Light's own store in hermes/light-agent. A
+    # missing marker must not turn a build into an unpacked app.
     if (resources / _COPY_MARKER).exists() or (
-        app_root.parts[-2:] == ("hermes", "bundles") and resources.name != "resources"
+        app_root.parts[-2:] in (("hermes", "bundles"), ("hermes", "light-agent")) and resources.name != "resources"
     ):
         launcher, problem = _appimage_owner(resources, payload)
         return BundleLayout(

@@ -7,6 +7,7 @@ data without credentials, so the same object serves both plugin loaders.
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
@@ -44,6 +45,7 @@ def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url:
         cache_write_tokens=_count(usage, "cache_write_tokens"),
         reasoning_tokens=_count(usage, "reasoning_tokens"),
         cache_write_by_ttl=tiered,
+        raw_usage={key: usage[key] for key in ("service_tier", "speed") if isinstance(usage.get(key), str)} or None,
     )
     result = usage_cost_or_unknown(model, counted, provider=provider, base_url=base_url or None)
     amount = result.amount_usd
@@ -60,12 +62,35 @@ def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
     usage = payload.get("usage")
     if not isinstance(usage, dict):
         return None
-    model = payload.get("response_model") or payload.get("model")
+    # A MoA payload names the virtual preset. Session accounting prices the aggregator's slot, and so does this.
+    aggregator = payload.get("moa_aggregator")
+    route = cast("Mapping[str, object]", aggregator) if isinstance(aggregator, dict) else payload
+    model = route.get("response_model") or route.get("model")
     base_url = payload.get("base_url")
     return usage_cost(
-        str(model or ""), {str(key): value for key, value in usage.items()}, str(payload.get("provider") or ""),
+        str(model or ""), {str(key): value for key, value in usage.items()}, str(route.get("provider") or ""),
         base_url if isinstance(base_url, str) else None,
     )
+
+
+def readable_reasoning(message: object) -> str | None:
+    """The reasoning text of a normalized reply, as the transcript stores it: secrets redacted, and without
+    signatures or sealed blocks, which only the provider can read."""
+    from agent.agent_runtime_helpers import extract_reasoning
+    from agent.reasoning_summaries import readable_reasoning_text
+
+    def parts(value: object) -> object:
+        # The extractor prints a lone object that has no text, sealed data included. In a list it skips it.
+        return value if value is None or isinstance(value, (str, list)) else [value]
+
+    details = getattr(message, "reasoning_details", None)
+    view = SimpleNamespace(
+        content=getattr(message, "content", None),
+        reasoning=parts(getattr(message, "reasoning", None)),
+        reasoning_content=parts(getattr(message, "reasoning_content", None)),
+        reasoning_details=[{key: parts(value) for key, value in detail.items()}
+                           for detail in details if isinstance(detail, dict)] if isinstance(details, list) else [])
+    return readable_reasoning_text(extract_reasoning(None, view) or "") or None
 
 
 def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":

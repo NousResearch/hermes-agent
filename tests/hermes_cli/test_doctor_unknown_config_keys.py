@@ -15,7 +15,7 @@ import hermes_yaml as yaml
 from hermes_cli.doctor_config import collect_unknown_config_keys
 
 REPO = Path(__file__).resolve().parents[2]
-DOC_CORPUS = (REPO / "website/docs/user-guide/configuration.md", REPO / "cli-config.yaml.example")
+DOC_CORPUS = (REPO / "apps/docs/content/en/user-guide/configuration.mdx", REPO / "cli-config.yaml.example")
 
 
 def _documented_config() -> dict:
@@ -31,7 +31,7 @@ def _documented_config() -> dict:
 
     for path in DOC_CORPUS:
         text = path.read_text(encoding="utf-8-sig")
-        blocks = re.findall(r"```ya?ml\n(.*?)```", text, re.DOTALL) if path.suffix == ".md" else [text]
+        blocks = re.findall(r"```ya?ml\n(.*?)```", text, re.DOTALL) if path.suffix == ".mdx" else [text]
         for block in blocks:
             try:
                 data = yaml.safe_load(block)
@@ -49,11 +49,19 @@ def test_typos_reported_once_with_suggestion_and_unknown_sections_not_descended(
         "compression": {"model_thresholds": {"gpt-9.1": 1}},  # open mapping, dotted model id accepted
         "auxiliary": {"compression": {"max_concurrency": 2}},  # registered runtime leaf under any task
         "stt": {"prompt": {"ignored_child": 1}},       # a mapping below a scalar runtime leaf is never read
+        # Read at runtime though DEFAULT_CONFIG does not seed them: settings people have, never typos.
+        "skills": {"disabled": ["x"], "platform_disabled": {"telegram": ["y"]}},
+        "moa": {"presets": {"mine": {"fanout": "user_turn", "fanoutt": 1}}, "aggregator": {"provider": "nous"}},
+        "provider_routing": {"sort": "price"},
+        "tts": {"piper": {"use_cuda": True}, "elevenlabs": {"base_url": "https://tts.example"}},
+        "tool_budget": {"mcp_result_size_chars": 1, "mcp_result_size_char": 1},
+        "TELEGRAM_HOME_CHANNEL": "1",                  # a root scalar named like an env var becomes one
         "_internal": {"anything": 1},                  # intentionally non-schema
     }
     findings = collect_unknown_config_keys(raw)
     assert sorted(path for path, _ in findings) == [
-        "display.tool_progress_comand", "modle", "stt.prompt.ignored_child"]
+        "display.tool_progress_comand", "moa.presets.mine.fanoutt", "modle", "stt.prompt.ignored_child",
+        "tool_budget.mcp_result_size_char"]
     assert dict(findings)["modle"] == "model"
     assert dict(findings)["display.tool_progress_comand"] == "display.tool_progress_command"
     assert collect_unknown_config_keys(None) == [] and collect_unknown_config_keys({}) == []

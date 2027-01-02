@@ -900,13 +900,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_discovery_timeout` | `1.5` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_discovery_timeout` | `1.5` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## mcp_single_query_discovery_timeout [#mcp_single_query_discovery_timeout]
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## memory [#memory]
 
@@ -1119,11 +1119,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `secrets.bitwarden.encrypted_cache.max_stale_seconds` | `0` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.override_existing` | `true` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.project_id` | empty |  |  | [Egress credential-injection proxy (iron-proxy)](../user-guide/egress/iron-proxy.md) |
-| `secrets.bitwarden.server_url` | empty |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
+| `secrets.bitwarden.server_url` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.account` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.binary_path` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.binary_path` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.cache_ttl_seconds` | `300` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.enabled` | `false` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.enabled` | `false` |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.env` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.override_existing` | `true` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.service_account_token_env` | `"OP_SERVICE_ACCOUNT_TOKEN"` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
@@ -1349,7 +1349,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `tool_output.max_bytes` | `50000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `tool_output.max_bytes` | `50000` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
 | `tool_output.max_line_length` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_output.max_lines` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
@@ -1403,7 +1403,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `tts.openai.pcm_sample_rate` | `24000` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.openai.voice` | empty |  |  | [Migrate from OpenClaw](../guides/migrate-from-openclaw.md) |
 | `tts.piper.voice` | `"en_US-lessac-medium"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
-| `tts.provider` | `"edge"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.provider` | `"edge"` |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
 | `tts.streaming.min_len` | `20` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.auto_speech_tags` | `false` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.bit_rate` | `128000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -1584,20 +1584,34 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `agent.personalities` | no default |  |  | [Deliverable Mode (Artifacts in Chat)](../user-guide/features/deliverable-mode.md) |
 | `agent.reasoning_effort` | no default |  | `--reasoning` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `allow_all_users` | no default |  |  | [Buzz](../user-guide/messaging/buzz.md) |
 | `always_log_local` | no default |  |  |  |
+| `auxiliary.*.fallback_chain` | no default |  |  |  |
+| `auxiliary.*.max_concurrency` | no default |  |  |  |
 | `browser.cloud_provider` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `browser.use_gateway` | no default |  |  |  |
+| `code_execution.max_tool_calls` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `code_execution.timeout` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `compression.in_place` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `computer_use.backend` | no default |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `custom_providers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `dashboard.kanban` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
+| `dashboard.font` | no default |  |  | [Extending the Dashboard](../user-guide/features/extending-the-dashboard.md) |
 | `dashboard.sessions` | no default |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
+| `dashboard.ssh_isolated_idle_grace_s` | no default |  |  | [Connecting Desktop to Many Hermes Instances](../user-guide/multi-connection-desktop.md) |
+| `delegation.worktree_isolation` | no default |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `display.busy_ack_enabled` | no default | `HERMES_GATEWAY_BUSY_ACK_ENABLED` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `display.busy_text_mode` | no default | `HERMES_GATEWAY_BUSY_TEXT_MODE` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  |  |
+| `display.cleanup_progress` | no default |  |  |  |
+| `display.details_mode` | no default |  |  | [TUI](../user-guide/tui.mdx) |
+| `display.in_app_tips` | no default |  |  | [Built-in Tools Reference](./tools-reference.md) |
+| `display.in_app_tours` | no default |  |  | [Built-in Tools Reference](./tools-reference.md) |
+| `display.mouse_tracking` | no default |  |  | [TUI](../user-guide/tui.mdx) |
+| `display.tool_progress` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `display.tool_progress_overrides` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `fallback_model` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `filter_silence_narration` | no default |  |  |  |
+| `gateway.detached_workers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `group_sessions` | no default |  |  | [Sessions](../user-guide/sessions.mdx) |
 | `group_sessions_per_user` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
 | `image_gen` | no default |  |  | [Tools & Toolsets](../user-guide/features/tools.md) |
@@ -1608,6 +1622,13 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `known_builtin_toolsets` | no default |  |  |  |
 | `known_plugin_toolsets` | no default |  |  |  |
 | `mcp_servers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `moa.aggregator_temperature` | no default |  |  |  |
+| `moa.degraded_reference_policy` | no default |  |  |  |
+| `moa.enabled` | no default |  |  |  |
+| `moa.fanout` | no default |  |  |  |
+| `moa.reference_models` | no default |  |  |  |
+| `moa.reference_temperature` | no default |  |  |  |
+| `moa.reference_timeout` | no default |  |  |  |
 | `model.aliases` | no default |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `model.api_key` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `model.api_mode` | no default |  |  | [CLI Commands Reference](./cli-commands.md) |
@@ -1636,13 +1657,26 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `require_mention` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `reset_triggers` | no default |  |  |  |
 | `signal` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `skills.creation_nudge_interval` | no default |  |  | [Event Hooks](../user-guide/features/hooks.md) |
+| `skills.disabled` | no default |  |  | [Curator](../user-guide/features/curator.md) |
 | `stt.backend` | no default |  |  |  |
 | `stt.cloud_provider` | no default |  |  |  |
+| `stt.elevenlabs.base_url` | no default |  |  |  |
+| `stt.gemini.base_url` | no default |  |  |  |
+| `stt.local.compute_type` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `stt.local.device` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `stt.mistral.context_bias` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `stt.openai.api_key` | no default |  |  |  |
+| `stt.openai.base_url` | no default |  |  |  |
+| `stt.prompt` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.provider` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.use_gateway` | no default |  |  | [WhatsApp Business (Cloud API)](../user-guide/messaging/whatsapp-cloud.md) |
+| `stt.xai.base_url` | no default |  |  |  |
 | `stt_echo_transcripts` | no default |  |  |  |
+| `telemetry.shared_metrics.offer_version` | no default |  |  |  |
 | `terminal.docker_orphan_reaper` | no default | `TERMINAL_DOCKER_ORPHAN_REAPER` |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `terminal.docker_persist_across_processes` | no default | `TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES` |  | [Hermes Docker Setup](../user-guide/docker.md) |
+| `terminal.env_type` | no default |  |  |  |
 | `terminal.lifetime_seconds` | no default | `TERMINAL_LIFETIME_SECONDS` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.sandbox_dir` | no default | `TERMINAL_SANDBOX_DIR` |  |  |
 | `terminal.ssh_host` | no default | `TERMINAL_SSH_HOST` |  |  |
@@ -1651,14 +1685,45 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `terminal.ssh_user` | no default | `TERMINAL_SSH_USER` |  |  |
 | `thread_sessions_per_user` | no default |  |  | [Sessions](../user-guide/sessions.mdx) |
 | `timeouts` | no default |  |  |  |
+| `tool_budget.mcp_result_size_chars` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_gateway_declined_tools` | no default |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
+| `tts.*.speed` | no default |  |  |  |
 | `tts.backend` | no default |  |  |  |
 | `tts.cloud_provider` | no default |  |  |  |
+| `tts.elevenlabs.base_url` | no default |  |  |  |
+| `tts.elevenlabs.streaming_model_id` | no default |  |  |  |
+| `tts.elevenlabs.wss_url` | no default |  |  |  |
+| `tts.gemini.base_url` | no default |  |  | [Hermes Agent with Gemini](../guides/google-gemini.md) |
+| `tts.minimax.base_url` | no default |  |  |  |
+| `tts.minimax.bitrate` | no default |  |  |  |
+| `tts.minimax.emotion` | no default |  |  |  |
+| `tts.minimax.group_id` | no default |  |  |  |
+| `tts.minimax.pitch` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.minimax.region` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.minimax.sample_rate` | no default |  |  |  |
+| `tts.minimax.vol` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.mistral.base_url` | no default |  |  |  |
+| `tts.openai.base_url` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.piper.length_scale` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.piper.noise_scale` | no default |  |  |  |
+| `tts.piper.noise_w_scale` | no default |  |  |  |
+| `tts.piper.normalize_audio` | no default |  |  |  |
+| `tts.piper.speaker_id` | no default |  |  |  |
+| `tts.piper.use_cuda` | no default |  |  |  |
+| `tts.piper.voices_dir` | no default |  |  |  |
+| `tts.piper.volume` | no default |  |  |  |
+| `tts.speed` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tts.use_gateway` | no default |  |  |  |
+| `tts.xai.base_url` | no default |  |  |  |
+| `tts.xai.speech_tags` | no default |  |  |  |
+| `tts.xai.text_normalization` | no default |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `unauthorized_dm_behavior` | no default |  |  | [WhatsApp](../user-guide/messaging/whatsapp.md) |
+| `unauthorized_dm_decline_message` | no default |  |  | [Security](../user-guide/security.md) |
 | `video_gen` | no default |  |  | [CLI Commands Reference](./cli-commands.md) |
 | `video_gen.backend` | no default |  |  |  |
 | `video_gen.cloud_provider` | no default |  |  |  |
 | `video_gen.provider` | no default |  |  | [Video Generation Provider Plugins](../developer-guide/video-gen-provider-plugin.md) |
 | `video_gen.use_gateway` | no default |  |  |  |
 | `web.use_gateway` | no default |  |  |  |
+| `worktree` | no default |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `worktree_sync` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

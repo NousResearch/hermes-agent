@@ -65,23 +65,26 @@ def collect_unknown_config_keys(raw_config: dict | None) -> list[tuple[str, str 
     Values are never echoed.
     """
     from hermes_cli.config import _validate_config_key
+    from hermes_cli.config_runtime_keys import is_runtime_read_section
 
     findings: list[tuple[str, str | None]] = []
     if not isinstance(raw_config, dict):
         return findings
 
-    def _walk(node: dict, prefix: str) -> None:
+    def _walk(node: dict, prefix: str, parents: tuple[str, ...] = ()) -> None:
         for key, value in node.items():
             if not isinstance(key, str) or key.startswith("_"):
                 continue
+            if not prefix and key.isupper() and not isinstance(value, (dict, list)):
+                continue  # ``TELEGRAM_HOME_CHANNEL: ...``: root scalars become env vars (bridge_config_scalars)
             segment = key.replace(".", "\\.")
             path = f"{prefix}.{segment}" if prefix else segment
             is_known, suggestion = _validate_config_key(path)
-            if not is_known:
+            if not is_known and not (isinstance(value, dict) and is_runtime_read_section([*parents, key])):
                 findings.append((path, suggestion))
                 continue
             if isinstance(value, dict):
-                _walk(value, path)
+                _walk(value, path, (*parents, key))
 
     _walk(raw_config, "")
     return findings

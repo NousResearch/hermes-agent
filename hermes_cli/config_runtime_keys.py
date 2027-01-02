@@ -33,7 +33,6 @@ logger = logging.getLogger(__name__)
 # (``display.tool_progress.typo``) is never read. ``*`` is one user-chosen segment (a task, a provider).
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
-    "agent.reasoning_effort": "hermes_constants.py / agent/auxiliary_task_config.py",
     "auxiliary.*.fallback_chain": "agent/auxiliary_client.py (per-task fallback chain)",
     "auxiliary.*.max_concurrency": "agent/auxiliary_client.py (per-task concurrency cap)",
     "code_execution.timeout": "tools/code_execution_tool.py",
@@ -44,15 +43,39 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "display.cleanup_progress": "gateway/run_turn.py",
     "skills.creation_nudge_interval": "agent/agent_init.py",
     "stt.prompt": "tools/transcription_cloud.py / transcription_command.py",
+    "compression.in_place": "agent/compaction/_in_place.py (deprecated)",
+    "dashboard.font": "hermes_cli/web_routers/dashboard_ui.py",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     "display.busy_ack_enabled": "gateway/run.py _DISPLAY_ENV_BRIDGE",
     "display.busy_text_mode": "gateway/run.py _DISPLAY_ENV_BRIDGE",
+    "display.details_mode": "gateway/session_tui_config.py",
+    "display.mouse_tracking": "gateway/session_tui_config.py",
+    "gateway.detached_workers": "gateway/session_detached_workers.py",
+    "stt.mistral.context_bias": "speech/transcription/cloud.py",
+    "tool_budget.mcp_result_size_chars": "tools/results.py",
+    "display.in_app_tips": "tools/tip_tool.py",
+    "display.in_app_tours": "tools/tour_tool.py",
+    "display.tool_progress_overrides": "gateway/display_config.py (deprecated)",
+    **{f"moa.{key}": "hermes_cli/moa_config.py (one unnamed preset, written flat)" for key in (
+        "enabled", "reference_models", "reference_temperature", "reference_timeout", "aggregator_temperature",
+        "fanout", "degraded_reference_policy")},
+    "skills.disabled": "agent/skill_utils.py / hermes_cli/skills_config.py",
+    "telemetry.shared_metrics.offer_version": "hermes_cli/observability/shared_metrics_consent.py (written by the consent prompt)",
+    "terminal.env_type": "hermes_cli/terminal_env.py (deprecated spelling of terminal.backend)",
     **{f"terminal.{key}": "hermes_cli/terminal_env.py TERMINAL_CONFIG_ENV_MAP" for key in (
         "docker_orphan_reaper", "docker_persist_across_processes", "lifetime_seconds", "sandbox_dir",
         "ssh_host", "ssh_key", "ssh_port", "ssh_user")},
     "tts.speed": "tools/tts_tool_openai.py and siblings (global fallback speed)",
     "tts.*.speed": "tools/tts_tool_*.py (per-provider speed)",
-    "tts.openai.base_url": "tools/tts_tool_openai.py",
+    **{f"tts.{key}": "speech/synthesis/ (providers, local, streaming, openai_compatible)" for key in (
+        "elevenlabs.base_url", "elevenlabs.wss_url", "elevenlabs.streaming_model_id", "gemini.base_url",
+        "minimax.base_url", "minimax.bitrate", "minimax.emotion", "minimax.group_id", "minimax.pitch", "minimax.region",
+        "minimax.sample_rate", "minimax.vol", "mistral.base_url", "openai.base_url", "openai.pcm_sample_rate",
+        "piper.length_scale", "piper.noise_scale", "piper.noise_w_scale", "piper.normalize_audio", "piper.speaker_id",
+        "piper.use_cuda", "piper.voices_dir", "piper.volume", "xai.base_url", "xai.speech_tags", "xai.text_normalization")},
+    **{f"stt.{key}": "speech/transcription/ (transcriber, cloud, streaming)" for key in (
+        "elevenlabs.base_url", "gemini.base_url", "local.compute_type", "local.device", "openai.api_key",
+        "openai.base_url", "xai.base_url")},
     "worktree": "cli.py (hermes -w default)",
     "worktree_sync": "hermes_cli/cli_commands_mixin.py",
     "unauthorized_dm_decline_message": "gateway/config.py (top-level form)",
@@ -61,9 +84,15 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
 # Core-owned keys whose value is an open mapping: the path and everything below it is read.
 CORE_RUNTIME_SUBTREES: dict[str, str] = {
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    "agent.reasoning_effort": "hermes_constants.py resolve_reasoning_config() (a level, or an effort/enabled mapping)",
     "agent.personalities": "hermes_cli/personality.py (user-named personalities)",
+    "moa.aggregator": "hermes_cli/moa_config.py (one unnamed preset, written flat)",
+    "display.sections": "gateway/session_tui_config.py (per-section TUI visibility)",
+    "provider_routing": "agent/chat_completion_helpers.py (aggregator routing preferences)",
+    "skills.platform_disabled": "agent/skill_utils.py (per-platform lists)",
     "skills.config": "agent/skill_utils.py (settings SKILL.md frontmatter declares)",
-    "tool_budget": "tools/budget_config.py (legacy spelling of the tool_output section)",
+    "tools.connectors": "tools/connectors/gateway/config.py",
+    "update": "hermes_cli/bundle_migration/ (written and read by the install move)",
 }
 
 
@@ -141,6 +170,14 @@ def plugin_declared_config_keys() -> frozenset[str]:
             else:
                 keys.add(path)
     return frozenset(keys)
+
+
+def is_runtime_read_section(parts: list[str]) -> bool:
+    """True when a MAPPING at ``parts`` holds keys the runtime reads, though ``parts`` itself is no setting: a named
+    MoA preset, or the parent of a registered key. For a walk over a file; ``config set`` writes values, not these."""
+    if parts[:2] == ["moa", "presets"] and len(parts) == 3:
+        return bool(parts[2]) and parts[2] == parts[2].strip()
+    return any(path.split(".")[:len(parts)] == parts for path in CORE_RUNTIME_KEYS)
 
 
 def is_runtime_read_key(parts: list[str]) -> bool:

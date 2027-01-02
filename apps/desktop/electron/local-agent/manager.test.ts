@@ -639,4 +639,15 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(run.seen.record?.borrowed).toBe(builds[1])
     expect((await run.agent.payload())!.root).toBe(path.join(builds[1], 'agent-payload'))
   })
+
+  test('choosing a remote after the agent puts a remote in front again', async () => {
+    publish(OLD)
+    const run = launch()
+    await run.install()
+    run.agent.primaryChosen('local')
+    run.agent.primaryChosen('home')
+    expect(launch().seen.record).toMatchObject({ fallback: 'home', chosen: ['default', 'lastUsed'] })
+    await run.agent.act('remove')
+    expect(run.host.removed).toHaveBeenCalledWith('home')
+  })
 })

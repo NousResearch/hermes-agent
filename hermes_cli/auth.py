@@ -1375,14 +1375,13 @@ def _refuse_env_adoption_if_config_corrupt() -> None:
     try:
         from hermes_cli.config_read_errors import get_active_config_parse_failure
         err = get_active_config_parse_failure()
-        if not err:
-            return
-        path = get_config_path()
-    except Exception as e:
-        logger.debug("Could not probe config parse-failure state: %s", e)
+    except Exception as e:  # not knowing is no reason to spend money: refuse
+        logger.warning("Could not probe config parse-failure state: %s", e, exc_info=True)
+        err = f"its state could not be checked: {e}"
+    if not err:
         return
     raise AuthError(
-        f"config.yaml at {path} is corrupt ({err}) — refusing to auto-select "
+        f"config.yaml at {get_config_path()} is corrupt ({err}) — refusing to auto-select "
         f"an inference provider from environment keys. Fix the YAML (a backup "
         f"was saved next to it) or run hermes setup.",
         code="corrupt_config")

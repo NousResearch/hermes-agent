@@ -375,7 +375,7 @@ When you upgrade to a version of Hermes that has opt-in plugins (config schema v
 
 ## Available hooks
 
-Plugins can register the 51 lifecycle events currently accepted by `hermes_cli.plugins.VALID_HOOKS`. The **[Event Hooks catalog](./hooks.md#shipped-plugin-hook-catalog)** is canonical for exact timing, return handling, payload fields, and privacy notes. Python SDK plugins subscribe with `@plugin.on(...)`; the [hook targets](../../developer-guide/plugins/sdk/hooks.md) name the event behind each one.
+Plugins can register the 52 lifecycle events currently accepted by `hermes_cli.plugins.VALID_HOOKS`. The **[Event Hooks catalog](./hooks.md#shipped-plugin-hook-catalog)** is canonical for exact timing, return handling, payload fields, and privacy notes. Python SDK plugins subscribe with `@plugin.on(...)`; the [hook targets](../../developer-guide/plugins/sdk/hooks.md) name the event behind each one.
 
 | Descriptive category | Shipped hooks |
 |---|---|

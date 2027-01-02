@@ -7,6 +7,9 @@ from typing import Any, Optional
 
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
 
+from hermes_cli.kanban_db_notify import notify_task_created
+
+
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,
     created_at: int,
@@ -116,6 +119,8 @@ def decompose_triage_task(
     # ONE txn so the fan-out is atomic; helpers that open their own write_txn
     # (create_task, link_tasks, add_comment) must not be called in here.
     now = int(time.time())
+    child_ids: list[str] = []
+    child_assignees: list[Optional[str]] = []
     with write_txn(conn):
         root_row = conn.execute(
             "SELECT id, status, tenant, workspace_kind, workspace_path "
@@ -130,10 +135,10 @@ def decompose_triage_task(
             (task_id,),
         ).fetchone():
             return None
-        child_ids = [
-            _insert_decomposed_child(conn, task_id, root_row, child, author, now)
-            for child in children
-        ]
+        for child in children:
+            cid, cassignee = _insert_decomposed_child(conn, task_id, root_row, child, author, now)
+            child_ids.append(cid)
+            child_assignees.append(cassignee)
         # Sibling edges within the decomposed graph.
         for idx, child in enumerate(children):
             for p_idx in child.get("parents") or []:
@@ -164,8 +169,10 @@ def decompose_triage_task(
         _append_event(
             conn, task_id, "decomposed", {"child_ids": child_ids, "root_assignee": root_assignee},
         )
-    # Outside the txn (own IMMEDIATE txn). ``auto_promote=False`` leaves the
-    # children in ``todo`` for manual-review-first workflows.
+    # Outside the txn: own IMMEDIATE txn each (``auto_promote=False`` leaves the
+    # children in ``todo`` for manual-review-first workflows).
+    for cid, cassignee in zip(child_ids, child_assignees):
+        notify_task_created(conn, cid, cassignee)
     if auto_promote:
         recompute_ready(conn)
     return child_ids
@@ -174,7 +181,7 @@ def decompose_triage_task(
 def _insert_decomposed_child(
     conn: sqlite3.Connection, root_id: str, root_row: sqlite3.Row, child: dict,
     author: Optional[str], now: int,
-) -> str:
+) -> tuple[str, Optional[str]]:
     """Insert one decomposed child as ``todo`` (linked under the root later so
     the dispatcher only ever sees a coherent graph); returns its id.
 
@@ -201,6 +208,7 @@ def _insert_decomposed_child(
         child_ws_path = None
     new_id = _new_task_id()
     body = child.get("body")
+    child_assignee = _canonical_assignee(child.get("assignee"))
     conn.execute(
         "INSERT INTO tasks "
         "(id, title, body, assignee, status, workspace_kind, "
@@ -208,7 +216,7 @@ def _insert_decomposed_child(
         "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
         (
             new_id, child["title"].strip(), body if isinstance(body, str) else None,
-            _canonical_assignee(child.get("assignee")), child_ws_kind, child_ws_path,
+            child_assignee, child_ws_kind, child_ws_path,
             root_row["tenant"], now, (author or "decomposer"),
         ),
     )
@@ -216,4 +224,4 @@ def _insert_decomposed_child(
         conn, new_id, "created", {"by": author or "decomposer", "from_decompose_of": root_id},
     )
     inherit_creator_origin(conn, new_id, root_id, created_at=now)
-    return new_id
+    return new_id, child_assignee

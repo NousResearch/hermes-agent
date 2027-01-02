@@ -2,7 +2,8 @@
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
 late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
-``kanban_db.<name>`` keeps working.
+``kanban_db.<name>`` keeps working. The post-commit lifecycle observer
+notifiers (``notify_task_created`` / ``notify_task_updated``) live here too.
 """
 
 from __future__ import annotations
@@ -500,6 +501,52 @@ def rewind_notify_cursor(
     with _kb.write_txn(conn):
         cur = _cas_cursor(conn, _sub_key(task_id, platform, chat_id, thread_id), old_cursor, claimed_cursor)
     return cur.rowcount > 0
+
+
+def notify_task_created(
+    conn: sqlite3.Connection, task_id: str, assignee: Optional[str], *,
+    board: Optional[str] = None,
+) -> None:
+    """``on_kanban_task_created`` AFTER the outermost commit of the INSERT.
+
+    Callers that compose creation under an outer transaction (``create_swarm``,
+    ``decompose_triage_task``) fire only once that outer transaction commits.
+    Payload is identifiers only: no status, title, or body.
+    """
+    if conn.in_transaction or not _kb._kanban_observer_consumed("on_kanban_task_created"):
+        return
+    try:
+        _kb._fire_kanban_lifecycle_hook(
+            "on_kanban_task_created", task_id,
+            board=_kb._slug_or_default(board) if board else _kb.get_current_board(),
+            assignee=assignee, run_id=None,
+        )
+    except Exception as exc:  # health: allow BLE001 -- _fire_kanban_lifecycle_hook isolates the
+        # observer, but board resolution runs before it and can raise (ValueError /
+        # unreadable board state): a broken observer must never break task creation
+        _kb._log.debug("kanban task created hook failed: %s", exc)
+
+
+def notify_task_updated(
+    conn: sqlite3.Connection, task_id: str, changed_fields: Iterable[str], *,
+    board: Optional[str] = None,
+) -> None:
+    """``on_kanban_task_updated`` AFTER a non-lifecycle task mutation commits
+    (also for direct-SQL surfaces like dashboard field editors).
+    ``changed_fields`` carries field NAMES only, never values."""
+    if not _kb._kanban_observer_consumed("on_kanban_task_updated"):
+        return
+    try:
+        row = conn.execute(
+            "SELECT assignee, current_run_id FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        _kb._fire_kanban_lifecycle_hook(
+            "on_kanban_task_updated", task_id, board=board or _kb.get_current_board(),
+            assignee=row["assignee"] if row else None,
+            run_id=row["current_run_id"] if row else None, changed_fields=list(changed_fields),
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        _kb._log.debug("kanban task updated hook failed: %s", exc)
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

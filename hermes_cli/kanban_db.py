@@ -213,28 +213,6 @@ def _fire_worker_spawned_hook(
         _log.debug("kanban worker spawned hook failed: %s", exc)
 
 
-def notify_task_updated(
-    conn: sqlite3.Connection, task_id: str, changed_fields: Iterable[str], *,
-    board: Optional[str] = None,
-) -> None:
-    """``on_kanban_task_updated`` AFTER a non-lifecycle task mutation commits
-    (also for direct-SQL surfaces like dashboard field editors).
-    ``changed_fields`` carries field NAMES only, never values."""
-    if not _kanban_observer_consumed("on_kanban_task_updated"):
-        return
-    try:
-        row = conn.execute(
-            "SELECT assignee, current_run_id FROM tasks WHERE id = ?", (task_id,),
-        ).fetchone()
-        _fire_kanban_lifecycle_hook(
-            "on_kanban_task_updated", task_id, board=board or get_current_board(),
-            assignee=row["assignee"] if row else None,
-            run_id=row["current_run_id"] if row else None, changed_fields=list(changed_fields),
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        _log.debug("kanban task updated hook failed: %s", exc)
-
-
 # DispatchResult counters whose non-zero value means the tick did something.
 _TICK_ACTIVITY_FIELDS = (
     "spawned", "reclaimed", "promoted", "reconciled_orphans", "reaped_terminal_workers", "crashed", "stale",
@@ -1283,6 +1261,9 @@ def create_task(
                 # ACK-edge: the originating channel hears a child BLOCK, not just the fan-in.
                 inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
+            # No-op while an outer transaction is still open (savepoint); the
+            # composing caller fires after its own commit.
+            _notify_task_created(conn, task_id, assignee, board=board)
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 1:
@@ -1428,7 +1409,7 @@ def assign_task(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) 
             conn, task_id, "assigned", {"assignee": profile, "from": row["assignee"]},
         )
     # Observer fires AFTER commit so subscribers see durable state.
-    notify_task_updated(conn, task_id, ("assignee",))
+    _notify_task_updated(conn, task_id, ("assignee",))
     return True
 
 
@@ -1461,7 +1442,7 @@ def _set_task_override(
             raise RuntimeError(f"{archived_msg} on archived task {task_id}")
         conn.execute(sql, (*params, task_id))
         _append_event(conn, task_id, event_kind, payload)
-    notify_task_updated(conn, task_id, changed_fields)
+    _notify_task_updated(conn, task_id, changed_fields)
     return True
 
 
@@ -3070,7 +3051,7 @@ def edit_task(
                 },
                 run_id=run_id,
             )
-    notify_task_updated(conn, task_id, changed_fields, board=board)
+    _notify_task_updated(conn, task_id, changed_fields, board=board)
     return True
 
 
@@ -4055,6 +4036,10 @@ from hermes_cli.kanban_db_workspace import (
     _managed_scratch_path_info,
     _scratch_workspace,
     add_workspace_waits, refuse_busy_workspace_claim,
+)
+from hermes_cli.kanban_db_notify import (
+    notify_task_created as _notify_task_created,
+    notify_task_updated as _notify_task_updated,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_worker_log import read_worker_log

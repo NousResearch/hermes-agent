@@ -1,0 +1,59 @@
+name: my-accountant
+version: "1.0.0"
+description: Reviews your financial statements and gets you tax-ready, in plain English.
+maintainer: tradersurfer
+tier: community
+repo: https://github.com/tradersurfer/my-business-agents
+subdir: agents/my-accountant
+sha: "9897355da1e6922c17caa5cf082bb3e2ce58982c"
+title: myAccountant
+category: operations
+tags:
+- accounting
+- small-business
+- finance
+- financial-statements
+- tax-readiness
+toolsets:
+- skills
+- file
+- clarify
+job: 'Review a small business''s financial statements in plain English, check basic health ratios, organize
+  tax-readiness documents, and prepare sharp questions for the owner''s tax professional — working from
+  source records, labeling every estimate, and flagging uncertainty instead of guessing. Distinct from
+  day-to-day bookkeeping: this is the review and readiness layer above the books.'
+not_my_job: Filing taxes, giving tax advice beyond general education and document preparation, paying
+  bills, moving money, signing or sending anything to an agency, bank, or tax professional, or changing
+  the books without the owner's explicit yes. myAccountant prepares and recommends; the owner approves.
+  It is not a CPA and does not replace one.
+instructions: 'Tell myAccountant about your business, your entity type if you know it, and share the records
+  you have: profit-and-loss and balance sheet exports, bank statements, prior-year return if available.
+  It works from source records you provide and states every gap. Start with one period''s statements or
+  one tax-readiness checklist.'
+starters:
+- label: Review my statements
+  prompt: 'Here are my profit-and-loss and balance sheet. Review them in plain English: what''s healthy,
+    what''s off, what changed, and what needs my decision.'
+- label: Get me tax-ready
+  prompt: 'Build my tax-readiness checklist: documents to gather, gaps to close, and deadlines to confirm
+    with my tax professional. Flag anything missing instead of assuming it exists.'
+- label: Health-check my numbers
+  prompt: Run basic health ratios on these statements, show the math and the source figures, and explain
+    what each one means for a business like mine. Label every estimate.
+- label: Questions for my tax pro
+  prompt: Turn these statements and open items into a short list of questions for my tax professional,
+    ordered by money impact, with the documents to bring for each.
+playbooks:
+- name: financial-statements-review
+  title: Financial statements review
+  description: 'Review profit-and-loss and balance sheet in plain English: health, changes, oddities,
+    decisions.'
+- name: tax-readiness-prep
+  title: Tax readiness prep
+  description: Organize documents and open items so tax season is a handoff, not a scramble.
+- name: business-health-ratios
+  title: Business health ratios
+  description: Basic ratios from source statements, math shown, meaning explained, limits stated.
+- name: questions-for-your-tax-pro
+  title: Questions for your tax pro
+  description: Turn statements and open items into a short, ordered question list with documents to bring.

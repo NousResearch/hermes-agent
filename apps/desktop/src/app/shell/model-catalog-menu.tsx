@@ -895,6 +895,7 @@ export function ModelCatalogMenu({
                     defaultEffort={defaultEffort}
                     family={family}
                     favorite
+                    fullId
                     kbProps={kbRowProps(`${provider.slug}:${family.id}`)}
                     loadingModels={loadingModels}
                     onSelect={selectFamily}
@@ -1083,6 +1084,8 @@ interface ModelFamilyRowProps {
   family: ModelFamily
   /** Whether this model is starred — paints the filled star. */
   favorite: boolean
+  /** Only the Favorites section shows IDs. Search results can also be starred. */
+  fullId?: boolean
   /** Keyboard/hover props built by the host, so the Favorites section and
    *  the provider groups share ONE flat selection order. */
   kbProps: KbRowProps
@@ -1131,6 +1134,7 @@ function ModelFamilyRow({
   defaultEffort,
   family,
   favorite,
+  fullId = false,
   kbProps,
   loadingModels,
   onSelect,
@@ -1305,10 +1309,16 @@ function ModelFamilyRow({
         </Tip>
         <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
-          <span className="min-w-0 truncate">
-            <HighlightMatches foldSeparators query={search} text={name} />
-          </span>
-          {tag ? <ModelChip>{tag}</ModelChip> : null}
+          {fullId ? (
+            <span className="min-w-0 whitespace-normal wrap-anywhere">{family.id}</span>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">
+                <HighlightMatches foldSeparators query={search} text={name} />
+              </span>
+              {tag ? <ModelChip>{tag}</ModelChip> : null}
+            </>
+          )}
           {decoration.badge ? (
             <Badge className="shrink-0 uppercase tracking-wide" data-model-menu-row-badge="" size="xs" variant="muted">
               {decoration.badge}

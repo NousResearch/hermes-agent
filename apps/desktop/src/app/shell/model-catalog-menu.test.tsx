@@ -807,7 +807,8 @@ describe('the catalog owns favorite models', () => {
 
     renderMenu()
 
-    await screen.findByText(/Gemini 2\.5/i)
+    // Favorites paint the full model id, not the prettified provider-group name.
+    await screen.findByText('gemini-2.5-flash')
 
     const label = screen.getByText('Favorites')
     const googleHeading = screen.getByText('Google')
@@ -852,13 +853,13 @@ describe('the catalog owns favorite models', () => {
 
     await screen.findByText('Favorites')
 
-    const rows = screen.getAllByText(/Gemini (3\.1|2\.5)/).map(node => node.textContent)
+    const rows = screen.getAllByText(/gemini-(3\.1|2\.5)/).map(node => node.textContent)
 
     // One label per provider, never one per row, and each provider's
     // favorites sit together under it.
     expect(screen.getAllByText('Google')).toHaveLength(1)
     expect(screen.getAllByText('OpenRouter')).toHaveLength(1)
-    expect(rows).toEqual(['Gemini 3.1 Pro', 'Gemini 2.5', 'Gemini 3.1 Pro'])
+    expect(rows).toEqual(['gemini-3.1-pro', 'gemini-2.5-flash', 'gemini-3.1-pro'])
   })
 
   it('does not label the provider when every favorite shares one', async () => {
@@ -872,6 +873,21 @@ describe('the catalog owns favorite models', () => {
     expect(screen.getAllByText('Google')).toHaveLength(1)
   })
 
+  it('keeps the full favorite id and the ordinary label free of native tooltips', async () => {
+    const id = 'example/a-very-long-model-identifier-with-a-distinct-revision-2026-10-02'
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ models: [id, 'gemini-3.1-pro'], name: 'Google', slug: 'google' }]
+    })
+    toggleFavoriteModel('google', id)
+    renderMenu()
+
+    const label = await screen.findByText(id)
+
+    expect(label.closest('[title]')).toBeNull()
+    expect(screen.getByText('Gemini 3.1 Pro').closest('[title]')).toBeNull()
+  })
+
   it('does not also list a favorite under its provider', async () => {
     toggleFavoriteModel('google', 'gemini-2.5-flash')
 
@@ -879,8 +895,11 @@ describe('the catalog owns favorite models', () => {
 
     await screen.findByText('Favorites')
 
-    // Listed once, under Favorites — not also down in Google's group.
-    expect(screen.getAllByText(/Gemini 2\.5/i)).toHaveLength(1)
+    // Listed once, under Favorites — not also down in Google's group. The
+    // Favorites row shows the full id; the provider group would have shown
+    // the pretty "Gemini 2.5" name, so neither string can appear twice.
+    expect(screen.getAllByText('gemini-2.5-flash')).toHaveLength(1)
+    expect(screen.queryByText('Gemini 2.5')).toBeNull()
   })
 
   it('keeps a favorite whose provider is not connected without painting an empty section', async () => {
@@ -901,7 +920,7 @@ describe('the catalog owns favorite models', () => {
     renderMenu()
 
     await screen.findByText('Favorites')
-    expect(screen.getAllByText(/Gemini 2\.5/i)).toHaveLength(1)
+    expect(screen.getAllByText('gemini-2.5-flash')).toHaveLength(1)
   })
 
   it('folds the section away while searching and lists the match in its provider place', async () => {
@@ -913,7 +932,8 @@ describe('the catalog owns favorite models', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: 'gemini-2.5' } })
 
     // A query means "show me every match": the section folds and the match
-    // paints in its provider's place. Still exactly once, still starred.
+    // paints in its provider's place (pretty name again). Still exactly once,
+    // still starred.
     await vi.waitFor(() => {
       expect(screen.queryByText('Favorites')).toBeNull()
     })
@@ -928,15 +948,18 @@ describe('the catalog owns favorite models', () => {
   it('the star, shift-click and Shift+Enter toggle a favorite without selecting or closing', async () => {
     const select = renderMenu()
     const key = favoriteModelKey('google', 'gemini-2.5-flash')
-    const row = () => screen.getByText('Gemini 2.5').closest('[role="menuitem"]')!
-    const star = () => row().querySelector('button[aria-pressed]')!
+    // Under the provider group the pretty name paints; after starring the
+    // Favorites row shows the full model id instead.
+    const groupRow = () => screen.getByText('Gemini 2.5').closest('[role="menuitem"]')!
+    const favoriteRow = () => screen.getByText('gemini-2.5-flash').closest('[role="menuitem"]')!
+    const star = (row: Element) => row.querySelector('button[aria-pressed]')!
 
     await screen.findByText('Gemini 2.5')
-    fireEvent.click(star())
+    fireEvent.click(star(groupRow()))
     expect($favoriteModels.get()).toEqual([key])
     await screen.findByText('Favorites')
 
-    fireEvent.click(row(), { shiftKey: true })
+    fireEvent.click(favoriteRow(), { shiftKey: true })
     expect($favoriteModels.get()).toEqual([])
 
     const search = screen.getByRole('textbox', { name: 'Search models' })

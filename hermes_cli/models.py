@@ -8,7 +8,6 @@ Origin module; cohesive clusters live in siblings and are re-imported here so
 
 from __future__ import annotations
 
-import contextvars
 import copy
 import gzip
 import json
@@ -16,7 +15,6 @@ import logging
 import os
 import re
 import sys
-import threading
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -27,7 +25,7 @@ from typing import Any, NamedTuple, Optional
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.catalog_reach import catalog_request
-from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
+from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route, start_background_cache_refresh
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -1758,10 +1756,6 @@ _PROVIDER_MODELS_STALE_SERVE_MAX = 7 * 24 * 3600  # 7d
 # serve it through the stale window.
 _PROVIDER_MODELS_FALLBACK_TTL = 60
 
-# Cache keys with a background SWR refresh in flight — dedupes concurrent refreshes.
-_swr_refresh_inflight: set = set()
-_swr_refresh_lock = threading.Lock()
-
 
 def _ollama_native_probe_reachable() -> bool:
     """Whether the configured local Ollama root answered the native ``/api/tags`` probe (an empty
@@ -1777,15 +1771,6 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
     ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
     :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home (its own disk cache and credentials), so
-    # one profile's refresh never suppresses another's. Unscoped keeps the bare key (tests inspect it).
-    from hermes_constants import get_hermes_home_override, hermes_home_key
-    inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
-    with _swr_refresh_lock:
-        if inflight_key in _swr_refresh_inflight:
-            return
-        _swr_refresh_inflight.add(inflight_key)
-
     def _default_refresh():
         fp, route = _credential_fingerprint(cache_key), discovery_route(cache_key)  # before the fetch: a change must refetch
         drop_outdated_catalog_memo(cache_key, _load_provider_models_cache().get(cache_key), fp)
@@ -1804,13 +1789,8 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
                 _store_cache_entry(cache_key, entry)
         except Exception:
             logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)
-        finally:
-            with _swr_refresh_lock:
-                _swr_refresh_inflight.discard(inflight_key)
 
-    # copy_context: the refresh must read the calling profile's credentials and write ITS disk cache.
-    ctx = contextvars.copy_context()
-    threading.Thread(target=lambda: ctx.run(_refresh), daemon=True, name=f"model-cache-swr-{cache_key}").start()
+    start_background_cache_refresh(cache_key, _refresh)
 
 
 def _provider_models_cache_path() -> Path:

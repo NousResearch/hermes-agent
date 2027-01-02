@@ -1,5 +1,9 @@
 """Tests for Telegram model picker thread fallback."""
 
+import asyncio
+import json
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -88,6 +92,98 @@ def plain_keyboards(monkeypatch):
     monkeypatch.setattr(tg, "InlineKeyboardButton",
                         lambda text, callback_data=None, **_: SimpleNamespace(text=text, callback_data=callback_data))
     monkeypatch.setattr(tg, "InlineKeyboardMarkup", lambda rows: SimpleNamespace(inline_keyboard=rows))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age,cached,initial", [
+    # Same-account discoveries stay visible while stale, up to the seven-day limit.
+    (7200, ["gpt-6-sol"], ["gpt-6-sol"]),
+    (7200, ["gpt-6.2-sol", "gpt-6-sol"], ["gpt-6.2-sol", "gpt-6-sol"]),
+    (7 * 24 * 3600, ["gpt-6.2-sol", "gpt-6-sol"], ["gpt-6-sol"]),
+])
+@pytest.mark.parametrize("live_models", [["gpt-6.2-sol", "gpt-6-sol"], []])
+@pytest.mark.parametrize("multiplex", [False, True], ids=["standalone", "multiplex"])
+async def test_codex_provider_tap_uses_verified_catalog_on_the_same_picker(
+    plain_keyboards, tmp_path, monkeypatch, age, cached, initial, live_models, multiplex,
+):
+    from gateway import run as gateway_run
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.session import SessionSource
+    from hermes_cli import model_switch_providers, models, models_cache_lock
+    from hermes_constants import get_hermes_home
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr(model_switch_providers, "_overlay_has_creds", lambda _b, _pid, slug, _cfg: slug == "openai-codex")
+    profile_home = tmp_path / "profiles" / "named" if multiplex else tmp_path
+    profile_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(models, "_credential_fingerprint",
+                        lambda _: "test-account" if get_hermes_home() == profile_home else "other-account")
+    (profile_home / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "openai-codex", "default": "gpt-6-sol"},
+    }), encoding="utf-8")
+    with gateway_run._profile_runtime_scope(profile_home):
+        models._store_cache_entry("openai-codex", models._cache_entry(
+            "test-account", cached, time.time() - age))
+
+    refresh_started = threading.Event()
+    finish_refresh = threading.Event()
+
+    def fetch_catalog(provider, *, force_refresh=False):
+        if provider != "openai-codex" or get_hermes_home() != profile_home:
+            return []
+        refresh_started.set()
+        return live_models if finish_refresh.wait(10) else []
+
+    monkeypatch.setattr(models, "provider_model_ids", fetch_catalog)
+
+    # Release the catalog only once the tap finds the in-flight refresh in its own scope.
+    wait = models_cache_lock.wait_for_provider_models_refresh
+
+    def wait_on_tap(slug, *, timeout):
+        if not wait(slug, timeout=0):
+            finish_refresh.set()
+        return wait(slug, timeout=timeout)
+
+    monkeypatch.setattr(models_cache_lock, "wait_for_provider_models_refresh", wait_on_tap)
+
+    adapter = _make_adapter()
+    adapter._bot.send_message.return_value = SimpleNamespace(message_id=42)
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.adapters = {} if multiplex else {Platform.TELEGRAM: adapter}
+    runner.config = SimpleNamespace(multiplex_profiles=multiplex)
+    runner._profile_adapters = {"named": {Platform.TELEGRAM: adapter}} if multiplex else {}
+    runner._resolve_profile_home_for_source = lambda _: profile_home
+    runner._session_model_overrides = {}
+    runner._running_agents = {}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm",
+                           profile="named" if multiplex else "default")
+    event = MessageEvent(text="/model", message_type=MessageType.TEXT, source=source)
+    query = AsyncMock()
+    query.message = SimpleNamespace(chat_id=12345, message_id=42)
+    try:
+        # Native message admission binds the home even on a standalone gateway. The tap runs later.
+        with gateway_run._profile_runtime_scope(profile_home):
+            assert await runner._handle_model_command(event) is None
+        assert await asyncio.to_thread(refresh_started.wait, 5)
+        state = adapter._model_picker_state["12345"]
+        codex = next(row for row in state["providers"] if row["slug"] == "openai-codex")
+        assert codex["models"] == initial
+        await adapter._handle_model_picker_callback(query, "mp:openai-codex", "12345")
+        assert finish_refresh.is_set(), "the tap missed the pending catalog refresh"
+    finally:
+        finish_refresh.set()
+        with gateway_run._profile_runtime_scope(profile_home):
+            assert await asyncio.to_thread(wait, "openai-codex", timeout=5)
+
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    model_buttons = [button for button in _keyboard_buttons(markup) if button.callback_data.startswith("mm:")]
+    expected = live_models or initial
+    assert [button.text for button in model_buttons] == expected
+    assert [state["model_list"][int(button.callback_data[3:])] for button in model_buttons] == expected
+    adapter._bot.send_message.assert_awaited_once()
 
 
 def test_provider_keyboard_keeps_a_provider_whose_config_key_has_uppercase(plain_keyboards):

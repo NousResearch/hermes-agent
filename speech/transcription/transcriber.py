@@ -31,7 +31,7 @@ from speech.transcription.settings import (
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
 from speech.transcription.languages import single_language
 from speech.transcription.audio import (
-    _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
+    _convert_caf_to_wav, _is_digital_silence, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
     _validate_audio_file, _validate_audio_source_file)
 from speech.transcription.chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
 from speech.transcription.local import (
@@ -553,6 +553,10 @@ def _transcribe_prepared_audio(
             file_path = converted
         # Best-effort pre-upload silence trim for built-in cloud providers.
         if provider in CLOUD_STT_PROVIDERS:
+            # Nothing was recorded, and Whisper answers that with "you": give the empty answer noise gets.
+            if _is_digital_silence(file_path):
+                logger.info("%s is completely silent; not uploaded", Path(file_path).name)
+                return _ok_result("", provider)
             trimmed = _trim_silence_for_cloud_stt(file_path, stt_config)
             if trimmed:
                 file_path = trimmed

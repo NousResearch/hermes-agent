@@ -571,7 +571,9 @@ child of the gateway process) cannot survive its own fleet restart: the gateway 
 `SIGUSR1` and systemd's `KillMode=mixed` then kills everything left in the cgroup, updater
 included. `hermes update --no-gateway-restart` runs the full pipeline (pull, dependencies,
 Node workspaces, web UI, maintenance) and skips only the restart and fleet verification; on Linux
-and macOS it also skips the pause before the checkout changes, so nothing is stopped. The
+and macOS it also skips the pause before the checkout changes, so nothing is stopped. On
+Windows, running gateways are still paused to release file locks and started again, but a
+gateway that was already stopped stays stopped. The
 pending-restart marker is kept, so the next CLI start warns and the next normal `hermes update`
 (or `hermes gateway restart`) catches the fleet up. Pair it with a separate restart step, for
 example a timer 10–15 minutes after the update job. The receipt records the deferral; a stale

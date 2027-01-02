@@ -262,7 +262,7 @@ def test_an_exception_before_the_apply_names_its_exit_through_the_command_bounda
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan",
                         lambda args: update_receipt.begin_update_receipt())
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda args: None)
-    monkeypatch.setattr(main, "_pause_windows_gateways_for_update", boom if site == "pause" else lambda: None)
+    monkeypatch.setattr(main, "_pause_windows_gateways_for_update", boom if site == "pause" else lambda **_: None)
     monkeypatch.setattr(main, "_desktop_packaged_executable", lambda d: None)
     monkeypatch.setattr(main, "_desktop_dist_exists", lambda d: False)
     monkeypatch.setattr(main, "_installed_desktop_apps", list)
@@ -392,7 +392,7 @@ def test_a_failed_fetch_stays_the_stop_reason_when_the_paused_gateways_do_not_co
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan",
                         lambda args: update_receipt.begin_update_receipt())
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda args: None)
-    monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: {"resume_needed": True})
+    monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda **_: {"resume_needed": True})
     monkeypatch.setattr(main, "_resume_windows_gateways_after_update", relaunch_fails)
     monkeypatch.setattr(main, "_desktop_packaged_executable", lambda d: None)
     monkeypatch.setattr(main, "_desktop_dist_exists", lambda d: False)

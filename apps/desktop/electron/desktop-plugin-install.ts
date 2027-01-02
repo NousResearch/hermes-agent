@@ -802,7 +802,7 @@ export async function installDesktopPluginFromGit(
 
             await writeDesktopHalfMarker(staged, {
               package: pluginName,
-              repo: gitUrl,
+              repo: subdir ? `${gitUrl}#${subdir}` : gitUrl,
               sha: head ?? (gitBin ? await headSha(gitBin, cloneRoot) : undefined),
               ...(catalogName ? { catalogName } : {}),
               ...(await packageVersion(pluginRoot)),

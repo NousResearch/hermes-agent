@@ -217,6 +217,7 @@ def update_plugin(
                     "tier": catalog_entry.tier,
                     "pin": catalog_entry.sha,
                     "sha": revision,
+                    **({"subdir": catalog_entry.subdir} if catalog_entry.subdir else {}),
                 }
                 record.update(
                     catalog=catalog_record,

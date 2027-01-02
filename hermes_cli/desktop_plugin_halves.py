@@ -74,20 +74,59 @@ def _list_dirs(folder: Path, *, follow_links: bool = False) -> list[str]:
     return names
 
 
+def _repo_with_subdir(repo: str, subdir: object) -> str:
+    cleaned = subdir.strip("/") if isinstance(subdir, str) else ""
+    return f"{repo}#{cleaned}" if cleaned and "#" not in repo else repo
+
+
+def _repo_base_key(url: str) -> str:
+    base = url.split("#", 1)[0].strip().rstrip("/").removesuffix(".git")
+    return base.lower() if base.lower().startswith("https://github.com/") else base
+
+
+def _install_metadata_origin(package_dir: Path) -> dict:
+    """Installer-owned provenance from ``plugins/.install-metadata.json`` for *package_dir*, if any."""
+    try:
+        metadata = json.loads((package_dir.parent / ".install-metadata.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    record = metadata.get(package_dir.name) if isinstance(metadata, dict) else None
+    if not isinstance(record, dict):
+        return {}
+    source = record.get("source")
+    revision = record.get("revision")
+    catalog = record.get("catalog")
+    catalog_name = catalog.get("name") if isinstance(catalog, dict) else record.get("catalog_name")
+    origin = {
+        "catalogName": catalog_name if isinstance(catalog_name, str) and catalog_name else None,
+        "repo": source if isinstance(source, str) and source else None,
+        "sha": revision if isinstance(revision, str) and revision else None,
+    }
+    return {key: value for key, value in origin.items() if value is not None}
+
+
 def _package_origin(package_dir: Path) -> dict:
-    """Where the package came from (catalog sidecar first, then the git remote), for "Install here"."""
+    """Where the package came from (catalog sidecar, git remote, or install metadata), for "Install here"."""
     try:
         sidecar = json.loads((package_dir / ".hermes-catalog.json").read_text(encoding="utf-8-sig"))
         if sidecar.get("repo"):
-            origin = {"catalogName": sidecar.get("catalog_name"), "repo": sidecar["repo"], "sha": sidecar.get("sha")}
+            repo = _repo_with_subdir(sidecar["repo"], sidecar.get("subdir"))
+            if "#" not in repo:
+                meta_repo = _install_metadata_origin(package_dir).get("repo")
+                if meta_repo and "#" in meta_repo and _repo_base_key(meta_repo) == _repo_base_key(repo):
+                    repo = meta_repo
+            origin = {"catalogName": sidecar.get("catalog_name"), "repo": repo, "sha": sidecar.get("sha")}
             return {key: value for key, value in origin.items() if value is not None}
     except (OSError, ValueError, AttributeError):
         pass
     try:
         match = _GIT_ORIGIN.search((package_dir / ".git" / "config").read_text(encoding="utf-8-sig"))
     except OSError:
-        return {}
-    return {"repo": match.group(1)} if match else {}
+        match = None
+    if match:
+        return {"repo": match.group(1)}
+    meta = _install_metadata_origin(package_dir)
+    return meta if meta.get("repo") else {}
 
 
 def _package_version(package_dir: Path) -> dict:
@@ -363,7 +402,12 @@ def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[s
         or not _copy_holds(Path(marker["source"]), target, skip, plain=plain)
     ):
         return False
-    if existing["sourceMtimeMs"] == -1:
+    if (
+        existing["sourceMtimeMs"] == -1
+        or existing.get("repo") != marker.get("repo")
+        or existing.get("sha") != marker.get("sha")
+        or existing.get("catalogName") != marker.get("catalogName")
+    ):
         try:
             _write_marker(target, marker)
         except OSError as exc:

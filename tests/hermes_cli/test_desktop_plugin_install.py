@@ -95,6 +95,26 @@ def test_package_lands_its_desktop_half_under_the_agent_name_with_a_marker(home,
     assert marker["sourceMtimeMs"] > 0
 
 
+def test_monorepo_subdir_package_preserves_subdir_in_package_marker(home, repo, monkeypatch):
+    sha = _commit(repo, {"packages/subpkg/plugin.yaml": "name: subpkg\nversion: 2.1.0\n",
+                         "packages/subpkg/__init__.py": "",
+                         "packages/subpkg/desktop/plugin.js": "export default { id: 'subpkg' }\n"})
+    from hermes_cli import plugins_cmd_catalog
+    entry = SimpleNamespace(install_identifier=f"{URL}#packages/subpkg", sha=sha)
+    monkeypatch.setattr(plugins_cmd_catalog, "get_live_catalog_entry",
+                        lambda name: entry if name == "subpkg" else None)
+
+    result = install.install_desktop_plugin(f"{URL}#packages/subpkg", ref=sha, catalog_name="subpkg")
+
+    assert result["ok"] is True, result
+    marker = json.loads((_root(home) / "subpkg" / ".hermes-package.json").read_text(encoding="utf-8-sig"))
+    assert marker["package"] == "subpkg"
+    assert marker["repo"] == f"{URL}#packages/subpkg"
+    assert marker["sha"] == sha
+    assert marker["catalogName"] == "subpkg"
+    assert marker["version"] == "2.1.0"
+
+
 def test_the_install_is_the_reviewed_commit_and_nothing_else(home, repo):
     reviewed = _commit(repo, {"plugin.js": "export default { v: 1 }\n"})
     _commit(repo, {"plugin.js": "export default { v: 2 }\n"})

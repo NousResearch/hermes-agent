@@ -130,8 +130,16 @@ def install_desktop_plugin(identifier: str, *, ref: Optional[str], catalog_name:
             target = root / folder
             # A package's half keeps the marker Electron writes (the Plugins page pairs it to the agent
             # row); a standalone plugin carries none.
-            marker = {"package": package_name, "repo": git_url, "source": str(target),
-                      "sourceMtimeMs": halves.mtime_ms((source_dir / "plugin.js").stat())} if package_name else None
+            marker_repo = f"{git_url}#{subdir}" if subdir else git_url
+            marker = {
+                "package": package_name,
+                "repo": marker_repo,
+                "sha": head,
+                **({"catalogName": catalog_name} if catalog_name else {}),
+                **halves._package_version(plugin_root),
+                "source": str(target),
+                "sourceMtimeMs": halves.mtime_ms((source_dir / "plugin.js").stat()),
+            } if package_name else None
             # A standalone plugin installed from a catalog entry records that entry, so the card shows it.
             # ``sha`` = the commit checked out; ``pin`` = the catalog pin it satisfies when that names an
             # annotated-tag object (the agent's catalog record keeps both the same way).

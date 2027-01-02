@@ -72,9 +72,11 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
     """Human/Desktop-readable ``.hermes-catalog.json`` inside the install dir. It is a CONVENIENCE COPY:
     the authoritative provenance is the ``catalog`` block on the ``.install-metadata.json`` record (see
     :func:`read_catalog_sidecar`), because anything inside the tree is under the repo's control."""
+    subdir = str(catalog.get("subdir") or "").strip("/")
     sidecar = {
         "catalog_name": catalog["name"], "repo": catalog["repo"], "sha": sha,
         "tier": catalog.get("tier") or "community",
+        **({"subdir": subdir} if subdir else {}),
         "installed_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         .replace("+00:00", "Z"),
     }
@@ -91,7 +93,8 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
 def write_catalog_sidecar(target: Path, entry: PluginCatalogEntry, sha: Optional[str] = None) -> None:
     write_catalog_sidecar_record(
         target,
-        {"name": entry.name, "repo": entry.repo, "tier": entry.tier},
+        {"name": entry.name, "repo": entry.repo, "tier": entry.tier,
+         **({"subdir": entry.subdir} if entry.subdir else {})},
         sha or entry.sha,
     )
 
@@ -471,7 +474,8 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
         reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings, scan_notes=scan_notes,
         python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
-        catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
+        catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha,
+                 **({"subdir": entry.subdir} if entry.subdir else {})},
         inspected_sha=inspected_sha, capability_consent=capability_consent)
     return target, manifest, installed_name
 

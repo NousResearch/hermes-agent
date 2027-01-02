@@ -355,6 +355,53 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(raw.repo).toBe('file:///srv/raw.git')
   })
 
+  it('preserves #subdir from catalog sidecars and .install-metadata.json, repairing stale markers in place', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'monocat', 'desktop', 'plugin.js'), 'a')
+    write(
+      path.join(home, 'plugins', 'monocat', '.hermes-catalog.json'),
+      JSON.stringify({ catalog_name: 'monocat', repo: 'https://github.com/o/mono', subdir: 'monocat', sha: 'aaa' })
+    )
+    write(path.join(home, 'plugins', 'legacycat', 'desktop', 'plugin.js'), 'b')
+    write(
+      path.join(home, 'plugins', 'legacycat', '.hermes-catalog.json'),
+      JSON.stringify({ catalog_name: 'legacycat', repo: 'https://github.com/o/mono', sha: 'bbb' })
+    )
+    write(path.join(home, 'plugins', 'rawsub', 'desktop', 'plugin.js'), 'c')
+    write(
+      path.join(home, 'plugins', '.install-metadata.json'),
+      JSON.stringify({
+        legacycat: { source: 'https://github.com/o/mono#legacycat', revision: 'bbb' },
+        rawsub: { source: 'https://github.com/o/mono#plugins/rawsub', revision: 'ccc' }
+      })
+    )
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+
+    expect(JSON.parse(fs.readFileSync(path.join(appRoot, 'monocat', PACKAGE_MARKER), 'utf8'))).toMatchObject({
+      catalogName: 'monocat',
+      repo: 'https://github.com/o/mono#monocat',
+      sha: 'aaa'
+    })
+    expect(JSON.parse(fs.readFileSync(path.join(appRoot, 'legacycat', PACKAGE_MARKER), 'utf8'))).toMatchObject({
+      catalogName: 'legacycat',
+      repo: 'https://github.com/o/mono#legacycat',
+      sha: 'bbb'
+    })
+    expect(JSON.parse(fs.readFileSync(path.join(appRoot, 'rawsub', PACKAGE_MARKER), 'utf8'))).toMatchObject({
+      repo: 'https://github.com/o/mono#plugins/rawsub',
+      sha: 'ccc'
+    })
+
+    // A stale marker stamped by an older build without `#subdir` is repaired in place without recopying.
+    const markerFile = path.join(appRoot, 'monocat', PACKAGE_MARKER)
+    const stale = JSON.parse(fs.readFileSync(markerFile, 'utf8'))
+    fs.writeFileSync(markerFile, JSON.stringify({ ...stale, repo: 'https://github.com/o/mono' }))
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    expect(JSON.parse(fs.readFileSync(markerFile, 'utf8')).repo).toBe('https://github.com/o/mono#monocat')
+  })
+
   it('copies a root-layout package (plugin.js at the package root) as the installers publish it, minus .git and __pycache__', async () => {
     // plugin.yaml + __init__.py + a ROOT plugin.js: the probe reports both halves, so a local-backend
     // install puts the agent half down alone and counts on this pass for the desktop one.

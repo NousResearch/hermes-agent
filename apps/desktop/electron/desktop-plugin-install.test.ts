@@ -554,6 +554,31 @@ describe('installDesktopPluginFromGit', () => {
     expect(marker.repo).toBe(pathToFileURL(repo).href)
   })
 
+  it('preserves #subdir in the package marker for a monorepo unified plugin', async () => {
+    const repo = mkdtemp('hermes-plugin-mono-')
+    roots.push(repo)
+    execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'pipe' })
+    fs.mkdirSync(path.join(repo, 'plugins', 'agent-monitor', 'desktop'), { recursive: true })
+    fs.writeFileSync(path.join(repo, 'plugins', 'agent-monitor', 'plugin.yaml'), 'name: agent-monitor\nversion: 1.0.0\n')
+    fs.writeFileSync(path.join(repo, 'plugins', 'agent-monitor', '__init__.py'), 'def register(ctx): pass\n')
+    fs.writeFileSync(path.join(repo, 'plugins', 'agent-monitor', 'desktop', 'plugin.js'), 'export default {}\n')
+    execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['-c', 'user.email=f@example.com', '-c', 'user.name=F', 'commit', '-qm', 'init'], {
+      cwd: repo,
+      stdio: 'pipe'
+    })
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const source = `${pathToFileURL(repo).href}#plugins/agent-monitor`
+
+    const result = await installDesktopPluginFromGit('git', source, appRoot, { catalogName: 'agent-monitor' })
+
+    expect(result).toMatchObject({ ok: true, pluginName: 'agent-monitor' })
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, 'agent-monitor', PACKAGE_MARKER), 'utf8'))
+    expect(marker.repo).toBe(source)
+    expect(marker.catalogName).toBe('agent-monitor')
+  })
+
   it('keeps a git-installed unified half when no local agent package exists', async () => {
     // Remote backends (and a Desktop-only install) never have
     // plugins/<name>/desktop locally. The marker used to name the temp clone,

@@ -32,41 +32,56 @@ class StreamFallbackMixin:
 
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
-        """Send a sealed head. ``__no_edit__`` means it may have landed without an id;
+        """Send a sealed head. ``__no_edit__`` means it landed or may have landed without an id;
         ``__partial__`` that the *first* head landed in part (see :meth:`_adopt_partial_head`)."""
         text = self._clean_for_display(text)
         if not text.strip():
             return reply_to_id
-        try:
-            result = await self.adapter.send(
-                chat_id=self.chat_id, content=text, reply_to=reply_to_id,
-                metadata=self._metadata_for_send(final=final, expect_edits=not final))
-        except Exception as e:
-            logger.error("Stream send chunk error: %s", e, exc_info=True)
-            if await self._uncertain_send_fully_shown(e, final=final):
+        for attempt in range(2):
+            try:
+                result = await self.adapter.send(
+                    chat_id=self.chat_id, content=text, reply_to=reply_to_id,
+                    metadata=self._metadata_for_send(final=final, expect_edits=not final))
+            except Exception as e:
+                logger.error("Stream send chunk error: %s", e, exc_info=True)
+                if await self._uncertain_send_fully_shown(e, final=final):
+                    self._ceiling_note_unknown()
+                    self._already_sent = True
+                    self._last_sent_text = text
+                    return "__no_edit__"
+                return reply_to_id
+            if not result.success and await self._uncertain_send_fully_shown(result, final=final):
                 self._ceiling_note_unknown()
+                # The head may be visible without a message id. Do not send it again
+                # inside the whole answer; the split loop must send only its unseen tail.
                 self._already_sent = True
                 self._last_sent_text = text
                 return "__no_edit__"
-            return reply_to_id
-        if not result.success and await self._uncertain_send_fully_shown(result, final=final):
-            self._ceiling_note_unknown()
-            # The head may be visible without a message id. Do not send it again
-            # inside the whole answer; the split loop must send only its unseen tail.
-            self._already_sent = True
-            self._last_sent_text = text
-            return "__no_edit__"
-        if first and not result.success and self._adopt_partial_head(result, text):
-            return "__partial__"
-        if not (result.success and result.message_id):
-            self._edit_supported = False
-            return reply_to_id
-        self._message_id = str(result.message_id)
-        self._track_preview_ids_from_result(result)
-        self._already_sent = True
-        self._last_sent_text = text
-        self._notify_new_message()
-        return str(result.message_id)
+            if first and not result.success and self._adopt_partial_head(result, text):
+                return "__partial__"
+            if result.success:
+                if _edit_skipped(result):
+                    break
+                # A sealed head needs no edit handle. An adapter can acknowledge
+                # delivery without returning an id to thread the next chunk on.
+                self._message_id = str(result.message_id) if result.message_id else "__no_edit__"
+                self._track_preview_ids_from_result(result)
+                self._already_sent = True
+                self._last_sent_text = text
+                self._notify_new_message()
+                return self._message_id
+            raw = getattr(result, "raw_response", None)
+            if isinstance(raw, dict) and raw.get("partial_overflow"):
+                break
+            retry_delay = self._fallback_flood_retry_delay(result)
+            if attempt or retry_delay is None:
+                break
+            logger.debug("Flood control on split head send, retrying in %.1fs", retry_delay)
+            await asyncio.sleep(retry_delay)
+            if self._turn_reset():
+                return None
+        self._edit_supported = False
+        return reply_to_id
 
     def _adopt_partial_head(self, result: Any, text: str) -> bool:
         """A send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
@@ -502,8 +517,16 @@ class StreamFallbackMixin:
         raw = getattr(result, "raw_response", None)
         if isinstance(raw, dict) and raw.get("permanent"):
             return False  # the adapter's own verdict beats its error text
+        retry_after = getattr(result, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and retry_after > 0:
+            return True
         err_lower = (getattr(result, "error", "") or "").lower()
-        return "flood" in err_lower or "retry after" in err_lower or "rate" in err_lower
+        return (
+            "flood" in err_lower
+            or "retry after" in err_lower
+            or "rate" in err_lower
+            or "too many requests" in err_lower
+        )
 
     async def _flush_segment_tail_on_edit_failure(self) -> None:
         """Before a segment reset, send the unseen tail as a new message (and best-effort

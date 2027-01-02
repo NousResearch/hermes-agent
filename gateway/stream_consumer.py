@@ -957,6 +957,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             chunks = [head, ""]  # the held tail is what overflows: seal the settled text whole
         reply_to = self._initial_reply_to_id
         heads_delivered = len(chunks) > 1
+        delivered_heads = 0
         for index, chunk in enumerate(chunks[:-1]):
             if index and self._turn_reset():
                 return False  # /stop or /new landed during the previous head's send: run() exits
@@ -967,8 +968,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._send_fallback_final(self._accumulated)
                 return tick.got_done
             if new_id is None or new_id == reply_to:
-                heads_delivered = False  # keep the full text intact for the gateway fallback
+                heads_delivered = False  # keep unsent chunks intact; never resend confirmed heads
                 break
+            delivered_heads += 1
             # An ack-lost head has no id to thread against; it is still shown.
             reply_to = None if new_id == "__no_edit__" else new_id
 
@@ -982,6 +984,16 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
             self._turn_split_delivery = True
+        elif delivered_heads > 0:
+            # Some head chunks are already on screen; drop them so neither a later
+            # tick nor fallback delivery can resend the accepted prefix.
+            total = len(chunks)
+            unsent = "\n".join(
+                chunk.removesuffix(f" ({i + 1}/{total})")
+                for i, chunk in enumerate(chunks[delivered_heads:], start=delivered_heads)
+            )
+            self._accumulated = unsent + held
+            self._turn_split_delivery = True
         # Heads are sealed (or a later head failed): never edit a sealed message with
         # the unsplit payload — the tail is sent fresh, or the fallback path retries.
         self._message_id = None
@@ -991,6 +1003,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if len(chunks) > 1 and self._turn_reset():
             return False  # a head was sent: run() abandons the dead turn instead of the tail
         if tick.got_done:
+            if not heads_delivered and delivered_heads > 0:
+                self._final_response_sent = False
+                return True
             tail_delivered = (not self._accumulated
                               or await self._send_or_edit(self._accumulated, finalize=True))
             if not tail_delivered and self._fallback_final_send:

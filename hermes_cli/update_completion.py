@@ -399,6 +399,24 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     return code
 
 
+def _report_deferred_restart(resume: dict | None) -> None:
+    """The fleet restart is optional. Windows cleanup still runs the recorded recovery plan."""
+    print("→ Fleet restart deferred (--no-gateway-restart).")
+    if not resume or not resume.get("resume_needed"):
+        print("  Restart gateways separately.")
+        return
+
+    print("  Windows gateway recovery is still pending.")
+    # As in _resume_paused_set, a profile adopted from an interrupted update takes precedence
+    # over the installed-gateway cold start. Attested sibling profiles are independent.
+    relaunch = resume.get("profiles") or any(row.get("argv") for row in resume.get("unmapped") or [])
+    if relaunch or resume.get("services"):
+        print("  Cleanup can still resume paused gateways.")
+    if resume.get("cold_start_profiles") or (resume.get("cold_start_if_installed") and not relaunch):
+        print("  Cleanup may start a gateway that was already stopped before the update.")
+    print("  Restart any remaining gateways separately.")
+
+
 def _complete_selected(request: dict) -> bool:
     """Everything after the commit point. No step failure fails the update (contract C3).
 
@@ -467,7 +485,7 @@ def _complete_selected(request: dict) -> bool:
     if request.get("no_gateway_restart", False):
         record_skip("gateway_restart", "--no-gateway-restart: deferred, marker kept")
         record_stage("restart", "skipped")
-        print("→ Gateway restart deferred (--no-gateway-restart); restart gateways separately.")
+        _report_deferred_restart(request.get("windows_resume"))
         return complete
     skip = update_cmd._fleet_restart_skip_reason(plan)
     if skip and update_cmd._pending_fleet_restart_needed():

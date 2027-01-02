@@ -318,6 +318,52 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_restore(args: argparse.Namespace) -> int:
+    """Put back an earlier version of ONE memory. Says plainly when no history exists before
+    offering anything; the restore is a single-entry edit, so later corrections elsewhere stay."""
+    import difflib
+
+    from agent.learning_graph_render import format_date
+    from agent.learning_mutations import edit_node, memory_versions, parse_node_kind
+
+    if parse_node_kind(args.node) != "memory":
+        print(f"  Skills keep no earlier text here. An archived skill comes back with: hermes curator restore {args.node}")
+        return 1
+    try:
+        found = memory_versions(args.node)
+    except (ValueError, IndexError) as exc:
+        print(f"  {exc}")
+        return 1
+    if not found["history"]:
+        print("  No memory history is available: Hermes keeps only the current text of each memory,\n"
+              "  so there is no earlier version to restore. Correct it with: hermes journey edit " + args.node)
+        return 1
+    versions = found["versions"]
+    if not versions:
+        print("  No earlier version of this memory was found in the saved memory backups.")
+        return 1
+    for n, ver in enumerate(versions, 1):
+        print(f"  [{n}] saved {format_date(ver['saved'])} ({ver['snapshot']})")
+    pick = args.version or 1
+    if not 1 <= pick <= len(versions):
+        print(f"  no version {pick}: choose 1-{len(versions)}")
+        return 1
+    chosen = versions[pick - 1]["text"]
+    diff = difflib.unified_diff(found["current"].splitlines(), chosen.splitlines(), "current", f"version {pick}", lineterm="")
+    print("\n".join(f"  {line}" for line in diff))
+    if not getattr(args, "yes", False):
+        try:
+            if input(f"  Restore version {pick} of this memory? Other memories stay as they are. [y/N] ").strip().lower() not in ("y", "yes"):
+                print("  aborted")
+                return 1
+        except (EOFError, KeyboardInterrupt):
+            print("\n  aborted")
+            return 1
+    res = edit_node(args.node, chosen)
+    print(f"  {'restored an earlier version' if res.get('ok') else res['message']}")
+    return 0 if res.get("ok") else 1
+
+
 def _open_in_editor(initial: str, *, suffix: str) -> Optional[str]:
     import os
     import subprocess
@@ -371,6 +417,12 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_edit = sub.add_parser("edit", help="Edit a learned skill or memory by node id in $EDITOR.")
     p_edit.add_argument("node", help="Node id (skill name, or a memory id exactly as `journey list` prints it).")
     p_edit.set_defaults(func=_cmd_edit)
+
+    p_restore = sub.add_parser("restore", help="Put back an earlier version of one memory (others are left as they are).")
+    p_restore.add_argument("node", help="Memory id exactly as `journey list` prints it.")
+    p_restore.add_argument("--version", type=int, default=None, help="Which earlier version to restore (default 1, the newest).")
+    p_restore.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt.")
+    p_restore.set_defaults(func=_cmd_restore)
 
 
 if __name__ == "__main__":

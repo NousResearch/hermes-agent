@@ -199,6 +199,36 @@ def _edit_skill(name: str, content: str) -> dict[str, Any]:
     return {"ok": False, "message": result.get("error", "edit failed")}
 
 
+# ── Restore (one entry, from saved history) ─────────────────────────────────
+
+_SIMILAR = 0.5  # how close an older entry's text must be to count as an earlier version
+
+
+def memory_versions(node_id: str) -> dict[str, Any]:
+    """Earlier versions of ONE memory entry, newest first, for ``hermes journey restore``.
+
+    The only earlier copies Hermes keeps are the memory store's own ``<file>.bak.<ts>``
+    snapshots (written before a protected rewrite). ``history`` is False when the file has
+    none, so callers can say so before offering a restore. A version is an entry from a
+    snapshot that is no longer in the file and reads like the current entry."""
+    import difflib
+
+    from tools.memory_tool import MemoryStore
+
+    path, chunks, local = _locate_memory(node_id)
+    current = chunks[local].strip()
+    snapshots = sorted(path.parent.glob(path.name + ".bak.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    live, seen, versions = {c.strip() for c in chunks}, set(), []
+    for snap in snapshots:
+        scored = [(difflib.SequenceMatcher(None, current, t, autojunk=False).ratio(), t)
+                  for t in MemoryStore._read_file(snap) if t not in live and t not in seen]
+        for ratio, text in sorted(scored, key=lambda s: -s[0]):  # closest match first within a snapshot
+            if ratio >= _SIMILAR:
+                seen.add(text)
+                versions.append({"text": text, "saved": int(snap.stat().st_mtime), "snapshot": snap.name})
+    return {"ok": True, "current": current, "history": bool(snapshots), "versions": versions}
+
+
 def _edit_memory(node_id: str, content: str) -> dict[str, Any]:
     _parse_memory_id(node_id)  # id errors win over the empty-body message
     body = content.strip()

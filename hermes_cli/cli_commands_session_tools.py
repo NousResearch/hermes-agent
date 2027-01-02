@@ -182,7 +182,7 @@ class CLICommandsSessionToolsMixin:
         except SystemExit:
             return
         try:
-            if getattr(args, "journey_action", None) in ("delete", "edit"):
+            if getattr(args, "journey_action", None) in ("delete", "edit", "restore"):
                 args.func(args)
                 return
             args.force_color = True

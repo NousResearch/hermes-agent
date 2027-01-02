@@ -1,6 +1,7 @@
 """Removing or updating the agent Hermes Light downloaded never cuts live work or another install's gateway."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -71,7 +72,9 @@ def test_removal_stops_the_idle_gateway_and_its_service_only(world):
     other = unit.with_name("hermes-gateway-other.service")
     other.write_text('[Service]\nExecStart="/opt/hermes/bin/hermes" "gateway" "run"\n')
     (home / "state.db").write_text("kept")
+    (store / "agent.json").write_text('{"build":"old"}')
     local_agent.retire(store, home)
+    assert not (store / "agent.json").exists()
     assert proc.poll() is not None and not unit.exists()
     assert state["calls"][0] == "pause" and "disable" in state["calls"]
     assert other.exists() and (home / "state.db").read_text() == "kept"
@@ -122,6 +125,22 @@ def test_failed_removal_restores_services_before_restarting_only_the_running_gat
     assert proc.poll() is not None
     assert restarted == [unit.name]
     assert not missing_during_disable
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores read-only directories")
+def test_failed_record_removal_restores_the_service_and_restarts_the_gateway(world):
+    store, home, unit, proc, state = world
+    record = store / "agent.json"
+    record.write_text('{"build":"old"}')
+    service = unit.read_bytes()
+    store.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError):
+            local_agent.retire(store, home)
+    finally:
+        store.chmod(0o700)
+    assert proc.poll() is not None and "start" in state["calls"]
+    assert unit.read_bytes() == service and record.read_text() == '{"build":"old"}'
 
 
 def test_late_holder_refusal_preserves_login_service(world, monkeypatch):

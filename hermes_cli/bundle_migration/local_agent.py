@@ -232,6 +232,8 @@ def _remove_launchers(units: list[Unit], store: Path) -> None:
             removed.append((path, content, mode))
         if units:
             _systemctl("daemon-reload")
+        # Commit removal here, while a read-only store can still trigger rollback.
+        (store / "agent.json").unlink(missing_ok=True)
     except (Refused, OSError):
         for path, content, mode in removed:
             with suppress(OSError), path.open("xb") as file:

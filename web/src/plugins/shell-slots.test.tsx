@@ -30,11 +30,20 @@ describe("footer-left / footer-right slots (SidebarFooter)", () => {
   it("renders the default cells as fallback when no plugin claims them", () => {
     const html = renderToStaticMarkup(
       React.createElement(SidebarFooter, {
-        status: { version: "1.2.3" } as never,
+        status: { kind: "live", data: { version: "1.2.3" } as never },
       }),
     );
     expect(html).toContain("v1.2.3");
     expect(html).toContain("nousresearch.com");
+  });
+
+  it("retains last-known version in the default left cell when unreachable", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SidebarFooter, {
+        status: { kind: "unreachable", lastData: { version: "1.2.3" } as never },
+      }),
+    );
+    expect(html).toContain("v1.2.3");
   });
 
   it("plugin content replaces the default left cell", () => {
@@ -43,7 +52,7 @@ describe("footer-left / footer-right slots (SidebarFooter)", () => {
     );
     const html = renderToStaticMarkup(
       React.createElement(SidebarFooter, {
-        status: { version: "1.2.3" } as never,
+        status: { kind: "live", data: { version: "1.2.3" } as never },
       }),
     );
     expect(html).toContain("PLUGIN-LEFT");
@@ -55,7 +64,7 @@ describe("footer-left / footer-right slots (SidebarFooter)", () => {
       React.createElement(Mark, { text: "PLUGIN-RIGHT" }),
     );
     const html = renderToStaticMarkup(
-      React.createElement(SidebarFooter, { status: null }),
+      React.createElement(SidebarFooter, { status: { kind: "loading" } }),
     );
     expect(html).toContain("PLUGIN-RIGHT");
     expect(html).not.toContain("nousresearch.com");

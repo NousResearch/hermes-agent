@@ -155,6 +155,15 @@ export interface Translations {
     dashboardMovingSettingsDetail?: string;
     dashboardMovingOpen?: string;
     dashboardMovingLater?: string;
+    /** Offline / status-error banner and sidebar labels (#50270). */
+    offlineBannerTitle?: string;
+    offlineBannerBody?: string;
+    offlineRetry?: string;
+    statusErrorBannerTitle?: string;
+    statusErrorBannerBody?: string;
+    statusUnreachable?: string;
+    statusUnavailable?: string;
+    statusUnreachableHint?: string;
   };
 
   // ── System page: Memory section ──

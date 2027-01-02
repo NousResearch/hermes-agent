@@ -65,8 +65,9 @@ import { cn } from "@/lib/utils";
 import { SidebarFooter } from "@/components/SidebarFooter";
 import { CockpitSidebarSlot } from "@/components/CockpitSidebarSlot";
 import { SidebarStatusStrip, gatewayLine } from "@/components/SidebarStatusStrip";
+import { DashboardOfflineBanner } from "@/components/DashboardOfflineBanner";
 import { useBelowBreakpoint } from "@nous-research/ui/hooks/use-below-breakpoint";
-import { useSidebarStatus } from "@/hooks/useSidebarStatus";
+import { sidebarStatusData, useSidebarStatus, type SidebarStatus } from "@/hooks/useSidebarStatus";
 import { AuthWidget } from "@/components/AuthWidget";
 import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
 import { useProfileScope } from "@/contexts/useProfileScope";
@@ -98,6 +99,7 @@ const ChatPage = lazy(() => import("@/pages/ChatPage"));
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { useI18n } from "@/i18n";
+import { en } from "@/i18n/en";
 import type { Translations } from "@/i18n/types";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
@@ -107,7 +109,7 @@ import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { latchChatActivation } from "@/lib/chat-activation";
 import { sharedGatewayProfiles, sharedGatewayRestartDescription } from "@/lib/shared-gateway";
 import { api } from "@/lib/api";
-import type { StatusResponse, UpdateCheckResponse } from "@/lib/api";
+import type { UpdateCheckResponse } from "@/lib/api";
 
 function RouteFallback({ label = "Loading…" }: { label?: string }) {
   return (
@@ -565,7 +567,8 @@ export default function App() {
           stacked three offsets (NS-656 review P3). One spacer, applied once. */}
       <div aria-hidden className="h-14 shrink-0 lg:hidden" />
       <PluginSlot name="header-banner" />
-      <ShellNotices status={sidebarStatus} />
+      <ShellNotices status={sidebarStatusData(sidebarStatus.status)} />
+      <DashboardOfflineBanner key={sidebarStatus.status.kind} status={sidebarStatus.status} retry={sidebarStatus.retry} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -668,12 +671,7 @@ export default function App() {
 
             <CockpitSidebarSlot layoutVariant={layoutVariant} />
 
-            <SidebarSystemActions
-              collapsed={isDesktopCollapsed}
-              onNavigate={closeMobile}
-              status={sidebarStatus}
-              tooltipWarmRef={tooltipWarmRef}
-            />
+            <SidebarSystemActions collapsed={isDesktopCollapsed} onNavigate={closeMobile} status={sidebarStatus.status} tooltipWarmRef={tooltipWarmRef} />
 
             <div
               className={cn(
@@ -718,7 +716,7 @@ export default function App() {
               )}
             >
               <AuthWidget />
-              <SidebarFooter status={sidebarStatus} />
+              <SidebarFooter status={sidebarStatus.status} />
             </div>
           </aside>
 
@@ -942,9 +940,10 @@ function SidebarSystemActions({
   const navigate = useNavigate();
   const { activeAction, isBusy, isRunning, pendingAction, runAction } =
     useSystemActions();
-  const canUpdateHermes = status?.can_update_hermes === true;
+  const statusData = sidebarStatusData(status);
+  const canUpdateHermes = statusData?.can_update_hermes === true;
   // Served by the shared multiplexer: a restart blips every bot on this device — say which.
-  const sharedGateway = sharedGatewayProfiles(status);
+  const sharedGateway = sharedGatewayProfiles(statusData);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false);
   const [updateConfirmInfo, setUpdateConfirmInfo] =
@@ -1257,11 +1256,17 @@ function GatewayDot({ collapsed, status, tooltipWarmRef }: GatewayDotProps) {
   let color: string;
   let label: string;
 
-  if (!status) {
+  if (status.kind === "loading") {
     color = "bg-midground/20";
     label = t.status.gateway;
+  } else if (status.kind === "unreachable") {
+    color = "bg-destructive";
+    label = `${t.status.gateway} ${t.app.statusUnreachable ?? en.app.statusUnreachable!}`;
+  } else if (status.kind === "error") {
+    color = "bg-warning";
+    label = `${t.status.gateway} ${t.app.statusUnavailable ?? en.app.statusUnavailable!}`;
   } else {
-    const gw = gatewayLine(status, t);
+    const gw = gatewayLine(status.data, t);
     color = toneToColor[gw.tone] ?? "bg-muted-foreground";
     label = `${t.status.gateway} ${gw.label}`;
   }
@@ -1345,7 +1350,7 @@ type TooltipWarmRef = React.RefObject<number>;
 
 interface GatewayDotProps {
   collapsed: boolean;
-  status: StatusResponse | null;
+  status: SidebarStatus;
   tooltipWarmRef: TooltipWarmRef;
 }
 
@@ -1374,7 +1379,7 @@ interface SidebarNavLinkProps {
 interface SidebarSystemActionsProps {
   collapsed: boolean;
   onNavigate: () => void;
-  status: StatusResponse | null;
+  status: SidebarStatus;
   tooltipWarmRef: TooltipWarmRef;
 }
 

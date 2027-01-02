@@ -1,11 +1,12 @@
 import { Typography } from "@nous-research/ui/ui/components/typography/index";
-import type { StatusResponse } from "@/lib/api";
+import { sidebarStatusData, type SidebarStatus } from "@/hooks/useSidebarStatus";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 import { PluginSlot } from "@/plugins";
 
 export function SidebarFooter({ status }: SidebarFooterProps) {
   const { t } = useI18n();
+  const data = sidebarStatusData(status);
 
   return (
     <div
@@ -21,7 +22,7 @@ export function SidebarFooter({ status }: SidebarFooterProps) {
           <Typography
             className="font-mono-ui text-xs tabular-nums tracking-[0.08em] text-text-tertiary lowercase"
           >
-            {status?.version != null ? `v${status.version}` : "—"}
+            {data?.version != null ? `v${data.version}` : "—"}
           </Typography>
         }
       />
@@ -49,5 +50,5 @@ export function SidebarFooter({ status }: SidebarFooterProps) {
 }
 
 interface SidebarFooterProps {
-  status: StatusResponse | null;
+  status: SidebarStatus;
 }

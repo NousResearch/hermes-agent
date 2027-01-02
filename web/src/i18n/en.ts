@@ -141,6 +141,18 @@ export const en: Translations = {
     dashboardMovingSettingsDetail: "Available in Agent settings",
     dashboardMovingOpen: "Open in web app",
     dashboardMovingLater: "Later",
+    offlineBannerTitle:
+      "Dashboard unreachable — is the terminal session still running?",
+    offlineBannerBody:
+      "The backend stopped responding. Data shown here may be stale until the connection comes back.",
+    offlineRetry: "Retry",
+    statusErrorBannerTitle: "Dashboard status unavailable",
+    statusErrorBannerBody:
+      "The backend returned an error while checking status. Data shown here may be stale.",
+    statusUnreachable: "Unreachable",
+    statusUnavailable: "Unavailable",
+    statusUnreachableHint:
+      "Last known value — backend status could not be refreshed.",
   },
 
   // ── System page: Memory section ──

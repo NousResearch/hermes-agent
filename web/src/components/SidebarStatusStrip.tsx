@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import type { StatusResponse } from "@/lib/api";
+import { sidebarStatusData, type SidebarStatus } from "@/hooks/useSidebarStatus";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
 import { en } from "@/i18n/en";
@@ -8,7 +9,7 @@ import { en } from "@/i18n/en";
 export function SidebarStatusStrip({ status }: SidebarStatusStripProps) {
   const { t } = useI18n();
 
-  if (status === null) {
+  if (status.kind === "loading") {
     return (
       <div className="px-5 py-1.5" aria-hidden>
         <div className="h-2 w-[80%] max-w-full animate-pulse rounded-sm bg-midground/10" />
@@ -16,7 +17,9 @@ export function SidebarStatusStrip({ status }: SidebarStatusStripProps) {
     );
   }
 
-  const gw = gatewayLine(status, t);
+  const data = sidebarStatusData(status);
+  const failing = status.kind === "unreachable" || status.kind === "error";
+  const gw = statusLine(status, t);
   const { activeSessionsLabel, gatewayStatusLabel } = t.app;
 
   return (
@@ -40,13 +43,42 @@ export function SidebarStatusStrip({ status }: SidebarStatusStripProps) {
 
         <p className="break-words">
           <span className="text-text-tertiary">{activeSessionsLabel}</span>{" "}
-          <span className="tabular-nums text-text-secondary">
-            {status.active_sessions}
+          <span
+            className={cn(
+              "tabular-nums",
+              failing ? "text-text-tertiary" : "text-text-secondary",
+            )}
+            title={
+              failing
+                ? (t.app.statusUnreachableHint ?? en.app.statusUnreachableHint)
+                : undefined
+            }
+          >
+            {data?.active_sessions ?? "—"}
           </span>
         </p>
       </div>
     </Link>
   );
+}
+
+function statusLine(
+  status: Exclude<SidebarStatus, { kind: "loading" }>,
+  t: ReturnType<typeof useI18n>["t"],
+): { label: string; tone: string } {
+  if (status.kind === "unreachable") {
+    return {
+      label: t.app.statusUnreachable ?? en.app.statusUnreachable!,
+      tone: "text-destructive",
+    };
+  }
+  if (status.kind === "error") {
+    return {
+      label: t.app.statusUnavailable ?? en.app.statusUnavailable!,
+      tone: "text-warning",
+    };
+  }
+  return gatewayLine(status.data, t);
 }
 
 export function gatewayLine(
@@ -80,5 +112,5 @@ export function gatewayLine(
 }
 
 interface SidebarStatusStripProps {
-  status: StatusResponse | null;
+  status: SidebarStatus;
 }

@@ -55,3 +55,64 @@ def test_drive_download_does_not_follow_default_name_symlink(monkeypatch, tmp_pa
         api.drive_download(types.SimpleNamespace(file_id="F1", output=None, export_mime=None))
     assert exc.value.code == 1
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_interrupted_default_download_can_be_retried(monkeypatch, tmp_path, capsys):
+    """The refuse-to-overwrite rule must not trip over our own partial file."""
+    api = _load("google_api", monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    fake = _FakeDrive("big.bin")
+    fake.get_media = lambda **_kw: object()
+    monkeypatch.setattr(api, "build_service", lambda *_a, **_kw: fake)
+    network = iter([OSError("connection lost"), None])
+
+    class _Dl:
+        def __init__(self, fh, _req):
+            self.fh = fh
+
+        def next_chunk(self):
+            self.fh.write(b"x")
+            if error := next(network):
+                raise error
+            return None, True
+
+    http = types.ModuleType("googleapiclient.http")
+    http.MediaIoBaseDownload = _Dl
+    monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
+    monkeypatch.setitem(sys.modules, "googleapiclient.http", http)
+    args = types.SimpleNamespace(file_id="F1", output=None, export_mime=None)
+    with pytest.raises(OSError, match="connection lost"):
+        api.drive_download(args)
+    api.drive_download(args)
+    assert (tmp_path / "big.bin").read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("output,kept", [(None, b"mine"), ("report.txt", b"theirs")])
+def test_only_an_explicit_output_replaces_an_existing_file(monkeypatch, tmp_path, output, kept):
+    api = _load("google_api", monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "report.txt").write_bytes(b"mine")
+    fake = _FakeDrive("report.txt")
+    fake.get_media = lambda **_kw: object()
+    monkeypatch.setattr(api, "build_service", lambda *_a, **_kw: fake)
+
+    class _Dl:
+        def __init__(self, fh, _req):
+            self.fh = fh
+
+        def next_chunk(self):
+            self.fh.write(b"theirs")
+            return None, True
+
+    http = types.ModuleType("googleapiclient.http")
+    http.MediaIoBaseDownload = _Dl
+    monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
+    monkeypatch.setitem(sys.modules, "googleapiclient.http", http)
+    args = types.SimpleNamespace(file_id="F1", output=output, export_mime=None)
+    if output:
+        api.drive_download(args)
+    else:
+        with pytest.raises(SystemExit) as exc:
+            api.drive_download(args)
+        assert exc.value.code == 1
+    assert (tmp_path / "report.txt").read_bytes() == kept

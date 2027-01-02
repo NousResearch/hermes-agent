@@ -238,7 +238,9 @@ $GAPI drive upload /path/to/report.pdf
 $GAPI drive upload /path/to/image.png --name "Logo.png" --parent FOLDER_ID
 
 # Download (binary files download as-is; Google-native files export to a
-# sensible default — Docs→pdf, Sheets→csv, Slides→pdf, Drawings→png)
+# sensible default — Docs→pdf, Sheets→csv, Slides→pdf, Drawings→png).
+# Without --output an existing file is never replaced: pass --output to
+# choose or overwrite a path.
 $GAPI drive download FILE_ID
 $GAPI drive download DOC_ID --output ~/doc.pdf
 $GAPI drive download DOC_ID --export-mime text/plain --output ~/doc.txt

@@ -758,11 +758,17 @@ def drive_download(args):
     except FileExistsError:
         print(f"ERROR: {out_path} already exists; pass --output to overwrite.", file=sys.stderr)
         sys.exit(1)
-    downloader = MediaIoBaseDownload(fh, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-    fh.close()
+    try:
+        with fh:
+            downloader = MediaIoBaseDownload(fh, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+    except BaseException:
+        # A partial file under the default name would make the retry refuse it.
+        if not args.output:
+            out_path.unlink(missing_ok=True)
+        raise
 
     print(json.dumps({
         "status": "downloaded",

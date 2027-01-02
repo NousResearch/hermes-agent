@@ -1029,6 +1029,12 @@ class SshConnection {
     try {
       await serializeOpenPerControlPath(this.controlPath, { signal }, () => this._open({ signal }))
     } catch (error) {
+      // Cancelled right after the dial succeeded: the caller gives up on this connection, so its master
+      // is stopped here or never.
+      if (signal?.aborted && this._opened) {
+        await this.close()
+      }
+
       this._controlMasters.release(this.controlPath, this)
       throw error
     }
@@ -1119,8 +1125,9 @@ class SshConnection {
       throw this._connectFailed(result)
     }
 
-    await this._noteMaster(result.group)
+    // Before the next wait: a close() that comes meanwhile has a running master to stop.
     this._opened = true
+    await this._noteMaster(result.group)
     this._logLine('control master established')
   }
 

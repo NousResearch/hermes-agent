@@ -109,8 +109,10 @@ test.runIf(process.platform !== 'win32' && fs.existsSync('/usr/bin/ssh'))(
   15000
 )
 
-// Main removed such a master's socket and left the process, with its ProxyCommand, running for good.
-test.runIf(process.platform !== 'win32')('close() stops the master that refuses to exit, and nothing else', async () => {
+const running = async (pids: number[]) =>
+  (await Promise.all(pids.map(pid => processCreateTime(pid)))).filter(at => at !== null).length
+
+function stuckMaster() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ssh-stuck-'))
   const [masterFile, proxyFile, ssh] = ['master.pid', 'proxy.pid', 'ssh'].map(name => path.join(dir, name))
   // Dials a master and its proxy, names the master on `-O check` while it lives, and refuses `-O exit`.
@@ -125,15 +127,21 @@ esac
 `,
     { mode: 0o755 }
   )
-  const options = { mux: true, controlDir: path.join(dir, 'c'), sshBinary: ssh }
+
+  return {
+    dir,
+    options: { mux: true, controlDir: path.join(dir, 'c'), sshBinary: ssh },
+    dialed: () => [masterFile, proxyFile].map(file => Number(fs.readFileSync(file, 'utf8')))
+  }
+}
+
+// Main removed such a master's socket and left the process, with its ProxyCommand, running for good.
+test.runIf(process.platform !== 'win32')('close() stops the master that refuses to exit, and nothing else', async () => {
+  const { dir, options, dialed } = stuckMaster()
   const conn: any = new SshConnection({ host: 'hermes-test-stuck.invalid' }, options)
   const next: any = new SshConnection({ host: 'hermes-test-stuck.invalid' }, options)
   const mentions = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', '--', `ControlPath=${conn.controlPath}`, 'box'])
-  const dialed = () => [masterFile, proxyFile].map(file => Number(fs.readFileSync(file, 'utf8')))
   const started: number[] = []
-
-  const running = async (pids: number[]) =>
-    (await Promise.all(pids.map(pid => processCreateTime(pid)))).filter(at => at !== null).length
 
   try {
     await conn.open()
@@ -152,6 +160,33 @@ esac
     mentions.kill('SIGKILL')
     await next.close()
     await vi.waitFor(async () => assert.equal(await running(started), 0), { timeout: 5_000 })
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.runIf(process.platform !== 'win32')('a cancel right after the dial succeeded leaves no connection running', async () => {
+  const { dir, options, dialed } = stuckMaster()
+  const conn: any = new SshConnection({ host: 'hermes-test-cancel.invalid' }, options)
+  const controller = new AbortController()
+  const note = conn._noteMaster.bind(conn)
+
+  conn._noteMaster = (group?: number) => {
+    controller.abort()
+
+    return note(group)
+  }
+
+  try {
+    await assert.rejects(conn.open({ signal: controller.signal }), (error: any) => error.kind === 'superseded')
+    await vi.waitFor(async () => assert.equal(await running(dialed()), 0), { timeout: 5_000 })
+  } finally {
+    dialed().forEach(pid => {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // already stopped
+      }
+    })
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

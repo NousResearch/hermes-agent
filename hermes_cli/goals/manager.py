@@ -30,7 +30,7 @@ from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
 from hermes_cli.goals.liveness import _pid_alive
 from hermes_cli.goals.no_reply import NO_REPLY_PAUSE, failed_turn_pause
-from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, blocker_judge_input, next_context, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -559,6 +559,8 @@ class GoalState:
     # Captured when the blocker is saved, not when its turn or slow judge began.
     blocker_since: float = 0.0
     blocker_seq: int | None = None
+    # Tail of the assistant turn that raised the blocker (options + recommendation), for check_blocker.
+    blocker_context: str = ""
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
@@ -597,6 +599,7 @@ class GoalState:
             edited_round_key=str(data.get("edited_round_key") or ""),
             blocker_since=float(data.get("blocker_since") or 0),
             blocker_seq=data.get("blocker_seq"),
+            blocker_context=next_context("", str(data.get("blocker_context") or "")),
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
@@ -1385,6 +1388,7 @@ class GoalManager:
             return None
         self._state.status = "paused"
         self._state.paused_reason = reason
+        self._state.blocker_context = ""
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
@@ -1399,7 +1403,7 @@ class GoalManager:
         self._state.resumed_at = time.time()
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
-        self._state.blocker_verify_pending = False
+        self._state.blocker_verify_pending, self._state.blocker_context = False, ""
         # User resumes invalidate stale judges and queued continuations even when
         # the budget carries over. Automatic blocker checks stay in the same round.
         if reset_budget is not False:
@@ -1758,23 +1762,12 @@ class GoalManager:
                   and state.next_blocker_check_at > 0 and verify_at == state.next_blocker_check_at)
         if verify_at and not verify:
             return _decision(state.status, False, None, "superseded", "external check no longer current", "")
-        if verify:
-            criterion = "A read-only tool check proves this external condition. No user replied; never infer approval"
-            evidence = f"External check report:\n{last_response}"
-        elif isinstance(user_message, str) and user_message.strip():
-            criterion = "This user's reply explicitly resolves the blocker. Never infer an answer or permission"
-            evidence = f"User's reply:\n{user_message}"
-            # A missing middle or trailing correction could reverse an apparent yes.
-            if len(evidence) > _JUDGE_RESPONSE_SNIPPET_CHARS:
-                return _decision("paused", False, None, "needs_user", blocker,
-                                 "Goal still paused. Send a short answer or use /goal resume.")
-        else:
+        built = blocker_judge_input(blocker, state.blocker_context or "", user_message,
+                                    last_response, _JUDGE_RESPONSE_SNIPPET_CHARS, verify=verify)
+        if built is None:
             return _decision("paused", False, None, "needs_user", blocker, "")
         snapshot = _identity(state)
-        verdict, reason, *_ = judge_goal(
-            f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
-            "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
-            "Otherwise return needs_user. Do not assess the whole project.", evidence)
+        judged = judge_goal(*built) if built[1] else None
         found = rotation.locate(_get_session_db(), self.session_id, _meta_key,
                                 rotation.matches_snapshot(GoalState.from_json, snapshot))
         if found is None:
@@ -1784,6 +1777,13 @@ class GoalManager:
                              "the goal changed while its blocker was checked", "")
         self.session_id = found[0]
         with self.unless_replaced():
+            if judged is None:  # Invalidate stale options; never treat the unjudged turn as evidence.
+                state.blocker_context = ""
+                self._save()
+                return _decision("paused", False, None, "needs_user", blocker,
+                                 "Goal still paused. Send a short answer or use /goal resume.")
+            state.blocker_context = state.blocker_context if verify else next_context(state.blocker_context, last_response)
+            verdict, reason, *_ = judged
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
 
     def _apply_blocker_verdict(self, state: GoalState, blocker: str, verdict: str, reason: str, *,
@@ -1885,6 +1885,7 @@ class GoalManager:
         # waving the goal through (#100954). Only an externally verifiable blocker gets idle probes.
         if verdict in {"needs_user", "needs_external"}:
             state.blocker_checks, state.blocker_verify_pending = 0, False
+            state.blocker_context = next_context("", last_response or "")
             state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[0] if verdict == "needs_external" else 0.0
             return self._pause_decision(
                 f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,

@@ -102,3 +102,50 @@ def _truncate(text: str, limit: int) -> str:
     if not text:
         return ""
     return text if len(text) <= limit else text[:limit] + "… [truncated]"
+
+
+# Bounded tail of the assistant messages behind a needs_user blocker, kept so check_blocker can
+# judge concise replies ("REC", an option label) against the options/recommendation they refer to.
+_BLOCKER_CONTEXT_CHARS = 2000
+_CONTEXT_HEADER = "Assistant's preceding message (the question/options the user is replying to):\n"
+_VERIFY_CRITERION = "A read-only tool check proves this external condition. No user replied; never infer approval"
+_REPLY_CRITERION = (
+    "This user's reply explicitly resolves the blocker. Never infer an answer or permission "
+    "for anything not shown. A clear concise reply accepting the assistant's stated "
+    "recommendation or naming one of its shown options (e.g. 'REC', 'do all rec', 'option A') "
+    "resolves a recommendation/option-choice blocker; a decline or non-answer does not"
+)
+
+
+def next_context(context: str, answer: str) -> str:
+    """Stored blocker context plus the agent's latest answer, tail-bounded: a follow-up that
+    adds option C (or asks a new question) is what the next concise reply refers to."""
+    return f"{context}\n\n{answer}".strip()[-_BLOCKER_CONTEXT_CHARS:]
+
+
+def reply_evidence(context: str, reply: str, limit: int) -> str:
+    """Context + reply for the blocker judge, or "" when the reply alone exceeds ``limit``.
+
+    The reply is judged whole or not at all (a missing middle or trailing correction could
+    reverse an apparent yes); the context shrinks tail-first into whatever room is left."""
+    evidence = f"User's reply:\n{reply}"
+    if len(evidence) > limit:
+        return ""
+    room = limit - len(evidence) - len(_CONTEXT_HEADER) - 2
+    return f"{_CONTEXT_HEADER}{context[-room:]}\n\n{evidence}" if context and room > 0 else evidence
+
+
+def blocker_judge_input(blocker: str, context: str, reply: str, report: str, limit: int,
+                        *, verify: bool) -> tuple[str, str] | None:
+    """(judge prompt, evidence) for a blocker check; None when there is no reply to judge,
+    and empty evidence when the reply alone is over the limit (the caller refuses it)."""
+    if verify:
+        criterion, evidence = _VERIFY_CRITERION, f"External check report:\n{report}"
+    elif isinstance(reply, str) and reply.strip():
+        criterion, evidence = _REPLY_CRITERION, reply_evidence(context, reply, limit)
+    else:
+        return None
+    prompt = (f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
+              "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
+              "Otherwise return needs_user. Do not assess the whole project.")
+    return prompt, evidence

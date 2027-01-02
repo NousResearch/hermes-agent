@@ -736,6 +736,151 @@ class TestBlockedVerdict:
         judge.assert_not_called()
         assert decision["should_continue"] is False and blocked.state.status == "paused"
 
+    @pytest.mark.parametrize("reply", ["REC", "Do all rec", "REC TILL DONE", "option A"])
+    def test_concise_reply_is_judged_against_the_preceding_options(self, hermes_home, reply):
+        """#180545: a concise delegation/option reply must reach the blocker judge together with the
+        assistant turn that listed the options and recommendation it refers to."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="concise-reply-sid")
+        mgr.set("ship the notes")
+        asked = ("Option A (recommended): use the eu bucket.\n"
+                 "Option B: use the us bucket.\nWhich one?")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn(asked)
+        assert mgr.state.status == "paused" and "Option A (recommended)" in mgr.state.blocker_context
+
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("done", "accepted the recommendation", False, None, False)) as judge:
+            decision = GoalManager(session_id="concise-reply-sid").evaluate_after_turn(
+                "On it.", user_message=reply)
+        criterion, evidence = judge.call_args.args
+        assert "Option A (recommended)" in evidence and "Option B" in evidence
+        assert reply in evidence and "On it." not in evidence
+        assert "accepting the assistant's stated recommendation" in criterion
+        assert decision["verdict"] == "cleared" and decision["should_continue"] is True
+
+    def test_blocker_context_is_bounded_tail_and_legacy_state_loads(self, hermes_home):
+        """Only a bounded tail is stored (the options/recommendation sit at the end of the turn), and
+        state rows saved before blocker_context existed still load."""
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals.manager import GoalState
+        from hermes_cli.goals.progress import _BLOCKER_CONTEXT_CHARS
+
+        mgr = GoalManager(session_id="bounded-context-sid")
+        mgr.set("ship the notes")
+        asked = "x" * (_BLOCKER_CONTEXT_CHARS + 500) + "\nOption A (recommended): eu. Option B: us."
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn(asked)
+        assert len(mgr.state.blocker_context) == _BLOCKER_CONTEXT_CHARS
+        assert mgr.state.blocker_context.endswith("Option B: us.")
+
+        legacy = json.loads(mgr.state.to_json())
+        del legacy["blocker_context"]
+        assert GoalState.from_json(json.dumps(legacy)).blocker_context == ""
+
+    def test_decline_and_user_pause_are_not_cleared_by_context(self, hermes_home):
+        """Context never manufactures consent: a decline stays paused (and counts), and a deliberate
+        user pause is never re-judged at all."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="decline-sid")
+        mgr.set("ship the notes")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn("Option A (recommended): eu. Option B: us. Which one?")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "the user declined", False, None, False)):
+            decision = mgr.evaluate_after_turn("Understood.", user_message="no, neither")
+        assert decision["should_continue"] is False
+        assert mgr.state.status == "paused" and mgr.state.blocker_checks == 1
+
+        mgr.pause()   # deliberate user pause
+        assert mgr.state.blocker_context == ""
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            decision = mgr.evaluate_after_turn("REC", user_message="REC")
+        judge.assert_not_called()
+        assert decision["should_continue"] is False and mgr.state.paused_reason == "user-paused"
+
+    def test_follow_up_answer_reaches_the_next_blocker_check(self, hermes_home):
+        """A failed follow-up check must refresh the stored context: the agent's answer (here a
+        new option C) is what the next concise reply refers to, not the original A/B message."""
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals.progress import _BLOCKER_CONTEXT_CHARS
+
+        mgr = GoalManager(session_id="follow-up-context-sid")
+        mgr.set("ship the notes")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn("Option A (recommended): eu. Option B: us. Which one?")
+
+        answer = "y" * (_BLOCKER_CONTEXT_CHARS + 500) + "\nOption C (recommended): use the ap bucket."
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "still choosing", False, None, False)):
+            decision = mgr.evaluate_after_turn(answer, user_message="what does B cost?")
+        assert decision["should_continue"] is False and mgr.state.blocker_checks == 1
+        stored = GoalManager(session_id="follow-up-context-sid").state.blocker_context
+        assert len(stored) == _BLOCKER_CONTEXT_CHARS and stored.endswith("Option C (recommended): use the ap bucket.")
+
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("done", "accepted option C", False, None, False)) as judge:
+            decision = GoalManager(session_id="follow-up-context-sid").evaluate_after_turn(
+                "On it.", user_message="option C")
+        evidence = judge.call_args.args[1]
+        assert "Option C (recommended)" in evidence and "option C" in evidence
+        assert decision["verdict"] == "cleared" and decision["should_continue"] is True
+
+    @pytest.mark.parametrize("length", [3801, 3986])
+    def test_long_reply_is_judged_whole_not_refused(self, hermes_home, length):
+        """Replies main judged (up to the 4000-char evidence limit) must still reach the judge;
+        the stored context shrinks into the remaining room instead of reserving 200 chars."""
+        from hermes_cli.goals import GoalManager
+
+        sid = f"long-reply-{length}-sid"
+        mgr = GoalManager(session_id=sid)
+        mgr.set("ship the notes")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn("Option A (recommended): eu. Option B: us. Which one?")
+
+        reply = "x" * length
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("done", "reply resolves it", False, None, False)) as judge:
+            decision = GoalManager(session_id=sid).evaluate_after_turn("Understood.", user_message=reply)
+        judge.assert_called_once()
+        evidence = judge.call_args.args[1]
+        assert evidence.endswith(reply) and len(evidence) <= 4000
+        assert decision["verdict"] == "cleared" and decision["should_continue"] is True
+
+    def test_reply_over_the_judge_limit_is_still_refused(self, hermes_home):
+        """One char past the limit the reply is refused unjudged, as on main: it is never
+        excerpt-truncated for the judge."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="over-limit-reply-sid")
+        mgr.set("ship the notes")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "choose option A or B", False, None, False)):
+            mgr.evaluate_after_turn("Option A (recommended): eu. Option B: us. Which one?")
+
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            decision = mgr.evaluate_after_turn("I now recommend option C.", user_message="x" * 3987)
+        judge.assert_not_called()
+        assert decision["should_continue"] is False
+        assert decision["message"].startswith("Goal still paused. Send a short answer")
+        assert mgr.state.status == "paused" and mgr.state.blocker_checks == 0
+
+        # Refusing the long reply must not leave the next reply pointing at the old recommendation.
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "not decided", False, None, False)) as judge:
+            GoalManager(session_id="over-limit-reply-sid").evaluate_after_turn("OK.", user_message="REC")
+        judge.assert_called_once()
+        evidence = judge.call_args.args[1]
+        assert "Option A (recommended)" not in evidence and evidence.endswith("REC")
+        assert "x" * 100 not in evidence
+
     @staticmethod
     def _paused_on_user(sid):
         from hermes_cli.goals import GoalManager

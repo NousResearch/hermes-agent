@@ -1,7 +1,7 @@
 """`Services.sessions` and `SessionService` chat I/O: the `ctx.sessions` host facade and its SDK adapters.
 
 Every `HostSessions` method answers plain data, so a hosted plugin reaches it by method call. Reads and deletes open
-the plugin's own profile store; chat operations read the session bound in the calling context.
+the plugin's own profile store. Chat operations use the bound session or an explicitly supplied route.
 """
 
 import hmac
@@ -493,6 +493,18 @@ class HostSessions:
 
         return self._ctx.inject_message(str(text), session_key=bound_session_key() or None)
 
+    def inject_targeted(self, session_key: str, text: str) -> bool:
+        if not isinstance(session_key, str):
+            raise TypeError("session_key must be a string")
+        if not session_key or not session_key.strip():
+            raise ValueError("session_key must not be empty")
+        if not str(text).strip():
+            raise ValueError("text must not be empty")
+        from hermes_cli.plugins_injection import inject_plugin_message
+
+        return inject_plugin_message(
+            self._ctx, str(text), "user", session_key=session_key, origin=None, owned_only=True)
+
 
 def _store_error() -> AbstractContextManager[None]:
     from hermes_sdk.services import SessionStoreError
@@ -591,6 +603,10 @@ class _Sessions:
         self._check()
         with _store_error():
             return _rebuilt(SessionInfo, self._ctx.sessions.record_delivery(text, title, scheduled, platform))
+
+    def inject(self, session_key: str, text: str) -> bool:
+        self._check()
+        return bool(self._ctx.sessions.inject_targeted(session_key, text))
 
 
 class _HostFacts:

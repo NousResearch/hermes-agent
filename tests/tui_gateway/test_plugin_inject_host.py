@@ -135,6 +135,25 @@ def test_missing_session_is_not_rerouted_to_another_tui_session(tmp_path, monkey
     assert other.get("queued_prompt") is None
 
 
+def test_an_owner_never_reaches_a_session_of_the_launch_profile(tmp_path, monkeypatch):
+    """A session without ``profile_home`` is the launch profile's, also inside another profile's scope."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    launch, worker = tmp_path / "hermes", tmp_path / "hermes" / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    live = _session("ses_launch", running=True)
+    monkeypatch.setattr(server, "_sessions", {"ui-launch": live})
+
+    token = set_hermes_home_override(worker)
+    try:
+        assert server.inject_tui_session_message(session_key="ses_launch", content="x", plugin_home=worker) is False
+        assert live.get("queued_prompt") is None
+        assert server.inject_tui_session_message(session_key="ses_launch", content="x", plugin_home=launch) is True
+    finally:
+        reset_hermes_home_override(token)
+
+
 def test_idle_session_key_drains_onto_that_prompt_queue(tmp_path, monkeypatch):
     _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
     context, manager = _context()

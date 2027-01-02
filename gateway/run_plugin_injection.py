@@ -154,13 +154,14 @@ class GatewayPluginInjectionMixin:
     def _schedule_plugin_message_injection(
         self, *, content: str, plugin_id: str, session_key: Optional[str] = None,
         origin: Optional[Mapping[str, Any]] = None, plugin_home: Optional[Path] = None,
-        keyless: bool = False, calling_session_key: str = "",
+        keyless: bool = False, calling_session_key: str = "", known_only: bool = False,
     ) -> bool:
         """Schedule a plugin-triggered turn on the live gateway loop (thread-safe).
 
         With ``origin`` the profile, origin and adapter checks run here, synchronously, so the plugin
         gets ``False`` for a chat it may not start; authorization is rechecked at dispatch. ``keyless``
-        (neither given) picks the target here too (``gateway/plugin_keyless_inject.py``)."""
+        (neither given) picks the target here too (``gateway/plugin_keyless_inject.py``).
+        ``known_only`` refuses a ``session_key`` without a saved session."""
         from gateway.run import safe_schedule_threadsafe
         loop = getattr(self, "_gateway_loop", None)
         if not getattr(self, "_running", False) or loop is None or loop.is_closed():
@@ -182,11 +183,13 @@ class GatewayPluginInjectionMixin:
             target = f"origin={source.platform.value}/{source.chat_id}"
             coro = self._dispatch_plugin_origin_injection(source=source, content=content, plugin_id=plugin_id)
         else:
-            if not self._plugin_session_key_admissible(session_key, plugin_home=plugin_home, plugin_id=plugin_id):
+            if not self._plugin_session_key_admissible(
+                    session_key, plugin_home=plugin_home, plugin_id=plugin_id, known_only=known_only):
                 return False
             target = f"session={session_key}"
             coro = self._dispatch_plugin_message_injection(
                 session_key=session_key, content=content, plugin_id=plugin_id, plugin_home=plugin_home,
+                known_only=known_only,
             )
         try:
             current_loop = asyncio.get_running_loop()
@@ -260,19 +263,31 @@ class GatewayPluginInjectionMixin:
                            plugin_id, target)
         return authorized
 
-    def _plugin_session_key_admissible(self, session_key: str, *, plugin_home: Optional[Path], plugin_id: str) -> bool:
+    def _plugin_session_key_admissible(self, session_key: str, *, plugin_home: Optional[Path], plugin_id: str,
+                                       known_only: bool = False) -> bool:
         """Synchronous refusal of a keyed injection into another profile's session (local or
-        messaging), so the plugin gets ``False``; an unknown key is decided at dispatch, as before.
-        Dispatch rechecks."""
-        entry = self.session_store.lookup_by_session_key(session_key)
+        messaging), so the plugin gets ``False``; an unknown key is decided at dispatch, as before,
+        unless *known_only* refuses it here. Dispatch rechecks."""
+        store = self.session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        entry = store.lookup_by_session_key(session_key)
         if entry is None or entry.origin is None:
-            return True
+            return not known_only
+        # Never on the gateway loop: a store read can wait for the writer, and every chat with it.
+        # Dispatch asks off the loop.
+        if known_only and not self._on_gateway_loop() and store.is_session_deleted(entry.session_id, session_key):
+            return False
         from gateway.session_identity import replace_source
         source = replace_source(self._restored_source(entry))
         if source.platform == Platform.LOCAL:
             return self._plugin_local_session(source, session_key, plugin_home=plugin_home,
                                               plugin_id=plugin_id) is not None
         return self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id)
+
+    def _on_gateway_loop(self) -> bool:
+        try:
+            return asyncio.get_running_loop() is getattr(self, "_gateway_loop", None)
+        except RuntimeError:
+            return False
 
     def _plugin_messaging_session_owned(self, session_key: str, *, plugin_home: Optional[Path],
                                         plugin_id: str) -> bool:
@@ -310,12 +325,16 @@ class GatewayPluginInjectionMixin:
 
     async def _dispatch_plugin_message_injection(
         self, *, session_key: str, content: str, plugin_id: str, plugin_home: Optional[Path] = None,
+        known_only: bool = False,
     ) -> bool:
         """Route a plugin-triggered turn through the session's live adapter."""
         if not self._plugin_injection_accepting():
             return False
-        entry = await self.async_session_store.lookup_by_session_key(session_key)
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        entry = await store.lookup_by_session_key(session_key)
         if entry is None or entry.origin is None or not self._plugin_injection_accepting():
+            return False
+        if known_only and await store.is_session_deleted(entry.session_id, session_key):
             return False
 
         from gateway.session_identity import replace_source

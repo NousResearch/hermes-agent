@@ -11,11 +11,16 @@ logger = logging.getLogger("hermes_cli.plugins")
 
 def inject_plugin_message(
     ctx: Any, content: str, role: str, *, session_key: Optional[str],
-    origin: Optional[Mapping[str, Any]],
+    origin: Optional[Mapping[str, Any]], owned_only: bool = False,
 ) -> bool:
+    """``owned_only`` (the SDK's targeted call): deliver to *session_key* in the plugin's own profile or
+    refuse. The REPL takes any text whatever the key says, so an attached one refuses too."""
     manager = ctx._manager
     msg = content if role == "user" else f"[{role}] {content}"
     cli = manager._cli_ref
+    if owned_only and cli is not None:
+        logger.warning("services.sessions.inject: refused because a CLI REPL is attached (plugin %s)", ctx.plugin_id)
+        return False
     # An origin names a messaging chat; the local REPL is never that chat.
     if cli is not None and origin is None:
         queue_ = cli._interrupt_queue if getattr(cli, "_agent_running", False) else cli._pending_input
@@ -45,7 +50,8 @@ def inject_plugin_message(
     # hand the same text to the gateway.
     if session_key and manager.has_tui_message_injector:
         try:
-            if manager.inject_tui_message(session_key=session_key, content=msg, plugin_id=ctx.plugin_id):
+            owner = {"plugin_home": manager.home_path} if owned_only else {}
+            if manager.inject_tui_message(session_key=session_key, content=msg, plugin_id=ctx.plugin_id, **owner):
                 return True
         except Exception:
             logger.warning("inject_message: TUI scheduling failed for plugin %s", ctx.plugin_id, exc_info=True)
@@ -62,6 +68,8 @@ def inject_plugin_message(
                                   "plugin_home": manager.home_path}
     elif origin is None:
         target = {"session_key": session_key, "plugin_home": manager.home_path}
+        if owned_only:
+            target["known_only"] = True
     else:
         target = {"origin": dict(origin), "plugin_home": manager.home_path}
     try:

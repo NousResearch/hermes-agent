@@ -833,11 +833,11 @@ class SessionHit:
 
 
 class SessionReader(Protocol):
-    """The serving profile's stored conversations.
+    """The serving profile's stored conversations and targeted chat input.
 
     Listings and search skip background sources (`tool`, `oneshot`, `kanban`) unless asked for them.
     A session that is unknown or belongs to another profile reads as empty; reads never raise for it.
-    Every call raises `SessionStoreError` when the store itself fails.
+    Store operations raise `SessionStoreError` when the store itself fails.
     """
 
     def get(self, session_id: str) -> SessionInfo | None:
@@ -931,6 +931,22 @@ class SessionReader(Protocol):
         `SessionStoreError` when no gateway serves the profile, its store failed, or the save is
         unconfirmed. The message says whether the delivery was not saved, was saved but could not be
         read back, or is unconfirmed. Repeat the call only when it was not saved.
+        """
+        ...
+
+    def inject(self, session_key: str, text: str) -> bool:
+        """Queue *text* for an existing chat of this plugin's profile and start a turn there.
+
+        Use a key saved from `ctx.session.key`. This works outside a call, for example from a timer, and
+        requires `allow_gateway_injection: true` in the plugin's entry. A busy session queues the text.
+        Slash commands and approval replies are plain text. A blank key or text raises `ValueError`; a
+        non-string key raises `TypeError`.
+
+        `True` means a host accepted the text, not that the turn ran: the gateway rechecks the route and
+        user at dispatch. `False` means nothing was queued: no permission, no live gateway, another
+        profile's session, a deleted chat, a Desktop or TUI chat that isn't open, or any chat while the
+        classic CLI is attached. It never creates a session or picks another chat. On the gateway's own
+        event loop a chat deleted a moment ago returns `True` too, and the text is dropped.
         """
         ...
 

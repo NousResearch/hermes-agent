@@ -146,6 +146,7 @@ describes the parent process even when your code runs in a plugin host.
 | --- | --- | --- |
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
 | Keep a transcript per notification | `services.sessions.record_delivery(text, title=...)` | For a bundled plugin, or a verified or official catalog install, that registered a platform. Needs a running gateway; without one it raises and saves nothing. |
+| Send a reminder into a saved chat | `services.sessions.inject(session_key, text)` | Save `ctx.session.key` from an earlier call. The plugin needs `allow_gateway_injection: true` in its entry. |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
 | Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |
@@ -156,6 +157,11 @@ describes the parent process even when your code runs in a plugin host.
 | Offer the user the subagent choices the model has | `services.backends.task_choices()` | The selected backend's per-task fields and values, never its settings. Empty when it offers none or is not loaded. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
+
+Use `hasattr(services.sessions, "inject")` for compatibility with older Hermes. `True` means a host accepted the
+text. The gateway rechecks the route and user at dispatch and drops the text if the session is gone. `False` means
+nothing was queued, for example because a Desktop or CLI chat was closed, so keep the reminder and try again or send
+it elsewhere. It never creates a session or picks another chat.
 
 For `services.state` and `services.settings`, pass `None` or another JSON value as a `get()` default — `object()` sentinel identity is not preserved in host mode. Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
 `display.language` or `terminal.backend`. `services.secrets.set` accepts only required names

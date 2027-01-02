@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
+import { isSubmitEnter } from '@/lib/ime'
 import { prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import type { ConfigFieldSchema } from '@/types/hermes'
@@ -360,7 +361,7 @@ function ListField({
         editedFrom.current = value
       }}
       onKeyDown={e => {
-        if (e.key === 'Enter') {
+        if (isSubmitEnter(e)) {
           // The blur can open a dialog that takes focus; without this the same keypress then
           // lands on its default button and answers the question.
           e.preventDefault()

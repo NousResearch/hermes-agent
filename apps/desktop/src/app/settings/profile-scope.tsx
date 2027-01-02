@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useI18n } from '@/i18n'
 import { activeOptionId, useActiveOption } from '@/lib/active-option'
 import { ChevronDown, Search } from '@/lib/icons'
+import { isImeComposing } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { useLoginOwnerName } from '@/store/connection-names'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -141,7 +142,8 @@ function AgentScopeSearchList({
   const { fieldProps, listId } = useActiveOption(true, filtered[activeIndex]?.name)
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (!filtered.length) {
+    // The arrows and Enter of an IME composition belong to its candidate list.
+    if (!filtered.length || isImeComposing(event)) {
       return
     }
 

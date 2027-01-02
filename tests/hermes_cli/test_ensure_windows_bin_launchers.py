@@ -84,6 +84,18 @@ def _launcher_files(bin_dir: Path, name: str) -> list[Path]:
     return [p for p in (bin_dir / name).parent.iterdir() if p.stem == name]
 
 
+def _write_exe_launcher(path: Path, python_exe: Path) -> None:
+    """A launcher exe shaped the way ``_launcher_python`` reads one: loader
+    stub, distlib's ``#!<python> -I`` shebang, then the zip payload."""
+    import io
+    import zipfile
+
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("__main__.py", "")
+    path.write_bytes(b"MZ loader\0" + f"#!{python_exe} -I\n".encode() + payload.getvalue())
+
+
 def _assert_boot_is_store_not_venv(launcher: Path, root: Path, store: Path):
     """Whatever form staged, it must resolve to the STORE interpreter and
     compose repo-first PYTHONPATH — and never reference the venv python."""
@@ -175,6 +187,49 @@ def test_healthy_store_launcher_is_a_noop(tmp_path, monkeypatch):
     assert ensure_windows_bin_launchers(root, windows=True, user_path_entries=[]) == []
     for name in _WINDOWS_BIN_LAUNCHERS:
         assert (bin_dir / f"{name}.exe").read_bytes() == b"MZ already-staged launcher"
+
+
+def test_healthy_local_launcher_is_a_noop(tmp_path, monkeypatch):
+    """A ``.hermes\\bin`` launcher already bound to the store python — the one
+    ``installation_command()`` hands Desktop — is left byte-identical."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    _store, _entry = _make_store(tmp_path, monkeypatch)
+    (home / "bin").mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (home / "bin" / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        assert _launchers.stage_launcher(name, root, local) is not None
+    before = {p.name: p.read_bytes() for p in local.iterdir()}
+
+    assert ensure_windows_bin_launchers(
+        root, windows=True, user_path_entries=[str(local)]
+    ) == []
+
+    assert {p.name: p.read_bytes() for p in local.iterdir()} == before
+
+
+def test_local_launcher_booting_a_deleted_interpreter_is_replaced(tmp_path, monkeypatch):
+    """A ``.hermes\\bin`` launcher minted against a venv a later install deleted
+    boots nothing; the venv-needle scan cannot name that interpreter, so the
+    heal has to read the launcher's own shebang."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    store, _entry = _make_store(tmp_path, monkeypatch)
+    (home / "bin").mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (home / "bin" / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        _write_exe_launcher(local / f"{name}.exe", tmp_path / "rescue" / "python.exe")
+
+    restored = ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
+
+    assert restored
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        exe = local / f"{name}.exe"
+        _assert_boot_is_store_not_venv(
+            exe if exe.exists() else local / f"{name}.cmd", root, store
+        )
 
 
 def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
@@ -288,6 +343,47 @@ def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install):
     # Legacy FILES stay: editor/ACP configs holding absolute launcher paths
     # keep working. Only the PATH entry (the sweepable resolution route) goes.
     assert (root / "bin" / "hermes.cmd").exists()
+
+
+def test_migration_repairs_stale_local_launcher_and_strips_its_path_entry(
+    tmp_path, monkeypatch
+):
+    """``<root>\\.hermes\\bin\\hermes.exe`` is the launcher Desktop runs.
+
+    With a healthy ``HERMES_HOME\\bin`` next to it nothing re-stages the local
+    dir, so a copy still booting the venv survived every update; its PATH
+    entry also resolved ahead of the managed one (HADESK-1142)."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    store, _entry = _make_store(tmp_path, monkeypatch)
+    canonical = home / "bin"
+    canonical.mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    venv_python = str(root / "venv" / "Scripts" / "python.exe")
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (canonical / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        (local / f"{name}.exe").write_bytes(
+            b"MZ stale venv trampoline " + venv_python.encode("utf-8")
+        )
+    state, read, write = _fake_registry([str(local), r"C:\Windows\system32"])
+
+    ok = migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+
+    assert ok
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        exe = local / f"{name}.exe"
+        launcher = (
+            exe
+            if exe.exists() and b"stale venv trampoline" not in exe.read_bytes()
+            else local / f"{name}.cmd"
+        )
+        _assert_boot_is_store_not_venv(launcher, root, store)
+    keys = [_normalize_windows_path(e) for e in state["entries"]]
+    assert _normalize_windows_path(home / "bin") in keys
+    assert _normalize_windows_path(local) not in keys
+    assert _normalize_windows_path(r"C:\Windows\system32") in keys
 
 
 def test_migration_is_idempotent(managed_install):

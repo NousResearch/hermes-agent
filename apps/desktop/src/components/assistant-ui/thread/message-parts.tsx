@@ -31,6 +31,7 @@ import {
   workLineAt
 } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
+import { delegateGoals } from '@/components/assistant-ui/tool/delegate-model'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { failedCallNeedsUser, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { formatElapsed, useElapsedSeconds, useMeasuredDuration } from '@/components/chat/activity-timer'
@@ -86,7 +87,12 @@ const DelegateToolPart: FC<TimelineToolCallProps> = props => {
   // has to be read too. Without it a rejected batch still listed one row per
   // goal it was handed — rows a sibling retry's live children then matched by
   // goal text, so the same subagents painted twice.
-  if (toolCallFailed(props) || settledWithoutResult(props)) {
+  //
+  // A call that names no task (`action: 'continue'`, `'list'`) has nothing to
+  // list until it answers, and a continued child can hold the turn for long.
+  const unlisted = props.result === undefined && delegateGoals(props.args).length === 0
+
+  if (toolCallFailed(props) || settledWithoutResult(props) || unlisted) {
     return <ToolFallback {...props} />
   }
 

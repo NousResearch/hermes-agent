@@ -720,7 +720,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // so they paint statically without a settle cascade. The wrapping group
   // handles its own enter animation, so embedded children skip it.
   const enterRef = useEnterAnimation(messageRunning && !embedded, `tool-entry:${disclosureId}`)
-  const elapsed = useElapsedSeconds(isPending, `tool:${disclosureId}`)
+  // The call's own start, so a chat reopened mid-call goes on counting. A start still ahead of this
+  // computer's clock (another machine's stamp) counts from the row's first sight instead.
+  const startedAt = useMemo(() => (timestamp && timestamp * 1000 <= Date.now() ? timestamp * 1000 : undefined), [timestamp])
+  const elapsed = useElapsedSeconds(isPending, `tool:${disclosureId}`, startedAt)
 
   // A stopped turn is not evidence that an unobserved tool succeeded. Use a
   // presentation-only completion marker, never manufacture a result.

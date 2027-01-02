@@ -21,6 +21,8 @@ import json
 import re
 import threading
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from home_retirement import on_retire
@@ -136,16 +138,37 @@ def replace_exact(text: str, value: str, marker: str, left: str = "", right: str
     return replaced[len(left):len(replaced) - len(right)]
 
 
-def publish_file_values(home: Path, values: set[str]) -> None:
-    """File parsers supply only verified credential fields, not every setting in a document."""
-    from hermes_constants import hermes_home_key
+_PROJECT_VALUES: ContextVar[tuple[str, tuple[str, ...]]] = ContextVar("project_credential_values", default=("", ()))
 
+
+@contextmanager
+def bind_project_values(home: str, values: tuple[str, ...]):
+    token = _PROJECT_VALUES.set((home, values))
+    try:
+        yield
+    finally:
+        _PROJECT_VALUES.reset(token)
+
+
+def active_project_values(home: str) -> tuple[str, ...]:
+    owner, values = _PROJECT_VALUES.get()
+    return values if owner == home else ()
+
+
+def exact_file_forms(values: set[str]) -> tuple[str, ...]:
+    """File parsers supply only recognized credential fields, not every string in a document."""
     exact: set[str] = set()
     for value in values:
         if len(value.strip()) >= _MIN_VALUE_CHARS:
             exact.update(_forms(value))
-    entries = tuple(FileWord(s) if len(s) <= 24 and (s.isdecimal() or (s.isalpha() and s.islower())) else s
+    return tuple(FileWord(s) if len(s) <= 24 and (s.isdecimal() or (s.isalpha() and s.islower())) else s
                     for s in sorted(exact, key=len, reverse=True))
+
+
+def publish_file_values(home: Path, values: set[str]) -> None:
+    from hermes_constants import hermes_home_key
+
+    entries = exact_file_forms(values)
     key = (hermes_home_key(home), "credential-files")
     with _LOCK:
         if entries:
@@ -163,7 +186,7 @@ on_retire(_retire_files)
 
 
 def file_values(home: str) -> tuple[str, ...]:
-    return _registered((home, "credential-files"))
+    return merge_project_values(_registered((home, "credential-files")), active_project_values(home))
 
 
 def _forms(value: str):
@@ -226,13 +249,19 @@ def secret_source_values(home: str) -> list[str]:
     return values
 
 
+def merge_project_values(base: tuple[str, ...], extra: tuple[str, ...]) -> tuple[str, ...]:
+    # Profile values come first on a tie, keeping any existing full-substring policy.
+    return tuple(sorted(dict.fromkeys((*base, *extra)), key=len, reverse=True)) if extra else base
+
+
 def redact_secret_source_values(text: str) -> str:
     """Exact-substring scrub of the current profile's applied secret-source values."""
-    if not _VALUES_BY_HOME or not isinstance(text, str) or not text:
+    if not isinstance(text, str) or not text:
         return text
     from hermes_constants import hermes_home_key
 
-    for value in secret_source_values(hermes_home_key()):
+    home = hermes_home_key()
+    for value in merge_project_values(tuple(secret_source_values(home)), active_project_values(home)):
         if value in text:
             text = replace_exact(text, value, REDACTED_SECRET_SOURCE_VALUE)
     return text

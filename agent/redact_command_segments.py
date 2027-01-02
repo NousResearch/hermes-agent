@@ -20,12 +20,12 @@ _SHELL_WORD_RE = re.compile(r"""(?:^|[\s/'"(])(?:(?:ba|z|da|k|a|fi)?sh|ssh|su|su
 _MAX_NESTED_SCRIPTS = 3
 
 
-def _command_segments(command: str, *, lines: bool) -> list[str]:
+def _command_segments(command: str, *, lines: bool, shell_heredocs: bool = True) -> list[str]:
     """Pipeline/sequence segments, split only on unquoted ``| ; &`` (with ``lines``: and newlines) so an
     ``awk '{print $1; print $2}'`` program or ``grep 'foo|bar'`` pattern stays one
     segment. Backslash is not an escape (Windows ``C:\\Users\\...``), except before a quote or a
     parenthesis with ``lines`` (``_escapes_next``)."""
-    return [seg for _, seg in _piped_command_segments(command, lines=lines)]
+    return [seg for _, seg in _piped_command_segments(command, lines=lines, shell_heredocs=shell_heredocs)]
 
 
 def _feeds_a_shell(line: str, at: int) -> bool:
@@ -67,7 +67,8 @@ def _after_closing_run(command: str, pos: int) -> int:
     return pos
 
 
-def _piped_command_segments(command: str, *, lines: bool = True, nested: int = 0) -> list[tuple[bool, str]]:
+def _piped_command_segments(command: str, *, lines: bool = True, nested: int = 0,
+                            shell_heredocs: bool = True) -> list[tuple[bool, str]]:
     """``_command_segments`` with, per segment, whether a pipe (``|`` or ``|&``) feeds its stdin or it stands in
     a here-document's script; a reader there does not count as printing a file. ``nested`` counts the shells whose
     here-document ``command`` is."""
@@ -107,7 +108,7 @@ def _piped_command_segments(command: str, *, lines: bool = True, nested: int = 0
                 buf.pop()
                 continue
             end, scripts = _after_heredocs(command, line_start, pos - 1, heredocs, nested)
-            for script in scripts:  # perhaps only text: ``cat <<EOF | grep -v bash`` names a shell and runs none
+            for script in scripts if shell_heredocs else ():
                 segments += [(True, seg) for _, seg in _piped_command_segments(script, nested=nested + 1)]
             heredocs.clear()
             pos = line_start = end + 1

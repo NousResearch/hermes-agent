@@ -269,7 +269,7 @@ def test_reload_is_per_home_not_per_output(home, monkeypatch):
     (home / ".env").write_text(f"API_TOKEN={VALUE}\n")
     load(home)
     with monkeypatch.context() as scoped:
-        scoped.setattr(credential_values, "_read", lambda *_: pytest.fail("reopened credential file"))
+        scoped.setattr(credential_values, "read_credential_file", lambda *_: pytest.fail("reopened credential file"))
         env_loader.hydrate_profile_secret_sources(home)
         assert redact_sensitive_text(VALUE) == MASK
     (home / ".env").unlink()

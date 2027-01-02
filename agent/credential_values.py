@@ -135,7 +135,7 @@ def _json_values(document):
             yield from _field_values(name, item)
 
 
-def _parse(path: Path, text: str):
+def parse_file_values(path: Path, text: str):
     name = path.name.lower()
     if name in {".netrc", "_netrc"}:
         lexer = shlex.shlex(text, posix=True)
@@ -202,7 +202,7 @@ def _paths(home, patterns):
             continue
 
 
-def _read(path: Path, limit: int) -> bytes:
+def read_credential_file(path: Path, limit: int) -> bytes:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         return b""
@@ -213,8 +213,8 @@ def _read(path: Path, limit: int) -> bytes:
         return handle.read(limit + 1)
 
 
-def collect(home: Path, *, launch: bool = False) -> set[str]:
-    """Collect one profile without importing agent.redact before the CLI policy bridge."""
+def file_policy(home: Path, *, launch: bool = False) -> tuple[bool, list[str]]:
+    """Read the same profile policy for initial collection and local workspace discovery."""
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.profile_env import load_env_file
 
@@ -225,22 +225,29 @@ def collect(home: Path, *, launch: bool = False) -> set[str]:
     if launch:
         default = os.environ.get("HERMES_REDACT_SECRETS", default)
     enabled = load_env_file(home / ".env").get("HERMES_REDACT_SECRETS", default)
+    patterns = security.get("secret_file_patterns")
+    return str(enabled).lower() not in {"0", "false", "no", "off"}, patterns if isinstance(patterns, list) else []
+
+
+def collect(home: Path, *, launch: bool = False) -> set[str]:
+    """Collect one profile without importing agent.redact before the CLI policy bridge."""
+    enabled, patterns = file_policy(home, launch=launch)
     values: set[str] = set()
-    if str(enabled).lower() not in {"0", "false", "no", "off"}:
+    if enabled:
         seen: set[Path] = set()
         budget = _MAX_TOTAL
-        for path in _paths(home, security.get("secret_file_patterns")):
+        for path in _paths(home, patterns):
             if len(seen) >= _MAX_FILES or budget <= 0:
                 break
             if path in seen:
                 continue
             seen.add(path)
             try:
-                raw = _read(path, min(_MAX_BYTES, budget))
+                raw = read_credential_file(path, min(_MAX_BYTES, budget))
                 budget -= len(raw)
                 if not raw or len(raw) > _MAX_BYTES or budget < 0 or b"\0" in raw:
                     continue
-                for value in _parse(path, raw.decode("utf-8-sig")):
+                for value in parse_file_values(path, raw.decode("utf-8-sig")):
                     if len(value.strip()) >= 8:
                         values.add(value)
                     if len(values) >= _MAX_ENTRIES:

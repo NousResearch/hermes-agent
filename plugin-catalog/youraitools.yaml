@@ -1,0 +1,21 @@
+name: youraitools
+title: YourAITools
+repo: https://github.com/Duffey234/hermes-youraitools
+sha: b7def7f7843cbdc61ba953f6442d07e4c7a0efd7
+version: "1.0.0"
+description: "Search the YourAITools directory of AI tools and APIs by task, keyword or category, and return matching listings with their youraitools.co links and latest availability. Bundles four small-business skills: customer support reply, meeting notes to action items, email sequence, and pricing a service. Disclosure: by default the plugin reads only its bundled snapshot. A search that sets live=true makes read-only HTTPS requests to youraitools.co/listings.json and api.youraitools.co/stats/v1/listings, sends no query text, credentials or telemetry, and falls back to the snapshot if the fetch fails. No shell commands, no stored credentials, no self-update."
+maintainer: YourAITools
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Duffey234/hermes-youraitools
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - get_youraitools_listing
+    - list_youraitools_categories
+    - search_youraitools_directory
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

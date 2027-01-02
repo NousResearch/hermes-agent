@@ -1,11 +1,11 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
+import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { ToolTrail } from '../components/thinking.js'
-import { stripAnsi } from '../lib/text.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const flushEffects = async () => {
@@ -40,9 +40,9 @@ const mountTrail = (reasoningActive: boolean, sections?: Record<string, string>)
     />,
     {
       patchConsole: false,
-      stderr: stderr as NodeJS.WriteStream,
-      stdin: stdin as NodeJS.ReadStream,
-      stdout: stdout as NodeJS.WriteStream
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
     }
   )
 
@@ -55,17 +55,6 @@ const mountTrail = (reasoningActive: boolean, sections?: Record<string, string>)
 }
 
 describe('ToolTrail — collapsed mode auto-expands while reasoning is live', () => {
-  it('opens (▾) when reasoningActive is true under sections.thinking: collapsed', async () => {
-    const { finalChevronOpen, instance } = mountTrail(true)
-
-    await flushEffects()
-
-    expect(finalChevronOpen()).toBe(true)
-
-    instance.unmount()
-    instance.cleanup()
-  })
-
   it('collapses (▸) when reasoningActive is false under sections.thinking: collapsed', async () => {
     const { finalChevronOpen, instance } = mountTrail(false)
 

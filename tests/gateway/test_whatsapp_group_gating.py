@@ -1,10 +1,7 @@
 import json
 from unittest.mock import AsyncMock
 
-import pytest
-
 from gateway.config import Platform, PlatformConfig, load_gateway_config
-from gateway.platforms.base import MessageType
 
 
 def _make_adapter(require_mention=None, mention_patterns=None, free_response_chats=None,
@@ -121,6 +118,20 @@ def test_free_response_chats_bypass_mention_gating():
     assert adapter._should_process_message(_group_message("hello everyone")) is True
 
 
+def test_blank_free_response_chats_falls_through_to_env(monkeypatch):
+    """A present-but-blank ``free_response_chats: ''`` in config.yaml means unset: the env CSV applies."""
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "123@g.us")
+    adapter = object.__new__(WhatsAppAdapter)
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": ""})
+    assert adapter._whatsapp_free_response_chats() == {"123@g.us"}
+    # An explicit empty list is a real "no chats" value once no explicit env is set.
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "  ")
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": []})
+    assert adapter._whatsapp_free_response_chats() == set()
+
+
 def test_free_response_chats_does_not_bypass_other_groups():
     adapter = _make_adapter(
         require_mention=True,
@@ -189,14 +200,15 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
 # --- Broadcast / status / newsletter pseudo-chats are always dropped ---
 
 
-def test_status_broadcast_chats_are_always_dropped():
+def test_status_broadcast_chats_are_always_dropped(monkeypatch):
     """Felipe's gateway.log showed the agent replying to status@broadcast
     (a contact's WhatsApp Story update). These pseudo-chats aren't real
     conversations and the adapter must drop them regardless of dm_policy.
     """
 
     # Even on the most permissive config — open DMs, no allowlist — Stories
-    # and Channel posts must not reach the agent.
+    # and Channel posts must not reach the agent. Without the opt-in, "open" denies every DM anyway.
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
     adapter = _make_adapter(dm_policy="open")
 
     # Classic Story update — what Felipe was seeing in production.
@@ -233,120 +245,29 @@ def test_broadcast_filter_runs_before_allowlist():
     assert adapter._should_process_message(msg) is False
 
 
-def _voice_note(body="", **overrides):
-    return _group_message(
-        body,
-        hasMedia=True,
-        mediaType="ptt",
-        mediaUrls=[],
-        **overrides,
-    )
 
 
-def test_captionless_voice_does_not_match_mention_patterns_on_body():
-    """The spoken wake word is not in the body at gate time."""
-    adapter = _make_adapter(
-        require_mention=True,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
+def test_device_qualified_bot_ids_match_bare_mention_and_quote_ids():
+    """Baileys reports the bot's own ids as ``<user>:<device>@lid`` while inbound
+    mentionedJid / quoted participant ids are bare — both must normalize equal."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    device_qualified = ["447999674698:14@s.whatsapp.net", "116342762025117:14@lid"]
 
-    assert adapter._should_process_message(_group_message("hermes, what's on today?")) is True
-    assert adapter._should_process_message(_voice_note("")) is False
-    assert adapter._should_process_message(_voice_note("[ptt received]")) is False
     assert adapter._should_process_message(
-        _voice_note("", quotedParticipant="15551230000@lid")
+        _group_message("hi there", botIds=device_qualified, mentionedIds=["116342762025117@lid"])
     ) is True
+    assert adapter._should_process_message(
+        _group_message("and this?", botIds=device_qualified, quotedParticipant="447999674698@s.whatsapp.net")
+    ) is True
+    assert adapter._should_process_message(_group_message("hello everyone", botIds=device_qualified)) is False
 
 
-def test_needs_eager_voice_mention_gate_is_narrow():
-    adapter = _make_adapter(
-        require_mention=True,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
-
-    assert adapter._needs_eager_voice_mention_gate(_voice_note("[ptt received]")) is True
-    assert adapter._needs_eager_voice_mention_gate(_voice_note("")) is True
-    assert adapter._needs_eager_voice_mention_gate(_group_message("hermes hi")) is False
-    assert adapter._needs_eager_voice_mention_gate(
-        _voice_note("", quotedParticipant="15551230000@lid")
-    ) is False
-    assert adapter._transcript_matches_mention_patterns("hermes, what's on today?") is True
-    assert adapter._transcript_matches_mention_patterns("no wake word here") is False
-
-    no_patterns = _make_adapter(require_mention=True, group_policy="open")
-    assert no_patterns._needs_eager_voice_mention_gate(_voice_note("")) is False
-
-    open_group = _make_adapter(
-        require_mention=False,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
-    assert open_group._needs_eager_voice_mention_gate(_voice_note("")) is False
-
-
-@pytest.mark.asyncio
-async def test_build_message_event_accepts_captionless_voice_via_transcript():
-    adapter = _make_adapter(
-        require_mention=True,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
-
-    async def _fake_transcribe(data):
-        return "hermes, what's on today?", "/tmp/gate-audio.ogg"
-
-    adapter._eager_transcribe_for_gate = _fake_transcribe
-    event = await adapter._build_message_event(_voice_note("[ptt received]"))
-
-    assert event is not None
-    assert event.message_type == MessageType.VOICE
-    assert getattr(event, "_gateway_pending_stt_text") == '"hermes, what\'s on today?"'
-    assert getattr(event, "_gateway_pending_stt_transcripts") == ["hermes, what's on today?"]
-    assert event.media_urls == ["/tmp/gate-audio.ogg"]
-
-
-@pytest.mark.asyncio
-async def test_build_message_event_drops_voice_when_transcript_has_no_wake_word():
-    adapter = _make_adapter(
-        require_mention=True,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
-    transcribe_calls = []
-
-    async def _fake_transcribe(data):
-        transcribe_calls.append(data)
-        return "weather looks fine", None
-
-    adapter._eager_transcribe_for_gate = _fake_transcribe
-    event = await adapter._build_message_event(_voice_note(""))
-
-    assert event is None
-    assert transcribe_calls
-
-
-@pytest.mark.asyncio
-async def test_build_message_event_skips_eager_stt_for_reply_to_bot_voice():
-    adapter = _make_adapter(
-        require_mention=True,
-        mention_patterns=[r"(?i)\bhermes\b"],
-        group_policy="open",
-    )
-    transcribe_calls = []
-
-    async def _fake_transcribe(data):
-        transcribe_calls.append(data)
-        return "should not run", None
-
-    adapter._eager_transcribe_for_gate = _fake_transcribe
-    event = await adapter._build_message_event(
-        _voice_note("", quotedParticipant="15551230000@lid")
-    )
-
-    assert event is not None
-    assert transcribe_calls == []
-    assert not hasattr(event, "_gateway_pending_stt_text")
-
-
+def test_bot_phone_digits_wake_only_as_a_typed_mention_token():
+    """Numbers that merely contain the bot's digits (orders, invoices, emails) are not mentions."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    for body in ("Order 15551230000 is ready", "Invoice 9915551230000001", "order@15551230000.example",
+                 "@15551230000abc"):
+        assert adapter._should_process_message(_group_message(body)) is False, body
+    for body in ("@15551230000 status", "Please (@+15551230000), help", "hi @15551230000.", "_@15551230000 help_",
+                 "请@15551230000帮我看看", "Thanks.@15551230000", "@15551230000.please check"):
+        assert adapter._should_process_message(_group_message(body)) is True, body

@@ -1,0 +1,9 @@
+name: game-development-studio
+title: Game Development Studio
+version: "1.0.0"
+description: "Turn an idea into an original game you can play offline. Build a level, add art and sound, or playtest an existing project."
+maintainer: NousResearch
+tier: official
+category: work
+bundled: true
+tags: [games, prototyping, 3d, animation, music, sound]

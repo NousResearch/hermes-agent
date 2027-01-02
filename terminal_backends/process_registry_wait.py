@@ -14,12 +14,15 @@ import threading
 import time
 from typing import Optional
 
+from agent.redaction.cut import seal
 from terminal_backends.process_owner import started_in_this_profile
-from terminal_backends.process_registry_results import output_tail
+from terminal_backends.process_registry_results import output_tail, plain_output, secret_hider
 from tools.context import is_interrupted
 from utils.text import ansi_spans, strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
+
+_MATCH_CHARS = 1000  # output a matched ``until`` wait returns, as the other ``wait`` results do
 
 
 def max_wait_timeout() -> int:
@@ -46,23 +49,35 @@ def process_deadline_floor(args: dict) -> float | None:
     return min(requested, max_timeout) if requested > 0 else None
 
 
-def until_match(session, until: str) -> bool:
-    """Whether *session* printed *until* (colours ignored) since the last match, which this one then
-    replaces. The first wait sees everything still buffered, so a server that was already up matches at
-    once; the next wait for the same text needs it printed again."""
+def until_match(session, until: str) -> str | None:
+    """The output to show when *session*, still running, printed *until* (colours ignored) since the last match,
+    which this one then replaces; else None. The first wait sees everything still buffered, so a server that was
+    already up matches at once; the next wait for the same text needs it printed again. The output is the usual
+    tail, or as much from the matched line on when the tail no longer reaches back to the match."""
     with session._lock:
-        start = session.total_output_chars - len(session.output_buffer)  # the buffer is a rolling tail
-        raw = session.output_buffer[max(session._until_mark - start, 0):]
-        found = strip_ansi(raw).find(until)
+        if session.exited:  # its reader is still draining: ``wait`` reports the exit, not a running process
+            return None
+        text, dropped = session.output_buffer, session.output_dropped
+        base = max(session._until_mark - (session.total_output_chars - len(text)), 0)  # a rolling tail
+        found = strip_ansi(text[base:]).find(until)
         if found < 0:
-            return False
-        end = found + len(until)
-        for span_start, span_end in ansi_spans(raw):  # back to a position in the raw text
-            if span_start >= end:
+            return None
+        at, end = base + found, base + found + len(until)
+        for span_start, span_end in ansi_spans(text[base:]):  # back to positions in the raw text
+            if base + span_start >= end:
                 break
             end += span_end - span_start
-        session._until_mark = session.total_output_chars - len(raw) + end
-    return True
+            if base + span_start < at:
+                at += span_end - span_start
+        session._until_mark = session.total_output_chars - len(text) + end
+    start, stop = max(len(text) - _MATCH_CHARS, 0), len(text)
+    if at < start:
+        start = max(text.rfind("\n", 0, at) + 1, at - _MATCH_CHARS // 2)
+        stop = max(start + _MATCH_CHARS, end)
+    for span_start, span_end in ansi_spans(text):  # half a colour code would be shown as text
+        start = span_start if span_start < start < span_end else start
+        stop = span_end if span_start < stop < span_end else stop
+    return plain_output(session, seal(dropped + text[:start], text[start:stop], text[stop:], secret_hider(session.command)))
 
 
 def wait_timeout_result(session, effective_timeout: int, timeout_note: str | None, until: str | None) -> dict:

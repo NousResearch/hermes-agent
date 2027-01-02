@@ -1587,9 +1587,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if session.exited and not self._reader_finalizing(session):
                 self._completion_consumed.add(session.id)
                 result = self._exit_snapshot(session, "exited")
-            elif until and until_match(session, until):
-                result = {"status": "matched", "command": session.command, "output": output_tail(session, 1000),
-                          "process_running": True}
+            elif until and (shown := until_match(session, until)) is not None:
+                result = {"status": "matched", "command": session.command, "output": shown, "process_running": True}
             elif _is_interrupted():
                 result = {
                     "status": "interrupted", "command": session.command, "output": output_tail(session, 1000),

@@ -139,15 +139,28 @@ class TestWaitYieldRelease:
 class TestWaitUntil:
     """``wait(until=...)`` ends when the awaited text is printed; each match uses up the output before it."""
 
-    def test_returns_while_the_process_runs_and_each_print_matches_once(self, registry, tmp_path):
+    def test_returns_while_the_process_runs_and_each_print_matches_once(self, registry, tmp_path, monkeypatch):
         session = registry.spawn_local(
             r"printf '\033[38;2;80;250;123mlist\033[0mening\nlistening\n'; sleep 30", cwd=str(tmp_path), task_id="t-until")
         try:
             results = [registry.wait(session.id, timeout=t, until="listening") for t in (20, 20, 1)]
             assert [r["status"] for r in results] == ["matched", "matched", "timeout"]
             assert results[0]["process_running"] is True and not session.exited
+            # Logs after the match push it out of the tail: the shown part starts at the matched line, and its
+            # end goes through neither a secret nor a colour code.
+            for edge in ("ghp_" + "A1b2" * 9, "\033[38;2;80;250;123m"):
+                line = "\033[32mready on :4321\033[0m\n"
+                session.append_output(line + "log " * ((990 - len(line)) // 4) + edge + " more" * 600 + "\n")
+                shown = registry.wait(session.id, timeout=5, until="ready on")["output"]
+                assert shown.startswith("ready on :4321\nlog ") and len(shown) > 900
+                assert not any(part in shown for part in ("ghp_", "38;2", "\033"))
         finally:
             registry.kill_process(session.id)
+        # Exited, its reader still draining: the exit is the answer, not a match.
+        session.append_output("ready on :4321\n")
+        draining = iter((True, False))
+        monkeypatch.setattr(registry, "_reader_finalizing", lambda _session: next(draining))
+        assert registry.wait(session.id, timeout=5, until="ready on")["status"] == "exited"
 
     def test_matches_output_of_a_sandbox_process(self, registry, tmp_path):
         from terminal_backends.local import LocalEnvironment

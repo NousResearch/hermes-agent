@@ -279,7 +279,7 @@ guidance, because Hermes cannot safely tell which part should keep running.
 ### Waiting for a line of output
 
 `wait` with `until` returns as soon as the process prints that text (plain text, colours ignored),
-with `status: "matched"`, and the process keeps running. Text printed before the wait began counts, so
+with `status: "matched"` and the matched line in `output`, and the process keeps running. Text printed before the wait began counts, so
 a server that is already up matches at once. Each match uses up the output before it: the next wait for
 `Compiled` in a watch-mode build returns on the next rebuild, not the old line. To be told about a line
 later, without waiting for it, start the process with `notify=["text"]` instead.

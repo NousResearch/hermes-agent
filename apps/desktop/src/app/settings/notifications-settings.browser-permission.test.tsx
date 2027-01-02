@@ -67,4 +67,6 @@ it.each([
   expect(FakeNotification.requestPermission).toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
   expect(screen.getByText(state)).toBeTruthy()
+  // Whatever the answer, the row still says alerts stop once the last tab or app window closes.
+  expect(screen.getByText(/close the last one, nothing reaches this browser/)).toBeTruthy()
 })

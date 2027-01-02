@@ -42,6 +42,8 @@ export const esNotifications = {
   browserPermission: {
     title: 'Notificaciones del navegador',
     allow: 'Permitir',
+    closedTab:
+      'Las alertas del navegador necesitan esta pestaña o la ventana de la app instalada abierta. Cuando cierras la última, no llega nada a este navegador. Para recibir alertas con él cerrado, mantén Hermes Desktop abierto y conectado a este agente con las notificaciones activadas.',
     states: {
       default:
         'Muestra avisos de este navegador mientras la pestaña está en segundo plano. Hasta que lo permitas, solo parpadea el título de la pestaña.',

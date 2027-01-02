@@ -2,10 +2,14 @@
 shutdown or client hang-up never waits for reads that have not started, and a reply the read lane
 cannot send never cancels the control handler the serial lane is running.
 
-The real ``handle_ws`` dispatcher; only ``_dispatch_request`` is a gated async stand-in.
+The lane tests drive ``handle_ws`` with a gated async dispatcher. The legacy context-breakdown
+regression also exercises the real request dispatcher, replacing only the expensive computation.
 """
 import asyncio
 import json
+import threading
+import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -41,8 +45,21 @@ class Socket:
 
 
 @pytest.fixture
-def rig(monkeypatch):
-    gates, log = {}, []
+def socket_rig(monkeypatch):
+    """Use a real WS reader and lanes, with only unrelated liveness/teardown work stubbed."""
+    log = []
+    monkeypatch.setattr(ws_mod, "_start_backend_liveness", lambda: None)
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
+    monkeypatch.setattr(server, "_ensure_lease_watcher", lambda: None)
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "_close_sessions_for_transport", lambda transport, end_reason: (log.append("teardown"), (0, 0))[1])
+    return Socket(), log
+
+
+@pytest.fixture
+def rig(monkeypatch, socket_rig):
+    sock, log = socket_rig
+    gates = {}
 
     async def dispatch(authority, req, method, transport):
         log.append(f"start:{req['id']}")
@@ -57,12 +74,7 @@ def rig(monkeypatch):
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
     monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
-    monkeypatch.setattr(ws_mod, "_start_backend_liveness", lambda: None)
-    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
-    monkeypatch.setattr(server, "_ensure_lease_watcher", lambda: None)
-    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
-    monkeypatch.setattr(server, "_close_sessions_for_transport", lambda transport, end_reason: (log.append("teardown"), (0, 0))[1])
-    return Socket(), gates, log
+    return sock, gates, log
 
 
 @pytest.fixture
@@ -139,6 +151,82 @@ async def test_waiting_context_reads_keep_reader_backpressure(rig):
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
     assert len(sock.sent) == burst + 1  # gateway.ready + one reply per read
+
+
+@pytest.mark.asyncio
+async def test_legacy_breakdown_dispatch_keeps_admission_until_response(monkeypatch, socket_rig, lanes):
+    """The real WS dispatcher must hold its bounded lane throughout the context calculation."""
+    sock, _ = socket_rig
+    sid = "legacy-context-breakdown"
+    session = {
+        "agent": types.SimpleNamespace(skip_context_files=True),
+        "session_key": sid,
+        "history": [],
+        "history_lock": threading.Lock(),
+    }
+    monkeypatch.setitem(server._sessions, sid, session)
+    limit = ws_mod._WS_CONCURRENT_READ_LIMIT
+    admission = limit + ws_mod._WS_WAITING_READ_LIMIT
+    burst = admission + 4
+    started = 0
+    lock = threading.Lock()
+    release = threading.Event()
+    pooled = threading.Event()
+
+    def count_started():
+        with lock:
+            return started
+
+    def payload():
+        return {
+            "categories": [], "context_max": 4096, "context_percent": 3,
+            "context_used": 123, "estimated_total": 123, "context_estimated": True,
+            "context_source": "local_estimate", "model": "fixture",
+        }
+
+    def slow_breakdown(agent, history):
+        nonlocal started
+        assert agent is session["agent"] and history == []
+        with lock:
+            started += 1
+        assert release.wait(timeout=30.0)
+        return payload()
+
+    monkeypatch.setattr("agent.compaction.ui.display.compute_session_context_breakdown", slow_breakdown)
+    # Observe the real pool, not a stand-in dispatcher: a stdio-style handoff would
+    # detach the calculation from the socket even if it has not started running yet.
+    with ThreadPoolExecutor(max_workers=limit + 1) as pool:
+        submit = pool.submit
+
+        def record_submission(*args, **kwargs):
+            pooled.set()
+            return submit(*args, **kwargs)
+
+        monkeypatch.setattr(pool, "submit", record_submission)
+        monkeypatch.setattr(server, "_pool", pool)
+        task = asyncio.create_task(ws_mod.handle_ws(sock))
+        for n in range(burst):
+            sock.inbound.put_nowait(rpc(n, session_id=sid))
+        try:
+            # Reader has consumed one additional frame, but cannot admit it. No deadline
+            # guess is needed: the real handler has entered and is still behind the latch.
+            assert await settle(lambda: count_started() >= limit and sock.received >= admission + 1)
+            assert not pooled.is_set(), "legacy WebSocket detached an in-flight read to the RPC pool"
+            assert sock.received == admission + 1
+            assert count_started() == limit
+            assert lanes[0].read_admission.locked()
+            assert lanes[0].concurrent_read_slots.locked()
+            assert not any("id" in frame for frame in sock.sent)
+
+            release.set()
+            assert await settle(lambda: len(sock.sent) == burst + 1, timeout=20.0)
+            expected = {**payload(), "context_files": []}
+            replies = {frame["id"]: frame for frame in sock.sent if "id" in frame}
+            assert replies == {n: {"jsonrpc": "2.0", "id": n, "result": expected} for n in range(burst)}
+        finally:
+            release.set()
+            sock.inbound.put_nowait(None)
+            await asyncio.wait_for(task, 30)
 
 
 @pytest.mark.asyncio

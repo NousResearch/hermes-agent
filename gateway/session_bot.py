@@ -828,7 +828,7 @@ def _delivery_params(authority, actor, params):
     """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
     delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'expected_incarnation', 'presentation'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -901,6 +901,9 @@ async def _deliver(connection, params):
     identity = (message, author, category)
     authority._require_admission_open()
     async with mailbox_lock(authority):
+        from gateway.webhooks.target import require_incarnation
+        expected = params.get('expected_incarnation')
+        await asyncio.to_thread(require_incarnation, authority, expected)
         root, record = await read_receipt(home, key)
         path = root / f'{key}.json'
         answer = await _receipt_answer(authority, actor, home, record, identity, retry_path=path)
@@ -920,7 +923,8 @@ async def _deliver(connection, params):
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
                 raise _pin_conflict(authority, ref, live, entry, pinned)
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category, presentation=params.get('presentation'))
+                                notification_category=category, expected_incarnation=expected,
+                                presentation=params.get('presentation'))
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -1008,7 +1012,7 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result', presentation=None):
+                 notification_category='result', expected_incarnation=None, presentation=None):
     from gateway.session_automation import automation_notification_metadata
     # ``presentation`` (cron's ``notice``) is display only: stored on the receipt for the retry, never
     # part of the delivery's identity (``_require_same_delivery``).
@@ -1036,7 +1040,11 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
             return None
         raise AuthorityRefusal('admission_conflict')
     try:
-        receipt = await authority.admit_automation(authority.runner._adapter_for_source(live.source), event, 'bot:' + key)
+        from persistence.authority.webhooks import StoreIncarnation
+        guard = {} if expected_incarnation is None else {
+            'incarnation': StoreIncarnation.from_wire(expected_incarnation)}
+        receipt = await authority.admit_automation(authority.runner._adapter_for_source(live.source), event, 'bot:' + key,
+                                                 **guard)
     except AuthorityRefusal as exc:
         if _admission_at(authority, ref.session_id, 'bot:' + key) is not None:
             raise  # committed after all: the pin stays the explicit unknown record

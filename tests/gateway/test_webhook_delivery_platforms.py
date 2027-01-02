@@ -56,6 +56,7 @@ def push_platform():
 
 
 ROUTES = {
+    'to-bot-chat': {'prompt': '{text}', 'deliver': 'bot-chat'},
     'to-push': {'prompt': '{text}', 'deliver': 'push', 'deliver_extra': {'chat_id': 'device-1'}},
     'to-telegram': {'prompt': '{text}', 'deliver': 'telegram',
                     'deliver_extra': {'chat_id': '-1001', 'token': 'private-secret'}},
@@ -80,7 +81,7 @@ async def test_each_route_s_committed_turn_names_only_its_targets(push_platform)
     app = web.Application()
     mount_authority(app, adapter)
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
-    expected = {'to-push': ('push',), 'to-telegram': ('telegram',), 'to-log': (),
+    expected = {'to-bot-chat': ('bot-chat',), 'to-push': ('push',), 'to-telegram': ('telegram',), 'to-log': (),
                 'to-github': ('github_comment',)}
     async with TestClient(TestServer(app)) as client:
         for number, route in enumerate(expected, start=1):

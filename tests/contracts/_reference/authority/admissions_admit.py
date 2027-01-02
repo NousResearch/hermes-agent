@@ -24,6 +24,7 @@ from persistence.authority.admissions import (
     TranscriptRewrite,
     raise_gate,
 )
+from persistence.authority.webhooks import StoreIncarnation
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, admission_fingerprint
 from persistence.conversation.messages import NewMessage, ReplaceMode, RewindPlan
 from persistence.core.canonical import canonical_json
@@ -75,7 +76,8 @@ class AdmitMixin:
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
               rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None, resumes_hold: bool = False,
-              inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
+              inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None,
+              incarnation: StoreIncarnation | None = None) -> tuple[AdmissionRecord, bool]:
         if hold_result is not None:  # stamped only by the write that creates the row
             hold_result.held = hold_result.kept = False
         for value in (principal_id, session_id, request_id):
@@ -104,6 +106,8 @@ class AdmitMixin:
             if sum(1 for row in rows.session_rows(authority, session_id) if row["status"] == "queued") >= ADMISSION_QUEUE_MAX:
                 raise AuthorityRefusal("queue_full")
             raise_gate(gate)
+            if incarnation is not None:
+                raise CapabilityUnsupported("webhook_delivery_fences")
             self._run_extras(authority, principal_id, session_id, request_id, replaces, supersedes, api_target, rewrite, hosted, fold)
             authority = state.snapshot
             held = rows.held_requests(authority, session_id)

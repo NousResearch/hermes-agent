@@ -171,7 +171,7 @@ Should print `AUTHENTICATED`. `NOT_GRANTED` lists what the user left unticked: r
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
-- To revoke: `$GSETUP --revoke`
+- To revoke: `$GSETUP --revoke`. On `REVOKE_FAILED` (exit 1) the token is kept: retry.
 
 ## Usage
 

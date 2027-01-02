@@ -3,9 +3,12 @@ import base64
 import email
 import email.policy
 import importlib.util
+import io
 import json
 import sys
 import types
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -249,3 +252,79 @@ def test_send_refuses_an_address_it_cannot_encode(gmail, capsys, to):
         gmail.api.gmail_send(_send_args(to=to))
     assert exc.value.code == 1 and not gmail.sent
     assert "cannot use address" in capsys.readouterr().err
+
+
+@pytest.fixture
+def revoke(monkeypatch, tmp_path):
+    """Run `setup.py --revoke` on a token file; `answer` is Google's (None = success)."""
+    setup = _load("setup", monkeypatch, tmp_path)
+    monkeypatch.setattr(setup, "_ensure_deps", lambda: None)
+    requests = []
+
+    def run(content, answer=None):
+        for path in (setup.TOKEN_PATH, setup.PENDING_AUTH_PATH):
+            path.write_text(content, encoding="utf-8")
+
+        def urlopen(req, timeout=None):
+            requests.append((req.full_url, req.data))
+            if answer is None:
+                return io.BytesIO()
+            if isinstance(answer, Exception):
+                raise answer
+            code, body = answer
+            raise urllib.error.HTTPError(req.full_url, code, "error", {}, io.BytesIO(body))
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(sys, "argv", ["setup.py", "--revoke"])
+        with pytest.raises(SystemExit) as exc:
+            setup.main()
+        return exc.value.code, setup.TOKEN_PATH.exists()
+
+    run.requests, run.token_path = requests, setup.TOKEN_PATH
+    return run
+
+
+_TOKEN = json.dumps({"token": "AT", "refresh_token": "RT"})
+
+
+@pytest.mark.parametrize("answer", [None, (400, b'{"error": "invalid_token"}')])
+def test_revoke_deletes_a_token_google_no_longer_accepts(revoke, answer):
+    assert revoke(_TOKEN, answer) == (0, False)
+    assert revoke.requests == [("https://oauth2.googleapis.com/revoke", b"token=RT")]  # never in the URL
+
+
+@pytest.mark.parametrize("answer", [
+    OSError("network down"),
+    (503, b""),
+    (400, b'{"error": "invalid_request"}'),
+    (400, b"<html>proxy</html>"),
+    (400, b'["invalid_token"]'),
+])
+def test_revoke_keeps_a_token_that_may_still_be_alive(revoke, capsys, answer):
+    assert revoke(_TOKEN, answer) == (1, True)
+    assert "REVOKE_FAILED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content,sent", [
+    ("{not json", None),
+    ('["AT"]', None),
+    ("null", None),
+    (json.dumps({"token": "", "refresh_token": ""}), None),
+    (json.dumps({"token": "AT"}), b"token=AT"),  # no refresh token was granted
+])
+def test_revoke_removes_a_damaged_or_incomplete_token_file(revoke, content, sent):
+    assert revoke(content) == (0, False)
+    assert [data for _, data in revoke.requests] == ([sent] if sent else [])
+
+
+def test_revoke_keeps_a_file_it_cannot_read(revoke, monkeypatch, capsys):
+    read_text = Path.read_text
+
+    def denied(self, *a, **kw):
+        if self == revoke.token_path:
+            raise PermissionError("denied")
+        return read_text(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    assert revoke(_TOKEN) == (1, True)
+    assert not revoke.requests and "cannot read" in capsys.readouterr().out

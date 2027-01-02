@@ -73,7 +73,9 @@ const healedRuntimes = new Set<string>()
 const MAX_CONSECUTIVE_HEALS = 3
 
 /** Resolve the durable identity behind a runtime id. The cached session state is
- *  authoritative; a tile that resumed before the state landed is the fallback. */
+ *  authoritative; a tile that resumed before the state landed is the fallback.
+ *  `markRuntimeGone`'s payload id is offered only after both miss — a conflicting
+ *  payload must never override the identity this window already resolved. */
 function storedIdForRuntime(runtimeId: string): null | string {
   const cached = $sessionStates.get()[runtimeId]?.storedSessionId
 
@@ -112,8 +114,7 @@ export function markRuntimeGone(runtimeId: string, knownStoredId?: string | null
 
   healedRuntimes.add(runtimeId)
 
-  const trimmedKnown = knownStoredId?.trim()
-  const storedId = trimmedKnown ? trimmedKnown : storedIdForRuntime(runtimeId)
+  const storedId = storedIdForRuntime(runtimeId) || knownStoredId?.trim()
 
   if (!storedId) {
     // No durable identity to resume from — a never-persisted draft, or a

@@ -4,8 +4,10 @@ from unittest.mock import patch
 
 from agent.side_question import (
     SIDE_QUESTION_TASK,
+    _READ_ONLY_TOOLS,
     answer_side_question,
     render_history_for_side_question,
+    side_question_tool_whitelist,
     trim_snapshot_for_fork,
 )
 
@@ -181,10 +183,21 @@ class TestForkPath:
             answer = _answer_via_fork(object(), "which file?", history)
 
         assert answer == "it was foo.py"
-        assert whitelists == [set()]  # every tool denied at dispatch
+        # Read-only tools only: nothing that can mutate the workspace/state.
+        assert whitelists == [set(_READ_ONLY_TOOLS)]
+        assert {"read_file", "search_files", "web_search"} <= whitelists[0]
+        assert not {"write_file", "patch", "terminal", "memory", "skill_manage"} & whitelists[0]
         assert calls["history"] == history  # full snapshot replayed verbatim
         assert "which file?" in calls["user_message"]
         assert calls["write_origin"] == "side_question"
+
+    def test_extra_tools_config_admits_named_tools(self):
+        assert side_question_tool_whitelist({}) == set(_READ_ONLY_TOOLS)
+        extra = side_question_tool_whitelist({"extra_tools": ["maps_route", "  arxiv  ", 7, ""]})
+        assert {"maps_route", "arxiv"} <= extra
+        assert set(_READ_ONLY_TOOLS) <= extra
+        # A malformed (non-list) value is ignored, not iterated as characters.
+        assert side_question_tool_whitelist({"extra_tools": "maps_route"}) == set(_READ_ONLY_TOOLS)
 
     def test_fork_teardown_leaves_the_sessions_terminal_environment(self):
         """The /btw fork shares the live session's id, which keys its terminal sandbox: a real

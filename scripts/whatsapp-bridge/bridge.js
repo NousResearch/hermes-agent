@@ -132,7 +132,7 @@ try {
     digest.update(readFileSync(sourcePath));
     digest.update('\0');
   }
-  SCRIPT_HASH = digest.digest('hex').slice(0, 16);
+  SCRIPT_HASH = digest.digest('hex');
 } catch {}
 const PAIR_ONLY = args.includes('--pair-only');
 // Exit status the gateway adapter reads as a non-retryable "pair with a passkey first" (PASSKEY_REQUIRED_EXIT in adapter.py).

@@ -569,6 +569,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         description: str = "", emoji: str = "", override: bool = False,
         default_platforms: tuple[str, ...] | list[str] = (), strict_args: bool = False,
         validate_args: Callable[[dict], None] | None = None,
+        never_defer: bool = False,
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -578,7 +579,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
-        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194)."""
+        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194).
+        ``never_defer=True`` keeps the tool directly visible while Tool Search defers its siblings
+        (recovery/control tools that must stay callable at once); it wins over a user deferral list,
+        while a failing ``check_fn`` still hides the tool."""
         if override and not self._tool_override_allowed(name):
             raise _facade().PluginToolOverrideError(
                 f"Plugin {self.manifest.name!r} cannot override built-in tool {name!r}. Set "
@@ -596,7 +600,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
             override=override, scope=scope, default_platforms=default_platforms, strict_args=strict_args,
-            validate_args=validate_args,
+            validate_args=validate_args, never_defer=never_defer,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None

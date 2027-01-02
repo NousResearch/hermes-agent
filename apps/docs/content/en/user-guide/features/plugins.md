@@ -99,6 +99,8 @@ Drop both files into `~/.hermes/plugins/hello-world/`, restart Hermes, and the m
 
 The model-facing tool description belongs in `schema["description"]`. The optional `ctx.register_tool(description=...)` value is separate `ToolEntry` registry metadata: when omitted, it defaults to the schema description, but Hermes does not copy it back into a schema that lacks `description`. Prefer defining the text once in the schema. If you provide both values, keep them synchronized; the model sees the schema value.
 
+With Tool Search active, plugin tools are deferred behind `tool_search` / `tool_describe` / `tool_call`. Pass `never_defer=True` to `ctx.register_tool(...)` for a tool that must stay directly visible — for example a recovery or control tool the model has to be able to call without a search round-trip. It takes precedence over a user `defer` list; it does not override availability, so a tool whose `check_fn` is false stays hidden. A session whose tool list was fixed before the registration (a pinned conversation prefix) still reaches the tool through `tool_call`.
+
 ### Project-local plugins (`./.hermes/plugins/`) [#project-local-plugins]
 
 The gateway does not load project-local plugins. Every Hermes session (`hermes`, `hermes --tui`, the Desktop app, messaging and cron) runs in the one gateway, which discovers plugins once for the whole process and never from the folder you started a session in. Setting `HERMES_ENABLE_PROJECT_PLUGINS=true` therefore has no effect on sessions: when a CLI or TUI session on the gateway's machine starts with it set in a folder whose `./.hermes/plugins/` has plugins, Hermes shows a warning at the start of that session and writes the same line to `gateway.log`.

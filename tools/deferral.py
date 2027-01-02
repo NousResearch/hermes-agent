@@ -430,11 +430,19 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
+def _never_defer_entry(name: str) -> bool:
+    """True when the live registration opted out of deferral (``never_defer=True``)."""
+    return bool(getattr(_registry_entry(name), "never_defer", False))
+
+
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
     user override), OR an MCP tool, OR neither core nor a session-gated GUI surface (i.e. a
-    plugin tool). Bridge names never defer."""
+    plugin tool). Bridge names never defer. A registration with ``never_defer=True`` never
+    defers — it wins over a user deferral list; availability (``check_fn``) stays separate."""
     if name in BRIDGE_TOOL_NAMES:
+        return False
+    if _never_defer_entry(name):
         return False
     if defer_tools is not None and name in defer_tools:
         return True
@@ -901,13 +909,25 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
     return json.dumps(result, ensure_ascii=False)
 
 
-def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
+def scoped_deferrable_names(tool_defs: list[dict[str, Any]],
+                            session_direct_names: Optional[Iterable[str]] = None) -> frozenset[str]:
     """Deferrable names in the *pre-assembly* ``tool_defs`` of the session scope — the
     universe ``tool_call`` may reach. Gates bridge dispatch AND the executor unwrap so a
-    restricted session cannot invoke an out-of-scope tool via the bridge."""
+    restricted session cannot invoke an out-of-scope tool via the bridge.
+
+    ``session_direct_names`` is the session's pinned visible tool list when the caller has
+    it. A ``never_defer`` registration the session does not list directly (the pin predates
+    the registration) stays bridge-routable: the session's cached tool prefix is not rebuilt
+    mid-conversation, so the bridge is the only door left to the tool. A name the session
+    lists directly is reached without the bridge and stays out of this set."""
     defer_tools = load_config_readonly().effective_defer_tools
-    return frozenset(n for n in _tool_def_names(tool_defs)
-                     if n and is_deferrable_tool_name(n, defer_tools))
+    direct = set(session_direct_names) if session_direct_names is not None else None
+    names = frozenset(
+        n for n in _tool_def_names(tool_defs)
+        if n and (is_deferrable_tool_name(n, defer_tools)
+                  or (direct is not None and n not in direct and _never_defer_entry(n)))
+    )
+    return names
 
 
 def out_of_scope_reason(name: str) -> Optional[str]:
@@ -971,7 +991,12 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     if unavailable:
         return None, {}, unavailable
     if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
-        return None, {}, not_deferrable_error(name, session_tool_names)
+        # A never_defer tool the session does not list directly is a pinned prefix that
+        # predates the registration: the bridge is the only door left, so route it.
+        pinned_out = (session_tool_names is not None and name not in set(session_tool_names)
+                      and _never_defer_entry(name))
+        if not pinned_out:
+            return None, {}, not_deferrable_error(name, session_tool_names)
     return name, raw_args, None
 
 

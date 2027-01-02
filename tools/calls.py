@@ -168,7 +168,7 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     from tools import deferral as ts
     reachable = ts.scoped_deferrable_names(schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-        quiet_mode=True, skip_tool_search_assembly=True) or [])
+        quiet_mode=True, skip_tool_search_assembly=True) or [], enabled_tools)
     return sorted(set(enabled_tools) | reachable)
 
 
@@ -250,8 +250,12 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call,
                                          down_servers=down_servers), None
     # Session-scoped names for the error path below: a core tool stripped from this
-    # session (clarify in a subagent) must not be told to "call it directly".
-    underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
+    # session (clarify in a subagent) must not be told to "call it directly". With a
+    # session's own tool list (``direct``) the bridge also sees a pinned prefix: a
+    # never_defer tool it does not list yet stays reachable through tool_call.
+    session_names = (frozenset(direct) if direct is not None
+                     else ts.session_tool_names(current_defs))
+    underlying_name, underlying_args, err = ts.resolve_underlying_call(args, session_names)
     if err or not underlying_name:
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
@@ -264,7 +268,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
     # tool_search can never surface them in this session.
-    if underlying_name not in ts.scoped_deferrable_names(current_defs):
+    if underlying_name not in ts.scoped_deferrable_names(current_defs, direct):
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
         return tool_error(ts.scope_block_reason(underlying_name)), None

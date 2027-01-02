@@ -4,7 +4,7 @@
 `hermes --tui` just spawns a Node process; the spawned tui_gateway backend
 performs its own plugin discovery. Running discover_plugins() in the
 launcher added ~0.5s to every `hermes --tui` startup for work the backend
-then redoes. Plain chat must still discover plugins.
+then redoes. Plain chat and editors (acp) leave it to the gateway too.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from __future__ import annotations
 from argparse import Namespace
 import sys
 import types
+
+import pytest
 
 from hermes_cli import main as main_mod
 from hermes_cli import mcp_startup
@@ -75,7 +77,11 @@ def test_plain_chat_leaves_plugin_discovery_to_the_gateway(monkeypatch):
     assert calls == []
 
 
-def test_plugin_discovery_runs_for_acp(monkeypatch):
+@pytest.mark.parametrize("command, expected", [
+    ({"command": "cron", "cron_command": "run"}, ["discover"]),
+    ({"command": "acp"}, []),  # an editor's turns, plugin commands and hooks run in the gateway too
+], ids=["cron-run", "acp"])
+def test_acp_leaves_plugin_discovery_to_the_gateway_and_cron_run_keeps_it(monkeypatch, command, expected):
     calls = _install_discover_spy(monkeypatch)
-    main_mod._prepare_agent_startup(_args(tui=False, command="acp"))
-    assert calls == ["discover"]
+    main_mod._prepare_agent_startup(_args(tui=False, **command))
+    assert calls == expected

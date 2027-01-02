@@ -18,6 +18,7 @@ The catalog the bridge searches and lists (coverage ranking, the budgeted listin
 from __future__ import annotations
 
 import copy
+import difflib
 import functools
 import json
 import logging
@@ -288,6 +289,32 @@ def session_unavailable_error(name: str, session_tool_names: Optional[Iterable[s
     return out_of_scope_reason(name) or unavailable_in_session_reason(name)
 
 
+def _close_names(name: str, callable_names: list[str]) -> list[str]:
+    """Up to three of *callable_names* that *name* may be a typo of. An MCP name is matched on its tool part,
+    and only within the server it names: the same tool on another server can be another account. A configured
+    server that is down or off has no callable tool here, so it gets no suggestion at all."""
+    if not name.startswith("mcp__"):
+        return difflib.get_close_matches(name, [n for n in callable_names if not n.startswith("mcp__")], n=3, cutoff=0.8)
+    from tools.mcp.manager import get_mcp_status  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+    from tools.mcp.schema import sanitize_mcp_name_component  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+    toolsets = {_registry_toolset(n) or "" for n in callable_names if n.startswith("mcp__")}
+    servers = {sanitize_mcp_name_component(s) for s in
+               [row["name"] for row in get_mcp_status()] + [t.removeprefix("mcp-") for t in toolsets]}
+    # The longest known name first: a server name may itself hold ``__``.
+    server = max((s for s in servers if name.startswith(f"mcp__{s}__")), key=len, default=None)
+    if server is None:
+        wrong, _, tool = name.removeprefix("mcp__").partition("__")
+        if not (close := difflib.get_close_matches(wrong, sorted(servers), n=1, cutoff=0.8)):
+            return []
+        server = close[0]
+    else:
+        tool = name.removeprefix(f"mcp__{server}__")
+    prefix = f"mcp__{server}__"
+    tools = [n.removeprefix(prefix) for n in callable_names if n.startswith(prefix)]
+    # 0.75 is one swapped pair in a four-letter name (``ehco``).
+    return [prefix + t for t in difflib.get_close_matches(tool, tools, n=3, cutoff=0.75)]
+
+
 def not_deferrable_error(name: str, session_tool_names: Optional[Iterable[str]] = None) -> str:
     """Rejection for a ``tool_call`` naming something that is not a deferred tool.
     Two different mistakes reach here and need opposite corrections: a directly-listed
@@ -307,12 +334,14 @@ def not_deferrable_error(name: str, session_tool_names: Optional[Iterable[str]] 
             return unavailable_in_session_reason(name)
         return (f"'{name}' is a directly-listed tool, not a deferred one. "
                 "Call it directly instead of via tool_call.")
-    suffix = f"__{name}"
-    try:
+    if session_tool_names is None:
         from tools.registry import registry
-        candidates = sorted(n for n in registry.get_all_tool_names() if n.endswith(suffix))
-    except Exception:
-        candidates = []
+        session_tool_names = registry.get_all_tool_names()
+    # Only names tool_call accepts here (``scoped_deferrable_names``): a hint for a tool this session lacks
+    # is refused too. A near miss is named, never run: it can be a sibling with the opposite effect.
+    defer_tools = load_config_readonly().effective_defer_tools
+    callable_names = sorted(n for n in session_tool_names if is_deferrable_tool_name(n, defer_tools))
+    candidates = [n for n in callable_names if n.endswith(f"__{name}")] or _close_names(name, callable_names)
     hint = (f" Did you mean {', '.join(repr(c) for c in candidates)}?" if candidates
             else " Use tool_search to find the exact name.")
     return (f"'{name}' is not a known tool name. Deferred tools must be invoked through tool_call "

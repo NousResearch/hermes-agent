@@ -21,6 +21,7 @@ import {
   ContextMenuTrigger,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -56,6 +57,8 @@ import {
   type CSSProperties,
   type DragEvent as ReactDragEvent,
   type ReactNode,
+  type RefObject,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -86,7 +89,13 @@ import {
 import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
-import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
+import {
+  EMPTY_OVERRIDE,
+  isInherited,
+  ModelOverrideField,
+  overrideCreateFields,
+  type TaskModelOverride
+} from './model-override'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
@@ -590,6 +599,174 @@ function ParentField({
   )
 }
 
+/**
+ * `document.activeElement` when it is a real control, else null. `<body>` and
+ * `<html>` are never a usable opener: a real pointerdown on a dialog's overlay
+ * blurs the focused control before Radix's deferred `pointerDownOutside` fires
+ * `requestDismiss`, leaving the body as activeElement — focusing it is a no-op
+ * and would swallow the Title fallback.
+ */
+function usableOpener(element: Element | null): HTMLElement | null {
+  return element instanceof HTMLElement && element !== document.body && element !== document.documentElement
+    ? element
+    : null
+}
+
+/** A field counts as dirty when it differs from its initial value; whitespace alone is empty. */
+function hasDraftText(value: string): boolean {
+  return value.trim().length > 0
+}
+
+type NewTaskDraft = {
+  assignee: string
+  bodyText: string
+  goalMode: boolean
+  modelOverride: TaskModelOverride
+  parent: string
+  priority: string
+  skills: string
+  title: string
+  workspaceKind: string
+  workspacePath: string
+}
+
+/** Whether any New task form field differs from its initial value, so dismissal must ask first. */
+function isDraftDirty(draft: NewTaskDraft, boardDefaultKind: string): boolean {
+  return (
+    hasDraftText(draft.title) ||
+    hasDraftText(draft.bodyText) ||
+    (draft.priority.trim() !== '' && Number(draft.priority) !== 0) ||
+    draft.workspaceKind !== boardDefaultKind ||
+    (draft.workspaceKind !== 'scratch' && hasDraftText(draft.workspacePath)) ||
+    draft.assignee !== '' ||
+    hasDraftText(draft.skills) ||
+    !isInherited(draft.modelOverride) ||
+    draft.parent !== '' ||
+    draft.goalMode
+  )
+}
+
+/** Rough-effort estimate chip and its (re-)estimate button in the New task footer. */
+function EstimateControls({
+  estimate,
+  onEstimate,
+  pending,
+  title
+}: {
+  estimate: null | TaskEstimate
+  onEstimate: () => void
+  pending: boolean
+  title: string
+}) {
+  const k = useKanban()
+
+  if (estimate?.ok) {
+    return (
+      <>
+        <Tip label={estimate.rationale || k.roughEstimate}>
+          <span className="font-medium tabular-nums text-(--ui-text-secondary)">
+            ~{compactNumber(estimate.est_tokens)} {k.tokUnit}
+            {estimate.complexity ? ` · ${k.complexity[estimate.complexity] ?? estimate.complexity}` : ''}
+          </span>
+        </Tip>
+        <Tip label={k.reEstimate}>
+          <Button
+            aria-label={k.reEstimate}
+            disabled={!title.trim() || pending}
+            onClick={onEstimate}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Codicon name="refresh" size="0.7rem" spinning={pending} />
+          </Button>
+        </Tip>
+      </>
+    )
+  }
+
+  return (
+    <Tip label={k.estimateTip}>
+      <Button disabled={!title.trim() || pending} onClick={onEstimate} size="xs" variant="ghost">
+        <Codicon name={pending ? 'loading' : 'dashboard'} size="0.75rem" spinning={pending} />
+        {pending ? k.estimating : k.estimate}
+      </Button>
+    </Tip>
+  )
+}
+
+/** The nested "Discard changes?" confirmation over a dirty New task form. */
+function DiscardConfirmDialog({
+  onDiscard,
+  onKeepEditing,
+  opener,
+  titleRef
+}: {
+  onDiscard: () => void
+  onKeepEditing: () => void
+  opener: HTMLElement | null
+  titleRef: RefObject<HTMLInputElement | null>
+}) {
+  const k = useKanban()
+  const keepEditingRef = useRef<HTMLButtonElement>(null)
+  // Set while Discard closes both dialogs, so this confirmation's own
+  // close-autofocus does not pull focus back into the unmounting form.
+  const discardRef = useRef(false)
+
+  return (
+    // Nested inside the New task DialogContent, so the portal context lifts its
+    // overlay/content above the New task dialog. It is its own modal Radix
+    // layer: focus is trapped in it, the form behind is hidden from assistive
+    // technology, and Escape closes only this layer.
+    <Dialog onOpenChange={open => !open && onKeepEditing()} open>
+      <DialogContent
+        aria-modal="true"
+        className="max-w-md"
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+
+          if (discardRef.current) {
+            return
+          }
+
+          const target = usableOpener(opener)
+
+          if (target?.isConnected) {
+            target.focus({ preventScroll: true })
+          } else {
+            titleRef.current?.focus()
+          }
+        }}
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          keepEditingRef.current?.focus()
+        }}
+        role="alertdialog"
+        showCloseButton={false}
+      >
+        <DialogHeader>
+          <DialogTitle>{k.discardTitle}</DialogTitle>
+          <DialogDescription>{k.discardBody}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button onClick={onKeepEditing} ref={keepEditingRef} type="button" variant="secondary">
+            {k.keepEditing}
+          </Button>
+          <Button
+            onClick={() => {
+              discardRef.current = true
+              onDiscard()
+            }}
+            type="button"
+            variant="destructive"
+          >
+            {k.discard}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function NewTaskDialog({
   onClose,
   parents,
@@ -634,6 +811,12 @@ function NewTaskDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
   const [estimate, setEstimate] = useState<null | TaskEstimate>(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const titleRef = useRef<HTMLInputElement>(null)
+  // The control that held focus when the confirmation opened, so Keep editing
+  // / Escape give it straight back (Title when it is gone or was already
+  // blurred by the overlay click that triggered the confirmation).
+  const openerRef = useRef<HTMLElement | null>(null)
 
   // Rough effort estimate from the typed title/body (before the task exists),
   // via the auto-routed auxiliary model. Makes a model call — explicit action.
@@ -649,26 +832,69 @@ function NewTaskDialog({
     }
   })
 
+  const resetForm = useCallback(() => {
+    setTitle('')
+    setBodyText('')
+    setAssignee('')
+    setPriority('0')
+    setSkills('')
+    setWorkspaceKind(boardDefaultKind)
+    setWorkspacePath('')
+    setParent('')
+    setModelOverride(EMPTY_OVERRIDE)
+    setGoalMode(false)
+    setError(null)
+    setEstimate(null)
+    setBusy(false)
+    setConfirmOpen(false)
+  }, [boardDefaultKind])
+
   // Reset per open — the dialog is externally controlled (open = target set),
   // so onOpenChange(true) never fires; key the reset off `target` (and the
   // resolved board default, which may arrive after the first open).
   useEffect(() => {
     if (target) {
-      setTitle('')
-      setBodyText('')
-      setAssignee('')
-      setPriority('0')
-      setSkills('')
-      setWorkspaceKind(boardDefaultKind)
-      setWorkspacePath('')
-      setParent('')
-      setModelOverride(EMPTY_OVERRIDE)
-      setGoalMode(false)
-      setError(null)
-      setBusy(false)
-      setEstimate(null)
+      resetForm()
     }
-  }, [target, boardDefaultKind])
+  }, [resetForm, target])
+
+  // A field counts as dirty when it differs from its initial value; whitespace
+  // alone is empty, and returning a field to its initial value makes it clean.
+  const isDirty = isDraftDirty(
+    { assignee, bodyText, goalMode, modelOverride, parent, priority, skills, title, workspaceKind, workspacePath },
+    boardDefaultKind
+  )
+
+  const closeNow = () => {
+    resetForm()
+    onClose()
+  }
+
+  // Backdrop, Escape, X and Cancel all funnel here. A dismissal during an
+  // in-flight create is ignored: the request cannot be cancelled. A dirty form
+  // asks before discarding; a clean one closes as before.
+  const requestDismiss = () => {
+    if (busy) {
+      return
+    }
+
+    if (!isDirty) {
+      closeNow()
+
+      return
+    }
+
+    openerRef.current = usableOpener(document.activeElement)
+    setConfirmOpen(true)
+  }
+
+  const keepEditing = () => {
+    setConfirmOpen(false)
+  }
+
+  const discard = () => {
+    closeNow()
+  }
 
   const submit = async () => {
     const trimmed = title.trim()
@@ -714,7 +940,7 @@ function NewTaskDialog({
       }
 
       await rereadBoards(scope)
-      onClose()
+      closeNow()
     } catch (err) {
       setError(errText(err))
       setBusy(false)
@@ -722,7 +948,7 @@ function NewTaskDialog({
   }
 
   return (
-    <Dialog onOpenChange={open => !open && onClose()} open={Boolean(target)}>
+    <Dialog onOpenChange={open => !open && requestDismiss()} open={Boolean(target)}>
       {/* `overflow-visible`: DialogContent publishes ITSELF as the portal
           container for popovers opened inside it (dialog-portal-context), and
           its default `overflow-y-auto` then crops them at the dialog's edge —
@@ -746,6 +972,7 @@ function NewTaskDialog({
               }
             }}
             placeholder={isTriage ? k.titlePlaceholderTriage : k.titlePlaceholder}
+            ref={titleRef}
             value={title}
           />
           <Textarea
@@ -828,51 +1055,28 @@ function NewTaskDialog({
         </div>
         <DialogFooter>
           <div className="mr-auto flex items-center gap-1 text-[0.75rem] text-(--ui-text-tertiary)">
-            {estimate?.ok ? (
-              <>
-                <Tip label={estimate.rationale || k.roughEstimate}>
-                  <span className="font-medium tabular-nums text-(--ui-text-secondary)">
-                    ~{compactNumber(estimate.est_tokens)} {k.tokUnit}
-                    {estimate.complexity ? ` · ${k.complexity[estimate.complexity] ?? estimate.complexity}` : ''}
-                  </span>
-                </Tip>
-                <Tip label={k.reEstimate}>
-                  <Button
-                    aria-label={k.reEstimate}
-                    disabled={!title.trim() || estMut.isPending}
-                    onClick={() => estMut.mutate()}
-                    size="icon-xs"
-                    variant="ghost"
-                  >
-                    <Codicon name="refresh" size="0.7rem" spinning={estMut.isPending} />
-                  </Button>
-                </Tip>
-              </>
-            ) : (
-              <Tip label={k.estimateTip}>
-                <Button
-                  disabled={!title.trim() || estMut.isPending}
-                  onClick={() => estMut.mutate()}
-                  size="xs"
-                  variant="ghost"
-                >
-                  <Codicon
-                    name={estMut.isPending ? 'loading' : 'dashboard'}
-                    size="0.75rem"
-                    spinning={estMut.isPending}
-                  />
-                  {estMut.isPending ? k.estimating : k.estimate}
-                </Button>
-              </Tip>
-            )}
+            <EstimateControls
+              estimate={estimate}
+              onEstimate={() => estMut.mutate()}
+              pending={estMut.isPending}
+              title={title}
+            />
           </div>
-          <Button onClick={onClose} variant="text">
+          <Button onClick={requestDismiss} variant="text">
             {k.cancel}
           </Button>
           <Button disabled={!title.trim() || busy} onClick={() => void submit()}>
             {busy ? k.creating : k.createTask}
           </Button>
         </DialogFooter>
+        {confirmOpen && (
+          <DiscardConfirmDialog
+            onDiscard={discard}
+            onKeepEditing={keepEditing}
+            opener={openerRef.current}
+            titleRef={titleRef}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

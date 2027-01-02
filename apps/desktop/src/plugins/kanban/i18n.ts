@@ -83,6 +83,10 @@ type KanbanMessages = {
   creating: string
   createTask: string
   cancel: string
+  discardTitle: string
+  discardBody: string
+  keepEditing: string
+  discard: string
   save: string
   estimate: string
   estimateEffort: string
@@ -348,6 +352,10 @@ export const en: KanbanMessages = {
   creating: 'Creating…',
   createTask: 'Create task',
   cancel: 'Cancel',
+  discardTitle: 'Discard changes?',
+  discardBody: "You haven't created this task yet. Your changes will be lost.",
+  keepEditing: 'Keep editing',
+  discard: 'Discard',
   save: 'Save',
   estimate: 'Estimate',
   estimateEffort: 'Estimate effort',
@@ -614,6 +622,10 @@ const ja: KanbanMessages = {
   creating: '作成中…',
   createTask: 'タスクを作成',
   cancel: 'キャンセル',
+  discardTitle: '変更を破棄しますか？',
+  discardBody: 'このタスクはまだ作成されていません。変更は失われます。',
+  keepEditing: '編集を続ける',
+  discard: '破棄',
   save: '保存',
   estimate: '見積もり',
   estimateEffort: '工数を見積もり',
@@ -878,6 +890,10 @@ const zh: KanbanMessages = {
   creating: '创建中…',
   createTask: '创建任务',
   cancel: '取消',
+  discardTitle: '放弃更改？',
+  discardBody: '你还没有创建此任务。你的更改将会丢失。',
+  keepEditing: '继续编辑',
+  discard: '放弃',
   save: '保存',
   estimate: '估算',
   estimateEffort: '估算工作量',
@@ -1140,6 +1156,10 @@ const zhHant: KanbanMessages = {
   creating: '建立中…',
   createTask: '建立任務',
   cancel: '取消',
+  discardTitle: '捨棄變更？',
+  discardBody: '你尚未建立此任務。你的變更將會遺失。',
+  keepEditing: '繼續編輯',
+  discard: '捨棄',
   save: '儲存',
   estimate: '估算',
   estimateEffort: '估算工作量',

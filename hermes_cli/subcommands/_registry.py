@@ -419,6 +419,12 @@ def _reg_mail(sp, _p, _h: CliHandlers) -> None:
     build_mail_parser(sp)
 
 
+def _reg_inbox(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.inbox import build_inbox_parser
+
+    build_inbox_parser(sp)
+
+
 def _reg_sessions(sp, _p, _h: CliHandlers) -> None:
     from hermes_cli.subcommands.sessions import build_sessions_parser, cmd_sessions_lazy
 
@@ -567,6 +573,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("mcp",), _reg_mcp),
     SubcommandEntry(("connectors", "connector-transfer"), _reg_connectors),
     SubcommandEntry(("mail",), _reg_mail),
+    SubcommandEntry(("inbox",), _reg_inbox),
     SubcommandEntry(("sessions",), _reg_sessions),
     SubcommandEntry(("insights",), _reg_insights),
     SubcommandEntry(("usage",), _reg_usage),

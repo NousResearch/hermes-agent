@@ -779,6 +779,33 @@ gateway:
     owner_notice: "Caitheadh i dtraipisí teachtaireacht ó úsáideoir {platform} anaithnid {who}. Más tú féin é nó duine a bhfuil muinín agat as, {allowlist}; nó socraigh `unauthorized_dm_behavior: pair` do {platform} i {home}/config.yaml sa chaoi go bhfaighidh seoltóirí anaithnide cód péireála ar féidir leat é a cheadú le `hermes pairing approve {platform} <code>`."
   picker:
     page_info: " ({start}–{end} as {total})"
+  inbox:
+    header: "📥 Ag fanacht leat: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "comhrá gan teideal"
+    kind:
+      approval: "Ceadú"
+      question: "Ceist"
+      lost_turn: "Seal briste"
+      card: "Cárta bactha"
+    choices: "Roghanna: {choices}"
+    blocks:
+      turn: "Ag moilliú: an seal reatha"
+      chat: "Ag moilliú: an comhrá seo, go dtí go bhfreagraíonn tú"
+      queue: "Ag moilliú: an comhrá seo, le {count} teachtaireacht ag fanacht"
+      task: "Ag moilliú: an cárta seo agus {count} cárta ina dhiaidh"
+      nothing: "Lean an comhrá ar aghaidh le hobair eile"
+    empty: "Níl aon rud ag fanacht leat."
+    how: "Freagair: {command} answer <id> <téacs nó uimhir>. Cuir ceist i leataobh: {command} dismiss <id>."
+    this_chat_only: "Ní thaispeántar ach an comhrá seo. Chun iad uile a fheiceáil, seol /inbox i gcomhrá príobháideach mar riarthóir (allow_admin_from)."
+    answered: "Freagartha: {answer}"
+    dismissed: "Curtha i leataobh. Níor cuireadh an comhrá ar an eolas."
+    already_answered: "Freagartha cheana: {answer}"
+    gone: "Níl sé seo ag fanacht a thuilleadh: freagraíodh é, chuaigh sé in éag nó tá an comhrá imithe."
+    invalid: "Roghnaigh ceann de: {choices}"
+    failed: "Níorbh fhéidir freagairt: {reason}"
+    not_an_agent: "Ní féidir le gníomhaire freagairt thar ceann an úsáideora. Rith é seo tú féin i dteirminéal nó freagair sa bhosca isteach."
+
   clarify:
     hint_single: "Freagair leis an uimhir, le téacs na rogha, nó le do fhreagra féin."
     hint_multi: "Ceadaítear roghanna iolracha — freagair leis na huimhreacha scartha le camóga nó spásanna (m.sh. \"1, 3\"), le téacs na rogha, nó le do fhreagra féin."
@@ -787,6 +814,7 @@ gateway:
     answered: "✅ freagraithe: {response}"
     cancelled: "↩️ Soiléiriú cealaithe — láimhseálfar do theachtaireacht mar theachtaireacht leantach."
     expired: "⏳ Tá an leid seo imithe in éag — seol iarratas nua le do thoil."
+    waiting: "⏳ Fós oscailte. Freagair anseo am ar bith, nó ó /inbox."
     native_stream_placeholder: "💬 Ag fanacht le do rogha..."
     skip_hint: 'Freagair "skip" chun an cheist seo a scipeáil.'
   errors:
@@ -1690,6 +1718,8 @@ slash:
     description: "Cuir ceist thaobhach faoin gcomhrá reatha gan cur isteach air"
   agents:
     description: "Taispeáin gníomhairí gníomhacha agus tascanna atá ag rith"
+  inbox:
+    description: "Liostaigh a bhfuil ag fanacht le do fhreagra i do chomhráite, agus freagair é"
   journey:
     description: "Oscail amlíne an aistir foghlama"
   queue:

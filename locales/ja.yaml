@@ -779,6 +779,33 @@ gateway:
     owner_notice: "未承認の {platform} ユーザー {who} からのメッセージを破棄しました。本人または信頼できる相手であれば、{allowlist}。あるいは {home}/config.yaml で {platform} に `unauthorized_dm_behavior: pair` を設定すると、不明な送信者にペアリングコードが発行され、`hermes pairing approve {platform} <code>` で承認できます。"
   picker:
     page_info: " ({total} 件中 {start}–{end})"
+  inbox:
+    header: "📥 あなたの回答待ち: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "無題のチャット"
+    kind:
+      approval: "承認"
+      question: "質問"
+      lost_turn: "中断したターン"
+      card: "ブロック中のカード"
+    choices: "選択肢: {choices}"
+    blocks:
+      turn: "止まっているもの: 実行中のターン"
+      chat: "止まっているもの: このチャット（回答するまで）"
+      queue: "止まっているもの: このチャット（後ろに {count} 件のメッセージ）"
+      task: "止まっているもの: このカードと後続の {count} 枚"
+      nothing: "チャットは別の作業を続けています"
+    empty: "回答待ちのものはありません。"
+    how: "回答: {command} answer <id> <テキストまたは番号>。質問を取り下げ: {command} dismiss <id>。"
+    this_chat_only: "このチャットだけを表示しています。すべて見るには、管理者として個人チャットで /inbox を送ってください (allow_admin_from)。"
+    answered: "回答しました: {answer}"
+    dismissed: "取り下げました。チャットには通知していません。"
+    already_answered: "回答済みです: {answer}"
+    gone: "もう回答待ちではありません。回答済み、期限切れ、またはチャットがありません。"
+    invalid: "次から選んでください: {choices}"
+    failed: "回答できませんでした: {reason}"
+    not_an_agent: "エージェントはユーザーの代わりに回答できません。自分で端末から実行するか、受信トレイで回答してください。"
+
   clarify:
     hint_single: "番号、選択肢のテキスト、または自由回答で返信してください。"
     hint_multi: "複数選択できます — カンマまたはスペース区切りの番号 (例: \"1, 3\")、選択肢のテキスト、または自由回答で返信してください。"
@@ -787,6 +814,7 @@ gateway:
     answered: "✅ 回答済み: {response}"
     cancelled: "↩️ 確認をキャンセルしました — あなたのメッセージは続きの指示として処理されます。"
     expired: "⏳ このプロンプトは期限切れです — 新しいリクエストを送信してください。"
+    waiting: "⏳ まだ受付中です。いつでもここで、または /inbox から回答できます。"
     native_stream_placeholder: "💬 選択をお待ちしています..."
     skip_hint: 'この質問をスキップするには「skip」と返信してください。'
   errors:
@@ -1690,6 +1718,8 @@ slash:
     description: "現在の会話を中断せずにサイド質問をする"
   agents:
     description: "アクティブなエージェントと実行中のタスクを表示"
+  inbox:
+    description: "チャット全体の回答待ちを一覧し、回答します"
   journey:
     description: "学習ジャーニーのタイムラインを開く"
   queue:

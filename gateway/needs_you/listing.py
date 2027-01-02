@@ -1,0 +1,157 @@
+"""Everything that waits on the user in one profile, as one list.
+
+Each source keeps its own record; nothing is copied here. A row says who asks, what, since when and what
+it holds up, and carries an id that stays the same for as long as the item waits, so an answer can never
+land on a different item because the list moved.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from gateway.needs_you import questions
+from gateway.session_persistence import authority_persistence
+
+logger = logging.getLogger(__name__)
+
+APPROVAL, QUESTION, LOST_TURN, CARD = 'approval', 'question', 'lost_turn', 'card'
+# What an item holds up. ``nothing``: the chat went on with other work.
+TURN, CHAT, QUEUE, TASK, NOTHING = 'turn', 'chat', 'queue', 'task', 'nothing'
+# Blocks only a person can lift; the other kinds clear by themselves.
+_HUMAN_BLOCKS = frozenset({'needs_input', 'capability'})
+
+
+@dataclass(frozen=True)
+class Item:
+    """One row plus what answering it needs. ``target`` is private to the source that made it."""
+
+    id: str
+    source: str
+    kind: str
+    session_id: str
+    since: float
+    text: str
+    blocks: str
+    target: dict
+    detail: str = ''
+    choices: tuple[str, ...] = ()
+    multi_select: bool = False
+    held: int = 0
+    asker: str = ''
+    authority: dict | None = None
+
+    def row(self) -> dict:
+        return {'id': self.id, 'kind': self.kind, 'session_id': self.session_id, 'asker': self.asker,
+                'since': self.since, 'text': self.text, 'detail': self.detail, 'choices': list(self.choices),
+                'multi_select': self.multi_select, 'blocks': self.blocks, 'held': self.held}
+
+
+def _handle(*key) -> str:
+    return hashlib.sha256(':'.join(map(str, key)).encode()).hexdigest()[:8]
+
+
+def _kept_questions(authority, store):
+    for record in questions.waiting(store):
+        idle = authority.executing.get(record['session_id']) is None
+        yield Item(record['id'], 'kept', QUESTION, record['session_id'], record['asked_at'], record['question'],
+                   CHAT if idle else NOTHING, {'record': record},
+                   choices=tuple(record['choices']), multi_select=record['multi_select'],
+                   authority=record['authority'])
+
+
+def _approval_choices(prompt) -> tuple[str, ...]:
+    # A card that lists several jobs is allowed job by job, on the card itself.
+    return ('deny',) if prompt.get('jobs') else tuple(prompt['choices'])
+
+
+def _live_prompts(authority, _store):
+    """Approvals and questions whose turn is parked right now."""
+    from approval.gate import list_gateway_approval_authority
+    from agent.i18n import t
+    from gateway.session_server_requests import open_requests, opened_at
+    hint = '\n' + t('gateway.clarify.skip_hint')  # a messaging card's own instruction, no part of the question
+    for session_id, live in list(authority.sessions.items()):
+        for route, prompt in live.controls.open_prompts():
+            approval = prompt['kind'] == 'approval'
+            owner = next((e for e in list_gateway_approval_authority(route)
+                          if e.get('request_id') == prompt['prompt_id']), None) if approval else getattr(
+                              route, 'authority', None)
+            text = str(prompt.get('title') or prompt['command'] if approval else prompt['question'].removesuffix(hint))
+            yield Item(
+                _handle(prompt['prompt_id']) if approval else questions.question_id(session_id, text), 'prompt', APPROVAL if approval else QUESTION, session_id, prompt['opened_at'], text, TURN,
+                {'prompt_id': prompt['prompt_id'], 'generation': prompt['execution_generation']},
+                detail=str(prompt.get('description') or '') if approval else '',
+                choices=_approval_choices(prompt) if approval else tuple(prompt['choices']),
+                multi_select=bool(prompt.get('multi_select')), authority=owner)
+        for request in open_requests(live.event_stream, session_id):
+            params = request['params']
+            if request['method'] != 'clarify' or 'questions' not in params:
+                continue
+            for entry in params['questions']:
+                if entry['qid'] in params.get('answers', {}):
+                    continue
+                yield Item(questions.question_id(session_id, entry['question']), 'batch', QUESTION, session_id,
+                           opened_at(request['id']), entry['question'], TURN,
+                           {'request_id': request['id'], 'qid': entry['qid']},
+                           choices=tuple(entry.get('choices') or ()), multi_select=bool(entry.get('multi_select')))
+
+
+def _lost_turns(authority, store):
+    """A turn a gateway restart cut off: its chat runs nothing more until the person lets go of it."""
+    seen = set()
+    for row in store.admissions.list_unknown():
+        if (key := (row.target_session_id, row.generation)) in seen:
+            continue
+        seen.add(key)
+        queued = sum(r.status == 'queued' for r in store.admissions.list(session_id=row.target_session_id))
+        yield Item(_handle(row.admission_id), 'lost', LOST_TURN, row.target_session_id, row.started_at or 0.0,
+                   str((row.payload or {}).get('text') or ''), QUEUE,
+                   {'admission_id': row.admission_id, 'generation': row.generation},
+                   choices=('discard',), held=queued)
+
+
+def _cards(authority, _store):
+    """Board cards assigned to this profile that stopped for a person's decision."""
+    from gateway.session_authorities import served_profile_name
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_boards import list_boards
+    from hermes_cli.kanban_db_connect import connect_closing
+    assignee = served_profile_name(Path(authority.profile_id))
+    for board in list_boards(include_archived=False):
+        with connect_closing(board=board['slug']) as conn:
+            for task in kb.list_tasks(conn, assignee=assignee, status='blocked'):
+                if task.block_kind not in _HUMAN_BLOCKS:
+                    continue
+                block = next((e for e in reversed(kb.list_events(conn, task.id)) if e.kind == 'blocked'), None)
+                yield Item(_handle(board['slug'], task.id), 'card', CARD, '', float((block and block.created_at) or task.created_at or 0), task.title,
+                           TASK, {'task_id': task.id, 'board': board['slug']},
+                           detail=str(((block and block.payload) or {}).get('reason') or ''),
+                           held=len(kb.child_ids(conn, task.id)), asker=task.id)
+
+
+_SOURCES = (_kept_questions, _live_prompts, _lost_turns, _cards)
+
+
+def _chat_names(store, session_ids) -> dict[str, str]:
+    """Each chat's title, else the name its platform gives it, else how it began."""
+    tips = {sid: store.lineage.tip(sid) or sid for sid in session_ids}
+    chats = store.sessions.summaries_by_ids(list(tips.values()), compact_rows=True)
+    return {sid: str(chat.session.title or chat.session.display_name or chat.preview or '')
+            for sid, tip in tips.items() if (chat := chats.get(tip)) is not None}
+
+
+def items(authority) -> list[Item]:
+    """What waits on the user, oldest first among those that hold work up, then the rest. Blocking storage
+    reads: call it in a worker. A source that cannot be read is logged and left out, never the whole list."""
+    store = authority_persistence(authority)
+    found = []
+    for source in _SOURCES:
+        try:
+            found.extend(source(authority, store))
+        except Exception:  # health: allow BLE001 -- see the docstring
+            logger.warning('the waiting list could not read %s', source.__name__, exc_info=True)
+    names = _chat_names(store, {item.session_id for item in found if item.session_id})
+    found = [replace(item, asker=item.asker or names.get(item.session_id, '')) for item in found]
+    return sorted(found, key=lambda item: (item.blocks == NOTHING, item.since))

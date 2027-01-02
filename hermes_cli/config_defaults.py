@@ -202,6 +202,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 90s: an unanswered question must not hold the turn (and the chat) for long. A user who
         # writes anything instead of answering cancels the question at once and their message runs.
         "clarify_timeout": 90,
+        # true = a question nobody answered within clarify_timeout stays open in the Inbox (/inbox,
+        # `hermes inbox`) instead of being dropped: the agent ends its turn or goes on with other work, and the
+        # answer, whenever it comes, continues that chat.
+        "clarify_waits": False,
         # "Still working" status interval (seconds); 0 = off. Lower = faster feedback, more noise;
         # 180 catches spinning weak-model runs before users /restart.
         "gateway_notify_interval": 180,

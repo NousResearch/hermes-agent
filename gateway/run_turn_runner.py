@@ -102,7 +102,8 @@ def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
 # Rendered on a native clarify card whose wait ended without a click (mirrors the notice the
 # Slack click handler shows on a dead entry).
 def _clarify_expired_notice() -> str:
-    return t("gateway.clarify.expired")
+    from gateway.needs_you.questions import enabled
+    return t("gateway.clarify.waiting" if enabled() else "gateway.clarify.expired")
 
 
 # run_conversation result keys the gateway projection carries verbatim so a finite viewer's
@@ -781,7 +782,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if isinstance(mem_notif, bool):
             mem_notif = "on" if mem_notif else "off"
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
-        agent.clarify_callback = self._clarify_callback_sync
+        from gateway.needs_you.questions import keep_unanswered
+        agent.clarify_callback = lambda asked: keep_unanswered(self, asked, self._clarify_callback_sync(asked))
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
         # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
         agent.clarify_context_callback = (

@@ -1,0 +1,120 @@
+"""``/inbox``: the waiting list in a chat, and answering from it.
+
+In the app, the TUI and the CLI the caller is this machine's owner and sees every chat of the profile. On a
+messaging platform other chats show only in a private chat with a configured admin, the boundary
+``/agents --all`` and cross-chat ``/resume`` use; anyone else sees what their own chat waits for. Each
+answer is then checked against the item's own rule for who may give it, as a tap on its card is.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from agent.i18n import t
+from gateway.config import Platform
+from gateway.needs_you import answers
+from gateway.needs_you.listing import APPROVAL, Item, items
+from persistence.core.errors import AuthorityRefusal
+
+_LIST_CAP = 15
+_TEXT_CAP = 300
+
+
+class _NotYours(Exception):
+    pass
+
+
+def _age(since: float) -> str:
+    from terminal_backends.process_registry import format_uptime_short
+    return format_uptime_short(max(0, int(time.time() - since))) if since else '?'
+
+
+def _clip(text: str) -> str:
+    text = ' '.join(text.split())
+    return text if len(text) <= _TEXT_CAP else text[:_TEXT_CAP - 1] + '…'
+
+
+def item_lines(item: Item) -> list[str]:
+    """One item as the CLI and the chats print it."""
+    head = t('gateway.inbox.row', id=item.id, kind=t(f'gateway.inbox.kind.{item.kind}'),
+             asker=item.asker or t('gateway.inbox.untitled'), age=_age(item.since))
+    lines = [head, '  ' + _clip(item.text)]
+    if item.detail:
+        lines.append('  ' + _clip(item.detail))
+    numbered = item.choices if item.kind != 'question' else [f'{n}. {c}' for n, c in enumerate(item.choices, 1)]
+    if numbered:
+        lines.append('  ' + t('gateway.inbox.choices', choices=' · '.join(numbered)))
+    return [*lines, '  ' + t(f'gateway.inbox.blocks.{item.blocks}', count=item.held)]
+
+
+def render(listed: list[Item], command: str = '/inbox') -> str:
+    if not listed:
+        return t('gateway.inbox.empty')
+    lines = [t('gateway.inbox.header', count=len(listed))]
+    for item in listed[:_LIST_CAP]:
+        lines += ['', *item_lines(item)]
+    if len(listed) > _LIST_CAP:
+        lines += ['', t('gateway.agents.more', count=len(listed) - _LIST_CAP)]
+    return '\n'.join([*lines, '', t('gateway.inbox.how', command=command)])
+
+
+def outcome_text(result: dict) -> str:
+    status = result['status']
+    if status == answers.INVALID:
+        choices = result.get('choices') or []
+        return t('gateway.inbox.invalid', choices=' · '.join(choices)) if choices else t('gateway.inbox.how', command='/inbox')
+    return t(f'gateway.inbox.{status}', answer=_clip(str(result.get('answer') or '')))
+
+
+def _caller(runner, source):
+    """``(sees every chat, its own session id)``."""
+    from gateway.session_authorities import active_authority
+    from gateway.slash_access import is_private_chat
+    if source.platform == Platform.LOCAL:
+        return True, None
+    if is_private_chat(source) and runner._resume_caller_is_admin(source):
+        return True, None
+    own = runner.session_store.peek_session_id(runner._session_key_for_source(source))
+    return False, active_authority(runner).logical_owner(own) if own else None
+
+
+def _refusal_rule(source, own, everything):
+    from gateway.approval_actor import _authority_refusal, approval_commands, refusal_text, runner_answer_policy
+
+    def check(item: Item, value: str) -> None:
+        if not everything and item.session_id != own:
+            raise _NotYours(t('gateway.inbox.gone'))
+        if source.platform == Platform.LOCAL:
+            return
+        commands = approval_commands(value) if item.kind == APPROVAL else ()
+        refused = _authority_refusal(item.authority, source.user_id, runner_answer_policy(source), None, commands)
+        if refused is not None:
+            raise _NotYours(refusal_text(refused))
+    return check
+
+
+async def reply(runner, event) -> str:
+    from gateway.owner_identity import host_owner_subject
+    from gateway.session_authorities import active_authority
+    from gateway.session_contract import SessionActor
+    source, authority = event.source, active_authority(runner)
+    everything, own = _caller(runner, source)
+    verb, _, rest = (event.get_command_args() or '').strip().partition(' ')
+    if not verb:
+        listed = await asyncio.to_thread(items, authority)
+        text = render([item for item in listed if everything or (own and item.session_id == own)])
+        return text if everything else text + '\n\n' + t('gateway.inbox.this_chat_only')
+    item_id, _, answer = rest.strip().partition(' ')
+    if verb not in ('answer', 'dismiss') or not item_id or (verb == 'answer' and not answer.strip()):
+        return t('gateway.inbox.how', command='/inbox')
+    actor = SessionActor(host_owner_subject(), authority.profile_id, frozenset(
+        {'session:read', 'session:submit', 'session:respond', 'session:approve', 'session:control'}), 'inbox-command')
+    check = _refusal_rule(source, own, everything)
+    try:
+        result = (await answers.answer(authority, actor, item_id, answer, refusal=check) if verb == 'answer'
+                  else await answers.dismiss(authority, actor, item_id, refusal=check))
+    except _NotYours as refused:
+        return str(refused)
+    except AuthorityRefusal as refused:
+        return t('gateway.inbox.failed', reason=refused.reason)
+    return outcome_text(result)

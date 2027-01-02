@@ -25689,6 +25689,99 @@
         "title": "ImageRenderResult",
         "type": "object"
       },
+      "InboxAnswerParams": {
+        "additionalProperties": false,
+        "description": "Either ``answer`` (an option's number or text, or free text) or ``dismiss`` (a kept question only).",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer"
+          },
+          "dismiss": {
+            "default": false,
+            "title": "Dismiss",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "InboxAnswerParams",
+        "type": "object"
+      },
+      "InboxAnswerResult": {
+        "additionalProperties": false,
+        "description": "``already_answered`` carries the answer that stands; ``invalid`` the choices there are.",
+        "properties": {
+          "status": {
+            "enum": [
+              "answered",
+              "dismissed",
+              "already_answered",
+              "gone",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer"
+          },
+          "choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Choices"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "InboxAnswerResult",
+        "type": "object"
+      },
       "InboxItem": {
         "additionalProperties": false,
         "description": "A scheduled job's finished (or still running) run session filed into the profile's Inbox.",
@@ -25772,7 +25865,7 @@
       },
       "InboxListResult": {
         "additionalProperties": false,
-        "description": "``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A\ngateway that does not say so keeps listing archived runs.",
+        "description": "``waiting``: what needs the user's answer, oldest blocking item first. ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A\ngateway that does not say so keeps listing archived runs.",
         "properties": {
           "items": {
             "items": {
@@ -25789,6 +25882,14 @@
             "default": false,
             "title": "Archive",
             "type": "boolean"
+          },
+          "waiting": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WaitingItem"
+            },
+            "title": "Waiting",
+            "type": "array"
           }
         },
         "required": [
@@ -57705,6 +57806,87 @@
         "title": "WaitBarrierUntil",
         "type": "object"
       },
+      "WaitingItem": {
+        "additionalProperties": false,
+        "description": "One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat``\n(idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing``\n(the chat went on with other work). ``held``: how many messages or cards wait behind it.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "approval",
+              "question",
+              "lost_turn",
+              "card"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "asker": {
+            "title": "Asker",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "multi_select": {
+            "title": "Multi Select",
+            "type": "boolean"
+          },
+          "blocks": {
+            "enum": [
+              "turn",
+              "chat",
+              "queue",
+              "task",
+              "nothing"
+            ],
+            "title": "Blocks",
+            "type": "string"
+          },
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "session_id",
+          "asker",
+          "since",
+          "text",
+          "detail",
+          "choices",
+          "multi_select",
+          "blocks",
+          "held"
+        ],
+        "title": "WaitingItem",
+        "type": "object"
+      },
       "WakeControlParams": {
         "additionalProperties": false,
         "properties": {
@@ -59351,6 +59533,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalAttachedImageResult"
+        }
+      }
+    },
+    {
+      "name": "inbox.answer",
+      "summary": "Answer one item of inbox.list's waiting list through the path its own card uses.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxAnswerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxAnswerResult"
         }
       }
     },

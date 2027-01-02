@@ -786,6 +786,33 @@ gateway:
   picker:
     page_info: " ({start}–{end} of {total})"
 
+  inbox:
+    header: "📥 Waiting for you: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "untitled chat"
+    kind:
+      approval: "Approval"
+      question: "Question"
+      lost_turn: "Interrupted turn"
+      card: "Blocked card"
+    choices: "Choices: {choices}"
+    blocks:
+      turn: "Holds up: the running turn"
+      chat: "Holds up: this chat, until you answer"
+      queue: "Holds up: this chat, with {count} message(s) waiting behind it"
+      task: "Holds up: this card, and {count} card(s) after it"
+      nothing: "The chat went on with other work"
+    empty: "Nothing is waiting for you."
+    how: "Answer: {command} answer <id> <text or option number>. Drop a question: {command} dismiss <id>."
+    this_chat_only: "Only this chat is shown. To see all your chats, send /inbox in a private chat as an admin (allow_admin_from)."
+    answered: "Answered: {answer}"
+    dismissed: "Dropped. The chat was not told."
+    already_answered: "Already answered: {answer}"
+    gone: "This is no longer waiting: it was answered, it expired or its chat is gone."
+    invalid: "Pick one of: {choices}"
+    failed: "Could not answer: {reason}"
+    not_an_agent: "An agent cannot answer for the user. Run this yourself in a terminal, or answer in the Inbox."
+
   clarify:
     hint_single: "Reply with the number, the option text, or your own answer."
     hint_multi: "Multiple selections allowed — reply with the numbers separated by commas or spaces (e.g. \"1, 3\"), the option text, or your own answer."
@@ -794,6 +821,7 @@ gateway:
     answered: "✅ answered: {response}"
     cancelled: "↩️ Clarification cancelled — your message will be handled as a follow-up."
     expired: "⏳ This prompt expired — please send a new request."
+    waiting: "⏳ Still open. Answer here whenever you like, or from /inbox."
     native_stream_placeholder: "💬 Waiting for your choice..."
     skip_hint: 'Reply "skip" to skip this question.'
 
@@ -1756,6 +1784,8 @@ slash:
     description: "Ask a side question about the current conversation without interrupting it"
   agents:
     description: "Show active agents and running tasks"
+  inbox:
+    description: "List what waits for your answer across your chats, and answer it"
   journey:
     description: "Open the learning journey timeline"
   queue:

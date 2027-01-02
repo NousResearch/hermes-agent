@@ -667,13 +667,32 @@ class InboxItem(Result):
     failed: bool | None = None  # true only for a failed run the user has not replied in
 
 
+class WaitingItem(Result):
+    """One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat``
+    (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing``
+    (the chat went on with other work). ``held``: how many messages or cards wait behind it."""
+
+    id: str
+    kind: Literal["approval", "question", "lost_turn", "card"]
+    session_id: str
+    asker: str
+    since: float
+    text: str
+    detail: str
+    choices: list[str]
+    multi_select: bool
+    blocks: Literal["turn", "chat", "queue", "task", "nothing"]
+    held: int
+
+
 class InboxListResult(Result):
-    """``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
+    """``waiting``: what needs the user's answer, oldest blocking item first. ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
     gateway that does not say so keeps listing archived runs."""
 
     items: list[InboxItem]
     unread_count: int
     archive: bool = False
+    waiting: list[WaitingItem] = []
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
@@ -692,6 +711,26 @@ class InboxReadResult(Result):
 
 canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
                  doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
+
+
+class InboxAnswerParams(ProfileParams):
+    """Either ``answer`` (an option's number or text, or free text) or ``dismiss`` (a kept question only)."""
+
+    id: str
+    answer: str | None = None
+    dismiss: bool = False
+
+
+class InboxAnswerResult(Result):
+    """``already_answered`` carries the answer that stands; ``invalid`` the choices there are."""
+
+    status: Literal["answered", "dismissed", "already_answered", "gone", "invalid"]
+    answer: str | None = None
+    choices: list[str] | None = None
+
+
+canonical_method("inbox.answer", params=InboxAnswerParams, result=InboxAnswerResult,
+                 doc="Answer one item of inbox.list's waiting list through the path its own card uses.")
 
 
 class KanbanRunParams(Params):

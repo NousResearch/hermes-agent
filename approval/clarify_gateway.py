@@ -232,6 +232,21 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     return None, "invalid_selection" if selection_shaped else "prose"
 
 
+def read_answer(choices: list[str], multi_select: bool, text: str) -> Optional[str]:
+    """What *text* typed for a question outside its own card means, as the words sent to the agent: the
+    option's text for its number or label, several joined by commas, else the text itself. None when it is
+    a number no option has."""
+    entry = _ClarifyEntry("", "", "", list(choices) or None, bool(multi_select) and bool(choices))
+    value, reason = _coerce_text_response_detailed(entry, text)
+    if reason == "invalid_selection":
+        return None
+    if value is None or value == SKIPPED:
+        return str(text).strip()
+    from tools.clarify_tool import strip_recommended
+    picked = json.loads(value) if entry.multi_select else [value]
+    return ", ".join(strip_recommended(item) for item in picked)
+
+
 def is_selection(entry: _ClarifyEntry, response: str, *, with_file: bool) -> bool:
     """True when *response* picks an offered choice (or skips), even on a numbered-text prompt that also
     takes free text: it is then the whole answer. Sent with a file, "skip" and anything typed after an

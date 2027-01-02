@@ -19,7 +19,7 @@ from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_pa
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_discard import with_git_discard
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
-from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
+from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY, _HERMES_INBOX_ANSWER
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
     _PIPE_PATH_PREFIX_RE,
@@ -904,6 +904,7 @@ DANGEROUS_PATTERNS = [
     # so it cannot backtrack exponentially the way a plain nested `*` does.
     (_CMDPOS + _HERMES_CONFIG_SET_APPROVAL_POLICY,
      "hermes config set approval settings"),
+    (_CMDPOS + _HERMES_INBOX_ANSWER, "answer a question or approval as the user (hermes inbox)"),
     (rf'{_GIT}clean\s+-[^\s]*f', "git clean with force (deletes untracked files)"),
     # `-D` = `-d --force`: only the capital short flag is force-delete, so the group opts out of
     # the module-wide re.IGNORECASE and relies on _lower_preserving_flags keeping dash-prefixed

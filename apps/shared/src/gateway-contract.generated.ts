@@ -5813,11 +5813,12 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
-/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
+/** ``waiting``: what needs the user's answer, oldest blocking item first. ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
   archive?: boolean
+  waiting?: WaitingItem[]
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5830,6 +5831,20 @@ export interface InboxItem {
   running: boolean
   failed?: boolean | null
 }
+/** One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat`` (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing`` (the chat went on with other work). ``held``: how many messages or cards wait behind it. */
+export interface WaitingItem {
+  id: string
+  kind: 'approval' | 'question' | 'lost_turn' | 'card'
+  session_id: string
+  asker: string
+  since: number
+  text: string
+  detail: string
+  choices: string[]
+  multi_select: boolean
+  blocks: 'turn' | 'chat' | 'queue' | 'task' | 'nothing'
+  held: number
+}
 export interface InboxReadParams {
   profile?: string | null
   session_id: string
@@ -5838,6 +5853,19 @@ export interface InboxReadParams {
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+}
+/** Either ``answer`` (an option's number or text, or free text) or ``dismiss`` (a kept question only). */
+export interface InboxAnswerParams {
+  profile?: string | null
+  id: string
+  answer?: string | null
+  dismiss?: boolean
+}
+/** ``already_answered`` carries the answer that stands; ``invalid`` the choices there are. */
+export interface InboxAnswerResult {
+  status: 'answered' | 'dismissed' | 'already_answered' | 'gone' | 'invalid'
+  answer?: string | null
+  choices?: string[] | null
 }
 export interface KanbanRunParams {
   board: string
@@ -8301,6 +8329,8 @@ export interface CanonicalRpcMethods {
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
+  /** Answer one item of inbox.list's waiting list through the path its own card uses. */
+  'inbox.answer': { params: InboxAnswerParams; result: InboxAnswerResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
@@ -8405,6 +8435,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.retry',
   'groups.workspace.set',
   'image.attach_bytes',
+  'inbox.answer',
   'inbox.list',
   'inbox.read',
   'kanban.run',

@@ -675,6 +675,11 @@ class GatewayStatusCommandsMixin:
         """Handle /agents [--all] - list active agents and running tasks (``gateway/agents_listing.py``)."""
         return agents_reply(self, event)
 
+    async def _handle_inbox_command(self, event: MessageEvent) -> str:
+        """Handle /inbox [answer <id> <text> | dismiss <id>] (``gateway/needs_you/chat_command.py``)."""
+        from gateway.needs_you.chat_command import reply
+        return await reply(self, event)
+
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
         or track payment (that happens in the browser; the next /topup shows the new balance)."""

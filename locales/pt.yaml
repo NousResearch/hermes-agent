@@ -779,6 +779,33 @@ gateway:
     owner_notice: "Mensagem descartada do usuário {platform} não reconhecido {who}. Se for você ou alguém de confiança, {allowlist}; ou defina `unauthorized_dm_behavior: pair` para {platform} em {home}/config.yaml para que remetentes desconhecidos recebam um código de pareamento que você pode aprovar com `hermes pairing approve {platform} <code>`."
   picker:
     page_info: " ({start}–{end} de {total})"
+  inbox:
+    header: "📥 À sua espera: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "conversa sem título"
+    kind:
+      approval: "Aprovação"
+      question: "Pergunta"
+      lost_turn: "Turno interrompido"
+      card: "Cartão bloqueado"
+    choices: "Opções: {choices}"
+    blocks:
+      turn: "Bloqueia: o turno em curso"
+      chat: "Bloqueia: esta conversa, até você responder"
+      queue: "Bloqueia: esta conversa, com {count} mensagem(ns) à espera"
+      task: "Bloqueia: este cartão e {count} cartão(ões) seguinte(s)"
+      nothing: "A conversa seguiu com outro trabalho"
+    empty: "Nada está à sua espera."
+    how: "Responder: {command} answer <id> <texto ou número>. Descartar uma pergunta: {command} dismiss <id>."
+    this_chat_only: "Só esta conversa é mostrada. Para ver todas, envie /inbox em privado como administrador (allow_admin_from)."
+    answered: "Respondido: {answer}"
+    dismissed: "Descartada. A conversa não foi avisada."
+    already_answered: "Já respondida: {answer}"
+    gone: "Isto já não está à espera: foi respondido, expirou ou a conversa já não existe."
+    invalid: "Escolha uma opção: {choices}"
+    failed: "Não foi possível responder: {reason}"
+    not_an_agent: "Um agente não pode responder pelo usuário. Execute você mesmo em um terminal ou responda na caixa de entrada."
+
   clarify:
     hint_single: "Responda com o número, o texto da opção ou sua própria resposta."
     hint_multi: "Várias seleções permitidas — responda com os números separados por vírgulas ou espaços (ex.: \"1, 3\"), com o texto da opção ou com sua própria resposta."
@@ -787,6 +814,7 @@ gateway:
     answered: "✅ respondido: {response}"
     cancelled: "↩️ Esclarecimento cancelado — sua mensagem será tratada como continuação."
     expired: "⏳ Este prompt expirou — envie uma nova solicitação."
+    waiting: "⏳ Ainda em aberto. Responda aqui quando quiser, ou em /inbox."
     native_stream_placeholder: "💬 Aguardando sua escolha..."
     skip_hint: 'Responda "skip" para pular esta pergunta.'
   errors:
@@ -1690,6 +1718,8 @@ slash:
     description: "Fazer uma pergunta paralela sobre a conversa atual sem interrompê-la"
   agents:
     description: "Mostrar agentes ativos e tarefas em execução"
+  inbox:
+    description: "Lista o que espera a sua resposta nas conversas e permite responder"
   journey:
     description: "Abrir a linha do tempo da jornada de aprendizado"
   queue:

@@ -157,7 +157,7 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 
 
 def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
-    return {
+    summary: dict[str, Any] = {
         "name": name,
         "description": route.get("description", ""),
         "events": list(route.get("events") or []),
@@ -173,6 +173,12 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
     }
+    for opt_key in ("signature_header", "signature_encoding", "signature_prefix",
+                    "signature_key", "signature_timestamp_key", "signature_payload",
+                    "event_type_header", "event_type_path"):
+        if opt_key in route and route[opt_key] not in (None, ""):
+            summary[opt_key] = route[opt_key]
+    return summary
 
 
 @router.get("/api/webhooks")
@@ -212,16 +218,13 @@ async def enable_webhooks(profile: Optional[str] = None):
     }
 
 
-def _dashboard_route_signature(requested: Optional[str], expected: object) -> dict[str, str]:
-    """The saved route's ``signature`` key (#84265). An unpinned route accepts every scheme, so
-    body-only GitHub/Linear MACs replay a captured V1 request; new routes are pinned to generic.
-    A re-POST replaces the record, so an omitted field keeps the stored pin verbatim (even one the
-    gateway refuses, like ``False``); an explicit pick replaces it."""
-    if requested is not None:
-        return {"signature": requested}
-    if not isinstance(expected, dict):
-        return {"signature": "generic"}
-    return {"signature": expected["signature"]} if "signature" in expected else {}
+def _dashboard_route_signature(body: WebhookCreate, expected: object) -> dict[str, Any]:
+    """The saved route's signature and event-type keys, by the rules ``hermes webhook subscribe`` uses. A re-POST
+    replaces the record, so an omitted field keeps the stored value (even a pin the gateway refuses, like ``False``)."""
+    import hermes_cli.webhook as wh  # health: allow PLC0415 -- same lazy import as every route here
+    existing = expected if isinstance(expected, dict) else {}
+    return {**wh._route_signature(body, existing, isinstance(expected, dict)),
+            **wh._kept_text_options(body, existing, ("event_type_header", "event_type_path"))}
 
 
 @router.post("/api/webhooks")
@@ -260,8 +263,10 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         "skills": [s.strip() for s in body.skills if s.strip()],
         "deliver": body.deliver or "log",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        **_dashboard_route_signature(body.signature, expected),
+        **_dashboard_route_signature(body, expected),
     }
+    if cfg_err := wh._route_subscribe_config_error(name, route, body):
+        raise HTTPException(status_code=400, detail=cfg_err)
     if body.script and body.script.strip():
         route["script"] = body.script.strip()
     if body.deliver_only:

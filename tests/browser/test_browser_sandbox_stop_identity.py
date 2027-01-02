@@ -117,6 +117,52 @@ def test_stop_leaves_alone_a_pid_that_now_names_another_process(local_sandbox, t
         job.wait()
 
 
+def _record_owner_as(tmp_path, owner_pid: int) -> None:
+    """Point the sandbox's owner record at ``owner_pid`` (no start time), as a restarted gateway finds it."""
+    path = tmp_path / "profile.hermes-owner"
+    pid, start, _owner, _owner_start, ns = path.read_text(encoding="ascii").split()
+    path.write_text(f"{pid} {start} {owner_pid} - {ns}\n", encoding="ascii")
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_a_new_process_stops_the_chromium_its_dead_owner_launched(local_sandbox, tmp_path):
+    """The gateway that launched the sandbox Chromium restarted: the next process that attaches owns it, so its
+    teardown stops the browser instead of leaving it (and its tabs) running for the container's lifetime."""
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        local_sandbox._launched.clear()  # the restart: this process's memory of the launch is gone
+        _record_owner_as(tmp_path, _dead_pid())
+        attached = local_sandbox.create_sandbox_session("task-B")
+        local_sandbox.stop_sandbox_browser(attached)
+        assert _sigterm_pending(pid), "the orphaned sandbox Chromium was left running"
+    finally:
+        _kill_if_ours(pid, tmp_path)
+
+
+def test_a_process_that_attaches_leaves_a_live_owners_chromium_alone(local_sandbox, tmp_path):
+    """Another live Hermes process launched the browser: an attacher's teardown must not stop it under that
+    owner's sessions."""
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        local_sandbox._launched.clear()  # this process did not launch it
+        _record_owner_as(tmp_path, owner.pid)
+        attached = local_sandbox.create_sandbox_session("task-B")
+        local_sandbox.stop_sandbox_browser(attached)
+        assert not _sigterm_pending(pid), "an attacher stopped a browser its live owner still runs"
+    finally:
+        owner.kill()
+        owner.wait()
+        _kill_if_ours(pid, tmp_path)
+
+
 def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbox, tmp_path):
     """Regression for #166411: a replaced container leaves Singleton* symlinks pointing to the old
     container hostname; sandbox launch clears them so Chromium does not refuse to start."""

@@ -9,6 +9,7 @@ stream; Chromium's DevTools accepts any loopback ``Host`` header, port included.
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 import subprocess
 import threading
@@ -20,7 +21,8 @@ from agent.deadline import poll_until
 logger = logging.getLogger(__name__)
 
 _LAUNCH_TIMEOUT_S = 60.0
-# Sandbox Chromium this process launched, per shared key: ``(sandbox env, pid, start time, user-data-dir)``.
+# Sandbox Chromium this process launched (or adopted from a gone owner: :func:`_adopt_if_orphaned`), per shared
+# key: ``(sandbox env, pid, start time, user-data-dir)``.
 # Every session in that container attaches to it, whichever profile it serves, so it is stopped only when the
 # LAST of them tears down (release_session_backend's in-use check on the shared ``launcher_key``); the env is
 # kept so a teardown outside the owner's scope hits the right sandbox. The start time (``/proc/<pid>/stat``
@@ -126,6 +128,29 @@ _CLEAR_STALE_SINGLETON = (
 )
 
 
+# Which Hermes process owns the sandbox Chromium, kept INSIDE the sandbox beside the profile (the
+# in-memory ``_launched`` dies with its process): one line ``<pid> <start> <owner pid> <owner start> <owner
+# ns>``, ``-`` for an unreadable field. A process that attaches while that owner is gone (a gateway restart, a
+# crash) adopts the browser, so its last session's teardown stops it; a live owner keeps it.
+def _owner_path(udd: str) -> str:
+    return f"{udd.rstrip('/')}.hermes-owner"
+
+
+def _owner_fields() -> str:
+    from browser.launcher import _start_time
+    from browser.launcher_holders import ns_identity
+    me = os.getpid()
+    return f"{me} {_start_time(me) or '-'} {ns_identity() or '-'}"
+
+
+# Replace the owner line "$2" with "$3" only while the file still holds "$2", under the launch flock "$4":
+# two processes adopting at once, or a relaunch in between, leave one owner.
+_SWAP_OWNER = (
+    'f=$1; { command -v flock >/dev/null 2>&1 && exec 9>"$4" && flock -w 10 9 || true; }; '
+    f'[ "$(cat "$f" 2>/dev/null)" = "$2" ] || exit {_NOT_OURS_RC}; printf "%s\\n" "$3" > "$f"'
+)
+
+
 def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int, Optional[str]]:
     """Launch detached in the sandbox; returns its sandbox pid and start time (None when unreadable)."""
     from browser.desktop_profile import SHARED_PROFILE_ARGS
@@ -144,7 +169,9 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
         f'( {{ command -v flock >/dev/null 2>&1 && exec 9>"${{u%/}}.hermes-launch.lock" && flock -w 10 9 || true; }}; '
         f'rm -f "$u/DevToolsActivePort" && '
         f'{{ {_CLEAR_STALE_SINGLETON}; }} && '
-        f'(setsid {shlex.join(argv)} >/dev/null 2>&1 9>&- & p=$!; echo "$p $({_START_TIME_OF_P})") )'
+        f'(setsid {shlex.join(argv)} >/dev/null 2>&1 9>&- & p=$!; t=$({_START_TIME_OF_P}); '
+        f'printf "%s %s %s\\n" "$p" "${{t:--}}" {shlex.quote(_owner_fields())} > {shlex.quote(_owner_path(udd))} '
+        f'2>/dev/null; echo "$p $t") )'
     )
     proc = streams.run_in(env, ["bash", "-c", script], child_env=child_env, user=user, timeout=30)
     last = proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] if proc.returncode == 0 else []
@@ -187,6 +214,42 @@ def _spawn_owned(env, user, udd: str, key: str, published: dict) -> int:
     return pid
 
 
+def _adopt_if_orphaned(env, user, udd: str, key: str) -> None:
+    """Own the running sandbox Chromium when the Hermes process that launched (or last adopted) it is gone, so
+    this process's teardown stops it; a live owner, or an owner that cannot be proven gone, keeps it."""
+    from browser.launcher import _owner_alive
+    from terminal_backends import streams
+    with _launched_lock:
+        if key in _launched:
+            return
+    try:
+        proc = streams.run_in(env, ["cat", _owner_path(udd)], user=user, timeout=10)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        logger.debug("sandbox browser owner read failed: %s", exc)
+        return
+    line = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
+    words = line.split()
+    if len(words) != 5 or not all(w.isdigit() for w in words[:3]) or not (words[3].isdigit() or words[3] == "-"):
+        return  # no record (a browser a human started from the dock, or one from before records existed)
+    pid, start, owner_pid, owner_start, ns = words
+    if _owner_alive({"owner_pid": int(owner_pid), "owner_start_time": int(owner_start) if owner_start != "-" else None,
+                     "ns": None if ns == "-" else ns}):
+        return
+    try:
+        swap = streams.run_in(env, ["bash", "-c", _SWAP_OWNER, "hermes-sandbox-browser-adopt", _owner_path(udd), line,
+                                    f"{pid} {start} {_owner_fields()}", f"{udd.rstrip('/')}.hermes-launch.lock"],
+                              user=user, timeout=15)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        logger.debug("sandbox browser adopt failed: %s", exc)
+        return
+    if swap.returncode != 0:
+        return  # another process adopted it, or it was relaunched, in between
+    with _launched_lock:
+        _launched.setdefault(key, (env, int(pid), start, udd))
+    logger.info("browser: adopted sandbox Chromium pid %s on %s: the Hermes process that started it (pid %s) is gone",
+                pid, udd, owner_pid)
+
+
 def create_sandbox_session(cache_key: str) -> dict[str, Any]:
     """Session on the sandbox Chromium (attach to the running one, else launch it)."""
     from bots.desktop import sandbox_host
@@ -207,6 +270,8 @@ def create_sandbox_session(cache_key: str) -> dict[str, Any]:
             if found is GONE:
                 spawned = _spawn_owned(env, user, udd, key, published)
                 found = _wait_for_port(env, user, udd)
+            else:
+                _adopt_if_orphaned(env, user, udd, key)
             local_port = streams.forward_port(env, found[0], user=user)
         except BaseException:
             if spawned is not None:  # a timeout, a failed forward or an interrupt must not leave it running unowned
@@ -256,8 +321,8 @@ def sandbox_browser_alive(session_info: dict[str, Any]) -> bool:
 
 
 def stop_sandbox_browser(session_info: dict[str, Any]) -> None:
-    """SIGTERM the sandbox Chromium this process launched on the session's shared key (best effort; the
-    sandbox's lifetime bounds it). The caller guarantees no other live session uses it."""
+    """SIGTERM the sandbox Chromium this process launched or adopted on the session's shared key (best effort;
+    the sandbox's lifetime bounds it). The caller guarantees no other live session uses it."""
     _confirmed.pop(session_info.get("cdp_url") or "", None)
     key = session_info.get("launcher_key") or ""
     with _key_lock(key):

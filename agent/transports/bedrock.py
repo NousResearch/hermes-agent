@@ -39,7 +39,9 @@ class BedrockTransport(ProviderTransport):
         tools: Optional[list[dict[str, Any]]] = None, **params,
     ) -> dict[str, Any]:
         """Build Converse kwargs. Without ``max_tokens`` Claude gets its model output ceiling (Bedrock's
-        omitted-``maxTokens`` default is 4096, not the model maximum); other vendors keep the provider default."""
+        omitted-``maxTokens`` default is 4096, not the model maximum); other vendors keep the provider default.
+        ``reasoning_config`` becomes the model's ``additionalModelRequestFields`` reasoning switch (see
+        ``build_converse_kwargs``)."""
         from agent.bedrock_adapter import build_converse_kwargs, converse_handoff_id
 
         self._model = model  # stamps the turns normalize_response captures as this model's own

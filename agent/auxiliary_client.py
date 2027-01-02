@@ -1778,6 +1778,16 @@ class _BedrockCompletionsAdapter:
         # ``FloorTimeout`` (only the floor chose it) still yields to a longer providers.bedrock timeout.
         summary = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task") == "compression"
         budget = kwargs.get("timeout") if summary and _coerce_positive_timeout(kwargs.get("timeout")) else None
+        # Same reasoning sources as the Anthropic shim: explicit per-call _reasoning_config, else the
+        # generic extra_body.reasoning _build_call_kwargs emits for profile-less providers (Bedrock).
+        # Forwarded only to Bedrock-hosted OpenAI GPT; other Converse models keep their aux behaviour.
+        from agent.bedrock_adapter import bedrock_openai_gpt_model_name
+        reasoning_cfg = kwargs.get("_reasoning_config")
+        if reasoning_cfg is None:
+            extra_body = kwargs.get("extra_body")
+            reasoning_cfg = extra_body.get("reasoning") if isinstance(extra_body, dict) else None
+        if bedrock_openai_gpt_model_name(model) is None:
+            reasoning_cfg = None
         response = call_converse(
             region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
             # None lets build_converse_kwargs send Claude's ceiling (Bedrock's own default is 4096).
@@ -1785,6 +1795,7 @@ class _BedrockCompletionsAdapter:
             max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
             top_p=kwargs.get("top_p"), stop_sequences=stop, read_timeout=budget,
             on_progress=_bedrock_aux_progress if summary or _aux_progress_active() else None,
+            reasoning_config=reasoning_cfg if isinstance(reasoning_cfg, dict) else None,
         )
         # A non-streamed Converse reports progress only on return, so TTFP reflects real Bedrock latency.
         _notify_aux_provider_response()

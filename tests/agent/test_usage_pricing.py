@@ -932,3 +932,22 @@ def test_format_token_count_compact_promotes_unit_on_rounding_overflow():
     # Normal (non-rollover) values are unchanged.
     assert format_token_count_compact(260_000) == "260K"
     assert format_token_count_compact(1_500_000) == "1.5M"
+
+
+
+def test_a_cost_the_provider_reports_beats_the_price_table():
+    """It is what the call was charged, so it is ``actual`` with an exact label; OpenRouter's nested upstream price is
+    not the customer's charge, and a subscription-included route stays included."""
+    def priced(raw, model="openrouter/z-ai/glm-5.3-flash", provider="custom"):
+        return estimate_usage_cost(model, CanonicalUsage(input_tokens=19, output_tokens=100, raw_usage=raw), provider=provider)
+
+    result = priced({"cost": 1.234, "cost_details": {"upstream_inference_cost": 0.5}})
+    assert (result.status, result.source, result.amount_usd, result.label) == (
+        "actual", "provider_cost_api", Decimal("1.234"), "$1.23")
+    # With your own provider key OpenRouter's ``cost`` is its fee alone; the upstream bill comes on top.
+    byok = {"cost": 0.002, "is_byok": True, "cost_details": {"upstream_inference_cost": 0.04}}
+    assert priced(byok).amount_usd == Decimal("0.042")
+    assert priced({"cost": 0, "is_byok": True}).source != "provider_cost_api"
+    assert priced({"cost": 0.02}, "gpt-5.4-mini", "openai-codex").status == "included"
+    for bad in (None, "oops", float("nan"), float("inf"), -1, True):
+        assert priced({"cost": bad}, "gemini-3.1-flash-lite", "google").status == "estimated", bad

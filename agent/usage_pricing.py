@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -40,24 +41,27 @@ _SUBCENT_THRESHOLD = Decimal("0.01")
 _INCLUDED_NOTE = "subscription-included; no provider invoice for usage"
 
 
-def format_cost_label(amount: Decimal) -> str:
+def format_cost_label(amount: Decimal, *, approx: bool = True) -> str:
     """Cost display label: zero → "$0.00"; sub-cent → "~$0.0046" (4 dp, or
     "~$<0.0001" when it rounds to 0.0000 so the label never reads as zero);
     else "~$1.23". Shared by per-response labels and insights cost buckets.
+    ``approx=False`` drops the "~" for amounts the provider actually billed
+    (status="actual"), not estimated.
 
     This fixes #79220 where sub-cent per-turn costs on cheap models (DeepSeek, etc.) rendered as "$0.00"
     despite amount_usd carrying full Decimal precision.
     """
+    prefix = "~$" if approx else "$"
     if amount == _ZERO:
         return "$0.00"
     if amount < _SUBCENT_THRESHOLD:
-        label = f"~${amount:.4f}"
+        label = f"{prefix}{amount:.4f}"
         # Compare the rendered label: a naive `< 0.00005` threshold misses
         # the exact boundary under ROUND_HALF_EVEN.
         # A positive amount that rounds to 0.0000 at 4 dp would render "~$0.0000" — a zero-looking label,
         # the exact #79220 dishonesty.
-        return label if label != "~$0.0000" else "~$<0.0001"
-    return f"~${amount:.2f}"
+        return label if label != f"{prefix}0.0000" else f"{prefix}<0.0001"
+    return f"{prefix}{amount:.2f}"
 
 CostStatus = Literal["actual", "estimated", "included", "unknown"]
 CostSource = Literal[
@@ -860,7 +864,11 @@ def normalize_usage(
     return CanonicalUsage(
         input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens,
         cache_write_tokens=cache_write_tokens, reasoning_tokens=reasoning_tokens,
-        raw_usage=dict(u) if isinstance(u, dict) else (u.model_dump() if callable(getattr(u, 'model_dump', None)) else None),
+        raw_usage=dict(u) if isinstance(u, dict) else (
+            u.model_dump() if callable(getattr(u, 'model_dump', None))
+            # Plain-attribute usage (SimpleNamespace from stream assemblers): provider extensions
+            # such as ``cost`` live in ``__dict__``.
+            else (dict(vars(u)) if hasattr(u, '__dict__') and vars(u) else None)),
         cache_write_by_ttl=cache_write_tiers(u),
         cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
         cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
@@ -925,6 +933,20 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
     return charges, None
 
 
+def _provider_reported_cost(usage: CanonicalUsage) -> Optional[Decimal]:
+    """What the provider says the call cost (OpenRouter, Nous Portal, LiteLLM and other OpenAI-compatible
+    proxies), else None. ``usage.cost`` is the customer's charge, except on OpenRouter with your own provider
+    key (``is_byok``): there it is only the routing fee, and the upstream bills its price on top."""
+    raw = usage.raw_usage if isinstance(usage.raw_usage, dict) else {}
+    parts = [raw.get("cost")]
+    if raw.get("is_byok") is True:
+        details = raw.get("cost_details")
+        parts.append(details.get("upstream_inference_cost") if isinstance(details, dict) else None)
+    if any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0 for c in parts):
+        return None
+    return sum((Decimal(str(c)) for c in parts), Decimal(0))
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
     base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -943,6 +965,11 @@ def estimate_usage_cost(
             amount_usd=_ZERO, status="included", source="none", label="included",
             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
         )
+
+    # A cost the provider reported is what it billed (cache discounts applied), so it beats any table estimate.
+    if (billed := _provider_reported_cost(usage)) is not None:
+        return CostResult(amount_usd=billed, status="actual", source="provider_cost_api",
+                          label=format_cost_label(billed, approx=False))
 
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
     if route.provider == "anthropic" and _served_fast(usage):

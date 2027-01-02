@@ -827,12 +827,12 @@ default_httpx_verify = _default_verify
 
 ## format_cost_label [#format_cost_label]
 
-Cost display label: zero → "$0.00"; sub-cent → "~$0.0046" (4 dp, or "~$&lt;0.0001" when it rounds to 0.0000 so the label never reads as zero); else "~$1.23". Shared by per-response labels and insights cost buckets.
+Cost display label: zero → "$0.00"; sub-cent → "~$0.0046" (4 dp, or "~$&lt;0.0001" when it rounds to 0.0000 so the label never reads as zero); else "~$1.23". Shared by per-response labels and insights cost buckets. `approx=False` drops the "~" for amounts the provider actually billed (status="actual"), not estimated.
 
 `from hermes_sdk.models import format_cost_label`
 
 ```python
-format_cost_label(amount: Decimal) -> str
+format_cost_label(amount: Decimal, *, approx: bool = True) -> str
 ```
 
 ## is_sibling_cache_scope [#is_sibling_cache_scope]

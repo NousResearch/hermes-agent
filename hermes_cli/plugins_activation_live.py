@@ -28,9 +28,16 @@ def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str,
     if not names:
         return []
     try:
-        from tools.mcp.transport import _filter_suspicious_mcp_servers, _load_mcp_config
+        from tools.mcp.transport import (
+            _drop_portable_latest_servers,
+            _filter_suspicious_mcp_servers,
+            _load_mcp_config,
+        )
         from tools.mcp.manager import register_mcp_servers
         configured = _load_mcp_config()
+        # The fallback below hands a package declaration straight to register_mcp_servers, whose
+        # connect renders with allow_latest: drop ${latest:...} entries exactly as _load_mcp_config does.
+        portable = _drop_portable_latest_servers(portable)
     except Exception as exc:
         logger.warning("plugin MCP activation could not read server config: %s", exc)
         return [{"name": n, "connected": False, "tools": [], "error": str(exc)} for n in names]

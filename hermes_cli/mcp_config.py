@@ -184,7 +184,7 @@ def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
             found.append((flag or arg, arg if flag else arg[len(shown) - len("***"):]))
         flag = arg if value_follows else ""
     for value in (*env.values(), *args):
-        found += [(ref, _interpolate_env_vars(f"${{{ref}}}")) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
+        found += [(ref, _interpolate_env_vars(f"${{{ref}}}", allow_latest=True)) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
                   if ref.strip() not in _CONTEXT_VAR_RESOLVERS]
     named = {f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found) if not os.path.isabs(str(value))}
     named.update((str(name), str(value)) for name, value in env.items())  # the shared check also knows MYSQL_PWD, SSHPASS
@@ -480,7 +480,7 @@ def _resolve_mcp_server_config(config: dict) -> dict:
             load_hermes_dotenv()
         except Exception:  # pragma: no cover — defensive
             pass
-    return _interpolate_env_vars(config)
+    return _interpolate_env_vars(config, allow_latest=True)
 
 
 PROBE_GRACE_SECONDS = 10
@@ -681,11 +681,13 @@ def server_configs_with_sources(
     plugins: dict[str, str | None] = {name: None for name in servers}
     try:
         from hermes_cli.plugins import get_plugin_manager
-        from tools.mcp.transport import _filter_suspicious_mcp_servers
+        from tools.mcp.transport import _drop_portable_latest_servers, _filter_suspicious_mcp_servers
 
         discover_plugins()
         manager = get_plugin_manager()
-        portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
+        # Same gate as the native loader: a package declaration with ${latest:...} is skipped, so the
+        # login/probe flows (which render with allow_latest) never see one.
+        portable = _filter_suspicious_mcp_servers(_drop_portable_latest_servers(manager.get_portable_mcp_servers()))
         owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
         owners = owners_fn() if callable(owners_fn) else {}
         user_cfg = load_config() if portable else {}

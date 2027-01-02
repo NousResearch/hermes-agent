@@ -71,6 +71,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
     from approval.detection.git_discard import CHECKOUT_DESCRIPTION, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION
+    from approval.detection.inert_text import only_names_command
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
     try:
@@ -157,6 +158,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
 
     # 7. Dangerous-pattern detection → would prompt.
     is_dangerous, pattern_key, description = approval_detection.detect_dangerous_command(command)
+    is_dangerous = is_dangerous and not only_names_command(command, env_type)
     if is_dangerous and unread:
         return result(
             "ask-approval", rule=description,
@@ -165,7 +167,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    "where no human can answer (cron, -q, unattended platforms)",
         )
     if is_dangerous and pattern_key in (MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION):  # refusals name their entry
-        pending = approval._unapproved_findings(command, approval._is_permanently_approved)
+        pending = approval._unapproved_findings(command, env_type, approval._is_permanently_approved)
         if pending is None:
             return result("allow", detail="a rule key in command_allowlist covers it (permanently approved)")
         pattern_key, description = pending[0][0], pending[1]

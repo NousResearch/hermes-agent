@@ -153,6 +153,10 @@ A tool rejection means the command did not execute through that tool call. An
 assistant declining to issue a call is a separate model decision; changing models
 does not change the terminal guard's policy.
 
+### Text that only names a command
+
+A dangerous command named in quoted text is not a dangerous command: `grep -rn "rm -rf" src/`, `git commit -m "fix: stop rm -rf / from running"` and `echo 'DROP TABLE users;' > notes.txt` run without a prompt. This holds only when every command in the line is one that prints, searches or records text (`echo`, `grep`, `rg`, `cat`, `head`, `tail`, `wc`, `ls`, `cd`, `pwd`, `true`, `git add|commit|diff|log|show|status|tag`, `gh issue|pr|search`), with no variables, substitutions, heredocs or background jobs, and with output going only to `/dev/null` or a `.txt`, `.md`, `.rst`, `.log` or `.csv` file. Anything else in the line, such as a pipe into `sh`, keeps the prompt. Such text also still prompts on the SSH backend and on a Windows machine, where a shell that reads quotes differently may see the line first, and `!command` in the TUI still refuses it. The hardline blocklist below is not affected.
+
 ### Hardline Blocklist (Always-On Floor)
 
 Some commands are so catastrophic — irreversible filesystem wipes, fork bombs, shutting the machine down — that Hermes refuses to run them **regardless** of:

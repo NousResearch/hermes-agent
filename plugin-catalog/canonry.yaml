@@ -1,7 +1,7 @@
 name: canonry
 title: Canonry
 repo: https://github.com/Canonry/canonry
-sha: d70ff15cc8c2e5dd342cfd1f2d8785a7addb67e0
+sha: 6d82a3529069df31984ac4ec3b9b0c4a41bd8a57
 subdir: plugins/canonry
 description: >-
   Open-source, agent-first Answer Engine Optimization (AEO) platform. Measure
@@ -16,7 +16,7 @@ maintainer: Canonry
 tier: community
 category: tools
 docs_url: https://canonry.ai
-version: "7.97.3"
+version: "7.212.0"
 known_issues:
   - Install and bootstrap the Canonry runtime first; canonry-mcp must be on PATH and its configured API must be running.
   - MCP access follows the runtime's configured API key. Write-capable keys expose mutations and operations that can consume provider quotas.

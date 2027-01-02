@@ -83,7 +83,7 @@ def test_kill_process_uses_cached_pgid_if_wrapper_already_exited(monkeypatch):
     )
     killpg_calls = []
 
-    def fake_getpgid(_pid):
+    def no_such_process(*_args):
         raise ProcessLookupError
 
     def fake_killpg(pgid, sig):
@@ -91,8 +91,9 @@ def test_kill_process_uses_cached_pgid_if_wrapper_already_exited(monkeypatch):
         if sig == 0:
             raise ProcessLookupError
 
-    monkeypatch.setattr(os, "getpgid", fake_getpgid)
+    monkeypatch.setattr(os, "getpgid", no_such_process)
     monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr(os, "kill", no_such_process)
 
     env._kill_process(proc)
 

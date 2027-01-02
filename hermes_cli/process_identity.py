@@ -1054,21 +1054,40 @@ def release_process_groups(pgids) -> None:
     _update_supervised_pgids("unregister", pgids)
 
 
+def _pid_taken_by_a_stranger(pid: int) -> bool:
+    """Does a process this one did not start have ``pid``? False when nothing has it or psutil can't
+    say, and for our own children: they may have registered their group under the same number since."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        return psutil.Process(pid).ppid() != os.getpid() and not spawned_by_this_process(pid)
+    except (psutil.Error, OSError):
+        return False
+
+
 def release_process_group_once_empty(pgid: int, *, proc=None, timeout: float = 1.0) -> bool:
     """Release ``pgid`` once no member is left; True if released. Polls ``proc`` (its leader) so a
     dead-but-unreaped leader does not keep the group alive, and waits up to ``timeout`` for killed
     members to be reaped by init. A member still there after that keeps the group covered, so it
-    still dies with this process. ``timeout=0`` probes once (async callers)."""
+    still dies with this process. ``timeout=0`` probes once (async callers).
+
+    A pid is not handed out again while a group of that number has members, so a stranger that has the
+    number of a reaped leader proves our group is empty: the group found there is not ours to cover."""
     if os.name != "posix":
         return False
     deadline = time.monotonic() + timeout
     while True:
+        reaped = False
         if proc is not None:
             try:
-                proc.poll()
+                reaped = proc.poll() is not None
             except OSError:
                 pass
         try:
+            if reaped and _pid_taken_by_a_stranger(pgid):
+                raise ProcessLookupError
             os.killpg(pgid, 0)  # windows-footgun: ok — POSIX-only, returned above; existence probe
         except ProcessLookupError:
             release_process_groups([pgid])

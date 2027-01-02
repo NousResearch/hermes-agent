@@ -10,12 +10,16 @@ import contextlib
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
+import psutil
 import pytest
 
+from hermes_cli import process_identity
 from terminal_backends.environment_processes import LongLivedProcessMixin
+from terminal_backends.local import LocalEnvironment
 
 
 def _alive(pid: int) -> bool:
@@ -176,3 +180,110 @@ def test_streams_of_two_names_never_mix(tmp_path, impl):
         assert one.stdout.readline() == b"one:x\n" and two.stdout.readline() == b"two:y\n"
     finally:
         env.stop_all_processes()
+
+
+# Prints its own pid and that of a child in a session of its own, then keeps running.
+_LEADER_WITH_CHILD = """
+import os, subprocess
+child = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL)
+print(os.getpid(), child.pid, flush=True)
+child.wait()
+"""
+# Prints the pid of a member that outlives its group's leader.
+_MEMBER_WITHOUT_LEADER = """
+import subprocess
+print(subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL).pid, flush=True)
+"""
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+@pytest.mark.live_system_guard_bypass  # the unfixed code signals the other process group
+@pytest.mark.parametrize("script", [_LEADER_WITH_CHILD, _MEMBER_WITHOUT_LEADER], ids=["leader", "member"])
+def test_stopping_an_exited_process_spares_the_process_that_got_its_pid(tmp_path, script):
+    """The record of an exited leader is kept until it is stopped. By then its pid can belong to
+    another process: neither that process's group nor its children may be signalled."""
+    other = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+    assert other.stdout is not None
+    others = [psutil.Process(int(pid)) for pid in other.stdout.readline().split()]
+    if script is _MEMBER_WITHOUT_LEADER:
+        other.wait(timeout=10)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    try:
+        env.start_process("svc", ["true"])
+        exited = env._long_lived()["svc"]
+        exited.wait(timeout=10)
+        exited.pid = exited._hermes_pgid = others[0].pid  # the kernel handed the freed number out again
+
+        env.stop_process("svc")
+
+        psutil.wait_procs(others, timeout=0.5)
+        assert [p.pid for p in others if not p.is_running() or p.status() == psutil.STATUS_ZOMBIE] == []
+    finally:
+        for process in others:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+        other.wait(timeout=10)
+        other.stdout.close()
+        env.cleanup()
+
+
+# Starts a group leader, prints its pid and exits: the leader is not our child.
+_START_LEADER = """
+import subprocess
+print(subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL).pid, flush=True)
+"""
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+@pytest.mark.live_system_guard_bypass  # without the fix, a wrong stop signals the other process group
+@pytest.mark.parametrize("holder", ["stranger", "our child", "our daemon"])
+def test_stopping_an_exited_process_hands_its_reused_group_back_unless_it_is_ours(tmp_path, holder):
+    """Hermes stops the registered groups when it exits. A stranger that got the number must not be
+    among them; a newer process of ours that registered the same number must stay."""
+    if holder == "our child":
+        ours = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, start_new_session=True)
+        pid = ours.pid
+    else:
+        ours = None
+        tag = process_identity.spawn_env("test-daemon") if holder == "our daemon" else {}
+        pid = int(subprocess.run([sys.executable, "-c", _START_LEADER], stdout=subprocess.PIPE, check=True,
+                                 timeout=30, env={**os.environ, **tag}).stdout)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    try:
+        env.start_process("svc", ["true"])
+        exited = env._long_lived()["svc"]
+        exited.wait(timeout=10)
+        exited.pid = exited._hermes_pgid = exited._hermes_owned_pgid = pid  # the freed number, handed out again
+        process_identity.own_process_groups([pid])
+
+        env.stop_process("svc")
+
+        assert _alive(pid)
+        assert (pid in process_identity._supervised_pgids) is (holder != "stranger")
+    finally:
+        process_identity.release_process_groups([pid])
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        if ours is not None:
+            ours.wait(timeout=10)
+        env.cleanup()
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+def test_stopping_an_exited_process_still_stops_the_children_it_left(tmp_path):
+    env = LocalEnvironment(cwd=str(tmp_path))
+    child = None
+    try:
+        stream = env.start_process("svc", ["sh", "-c", "sleep 60 >/dev/null & echo $!"])
+        child = int(stream.stdout.readline())
+        env._long_lived()["svc"].wait(timeout=10)
+
+        env.stop_process("svc")
+
+        assert _wait_gone(child), "the child of an exited leader outlived the stop"
+    finally:
+        if child is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
+        env.cleanup()

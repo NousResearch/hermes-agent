@@ -68,6 +68,7 @@ class ToolCall:
     args: dict[str, Any] | str = field(default_factory=dict)
     parallel: list[tuple[str, dict[str, Any] | str]] = field(default_factory=list)
     text: str | None = None
+    reasoning: str | None = None
 
 
 @dataclass
@@ -399,6 +400,8 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                             time.sleep(resp.delay_per_chunk)
                         self._sse(_chunk({"content": piece}))
             else:
+                if resp.reasoning:
+                    self._sse(_chunk({"reasoning_content": resp.reasoning}))
                 if message.get("content"):
                     self._sse(_chunk({"content": message["content"]}))
                 for i, tc in enumerate(message["tool_calls"]):
@@ -466,6 +469,8 @@ def _message_for(
         for name, args in calls
     ]
     message = {"role": "assistant", "content": resp.text, "tool_calls": tool_calls}
+    if resp.reasoning:
+        message["reasoning_content"] = resp.reasoning
     pt = 100 if prompt_tokens is None else prompt_tokens
     usage = {"prompt_tokens": pt, "completion_tokens": 10, "total_tokens": pt + 10}
     return message, "tool_calls", usage

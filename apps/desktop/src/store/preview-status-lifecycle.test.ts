@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { stubStorage } from '@/test/jsdom'
+
 import {
   $previewStatusBySession,
   clearPreviewArtifacts,
@@ -42,15 +44,17 @@ it('keeps a close effective in memory when storage writes fail', () => {
   recordSessionEventScope({ session_id: 'quota', connectionId: 'local', profile: 'quota' })
   recordPreviewArtifact('quota', '/work/quota.html', '/work', 'quota-stored')
 
-  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-    throw new Error('quota')
+  const storage = stubStorage({
+    setItem: () => {
+      throw new Error('quota')
+    }
   })
 
   dismissPreviewArtifact('quota', '/work/quota.html', 'quota-stored')
   clearPreviewArtifacts('quota')
   recordPreviewArtifact('quota', '/work/quota.html', '/work', 'quota-stored')
+  expect(storage.setItem).toHaveBeenCalled()
   expect($previewStatusBySession.get().quota).toBeUndefined()
-  write.mockRestore()
 })
 
 it('honors a durable close after module reload', async () => {

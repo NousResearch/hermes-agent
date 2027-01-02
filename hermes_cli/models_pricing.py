@@ -10,9 +10,11 @@ intercepting.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
+from pathlib import Path
 import urllib.request
 from typing import Any, Optional
 from hermes_cli.models_reasoning_caps import _seed_reasoning_caps
@@ -29,16 +31,102 @@ _pricing_provider_cache_keys: dict[tuple[str, str], str] = {}
 # every caller falls back to a curated list meanwhile.
 _FAILED_CATALOG_TTL_SECONDS = 120.0
 
+# A persisted catalog is a restart hand-off, not a second source of truth. In memory a catalog
+# without a policy TTL lives for the process lifetime; on disk that would mean forever, since
+# the picker's refresh path does not force a re-fetch while an entry is resident. Bound the
+# snapshot: once past it, a restart loads nothing and the next fetch (prewarm or refresh)
+# writes a fresh one. A refresh inside the window replaces the snapshot in place.
+_DISK_CATALOG_TTL_SECONDS = 24 * 60 * 60.0
+
 _pricing_cache_retry_after: dict[str, float] = {}
 # Guards a catalog and its deadline as one unit: expiring one key (reader or sweep) pops two tables, and a
 # refresh landing between the pops would otherwise keep its catalog without its deadline, forever.
 _pricing_cache_lock = threading.Lock()
+
+# (home path, cache key) pairs whose disk file this process already read once. Keyed on the home because the
+# backend multiplexes profiles: get_hermes_home() is context-local, and a miss for one profile must not
+# suppress another profile's lookup of the same key.
+_disk_cache_checked: set[tuple[str, str]] = set()
+_PRICING_DISK_CACHE_NAME = "pricing-cache.json"
+# The prewarm daemon thread and a foreground fetch can both persist a catalog; the
+# save is a read-modify-write of one JSON file, so without a lock the loser's
+# read drops the winner's entry from disk (last-writer-wins).
+_disk_cache_lock = threading.Lock()
+
+
+def _disk_cache_path() -> Path:
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / _PRICING_DISK_CACHE_NAME
+
+
+def _load_disk_catalog(cache_key: str) -> tuple[dict[str, dict[str, Any]], float] | None:
+    try:
+        with _disk_cache_path().open(encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+    cached = payload.get(cache_key) if isinstance(payload, dict) else None
+    if not isinstance(cached, dict):
+        return None
+    catalog = cached.get("catalog")
+    expires_at = cached.get("expires_at")
+    if not isinstance(catalog, dict):
+        return None
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        return None
+    return catalog, float(expires_at)
+
+
+def _save_disk_catalog(
+    cache_key: str,
+    result: dict[str, dict[str, Any]],
+    *,
+    expires_at: float,
+) -> None:
+    if not result:
+        return
+    path = _disk_cache_path()
+    try:
+        with _disk_cache_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with path.open(encoding="utf-8") as handle:
+                    payload = json.load(handle)
+            except (OSError, ValueError, TypeError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            payload[cache_key] = {"catalog": result, "expires_at": expires_at}
+            tmp = path.with_suffix(".tmp")
+            with tmp.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            os.replace(tmp, path)
+    except OSError:
+        # A stale file is then indistinguishable from a warm one without this line.
+        logging.getLogger(__name__).debug("pricing disk cache write failed for %s", cache_key, exc_info=True)
+        return
 
 
 def _cached_catalog(cache_key: str) -> Optional[dict[str, dict[str, Any]]]:
     """The cached catalog for *cache_key*, or None to go fetch it."""
     with _pricing_cache_lock:
         cached = _pricing_cache.get(cache_key)
+        if cached is None:
+            # The in-memory dict is empty after a restart: the previous process persisted
+            # the catalog under the same key (#131240). One disk lookup per key per home; the
+            # deadline rehydrates with the catalog so an expired entry never answers.
+            home_key = str(_disk_cache_path())
+            if (home_key, cache_key) not in _disk_cache_checked:
+                _disk_cache_checked.add((home_key, cache_key))
+                loaded = _load_disk_catalog(cache_key)
+                if loaded is not None:
+                    loaded_catalog, expires_at = loaded
+                    remaining = expires_at - time.time()
+                    if remaining > 0:
+                        _pricing_cache_retry_after[cache_key] = time.monotonic() + remaining
+                        _pricing_cache[cache_key] = loaded_catalog
+                        cached = loaded_catalog
         if cached is None:
             return None
         retry_after = _pricing_cache_retry_after.get(cache_key)
@@ -72,6 +160,12 @@ def _cache_catalog(
             _pricing_cache_retry_after[cache_key] = now + ttl_seconds
         else:
             _pricing_cache_retry_after.pop(cache_key, None)
+        if result:
+            _save_disk_catalog(
+                cache_key,
+                result,
+                expires_at=time.time() + (ttl_seconds if ttl_seconds else _DISK_CATALOG_TTL_SECONDS),
+            )
     return result
 
 
@@ -691,19 +785,57 @@ def pricing_cache_scope(
     return ""
 
 
+def _active_nous_pricing_cache_key() -> str:
+    """The key the fetch writes for this profile's ACTIVE Nous credential, or ``""``.
+
+    Local state only (the auth store), never a token refresh: the cache-only path must not
+    start I/O. After a backend restart the process-local key map is cold, so this is how a
+    cold picker names the entry the previous process persisted under the same credential
+    (#131240). An exact match — a rotated-away credential's entry is never read, it stays
+    for the prewarm to replace under the new key."""
+    state: dict[str, Any] = {}
+    expires_at: float | None = None
+    try:
+        from hermes_cli.auth import _load_auth_store, _load_provider_state, _parse_iso_timestamp
+
+        state = _load_provider_state(_load_auth_store(), "nous") or {}
+        expires_at = _parse_iso_timestamp(state.get("agent_key_expires_at"))
+    except Exception:
+        # Fail closed (no key, the prewarm populates the picker); the traceback says which store read failed.
+        logging.getLogger(__name__).debug("nous pricing cache key: auth store unreadable", exc_info=True)
+        state = {}
+        expires_at = None
+    api_key = state.get("agent_key")
+    api_key = api_key if isinstance(api_key, str) else ""
+    if api_key and expires_at is not None and expires_at <= time.time():
+        return ""  # the runtime key is about to rotate; the next fetch lands under the new one
+    base_url = pricing_cache_scope("nous")
+    if not base_url:
+        return ""
+    return _strip_v1(base_url.rstrip("/")) + _pricing_auth_fingerprint(api_key)
+
+
 def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
     """Process-resident pricing for *normalized* without any provider I/O."""
     from hermes_cli.models import _deepinfra_catalog_cache, _deepinfra_catalog_url, _pricing_profile_key
     if normalized == "deepinfra":
         cache_key, _url = _deepinfra_catalog_url()
-        return _fetch_deepinfra_pricing() if cache_key in _deepinfra_catalog_cache else {}
+        if cache_key in _deepinfra_catalog_cache:
+            return _fetch_deepinfra_pricing()
+        # A restart cleared the raw catalog cache; the derived pricing the previous
+        # process cached under the same key survives on disk (#131240).
+        return _cached_catalog(cache_key) or {}
     if normalized == "openrouter":
         # The entry the fetch writes for this profile's CURRENT key: never the bare endpoint an
         # anonymous fetch filled, nor a rotated-away key's catalog.
         return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("ai-gateway", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "novita", "fireworks", "kilocode"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
+    if normalized == "nous" and cache_key is None:
+        # The key map is process-local and cold after a restart; name the entry the previous
+        # process persisted for this profile's ACTIVE Nous credential (local auth state only).
+        cache_key = _active_nous_pricing_cache_key()
     return (_cached_catalog(cache_key) or {}) if cache_key else {}
 
 
@@ -787,8 +919,14 @@ def _fetch_novita_pricing(timeout: float = 8.0, *, force_refresh: bool = False) 
 def _fetch_deepinfra_pricing(timeout: float = 5.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
     """DeepInfra chat-model pricing: ``input_tokens`` / ``output_tokens`` / ``cache_read_tokens`` in
     $/MTok → per-token ``prompt`` / ``completion`` / ``input_cache_read`` (cached by the by-tag
-    helper)."""
-    from hermes_cli.models import _fetch_deepinfra_models_by_tag
+    helper). The derived per-model pricing is also cached under the catalog's cache key, so a
+    restart-warmed picker read can price the row without the raw catalog (#131240)."""
+    from hermes_cli.models import _deepinfra_catalog_url, _fetch_deepinfra_models_by_tag
+    cache_key, _url = _deepinfra_catalog_url()
+    if not force_refresh:
+        cached = _cached_catalog(cache_key)
+        if cached:
+            return cached
     items = _fetch_deepinfra_models_by_tag("chat", timeout=timeout, force_refresh=force_refresh)
     result: dict[str, dict[str, str]] = {}
     for item in items or []:
@@ -803,7 +941,7 @@ def _fetch_deepinfra_pricing(timeout: float = 5.0, *, force_refresh: bool = Fals
         }
         if entry:
             result[item["id"]] = entry
-    return result
+    return _cache_catalog(cache_key, result) if result else result
 
 
 _PRICING_FETCHERS = {

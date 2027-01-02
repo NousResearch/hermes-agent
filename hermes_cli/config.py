@@ -2550,12 +2550,7 @@ _OPEN_SUBKEY_TOP_LEVEL_KEYS = _OPEN_DICT_TOP_LEVEL_KEYS | _DYNAMIC_TOP_LEVEL_KEY
 
 
 def _known_top_level_keys() -> set[str]:
-    """Return the union of known top-level config keys for validation.
-
-    ``_EXTRA_KNOWN_ROOT_KEYS`` are roots the runtime reads but DEFAULT_CONFIG deliberately
-    omits (``platform_toolsets``, ``plugins``, ...); without them every path under
-    such a root was flagged "not a recognized config key" with a difflib near-miss suggestion.
-    """
+    """Include runtime roots deliberately absent from DEFAULT_CONFIG, such as ``platform_toolsets``."""
     return set(DEFAULT_CONFIG) | _EXTRA_KNOWN_ROOT_KEYS | _OPEN_SUBKEY_TOP_LEVEL_KEYS
 
 
@@ -2597,21 +2592,26 @@ def _validate_schema_key(key: str) -> tuple[bool, Optional[str]]:
     if top in _OPEN_SUBKEY_TOP_LEVEL_KEYS:
         return True, None
 
-    # Walk DEFAULT_CONFIG: a nested ``platforms`` container, a scalar leaf, or an EMPTY dict hit
-    # before the path is consumed all accept. An empty dict is a free-form mapping section
-    # (``compression.model_thresholds.<model>``, ``terminal.docker_env.<VAR>``,
-    # ``lsp.servers.<lang>``): its keys are user-chosen, so nothing under it can be a typo. An
-    # unknown sub-key of a populated section fails with a same-level "did you mean" suggestion.
+    # Only the platform name is free-form; _resolve_platform_hint reads a string or these two fields.
+    if top == "platform_hints":
+        if not all(segments):
+            return False, None
+        modes = {"append", "replace"}
+        if len(segments) <= 2 or (len(segments) == 3 and segments[2] in modes):
+            return True, None
+        platform = segments[1].replace(".", r"\.")
+        sibling = _suggest_closest_key(segments[2], modes)
+        return False, f"{top}.{platform}.{sibling}" if sibling else None
+
+    # Empty dicts (e.g. terminal.docker_env) otherwise accept arbitrary user-chosen keys.
     node: Any = DEFAULT_CONFIG.get(top)
     consumed = [top]
     for seg in segments[1:]:
         if seg in _PLATFORM_CONTAINER_KEYS or not isinstance(node, dict) or not node:
             return True, None
         if seg not in node:
-            # ``gateway.discord.<field>``: the path minus its wrong prefix is itself a known key.
-            # Checked BEFORE the fuzzy sibling: a structural match is proof, a fuzzy match is a
-            # guess, and ``agent.gateway.strict`` must be refused as ``gateway.strict`` rather
-            # than written with a misleading ``agent.gateway_timeout`` did-you-mean.
+            # Prefer a known suffix (agent.gateway.strict -> gateway.strict) to a fuzzy sibling:
+            # only a structural match justifies refusing the write.
             # Only DEFAULT_CONFIG / open-subkey roots qualify as the stripped prefix:
             # ``_EXTRA_KNOWN_ROOT_KEYS`` also holds the top-level FORMS of nested gateway
             # settings (``filter_silence_narration``, ``reset_triggers``, ...), and

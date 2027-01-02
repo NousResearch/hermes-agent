@@ -157,6 +157,49 @@ def test_same_lane_same_reason_re_block_loops(kanban_home: Path) -> None:
         assert loop["triage_requires"] == "router_decision"
 
 
+def test_cap_hit_card_stays_blocked_across_dispatch_tick_and_claim(
+    kanban_home: Path, all_assignees_spawnable,
+) -> None:
+    """Round-2 regression (acceptance criterion 5): a breaker cap-hit card stays
+    ``blocked`` across a real ``dispatch_once`` tick and claim attempts. The
+    hold-reconcile path must not auto-route it to ``triage`` — its
+    ``block_loop_detected`` event carries ``triage_requires: router_decision``, so
+    triage is a router decision — and ``recompute_ready`` must not promote it back
+    to a working lane either (the block -> recover -> respawn loop the breaker
+    exists to stop). Only an explicit router/human action may move it."""
+    spawns: list[str] = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 4242
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="stuck same-cause", assignee="worker")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.block_task(conn, tid, reason="same cause", kind="needs_input")
+        assert kb.unblock_task(conn, tid)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.block_task(conn, tid, reason="same cause", kind="needs_input")
+        row = conn.execute(
+            "SELECT status, block_recurrences FROM tasks WHERE id = ?", (tid,)).fetchone()
+        assert (row["status"], row["block_recurrences"]) == ("blocked", kb.BLOCK_RECURRENCE_LIMIT)
+
+        # The defect: a dispatcher tick auto-routed the cap-hit card to triage via
+        # the hold reconcile (is_loop_parked is event-based on block_loop_detected).
+        # Either that routing, or a promotion back to ready, overrides the breaker.
+        kbd.dispatch_once(conn, spawn_fn=fake_spawn)
+        assert kb.get_task(conn, tid).status == "blocked", "dispatch tick moved the cap-hit card"
+        assert tid not in spawns
+
+        # A claim attempt must not route it to triage or claim it either.
+        assert kb.claim_task(conn, tid, claimer="worker") is None
+        assert kb.get_task(conn, tid).status == "blocked"
+
+
 # ---------------------------------------------------------------------------
 # Dependency routing
 # ---------------------------------------------------------------------------

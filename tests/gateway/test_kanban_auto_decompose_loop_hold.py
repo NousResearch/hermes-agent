@@ -405,8 +405,14 @@ def test_claim_transaction_rechecks_hold(board, source, released):
             assert kb.list_events(conn, tid) == events
 
 
-@pytest.mark.parametrize("source", ["todo", "blocked"])
+@pytest.mark.parametrize("source", ["todo"])
 def test_recompute_restores_recoverable_triage(board, monkeypatch, source):
+    # A loop-parked card that leaked into an active lane (``todo``) is pulled back
+    # to triage. A card the new breaker just left ``blocked`` is deliberately NOT
+    # restored: its ``block_loop_detected`` carries ``triage_requires=router_decision``,
+    # so it stays ``blocked`` for a router/human decision instead of being
+    # auto-routed. That corrected landing is covered by
+    # test_kanban_block_kinds.py::test_cap_hit_card_stays_blocked_across_dispatch_tick_and_claim.
     with kbc.connect_closing() as conn:
         tid = _park(conn)
         with kb.write_txn(conn):

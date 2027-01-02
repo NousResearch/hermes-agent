@@ -986,7 +986,7 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # runs and can't be attributed).
     if "run_id" not in _column_names(conn, "task_events"):
         _add_column_if_missing(conn, "task_events", "run_id", "run_id INTEGER")
-    if "origin" not in _column_names(conn, "task_comments"):
+    if _table_exists(conn, "task_comments") and "origin" not in _column_names(conn, "task_comments"):
         _add_column_if_missing(conn, "task_comments", "origin", "origin TEXT")
 
     # Same ordering rule as the ``tasks`` indexes above: index after column.

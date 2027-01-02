@@ -20,6 +20,7 @@ import contextlib
 
 from hermes_cli.kanban_constants import task_path_segment
 from hermes_cli.worktree_ops import release_lsp_clients, seed_first_commit
+from utils import is_truthy_value
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -1009,7 +1010,8 @@ def _refuse_dir_main_checkout(task_id: str, path: Path) -> None:
     raise ValueError(
         f"task {task_id}: workspace_kind=dir points at the main checkout of "
         f"git repo {toplevel}; use workspace_kind=worktree with "
-        f"workspace_path={toplevel} so the task gets its own linked worktree"
+        f"workspace_path={toplevel} so the task gets its own linked worktree "
+        f"(kanban.refuse_dir_main_checkout is on)"
     )
 
 
@@ -1019,9 +1021,9 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     ``scratch``: ``<board-root>/workspaces/<id>/`` — path-stable across the
     dispatcher and every profile worker. ``dir``: ``workspace_path``, created
     if missing; MUST be absolute (relative paths would resolve against the
-    dispatcher's CWD — confused-deputy traversal). A path that is a git repo's
-    main checkout, or a subdirectory of that checkout outside a linked
-    worktree, is refused (use ``worktree`` instead).
+    dispatcher's CWD — confused-deputy traversal). With
+    ``kanban.refuse_dir_main_checkout`` on, a path inside a git repo's main
+    checkout is refused (use ``worktree`` instead).
     ``worktree``: a linked git worktree; a repo-root ``workspace_path`` anchors
     ``<repo>/.worktrees/<id>``, a concrete path is created/reused, none -> the
     board's ``default_workdir`` (raises if unset rather than guessing). Persist
@@ -1051,7 +1053,8 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
                 f"{task.workspace_path!r}; use an absolute path "
                 f"(relative paths are ambiguous against the dispatcher's CWD)"
             )
-        _refuse_dir_main_checkout(task.id, p)
+        if is_truthy_value(_kbd._kanban_config().get("refuse_dir_main_checkout")):
+            _refuse_dir_main_checkout(task.id, p)
     else:
         raise ValueError(f"unknown workspace_kind: {kind}")
     p.mkdir(parents=True, exist_ok=True)

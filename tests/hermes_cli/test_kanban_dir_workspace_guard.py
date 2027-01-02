@@ -1,4 +1,4 @@
-"""A ``dir`` workspace must not point at a git repo's main checkout."""
+"""``kanban.refuse_dir_main_checkout`` keeps ``dir`` cards out of a git repo's main checkout."""
 
 from __future__ import annotations
 
@@ -19,7 +19,14 @@ def kanban_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     kb.init_db()
+    _set_guard(home, True)
     return home
+
+
+def _set_guard(home: Path, enabled: bool) -> None:
+    (home / "config.yaml").write_text(
+        f"kanban:\n  refuse_dir_main_checkout: {str(enabled).lower()}\n", encoding="utf-8",
+    )
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -159,3 +166,16 @@ def test_dir_workspace_git_probe_timeout_fails_open(kanban_home, tmp_path, monke
         monkeypatch.setattr(kbw, "_git", stalled_git)
         assert kbw.resolve_workspace(plain_task) == plain
     assert plain.is_dir()
+
+
+@pytest.mark.parametrize("configured", [False, None])
+def test_dir_workspace_allows_main_checkout_by_default(kanban_home, tmp_path, configured):
+    if configured is None:
+        (kanban_home / "config.yaml").unlink()
+    else:
+        _set_guard(kanban_home, configured)
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    with kbc.connect() as conn:
+        task = _create_workspace_task(conn, kind="dir", path=str(repo), title="shared")
+        assert kbw.resolve_workspace(task) == repo

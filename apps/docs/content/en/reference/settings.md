@@ -813,6 +813,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `kanban.notify_in_gateway` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `kanban.orchestrator_profile` | empty |  |  | [Kanban tutorial](../user-guide/features/kanban-tutorial.md) |
 | `kanban.reconcile_orphans` | `true` |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
+| `kanban.refuse_dir_main_checkout` | `false` |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
 | `kanban.review_dispatch` | `true` |  |  | [Kanban worker lanes](../user-guide/features/kanban-worker-lanes.md) |
 | `kanban.worker_log_backup_count` | `1` |  |  | [Advanced settings](./advanced-settings.md) |
 | `kanban.worker_log_rotate_bytes` | `2097152` |  |  | [Advanced settings](./advanced-settings.md) |

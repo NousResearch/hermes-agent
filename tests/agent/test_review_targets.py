@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent import review_targets
+from agent.completion_notices.rendering import _preamble
 from agent.review_engine import start_review
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from agent.subagents import spawn
@@ -90,3 +91,9 @@ def test_uncommitted_includes_new_files_within_bounds(repo, review, monkeypatch)
     assert all(f'"{name}"' in briefing for name in ("long.txt", "blob.bin", ".env.local", "link.txt"))
     assert not [text for text in ("ignored-text", "past-the-cap", "binary-text", "secret-new", "linked-text")
                 if text in briefing]
+
+
+def test_the_returned_review_does_not_copy_the_diff_into_the_chat():
+    briefing = "You were spawned by the /review command." + "+changed line\n" * 7_000
+    notice = "\n".join(_preamble({"context": briefing}, "title", "intro", 0.0, with_goal=False))
+    assert "You were spawned by the /review command." in notice and len(notice) < 5_000

@@ -775,7 +775,9 @@ class SessionListingMixin:
             groups.setdefault(str(cwd), []).append(stamp.timestamp())
         return tuple(SessionCwdUsage(cwd=cwd, sessions=len(stamps), last_active=max(stamps)) for cwd, stamps in sorted(groups.items()))
 
-    def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
+    def live_listing_facts(
+        self, session_ids: Sequence[SessionId], *, keep_ended: Sequence[SessionId] | None = None,
+    ) -> LiveListingFacts:
         scope = self._backend.scope
         table = self._table(scope)
         snapshot = authority_state(self._backend, scope).snapshot
@@ -799,6 +801,13 @@ class SessionListingMixin:
             if row.get("target_session_id") in wanted and row.get("status") in ("queued", "started", "unknown"):
                 ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]), started_at=row.get("started_at"))
                 pending.setdefault(SessionId(row["target_session_id"]), []).append(ref)
+        if keep_ended is not None:
+            keep = set(keep_ended)
+            rows = {
+                sid: row for sid, row in rows.items() if row.target_ended_at is None or sid in keep
+                or any(ref.status in ("started", "unknown") for ref in pending.get(sid, ()))
+            }
+            pending = {sid: refs for sid, refs in pending.items() if sid in rows}
         return LiveListingFacts(rows=rows, pending={sid: tuple(refs) for sid, refs in pending.items()})
 
     def sessions_in_workspace(self, session_ids: Sequence[SessionId], workspace: str) -> frozenset[SessionId]:

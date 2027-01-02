@@ -25,6 +25,8 @@ export interface AddServerDraft {
   headers: DraftPair[]
   name: string
   passthrough: DraftValue[]
+  /** The paste box, kept with the form so that leaving it is noticed even when nothing in it was readable. */
+  pasted: string
   transport: AddServerTransport
   url: string
 }
@@ -47,9 +49,15 @@ export const EMPTY_ADD_DRAFT: AddServerDraft = {
   headers: [],
   name: '',
   passthrough: [],
+  pasted: '',
   transport: 'stdio',
   url: ''
 }
+
+/** Something was typed. An empty added row, or another choice of type or sign-in, is nothing to lose. */
+export const isDraftTouched = ({ args, bearer, command, cwd, env, headers, name, passthrough, pasted, url }: AddServerDraft) =>
+  [bearer, command, cwd, name, pasted, url, ...[...args, ...passthrough].map(row => row.value)].some(text => text.trim() !== '') ||
+  [...env, ...headers].some(row => `${row.key}${row.value}`.trim() !== '')
 
 export const isDraftComplete = (draft: AddServerDraft): boolean =>
   draft.name.trim() !== '' && (draft.transport === 'stdio' ? draft.command.trim() !== '' : draft.url.trim() !== '')

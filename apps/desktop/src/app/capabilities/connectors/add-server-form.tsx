@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -153,25 +153,14 @@ function PasteBox({
   onFill: (next: AddServerDraft) => void
   previous: AddServerDraft
 }) {
-  const [text, setText] = useState('')
-  const [failed, setFailed] = useState(false)
+  const text = previous.pasted
+  const failed = text.trim() !== '' && parseMcpImport(text) === null
 
   const read = (value: string) => {
-    setText(value)
-
-    if (value.trim() === '') {
-      setFailed(false)
-
-      return
-    }
-
     const entries = parseMcpImport(value)
+    const filled = entries ? draftFromEntry(entries[0].name, entries[0].config, previous) : previous
 
-    setFailed(entries === null)
-
-    if (entries !== null) {
-      onFill(draftFromEntry(entries[0].name, entries[0].config, previous))
-    }
+    onFill({ ...filled, pasted: value })
   }
 
   return (

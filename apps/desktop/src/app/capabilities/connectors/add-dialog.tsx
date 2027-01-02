@@ -10,7 +10,7 @@ import { notifyError } from '@/store/notifications'
 import { McpJsonEditor } from '../mcp/mcp-editor'
 import type { McpServersController } from '../mcp/use-mcp-servers'
 
-import { type AddServerDraft, EMPTY_ADD_DRAFT, entryOfDraft, isDraftComplete } from './add-server-draft'
+import { type AddServerDraft, EMPTY_ADD_DRAFT, entryOfDraft, isDraftComplete, isDraftTouched } from './add-server-draft'
 import { AddServerForm } from './add-server-form'
 import { setMcpBearerToken } from './data/rpc'
 
@@ -59,11 +59,14 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
     setRaw(false)
   }
 
+  const rawEdited = raw && controller.dirty && controller.draft !== starter.current
+
+  // Closing loses the form too, also from the JSON view. Back only leaves the JSON: the form is still there.
   const { askFirst, question } = useDiscardQuestion({
-    active: open && raw,
+    active: open,
     editorApi: controller.editorApi,
-    isDirty: () => raw && controller.dirty && controller.draft !== starter.current,
-    label: 'mcp.json',
+    isDirty: () => rawEdited || isDraftTouched(draft),
+    label: rawEdited ? 'mcp.json' : copy.title,
     onDiscard: close
   })
 
@@ -88,8 +91,17 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
     }
   }
 
+  const requestOpen = (next: boolean) => {
+    if (next) {
+      onOpenChange(true)
+    } else if (!saving) {
+      // A save under way closes the dialog itself; "Discard" could not take it back.
+      askFirst(close)
+    }
+  }
+
   return (
-    <Dialog onOpenChange={next => (next ? onOpenChange(true) : askFirst(close))} open={open}>
+    <Dialog onOpenChange={requestOpen} open={open}>
       <DialogContent
         bodyClassName="gap-0 overflow-hidden p-0"
         className={
@@ -114,7 +126,7 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
 
         <footer className="flex shrink-0 items-center gap-2 border-t border-(--ui-stroke-tertiary) px-5 py-3">
           {raw ? (
-            <Button onClick={() => askFirst(leaveRaw)} size="sm" variant="outline">
+            <Button onClick={() => (rawEdited ? askFirst(leaveRaw) : leaveRaw())} size="sm" variant="outline">
               {t.common.back}
             </Button>
           ) : (

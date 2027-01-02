@@ -214,14 +214,46 @@ describe('Portal sidebar session targeting', () => {
     expect(groupOf('right').panes).toEqual([pane('right')])
   })
 
-  it('does not replace a stacked tab in a single chat pane', () => {
+  it('replaces the focused stacked tab in a single chat pane and leaves main alone', () => {
     states.closeSessionTile('right')
     tree.moveTreePane(pane('middle'), { groupId: 'main', pos: 'center' })
     tree.noteActiveTreeGroup('main')
     tree.noteActiveTreeGroup('sidebar')
     openSession('fresh', navigate, 'sidebar')
+
+    expect(navigate).not.toHaveBeenCalledWith(sessionRoute('fresh'))
+    expect(session.$selectedStoredSessionId.get()).toBe('primary')
+    expect(groupOf('fresh')).toMatchObject({ active: pane('fresh'), id: 'main', panes: ['workspace', pane('fresh')] })
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['fresh'])
+    expect($focusedStoredSessionId.get()).toBe('fresh')
+  })
+
+  it('keeps a running stacked tab in a single chat pane and opens the chat beside it', () => {
+    states.closeSessionTile('right')
+    tree.moveTreePane(pane('middle'), { groupId: 'main', pos: 'center' })
+    states.patchSessionTile('middle', { runtimeId: 'working' })
+    states.$sessionStates.set({ working: { ...createClientSessionState('middle'), busy: true } })
+    tree.noteActiveTreeGroup('main')
+    tree.noteActiveTreeGroup('sidebar')
+    openSession('fresh', navigate, 'sidebar')
+
+    expect(navigate).not.toHaveBeenCalledWith(sessionRoute('fresh'))
+    expect(groupOf('fresh')).toMatchObject({
+      active: pane('fresh'),
+      panes: ['workspace', pane('fresh'), pane('middle')]
+    })
+  })
+
+  it('still loads into main when main is the focused tab of a single chat pane', () => {
+    states.closeSessionTile('right')
+    tree.moveTreePane(pane('middle'), { groupId: 'main', pos: 'center' })
+    states.focusOpenSession('primary', { workspaceMode: 'sessions' })
+    tree.noteActiveTreeGroup('main')
+    tree.noteActiveTreeGroup('sidebar')
+    openSession('fresh', navigate, 'sidebar')
+
     expect(navigate).toHaveBeenCalledWith(sessionRoute('fresh'))
-    expect(groupOf('middle').panes).toContain('workspace')
+    expect(groupOf('middle').panes).toEqual(['workspace', pane('middle')])
   })
 
   it('breaks dock-anchor cycles when closing a split into a non-workspace group', () => {

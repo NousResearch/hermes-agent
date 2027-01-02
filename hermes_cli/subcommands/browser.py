@@ -22,7 +22,7 @@ def build_browser_parser(subparsers) -> None:
              "run only with the user's explicit OK; loses unsaved tabs)")
     browser_close.add_argument(
         "--browser",
-        help="Override the resolved browser (chrome/edge/brave/brave-origin/chromium)")
+        help="Override the resolved browser (chrome/edge/brave/brave-origin/chromium/helium)")
     browser_subparsers.add_parser(
         "profiles", help="List the browsers and profiles real-profile browsing can use")
 

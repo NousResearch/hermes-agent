@@ -57,7 +57,7 @@ class _Browser:
     linux_exec: tuple[str, ...] | None = None
 
 
-# Launch-candidate order (chrome, chromium, brave, brave-origin, edge) is the tuple
+# Launch-candidate order (chrome, chromium, brave, brave-origin, edge, helium) is the tuple
 # order. ``brave-origin`` is Brave's standalone paid build: same Chromium core but a
 # fully distinct install identity (Brave-Origin product path, ``BraveOHTML`` ProgId,
 # ``com.brave.Browser.origin`` bundle id) that installs side-by-side with Brave. Its
@@ -111,6 +111,14 @@ _BROWSERS = (
         ("/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable",
          "/opt/microsoft/msedge/microsoft-edge", "/opt/microsoft/msedge/msedge"),
         "microsoft-edge", linux_exec=("microsoft-edge", "microsoft-edge-stable")),
+    _Browser(
+        "helium", "Helium", "/Applications/Helium.app/Contents/MacOS/Helium",
+        ("net.imput.helium",), (),  # win_bins empty: its binary is chrome.exe, a PATH hit would be Chrome
+        (("imput", "Helium", "Application", "chrome.exe"),),
+        ("imput", "Helium", "User Data"),
+        ("helium", "helium-browser"),
+        ("/usr/bin/helium", "/usr/bin/helium-browser", "/opt/helium/helium"),
+        "net.imput.helium"),
 )
 _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 
@@ -128,7 +136,7 @@ _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 _WINDOWS_PROGID_MAP = (
     ("chromehtml", "chrome"), ("msedgehtm", "edge"),
     ("braveohtml", "brave-origin"),  # Brave Origin stable (brave-core install_static)
-    ("bravehtml", "brave"), ("chromiumhtm", "chromium"))
+    ("bravehtml", "brave"), ("chromiumhtm", "chromium"), ("heliumhtm", "helium"))
 
 # ``ChromeBHTML`` = Beta, ``ChromeDHTML`` = Dev, ``ChromeSSHTML`` = Canary (SxS);
 # ``MSEdge[BDC]HTML`` = Edge channels; Brave Origin Beta=BraveOBHTML, Dev=BraveODHTML,
@@ -146,7 +154,8 @@ _LINUX_DESKTOP_MAP = (
     # ORDER MATTERS: ``brave-origin.desktop`` contains the bare ``brave`` fragment,
     # so the substring scan must hit the Origin entry first (#95549).
     ("brave-origin", "brave-origin"), ("brave", "brave"),
-    ("microsoft-edge", "edge"), ("com.microsoft.edge", "edge"), ("msedge", "edge"))
+    ("microsoft-edge", "edge"), ("com.microsoft.edge", "edge"), ("msedge", "edge"),
+    ("helium", "helium"))
 
 _LINUX_CHANNEL_FRAGMENTS = (
     "google-chrome-beta", "google-chrome-unstable", "google-chrome-canary",
@@ -168,7 +177,7 @@ _LINUX_SNAP_PROFILE_PARTS = {
 _DARWIN_BUNDLE_MAP = (
     ("com.google.chrome", "chrome"), ("com.microsoft.edgemac", "edge"),
     ("com.brave.browser", "brave"), ("com.brave.browser.origin", "brave-origin"),
-    ("org.chromium.chromium", "chromium"))
+    ("org.chromium.chromium", "chromium"), ("net.imput.helium", "helium"))
 
 _DARWIN_CHANNEL_BUNDLES = (
     "com.google.chrome.beta", "com.google.chrome.dev", "com.google.chrome.canary",
@@ -585,7 +594,7 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
         if resolved is None:
             error = (
                 "Your default browser is not a supported Chromium browser. Pick one below, or "
-                "set a Chromium browser (Chrome, Edge, Brave, Brave Origin, Chromium) as your "
+                "set a Chromium browser (Chrome, Edge, Brave, Brave Origin, Chromium, Helium) as your "
                 "system default.")
         elif resolved == UNSUPPORTED_CHANNEL:
             error = (
@@ -903,7 +912,8 @@ def _processes_holding_profile(src: str):
     norm = os.path.normcase(os.path.normpath(src))
     browser_bins = (
         "chrome", "chrome.exe", "chromium", "chromium.exe", "chrome_crashpad",
-        "brave", "brave.exe", "msedge", "msedge.exe", "google chrome")
+        "brave", "brave.exe", "msedge", "msedge.exe", "google chrome",
+        "helium")
     for proc in psutil.process_iter(["name", "cmdline"]):
         try:
             name = (proc.info.get("name") or "").lower()

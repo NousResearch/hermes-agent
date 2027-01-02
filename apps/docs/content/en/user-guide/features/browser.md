@@ -387,7 +387,7 @@ is Firefox), pick a browser and profile in **Settings → Browser**, or set them
 # ~/.hermes/config.yaml
 browser:
   use_real_profile: true
-  real_profile_browser: chrome    # chrome, chromium, brave, brave-origin or edge; empty = system default
+  real_profile_browser: chrome    # chrome, chromium, brave, brave-origin, edge or helium; empty = system default
   real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir; empty = last used
 ```
 
@@ -451,8 +451,8 @@ tree bound to that profile, losing unsaved tabs). A new browser session then pic
 up your profile.
 :::
 
-- **Supported browsers:** Chrome, Edge, Brave, Brave Origin, Chromium (whichever is your OS
-  default). A non-Chromium default (e.g. Firefox) gets a fresh browser and a clear
+- **Supported browsers:** Chrome, Edge, Brave, Brave Origin, Chromium, Helium (whichever is your OS
+  default). Any other default (e.g. Firefox, Arc or Dia) gets a fresh browser and a clear
   message rather than a guess at which profile to use.
 - **Works with any browser source.** Locally it's automatic once the toggle
   is on. Under a **cloud** browser provider, the agent can still open a
@@ -546,7 +546,7 @@ In the CLI, use:
 /browser disconnect              # Detach and return to cloud/local mode
 ```
 
-If a browser isn't already running with remote debugging, Hermes will attempt to auto-launch a supported Chromium-family browser with `--remote-debugging-port=9222`. Detection includes Brave, Brave Origin/Nightly, Google Chrome, Chromium, and Microsoft Edge, with common Linux install paths and binary names such as `brave-origin`, `brave-origin-nightly`, `/opt/brave.com/brave-origin/brave-origin`, `/opt/brave.com/brave-origin-nightly/brave-origin`, `/opt/brave-bin/brave`, and `/snap/bin/brave`.
+If a browser isn't already running with remote debugging, Hermes will attempt to auto-launch a supported Chromium-family browser with `--remote-debugging-port=9222`. Detection includes Brave, Brave Origin/Nightly, Google Chrome, Chromium, Microsoft Edge, and Helium, with common Linux install paths and binary names such as `brave-origin`, `brave-origin-nightly`, `/opt/brave.com/brave-origin/brave-origin`, `/opt/brave.com/brave-origin-nightly/brave-origin`, `/opt/brave-bin/brave`, and `/snap/bin/brave`.
 
 :::tip
 To start a Chromium-family browser manually with CDP enabled, use a dedicated user-data-dir so the debug port actually comes up even if the browser is already running with your normal profile:

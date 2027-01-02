@@ -367,7 +367,7 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     fieldDescriptions: {
       'browser.useRealProfile':
-        '本機瀏覽會使用你的真實登入狀態。Hermes 會將預設瀏覽器的設定（Cookie、登入資訊與偏好）複製成受管理的快照，再以內建的 Chromium 驅動它——不會直接開啟你正在使用的設定檔，且每次執行都會從目前的設定檔重新整理副本。設定雲端瀏覽器後端時，也允許智慧體視需要開啟本機真實設定檔工作階段。僅支援 Chromium 系瀏覽器（Chrome、Edge、Brave、Brave Origin、Chromium）；若預設瀏覽器並非 Chromium 系，會顯示明確錯誤。預設關閉。',
+        '本機瀏覽會使用你的真實登入狀態。Hermes 會將預設瀏覽器的設定（Cookie、登入資訊與偏好）複製成受管理的快照，再以內建的 Chromium 驅動它——不會直接開啟你正在使用的設定檔，且每次執行都會從目前的設定檔重新整理副本。設定雲端瀏覽器後端時，也允許智慧體視需要開啟本機真實設定檔工作階段。僅支援 Chromium 系瀏覽器（Chrome、Edge、Brave、Brave Origin、Chromium、Helium）；若預設瀏覽器並非 Chromium 系，會顯示明確錯誤。預設關閉。',
       model: '除非你在輸入框選擇其他模型，否則新對話會使用此模型。',
       'display.personality': '新對話的預設助手風格。',
       'memory.memoryEnabled': '儲存有助於未來對話的持久記憶。',

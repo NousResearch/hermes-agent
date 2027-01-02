@@ -87,7 +87,8 @@ const {
   ingestUpdateStatusPatch,
   refreshPrestagePreference,
   setPrestagePreference,
-  BACKGROUND_UPDATE_CHECK_MS
+  BACKGROUND_UPDATE_CHECK_MS,
+  FAILED_UPDATE_RECHECK_MS
 } = await import('./updates')
 
 const { CANONICAL_GATEWAY_PROTOCOL } = await import('@/api/canonical-protocol')
@@ -1668,6 +1669,20 @@ describe('startUpdatePoller', () => {
 
     await vi.advanceTimersByTimeAsync(1)
     expect(checkMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['check-failed', 'fetch-failed'])('asks again within the hour after %s, and only until one is answered', async error => {
+    checkMock.mockResolvedValueOnce({ supported: true, error, fetchedAt: Date.now() })
+    startUpdatePoller()
+    await vi.advanceTimersByTimeAsync(0)
+    expect($updateStatus.get()?.error).toBe(error)
+
+    await vi.advanceTimersByTimeAsync(FAILED_UPDATE_RECHECK_MS)
+    expect(checkMock).toHaveBeenCalledTimes(2)
+    expect($updateStatus.get()?.behind).toBe(5)
+
+    await vi.advanceTimersByTimeAsync(FAILED_UPDATE_RECHECK_MS * 3)
+    expect(checkMock).toHaveBeenCalledTimes(2)
   })
 
   it('passes an explicit manual check through to the main process', async (): Promise<void> => {

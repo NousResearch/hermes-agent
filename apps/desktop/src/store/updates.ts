@@ -1841,6 +1841,7 @@ function ingestProgress(payload: DesktopUpdateProgress): void {
 
 let pollerStarted = false
 let backgroundTimer: ReturnType<typeof setInterval> | null = null
+let failedCheckTimer: ReturnType<typeof setTimeout> | undefined
 let statusPatchUnsub: (() => void) | null = null
 let connectionUnsub: (() => void) | null = null
 let lastConnectionKey: string | undefined
@@ -1862,6 +1863,8 @@ function connectionKey(conn: HermesConnection | null): string {
 }
 
 export const BACKGROUND_UPDATE_CHECK_MS = 24 * 60 * 60 * 1000
+/** After a check that got no answer (offline at login, a captive portal), until one does. */
+export const FAILED_UPDATE_RECHECK_MS = 60 * 60 * 1000
 const FOCUS_RECHECK_KEY = 'hermes.updates.last-passive-check'
 
 function passiveCheckDue(now: number): boolean {
@@ -1872,9 +1875,20 @@ function passiveCheckDue(now: number): boolean {
 
 function runPassiveChecks(): void {
   persistString(FOCUS_RECHECK_KEY, String(Date.now()))
-  void checkUpdates()
+  void checkClientUntilAnswered()
   void checkBackendUpdates()
   void refreshMachineVersions()
+}
+
+async function checkClientUntilAnswered(): Promise<void> {
+  clearTimeout(failedCheckTimer)
+  const status = await checkUpdates()
+
+  // 'fetch-failed' is a source checkout's own name for it (source_check.py).
+  if (pollerStarted && (status?.error === 'check-failed' || status?.error === 'fetch-failed')) {
+    clearTimeout(failedCheckTimer)
+    failedCheckTimer = setTimeout(() => void checkClientUntilAnswered(), FAILED_UPDATE_RECHECK_MS)
+  }
 }
 
 /** Wire up background polling + progress streaming. Idempotent. */
@@ -1947,6 +1961,7 @@ export function stopUpdatePoller(): void {
     backgroundTimer = null
   }
 
+  clearTimeout(failedCheckTimer)
   statusPatchUnsub?.()
   statusPatchUnsub = null
   connectionUnsub?.()

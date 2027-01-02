@@ -65,6 +65,13 @@ def testenv_python(project_root: Path) -> Path | None:
     return environment_python(NAME, root=testenv_root(project_root))
 
 
+def collect_testenv_generations(installs: Path) -> list[Path]:
+    """Reclaim idle, unselected, unleased test-environment generations under ``installs``."""
+    from pm.operations import collect_project_environment_generations
+
+    return collect_project_environment_generations(installs, NAME)
+
+
 def parse_extras(value: str) -> list[str] | None:
     """An empty value selects default extras; commas and spaces separate overrides."""
     return value.replace(",", " ").split() or None

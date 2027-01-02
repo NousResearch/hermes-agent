@@ -391,17 +391,18 @@ def _exclusive_lease(generation: Path):
         yield lock_fd(lease.fileno(), wait=False)
 
 
-def _reclaim(generation: Path) -> None:
+def _reclaim(generation: Path) -> bool:
     """Delete an unused generation unless a running process holds its lease."""
-    with _exclusive_lease(generation) as owned:
-        if not owned:
-            return
-        trash = generation.parent / f".trash-{generation.name}-{uuid.uuid4().hex[:8]}"
-        try:
+    try:
+        with _exclusive_lease(generation) as owned:
+            if not owned:
+                return False
+            trash = generation.parent / f".trash-{generation.name}-{uuid.uuid4().hex[:8]}"
             generation.rename(trash)
-        except OSError:
-            return
+    except OSError:
+        return False
     shutil.rmtree(long_root(trash), ignore_errors=True)
+    return True
 
 
 def _idle(path: Path, seconds: float) -> bool:
@@ -468,6 +469,7 @@ def _pool_selections(pool: Path, name: str) -> set[str]:
     """
     from pm.install_states import _provably_deleted
 
+    pool = pool.resolve()
     data_root = pool.parent.parent
     live = set()
     for record in pool.parent.glob(f"*/{name}/active.json"):
@@ -484,26 +486,100 @@ def _pool_selections(pool: Path, name: str) -> set[str]:
     return live
 
 
-def _collect_pool(pool: Path, root: Path, name: str, keep: str) -> None:
+def _collect_root_generations(root: Path, *, locked: bool = False) -> list[Path]:
+    """Reclaim idle generations under ``root`` that its ``active.json`` does not select.
+
+    Fails closed when ``active.json`` is missing, unreadable or invalid, when ``root``'s
+    install lock is held, or when a generation's lease is held.
+    """
+    from pm.filesystem import lock_fd
+
+    if not root.is_dir():
+        return []
+    candidates = [generation for generation in sorted(root.glob("gen-*"))
+                  if generation.is_dir() and not generation.is_symlink()
+                  and _idle(generation, POOL_IDLE_SECONDS)]
+    if not candidates:
+        return []
+
+    def sweep() -> list[Path]:
+        try:
+            selected = _selection(root)
+            if not selected:
+                return []
+            pool = selected.get("pool")
+            keep = None if pool and Path(pool).resolve() != root.resolve() else selected["generation"]
+        except (InstallError, OSError):
+            return []
+        removed: list[Path] = []
+        for generation in candidates:
+            if generation.name == keep or not _idle(generation, POOL_IDLE_SECONDS):
+                continue
+            if _reclaim(generation):
+                removed.append(generation)
+        return removed
+
+    if locked:
+        return sweep()
+    try:
+        with (root / ".install.lock").open("a+b") as mutex:
+            if not lock_fd(mutex.fileno(), wait=False):
+                return []
+            return sweep()
+    except OSError:
+        return []
+
+
+def _collect_pooled_generations(pool: Path, name: str, *, keep: str | None = None) -> list[Path]:
     """Reclaim pooled generations no live project selects, nobody used for a day and no run holds.
 
-    Also drops ``root``'s own per-project generations from before the pool. Age
-    and selections are decided under the generation's lock, the one every reuse
+    Age and selections are decided under the generation's lock, the one every reuse
     takes, so a checkout reusing it meanwhile keeps it; a generation being built
     holds that lock and is skipped, one a running process leases too.
     """
     from pm.filesystem import lock_fd
 
-    for legacy in root.glob("gen-*"):
-        if legacy.is_dir() and _idle(legacy, POOL_IDLE_SECONDS):
-            _reclaim(legacy)
-    for generation in pool.glob("gen-*"):
-        if not generation.is_dir() or generation.name == keep or not _idle(generation / _LAST_USED, POOL_IDLE_SECONDS):
+    if os.name == "nt" or not pool.is_dir():
+        return []
+    pool = pool.resolve()
+    removed: list[Path] = []
+    for generation in sorted(pool.glob("gen-*")):
+        if (not generation.is_dir() or generation.is_symlink()
+                or generation.name == keep
+                or not _idle(generation / _LAST_USED, POOL_IDLE_SECONDS)):
             continue
-        with (pool / f"{generation.name}.lock").open("a+b") as mutex:
-            if (lock_fd(mutex.fileno(), wait=False) and _idle(generation / _LAST_USED, POOL_IDLE_SECONDS)
-                    and generation.name not in _pool_selections(pool, name)):
-                _reclaim(generation)
+        try:
+            with (pool / f"{generation.name}.lock").open("a+b") as mutex:
+                if (lock_fd(mutex.fileno(), wait=False)
+                        and _idle(generation / _LAST_USED, POOL_IDLE_SECONDS)
+                        and generation.name not in _pool_selections(pool, name)
+                        and _reclaim(generation)):
+                    removed.append(generation)
+        except OSError:
+            continue
+    return removed
+
+
+def _collect_pool(pool: Path, root: Path, name: str, keep: str, *, locked: bool = False) -> list[Path]:
+    """Reclaim unused legacy generations under ``root`` and unused pooled generations in ``pool``."""
+    return [
+        *_collect_root_generations(root, locked=locked),
+        *_collect_pooled_generations(pool, name, keep=keep),
+    ]
+
+
+def collect_project_environment_generations(installs: Path, name: str) -> list[Path]:
+    """Reclaim idle, unselected, unleased pooled and per-checkout generations under ``installs``."""
+    installs = Path(installs)
+    if not installs.is_dir():
+        return []
+    installs = installs.resolve()
+    pool = installs / f"{name}s"
+    removed = _collect_pooled_generations(pool, name)
+    for root in sorted(installs.glob(f"*/{name}")):
+        if root.parent != pool and root.is_dir() and not root.is_symlink():
+            removed.extend(_collect_root_generations(root))
+    return removed
 
 
 def _ensure_generation(
@@ -577,7 +653,7 @@ def _ensure_generation(
             python = _ensure_pooled(pool, key, build, base_python)
             _write(root / "active.json", {"generation": f"gen-{key[:32]}", "pool": str(pool),
                                            "inputs": key, **record})
-            _collect_pool(pool, root, name, keep=f"gen-{key[:32]}")
+            _collect_pool(pool, root, name, keep=f"gen-{key[:32]}", locked=True)
             return python
         generation = root / f"gen-{uuid.uuid4().hex}"
         generation.mkdir()

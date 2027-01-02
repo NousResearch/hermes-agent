@@ -362,17 +362,27 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
         # live kernel already registered reports nothing.
         lost_why = ""
     else:
-        kernel = _spawn_remote_kernel(env, env_type, owner, task_env_id, sandbox_tools, idle_exit=idle_exit)
-        if kernel is not None:
+        spawned = _spawn_remote_kernel(env, env_type, owner, task_env_id, sandbox_tools, idle_exit=idle_exit)
+        if spawned is not None:
             from agent.delegation_context import is_delegated_child_context
-            kernel.pinned = is_delegated_child_context()
-            kernel.owner_scope = owner_scope
+            spawned.pinned = is_delegated_child_context()
+            spawned.owner_scope = owner_scope
         with _REGISTRY.lock:
-            if kernel is not None:
-                _REMOTE_KERNELS[key] = kernel
+            if spawned is not None:
+                if _REMOTE_KERNELS.get(key) is None:
+                    _REMOTE_KERNELS[key] = spawned
+                    kernel = spawned
             elif lost_why:
                 # Fail-open runs per-call, whose result has no kernel report: keep it for the next call.
                 _REGISTRY.mark_lost(key, lost_why)
+        if spawned is not None and kernel is None:
+            # Lost a same-key first-spawn race: a racer registered meanwhile.
+            # Tear our duplicate down (a dropped RemoteKernel leaves its
+            # detached remote runner and kernel_dir orphaned until idle
+            # self-exit) and fail open to per-call rather than run on the
+            # winner's kernel: cells on one kernel are not serialized, so
+            # sharing it would race cell_seq minting and the rpc-dir sweep.
+            spawned.kill()
     return kernel, reused, state_reset, lost_why
 
 

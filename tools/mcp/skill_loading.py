@@ -11,6 +11,7 @@ from approval import prompt as _prompt
 from approval.context import get_current_session_key
 from hermes_constants import hermes_home_key
 from tools.mcp.models import _MCP_LIST_MAX_PAGES
+from tools.mcp.policy import current_run
 from tools.mcp.schema import config_fingerprint
 from tools.mcp.skills import (
     SkillEntry, SkillVerificationError, canonical_uri, parse_entry, read_verified, send, supports_skills)
@@ -26,7 +27,8 @@ _approved: set[tuple] = set()
 
 
 def _owner() -> tuple[str, str]:
-    return hermes_home_key(), get_current_session_key()
+    # Scheduled runs share one empty session key: without the run id, one job's skills would gate the others.
+    return hermes_home_key(), current_run() or get_current_session_key()
 
 
 def clear_session(session_key: str) -> None:

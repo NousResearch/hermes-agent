@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sys
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
@@ -408,8 +409,16 @@ def bind_run(run_id: str) -> Token:
     return _run_key.set(run_id)
 
 
+def current_run() -> str:
+    return _run_key.get()
+
+
 def unbind_run(token: Token) -> None:
+    run_id = _run_key.get()
     _run_key.reset(token)
+    skills = sys.modules.get("tools.mcp.skill_loading")  # only when an MCP server was used
+    if skills is not None and run_id:
+        skills.clear_session(run_id)
 
 
 def transfer_session(old_key: str, new_key: str) -> None:

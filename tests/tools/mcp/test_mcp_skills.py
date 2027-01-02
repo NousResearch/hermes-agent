@@ -258,6 +258,23 @@ def test_a_listed_or_declined_skill_is_not_read_around_the_approval(connected):
     assert "resources/read" not in [c[0] for c in server.session.calls]
 
 
+def test_one_scheduled_runs_skills_do_not_block_another_run(connected):
+    from approval.context import _approval_session_key
+    from tools.mcp.policy import bind_run, unbind_run
+    key = _approval_session_key.set("")  # what every scheduled run has
+    try:
+        first = bind_run("run-a")
+        call("list_skills")
+        second = bind_run("run-b")
+        assert "error" not in call("read_resource", uri=REFERENCE)
+        unbind_run(second)
+        assert "skill_view" in call("read_resource", uri=REFERENCE)["error"]
+        unbind_run(first)
+        assert not [k for ledger in (loading._held, loading._latest, loading._approved) for k in ledger if k[1] == "run-a"]
+    finally:
+        _approval_session_key.reset(key)
+
+
 def test_approvals_and_retained_entries_are_scoped_to_profile_session_and_route(connected, monkeypatch, tmp_path):
     from approval.context import _approval_session_key
     server, _ = connected

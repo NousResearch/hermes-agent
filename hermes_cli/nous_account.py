@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field, fields
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from typing import Any, Literal, Optional
 
 from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
@@ -801,9 +801,12 @@ def _parse_iso_timestamp(value: Any) -> Optional[float]:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(text).timestamp()
+        parsed = datetime.fromisoformat(text)
     except Exception:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
 
 
 def _coerce_str(value: Any) -> Optional[str]:

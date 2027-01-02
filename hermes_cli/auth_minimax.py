@@ -261,9 +261,9 @@ def _minimax_oauth_login(*, region: str = "global", open_browser: bool = True, t
 
 def _minimax_token_is_fresh(state: dict[str, Any]) -> bool:
     """True while the access token outlives the refresh skew; an unreadable expiry counts as expired."""
-    try:
-        expires_at = datetime.fromisoformat(state.get("expires_at", "")).timestamp()
-    except (TypeError, ValueError, OverflowError, OSError):
+    from hermes_cli.auth import _parse_iso_timestamp
+    expires_at = _parse_iso_timestamp(state.get("expires_at"))
+    if expires_at is None:
         return False
     return (expires_at - time.time()) > MINIMAX_OAUTH_REFRESH_SKEW_SECONDS
 

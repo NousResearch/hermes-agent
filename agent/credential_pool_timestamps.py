@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 
@@ -25,9 +25,15 @@ def _parse_absolute_timestamp(value: Any) -> Optional[float]:
         except ValueError:
             pass
         try:
-            return datetime.fromisoformat(raw).timestamp()
+            parsed = datetime.fromisoformat(raw)
         except ValueError:
             return None
+        # Provider payloads sometimes omit the zone designator; API timestamps
+        # are de-facto UTC, so a naive value must not read as host-local time
+        # (.timestamp() would skew the cooldown by the host UTC offset).
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
     return None
 
 

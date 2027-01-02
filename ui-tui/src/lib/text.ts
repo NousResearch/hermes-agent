@@ -78,14 +78,59 @@ export const pasteTokenLabel = (text: string, lineCount: number) => {
   return tail ? `[[ ${head.trimEnd()}.. ${chip} .. ${tail.trimStart()} ]]` : `[[ ${preview} ${chip} ]]`
 }
 
-const THINKING_STATUS_RE = new RegExp(`^(?:${VERBS.join('|')})\\.{0,3}$`, 'i')
-const THINKING_STATUS_CHUNK_RE = new RegExp(`[^A-Za-z\n]+\\s*(?:${VERBS.join('|')})\\.{0,3}\\s*`, 'giu')
+const THINKING_VERB_ALT = VERBS.join('|')
+const THINKING_STATUS_RE = new RegExp(`^(?:${THINKING_VERB_ALT})(?:\\.{0,3}|…)$`, 'i')
+// Anchor on the status verb + ellipsis first, then inspect at most a bounded
+// lookback window for a leading kaomoji/symbol face. Scanning directly with an
+// unbounded non-letter prefix (`[^A-Za-z\n]+\s*(?:VERBS)...`) backtracks
+// quadratically on dense punctuation/digit/table lines and strips ordinary
+// mid-sentence verbs.
+const THINKING_STATUS_ELLIPSIS_RE = new RegExp(`\\b(?:${THINKING_VERB_ALT})(?:\\.{3}|…)[ \\t]*`, 'gi')
+const KAOMOJI_PAREN = `[\\p{So}\\p{Lm}٩]{0,2}\\((?=[^()\\n]{0,19}[\\P{ASCII}_])[^A-Za-z0-9()\\n]{2,20}\\)[\\p{S}\\p{Lm}\\p{Pd}۶っ]{0,8}`
+const BARE_FACE = `(?:\\p{So}[^\\sA-Za-z0-9]{0,5}|(?!\\s)\\P{ASCII}_(?!\\s)\\P{ASCII})`
+const THINKING_STATUS_FACE_SUFFIX_RE = new RegExp(`(?:\\p{So}[ \\t]+)?(?:${KAOMOJI_PAREN}|${BARE_FACE})[ \\t]+$`, 'u')
+const MAX_STATUS_FACE_LOOKBACK = 32
+
+const stripThinkingStatusChunks = (line: string): string => {
+  THINKING_STATUS_ELLIPSIS_RE.lastIndex = 0
+  let match = THINKING_STATUS_ELLIPSIS_RE.exec(line)
+
+  if (!match) {
+    return line
+  }
+
+  let out = ''
+  let cursor = 0
+
+  while (match) {
+    const verbStart = match.index
+    const verbEnd = verbStart + match[0].length
+    const lookbackStart = Math.max(cursor, verbStart - MAX_STATUS_FACE_LOOKBACK)
+    const faceMatch = THINKING_STATUS_FACE_SUFFIX_RE.exec(line.slice(lookbackStart, verbStart))
+
+    if (faceMatch) {
+      const removeStart = lookbackStart + faceMatch.index
+      const before = removeStart > 0 ? line[removeStart - 1]! : ''
+
+      // Bare symbol/emoji faces (e.g. `°`) must sit at line start or after
+      // whitespace so units like `25° analyzing...` are preserved verbatim.
+      if (faceMatch[0].includes('(') || !before || before === ' ' || before === '\t') {
+        out += line.slice(cursor, removeStart)
+        cursor = verbEnd
+      }
+    }
+
+    match = THINKING_STATUS_ELLIPSIS_RE.exec(line)
+  }
+
+  return cursor === 0 ? line : out + line.slice(cursor)
+}
 
 export const cleanThinkingText = (reasoning: string) =>
   reasoning
     .split('\n')
-    .map(line => line.replace(THINKING_STATUS_CHUNK_RE, '').trim())
-    .filter(line => line && !THINKING_STATUS_RE.test(line.replace(/\.\.\.$/, '').trim()))
+    .map(line => stripThinkingStatusChunks(line).trim())
+    .filter(line => line && !THINKING_STATUS_RE.test(line))
     .join('\n')
     .replace(/([^\n])(?=\*\*[^*\n][^\n]*?\*\*)/g, '$1\n\n')
     .replace(/\n{3,}/g, '\n\n')

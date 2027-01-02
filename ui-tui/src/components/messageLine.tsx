@@ -47,6 +47,7 @@ export const fmtMsgTimestamp = (createdAt: number | undefined): null | string =>
 }
 
 export const MessageLine = memo(function MessageLine({
+  busy = false,
   cols,
   compact,
   detailsMode = 'collapsed',
@@ -56,6 +57,7 @@ export const MessageLine = memo(function MessageLine({
   msg,
   prev,
   reasoningActive = false,
+  reasoningStreaming = false,
   sections,
   selected = false,
   t,
@@ -103,12 +105,14 @@ export const MessageLine = memo(function MessageLine({
     return shouldShowThinkingTrail(msg, thinkingMode, toolsMode, activityMode) ? (
       <Box flexDirection="column" marginTop={leadGap ? 1 : 0}>
         <ToolTrail
+          busy={busy}
           commandOverride={detailsModeCommandOverride}
           detailsMode={detailsMode}
           preferExpandedThinking={liveDetails}
           reasoning={thinking}
           reasoningActive={reasoningActive}
           reasoningAlwaysVisible={msg.isMoaReference}
+          reasoningStreaming={reasoningStreaming}
           reasoningTokens={msg.thinkingTokens}
           sections={sections}
           t={t}
@@ -283,11 +287,13 @@ export const MessageLine = memo(function MessageLine({
       {showDetails && (
         <Box flexDirection="column" marginBottom={1}>
           <ToolTrail
+            busy={busy}
             commandOverride={detailsModeCommandOverride}
             detailsMode={detailsMode}
             preferExpandedThinking={liveDetails}
             reasoning={thinking}
             reasoningActive={reasoningActive}
+            reasoningStreaming={reasoningStreaming}
             reasoningTokens={msg.thinkingTokens}
             sections={sections}
             t={t}
@@ -382,6 +388,7 @@ export const shouldShowThinkingTrail = (
   Boolean(msg.isMoaReference) || thinkingMode !== 'hidden' || toolsMode !== 'hidden' || activityMode !== 'hidden'
 
 interface MessageLineProps {
+  busy?: boolean
   cols: number
   compact?: boolean
   detailsMode?: DetailsMode
@@ -394,6 +401,7 @@ interface MessageLineProps {
   // the transcript or when spacing is irrelevant.
   prev?: Msg
   reasoningActive?: boolean
+  reasoningStreaming?: boolean
   sections?: SectionVisibility
   /** Backtrack browsing has this prompt selected: drawn in reverse video. */
   selected?: boolean

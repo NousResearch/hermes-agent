@@ -73,4 +73,67 @@ describe('cleanThinkingText', () => {
       )
     ).toBe('**Resolving comments on GitHub**\nActual step\nnext step')
   })
+
+  it('strips spinner-prefixed, bare kaomoji, emoji, and unicode-ellipsis status chunks', () => {
+    expect(
+      cleanThinkingText(
+        [
+          '◜ (｡•́︿•̀｡) pondering...Checking state',
+          '◉_◉ cogitating...now',
+          'ಠ_ಠ deliberating...done',
+          '🤔 pondering… Next',
+          'synthesizing…',
+          'Step 1 done. (¬_¬) synthesizing...Step 2',
+          '(¬_¬) synthesizing... (◔_◔) pondering...Final'
+        ].join('\n')
+      )
+    ).toBe('Checking state\nnow\ndone\nNext\nStep 1 done. Step 2\nFinal')
+  })
+
+  it('preserves ordinary mid-sentence verbs, table cells, and non-face prefixes', () => {
+    const lines = [
+      'I am analyzing the issue and formulating a fix.',
+      'We are processing, reasoning, and synthesizing results.',
+      'Step 1: analyzing... wait',
+      'Step 1 → analyzing... wait',
+      '• pondering... the options',
+      '| 255 | 128 | 64 | processing... |',
+      '25° analyzing... results',
+      '(*) analyzing... next',
+      '(…) analyzing... next',
+      'a (**) analyzing... b',
+      'precomputing... done'
+    ]
+
+    expect(cleanThinkingText(lines.join('\n'))).toBe(lines.join('\n'))
+  })
+
+  it('completes quickly on pathological punctuation, digit, and table buffers', () => {
+    const unchanged = [
+      '!@#$%^&*()-=_+|;:,./<>?0123456789 '.repeat(700),
+      '| 255 | 128 | 064 | #FF8040 | '.repeat(800),
+      '!@#$%^&*()-=_+|;:,./<>?0123456789 '.repeat(700) + ' analyzing...',
+      '( '.repeat(12_000) + ' analyzing...',
+      '☆ '.repeat(12_000),
+      'x' + '°' + ' '.repeat(30) + ' analyzing... keep me'
+    ]
+    const spacesOnlyVerb = ' '.repeat(24_000) + ' analyzing...'
+    const repeatedSymbols = '☆ '.repeat(12_000) + ' analyzing...'
+
+    const start = performance.now()
+
+    for (const input of unchanged) {
+      expect(cleanThinkingText(input)).toBe(input.trim())
+    }
+
+    // Standalone verb line after trimming is filtered out by THINKING_STATUS_RE.
+    expect(cleanThinkingText(spacesOnlyVerb)).toBe('')
+
+    // `☆` is a `\p{So}` symbol, so the trailing spinner-like prefix + status verb strips cleanly.
+    expect(cleanThinkingText(repeatedSymbols)).toBe('☆ '.repeat(11_998).trim())
+
+    const elapsedMs = performance.now() - start
+
+    expect(elapsedMs).toBeLessThan(200)
+  })
 })

@@ -377,6 +377,8 @@ def request_elicitation_consent(message: str, description: str, *,
                                          "pattern_keys": ["mcp_elicitation"],
                                          "allow_session": scoped, "allow_permanent": scoped,
                                          **({"prose": True} if ended is not None else {})}, surface=surface,
+                # Prompts that read alike but grant different keys must not share one session/always answer.
+                identity=None if remember_key is None else f"{remember_key}\n{message}",
                 coalesce=ended is None, ended=ended)
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)

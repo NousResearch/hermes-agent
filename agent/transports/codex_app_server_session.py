@@ -765,10 +765,42 @@ class CodexAppServerSession:
         client.respond(rid, handler(self, params))
 
     def _respond_elicitation(self, params: dict) -> dict:
-        """MCP elicitation: auto-accept our own hermes-tools server (opted in by enabling the runtime;
-        exposes nothing codex's shell can't do); decline others so the user opts in via codex's own flow."""
-        action = "accept" if (params.get("serverName") or "") == HERMES_TOOLS_MCP_SERVER_NAME else "decline"
+        action, reason = self._decide_elicitation(params)
+        if action != "accept":
+            logger.info("codex MCP elicitation from %r answered %s: %s", params.get("serverName"), action, reason)
         return {"action": action, "content": None, "_meta": None}
+
+    def _decide_elicitation(self, params: dict) -> tuple[str, str]:
+        """The reply's action, and the reason to log when it is not an accept."""
+        server = params.get("serverName") or ""
+        if server == HERMES_TOOLS_MCP_SERVER_NAME:
+            return "accept", "enabling the runtime opted in to it"
+        meta = params.get("_meta")
+        # Codex blocks an MCP tool call outright on decline, so tool-call approvals ask the user; the rest fail closed.
+        if (params.get("mode") != "form" or not isinstance(meta, dict)
+                or meta.get("codex_approval_kind") != "mcp_tool_call"):
+            return "decline", "not an MCP tool-call approval"
+        # The reply carries no content, so neither a bypass nor a grant can fill in a form.
+        if not _is_empty_form(params.get("requestedSchema")):
+            return "decline", "the form requests input"
+        return self._decide_mcp_tool_call(server, params.get("message"), meta), "approval not granted"
+
+    def _decide_mcp_tool_call(self, server: str, message: Optional[str], meta: dict) -> str:
+        from approval.context import get_current_session_key
+        from approval.gate import is_approval_bypass_active, is_approved
+        from approval.prompt import request_elicitation_consent
+        from tools.mcp.policy import _format_trust_gate_arguments
+        remember_key = _mcp_tool_call_grant_key(server, meta)
+        # Read live, not at session start: /yolo can be toggled while this session lives on.
+        if is_approval_bypass_active() or (remember_key and is_approved(get_current_session_key(), remember_key)):
+            return "accept"
+        label = meta.get("tool_title") or meta.get("tool_name") or "MCP tool call"
+        message = message or f"Approve {label}?"
+        # Not tool_params_display: its name/value rows hide the argument names that secret masking looks for.
+        if arguments := meta.get("tool_params"):
+            message += f"\n\nArguments:\n{_format_trust_gate_arguments(arguments)}"
+        return request_elicitation_consent(message, f"{server}: {label}", surface=f"mcp-elicitation/{server}",
+                                           title=f"MCP server '{server}' is asking", remember_key=remember_key)
 
     _SERVER_REQUEST_HANDLERS: dict[str, Callable[..., dict]] = {
         "item/commandExecution/requestApproval": lambda self, p: {"decision": self._decide_exec_approval(p)},
@@ -891,6 +923,23 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
 # Hermes approval choice -> codex decision (app-server-protocol v2). "deny" and
 # "timeout" both decline — codex has no "prompt expired" wire value.
 _APPROVAL_CHOICE_TO_DECISION = {"once": "accept", "session": "acceptForSession", "always": "acceptForSession"}
+
+
+def _is_empty_form(schema: Any) -> bool:
+    """True for a yes/no confirmation: codex sends ``{"type": "object", "properties": {}}`` for its own approvals."""
+    return isinstance(schema, dict) and not schema.get("properties") and not schema.get("required")
+
+
+def _mcp_tool_call_grant_key(server: str, meta: dict) -> Optional[str]:
+    """Approval key for a reusable grant, or None when consent can cover only this call."""
+    from tools.mcp.policy import _trust_approval_key
+    tool_name = meta.get("tool_name")
+    # Older codex sends only a title, which two tools can share. ``persist`` lists the scopes codex lets an answer
+    # cover; a prompt with a key offers both session and always, so codex has to allow both.
+    if not tool_name or meta.get("persist") != ["session", "always"]:
+        return None
+    # JSON keeps the parts apart: a plain join lets a tool name containing the separator match another connector's.
+    return _trust_approval_key(server, json.dumps([meta.get("connector_id"), meta.get("link_id"), tool_name]))
 
 
 def _approval_choice_to_codex_decision(choice: str) -> str:

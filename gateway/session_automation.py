@@ -902,7 +902,10 @@ async def move_route_wakes(runner, session_key, old_session_id):
     actor = SessionActor('messaging-control', authority.profile_id, frozenset({'session:submit', 'session:control'}), 'reset')
     for row in rows:
         automation = row.payload.get('native_text_v1', {}).get('automation', {})
-        identity = json.loads(row.request_id) if automation and row.request_id.startswith('[') else None
+        try:
+            identity = json.loads(row.request_id) if automation and row.request_id.startswith('[') else None
+        except ValueError:
+            continue
         if (row.status != 'queued' or row.principal_id != 'automation:' + session_key
                 or not isinstance(identity, list) or identity[:1] not in ([p] for p in _ROUTE_WAKE_PRODUCERS)):
             continue

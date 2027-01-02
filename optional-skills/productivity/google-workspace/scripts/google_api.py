@@ -157,6 +157,24 @@ def _extract_message_body(msg: dict) -> str:
     return body
 
 
+# A smart chip is a paragraph element of its own, without a textRun, so a cell that holds only an
+# owner, status, date or file chip would read as empty. Per kind: its properties, and the text shown.
+_CHIP_TEXT = {
+    "person": ("personProperties", ("name", "email")),  # name only when the chip shows it
+    "dateElement": ("dateElementProperties", ("displayText",)),
+    "dropdown": ("dropdownProperties", ("displayValue",)),
+    "richLink": ("richLinkProperties", ("title", "uri")),
+}
+
+
+def _chip_text(element: dict) -> str:
+    for kind, (properties, fields) in _CHIP_TEXT.items():
+        if kind in element:
+            shown = element[kind].get(properties, {})
+            return next((shown[field] for field in fields if shown.get(field)), "")
+    return ""
+
+
 def _extract_body_text(body: dict) -> str:
     """Plain text of a Docs body, in document order.
 
@@ -164,19 +182,18 @@ def _extract_body_text(body: dict) -> str:
     ``tableOfContents`` or ``sectionBreak``. Tables nest a full body per cell
     (``tableRows[].tableCells[].content[]``), so a paragraph-only walk silently
     drops every table in the doc. Tables render one pipe-delimited line per row;
-    cell bodies (including nested tables) are flattened onto that line.
+    cell bodies (including nested tables) are flattened onto that line, with a
+    ``|`` inside a cell written ``\\|`` so it never reads as another column.
     """
     text_parts = []
     for element in body.get("content", []):
         if "paragraph" in element:
             for pe in element["paragraph"].get("elements", []):
-                text_run = pe.get("textRun", {})
-                if text_run.get("content"):
-                    text_parts.append(text_run["content"])
+                text_parts.append(pe.get("textRun", {}).get("content") or _chip_text(pe))
         elif "table" in element:
             for row in element["table"].get("tableRows", []):
                 cells = [
-                    " ".join(_extract_body_text(cell).split())
+                    " ".join(_extract_body_text(cell).split()).replace("|", "\\|")
                     for cell in row.get("tableCells", [])
                 ]
                 text_parts.append("| " + " | ".join(cells) + " |\n")

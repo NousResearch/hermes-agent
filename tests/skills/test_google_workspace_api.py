@@ -301,6 +301,37 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
     assert result["body"] == (
         "before\n"
         "| Name | Qty |\n"
-        "| bolt (steel) | | n1 | n2 | |\n"
+        "| bolt (steel) | \\| n1 \\| n2 \\| |\n"
         "after\n"
+    )
+
+
+def test_docs_get_reads_smart_chips(api_module, monkeypatch, capsys):
+    """A smart chip carries no textRun; skipping it returns a project table with its owner, status,
+    due date and file cells empty, which reads as if nobody had filled them in."""
+    def cell(*elements):
+        return {"content": [{"paragraph": {"elements": [*elements, {"textRun": {"content": "\n"}}]}}]}
+
+    def text(content):
+        return {"textRun": {"content": content}}
+
+    doc = {
+        "title": "T", "documentId": "d",
+        "body": {"content": [{"table": {"tableRows": [
+            {"tableCells": [cell(text(h)) for h in ("Task", "Owner", "Status", "Due", "File")]},
+            {"tableCells": [
+                cell(text("Homepage")),
+                cell({"person": {"personProperties": {"name": "Ana Ruiz", "email": "ana@example.com"}}}, text(", "),
+                     {"person": {"personProperties": {"email": "bo@example.com"}}}),
+                cell({"dropdown": {"dropdownProperties": {"displayValue": "Blocked"}}}),
+                cell({"dateElement": {"dateElementProperties": {"displayText": "Jan 8, 2027"}}}),
+                cell({"richLink": {"richLinkProperties": {"title": "Homepage brief", "uri": "https://example.com/d/1"}}}),
+            ]},
+        ]}}]},
+    }
+    monkeypatch.setattr(api_module, "_run_gws", lambda parts, params=None, body=None: doc)
+    api_module.docs_get(types.SimpleNamespace(doc_id="d", tab=None))
+    assert json.loads(capsys.readouterr().out)["body"] == (
+        "| Task | Owner | Status | Due | File |\n"
+        "| Homepage | Ana Ruiz, bo@example.com | Blocked | Jan 8, 2027 | Homepage brief |\n"
     )

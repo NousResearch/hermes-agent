@@ -1010,25 +1010,6 @@ class CLISessionMixin:
             state = f"{_Colors.BOLD}{_Colors.RED}{t('cli.shared.label_off_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_off', state=state)}")
 
-    def _apply_inline_yolo(self, text, *, require_busy: bool = False):
-        """Strip a ``/yolo`` token from a prompt and switch YOLO on (``approvals.inline_yolo``).
-
-        Returns the prompt to send. With ``require_busy`` (the Enter handler) it acts only while a
-        turn is running and ``approvals.yolo_immediate`` is on; otherwise the token stays for the
-        queued prompt to apply when it is processed.
-        """
-        from hermes_cli.yolo_inline import extract_inline_yolo, inline_yolo_enabled, yolo_immediate_enabled
-        config = getattr(self, "config", None)
-        if not isinstance(text, str) or not inline_yolo_enabled(config):
-            return text
-        if require_busy and not (getattr(self, "_agent_running", False) and yolo_immediate_enabled(config)):
-            return text
-        found, remainder = extract_inline_yolo(text)
-        if not found:
-            return text
-        self._toggle_yolo(enabled=True)
-        return remainder
-
     def _manual_compress(self, cmd_original: str = ""):
         """Manually trigger context compression.
 

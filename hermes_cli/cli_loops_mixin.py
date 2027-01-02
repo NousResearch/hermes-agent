@@ -21,10 +21,11 @@ class SubmittedPrompt(str):
 
     submitted_at: float
     literal: bool  # queued as a prompt: a leading ``/`` or ``!`` is text for the model, never a command
+    yolo: bool  # composer ``/yolo!`` still to apply when this prompt runs
 
-    def __new__(cls, text: str, *, submitted_at: float | None = None, literal: bool = False):
+    def __new__(cls, text: str, *, submitted_at: float | None = None, literal: bool = False, yolo: bool = False):
         item = super().__new__(cls, text)
-        item.literal = literal
+        item.literal, item.yolo = literal, yolo
         item.submitted_at = time.time() if submitted_at is None else submitted_at
         return item
 

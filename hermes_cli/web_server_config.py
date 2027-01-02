@@ -231,7 +231,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "approvals.inline_yolo": {
         "type": "boolean",
-        "description": "Let a /yolo token inside a prompt switch YOLO on and send the rest of the prompt",
+        "description": "Let a prompt ending in /yolo! switch YOLO on and send the rest of the prompt",
     },
     "context.engine": _select("Context management engine", "compressor"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),

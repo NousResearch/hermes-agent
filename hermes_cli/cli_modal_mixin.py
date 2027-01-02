@@ -20,6 +20,7 @@ from hermes_cli.callbacks import prompt_for_secret
 from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
 from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
 from typing import Any, Optional
+from hermes_cli.yolo_inline import defers_yolo_command, submit_composer_yolo
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 _SETTLED = object()  # ... and when its ``settled`` says the prompt was closed without this terminal
@@ -327,12 +328,7 @@ class CLIModalMixin:
             if app is not None:
                 app.invalidate()
 
-        # Ctrl+G bypasses Enter. Preserve deferred prompts (including a leading
-        # /yolo) for the same composer-only check when the queue drains.
-        from hermes_cli.yolo_inline import ComposerPrompt, extract_inline_yolo, inline_yolo_enabled
-        config = getattr(self, "config", None)
-        if "/yolo" in text.lower() and inline_yolo_enabled(config) and extract_inline_yolo(text)[0]:
-            text = ComposerPrompt(self._apply_inline_yolo(text, require_busy=True))  # ty: ignore[missing-attribute]
+        text = submit_composer_yolo(self, text)
         # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
         try:
             if self.handle_bang_shell(text):
@@ -343,7 +339,7 @@ class CLIModalMixin:
             _done()
             return
 
-        if not isinstance(text, ComposerPrompt) and _looks_like_slash_command(text):
+        if _looks_like_slash_command(text) and not defers_yolo_command(self, text):
             try:
                 if not self.process_command(text):
                     self._should_exit = True
@@ -358,7 +354,7 @@ class CLIModalMixin:
         if self._agent_running:
             # Agent busy → honour the configured busy-input behaviour (interrupt/steer remain
             # reachable via the normal Enter path).
-            if self.busy_input_mode == "interrupt":
+            if self.busy_input_mode == "interrupt" and not getattr(text, "yolo", False):
                 self._interrupt_queue.put(text)
             else:
                 self._pending_input.put(text)

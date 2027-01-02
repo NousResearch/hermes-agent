@@ -1128,7 +1128,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_yolo(self, cmd: str) -> None:
         from approval.yolo import parse_yolo_arg
         try:
-            enabled = parse_yolo_arg(cmd.partition(" ")[2])
+            enabled = parse_yolo_arg(_slash_args(cmd))
         except ValueError as usage:
             _cprint(f"  {usage}")
             return

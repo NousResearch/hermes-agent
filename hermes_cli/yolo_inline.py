@@ -1,22 +1,24 @@
-"""``/yolo`` conveniences for the classic CLI, both enabled by default through ``approvals`` config.
+"""``/yolo`` conveniences for the classic CLI, both on by default through ``approvals`` config.
 
-``approvals.yolo_immediate`` -- a ``/yolo`` typed while the agent is running is applied at once
-instead of waiting in the input queue until the turn ends. The approval gate reads the session
-flag on every dangerous command, so the running turn's very next command already sees it.
+``approvals.yolo_immediate`` -- a ``/yolo`` command typed while the agent is running is applied at once
+instead of waiting in the input queue. The approval gate reads the session flag on every dangerous
+command, so the running turn's next one already sees it.
 
-``approvals.inline_yolo`` -- a standalone ``/yolo`` token inside a prompt (``fix the build /yolo``)
-switches YOLO ON for the session and is removed before the prompt reaches the model. It only turns
-YOLO on (never toggles it off), so repeating it is harmless. Tokens inside backtick code spans or
-fenced blocks, and words merely containing ``/yolo`` (``/yolo-mode``, ``a/yolo``), are ignored.
-A message that is only ``/yolo`` stays the ordinary toggle command.
+``approvals.inline_yolo`` -- a composer submission that ENDS with ``/yolo!`` (``fix the build /yolo!``)
+switches YOLO on for the session and sends the prompt without the gesture. A plain ``/yolo`` inside a
+prompt is ordinary text, and so is a gesture that is quoted, in code or came from a paste: this bypasses
+approvals, so anything ambiguous stays literal.
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Mapping, Optional
 
-_TOKEN = re.compile(r"(?<!\S)/yolo(?!\S)", re.IGNORECASE)
-_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+from hermes_cli.cli_loops_mixin import SubmittedPrompt
+
+_GESTURE = re.compile(r"(?<=\s)/yolo!\Z", re.IGNORECASE)
+
+PASTED_GESTURES: set[str] = set()  # lines carrying the gesture that reached this composer by paste
 
 
 def _flag(config: Optional[Mapping[str, Any]], key: str) -> bool:
@@ -44,38 +46,50 @@ def inline_yolo_enabled(config: Optional[Mapping[str, Any]]) -> bool:
     return _flag(config, "inline_yolo")
 
 
-def extract_inline_yolo(text: str) -> tuple[bool, str]:
-    """``(found, prompt_without_token)`` for a prompt carrying a standalone ``/yolo`` token.
+def note_paste(text: str) -> None:
+    """Remember pasted lines that carry the gesture, so they never activate (recall included)."""
+    PASTED_GESTURES.update(line.strip() for line in text.splitlines() if "/yolo!" in line.lower())
 
-    ``found`` is False (and *text* comes back unchanged) when there is no token outside code, or
-    when nothing but ``/yolo`` tokens remain: that is the plain command, not a prompt.
+
+def split_inline_yolo(text: str) -> tuple[bool, str]:
+    """``(found, prompt_without_gesture)``; *text* comes back unchanged when ``found`` is False."""
+    body = text.rstrip()
+    match = _GESTURE.search(body)
+    if not match:
+        return False, text
+    prompt = body[:match.start()].rstrip()
+    words = prompt.split(maxsplit=1)
+    # Nothing to send, or a ``!shell`` / ``/command`` line (``/path/to/file`` is a prompt).
+    if not words or words[0].startswith("!") or (words[0].startswith("/") and "/" not in words[0][1:]):
+        return False, text
+    last_line = body.rsplit("\n", 1)[-1]
+    # Quoted, indented or (possibly) inside code: an unbalanced fence or backtick means unsure.
+    if last_line.startswith((">", "    ", "\t")) or body.count("`") % 2 or body.count("~~~") % 2:
+        return False, text
+    return True, prompt
+
+
+def submit_composer_yolo(cli, text: str) -> str:
+    """Handle the gesture on a human composer submission (Enter or editor save); the only place it is read.
+
+    Mid-turn with ``yolo_immediate`` YOLO turns on now and the prompt routes per ``busy_input_mode``.
+    Otherwise the returned prompt is flagged ``yolo``: it waits in the local queue and turns YOLO on
+    when it runs.
     """
-    if not isinstance(text, str) or "/yolo" not in text.lower():
-        return False, text
-    code_spans = [m.span() for m in _CODE.finditer(text)]
+    config = getattr(cli, "config", None)
+    if not inline_yolo_enabled(config):
+        return text
+    found, prompt = split_inline_yolo(text)
+    if not found or any(line in text.rstrip().rsplit("\n", 1)[-1] for line in PASTED_GESTURES):
+        return text
+    submitted_at = getattr(text, "submitted_at", None)
+    if cli._agent_running and yolo_immediate_enabled(config):
+        cli._toggle_yolo(enabled=True)
+        return SubmittedPrompt(prompt, submitted_at=submitted_at)
+    return SubmittedPrompt(prompt, submitted_at=submitted_at, yolo=True)
 
-    def _in_code(pos: int) -> bool:
-        return any(start <= pos < end for start, end in code_spans)
 
-    hits = [m for m in _TOKEN.finditer(text) if not _in_code(m.start())]
-    if not hits:
-        return False, text
-    pieces, last = [], 0
-    for m in hits:
-        pieces.append(text[last:m.start()])
-        last = m.end()
-    pieces.append(text[last:])
-    # Join around each removed token: drop the horizontal gap it leaves, keep everything else
-    # (indentation, double spaces and line breaks elsewhere in the prompt are the user's).
-    remainder = pieces[0]
-    for piece in pieces[1:]:
-        left, right = remainder.rstrip(" \t"), piece.lstrip(" \t")
-        joiner = " " if left and right and not left.endswith("\n") and not right.startswith("\n") else ""
-        remainder = left + joiner + right
-    remainder = remainder.strip()
-    if not remainder or remainder.startswith(("!", "/")):
-        return False, text
-    return True, remainder
-
-class ComposerPrompt(str):
-    """Only explicit composer submissions may opt into session-wide approval bypass."""
+def defers_yolo_command(cli, text: str) -> bool:
+    """A mid-turn ``/yolo`` command that must wait in the queue (``yolo_immediate`` off)."""
+    return (not yolo_immediate_enabled(getattr(cli, "config", None))
+            and cli._busy_inline_command(text, False, ("yolo",)))

@@ -160,6 +160,15 @@ def isolated_home(tmp_path, monkeypatch):
 class TestCommandHandler:
 
 
+    def test_catalog_warns_about_direct_scheduling(self, isolated_home):
+        from hermes_cli.blueprint_cmd import handle_blueprint_command
+
+        catalog = handle_blueprint_command("")
+        assert "without confirmation" in catalog.text.lower()
+        guided = handle_blueprint_command("morning-brief")
+        assert guided.agent_seed is not None
+        assert not isolated_home.load_jobs()
+
     def test_fill_creates_job(self, isolated_home):
         from hermes_cli.blueprint_cmd import handle_blueprint_command
 

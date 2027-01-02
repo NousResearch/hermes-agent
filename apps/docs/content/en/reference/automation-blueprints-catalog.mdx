@@ -13,16 +13,16 @@ Every blueprint works from **every surface**:
 
 - **Dashboard / desktop app** — open the Cron page, switch to the **Blueprints**
   tab, fill the form, and click *Schedule it*.
-- **CLI, TUI, and messengers** — type `/blueprint <name>` (e.g.
-  `/blueprint morning-brief`) and Hermes asks you for what it needs, one
-  question at a time, then schedules it. The name match is forgiving — a
-  prefix or near-spelling resolves. Power users can skip the questions by
-  passing values inline: `/blueprint morning-brief time=08:00`.
+- **CLI, TUI, and messengers** — type `/blueprint <name>` for guided setup.
+  For example, `/blueprint morning-brief` asks you for the details and prompts
+  you to confirm the schedule. You can use a prefix or a close spelling of the name.
+  If you supply values inline and all required fields are filled, Hermes
+  schedules the job immediately without confirmation. For example,
+  `/blueprint morning-brief time=08:00` creates a daily job at 08:00.
 - **Desktop app** — click **Send to App** on any blueprint and it opens with the
   command pre-loaded in your composer.
 
-Blueprints never schedule anything silently — you always confirm before the job
-is created. Manage created jobs anytime with `/cron`.
+Manage scheduled jobs with `/cron`.
 
 <AutomationBlueprintsCatalog />
 

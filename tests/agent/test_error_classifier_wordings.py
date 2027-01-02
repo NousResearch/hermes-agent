@@ -127,6 +127,44 @@ class TestOverflowByErrorCode:
         assert (result.reason, result.should_compress) == (FailoverReason.rate_limit, False)
 
 
+_LLAMA_SWAP_MISSING_MODEL = {
+    "message": "no router for requested model",
+    "type": "invalid_request_error",
+    "param": None,
+    "code": "not_found",
+}
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param({"src": "llama-swap", "error": _LLAMA_SWAP_MISSING_MODEL}, id="wire"),
+    pytest.param(_LLAMA_SWAP_MISSING_MODEL, id="sdk"),
+])
+def test_llama_swap_404_missing_model_falls_back_without_retry(body):
+    error = MockAPIError("Not Found", status_code=404, body=body)
+    result = classify_api_error(error, provider="custom")
+    assert (result.reason, result.retryable, result.should_fallback) == (FailoverReason.model_not_found, False, True)
+
+
+@pytest.mark.parametrize("status, fields, message, provider, reason", [
+    pytest.param(404, {"message": "No route for /v1/chat/completions"}, "Not Found", "custom",
+                 FailoverReason.unknown, id="wrong-path"),
+    pytest.param(404, {"param": "file_id"}, "Not Found", "custom", FailoverReason.unknown, id="other-resource"),
+    pytest.param(404, {"code": None}, "Not Found", "custom", FailoverReason.unknown, id="no-code"),
+    pytest.param(404, {"type": None}, "Not Found", "custom", FailoverReason.unknown, id="no-type"),
+    pytest.param(None, {}, "Error", "custom", FailoverReason.unknown, id="no-status"),
+    pytest.param(503, {}, "Service unavailable", "custom", FailoverReason.overloaded, id="other-status"),
+    pytest.param(404, {}, "Insufficient credits", "custom", FailoverReason.billing, id="billing-precedence"),
+    pytest.param(404, {"code": "provider_policy_may_restrict"}, "Not Found", "nous",
+                 FailoverReason.provider_policy_blocked, id="nous-policy-code"),
+])
+def test_llama_swap_404_rule_preserves_other_verdicts(status, fields, message, provider, reason):
+    error = MockAPIError(message, status_code=status, body={**_LLAMA_SWAP_MISSING_MODEL, **fields})
+    result = classify_api_error(error, provider=provider)
+    assert result.reason == reason
+    if reason == FailoverReason.unknown:
+        assert (result.retryable, result.should_fallback) == (True, False)
+
+
 class TestModelIdBetweenTheWords:
     """A server that names the missing model between "model" and "not found" matches no fixed phrase.
     llama-server's 400 is a row in ``test_error_classifier_observed.py``; this is Ollama's 404, which

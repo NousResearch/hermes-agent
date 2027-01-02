@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
-from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS, is_llama_swap_missing_model
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
@@ -1412,12 +1412,12 @@ def _status_404(c: _Ctx) -> Verdict:
     # Structured billing or policy code first, as in _status_429: _by_error_code never sees a 404's code.
     if c.code in _BILLING_ERROR_CODES or c.code == "provider_policy_may_restrict":
         return _ERROR_CODE_VERDICTS[c.code]
-    verdict = _first_match(c.msg, _404_RULES)
-    if verdict is not None:
+    if verdict := _first_match(c.msg, _404_RULES):
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404 page not found", #78796).
-    # A generic 404 (wrong path, proxy glitch) stays unknown so the real error surfaces.
-    return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
+    # A generic 404 stays unknown unless the body or the model catalogue (#78796) confirms a model miss.
+    if is_llama_swap_missing_model(_error_payload(c.body)) or _model_id_missing_known_prefix(c.model_slug, c.provider_slug):
+        return _V_MODEL_NOT_FOUND
+    return _V_UNKNOWN
 
 
 # The structured code/type is the proof; wording alone is not, since a key refusal may mention limits.

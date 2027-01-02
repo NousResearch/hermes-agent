@@ -239,6 +239,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `auxiliary.review.base_url` | empty |  |  |  |
 | `auxiliary.review.model` | empty |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `auxiliary.review.provider` | `"auto"` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `auxiliary.review.reasoning_effort` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `auxiliary.stream_only_base_urls` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `auxiliary.title_generation.api_key` | empty |  |  |  |
 | `auxiliary.title_generation.base_url` | empty |  |  |  |

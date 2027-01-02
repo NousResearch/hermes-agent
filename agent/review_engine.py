@@ -2,7 +2,7 @@
 
 /review spawns an independent, full-privilege background subagent (the same async rail as
 ``delegate_task(background=true)``) to review whatever the recent conversation presented, plus the
-git changes the command names (``agent.review_targets``);
+git changes the command names (``agent.review.targets``);
 its result re-enters the spawning session as a normal async-delegation completion.
 Model routing: ``auxiliary.review`` when configured, else the parent agent's credentials,
 passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers, api_mode
@@ -17,7 +17,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
-from agent.review_targets import UnknownRef, git_changes, parse_request
+from agent.review.targets import UnknownRef, git_changes, parse_request
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 logger = logging.getLogger(__name__)

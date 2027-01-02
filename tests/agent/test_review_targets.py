@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent import review_targets
+from agent.review import targets as review_targets
 from agent.review_engine import start_review
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from agent.subagents import spawn

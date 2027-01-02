@@ -1,0 +1,20 @@
+name: bitrefill
+title: Bitrefill
+repo: https://github.com/bitrefill/agents
+sha: eda02e706d27dcb6df05c5df4279e4bf2635a295
+version: "4.2.1"
+description: "Browse and buy gift cards, mobile top-ups and eSIMs from 1,500+ brands in 180+ countries, paid by card, Apple Pay, Google Pay, Bitrefill balance or crypto: Bitcoin (including Lightning), stablecoins (USDC, USDT), Ethereum, Solana and more. Prepaid single-merchant gift cards let a user give an agent spending power without sharing a credit card, capped per merchant: Amazon, Uber, DoorDash, Airbnb, Netflix and more. Bundles the bitrefill skill and Bitrefill's MCP server (OAuth sign-in). Disclosure — Hermes asks before every order, also under /yolo, and before each other Bitrefill tool until the user allows it (/yolo skips those prompts). Tool calls go to Bitrefill's hosted server at https://api.bitrefill.com/mcp, which also provides the tool list. Guest checkout runs @bitrefill/cli@0.3.0 from npm through terminal; it only creates an invoice for the user to pay."
+maintainer: Bitrefill
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/bitrefill/agents/blob/main/skills/bitrefill/references/harnesses/hermes.md
+platforms: []
+known_issues:
+  - "Sign in after install: `hermes mcp login bitrefill`. Until then Hermes logs a 401 from the bitrefill connector at startup."
+  - "Cron can search only after you always allow `search-products` and `get-product-details`. It never buys."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

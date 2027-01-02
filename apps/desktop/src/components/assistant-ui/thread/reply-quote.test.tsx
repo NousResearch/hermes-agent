@@ -3,9 +3,10 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { markActiveComposer } from '@/app/chat/composer/focus'
+import { markActiveComposer, onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { ComposerReplyBar } from '@/app/chat/composer/reply-bar'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { expandComposerQuotes } from '@/lib/composer-quote'
 import {
   $replyTargets,
   clearReplyTarget,
@@ -52,15 +53,37 @@ afterEach(() => {
 })
 
 describe('reply / quote-reply (HADESK-838)', () => {
-  it('sets a per-chat pending reply from a user message action', async () => {
+  it('quotes the whole user message into the composer that owns it', async () => {
+    const inserts: Array<{ target: string; text: string }> = []
+    const unsubscribe = onComposerInsertRequest(detail => inserts.push(detail))
+
     render(<Harness messages={[userMessage('user-1', 'first question')]} />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
 
-    await waitFor(() =>
-      expect(replyTargetFor('chat-1')).toMatchObject({ author: 'user', excerpt: 'first question', messageId: 'user-1' })
-    )
-    expect(replyTargetFor('chat-2')).toBeUndefined()
+    await waitFor(() => expect(inserts).toHaveLength(1))
+    expect(inserts[0]?.target).toBe('main')
+    expect(expandComposerQuotes(inserts[0]!.text)).toBe('> first question')
+    // The quote rides the draft, not a per-chat pending-reply slot.
+    expect(replyTargetFor('chat-1')).toBeUndefined()
+
+    unsubscribe()
+  })
+
+  it('keeps several quotes in one draft', async () => {
+    const inserts: Array<{ target: string; text: string }> = []
+    const unsubscribe = onComposerInsertRequest(detail => inserts.push(detail))
+
+    render(<Harness messages={[userMessage('user-1', 'first question'), assistantMessage()]} />)
+
+    for (const button of await screen.findAllByRole('button', { name: 'Reply' })) {
+      fireEvent.click(button)
+    }
+
+    await waitFor(() => expect(inserts).toHaveLength(2))
+    expect(inserts.map(insert => expandComposerQuotes(insert.text))).toEqual(['> first question', '> done'])
+
+    unsubscribe()
   })
 
   it('draws Reply and Restore at one size, with arrows that do not look alike (#179083)', async () => {
@@ -112,11 +135,17 @@ describe('reply / quote-reply (HADESK-838)', () => {
   })
 
   it('offers Reply alongside the assistant actions', async () => {
+    const inserts: Array<{ target: string; text: string }> = []
+    const unsubscribe = onComposerInsertRequest(detail => inserts.push(detail))
+
     render(<Harness messages={[assistantMessage()]} />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
 
-    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author: 'assistant' }))
+    await waitFor(() => expect(inserts).toHaveLength(1))
+    expect(expandComposerQuotes(inserts[0]!.text)).toBe('> done')
+
+    unsubscribe()
   })
 
   it('marks only assistant prose as quotable, never reasoning or tool chrome', async () => {

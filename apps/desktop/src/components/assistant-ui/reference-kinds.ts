@@ -30,6 +30,7 @@ export type ReferenceKind =
   | 'skill'
   | 'theme'
   | 'emoji'
+  | 'quote'
   | 'other'
 
 interface ReferenceStyle {
@@ -95,6 +96,14 @@ export const REFERENCE_STYLES: Record<ReferenceKind, ReferenceStyle> = {
     label: 'Lines'
   },
   terminal: { codicon: 'terminal', paths: TERMINAL_PATHS, label: 'Terminal' },
+  quote: {
+    codicon: 'quote',
+    paths: [
+      'M10 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5',
+      'M19 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5'
+    ],
+    label: 'Quotes'
+  },
   session: {
     codicon: 'comment-discussion',
     paths: ['M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227'],
@@ -147,6 +156,15 @@ export const WIRE_REFERENCE_KINDS = ['file', 'folder', 'url', 'image', 'tool', '
 const REFERENCE_PATTERN = /@(file|folder|url|image|tool|line|terminal|session):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
 
 /**
+ * Composer-only refs additionally include a transient quote chip (`@quote:`),
+ * which is expanded into Markdown blockquotes before the prompt crosses the
+ * gateway — so it is not part of the wire vocabulary sent-message renderers use.
+ */
+const COMPOSER_REFERENCE_PATTERN =
+  /@(file|folder|url|image|tool|line|terminal|session|quote):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/
+
+
+/**
  * A fresh matcher for every surface that has to find references in text: the
  * composer hydrating a draft, the sent bubble, the edit composer.
  *
@@ -156,6 +174,11 @@ const REFERENCE_PATTERN = /@(file|folder|url|image|tool|line|terminal|session):(
  */
 export function referenceRe(): RegExp {
   return new RegExp(REFERENCE_PATTERN.source, 'g')
+}
+
+/** Composer-only matcher: {@link referenceRe} plus the transient `@quote:` chip. */
+export function composerReferenceRe(): RegExp {
+  return new RegExp(COMPOSER_REFERENCE_PATTERN.source, 'g')
 }
 
 /** Remove reference-only lines when comparing visible message text. */

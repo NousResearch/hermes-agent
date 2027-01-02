@@ -5,6 +5,7 @@ import { isUnfinishedCronRun } from '@/app/cron/open-cron-run'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { expandComposerQuotes } from '@/lib/composer-quote'
 import { isSideTaskSlashCommand, queueSlashPrompt } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
@@ -328,9 +329,13 @@ export function useComposerSubmit({
 
     // A synchronous throw takes the rejection path too: the caller has already cleared the
     // composer, so a send that fails while it is being prepared must not take the words with it.
+    // The editor keeps the compact `@quote:` chip; the model reads the quoted
+    // body. Expanded here (not at the draft) so a restore/journal keeps the chip.
+    const submittedText = expandComposerQuotes(text)
+
     void new Promise<boolean>(resolve =>
       resolve(
-        onSubmit(text, {
+        onSubmit(submittedText, {
           ...target,
           submission_id: submissionId,
           ...(attachments ? { attachments } : {}),
@@ -465,7 +470,7 @@ export function useComposerSubmit({
             text.trim() &&
             !SLASH_COMMAND_RE.test(text.trim())
           ) {
-            void Promise.resolve(current.onSteer(text, mode))
+            void Promise.resolve(current.onSteer(expandComposerQuotes(text), mode))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()
@@ -1023,7 +1028,7 @@ export function useComposerSubmit({
     }
 
     void Promise.resolve()
-      .then(() => onSteer(frozen.transportText, mode))
+      .then(() => onSteer(expandComposerQuotes(frozen.transportText), mode))
       .then(accepted => {
         if (!accepted) {
           keep()

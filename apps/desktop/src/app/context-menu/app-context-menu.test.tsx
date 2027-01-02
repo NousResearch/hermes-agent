@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionOwnerResolver } from '@/api/client'
+import { markActiveComposer, onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
@@ -13,6 +14,7 @@ import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } fr
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { registry } from '@/contrib/registry'
+import { expandComposerQuotes } from '@/lib/composer-quote'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
@@ -96,37 +98,96 @@ describe('resolveDomTarget', () => {
     expect(resolveDomTarget(host.querySelector('input')).editable).toBeNull()
   })
 
-  it('quotes only the marked prose of an assistant message, truncated like the Reply action', () => {
+  it('quotes the FULL marked prose of an assistant message into its own composer', () => {
     const prose = 'word '.repeat(80).trim()
     const host = attach(`
-      <div data-reply-message-id="assistant-1" data-reply-role="assistant" data-reply-row-id="12" data-reply-session-key="chat-1">
-        <div data-slot="aui_reasoning-text">checked carefully</div>
-        <div data-slot="aui_tool-fallback">tool output</div>
-        <div data-reply-content="">first paragraph</div>
-        <div data-reply-content="">${prose}</div>
-        <div data-slot="aui_stopped-notice">Stopped</div>
+      <div data-composer-target="tile:stored-42">
+        <div data-reply-message-id="assistant-1" data-reply-role="assistant" data-reply-row-id="12" data-reply-session-key="chat-1">
+          <div data-slot="aui_reasoning-text">checked carefully</div>
+          <div data-slot="aui_tool-fallback">tool output</div>
+          <div data-reply-content="">first paragraph</div>
+          <div data-reply-content="">${prose}</div>
+          <div data-slot="aui_stopped-notice">Stopped</div>
+        </div>
       </div>`)
 
     const target = resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]'))
 
-    expect(target.reply?.reply.author).toBe('assistant')
-    // Prose parts join in transcript order; tool/reasoning/notice chrome is never scraped in.
-    expect(target.reply?.reply.excerpt.startsWith('first paragraph word word')).toBe(true)
-    expect(target.reply?.reply.excerpt.endsWith('…')).toBe(true)
-    expect(target.reply?.reply.excerpt).toHaveLength(240)
-    expect(target.reply?.reply.excerpt).not.toContain('checked carefully')
-    expect(target.reply?.reply.excerpt).not.toContain('tool output')
-    expect(target.reply?.reply).toMatchObject({ messageId: 'assistant-1', rowId: 12 })
+    // Prose parts join in transcript order; tool/reasoning/notice chrome is never scraped in,
+    // and nothing is truncated to a one-line excerpt.
+    expect(target.reply).toEqual({ composerTarget: 'tile:stored-42', text: `first paragraph\n${prose}` })
+    expect(target.reply?.text).not.toContain('checked carefully')
+    expect(target.reply?.text).not.toContain('tool output')
+    expect(target.reply?.text).not.toContain('…')
   })
 
   it('refuses a tool/reasoning-only assistant message as a quote target', () => {
     const host = attach(`
-      <div data-reply-message-id="assistant-2" data-reply-role="assistant" data-reply-session-key="chat-1">
-        <div data-slot="aui_reasoning-text">checked carefully</div>
-        <div data-slot="aui_tool-fallback">tool output</div>
+      <div data-composer-target="main">
+        <div data-reply-message-id="assistant-2" data-reply-role="assistant" data-reply-session-key="chat-1">
+          <div data-slot="aui_reasoning-text">checked carefully</div>
+          <div data-slot="aui_tool-fallback">tool output</div>
+        </div>
       </div>`)
 
     expect(resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]')).reply).toBeUndefined()
+  })
+
+  it('quotes a plain selection in a chat surface, and nothing outside one', () => {
+    const host = attach('<div data-composer-target="tile:quoted"><p>Why?</p></div><p>preview</p>')
+    const range = window.document.createRange()
+
+    range.selectNodeContents(host.querySelector('p')!)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+
+    expect(resolveDomTarget(host.querySelector('p')!).reply).toEqual({ composerTarget: 'tile:quoted', text: 'Why?' })
+
+    window.getSelection()?.removeAllRanges()
+    expect(resolveDomTarget(host.querySelectorAll('p')[1]!).reply).toBeUndefined()
+  })
+
+  it('offers no quote inside an editable field', () => {
+    const host = attach('<div data-composer-target="main"><textarea>draft</textarea></div>')
+    const range = window.document.createRange()
+
+    range.selectNodeContents(host.querySelector('textarea')!)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+
+    expect(resolveDomTarget(host.querySelector('textarea')!).reply).toBeUndefined()
+  })
+})
+
+describe('quote reply menu item', () => {
+  it('replies with the captured selection to its owning composer after the menu takes focus', async () => {
+    mountMenu()
+    const host = attach('<div data-composer-target="tile:quoted"><p>Why?</p></div>')
+    const selected = host.querySelector('p')!
+    const range = window.document.createRange()
+
+    range.selectNodeContents(selected)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+
+    const inserts: Array<{ target: string; text: string }> = []
+    const unsubscribe = onComposerInsertRequest(detail => inserts.push(detail))
+
+    try {
+      fireEvent.contextMenu(selected)
+      const reply = await screen.findByRole('menuitem', { name: 'Reply' })
+
+      window.getSelection()?.removeAllRanges()
+      markActiveComposer('main')
+      fireEvent.click(reply)
+
+      await waitFor(() => expect(inserts).toHaveLength(1))
+      expect(inserts[0]?.target).toBe('tile:quoted')
+      expect(expandComposerQuotes(inserts[0]!.text)).toBe('> Why?')
+    } finally {
+      unsubscribe()
+      markActiveComposer('main')
+    }
   })
 })
 

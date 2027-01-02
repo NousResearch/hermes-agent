@@ -1,5 +1,7 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 
+import { composerQuoteLabelsIn } from './composer-quote'
+
 /** Matches `agent/title_generator.py`'s MAX_DERIVED_TITLE_CHARS, so a draft
  *  doesn't visibly reflow the moment the backend's derived title replaces it. */
 const MAX_DRAFT_TITLE_CHARS = 48
@@ -19,7 +21,8 @@ const MARKUP_LINE_RE = /^(?:(?:`{3,}|~{3,})\s*[^\s`]*|!\[[^\]]*\]\(\S*\)(?:\s+!\
  * rather than showing a title that says less than the placeholder.
  */
 export function deriveDraftTitle(text: string): string {
-  const lines = text
+  // A quote chip is an encoded body; the title names the draft after its label.
+  const lines = composerQuoteLabelsIn(text)
     .split('\n')
     .map(candidate => candidate.trim())
     .filter(Boolean)

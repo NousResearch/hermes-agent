@@ -75,6 +75,39 @@ describe('a sent reference renders as the chip the composer showed', () => {
     expect(screen.queryByTitle('apps/desktop/a b.ts')).not.toBeNull()
   })
 
+  it('renders a fenced code block inside a quoted reply without leaking quote markers into the code', () => {
+    render(<UserMessageText text={'> Here is code\n> ```ts\n> const x = 1\n> ```\n\nMy response'} />)
+
+    const quote = window.document.querySelector('[data-slot="aui_user-quote"]')
+    const fence = quote?.querySelector('[data-slot="aui_user-fence"]')
+
+    expect(quote).not.toBeNull()
+    expect(fence?.textContent).toBe('const x = 1\n')
+    expect(fence?.textContent).not.toContain('>')
+    expect(window.document.body.textContent).toContain('My response')
+  })
+
+  it('renders nested quote levels recursively', () => {
+    render(<UserMessageText text={'> Outer\n> > Inner\n> >\n> > More\n\nMy response'} />)
+
+    const quotes = window.document.querySelectorAll('[data-slot="aui_user-quote"]')
+
+    expect(quotes).toHaveLength(2)
+    expect(quotes[0]?.contains(quotes[1]!)).toBe(true)
+    expect(quotes[1]?.textContent).toBe('Inner\n\nMore')
+    expect(window.document.body.textContent).toContain('My response')
+  })
+
+  it('renders inline code and a directive inside a quote', () => {
+    render(<UserMessageText text={'> run `npm test` on @file:`apps/desktop/a b.ts`'} />)
+
+    const quote = window.document.querySelector('[data-slot="aui_user-quote"]')
+
+    expect(quote?.querySelector('[data-slot="aui_user-inline-code"]')?.textContent).toBe('npm test')
+    expect(quote?.querySelector('[title="apps/desktop/a b.ts"]')).not.toBeNull()
+    expect(quote?.textContent).not.toContain('@file:')
+  })
+
   it('leaves a fenced block alone', () => {
     render(<UserMessageText text={'before\n```ts\nconst x = 1\n```\nafter'} />)
 

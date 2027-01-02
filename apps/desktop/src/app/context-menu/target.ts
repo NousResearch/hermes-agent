@@ -9,7 +9,6 @@
 
 import { previewSelectAllText } from '@/app/chat/right-rail/preview-select-all'
 import { linkSource } from '@/lib/external-link'
-import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
 
@@ -32,14 +31,15 @@ export interface ContextMenuDomTarget {
   onImage: boolean
   /** The live selection's text at the moment of the click. */
   selectionText: string
-  /** The message this right-click landed in, when that message offers Reply. */
+  /** The quote this right-click can send to a composer, when there is one. */
   reply?: ReplyMenuTarget
 }
 
 export interface ReplyMenuTarget {
-  composerTarget?: string
-  reply: ReplyTarget
-  sessionKey: string
+  /** Focus-bus key of the chat surface the click landed in. */
+  composerTarget: string
+  /** The FULL text to quote — the live selection, else the message's prose. */
+  text: string
 }
 
 /** Form fields and `contenteditable` hosts. Mirrors the keybind helper, but
@@ -58,15 +58,28 @@ function editableFrom(element: Element | null): HTMLElement | null {
   return host instanceof HTMLElement && host.isContentEditable ? host : null
 }
 
-/** The enclosing message (its root carries the durable ids and chat key). */
-function replyMenuTarget(element: Element | null, selectionText: string): ReplyMenuTarget | undefined {
-  const root = element?.closest<HTMLElement>('[data-reply-message-id]')
-  const sessionKey = root?.dataset.replySessionKey
-  const messageId = root?.dataset.replyMessageId ?? root?.dataset.messageId
-  const author = root?.dataset.replyRole === 'assistant' ? 'assistant' : 'user'
+/**
+ * The quote a right-click can hand to a composer: the live selection when it
+ * sits inside a quotable message, else that message's own prose — never
+ * truncated. Outside a message, a plain selection in a chat surface still
+ * quotes. Nothing is offered without a composer to quote into (a watch window
+ * has none) or inside an editable field.
+ */
+function replyMenuTarget(
+  element: Element | null,
+  selectionText: string,
+  editable: HTMLElement | null
+): ReplyMenuTarget | undefined {
+  const composerTarget = element?.closest<HTMLElement>('[data-composer-target]')?.dataset.composerTarget
 
-  if (!root || !sessionKey || !messageId) {
+  if (!composerTarget || editable) {
     return undefined
+  }
+
+  const root = element?.closest<HTMLElement>('[data-reply-message-id]')
+
+  if (!root) {
+    return selectionText ? { composerTarget, text: selectionText } : undefined
   }
 
   const selection =
@@ -81,20 +94,9 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
   const content = Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent?.trim() ?? '')
     .filter(Boolean)
     .join('\n')
-  const excerpt = replyExcerpt(selection ? selectionText : content)
+  const text = (selection ? selectionText : content).trim()
 
-  if (!excerpt) {
-    return undefined
-  }
-
-  const rowValue = root.dataset.replyRowId
-  const rowId = rowValue && /^\d+$/.test(rowValue) ? Number(rowValue) : undefined
-
-  return {
-    composerTarget: root.closest<HTMLElement>('[data-composer-target]')?.dataset.composerTarget,
-    reply: { author, excerpt, messageId, ...(rowId !== undefined ? { rowId } : {}) },
-    sessionKey
-  }
+  return text ? { composerTarget, text } : undefined
 }
 
 export function resolveDomTarget(element: Element | null): ContextMenuDomTarget {
@@ -116,7 +118,7 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     // An intact select-all of a windowed file preview copies its whole buffer,
     // not the rendered rows the DOM selection holds.
     selectionText: previewSelectAllText() ?? window.getSelection()?.toString().trim() ?? '',
-    reply: replyMenuTarget(element, window.getSelection()?.toString().trim() ?? '')
+    reply: replyMenuTarget(element, window.getSelection()?.toString().trim() ?? '', editable)
   }
 }
 

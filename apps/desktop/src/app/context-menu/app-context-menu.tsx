@@ -4,6 +4,7 @@ import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { insertMessageReply } from '@/app/chat/composer/message-reply'
 import { searchAddress } from '@/app/chat/right-rail/preview-address'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
@@ -33,7 +34,6 @@ import { reachablePreviewUrl, targetFrom } from '@/lib/preview-reach'
 import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
-import { setReplyTarget } from '@/store/reply-target'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
@@ -308,12 +308,12 @@ function domSections(
         key="message-reply"
         label={t.assistant.thread.reply}
         onSelect={() => {
-          const { composerTarget, reply, sessionKey } = target.reply!
+          const { composerTarget, text } = target.reply!
 
           closeContextMenu()
           requestAnimationFrame(() => {
-            setReplyTarget(sessionKey, reply)
-            requestComposerFocus(composerTarget ?? 'active')
+            insertMessageReply(text, { target: composerTarget })
+            requestComposerFocus(composerTarget)
           })
         }}
       />

@@ -1,0 +1,59 @@
+name: social-media-manager
+version: "1.0.0"
+description: "Plan, adapt, and review posts across Instagram, LinkedIn, X, YouTube, and TikTok."
+requires_hermes: ">=0.23"
+maintainer: marciobisognin
+tier: community
+repo: https://github.com/marciobisognin/Hermes-Agent
+sha: "ebb903f388eee0093b5f694159382faeabf4698b"
+subdir: agents/social-media-manager
+title: Social Desk
+category: marketing
+tags:
+  - social-media
+  - content-calendar
+  - copywriting
+  - analytics
+  - repurposing
+toolsets:
+  - skills
+  - file
+  - memory
+  - web
+  - todo
+  - clarify
+  - cronjob
+job: "I turn ideas, briefs, and metrics into platform-native social posts, calendars, and weekly reviews."
+not_my_job: "I don't publish posts, spend ad budget, or reply to your audience without your approval."
+instructions: "Share your active channels, audience, and tone. I'll draft ready-to-review posts and a weekly plan."
+starters:
+  - label: "Set up my brand voice"
+    prompt: "Help me set up my brand voice, target audience, content pillars, and active social channels."
+  - label: "Adapt one idea to 5 channels"
+    prompt: "Adapt one core idea into native drafts for Instagram, LinkedIn, X, TikTok, and YouTube. Ask me for the idea first."
+  - label: "Build a weekly calendar"
+    prompt: "Create a 7-day multi-platform content calendar balanced across pillars and formats. Ask which channels I use first."
+  - label: "Review my post metrics"
+    prompt: "Review my recent social media metrics and recommend 3 concrete experiments for next week. Ask me to paste the numbers first."
+playbooks:
+  - name: brand-voice-setup
+    title: "Brand Voice Setup"
+    description: "Capture channels, audience personas, tone rules, pillars, and banned phrases."
+  - name: content-calendar
+    title: "Content Calendar"
+    description: "Plan weekly or monthly schedules balanced across pillars, formats, and goals."
+  - name: platform-adapter
+    title: "Platform Adapter"
+    description: "Repurpose one idea into native drafts for Instagram, LinkedIn, X, TikTok, and YouTube."
+  - name: hook-and-copy-lab
+    title: "Hook and Copy Lab"
+    description: "Write and sharpen hooks, captions, CTAs, alt text, and focused hashtag sets."
+  - name: performance-review
+    title: "Performance Review"
+    description: "Audit pasted metrics, separate signal from vanity, and propose next-week tests."
+routines:
+  - id: weekly-content-plan
+    name: "Weekly Content Plan"
+    description: "Prepares a draft weekly content plan and focus checklist every Monday morning."
+    schedule: "0 9 * * 1"
+    deliver: inbox

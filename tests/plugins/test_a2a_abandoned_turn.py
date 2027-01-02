@@ -71,7 +71,7 @@ def test_reply_routes_past_an_abandoned_task_before_the_loop_drains_it():
     fut2 = adapter._add_pending("task-2", "ctx")
     abandon_processing(adapter, _event("task-1", "ctx"))
     assert not fut1.done()
-    asyncio.run(adapter.send("ctx", "answer-2", metadata={"notify": True}))
+    asyncio.run(adapter.send("ctx", "answer-2", reply_to="task-2", metadata={"notify": True}))
     assert fut1.result(timeout=0) == _ABANDONED
     assert fut2.result(timeout=0) == (protocol.STATE_COMPLETED, "answer-2")
 
@@ -95,7 +95,7 @@ def test_abandon_is_exact_to_the_task_and_its_context():
     fut = adapter._add_pending("task-1", "ctx")
     abandon_processing(adapter, _event("task-1", "other-ctx"))
     abandon_processing(adapter, _event("task-unknown", "ctx"))
-    asyncio.run(adapter.send("ctx", "answer-1", metadata={"notify": True}))
+    asyncio.run(adapter.send("ctx", "answer-1", reply_to="task-1", metadata={"notify": True}))
     assert fut.result(timeout=0) == (protocol.STATE_COMPLETED, "answer-1")
 
 

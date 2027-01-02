@@ -47,6 +47,7 @@ def test_call_orchestrate_and_discover_agree_on_endpoint(monkeypatch, advertised
         posts.append((url, headers.get("Authorization"), body["params"].get("tenant")))
         return protocol.jsonrpc_result(body["id"], protocol.build_task("t", "c", protocol.STATE_COMPLETED, "ok"))
 
+    monkeypatch.setattr(tools, "_card_cache", {})
     monkeypatch.setattr(tools, "_load_config", lambda: {"a2a_agents": {"alpha": peer}})
     monkeypatch.setattr(tools, "_http_get_json", get)
     monkeypatch.setattr(tools, "_http_post_json", post)
@@ -55,7 +56,8 @@ def test_call_orchestrate_and_discover_agree_on_endpoint(monkeypatch, advertised
     assert "ok" in tools.a2a_call({"agent": base, "message": "hi"})
     assert f"URL: {base}{path}" in tools.a2a_discover({"url": base}).splitlines()
     card_url = base + "/.well-known/agent-card.json"
-    assert gets == [(card_url, "Bearer test-token")] * 2 + [(card_url, None)] * 2
+    # The orchestrated call reuses the card cached for the same peer and token; discover refetches.
+    assert gets == [(card_url, "Bearer test-token")] + [(card_url, None)] * 2
     assert posts == [
         (base + path, "Bearer test-token", card_tenant or "configured"),
         (base + path, "Bearer test-token", card_tenant or "configured"),

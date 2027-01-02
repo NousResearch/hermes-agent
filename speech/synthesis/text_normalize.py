@@ -78,7 +78,20 @@ def strip_markdown_for_tts(text: str) -> str:
     text = _MD_LIST_ITEM_RE.sub("", text)
     text = _MD_HR_RE.sub("", text)
     # Leftover table pipes become pauses instead of a spoken "vertical bar".
-    return _MD_TABLE_PIPE_RE.sub("; ", text)
+    return _MD_TABLE_PIPE_RE.sub("; ", _drop_table_delimiter_rows(text))
+
+
+def _drop_table_delimiter_rows(text: str) -> str:
+    """Blank a pipe table's delimiter row ("|---|:---:|"): it is layout, and as "; ---; ---;" voices read the
+    dashes out or loop on them. A per-line test, not a regex: a regex over runs of "-:|" backtracks badly on one
+    long line."""
+    if "|" not in text or "-" not in text:
+        return text
+    lines = text.split("\n")
+    for k, line in enumerate(lines):
+        if "|" in line and "-" in line and not line.strip(" \t\r|-:"):
+            lines[k] = ""
+    return "\n".join(lines)
 
 
 def _normalize_temperature_ranges(text: str) -> str:

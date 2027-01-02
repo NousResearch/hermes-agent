@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 def _reset_cli_globals(cli_mod):
     """Reset the module-level globals the cleanup path checks."""
@@ -147,3 +149,75 @@ def test_single_query_finalize_skipped_for_handed_off():
         cli_mod._notify_single_query_session_finalize(cli_mock)
 
     mock_finalize.assert_not_called()
+
+
+@pytest.mark.parametrize("handed_off", [False, True])
+def test_interactive_shutdown_detaches_without_ending_a_transferred_session(monkeypatch, handed_off):
+    import cli as cli_mod
+    from hermes_cli.gateway_agent import GatewayAgent
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+
+    monkeypatch.setattr(cli_mod, "_handed_off_session_ids", set())
+    instance = cli_mod.HermesCLI()
+    session_id = instance.session_id
+    connection = MagicMock(final=False)
+    connection.states = {session_id: MagicMock(subscription_id="sub", gaps=0, attached_gaps=0)}
+    instance._session_db = GatewaySessionStore(connection=connection)
+    instance.agent = GatewayAgent(connection=connection, session_id=session_id)
+    connection.call.reset_mock()
+    if handed_off:
+        assert instance._handoff_wait("telegram", "Transferred chat", read_state=lambda: {"state": "completed"}) is False
+        instance._delete_session_on_exit = True
+    with (
+        patch.object(cli_mod, "_run_cleanup"),
+        patch.object(instance, "_print_exit_summary"),
+        patch.object(instance, "_release_active_session") as release,
+        patch.object(instance, "_persist_active_session_before_close") as persist,
+    ):
+        instance._tui_shutdown()
+    release.assert_called_once_with()
+    if handed_off:
+        persist.assert_not_called()
+    expected = {} if handed_off else {"end_reason": "cli_close"}
+    connection.call.assert_called_once_with("session.detach", session_id=session_id, subscription_id="sub", **expected)
+
+
+@pytest.mark.parametrize("handed_off", [False, True])
+def test_cleanup_releases_memory_without_ending_transferred_session(monkeypatch, handed_off):
+    """Handoff releases local providers without extracting a stale session-end snapshot."""
+    import cli as cli_mod
+
+    from agent.memory_manager import MemoryManager
+    from run_agent import AIAgent
+
+    agent = object.__new__(AIAgent)
+    agent.session_id = "memory-handoff"
+    agent._session_messages = [{"role": "user", "content": "CLI snapshot"}]
+    agent._memory_manager = MemoryManager()
+    provider = MagicMock()
+    agent._memory_manager._providers = [provider]
+    agent.context_compressor = MagicMock()
+    monkeypatch.setattr(cli_mod, "_handed_off_session_ids", {agent.session_id} if handed_off else set())
+    monkeypatch.setattr(cli_mod, "_active_agent_ref", agent)
+    monkeypatch.setattr(cli_mod, "_cleanup_done", False)
+    monkeypatch.setattr(cli_mod, "_cleanup_in_progress", False)
+    monkeypatch.setattr(cli_mod, "_single_query_finalize_attempted_session_ids", set())
+    resource_cleanup = MagicMock()
+    monkeypatch.setattr(cli_mod, "_CLEANUP_STEPS", (("_stop_cli_wake_word", Exception),))
+    monkeypatch.setattr(cli_mod, "_stop_cli_wake_word", resource_cleanup)
+    monkeypatch.setattr(cli_mod, "_arm_exit_watchdog", MagicMock())
+    monkeypatch.setattr(cli_mod, "_reset_terminal_input_modes_on_exit", MagicMock())
+    with patch.object(cli_mod, "_notify_session_finalize") as finalize:
+        cli_mod._run_cleanup()
+    cli_mod._shutdown_agent_memory_provider(agent)
+    resource_cleanup.assert_called_once_with()
+    if handed_off:
+        finalize.assert_not_called()
+        provider.on_session_end.assert_not_called()
+        agent.context_compressor.on_session_end.assert_not_called()
+    else:
+        finalize.assert_called_once()
+        provider.on_session_end.assert_called_once_with(agent._session_messages)
+        agent.context_compressor.on_session_end.assert_called_once_with(agent.session_id, agent._session_messages)
+    provider.shutdown.assert_called_once_with()
+    assert agent._memory_provider_shutdown is True

@@ -654,18 +654,22 @@ class CLITuiRuntimeMixin:
             _unset(None)
         _vault_lock()  # session tokens for external password managers die with the session
         # On SIGHUP/SIGTERM the agent thread may be reaped before its own persistence runs.
-        self._persist_active_session_before_close()
-
         _closing_sid = self._closing_session_id()
+        handed_off = (_closing_sid or getattr(self, "session_id", None)) in _cli_mod_resume._handed_off_session_ids
+        if not handed_off:
+            self._persist_active_session_before_close()
         if self._viewer_disconnected:
             # No detach: the socket drops at exit and the owner treats that as an orphaned viewer
             # (``ws_orphan_reap`` after its grace), never as a close that stops delegations.
             _closing_sid = None
+        if handed_off and not _is_gateway_viewer(self):
+            _closing_sid = None
         if self._session_db and _closing_sid:
             try:
-                self._session_db.end_session(_closing_sid, "cli_close")
+                self._session_db.end_session(_closing_sid, None if handed_off else "cli_close")
             except (Exception, KeyboardInterrupt) as e:
                 logger.debug("Could not close session in DB: %s", e)
+        if _closing_sid and not handed_off and getattr(self, "_session_db", None):
             if not self._delete_session_on_exit:
                 # Drop the empty row of a start-and-quit session so /resume stays clean.
                 try:
@@ -684,7 +688,7 @@ class CLITuiRuntimeMixin:
                     logger.debug("Could not delete session on exit: %s", e)
         # run_conversation() fires on_session_end on normal completion; only fire here mid-turn. A gateway
         # turn fires it in the gateway when the interrupted turn finalizes.
-        if self.agent and self._agent_running and not _gateway_owns_session_end(self.agent):
+        if self.agent and self._agent_running and not handed_off and not _gateway_owns_session_end(self.agent):
             _invoke_interrupted_session_end(self.agent, self.agent.session_id, "shutdown")
         # Ask AND apply before _run_cleanup arms the exit watchdog, so a large archive is never cut
         # short; a signal-driven exit never asks.
@@ -694,6 +698,6 @@ class CLITuiRuntimeMixin:
             with suppress(Exception, KeyboardInterrupt):
                 ask_exit_choice(_cli_mod._active_worktree)
                 apply_exit_choice(_cli_mod._active_worktree, _cprint)
-        _run_cleanup(notify_session_finalize=not _is_gateway_viewer(self))
+        _run_cleanup(notify_session_finalize=not handed_off and not _is_gateway_viewer(self))
         self._print_exit_summary()
         self._release_active_session()

@@ -2,7 +2,8 @@
 
 import json
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
+from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field, fields as dataclass_fields, is_dataclass
 from functools import wraps
 from inspect import (
@@ -259,18 +260,22 @@ def _normalize_json_input(value: object, depth: int = 0) -> object:
     if isinstance(value, str):
         return str.__str__(value)
     if isinstance(value, Mapping):
-        normalized: dict[str, object] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError(f"object keys must be strings; got {_received(key)}")
-            plain = str.__str__(key)
-            if plain in normalized:
-                raise ValueError(f"duplicate key {plain!r}")
-            normalized[plain] = _normalize_json_input(item, depth + 1)
-        return normalized
+        return _normalize_json_object(value, depth)
     if isinstance(value, (list, tuple)):
         return [_normalize_json_input(item, depth + 1) for item in value]
     return value
+
+
+def _normalize_json_object(value: Mapping[Any, object], depth: int = 0) -> dict[str, object]:
+    normalized: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise TypeError(f"object keys must be strings; got {_received(key)}")
+        plain = str.__str__(key)
+        if plain in normalized:
+            raise ValueError(f"duplicate key {plain!r}")
+        normalized[plain] = _normalize_json_input(item, depth + 1)
+    return normalized
 
 
 def _narrow_whole_floats(arguments: object, refused: ValidationError) -> bool:
@@ -374,9 +379,13 @@ class Tool:
     requires_env: tuple[str, ...]
     summary: str = ""
     default_platforms: tuple[str, ...] = ()
+    ready_schema: Mapping[str, object] | None = None
+    """The schema passed to `plugin.tool`. The handler takes the arguments as one dict and checks them itself."""
 
     @property
     def schema(self) -> dict[str, object]:
+        if self.ready_schema is not None:
+            return deepcopy(dict(self.ready_schema))
         schema = self.params.model_json_schema()
         schema.pop("title", None)
         schema.setdefault("required", [])
@@ -384,8 +393,8 @@ class Tool:
             field.pop("title", None)
         return {"description": self.description, "parameters": schema}
 
-    def parse(self, arguments: Mapping[str, object]) -> ToolParams:
-        """Validate the model's arguments. Field descriptions explain each refusal."""
+    def _plain(self, arguments: Mapping[str, object]) -> dict[str, object]:
+        """A copy of *arguments* as plain JSON containers."""
         if not isinstance(arguments, Mapping):
             raise ArgumentError(
                 self.name,
@@ -394,16 +403,30 @@ class Tool:
                 ),
             )
         try:
-            normalized = _normalize_json_input(arguments)
+            return _normalize_json_object(arguments)
         except (TypeError, ValueError) as exc:
             raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
-        if isinstance(normalized, dict) and "ctx" in normalized:
+
+    def _encoded(self, arguments: dict[str, object]) -> str:
+        """*arguments* as finite JSON text."""
+        try:
+            return json.dumps(arguments, allow_nan=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+
+    def parse(self, arguments: Mapping[str, object]) -> ToolParams | dict[str, object]:
+        """Validate the model's arguments. Field descriptions explain each refusal.
+
+        For a tool with a ready schema, return a copy after checking only that it is finite JSON data.
+        """
+        normalized = self._plain(arguments)
+        if self.ready_schema is not None:
+            self._encoded(normalized)
+            return normalized
+        if "ctx" in normalized:
             raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
         while True:
-            try:
-                encoded = json.dumps(normalized, allow_nan=False)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+            encoded = self._encoded(normalized)
             try:
                 return self.params.model_validate_json(encoded)
             except ValidationError as exc:
@@ -431,10 +454,19 @@ class Tool:
     def validate(self, arguments: Mapping[str, object]) -> None:
         self.parse(arguments)
 
-    def run(self, call: ToolCall, values: ToolParams) -> object:
+    def run(self, call: ToolCall, values: ToolParams | dict[str, object]) -> object:
         """Call the plugin with arguments that `parse` accepted."""
         kwargs = {self.grouped: values} if self.grouped else dict(values)
         return self.function(*((call,) if self.context else ()), **kwargs)
+
+
+def _takes_call(name: str, fields: list[Parameter]) -> bool:
+    """Whether the first input is the `ToolCall`. It is removed from *fields*, which leaves the model's inputs."""
+    if not fields or fields[0].annotation is not ToolCall:
+        return False
+    if fields.pop(0).kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+        raise TypeError(f"{name}: ToolCall must be the first positional parameter")
+    return True
 
 
 def declare_tool(
@@ -450,12 +482,7 @@ def declare_tool(
     function = fn.__func__ if isinstance(fn, MethodType) else fn
     assert isinstance(function, FunctionType)  # parameters() refused anything else
     localns = _caller_locals(function)
-    context = bool(fields and fields[0].annotation is ToolCall)
-    if context and fields.pop(0).kind not in (
-        Parameter.POSITIONAL_ONLY,
-        Parameter.POSITIONAL_OR_KEYWORD,
-    ):
-        raise TypeError(f"{name}: ToolCall must be the first positional parameter")
+    context = _takes_call(name, fields)
     inputs: dict[str, Any] = {}
     grouped = None
     for field in fields:
@@ -508,6 +535,60 @@ def declare_tool(
         requires_env=requires_env,
         summary=summary,
         default_platforms=default_platforms,
+    )
+
+
+def _plain_schema(schema: object) -> dict[str, Any]:
+    """A private copy of a ready tool schema, so later changes to the plugin's dict do not reach the model."""
+    if not isinstance(schema, Mapping):
+        raise TypeError("schema must be a mapping with name, description and parameters")
+    for key in ("name", "description"):
+        if not isinstance(schema.get(key), str) or not schema[key].strip():
+            raise ValueError(f"schema needs a {key}")
+    if not isinstance(schema.get("parameters"), Mapping):
+        raise ValueError(f"{schema['name']}: schema needs parameters, a JSON Schema object")
+    try:
+        return json.loads(json.dumps(_normalize_json_object(schema), allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{schema['name']}: schema must be JSON data: {exc}") from exc
+
+
+def declare_schema_tool(
+    fn: Callable[..., object],
+    schema: Mapping[str, object],
+    available: Callable[[Services], bool] | None,
+    toolset: str | None,
+    emoji: str,
+    requires_env: tuple[str, ...],
+    *, summary: str = "",
+    default_platforms: tuple[str, ...] = (),
+) -> Tool:
+    """Declare a tool from a ready schema. The handler's only model input is the dict of arguments."""
+    ready = _plain_schema(schema)
+    name = ready["name"]
+    _, fields = parameters(fn)
+    context = _takes_call(name, fields)
+    annotation = _unwrap_annotation(fields[0].annotation) if len(fields) == 1 else None
+    if (
+        annotation is None
+        or fields[0].kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
+        or (get_origin(annotation) or annotation) not in (Parameter.empty, Any, dict, Mapping, MutableMapping)
+    ):
+        raise TypeError(f"{name}: with schema=, the function takes the arguments as one dict, after an optional ToolCall")
+    return Tool(
+        name,
+        ready["description"],
+        fn,
+        context,
+        ToolParams,
+        fields[0].name,
+        available,
+        toolset=toolset,
+        emoji=emoji,
+        requires_env=requires_env,
+        summary=summary,
+        default_platforms=default_platforms,
+        ready_schema=MappingProxyType(ready),
     )
 
 

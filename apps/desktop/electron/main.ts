@@ -175,6 +175,7 @@ import {
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
   localProfileEntry,
+  matchingRegistryEntry,
   modeIsRemoteLike,
   normalizeRemoteBaseUrl,
   normalizeRemoteHeaders,
@@ -8935,6 +8936,20 @@ async function testDesktopConnectionConfig(input: any = {}) {
     baseUrl = normalizeRemoteBaseUrl(block.url)
     authMode = normAuthMode(block.authMode)
     testHeaders = decryptRemoteHeaders(block.headers)
+
+    // A machine's gateway headers can live only in its gateway-connections registry entry while
+    // the global remote names the same gateway without any: the registry's own test passes, but
+    // this global probe — and the save preflight that reuses it — mint the /api/ws ticket from
+    // these headers and fail with 403 behind a header-guarding proxy (#180399). When the global
+    // block never carried headers (`headers` absent; an explicit clear stays an empty object and
+    // is respected), borrow the registered machine with the exactly-equal endpoint. Headers never
+    // travel to a different machine or base path.
+    if (!key && block.headers == null && !Object.keys(testHeaders).length) {
+      const match = matchingRegistryEntry(baseUrl, readDesktopConnectionsRegistry())
+      if (match) {
+        testHeaders = decryptRemoteHeaders(match.headers)
+      }
+    }
 
     if (authMode !== 'oauth') {
       token = decryptDesktopSecret(block.token)

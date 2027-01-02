@@ -36,7 +36,12 @@ export function buildRemoteBlock(
 
   const remoteHeaders = normalizeRemoteHeaders(headers)
 
-  if (Object.keys(remoteHeaders).length > 0) {
+  // An explicitly supplied header map stays on the block even when it
+  // normalizes to {} — that empty object is the user's explicit clear, and
+  // dropping it would make the block indistinguishable from one that never
+  // carried headers (which may borrow the matching registry machine's set).
+  // Only an absent map (undefined) leaves the field off entirely.
+  if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
     block.headers = remoteHeaders
   }
 

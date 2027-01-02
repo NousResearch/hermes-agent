@@ -99,6 +99,42 @@ function normalizeRemoteBaseUrl(rawUrl) {
   return parsed.toString().replace(/\/+$/, '')
 }
 
+/**
+ * The registered machine whose saved gateway headers a GLOBAL remote probe may borrow (#180399).
+ *
+ * A machine's extra headers (e.g. a Cloudflare Access header on `/api/ws`) can live only in its
+ * `gateway-connections.json` entry while `connection.json`'s global remote names the same gateway
+ * without headers: the registry's own Test passes (it reads `entry.headers`) while the global
+ * Test remote / Save-and-reconnect probe fails with 403, because it mints the ws ticket from the
+ * global block's (empty) headers. Only an entry whose normalized endpoint equals the probed one
+ * exactly qualifies — headers never travel to a different machine or base path. The store's
+ * primary connection wins when it is among the matches; otherwise the match must be unique —
+ * several non-primary machines naming the same endpoint are ambiguous, so none of their headers
+ * are borrowed. Returns null when nothing (unambiguously) matches; a registry entry with a
+ * broken URL is skipped, not fatal.
+ */
+export function matchingRegistryEntry(baseUrl: string, registry: unknown): { id: string; headers: unknown } | null {
+  const connections = (registry as { connections?: any[]; primary?: string } | null)?.connections
+  if (!Array.isArray(connections)) {
+    return null
+  }
+  const remote = connections.filter((entry) => {
+    if (!entry || entry.kind === 'local' || !entry.url) {
+      return false
+    }
+    try {
+      return normalizeRemoteBaseUrl(entry.url) === baseUrl
+    } catch {
+      return false
+    }
+  })
+  const primary = remote.find((entry) => entry.id === (registry as any)?.primary)
+  if (primary) {
+    return primary
+  }
+  return remote.length === 1 ? remote[0] : null
+}
+
 function buildGatewayWsUrl(baseUrl, token) {
   const parsed = new URL(baseUrl)
   const wsScheme = parsed.protocol === 'https:' ? 'wss' : 'ws'

@@ -17,6 +17,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StringConstraints,
     ValidationError,
@@ -31,7 +32,13 @@ from cron.jobs import parse_schedule
 from hermes_cli import _startup_fast, plugin_catalog, profile_distribution
 from hermes_cli.distribution_manifest import (
     ConnectorRequirement,
+    KeepsExtra,
     McpServerRequirement,
+    UnknownField,
+    UnknownFields,
+    manifest_version,
+    newer_format,
+    reviewed_plugin,
     undeclared_variables,
 )
 from hermes_cli.plugin_catalog import (
@@ -45,7 +52,7 @@ from hermes_constants import (
     get_hermes_home,
     mkdir_under_hermes_home,
 )
-from tools.toolsets import CONFIGURABLE_TOOLSETS, UNLISTED_TOOLSETS
+from tools.toolsets import CONFIGURABLE_TOOLSETS, TOOLSETS, UNLISTED_TOOLSETS
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -104,7 +111,7 @@ class ConnectorDecl(ConnectorRequirement):
     slug: Slug
 
 
-class PluginDecl(_Declaration, extra="forbid"):
+class PluginDecl(_Declaration, KeepsExtra, extra="forbid"):
     name: Slug
     # Older feeds and packages carry a ref. It stays readable and is never installed.
     ref: str = Field(
@@ -170,6 +177,7 @@ class Routine(RoutineDecl):
 
 
 class _MarketFields(AgentContract):
+    manifest_version: int = Field(default=1, exclude_if=lambda v: v == 1)
     version: str = ""
     requires_hermes: str = ""
     playbooks: list[PlaybookDecl] = Field(default_factory=list)
@@ -187,6 +195,8 @@ class AgentPackage(_MarketFields):
 
 
 class AgentCatalogEntry(_MarketFields):
+    # Empty only on a card that needs a newer Hermes. entry_from_mapping requires one otherwise.
+    toolsets: list[str] = Field(default_factory=list)
     maintainer: Text
     tier: str
     category: str
@@ -198,6 +208,16 @@ class AgentCatalogEntry(_MarketFields):
     image: str = ""
     docs_url: str = ""
     pack: str = ""
+    _newer: bool = PrivateAttr(default=False)
+
+    @property
+    def needs_newer_hermes(self) -> bool:
+        """Only the card was read: this Hermes cannot read what the agent needs."""
+        return self._newer or newer_format(self.manifest_version)
+
+    def require_supported(self) -> None:
+        if self.needs_newer_hermes:
+            raise profile_distribution.NewerHermesRequired()
 
     @property
     def first_party(self) -> bool:
@@ -280,6 +300,21 @@ def _reviewed_plugins(
         return []
     if len({p.name for p in plugins}) != len(plugins):
         raise ValueError("Duplicate plugin declaration")
+    if any(p.unsupported for p in plugins):
+        # An entry this Hermes cannot fully read is never looked up.
+        known = iter(
+            _reviewed_plugins(
+                [p for p in plugins if not p.unsupported],
+                live=live,
+                keep_unknown=keep_unknown,
+            )
+        )
+        return [
+            p.model_copy(update={"title": p.name, "description": ""})
+            if p.unsupported
+            else next(known)
+            for p in plugins
+        ]
     removed = (
         plugin_catalog.resolved_removed_entries()
         if live
@@ -339,10 +374,87 @@ def _routine_preview(job: RoutineDecl) -> dict[str, str]:
     return job.model_dump(include={"id", "name", "schedule", "description", "deliver"})
 
 
-def entry_from_mapping(data: Any, label: str = "entry") -> AgentCatalogEntry | None:
-    """A bad card should not make the rest of the catalog unavailable."""
+# All that is read from a listing only a newer Hermes can add.
+_CARD_FIELDS = (
+    *("name", "title", "description", "maintainer", "tier", "category"),
+    *("version", "repo", "sha", "subdir", "tags", "image"),
+)
+_LISTING_GROUPS = {
+    "connectors": ConnectorDecl.model_fields,
+    "mcp_servers": McpServerDecl.model_fields,
+    "env_requires": EnvDecl.model_fields,
+    "routines": RoutineDecl.model_fields,
+}
+
+
+def _card(data: dict[str, Any], version: int) -> AgentCatalogEntry:
+    card = {k: data[k] for k in _CARD_FIELDS if k in data}
+    if data.get("bundled") is True:
+        card["bundled"] = True  # A hosted bundle has no pin. require_supported bars Add.
+    entry = AgentCatalogEntry.model_validate({**card, "manifest_version": version})
+    entry._newer = True
+    return entry
+
+
+def _withheld(toolsets: list[str]) -> set[str]:
+    """Toolsets this Hermes has but no agent may list."""
+    return set(toolsets) & (TOOLSETS.keys() | UNLISTED_TOOLSETS) - ALLOWED_AGENT_TOOLSETS
+
+
+def _check_toolsets(toolsets: list[str], found: UnknownFields) -> None:
+    """A toolset this Hermes has never heard of may come with a newer one."""
+    unknown = set(toolsets) - ALLOWED_AGENT_TOOLSETS
+    if unknown and not found.strict and not _withheld(toolsets):
+        found.newer = True
+
+
+def _listing(data: Any, found: UnknownFields) -> AgentCatalogEntry:
+    if not isinstance(data, dict):
+        return AgentCatalogEntry.model_validate(data)
+    version = manifest_version(data)
+    if not found.strict:
+        data = {k: v for k, v in data.items() if k != "manifestVersion"}
+    if newer_format(version):
+        if found.strict:
+            raise profile_distribution.NewerHermesRequired()
+        return _card(data, version)
+    names = AgentCatalogEntry.model_fields
+    found.split(
+        data, names if found.strict else {*names, *map(to_camel, names)}, "listing"
+    )
+    data = dict(data)
+    groups = {**_LISTING_GROUPS, "plugins": PluginDecl.model_fields}
+    if found.strict:
+        groups |= {
+            "playbooks": PlaybookDecl.model_fields,
+            "starters": Starter.__annotations__,
+        }
+    for group, known in groups.items():
+        for key in {group, to_camel(group)} & data.keys():
+            data[key] = (
+                found.plugins(data[key], known)
+                if group == "plugins"
+                else found.refuse(data[key], known, group)
+            )
+    entry = AgentCatalogEntry.model_validate(data)
+    if not entry.toolsets:
+        raise ValueError("A listing needs toolsets")
+    _check_toolsets(entry.toolsets, found)
+    found.mark(entry.plugins)
+    return entry
+
+
+def entry_from_mapping(
+    data: Any, label: str = "entry", *, strict: bool = False, newer: bool = False
+) -> AgentCatalogEntry | None:
+    """A bad card should not make the rest of the catalog unavailable. One that is fine apart from
+    what only a newer Hermes knows keeps its basic card.
+
+    ``strict`` is for authors: an unknown field or a newer format raises and says which.
+    ``newer`` says the package behind the listing already turned out to need a newer Hermes."""
+    found = UnknownFields(strict, newer)
     try:
-        entry = AgentCatalogEntry.model_validate(data)
+        entry = _listing(data, found)
         if entry.plugins:
             entry = entry.model_copy(
                 update={"plugins": _reviewed_plugins(entry.plugins, keep_unknown=True)}
@@ -350,7 +462,13 @@ def entry_from_mapping(data: Any, label: str = "entry") -> AgentCatalogEntry | N
         if any(job.prompt for job in entry.routines):
             routines = [job.model_copy(update={"prompt": ""}) for job in entry.routines]
             entry = entry.model_copy(update={"routines": routines})
-    except (OSError, ValueError):
+        if found.newer:
+            if _withheld(entry.toolsets):
+                raise ValueError("A listed toolset is not for agents")
+            entry = _card(data, entry.manifest_version)
+    except (UnknownField, profile_distribution.NewerHermesRequired):
+        raise
+    except (OSError, ValueError, RecursionError):
         logger.warning("Agent catalog: invalid %s", label)
         return None
     if (
@@ -572,11 +690,13 @@ def _soul(root: Path) -> str:
     return soul
 
 
-def _by_id(rows: Any, fields: set[str]) -> dict[str, dict[str, Any]]:
+def _by_id(
+    rows: Any, fields: set[str], found: UnknownFields
+) -> dict[str, dict[str, Any]]:
     if not isinstance(rows, list):
         raise ValueError("Expected a list of routines")
     result = {}
-    for row in rows:
+    for row in found.refuse(rows, fields, "routines"):
         if (
             not isinstance(row, dict)
             or row.keys() - fields
@@ -589,9 +709,18 @@ def _by_id(rows: Any, fields: set[str]) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _schedule_text(job: dict[str, Any]) -> str:
+_SCHEDULE_FIELDS = {
+    "cron": {"kind", "expr", "display"},
+    "interval": {"kind", "minutes", "display"},
+}
+
+
+def _schedule_text(job: dict[str, Any], found: UnknownFields) -> str:
     schedule = job.get("schedule")
     if isinstance(schedule, dict):
+        kind = schedule.get("kind")
+        if isinstance(kind, str) and kind in _SCHEDULE_FIELDS:
+            (schedule,) = found.refuse([schedule], _SCHEDULE_FIELDS[kind], "routines")
         minutes = schedule.get("minutes")
         if schedule.get("kind") == "cron" and not schedule.keys() - {
             "kind",
@@ -628,7 +757,7 @@ def _schedule_text(job: dict[str, Any]) -> str:
     return value
 
 
-def _market_routines(root: Path, summaries: Any) -> list[Routine]:
+def _market_routines(root: Path, summaries: Any, found: UnknownFields) -> list[Routine]:
     # load_jobs() repairs stores on disk. Review is a read-only join, never an import.
     path = _inside(root, "cron/jobs.json")
     store = (
@@ -638,10 +767,11 @@ def _market_routines(root: Path, summaries: Any) -> list[Routine]:
     )
     if not isinstance(store, dict) or set(store) != {"jobs"}:
         raise ValueError("Invalid Marketplace routine store")
-    previews = _by_id(summaries, {"id", "description"})
+    previews = _by_id(summaries, {"id", "description"}, found)
     jobs = _by_id(
         store.get("jobs"),
         {"id", "name", "prompt", "deliver", "schedule", "schedule_display", "skills"},
+        found,
     )
     if jobs.keys() != previews.keys():
         raise ValueError("Marketplace routines must match the job store by id")
@@ -657,7 +787,11 @@ def _market_routines(root: Path, summaries: Any) -> list[Routine]:
             raise ValueError("Invalid routine description or delivery")
         routines.append(
             Routine.model_validate(
-                {**job, "schedule": _schedule_text(job), "description": description}
+                {
+                    **job,
+                    "schedule": _schedule_text(job, found),
+                    "description": description,
+                }
             )
         )
     return routines
@@ -694,14 +828,21 @@ def _market_playbooks(root: Path, market: dict[str, Any]) -> list[PlaybookDecl]:
     ]
 
 
-def _distribution_package(root: Path) -> AgentPackage:
+def _distribution_package(
+    root: Path, *, strict: bool = False, installing: bool = False, partial: bool = False
+) -> AgentPackage:
+    """``partial`` leaves out what only a newer Hermes reads, to check the rest. Never to install."""
     if _inside(root, "agent.yaml").exists() or _inside(root, "plugins").exists():
         raise ValueError(
             "An agent distribution cannot include agent.yaml or vendored plugins"
         )
     try:
         profile_distribution._reject_distribution_symlinks(root)
-        manifest = profile_distribution.read_manifest(root, catalog=True)
+        manifest = profile_distribution.read_manifest(
+            root, catalog=True, strict=strict, installing=installing, installed=partial
+        )
+    except profile_distribution.NewerHermesRequired:
+        raise
     except profile_distribution.DistributionError:
         raise ValueError(
             "Invalid agent distribution or symlink in its contents"
@@ -716,26 +857,35 @@ def _distribution_package(root: Path) -> AgentPackage:
     ):
         raise ValueError("Catalog packages cannot set installation paths or provenance")
     data = manifest.to_dict()
-    market = data["marketplace"]
+    # Only known fields: an unknown one must not fill in a field of the package.
+    market = manifest.marketplace.model_dump(exclude_unset=True)
+    found = UnknownFields(strict)
     package = AgentPackage.model_validate(
         {
             **market,
+            "manifest_version": manifest.manifest_version,
             "name": manifest.name,
             "version": manifest.version,
             "description": manifest.description,
             "requires_hermes": manifest.hermes_requires,
             "env_requires": data.get("env_requires", []),
-            "plugins": data.get("plugins", []),
+            "plugins": [p.model_dump() for p in manifest.plugins],
             "mcp_servers": data.get("mcp_servers", []),
             "connectors": data.get("connectors", []),
             "soul": _soul(root),
             "playbooks": _market_playbooks(root, market),
-            "routines": _market_routines(root, market.get("routines", [])),
+            "routines": _market_routines(root, market.get("routines", []), found),
         }
     )
     skills = {book.name for book in package.playbooks}
     if any(not set(job.skills) <= skills for job in package.routines):
         raise ValueError("Routine uses an undeclared playbook")
+    for plugin, declared in zip(package.plugins, manifest.plugins):
+        plugin._extra, plugin._unsupported = declared.extra, declared.unsupported
+    if installing:
+        _check_toolsets(package.toolsets, found)
+    if not partial:
+        found.settle()
     return package
 
 
@@ -744,9 +894,7 @@ def _review(package: AgentPackage | AgentCatalogEntry) -> dict[str, Any]:
     data = package.model_dump(
         include={*_MarketFields.model_fields, "category"} - {"plugins"}
     )
-    data["plugins"] = [
-        p.model_dump(include={"name", "ref", "required"}) for p in package.plugins
-    ]
+    data["plugins"] = [reviewed_plugin(p) for p in package.plugins]
     data["routines"] = [_routine_preview(job) for job in package.routines]
     return data
 
@@ -767,13 +915,30 @@ def _listed_entry(
             # local package installs, or resurrect an invalid distribution.
             if hosted:
                 return None
-            review = _review(_distribution_package(root))
             mirrored = {"name", "version", "title", "category", "description", "tags"}
-            if data.keys() - mirrored - {"maintainer", "tier", "bundled"} or any(
+            listed = manifest_version(data)
+            thin = {*mirrored, "maintainer", "tier", "bundled", "manifest_version"}
+            if data.keys() - thin and not newer_format(listed):
+                raise ValueError("Bundled agent does not match its catalog listing")
+            newer = False
+            try:
+                package = _distribution_package(root)
+            except profile_distribution.NewerHermesRequired:
+                version = manifest_version(_manifest_data(path))
+                if newer_format(version):
+                    # Only the number of a newer package can be read, so its listing is the card.
+                    return entry_from_mapping({**data, "manifest_version": version}, label)
+                newer, package = True, _distribution_package(root, partial=True)
+            review = _review(package)
+            review["plugins"] = [
+                {**p.model_dump(include={"name", "ref", "required"}), **p.extra}
+                for p in package.plugins
+            ]
+            if newer_format(listed) or any(
                 data.get(key, []) != review[key] for key in mirrored
             ):
                 raise ValueError("Bundled agent does not match its catalog listing")
-            data = {**data, **review}
+            return entry_from_mapping({**data, **review}, label, newer=newer)
     except (OSError, ValueError, RecursionError):
         logger.warning("Agent catalog: invalid bundled distribution in %s", label)
         return None
@@ -782,6 +947,8 @@ def _listed_entry(
 
 def _legacy_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
     data = _manifest_data(_inside(root, "agent.yaml"))
+    for key in ("manifest_version", "manifestVersion"):
+        data.pop(key, None)  # The legacy format has no format number.
     package = AgentPackage.model_validate(
         {
             "version": entry.version,
@@ -835,7 +1002,7 @@ def _verify_distribution(
 
 
 def read_market_package(
-    root: Path, entry: AgentCatalogEntry, *, live: bool = True
+    root: Path, entry: AgentCatalogEntry, *, live: bool = True, strict: bool = False
 ) -> AgentPackage:
     """Check already-staged, pinned content against the review without executing or installing it.
 
@@ -845,9 +1012,10 @@ def read_market_package(
     path = _inside(root, profile_distribution.MANIFEST_FILENAME)
     if not _valid_source(entry):
         raise ValueError("Invalid catalog source")
+    entry.require_supported()
     try:
         if path.exists():
-            package = _distribution_package(root)
+            package = _distribution_package(root, strict=strict, installing=not strict)
             _verify_distribution(root, package, entry)
             package = package.model_copy(
                 update={"plugins": _reviewed_plugins(package.plugins, live=live)}
@@ -905,19 +1073,25 @@ def _bundled_preview(entry: AgentCatalogEntry) -> AgentCatalogEntry:
     if "playbooks" not in entry.model_fields_set:
         data["playbooks"] = _bundled_playbooks(root)
     preview = AgentCatalogEntry.model_validate(data)
+    # The dump leaves out which plugin entries are unsupported, so keep the listing's own.
+    plugins = (entry if "plugins" in entry.model_fields_set else preview).plugins
     return preview.model_copy(
-        update={"plugins": _reviewed_plugins(preview.plugins, keep_unknown=True)}
+        update={"plugins": _reviewed_plugins(plugins, keep_unknown=True)}
     )
 
 
-def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
+def catalog_entries_payload(
+    *, live: bool = True, unsupported: dict[str, set[str] | None] | None = None
+) -> list[dict[str, Any]]:
+    """``unsupported`` collects, per agent, the plugins whose entry this Hermes cannot read,
+    or None when only a newer Hermes can add the agent."""
     entries, removed = load_catalog(live=live)
     featured = _featured()
     cards = []
     for entry in entries.values():
         if _matching(removed, entry.name, entry.repo):
             continue
-        if entry.bundled:
+        if entry.bundled and not entry.needs_newer_hermes:
             try:
                 entry = _bundled_preview(entry)
             except (OSError, ValueError):
@@ -927,8 +1101,17 @@ def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
         # Routine prompts belong to the installation, not the preview. What a server runs, connects
         # to and is sent belongs here, in the published feed's shape: people read it before Add.
         card = entry.model_dump(
-            by_alias=True, exclude={"mcp_servers", "routines", "plugins"}
+            by_alias=True,
+            exclude={"mcp_servers", "routines", "plugins", "manifest_version"},
         )
+        if entry.manifest_version != 1:
+            card["manifest_version"] = entry.manifest_version
+        if unsupported is not None:
+            unsupported[entry.name] = (
+                None
+                if entry.needs_newer_hermes
+                else {p.name for p in entry.plugins if p.unsupported}
+            )
         # Setup resolves the commit. An older Desktop refuses a preview whose ref differs from it.
         card["plugins"] = [p.model_dump(exclude={"ref"}) for p in entry.plugins]
         card["mcpServers"] = [

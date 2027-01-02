@@ -148,8 +148,8 @@ function reportMatches(
     (!owner || (isAppPackOwner(owner) && report.profile === owner.profile)) &&
     report.name === item.name &&
     report.required === item.required &&
-    // A recalled or unlisted plugin has no commit to report. An unverified row stays unknown.
-    (item.ref ? COMMIT_SHA_RE.test(item.ref) : report.status === 'recalled' || report.status === 'not_found') &&
+    // A recalled, unlisted or unsupported plugin has no commit to report. An unverified row stays unknown.
+    (item.ref ? COMMIT_SHA_RE.test(item.ref) : ['recalled', 'not_found', 'incompatible'].includes(report.status)) &&
     report.ref === item.ref
   )
 }

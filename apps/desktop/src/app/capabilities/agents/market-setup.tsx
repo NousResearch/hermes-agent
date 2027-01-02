@@ -32,7 +32,7 @@ import { useAppPackCopy } from './app-pack-copy'
 import { withDesktopState } from './app-pack-dependencies'
 import { isAppPackOwner } from './app-pack-install'
 import type { AgentRecipe } from './catalog'
-import { missingRoute, needsNewerHermes, readableVersion, unanswered } from './gateway-support'
+import { missingRoute, needsNewerHermes, newerHermesDetail, readableVersion, unanswered } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { saveMarketSkip } from './market-setup-choices'
 import {
@@ -127,14 +127,14 @@ function useDecisions(owner: AppPackOwner | null, id: string, items: AppPackDepe
 
 /** Whether only a newer Hermes on that machine helps. Trying again cannot. */
 function useOutdated(
-  { id, bundled, requiresHermes }: AgentRecipe,
+  { id, bundled, requiresHermes, newerFormat }: AgentRecipe,
   market: Market,
   route: Market['setupRoute'],
   installed: boolean,
   noSetupRoute: boolean,
   active: boolean
 ) {
-  // The gateway checks this too, but answers with the same error as for a broken package.
+  // The gateway checks this too, but an older one answers with the same error as for a broken package.
   const hermes = useQuery({
     queryKey: ['market-hermes', route?.connectionId],
     queryFn: async () => (await getStatus(route)).version,
@@ -149,7 +149,7 @@ function useOutdated(
     return { outdated: true, refusesMinimum }
   }
   const unknownHere = bundled && market.entries?.some(row => row.name === id) === false
-  const outdated = !installed && (unknownHere || needsNewerHermes(requiresHermes, hermes.data))
+  const outdated = !installed && (Boolean(newerFormat) || unknownHere || needsNewerHermes(requiresHermes, hermes.data))
   return { outdated, refusesMinimum }
 }
 
@@ -180,7 +180,7 @@ export function useMarketSetup(
   const owner = source && profile ? { ...source, profile } : null
   const route = owner ?? source
   const enabled = Boolean(
-    active && route && (!owner || isAppPackOwner(owner)) && !market.receiptsPending && !market.error
+    active && route && (owner ? isAppPackOwner(owner) : !recipe.newerFormat) && !market.receiptsPending && !market.error
   )
   const key = [route?.connectionId, profile, source?.profile, id, version, sha]
   // The normal setup GET is stateless. Carry a pending restart or uncertain
@@ -250,6 +250,7 @@ export function useMarketSetup(
   function reviewUpdate() {
     const update =
       owner &&
+      !recipe.newerFormat &&
       data?.update &&
       data.update.installed_version === data.version &&
       data.update.token &&
@@ -522,8 +523,22 @@ export function useMarketSetup(
     }
   }
 
+  /** Why this copy's update is held back for a newer Hermes. */
+  function heldUpdate() {
+    if (!owner || !data) {
+      return undefined
+    }
+    if (typeof data.update_error === 'string' && data.update_error) {
+      return data.update_error
+    }
+    return recipe.newerFormat && version !== data.version ? copy.outdated : undefined
+  }
+
   return {
     ...describeCopy(),
+    heldUpdate: heldUpdate(),
+    /** The machine's own reason when only a newer Hermes there can add this agent. */
+    newerHermes: !owner && query.isError ? newerHermesDetail(query.error) : undefined,
     managed,
     pack,
     /** Permissions this machine can only grant from its command line. */

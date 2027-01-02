@@ -87,7 +87,9 @@ class _Channels:
         return self.sid
 
     def focus_page(self, origin, accept=None):
-        return {"ok": True, "url": origin + "/login", "session_id": self.sid}
+        # a real focus_page reports the focused tab's URL, also for origin "" (any site)
+        origin = origin if isinstance(origin, str) else origin[0]
+        return {"ok": True, "url": (origin or "https://example.com") + "/login", "session_id": self.sid}
 
     def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
         self.on_cdp.append((expression, session_id))
@@ -118,7 +120,7 @@ def _run(action: str, channels: _Channels, *, flip_at: str, tmp_path) -> dict:
     from tools import browser_vault_tool
 
     store = VaultStore(base_dir=tmp_path / "vault")
-    check_name = "_bound_page_origin" if action == "fill" else "_current_page_check"
+    check_name = "_bound_page_origin" if action == "fill" else "_focused_page"
     real_check = getattr(browser_vault_tool, check_name)
 
     def check(*args, **kwargs):
@@ -211,6 +213,7 @@ def test_an_origin_read_while_the_supervisor_has_no_session_is_no_check(tmp_path
     reachable = iter([channels, channels, channels, None])
 
     with ExitStack() as stack:
+        stack.enter_context(patch.object(browser_vault_tool, "_FOCUS_RETRY_S", 0.0))
         stack.enter_context(patch.object(browser_vault_tool, "_page_backend", return_value=None))
         stack.enter_context(patch.object(browser_vault_tool, "_ensure_supervisor",
                                          side_effect=lambda t: next(reachable, channels)))

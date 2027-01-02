@@ -50,8 +50,10 @@ class _FakePage:
     def __init__(self, href: str, controls: list[dict]):
         self.href, self.controls, self.writes = href, controls, []
 
-    def focus_page(self, origin: str, accept=None) -> dict:
-        return {"ok": bool(origin) and normalize_origin(self.href) == origin, "url": self.href, "session_id": "S1"}
+    def focus_page(self, origin, accept=None) -> dict:
+        wanted = (origin,) if isinstance(origin, str) else tuple(origin)
+        on_tab = self.href.startswith(("http://", "https://")) and ("" in wanted or normalize_origin(self.href) in wanted)
+        return {"ok": on_tab, "url": self.href, "session_id": "S1"}
 
     def current_page_session(self) -> str:
         return "S1"
@@ -95,8 +97,10 @@ def vault(tmp_path):
     backend = _RecordingBackend()
     asked: list[str] = []
     unlock_mod.set_code_prompt_callback(lambda site, hint: asked.append(site) or "000000")
+    from tools import browser_vault_tool
     try:
-        with patch("agent.vault_store.get_vault_store", return_value=store), \
+        with patch.object(browser_vault_tool, "_FOCUS_RETRY_S", 0.0), \
+             patch("agent.vault_store.get_vault_store", return_value=store), \
              patch("agent.vault_backends.backend_for_handle", return_value=backend), \
              patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):
             yield store, backend, asked
@@ -121,7 +125,7 @@ def _login(store, origin="https://bank.example", otp=True):
 
 def _refused_before_resolution(out: dict, backend: _RecordingBackend, page: _FakePage):
     assert out["success"] is False
-    assert out["error_type"] == "origin_mismatch"
+    assert out["error_type"] == "focus_failed"  # no tab on the saved origin (no current-page fallback)
     assert backend.resolved == []
     assert page.writes == []
 

@@ -94,6 +94,12 @@ def test_gemini_helium_gets_gemini_4_timeout_floor():
         assert floor(slug) is None, slug
 
 
+def test_grok_47_gets_the_same_floor_as_46():
+    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor
+
+    assert floor("x-ai/grok-4.7-latest") == floor("grok-4.6") is not None
+
+
 # ── integration: _resolved_api_call_stale_timeout_base ─────────────────────
 
 

@@ -602,6 +602,91 @@ def _novita_pricing_scope() -> str:
     return (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
 
 
+_SAYGM_DEFAULT_BASE = "https://api.saygm.com/v1"
+
+
+def _saygm_config_entry() -> dict[str, Any]:
+    """The user's SayGM custom entry (v12+ ``providers.saygm`` or a legacy ``custom_providers``
+    row), so pricing reads the same server the chat transport is wired to."""
+    from hermes_cli.config_providers import get_compatible_custom_providers
+
+    try:
+        for entry in get_compatible_custom_providers():
+            name = str(entry.get("name") or entry.get("slug") or "").strip().lower()
+            base = str(entry.get("base_url") or "").strip().lower()
+            if name == "saygm" or "api.saygm.com" in base:
+                return entry
+    except Exception:
+        pass
+    return {}
+
+
+def _saygm_pricing_scope() -> str:
+    """SayGM's bare origin (no ``/v1``) — the endpoint/cache identity for its pricing."""
+    base_url = (_saygm_config_entry().get("base_url") or "").strip() or _SAYGM_DEFAULT_BASE
+    return _strip_v1(base_url.rstrip("/"))
+
+
+def _fetch_saygm_pricing(timeout: float = 8.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
+    """SayGM ``{base}/v1/models`` pricing. SayGM is a sealed gateway publishing its own rate
+    format — ``pricing.dimensions.*_per_mtok_ndollars``, nanodollars per million tokens
+    (1 ndollar = 1e-9 USD; e.g. ``8_000_000_000`` → $8/MTok) — which the OpenRouter-shaped
+    reader cannot parse. Converted here to the per-token ``prompt``/``completion``/
+    ``input_cache_read`` strings the picker expects. Rows without a usable input/output pair
+    are skipped rather than shown with a fabricated rate; a missing key or failed read caches
+    empty like the other providers."""
+    from hermes_cli.version_info import hermes_user_agent
+
+    cache_key = _saygm_pricing_scope()
+    if not cache_key:
+        return {}
+    if not force_refresh:
+        cached = _cached_catalog(cache_key)
+        if cached is not None:
+            return cached
+
+    key_env = str(_saygm_config_entry().get("key_env") or "").strip()
+    api_key = _scoped_env(key_env) if key_env else ""
+    if not api_key:
+        return _cache_catalog(cache_key, {})
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": hermes_user_agent(),
+        "Authorization": f"Bearer {api_key}",
+    }
+    payload = _get_json(cache_key + "/v1/models", headers, timeout)
+    if payload is None:
+        return _cache_catalog(cache_key, {})
+
+    result: dict[str, dict[str, str]] = {}
+    for item in _catalog_items(payload):
+        mid, pricing = item.get("id"), item.get("pricing")
+        if not mid or not isinstance(pricing, dict):
+            continue
+        dims = pricing.get("dimensions") if isinstance(pricing.get("dimensions"), dict) else {}
+        # ndollars/MTok → $/MTok (÷1e9) → per-token string (_per_token ÷1e6).
+        prompt_mtok = _price_float(dims.get("input_per_mtok_ndollars"), positive=False)
+        completion_mtok = _price_float(dims.get("output_per_mtok_ndollars"), positive=False)
+        if prompt_mtok is None or completion_mtok is None:
+            continue
+        entry = {
+            "prompt": _per_token(prompt_mtok / 1e9),
+            "completion": _per_token(completion_mtok / 1e9),
+        }
+        cache_read = _price_float(dims.get("cache_read_per_mtok_ndollars"), positive=False)
+        if cache_read:
+            entry["input_cache_read"] = _per_token(cache_read / 1e9)
+        result[str(mid)] = entry
+
+    return _cache_catalog(cache_key, result)
+
+
+def _fetch_saygm_pricing_for_provider(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    _remember_provider_cache_key("saygm", _saygm_pricing_scope())
+    return _fetch_saygm_pricing(force_refresh=force_refresh)
+
+
 def get_cached_nous_inference_base_url() -> str:
     """The profile's persisted Nous endpoint (bare origin, no ``/v1``) without refreshing auth."""
     try:
@@ -623,6 +708,7 @@ _STATIC_PRICING_SCOPES = {
     "novita": _novita_pricing_scope,
     "kilocode": _kilo_pricing_scope,
     "fireworks": lambda: _FIREWORKS_PRICING_KEY,
+    "saygm": _saygm_pricing_scope,
 }
 
 
@@ -645,6 +731,11 @@ def resolve_pricing_provider(provider: str, *, base_url: str = "") -> str:
         from providers import get_provider_profile
         from utils import base_url_host_matches, base_url_hostname
 
+        if base_url_hostname(base_url) == "api.saygm.com":
+            # SayGM's sealed gateway publishes its own ndollars-per-MTok rate format rather than
+            # the OpenRouter catalog shape the generic custom-entry trust path below expects;
+            # recognizing the official host directly lets the picker fill from the saygm fetcher.
+            return "saygm"
         inferred = _infer_provider_from_url(base_url)
         profile = get_provider_profile(inferred) if inferred else None
     except Exception:
@@ -702,7 +793,7 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
         # anonymous fetch filled, nor a rotated-away key's catalog.
         return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("ai-gateway", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "fireworks", "saygm"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     return (_cached_catalog(cache_key) or {}) if cache_key else {}
 
@@ -711,7 +802,7 @@ def get_pricing_for_provider(
     provider: str, *, base_url: str = "", force_refresh: bool = False, cached_only: bool = False
 ) -> dict[str, dict[str, str]]:
     """Return live pricing for providers that support it (openrouter, nous, ai-gateway, novita,
-    deepinfra, fireworks, kilocode); ``{}`` for everything else. ``cached_only`` never starts
+    deepinfra, fireworks, kilocode, saygm); ``{}`` for everything else. ``cached_only`` never starts
     provider I/O: normal picker opens use it so cold endpoints cannot hold the response path,
     while a background prewarm fills the same caches for later opens."""
     normalized = resolve_pricing_provider(provider, base_url=base_url)
@@ -814,4 +905,5 @@ _PRICING_FETCHERS = {
     "fireworks": _fetch_fireworks_pricing_for_provider,
     "kilocode": _fetch_kilocode_pricing_for_provider,
     "nous": _fetch_nous_pricing_for_provider,
+    "saygm": _fetch_saygm_pricing_for_provider,
 }

@@ -1,0 +1,26 @@
+name: textmine-document-ai
+title: TextMine Document AI
+repo: "https://github.com/TXMLTD/textmine-document-ai-hermes"
+sha: "427adc7d8fb3df06f0e01afaade795c4dde0a8fe"
+version: "0.1.1"
+description: >-
+  Rank passages against a question, read pasted CSV without losing blank cells,
+  or create a 768-dimensional TextMine embedding. This hosted connector sends
+  only the supplied tool input to TextMine in Sweden Central over HTTPS.
+  Microsoft sign-in is required. Five free attempts per account per region
+  per UTC day are shared across clients, subject to regional capacity.
+  TextMine processes excerpts in memory and retains access metadata and
+  usage counts. No platform workspace access, payment tools or local runtime.
+  Sign in with hermes mcp login textmine-eu. No API key is required.
+  For separate paid API workflows, get a key at https://documents.textmine.com/credits
+maintainer: TXMLTD
+tier: community
+category: tools
+docs_url: https://documents.textmine.com/plugins
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

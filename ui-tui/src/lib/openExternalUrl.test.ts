@@ -46,13 +46,10 @@ describe('openCommand', () => {
     expect(openCommand('darwin')).toEqual({ command: 'open', args: [] })
   })
 
-  it('routes through explorer.exe on win32 — not cmd.exe — so URLs with & | ^ < > stay safe', () => {
-    // win32 must not route through cmd.exe — see comment in openCommand.
-    // Test pins the contract that we use explorer.exe (non-shell) so URLs
-    // with `&`/`|`/`^`/`<`/`>` aren't reparsed by cmd's tokenizer.
-    const cmd = openCommand('win32')
-    expect(cmd?.command).toBe('explorer.exe')
-    expect(cmd?.args).toEqual([])
+  it('uses the registered URL handler on win32, not explorer.exe or cmd.exe', () => {
+    // explorer.exe can open a Documents window for a URL with a query string
+    // (#172476), and cmd.exe reparses `&`/`|`/`^`. See comment in openCommand.
+    expect(openCommand('win32')).toEqual({ command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler'] })
   })
 
   it('falls back to xdg-open on linux/bsd', () => {
@@ -150,7 +147,7 @@ describe('openExternalUrl', () => {
     expect(calls[0]!.args[calls[0]!.args.length - 1]).toBe(hostile)
   })
 
-  it('on win32, a URL with & | ^ < > is forwarded as a single argv element via explorer.exe', () => {
+  it('on win32, a URL with & | ^ < > is forwarded as a single argv element via rundll32', () => {
     const { spawn, calls } = mockSpawn()
 
     // Plain http URL with & in query (very common, e.g. analytics params)
@@ -163,10 +160,11 @@ describe('openExternalUrl', () => {
 
     expect(openExternalUrl(meta, { spawn, platform: () => 'win32' })).toBe(true)
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.command).toBe('explorer.exe')
+    expect(calls[0]!.command).toBe('rundll32.exe')
     // The URL must arrive as exactly one argv element — not split on &/|/^/etc.
-    const forwarded = calls[0]!.args[0]!
-    expect(calls[0]!.args).toHaveLength(1)
+    expect(calls[0]!.args).toHaveLength(2)
+    expect(calls[0]!.args[0]).toBe('url.dll,FileProtocolHandler')
+    const forwarded = calls[0]!.args[1]!
     expect(forwarded).toContain('a=1&b=2')
     expect(forwarded).toContain('|c^d')
   })
@@ -176,7 +174,7 @@ describe('openExternalUrl', () => {
     const url = 'https://example.com/search?q=foo&page=2&utm_source=hermes'
 
     openExternalUrl(url, { spawn, platform: () => 'win32' })
-    expect(calls[0]!.args).toEqual([url])
+    expect(calls[0]!.args).toEqual(['url.dll,FileProtocolHandler', url])
   })
 
   it('returns false on synchronous spawn failure', () => {
@@ -188,7 +186,7 @@ describe('openExternalUrl', () => {
   })
 
   it('does not crash the host when the spawned process emits an async error', () => {
-    // Real-world case: `xdg-open` / `explorer.exe` missing on PATH. spawn()
+    // Real-world case: `xdg-open` / `rundll32.exe` missing on PATH. spawn()
     // returns a ChildProcess synchronously, then emits 'error' once the
     // exec actually fails. Without a registered 'error' listener, Node
     // re-throws the event as an uncaught exception → TUI dies. We attach

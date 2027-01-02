@@ -429,6 +429,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
                 # no eviction.
                 return {'session_id': ref.session_id, 'operation': operation, **prepared}
+    # For the reply only, never the stored receipt: the catalog's date can change.
+    retires_on = (prepared or {}).pop('retires_on', None)
     applied = False
     result = None
     async with commit_lock or nullcontext():
@@ -469,6 +471,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     logger.info('context compression done: session=%s target=%s revision=%s messages=%d in %.1fs',
                                 ref.session_id, result.get('target_session_id'), result.get('revision'),
                                 len((prepared or {}).get('messages') or ()), time.monotonic() - started)
+                if retires_on:
+                    result = {**result, 'retires_on': retires_on}
             finally:
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine

@@ -710,6 +710,8 @@
   "pickers.model.provider.warning",
   "pickers.model.reasoning.keepCurrent",
   "pickers.model.reasoning.none",
+  "pickers.model.retired",
+  "pickers.model.retires",
   "pickers.model.runHermesModelToConfigure",
   "pickers.pet.adopting",
   "pickers.pet.escCancelHint",

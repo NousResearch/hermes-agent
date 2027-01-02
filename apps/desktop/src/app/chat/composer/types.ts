@@ -42,6 +42,8 @@ export interface ChatBarState {
     contextWindow?: null | number
     /** Every id the current provider's endpoint lists: what tells `<model>/<account>` from `<vendor>/<model>`. */
     listedModels?: readonly string[]
+    /** The provider's published retirement day for this model (`YYYY-MM-DD`). */
+    retiresOn?: string
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

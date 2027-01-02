@@ -460,6 +460,7 @@ class ModelSwitchResult:
     # alone is also set by a built-in shortcut, an endpointless entry or a process provider's declared id (a plain pick).
     alias_endpoint_applied: bool = False
     local_pick_failed: str = ""  # the managed local server was picked; what failed: "model", "server", "other"
+    retires_on: Optional[str] = None  # the provider's published retirement day (``YYYY-MM-DD``), if any
 
 
 @dataclass(frozen=True)
@@ -1731,6 +1732,7 @@ def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Opti
 
 def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     """COMMON PATH part 3: final api_mode / base_url shaping, metadata, warnings."""
+    from hermes_cli.catalog_retirement import known_retirement_day
     from hermes_cli.runtime_provider_custom import persisted_provider_id
     provider_changed = st.provider_changed
     st.target_provider = persisted_provider_id(st.target_provider, st.user_providers, st.base_url)
@@ -1771,7 +1773,8 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
         runtime_capabilities={
             k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
-        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
+        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied,
+        retires_on=known_retirement_day(st.new_model, st.base_url))
 
 
 def switch_model(

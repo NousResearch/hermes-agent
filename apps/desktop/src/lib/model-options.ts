@@ -1,4 +1,4 @@
-import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+import { type ModelCapabilities, type ModelOptionProvider, type ModelOptionsResult, retirementDay } from '@hermes/shared'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway, type ProfileScope } from '@/hermes'
@@ -85,6 +85,18 @@ export function currentModelCapabilities(
   model: string
 ): ModelCapabilities | undefined {
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
+}
+
+/** The provider's published retirement day (`YYYY-MM-DD`) for the current pick, if its catalog gives one.
+ *  A `…-900k` pick is the same upstream model as its base id. */
+export function currentModelRetiresOn(
+  options: ModelOptionsResult | null | undefined,
+  provider: string,
+  model: string
+): string | undefined {
+  const row = findCatalogProvider(options?.providers ?? [], provider)
+
+  return retirementDay(row, model) ?? retirementDay(row, contextPickBase(model) ?? '')
 }
 
 /** `currentModelCapabilities` from the owner's cached `model.options` catalog — this session's query,

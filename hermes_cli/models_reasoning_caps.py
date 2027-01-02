@@ -144,6 +144,8 @@ def _seed_reasoning_caps(url: str, items: Any) -> Optional[Caps]:
     """
     if not isinstance(items, list):
         return None
+    from hermes_cli.catalog_retirement import note_catalog
+    note_catalog(url, items)
     caps_by_id: Caps = {}
     for item in items:
         mid = str(item.get("id") or "").strip() if isinstance(item, dict) else ""

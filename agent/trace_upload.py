@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_cli.timefmt import coerce_epoch
 from hermes_platform.resolver.git import inspect_git
 from session_rules.session_files import session_file_stem
 
@@ -45,8 +46,8 @@ class TraceRedactionError(RuntimeError):
 
 # --- Conversion: Hermes OpenAI-format messages -> Claude Code JSONL ---
 
-def _now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+def _iso_millis(value: datetime) -> str:
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _redact(text: Any, enabled: bool) -> Any:
@@ -148,10 +149,11 @@ _ROLE_RENDERERS: dict[Any, tuple[str, Any]] = {"assistant": ("assistant", _assis
 
 def build_trace_jsonl(messages: list[dict[str, Any]], *, session_id: str, model: str = "", cwd: str = "", redact: bool = True) -> str:
     """One JSONL line per non-system message: ``user``/``tool`` -> type user (tool results ride on user turns as
-    ``tool_result`` keyed by ``tool_call_id``), ``assistant`` -> text + ``tool_use`` blocks; turns link via ``parentUuid``."""
+    ``tool_result`` keyed by ``tool_call_id``), ``assistant`` -> text + ``tool_use`` blocks; turns link via ``parentUuid``.
+    Each turn keeps its recorded time, falling back to the export time if the timestamp is missing or invalid."""
     lines: list[str] = []
     parent: Optional[str] = None
-    base_ts = _now_iso()
+    exported_at = _iso_millis(datetime.now(UTC))
     git_branch = _git_branch(cwd)
     for msg in messages:
         role = msg.get("role")
@@ -159,10 +161,12 @@ def build_trace_jsonl(messages: list[dict[str, Any]], *, session_id: str, model:
             continue
         turn_uuid = str(uuid.uuid4())
         line_type, render = _ROLE_RENDERERS.get(role, ("user", _user_message))
+        ts = coerce_epoch(msg.get("timestamp"), session_id=session_id)
         entry = {  # key order is the wire order
             "parentUuid": parent, "isSidechain": False, "userType": "external", "cwd": cwd or os.getcwd(),
             "sessionId": session_id, "version": _HERMES_VERSION, "gitBranch": git_branch, "uuid": turn_uuid,
-            "timestamp": base_ts, "type": line_type, "message": render(msg, model, redact),
+            "timestamp": _iso_millis(datetime.fromtimestamp(ts, UTC)) if ts is not None else exported_at,
+            "type": line_type, "message": render(msg, model, redact),
         }
         lines.append(json.dumps(entry, ensure_ascii=False))
         parent = turn_uuid

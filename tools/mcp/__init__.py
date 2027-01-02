@@ -9,6 +9,7 @@ Modules:
 - ``connection`` / ``transport`` / ``handlers``: ``MCPServerTask``, lazy SDK v2 loader, stdio/HTTP/SSE bring-up, OSV check, tool registration & invocation.
 - ``structured_output``: tolerant ``outputSchema`` revalidation, so a result failing its own schema still serves its content.
 - ``files``: MCP file transfer extension, local paths in, saved paths out; the bytes skip the model.
+- ``input_rounds``: re-sends a call the server answered with a question or a file request.
 - ``schema`` / ``errors`` / ``elicitation`` / ``events`` / ``auth/``: schema/content codecs, error taxonomy & liveness, form elicitation & sampling, webhooks, OAuth 2.1.
 """
 

@@ -17,7 +17,7 @@ import pytest
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp import handlers
 from tools.mcp.elicitation import bound_form_asker
-from tools.mcp.handlers import _MAX_INPUT_REQUIRED_ROUNDS
+from tools.mcp.input_rounds import _MAX_INPUT_REQUIRED_ROUNDS
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.policy import RetrySafety
 from tools.registry import registry

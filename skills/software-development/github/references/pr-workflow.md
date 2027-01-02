@@ -136,6 +136,22 @@ The response JSON includes the PR `number` — save it for later commands.
 
 To create as a draft, add `"draft": true` to the JSON body.
 
+### Attach screenshots
+
+On GitHub.com and GitHub Enterprise Cloud, `gh` 2.99+ uploads screenshots directly to the PR. The links survive branch deletion. With an older CLI, drag the images into the PR description on GitHub.
+
+```bash
+# New PR with a before/after pair
+gh pr create --title "fix: keep the sign-in button visible on narrow screens" \
+  --body '![Before](./before.png) ![After](./after.png)' \
+  --attach ./before.png --attach ./after.png
+
+# Append a screenshot to an existing PR, keeping its description
+gh pr edit 123 --attach ./after.png
+```
+
+`gh` replaces matching local paths in the body with uploaded URLs and appends any unreferenced images. If only some uploads succeed, `gh pr create` can exit nonzero and still print a PR URL. Check that PR and use `gh pr edit` to add only the missing images.
+
 ## 4. Monitoring CI Status
 
 ### Check CI Status

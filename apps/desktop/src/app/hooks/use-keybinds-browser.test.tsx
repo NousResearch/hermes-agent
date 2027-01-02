@@ -110,6 +110,29 @@ it('dispatches the Alt defaults and remaps from text fields, leaving browser key
   expect(deps.startFreshSession).toHaveBeenCalledTimes(2)
 })
 
+it.each([
+  ['a phone', false],
+  ['a touch laptop', true]
+])('the New window chord on %s opens what that device can show', async (_device, mouse) => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    addEventListener: vi.fn(),
+    matches: query.includes('pointer: coarse') || (mouse && query.includes('any-pointer: fine')),
+    removeEventListener: vi.fn()
+  }))
+  const openWindow = vi.fn(async () => ({ ok: true }))
+  vi.stubGlobal('hermesDesktop', { openWindow })
+
+  try {
+    const { deps, press } = await mountKeybinds()
+
+    expect(press({ altKey: true, code: 'KeyN', ctrlKey: false, key: 'N', shiftKey: true }).defaultPrevented).toBe(true)
+    expect([deps.openNewSessionTab.mock.calls.length, openWindow.mock.calls.length]).toEqual(mouse ? [0, 1] : [1, 0])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('dispatches the macOS ⌃⌘ browser defaults, including ⌃⌘W over an interactive terminal', async () => {
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
   const { deps, press } = await mountKeybinds(true)

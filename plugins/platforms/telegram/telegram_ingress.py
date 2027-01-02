@@ -47,6 +47,12 @@ def contact_text(contact) -> str:
     return inert_references("\n".join(parts))
 
 
+def shared_contact_text(message) -> str | None:
+    """The card a replied-to message carries, or None: a reply ("call this person") names nobody without it."""
+    contact = getattr(message, "contact", None)
+    return contact_text(contact) if isinstance(getattr(contact, "phone_number", None), str) else None  # always set on a card
+
+
 class TelegramContactMixin:
     """``filters.CONTACT`` handler for ``TelegramAdapter``."""
 

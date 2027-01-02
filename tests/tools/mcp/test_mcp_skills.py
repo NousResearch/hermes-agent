@@ -285,12 +285,19 @@ def test_same_uri_on_different_servers_requires_separate_approval(connected, mon
             registry.deregister(name)
 
 
-def test_profile_cleanup_does_not_revoke_another_profiles_held_skills(connected, monkeypatch, tmp_path):
+def test_a_chat_closed_outside_its_profiles_scope_gives_up_its_skill_approvals(connected, monkeypatch, tmp_path):
+    """The Desktop close path runs in the launch profile's scope, also for a chat of another profile."""
+    from approval.gate import clear_session
+    _, consent = connected
     call(uri=URI)
     with monkeypatch.context() as scoped:
-        scoped.setenv("HERMES_HOME", str(tmp_path / "other-profile"))
-        loading.clear_session("skills-conversation")
-    assert loading._origins() == {"docs"}
+        scoped.setenv("HERMES_HOME", str(tmp_path / "launch-profile"))
+        clear_session("another-conversation")
+        assert consent.call_count == 1
+        clear_session("skills-conversation")
+    assert loading._origins() == set()
+    call(uri=URI)
+    assert consent.call_count == 2
 
 
 @pytest.mark.parametrize("resources,extensions,config,expected", [

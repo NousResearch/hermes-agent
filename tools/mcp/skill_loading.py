@@ -30,12 +30,12 @@ def _owner() -> tuple[str, str]:
 
 
 def clear_session(session_key: str) -> None:
-    owner = hermes_home_key(), session_key
+    """In every profile: closing a chat does not always run in the scope of the profile that owns it."""
     with _lock:
         for ledger in (_held, _latest):
-            for key in [k for k in ledger if k[:2] == owner]:
+            for key in [k for k in ledger if k[1] == session_key]:
                 del ledger[key]
-        _approved.difference_update({k for k in _approved if k[:2] == owner})
+        _approved.difference_update({k for k in _approved if k[1] == session_key})
 
 
 def _identity(server) -> str:

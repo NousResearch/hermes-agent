@@ -77,6 +77,11 @@ def reset_multiplex_context(token: Token) -> None:
     _MULTIPLEX_CONTEXT.reset(token)
 
 
+def is_process_multiplexing() -> bool:
+    """Whether the host itself has switched, independent of a routed task's temporary scope."""
+    return _MULTIPLEX_ACTIVE
+
+
 def is_multiplex_active() -> bool:
     """True in a multiplexing process, or for a task running under multiplex semantics."""
     return _MULTIPLEX_ACTIVE or _MULTIPLEX_CONTEXT.get()

@@ -76,9 +76,26 @@ def _doctor(binary: str) -> Optional[dict[str, Any]]:
     return {"ok": bool(data.get("ok")), "checks": checks}
 
 def _mac_permissions(binary: str, out: dict[str, Any]) -> None:
-    """Fold ``cua-driver permissions status --json`` booleans (+ ``source``) into ``out``."""
+    """Read grants from the running daemon or the bundled app, never the calling shell."""
+    from tools.computer_use import cua_backend_daemon as daemon  # health: allow PLC0415 -- imports CUA_DRIVER_BUNDLE_ID here
+
     try:
-        data = _json_out(binary, "permissions", "status", "--json", timeout=10)
+        # An older host could ignore --status-only and request grants. Its public CLI
+        # could also open a different CuaDriver.app from /Applications.
+        version = (out["version"] or "").removeprefix("cua-driver ")
+        app, socket = daemon.diagnostic_target(binary)
+        if (app or socket) and version not in daemon.PERMISSIONS_HOST_VALIDATED_VERSIONS:
+            out["error"] = ("CuaDriver.app version is unknown or unverified for read-only permission checks. "
+                            "Run `hermes computer-use install` to restore the pinned driver.")
+            return
+        if app:
+            data = daemon.run_bundled_permission_host(app, status_only=True, timeout=10)
+            source = data.get("source") if data else None
+            if not isinstance(source, dict) or source.get("attribution") != "driver-daemon":
+                out["error"] = "CuaDriver.app did not report its own permission status"
+                return
+        else:
+            data = _json_out(binary, "permissions", "status", "--json", timeout=10)
     except subprocess.TimeoutExpired:
         out["error"] = "cua-driver permissions status timed out"
     except Exception as exc:  # spawn failure or malformed JSON
@@ -88,6 +105,8 @@ def _mac_permissions(binary: str, out: dict[str, Any]) -> None:
             out.update({k: data[k] for k in _BOOLS if isinstance(data.get(k), bool)})
             if isinstance(data.get("source"), dict):
                 out["source"] = data["source"]
+        if missing := [key for key in TCC_FIELDS if out[key] is None]:
+            out["error"] = "cua-driver permissions status did not report a boolean for " + ", ".join(missing)
 
 def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     """OS-aware readiness for the desktop card; key order is an API payload contract. ``ready`` is the single signal the
@@ -113,12 +132,13 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     if not binary:
         return out
     with suppress(Exception):
-        out["version"] = (_run(binary, "--version", timeout=5).stdout or "").strip() or None
+        version = _run(binary, "--version", timeout=5)
+        if version.returncode == 0:
+            out["version"] = (version.stdout or "").strip() or None
     doctor = _doctor(binary)
     if doctor is not None:
         out["checks"] = doctor["checks"]
     if plat == "darwin":
-        _ensure_pinned_daemon(binary)  # `permissions status` would otherwise launch /Applications/CuaDriver.app
         _mac_permissions(binary, out)
         if out["error"] is None:
             out["ready"] = out["accessibility"] is True and out["screen_recording"] is True

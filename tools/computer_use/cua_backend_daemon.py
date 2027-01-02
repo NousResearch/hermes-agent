@@ -111,8 +111,8 @@ _DRIVER_FALLBACK_APP = "/Applications/CuaDriver.app"
 def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
     """macOS standard mode: start the shared daemon from the CuaDriver.app that carries *driver_cmd*.
 
-    ``cua-driver mcp``, ``permissions grant`` and ``permissions status`` proxy to a running daemon. When none is
-    running they launch one themselves, and the driver hardcodes ``/Applications/CuaDriver.app`` for that. Hermes
+    Standard sessions and explicit grants need a daemon. When none is running the driver's fallback
+    hardcodes ``/Applications/CuaDriver.app``. Read-only diagnostics use ``diagnostic_target`` instead. Hermes
     installs the pinned bundle under ``~/.hermes/tools/``, so on a Mac without an ``/Applications`` copy every call
     fails (#159687), and a different-version ``/Applications`` copy starts a daemon with the wrong contract
     (#142314). Starting the pinned bundle's daemon first means the driver finds it running and never reaches its
@@ -162,19 +162,37 @@ PERMISSIONS_HOST_VALIDATED_VERSIONS = ("0.52.0", "0.76.3", "0.82.1")
 
 
 def _darwin_user_temp_dir() -> str:
-    """The per-user temp dir LaunchServices gives an app it starts (its TMPDIR), whatever this process's TMPDIR
-    is: ``getconf DARWIN_USER_TEMP_DIR`` (Apple system_cmds getconf; CPython's os.confstr has no such name)."""
+    """Get the user's Darwin temp dir independently of a process-specific TMPDIR."""
     done = _cb()._run_quiet(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], timeout=5, swallow=_QUIET_ERRORS)
     return (getattr(done, "stdout", "") or "").strip() if done is not None and done.returncode == 0 else ""
 
 
-def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = False,
+def diagnostic_target(driver_cmd: str) -> tuple[Optional[str], Optional[str]]:
+    """Return (one-shot app, existing socket) for a bundled Mac driver, neither for other drivers.
+
+    A private session doesn't listen on the default socket. Never bootstrap a second, shared
+    runtime just to inspect it. A shared daemon's socket selects the target; the MCP proxy
+    must also pass --embedded to prevent auto-launch if the daemon exits after status.
+    """
+    if facts.os_family() != "darwin" or not (app := _resolve_cua_driver_app_path(driver_cmd)):
+        return None, None
+    status = _cb()._run_quiet([driver_cmd, "status"], timeout=3, env=_cb().sanitized_cua_driver_env(),
+                              swallow=_QUIET_ERRORS)
+    if status is not None and status.returncode == 0:
+        match = re.search(r"^\s*socket: (/.+)$", status.stdout or "", re.MULTILINE)
+        if match:
+            return None, match[1]
+    _validate_cua_driver_app_signature(app, timeout=5)
+    return app, None
+
+
+def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = False, status_only: bool = False,
                                 timeout: float = 200.0) -> Optional[dict[str, Any]]:
     """Run the pinned bundle's own permission host, as ``cua-driver permissions grant`` does with its
     hardcoded ``/Applications/CuaDriver.app`` (cli.rs ``launchservices_permission_host``, 0.52.0 through 0.82.1):
     ``open -n -W -g <app> --args __permissions-host-request --result-file <file>``. LaunchServices starts the
-    app as its own responsible process, so macOS attributes the prompt to ``com.trycua.driver``; the host asks
-    for the next missing grant (Accessibility, then Screen Recording) and writes its status. The host accepts
+    app as its own responsible process. ``--status-only`` reads its grants without asking for them; the
+    explicit grant flow requests the next missing grant and then verifies capture. The host accepts
     any CuaDriver.app location but only a ``cua-driver-permissions-*.json`` result file directly in ITS
     temporary directory, which for an app LaunchServices starts is the user's Darwin temp dir. Returns the
     host's ``structuredContent`` or None (with a logged reason)."""
@@ -190,8 +208,13 @@ def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = F
         logger.warning("cannot create the cua-driver permission result file %s: %s", result_file, exc)
         return None
     try:
-        argv = ["/usr/bin/open", "-n", "-W", "-g", app_path, "--args", _PERMISSIONS_HOST_ARG, "--result-file", result_file]
-        if probe_direct_capture:
+        # open can forward Hermes' private TMPDIR. The host rejects results outside its own
+        # temp directory, so give it the same Darwin directory we used to create the file.
+        argv = ["/usr/bin/open", "-n", "-W", "-g", app_path, "--env", f"TMPDIR={temp_dir}",
+                "--args", _PERMISSIONS_HOST_ARG, "--result-file", result_file]
+        if status_only:
+            argv.append("--status-only")
+        elif probe_direct_capture:
             argv.append("--probe-direct-capture")
         done = _cb()._run_quiet(argv, timeout=timeout, env=_cb().sanitized_cua_driver_env(), swallow=_QUIET_ERRORS)
         if done is None or done.returncode != 0:
@@ -253,7 +276,11 @@ def _start_standard_daemon(driver_cmd: Optional[str]) -> tuple[bool, str]:
     serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
     if (remaining := left()) <= 0:
         return False, f"checking {app_path} used up its {_STANDARD_DAEMON_START_TIMEOUT_SECONDS:.0f}s start budget"
-    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
+    # With --no-overlay, cua-driver 0.82.1 joins its worker after setup instead of running AppKit.
+    # The guide's final orderOut: can then leave a frozen “All set” panel. Keep the TCC gate and
+    # System Settings prompts, but tell LaunchServices not to show the driver's own guide window.
+    panel_env = ["--env", "CUA_DRIVER_RS_PERMISSIONS_PANEL=0"] if "--no-overlay" in serve_args else []
+    launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, *panel_env, "--args", *serve_args],
                                 timeout=remaining, env=env, swallow=_QUIET_ERRORS)
     if launched is None or launched.returncode != 0:
         reason = (getattr(launched, "stderr", "") or "").strip() or "open failed"

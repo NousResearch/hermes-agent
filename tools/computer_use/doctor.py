@@ -13,12 +13,15 @@ import platform as _platform_mod
 import re
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, Sequence, Tuple, TypeGuard, Union
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from tools.computer_use.cua_backend_daemon import diagnostic_target
+from tools.computer_use.cua_backend_driver import _driver_json
 from tools.computer_use.permissions import _child_env as _sanitized_cua_env
-from tools.computer_use.permissions import _ensure_pinned_daemon
 from tools.computer_use.permissions import stale_tcc_grant_hint
 
 # Match the ALLOWED_STATUS_VALUES + ALLOWED_OVERALL_VALUES the cua-driver integration test pins.
@@ -93,10 +96,16 @@ def _build_identity(binary: str, report: Report) -> Report:
             "version_mismatch": bool(token(cli) and token(report_v) and token(cli) != token(report_v))}
 
 def _is_valid_health_report(payload: Any) -> TypeGuard[Report]:  # looks like a schema_version=1 health_report
-    return isinstance(payload, dict) and {"schema_version", "overall"} <= payload.keys() and isinstance(payload.get("checks"), list)
+    return (isinstance(payload, dict) and "schema_version" in payload and isinstance(payload.get("overall"), str)
+            and isinstance(payload.get("checks"), list)
+            and all(isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("status"), str)
+                    for c in payload["checks"]))
 
 def _text_items(result: Report) -> Iterator[str]:  # text of every {"type": "text"} content item
-    return (i.get("text") or "" for i in result.get("content") or [] if isinstance(i, dict) and i.get("type") == "text")
+    content = result.get("content", [])
+    if not isinstance(content, list):
+        raise RuntimeError("MCP result content was not a list")
+    return (i["text"] for i in content if isinstance(i, dict) and i.get("type") == "text" and isinstance(i.get("text"), str))
 
 def _first_text(result: Report, default: str) -> str:
     return next((t.strip() for t in _text_items(result) if t.strip()), default)
@@ -117,10 +126,11 @@ def _extract_health_report_from_result(result: Report) -> Report:
         raise HealthReportUnavailable(f"health_report structuredContent lacks schema_version/overall/checks (keys={sorted(sc.keys())})")
     raise RuntimeError(f"health_report response carried neither structuredContent nor a parseable JSON text block. Result keys: {list(result.keys())}")
 
-def _open_mcp(binary: str) -> subprocess.Popen:
+def _open_mcp(binary: str, socket: Optional[str]) -> subprocess.Popen:
     """Spawn ``<binary> mcp``; pin UTF-8 — cua-driver emits emoji/arbitrary paths and Windows' cp1252 would raise."""
-    _ensure_pinned_daemon(binary)  # macOS: `mcp` would otherwise launch /Applications/CuaDriver.app (#159687)
-    return subprocess.Popen([binary, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    # --socket alone still auto-launches a daemon if it disappears after status. --embedded forbids that.
+    argv = [binary, "mcp", "--embedded", "--socket", socket] if socket else [binary, "mcp"]
+    return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=windows_hide_flags(),
                             env=_sanitized_cua_env())
 
@@ -142,18 +152,22 @@ def _mcp_rpc(proc: subprocess.Popen, msg_id: int, method: str, params: Any = Non
         resp = json.loads(line)
     except (ValueError, TypeError) as e:
         raise RuntimeError(f"{method} response was not valid JSON: {e}\nraw: {line[:200]}")
+    if not isinstance(resp, dict):
+        raise RuntimeError(f"{method} response was not a JSON-RPC object")
     if "error" in resp:
         raise RuntimeError(f"{method} JSON-RPC error: {resp['error']}")
+    if not isinstance(resp.get("result"), dict):
+        raise RuntimeError(f"{method} result was not an object")
     return resp
 
-def _call_tool(proc: subprocess.Popen, msg_id: int, name: str, arguments: Any = None) -> Any:
-    """tools/call *name* → raw ``result`` value (``{}`` when absent)."""
-    return _mcp_rpc(proc, msg_id, "tools/call", {"name": name, "arguments": arguments or {}}).get("result") or {}
+def _call_tool(proc: subprocess.Popen, msg_id: int, name: str, arguments: Any = None) -> Report:
+    """tools/call *name* → the MCP result object."""
+    return _mcp_rpc(proc, msg_id, "tools/call", {"name": name, "arguments": arguments or {}})["result"]
 
 @contextmanager
-def _mcp_session(binary: str, timeout: float) -> Generator[subprocess.Popen, None, None]:
+def _mcp_session(binary: str, timeout: float, socket: Optional[str] = None) -> Generator[subprocess.Popen, None, None]:
     """Spawn ``<binary> mcp`` and always close stdin / wait / kill it on exit."""
-    proc = _open_mcp(binary)
+    proc = _open_mcp(binary, socket)
     try:
         yield proc
     finally:
@@ -166,15 +180,56 @@ def _mcp_session(binary: str, timeout: float) -> Generator[subprocess.Popen, Non
             proc.kill()
             proc.wait()
 
+def _manifest_entries(entries: Any) -> list[Report]:
+    if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("name"), str) for e in entries):
+        raise RuntimeError("Invalid cua-driver manifest: expected a list of named subcommands or arguments")
+    return entries
+
+def _app_health_report(binary: str, app: str, args: Report, timeout: float) -> Report:
+    """Run health_report once as the signed CuaDriver.app. Plain `mcp` auto-starts a service;
+    running `mcp --direct` as a subprocess instead would measure the caller's Mac permissions.
+    `open` takes paths for stdio. A finite input file gives the app EOF after the two requests.
+    """
+    manifest = _driver_json(binary, "manifest", timeout=3) or {}
+    flags = {arg["name"] for command in _manifest_entries(manifest.get("subcommands"))
+             if command["name"] == "mcp" for arg in _manifest_entries(command.get("args"))}
+    if "--direct" not in flags:
+        raise RuntimeError("CuaDriver.app does not advertise mcp --direct; cannot probe without starting a daemon")
+    mode = ["--legacy-mcp"] if "--legacy-mcp" in flags else []
+    requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "health_report", "arguments": args}}]
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = Path(tmp) / "requests", Path(tmp) / "replies"
+        src.write_text("".join(json.dumps(msg) + "\n" for msg in requests), encoding="utf-8")
+        dst.touch(mode=0o600)
+        try:
+            launch = _run_cli("/usr/bin/open", "-n", "-W", "-g", "-a", app, "--stdin", str(src), "--stdout", str(dst),
+                              "--args", "mcp", "--direct", *mode, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("CuaDriver.app health check timed out") from exc
+        # A fast app can exit before open registers its wait. Trust a complete reply, not open's exit code.
+        for line in dst.read_text(encoding="utf-8-sig").splitlines():
+            with suppress(ValueError):
+                reply = json.loads(line)
+                if isinstance(reply, dict) and reply.get("id") == 2 and isinstance(reply.get("result"), dict):
+                    return _extract_health_report_from_result(reply["result"])
+        raise RuntimeError(f"CuaDriver.app did not return health_report (open exited {launch.returncode})")
+
 def _drive_health_report(binary: str, *, include: Sequence[str] = (), skip: Sequence[str] = (), timeout: float = 12.0) -> Report:
     """Handshake + `health_report` → report; HealthReportUnavailable (caller falls back) or RuntimeError."""
     args = {k: list(v) for k, v in (("include", include), ("skip", skip)) if v}
-    with _mcp_session(binary, timeout) as proc:
-        _mcp_rpc(proc, 1, "initialize", {})
-        result = _call_tool(proc, 2, "health_report", args)
-    if not isinstance(result, dict):
-        raise RuntimeError(f"health_report result was not an object: {type(result).__name__}")
-    return _extract_health_report_from_result(result)
+    app, socket = diagnostic_target(binary)
+    try:
+        if app:
+            return _app_health_report(binary, app, args, timeout)
+        with _mcp_session(binary, timeout, socket) as proc:
+            _mcp_rpc(proc, 1, "initialize", {})
+            result = _call_tool(proc, 2, "health_report", args)
+        return _extract_health_report_from_result(result)
+    except HealthReportUnavailable as exc:
+        if app or socket:  # The old composite fallback would open bare MCP and auto-start a daemon.
+            raise RuntimeError(str(exc)) from exc
+        raise
 
 def _structured(result: Report) -> Report:
     return result["structuredContent"] if isinstance(result.get("structuredContent"), dict) else {}
@@ -459,7 +514,7 @@ def run_doctor(driver_cmd: Optional[str] = None, *, include: Sequence[str] = (),
               "  (e.g. the upstream installer's default under your user profile) or point HERMES_CUA_DRIVER_CMD at\n"
               "  a copy the runtime can execute, then re-run `hermes computer-use doctor`.", file=sys.stderr)
         return 2
-    except RuntimeError as e:
+    except (RuntimeError, UnicodeDecodeError) as e:
         print(f"cua-driver health_report failed: {e}", file=sys.stderr)
         return 2
     report = _apply_display_count_guard(report)

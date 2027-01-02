@@ -7,8 +7,10 @@ not exist when Hermes installed the bundle under ~/.hermes/tools/ and may be ano
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,10 +33,14 @@ class _FakeDriver:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
         if argv[0] == "/usr/bin/open":
-            self.running = self.running or self.comes_up
+            if "--args" in argv and argv[argv.index("--args") + 1] == "serve":
+                self.running = self.running or self.comes_up
             return subprocess.CompletedProcess(argv, self.open_returncode, stdout="", stderr="")
         if argv[1:] == ["status"]:
-            return subprocess.CompletedProcess(argv, 0 if self.running else 1, stdout="", stderr="")
+            status = "Cua Driver daemon is running\n  socket: /tmp/already running.sock\n  pid: 42\n" if self.running else ""
+            return subprocess.CompletedProcess(argv, 0 if self.running else 1, stdout=status, stderr="")
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="cua-driver 0.82.1", stderr="")
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     def opens(self) -> list[list[str]]:
@@ -53,7 +59,7 @@ def _pinned_driver(tmp_path) -> tuple[str, str]:
 @pytest.fixture
 def mac(monkeypatch):
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", lambda app, timeout: None)
-    monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
+    monkeypatch.setattr(cua_backend_daemon._driver, "_cua_driver_supports_no_overlay", lambda cmd: True)
     monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: None)
 
     def install(fake: _FakeDriver) -> _FakeDriver:
@@ -64,47 +70,190 @@ def mac(monkeypatch):
 
 
 @pytest.mark.platforms("macos")
-def test_starts_the_daemon_from_the_pinned_bundle_not_applications(mac, tmp_path):
+@pytest.mark.parametrize("no_overlay", [True, False])
+def test_starts_the_daemon_from_the_pinned_bundle_not_applications(mac, monkeypatch, tmp_path, no_overlay):
+    """Without the AppKit overlay loop, suppress only the guide window, never the permission gate."""
     driver, app = _pinned_driver(tmp_path)
     fake = mac(_FakeDriver(running=False))
+    monkeypatch.setattr(cua_backend, "_cua_no_overlay", lambda: no_overlay)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is True
 
-    assert fake.opens() == [["/usr/bin/open", "-n", "-g", "-a", app, "--args", "serve"]]
+    launch = ["/usr/bin/open", "-n", "-g", "-a", app]
+    if no_overlay:
+        launch += ["--env", "CUA_DRIVER_RS_PERMISSIONS_PANEL=0"]
+    serve = ["serve", "--no-overlay"] if no_overlay else ["serve"]
+    assert fake.opens() == [[*launch, "--args", *serve]]
     assert not any("/Applications/CuaDriver.app" in " ".join(c) for c in fake.calls)
 
 
-def _doctor(fake, monkeypatch) -> str:
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("mode", ["ok", "degraded", "denied", "missing", "bad-utf8", "bad-content", "bad-text", "bad-check"])
+def test_doctor_checks_the_signed_app_without_starting_a_daemon(mac, monkeypatch, tmp_path, capsys, mode):
     from tools.computer_use import doctor
 
-    def popen(argv, *args, **kwargs):  # the spawn is all this test needs: stop there
-        fake.calls.append([str(a) for a in argv])
-        raise OSError("stopped after the spawn")
+    driver, app = _pinned_driver(tmp_path)
+    fake = _FakeDriver()
+    report = {"schema_version": "1", "overall": mode, "checks": []}
 
-    monkeypatch.setattr(doctor.subprocess, "Popen", popen)
-    assert doctor.run_doctor() == 2
-    return "mcp"
+    def run(argv, *args, **kwargs):
+        completed = fake(argv, *args, **kwargs)
+        if argv[1:] == ["manifest"]:
+            completed.stdout = json.dumps({"subcommands": [{"name": "mcp", "args": [
+                {"name": "--direct"}, {"name": "--legacy-mcp"}]}]})
+        if argv[0] == "/usr/bin/open":
+            assert app in argv and "-W" in argv
+            assert argv[argv.index("--args") + 1:] == ["mcp", "--direct", "--legacy-mcp"]
+            request = Path(argv[argv.index("--stdin") + 1]).read_text(encoding="utf-8")
+            init, call = map(json.loads, request.splitlines())
+            assert init["method"] == "initialize"
+            assert call["params"] == {"name": "health_report", "arguments": {"skip": ["ax_capability"]}}
+            dst = Path(argv[argv.index("--stdout") + 1])
+            if mode == "bad-utf8":
+                dst.write_bytes(b"\xff\n")
+            elif mode != "missing":
+                result = {
+                    "denied": {"isError": True},
+                    "bad-content": {"content": 1},
+                    "bad-text": {"isError": True, "content": [{"type": "text", "text": [1]}]},
+                    "bad-check": {"structuredContent": {**report, "checks": [{"name": [], "status": "pass"}]}},
+                }.get(mode, {"structuredContent": report})
+                dst.write_text(
+                    json.dumps({"id": init["id"], "result": {}}) + "\n" +
+                    json.dumps({"id": call["id"], "result": result}) + "\n", encoding="utf-8")
+        return completed
 
-
-def _permission_status(fake, monkeypatch) -> str:
-    permissions.computer_use_status()
-    return "permissions status --json"
+    mac(run)
+    monkeypatch.setattr(doctor.subprocess, "Popen", lambda *a, **kw: pytest.fail("bare MCP can auto-start a daemon"))
+    code = doctor.run_doctor(driver, skip=["ax_capability"], json_output=True)
+    assert len(fake.opens()) == 1 and not fake.running
+    if mode not in ("ok", "degraded"):
+        assert code == 2
+        assert "health_report" in capsys.readouterr().err
+    else:
+        assert code == (0 if mode == "ok" else 1)
+        assert json.loads(capsys.readouterr().out)["overall"] == mode
 
 
 @pytest.mark.platforms("macos")
-@pytest.mark.parametrize("entry", [_doctor, _permission_status], ids=["doctor", "permission-status"])
-def test_doctor_and_permission_status_start_the_pinned_daemon_before_the_driver_verb(mac, monkeypatch, tmp_path,
-                                                                                     entry):
-    """`cua-driver mcp` and `permissions status` launch /Applications/CuaDriver.app when no daemon is running."""
+@pytest.mark.parametrize("commands", [1, [{"name": "mcp", "args": 1}],
+                                      [{"name": "mcp", "args": [{"name": "--direct"}, {"name": []}]}]])
+def test_doctor_rejects_invalid_manifest_without_launch(mac, tmp_path, commands):
+    from tools.computer_use import doctor
+
+    driver, _ = _pinned_driver(tmp_path)
+    fake = mac(_FakeDriver())
+    with patch.object(doctor, "_driver_json", return_value={"subcommands": commands}), \
+            patch.object(doctor.subprocess, "Popen", side_effect=AssertionError("must not auto-launch")):
+        assert doctor.run_doctor(driver) == 2
+    assert fake.opens() == []
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("source,granted,ready", [("driver-daemon", True, True), ("driver-daemon", False, False),
+                                                  ("caller", True, None)])
+def test_permission_status_only_reads_the_signed_apps_grants(mac, tmp_path, source, granted, ready):
     driver, app = _pinned_driver(tmp_path)
-    monkeypatch.setattr("tools.computer_use.cua_backend_driver.resolve_cua_driver_cmd", lambda cmd=None: driver)
-    fake = mac(_FakeDriver(running=False))
+    fake = _FakeDriver()
 
-    verb = entry(fake, monkeypatch)
+    def run(argv, *args, **kwargs):
+        completed = fake(argv, *args, **kwargs)
+        if argv[0] == "/usr/bin/getconf":
+            completed.stdout = str(tmp_path)
+        if argv[0] == "/usr/bin/open":
+            assert app in argv and "-W" in argv and "--status-only" in argv
+            assert "__permissions-host-request" in argv and "--probe-direct-capture" not in argv
+            assert argv[argv.index("--env") + 1] == f"TMPDIR={tmp_path}"
+            data = {"accessibility": True, "screen_recording": granted, "source": {"attribution": source}}
+            Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps({"structuredContent": data}))
+        return completed
 
-    verbs = [c[0] if c[0] == "/usr/bin/open" else " ".join(c[1:]) for c in fake.calls]
-    assert verbs.index("/usr/bin/open") < verbs.index(verb)
-    assert fake.opens()[0][4] == app
+    mac(run)
+    status = permissions.computer_use_status(driver)
+    assert len(fake.opens()) == 1 and not fake.running
+    assert status["ready"] is ready
+    assert not any(c[1:3] == ["permissions", "grant"] for c in fake.calls)
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("version,code", [(None, 0), ("cua-driver 0.82.1", 1), ("", 0), ("cua-driver ???", 0),
+                                          ("cua-driver 0.99.0", 0)])
+def test_unverified_bundle_version_cannot_use_either_permission_host(mac, tmp_path, version, code):
+    driver, _ = _pinned_driver(tmp_path)
+    fake = _FakeDriver()
+
+    def run(argv, *args, **kwargs):
+        response = fake(argv, *args, **kwargs)
+        if argv[1:] == ["--version"]:
+            if version is None:
+                raise subprocess.TimeoutExpired(argv, 5)
+            response.stdout, response.returncode = version, code
+        return response
+
+    mac(run)
+    status = permissions.computer_use_status(driver)
+    assert status["ready"] is None and "version" in status["error"]
+    assert fake.opens() == []
+    assert not any("permissions" in c or "/usr/bin/getconf" in c for c in fake.calls)
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("grants,ready", [({}, None), ({"accessibility": True}, None),
+                                         ({"accessibility": True, "screen_recording": "unknown"}, None),
+                                         ({"accessibility": True, "screen_recording": False}, False)])
+def test_plain_driver_distinguishes_unknown_grants_from_denial(mac, tmp_path, grants, ready):
+    driver = tmp_path / "cua-driver"
+    driver.touch(mode=0o755)
+    fake = _FakeDriver()
+
+    def run(argv, *args, **kwargs):
+        response = fake(argv, *args, **kwargs)
+        response.stdout = json.dumps(grants) if argv[1:] == ["permissions", "status", "--json"] else ""
+        return response
+
+    mac(run)
+    status = permissions.computer_use_status(str(driver))
+    assert [str(driver), "permissions", "status", "--json"] in fake.calls
+    assert status["ready"] is ready
+    assert bool(status["error"]) == (ready is None)
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("replies", [[""], ['{"id":1,"result":{}}', "[]"]], ids=["socket-gone", "bad-reply"])
+def test_diagnostics_leave_a_running_shared_driver_alone(mac, tmp_path, replies):
+    from tools.computer_use import doctor
+
+    driver, _ = _pinned_driver(tmp_path)
+    fake = mac(_FakeDriver(running=True))
+    status = permissions.computer_use_status(driver)
+    with patch.object(doctor.subprocess, "Popen") as spawn:
+        # The daemon answered status but disappeared or sent a malformed MCP response.
+        spawn.return_value.stdout.readline.side_effect = replies
+        spawn.return_value.stderr.read.return_value = "socket not found"
+        assert doctor.run_doctor(driver) == 2
+    spawn.assert_called_once()
+    assert spawn.call_args.args[0] == [driver, "mcp", "--embedded", "--socket", "/tmp/already running.sock"]
+    assert status["ready"] is None and status["error"]  # empty CLI response
+    assert [driver, "permissions", "status", "--json"] in fake.calls
+    assert fake.opens() == []
+    assert not any("stop" in argv for argv in fake.calls)
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("verb", ["doctor", "status"])
+def test_failed_diagnostic_signature_check_never_falls_back_to_launch(mac, monkeypatch, tmp_path, verb):
+    from tools.computer_use import doctor
+
+    driver, _ = _pinned_driver(tmp_path)
+    fake = mac(_FakeDriver())
+    monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", MagicMock(side_effect=RuntimeError("bad signature")))
+    with patch.object(doctor.subprocess, "Popen", side_effect=AssertionError("must not auto-launch")):
+        if verb == "doctor":
+            assert doctor.run_doctor(driver) == 2
+        else:
+            assert "bad signature" in permissions.computer_use_status(driver)["error"]
+    assert fake.opens() == []
+    assert [driver, "permissions", "status", "--json"] not in fake.calls
 
 
 @pytest.mark.platforms("macos")
@@ -346,7 +495,9 @@ def test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_hos
         assert code == 0 and hosts == [] and len(cli_grant) == 1
         return
     assert cli_grant == [] and len(hosts) == 3  # Accessibility, Screen Recording, the test screenshot
-    assert all(h[5:7] == ["--args", "__permissions-host-request"] for h in hosts)
+    for argv in hosts:
+        assert argv[5:9] == ["--env", f"TMPDIR={darwin_temp}/", "--args", "__permissions-host-request"]
+        assert "--status-only" not in argv
     assert hosts[-1][-1] == "--probe-direct-capture"
     assert code == (1 if case == "final-accessibility-off" else 0)
 

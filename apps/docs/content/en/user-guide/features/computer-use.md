@@ -290,15 +290,21 @@ computer_use:
   allow_unsigned_driver: true   # local driver development only
 ```
 
-In the default (standard) mode the driver's own verbs (`mcp`, `permissions
-status`, `permissions grant`) start a shared daemon when none is running, and
-the driver hardcodes `/Applications/CuaDriver.app` for that. Hermes installs
-its pinned bundle under `~/.hermes/tools/`, so before the `computer_use`
-session, `hermes computer-use doctor`, the permissions status check and
-`hermes computer-use permissions grant`, it starts that daemon from the pinned
-`CuaDriver.app` itself (same signature check, at most 15 seconds). No
-`/Applications` copy is needed, and a different-version one there is not
-used.
+On macOS, `hermes computer-use doctor` and `hermes computer-use permissions
+status` check the bundled driver without starting a shared daemon. If one
+is already running, they query it. If it exits before `doctor` connects,
+the check fails rather than restarting the service. With no shared daemon,
+Hermes runs the signed `CuaDriver.app` briefly to check its own health or
+read its permissions. Neither check resumes setup, requests a grant, or
+changes a private session.
+
+A standard `computer_use` session or an explicit `hermes computer-use
+permissions grant` can still start the shared daemon. Hermes starts it
+from the pinned bundle under `~/.hermes/tools/` (same signature check,
+at most 15 seconds), so you don't need a copy in `/Applications`. With
+the cursor overlay off, the daemon skips its own setup panel. macOS can
+still prompt for missing permissions, and the driver still waits for both
+grants.
 
 Each MCP transport owns a private lifecycle session inside its runtime. A
 public session name is only a label for cursor identity and session-scoped

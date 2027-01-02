@@ -159,7 +159,6 @@ The desktop's Grok Voice engine (`voice.voice_chat_mode: grok-live`) mints its s
 | Tool | Model | Notes |
 |------|-------|-------|
 | Chat | `grok-4.6` | Default; pinned to the top of the OAuth picker |
-| Chat | `grok-build-0.1` | Coding-oriented Grok Build model |
 | Chat | `grok-4.3` | Previous generation |
 | Chat | `grok-4.20-0309-reasoning` | Reasoning variant |
 | Chat | `grok-4.20-0309-non-reasoning` | Non-reasoning variant |

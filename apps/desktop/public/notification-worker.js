@@ -361,20 +361,38 @@ function ownerUrl(conn, owner, session) {
   return `${self.registration.scope}${query}${session ? `#/${encodeURIComponent(session)}` : ''}`
 }
 
-/** Post the focus request (when the notification names a session) and bring *tab* forward. */
+/** Post the focus request (when the notification names a session) and bring *tab* forward.
+ *  Returns false when the tab is gone or refuses focus: the click then keeps looking. */
 async function focusTab(tab, session, focusOwner) {
-  // The message goes first: the tab opens the session while the browser brings it forward.
-  if (session) {
-    const message = { sessionId: session, type: FOCUS_SESSION_MESSAGE }
+  try {
+    // The message goes first: the tab opens the session while the browser brings it forward.
+    if (session) {
+      const message = { sessionId: session, type: FOCUS_SESSION_MESSAGE }
 
-    if (focusOwner && typeof focusOwner === 'object') {
-      message.owner = focusOwner
+      if (focusOwner && typeof focusOwner === 'object') {
+        message.owner = focusOwner
+      }
+
+      tab.postMessage(message)
     }
 
-    tab.postMessage(message)
+    await tab.focus()
+  } catch {
+    // The browser dropped the tab (or its focus) between lookup and here; try the next candidate.
+    return false
   }
 
-  await tab.focus()
+  return true
+}
+
+/** Open the captured owner URL from notificationclick. A browser without the click's user
+ *  activation left refuses; that ends the click, it must not reject the click's waitUntil. */
+async function openOwnerUrl(url) {
+  try {
+    await self.clients.openWindow(url)
+  } catch {
+    // No activation left to open a window with: the notification still closes.
+  }
 }
 
 /** Bring forward the exact Webapp tab that showed the notification (first by captured WindowClient.id
@@ -388,13 +406,32 @@ async function openHermes({ clientId, connectionId, focusOwner, focusSessionId, 
   const knownClientId = typeof clientId === 'string' ? clientId.trim() : ''
   const notifierId = typeof notifier === 'string' ? notifier.trim() : ''
 
+  // A tab that already refused focus is gone: never post the same session request to it twice.
+  const failedTabs = new Set()
+
+  const tryFocus = async (tab, targetSession, targetOwner) => {
+    if (failedTabs.has(tab) || (tab.id && failedTabs.has(tab.id))) {
+      return false
+    }
+
+    if (await focusTab(tab, targetSession, targetOwner)) {
+      return true
+    }
+
+    failedTabs.add(tab)
+
+    if (tab.id) {
+      failedTabs.add(tab.id)
+    }
+
+    return false
+  }
+
   // Fast path: WindowClient.id resolves a live or suspended originating tab without running JS.
   if (knownClientId && typeof self.clients.get === 'function') {
     const byClientId = await self.clients.get(knownClientId)
 
-    if (byClientId && isWebappPage(byClientId.url)) {
-      await focusTab(byClientId, session, focusOwner)
-
+    if (byClientId && isWebappPage(byClientId.url) && (await tryFocus(byClientId, session, focusOwner))) {
       return
     }
   }
@@ -406,13 +443,11 @@ async function openHermes({ clientId, connectionId, focusOwner, focusSessionId, 
   if (notifierId) {
     const recorded = await recordedNotifierTab(notifierId)
 
-    if (recorded.tab) {
-      await focusTab(recorded.tab, session, focusOwner)
+    ambiguousNotifier = recorded.ambiguous
 
+    if (recorded.tab && (await tryFocus(recorded.tab, session, focusOwner))) {
       return
     }
-
-    ambiguousNotifier = recorded.ambiguous
   }
 
   // Focused first, then by most recent focus. A tab opened before this worker registered is not
@@ -423,31 +458,31 @@ async function openHermes({ clientId, connectionId, focusOwner, focusSessionId, 
   if (notifierId) {
     const exact = !ambiguousNotifier && tabs.length > 0 ? await exactNotifierTab(tabs, notifierId) : null
 
-    if (exact) {
-      await focusTab(exact, session, focusOwner)
-
+    if (exact && (await tryFocus(exact, session, focusOwner))) {
       return
     }
 
     // No open tab confirmed this notifier id (closed or suspended without a live clientId match):
     // open the captured owner URL from notificationclick for session alerts; for session-less alerts
     // (Settings test notification), focus any remaining Webapp tab.
-    if (!session && tabs[0]) {
-      await focusTab(tabs[0], '', null)
-
-      return
+    if (!session) {
+      for (const tab of tabs) {
+        if (await tryFocus(tab, '', null)) {
+          return
+        }
+      }
     }
 
-    await self.clients.openWindow(ownerUrl(conn, owner, session))
+    await openOwnerUrl(ownerUrl(conn, owner, session))
 
     return
   }
 
-  if (tabs[0]) {
-    await focusTab(tabs[0], session, focusOwner)
-
-    return
+  for (const tab of tabs) {
+    if (await tryFocus(tab, session, focusOwner)) {
+      return
+    }
   }
 
-  await self.clients.openWindow(ownerUrl(conn, owner, session))
+  await openOwnerUrl(ownerUrl(conn, owner, session))
 }

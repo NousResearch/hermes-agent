@@ -155,7 +155,6 @@ hermes tools
 | 工具 | 模型 | 说明 |
 |------|-------|-------|
 | 对话 | `grok-4.6` | 默认；固定在 OAuth 选择器顶部 |
-| 对话 | `grok-build-0.1` | 面向编程的 Grok Build 模型 |
 | 对话 | `grok-4.3` | 之前的默认 |
 | 对话 | `grok-4.20-0309-reasoning` | 推理变体 |
 | 对话 | `grok-4.20-0309-non-reasoning` | 非推理变体 |

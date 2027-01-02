@@ -845,6 +845,9 @@ def save_mcp_server_enabled(name: str, enabled: bool) -> bool:
 def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> dict[str, Any]:
     """Return cached tools from a live connected server when available, else run a cold probe.
 
+    A server the user turned off is never started or contacted from here: every screen and RPC that
+    reads a server's tools comes through this function.
+
     An ``auth: oauth`` server that responds without a token on disk is still reported as requiring
     OAuth so anonymous endpoints cannot pass as authenticated.
     """
@@ -872,6 +875,15 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
                 "oauth_needed": needs_oauth_token,
                 "oauth_tokens_present": True if needs_oauth_token else None,
             }
+
+    if not mcp_server_enabled(cfg):
+        return {
+            "ok": False,
+            "error": "This MCP server is turned off. Turn it on to connect.",
+            "tools": [],
+            "oauth_needed": needs_oauth_token,
+            "oauth_tokens_present": _oauth_tokens_present(name) if needs_oauth_token else None,
+        }
 
     details: dict[str, Any] = {}
     tools = _probe_single_server(name, cfg, details=details)
@@ -1285,6 +1297,12 @@ def _probe_failure_next_step(name: str, exc: BaseException) -> str:
     return f"Check the server is running and the URL/command in its config, then run: hermes mcp test {name}"
 
 
+def _note_if_off(name: str, cfg: dict) -> None:
+    """The person typed this server's name, so the command still runs; it must not read as "on"."""
+    if not mcp_server_enabled(cfg):
+        _warning(f"'{name}' is turned off. This command connects to it anyway and leaves it off.")
+
+
 def cmd_mcp_test(args):
     """Test connection to an MCP server.
 
@@ -1298,6 +1316,7 @@ def cmd_mcp_test(args):
         return 3
     print()
     print(color(f"  Testing '{name}'...", Colors.CYAN))
+    _note_if_off(name, cfg)
     if "url" in cfg:
         from agent.redact import redact_sensitive_text
         _info(f"Transport: HTTP → {redact_sensitive_text(cfg['url'], force=True, redact_url_credentials=True)}")
@@ -1716,6 +1735,7 @@ def cmd_mcp_configure(args):
 
     print()
     print(color(f"  Connecting to '{name}' to discover tools...", Colors.CYAN))
+    _note_if_off(name, cfg)
     try:
         all_tools = _probe_single_server(name, cfg)
     except Exception as exc:
@@ -1777,6 +1797,25 @@ def cmd_mcp_configure(args):
     _success(f"Updated config: {len(chosen)}/{total} tools enabled")
 
 
+def mcp_server_display(cfg: dict) -> dict[str, Any]:
+    """What a configured server runs or connects to, and what it is sent, with secrets masked.
+    Of a header or variable only the name and a ``${NAME}`` reference stay readable."""
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+
+    def safe(value: Any) -> str:
+        return redact_sensitive_text(str(value), force=True, redact_url_credentials=True)
+
+    args = cfg.get("args")
+    sent = {group: {str(key): redact_mcp_header_display(str(key), value) for key, value in values.items()}
+            if isinstance(values := cfg.get(group), dict) else {} for group in ("headers", "env")}
+    return {
+        "url": safe(cfg["url"]) if cfg.get("url") else None,
+        "command": safe(cfg["command"]) if cfg.get("command") else None,
+        "args": [safe(arg) for arg in args] if isinstance(args, list) else [],
+        **sent,
+    }
+
+
 def cmd_mcp_get(args):
     """Show details for a single configured MCP server (and optionally probe live)."""
     name = args.name
@@ -1789,18 +1828,12 @@ def cmd_mcp_get(args):
     if probe and not as_json:
         return cmd_mcp_test(args)
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
-    raw_url = cfg.get("url")
-    raw_cmd = cfg.get("command")
-    safe_url = redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True) if raw_url else None
-    safe_cmd = redact_sensitive_text(str(raw_cmd), force=True, redact_url_credentials=True) if raw_cmd else None
-    safe_args = [redact_sensitive_text(str(arg), force=True, redact_url_credentials=True) for arg in (cfg.get("args") or [])]
-    payload = {
+    shown = mcp_server_display(cfg)
+    payload: dict[str, Any] = {
         "name": name,
         "transport": "http" if "url" in cfg else "stdio",
         "enabled": mcp_server_enabled(cfg),
-        "url": safe_url,
-        "command": safe_cmd,
-        "args": safe_args,
+        **shown,
         "tools": cfg.get("tools"),
     }
     rc = 0
@@ -1819,6 +1852,13 @@ def cmd_mcp_get(args):
     print(color(f"  MCP Server: {name}", Colors.CYAN + Colors.BOLD))
     _info(f"Transport: {payload['transport']}")
     _info(f"Target:    {payload['url'] or payload['command'] or '?'}")
+    from tools.skills_guard import _one_line  # health: allow PLC0415 -- keep CLI startup lean
+    if shown["args"]:
+        joined = redact_sensitive_text(shlex.join(shown["args"]), force=True, redact_url_credentials=True)
+        _info(f"Arguments: {_one_line(joined)}")
+    for label, group in (("Headers:  ", "headers"), ("Env:      ", "env")):
+        if payload[group]:
+            _info(f"{label} {_one_line(', '.join(f'{key}: {value}' for key, value in payload[group].items()))}")
     _info(f"Enabled:   {'yes' if payload['enabled'] else 'no'}")
     print()
     return 0

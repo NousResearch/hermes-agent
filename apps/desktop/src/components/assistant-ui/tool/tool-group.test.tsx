@@ -819,4 +819,68 @@ describe('live chat tool run trail behavior', () => {
     await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
     expect(container.querySelector('[data-tool-trail]')).toBeNull()
   })
+
+  it('disables the trail when a terminal command fails via result.exit_code or an earlier of 2 parallel calls is still running', async () => {
+    const failedResultMessage: ThreadMessage = {
+      id: 'assistant-trail-exit-code',
+      role: 'assistant' as const,
+      content: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'fail-1',
+          toolName: 'terminal',
+          args: { command: 'false' },
+          argsText: '{}',
+          result: { error: null, exit_code: 1, output: 'failed' }
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'fail-2',
+          toolName: 'read_file',
+          args: { path: 'x.ts' },
+          argsText: '{}',
+          result: { content: 'x' }
+        }
+      ],
+      status: { type: 'running' as const },
+      createdAt: new Date('2026-04-01T12:00:00Z'),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+    }
+
+    const failedView = render(<GroupHarness message={failedResultMessage} />)
+
+    await waitFor(() => expect(failedView.container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+    expect(failedView.container.querySelector('[data-tool-trail]')).toBeNull()
+    failedView.unmount()
+
+    const twoParallelMessage: ThreadMessage = {
+      id: 'assistant-trail-two-parallel',
+      role: 'assistant' as const,
+      content: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'two-par-1',
+          toolName: 'terminal',
+          args: { command: 'sleep 5' },
+          argsText: '{}'
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'two-par-2',
+          toolName: 'read_file',
+          args: { path: 'y.ts' },
+          argsText: '{}',
+          result: { content: 'y' }
+        }
+      ],
+      status: { type: 'running' as const },
+      createdAt: new Date('2026-04-01T12:00:00Z'),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+    }
+
+    const parallelView = render(<GroupHarness message={twoParallelMessage} />)
+
+    await waitFor(() => expect(parallelView.container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+    expect(parallelView.container.querySelector('[data-tool-trail]')).toBeNull()
+  })
 })

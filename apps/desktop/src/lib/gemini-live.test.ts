@@ -7,6 +7,7 @@ import { $bargeInEnabled } from '@/store/voice-prefs'
 import { GeminiLiveSession } from './gemini-live'
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { float32ToPcm16, resampleLinear } from './live-pcm'
+import { fakeGainParam } from './pcm-player.fixture'
 import type { VoiceLiveHandlers } from './voice-live'
 
 class FakeWebSocket {
@@ -521,6 +522,25 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('a fresh session after a drop is told the newest words of a long turn', async () => {
+    vi.useFakeTimers()
+    const api = installSessionApi()
+    const { session, ws } = await startLiveSession()
+    const hear = (text: string) => ws.receive({ serverContent: { inputTranscription: { text } } })
+
+    hear('We walked along the sea and had lunch. '.repeat(40))
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    hear('Now book the train home.')
+    ws.drop(1006, '')
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+
+    const { history } = (api.mock.calls[1][0] as { body: { history: { content: { text: string }[] }[] } }).body
+    // The gateway keeps the first 600 characters of each turn.
+    expect(history.at(-1)?.content[0].text.slice(0, 600)).toMatch(/Now book the train home\.$/)
+
+    session.close()
+  })
+
   it('defers goAway rotation past an active turn and rotates after turnComplete or the 4s fallback', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()
@@ -689,7 +709,7 @@ function audioRig() {
       return processor
     }
     createGain() {
-      const gain = { value: 1 }
+      const gain = fakeGainParam()
 
       if (this.sampleRate === 24_000) {
         voiceGains.push(gain)
@@ -712,7 +732,8 @@ function audioRig() {
   }
 
   /** The voice is audible (its output gain is up). */
-  const voiceAudible = () => voiceGains.length > 0 && voiceGains.every(gain => gain.value > 0)
+  // Its output gain is the first one made.
+  const voiceAudible = () => voiceGains.length > 0 && voiceGains[0].value > 0
 
   /** One ~100 ms mic frame (16 kHz) with these levels on each capture; the clock moves on. */
   const hear = (cancelled: number, uncancelled: number) => {

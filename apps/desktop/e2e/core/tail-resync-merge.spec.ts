@@ -158,7 +158,19 @@ async function turnShape(
     const offBottom = el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1
 
     await toggleAll('closed')
-    const text = view()?.innerText.replace(/\s+/g, ' ') ?? ''
+    const flat = (node: HTMLElement | undefined) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim()
+    let text = flat(view())
+
+    // The line reveal (response-reveal.tsx) paints a reply from copies while the reply itself is fully
+    // transparent: take those copies out once. Any other repeat of the text still counts.
+    for (const copies of view()?.querySelectorAll<HTMLElement>('.response-reveal__slices') ?? []) {
+      const reply = copies.previousElementSibling
+
+      if (reply && getComputedStyle(reply).opacity === '0') {
+        text = text.replace(flat(copies), '')
+      }
+    }
+
     await toggleAll('open')
 
     return { offBottom, text }

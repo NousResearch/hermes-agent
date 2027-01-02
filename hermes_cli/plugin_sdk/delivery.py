@@ -46,6 +46,10 @@ class SdkCallback:
             from .facts import event_cost
 
             kwargs = {**kwargs, "cost": event_cost(kwargs)}
+        if self.hook.name == "post_api_request" and not isinstance(kwargs.get("assistant_message"), dict):
+            from .facts import readable_reasoning
+
+            kwargs = {**kwargs, "assistant_reasoning": readable_reasoning(kwargs.get("assistant_message"))}
         try:
             event = self.hook.snapshot(kwargs)
         except (TypeError, ValueError) as exc:

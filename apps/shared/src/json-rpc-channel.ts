@@ -113,6 +113,9 @@ export const JSON_RPC_INTERNAL_ERROR = -32603
 /** A window-owned request's session is not shown by any window of this client (tui_gateway/server_requests.py::NOT_SHOWN_CODE). */
 export const JSON_RPC_SESSION_NOT_SHOWN = 4404
 
+/** The window took a plugin request and gave it up: unanswered, and no other window may run it (gateway/session_plugin_rpc.py::ABANDONED_CODE). */
+export const JSON_RPC_REQUEST_ABANDONED = 4409
+
 /** Map a raw `error` member of a response frame to the typed error every surface inspects. */
 export function jsonRpcErrorFromFrame(raw: unknown, fallbackMessage = 'Hermes RPC failed'): JsonRpcGatewayError {
   const err = (raw && typeof raw === 'object' ? raw : {}) as JsonRpcErrorPayload
@@ -337,6 +340,10 @@ export class JsonRpcRequestChannel {
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
   private backendDeviceHardware = false
+  /** The bound generation's backend withholds a refused turn control's generation from older builds (`client.capabilities` `control_refusal_generation`). */
+  private backendControlRefusalGeneration = false
+  /** The generation this build declared that it keeps a control refusal's generation out of its cache. */
+  private controlRefusalDeclaredTo: JsonRpcTransport | null = null
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -348,6 +355,10 @@ export class JsonRpcRequestChannel {
   private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
+  /** Requests handed out on this transport. */
+  private readonly deliveredRequests = new Set<string>()
+  /** Sessions being read on a connection that never dropped: what was handed out on it is still on screen. */
+  readonly liveReads = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -490,6 +501,8 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -514,6 +527,8 @@ export class JsonRpcRequestChannel {
     this.announcedTo = null
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
     this.settleReadyWaiters()
     this.rejectAllPending(error)
@@ -700,6 +715,8 @@ export class JsonRpcRequestChannel {
       return true
     }
 
+    this.deliveredRequests.add(id)
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
@@ -797,6 +814,11 @@ export class JsonRpcRequestChannel {
         }
 
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
+
+        if (!authoritative && this.deliveredRequests.has(entry.id) && this.liveReads.has(String(params.session_id))) {
+          continue
+        }
+
         this.deliverRequest(entry.id, entry.method, params, true)
       }
     }
@@ -983,10 +1005,13 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
     this.backendDeviceHardware = result?.device_bridge_hardware === true
+    this.backendControlRefusalGeneration = result?.control_refusal_generation === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
     }
+
+    this.declareControlRefusalGeneration()
 
     if (
       (!hadClientActivity && this.backendClientActivity) ||
@@ -994,6 +1019,23 @@ export class JsonRpcRequestChannel {
     ) {
       this.options.onCapabilitiesChange?.()
     }
+  }
+
+  /**
+   * Tell the owner this build keeps a refused turn control's `execution_generation` out of its cached
+   * generation, so a Stop/steer refusal may carry the fence it lost to. A Desktop older than that
+   * extra fence adopts it from any refusal and never declares this, so it is answered without it.
+   * Sent once per connection in a call of its own, so an older owner refusing the key costs only this.
+   */
+  private declareControlRefusalGeneration(): void {
+    const transport = this.transport
+
+    if (!this.backendControlRefusalGeneration || !transport || this.controlRefusalDeclaredTo === transport) {
+      return
+    }
+
+    this.controlRefusalDeclaredTo = transport
+    void this.request('client.capabilities', { control_refusal_generation: true }).catch(() => undefined)
   }
 
   /** (Re)send the bound generation's user device declaration — on its capabilities answer and on a setting change. */

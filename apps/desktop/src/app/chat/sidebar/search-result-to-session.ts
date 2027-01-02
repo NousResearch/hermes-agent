@@ -35,6 +35,7 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
     // gateways omit it; the caller then keeps the requested scope (or the ambient owner).
     ...(result.profile?.trim() ? { profile: result.profile.trim() } : {}),
     source: result.source ?? null,
+    created_source: result.created_source,
     started_at: ts,
     title: result.title?.trim() || null,
     tool_call_count: 0

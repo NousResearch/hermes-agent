@@ -156,13 +156,12 @@ plugins/platforms/                  # 插件打包的适配器（每个一个目
 ├── matrix/adapter.py       # Matrix（通过 mautrix，可选 E2EE）
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # 电子邮件（通过 IMAP/SMTP）
-├── line/adapter.py         # LINE Messaging API
+├── line/adapter.py         # LINE Messaging API（作用域锁的标准示例）
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal（通过 signal-cli HTTP 守护进程，SSE + JSON-RPC）
-├── irc/adapter.py          # IRC（作用域锁的标准示例）
 ├── bluebubbles/adapter.py  # Apple iMessage（通过 BlueBubbles macOS 服务端）
 └── …                       # google_chat、ntfy、photon、a2a 等
-                            # （feishu、sms、weixin、qqbot、homeassistant、dingtalk、simplex、
+                            # （feishu、sms、irc、weixin、qqbot、homeassistant、dingtalk、simplex、
                             #  wecom、yuanbao 以目录插件形式提供）
 
 gateway/platforms/                  # 核心 base 与 HTTP 入站适配器

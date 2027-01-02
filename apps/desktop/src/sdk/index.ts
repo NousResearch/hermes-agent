@@ -1846,6 +1846,11 @@ export { captureGatewayFileDownload } from '@/lib/media'
  *  display name, or a custom-provider alias (`custom:<key>` vs the bare key). */
 export { catalogProviderMatches } from '@/lib/model-options'
 export type { PixelIconName } from '@/lib/pixel-icon-registry'
+/** True for Safari and every iOS browser (all WebKit); Chromium and Electron
+ *  report an AppleWebKit/537.36 token and read false. Used to keep
+ *  `content-visibility: auto` off WebKit, which does not hold the view when a
+ *  skipped row above the view changes height. */
+export { isWebKitEngine } from '@/lib/platform'
 /** The app's deterministic identity color for a name (profiles, assignees,
  *  authors), its translucent tag fill, and the curated picker swatches — so
  *  plugin-rendered identities read the same hue as everywhere else. The

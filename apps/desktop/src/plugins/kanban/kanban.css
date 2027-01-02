@@ -42,6 +42,28 @@
   animation: kanban-arc-spin 2.2s linear infinite;
 }
 
+/* Off-screen cards in a long column skip style/layout work. Only Chromium gets
+   the rule: WebKit does not hold the view when a `content-visibility: auto` row
+   above it changes height (see lib/platform.ts), so the card root adds
+   `kanban-card--cv` only outside WebKit. `kanban-card` stays on every root.
+   The clip margin keeps the .kanban-arc ring (outside the box by 1px) from being
+   cut off. A skipped card is sized from its placeholder: 100px of content plus
+   its padding is the height of a usual card (122px), and flex-shrink: 0 stops an
+   overflowing column from shrinking it to its padding, so scrolling to a card
+   further down lands on it.
+   The 100px placeholder deliberately overestimates short cards: a card with a
+   one-line title and no summary renders at about 65px, so a long column of short
+   cards gets a taller placeholder height (measured 37,911px against 21,920px for
+   300 cards). That is an accepted approximation; the scroll anchor holds in
+   Chromium, only the scrollbar thumb is out of proportion. Keep 100px unless a
+   measured median over real columns says otherwise. */
+.kanban-card--cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+  overflow-clip-margin: 2px;
+  flex-shrink: 0;
+}
+
 /* Running but no heartbeat: amber crawl — still claimed, health unknown. */
 .kanban-arc--stale {
   --kanban-tone: #fbbf24;

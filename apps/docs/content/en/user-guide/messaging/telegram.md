@@ -228,7 +228,7 @@ platforms:
 
 Priority is applied to the **combined** candidate list (core commands, plugin commands, and skill commands) before the cap is enforced — so a prioritized skill command is guaranteed a menu slot even when core commands alone would fill the menu. Previously skills were always trimmed first and alphabetically, so late-alphabet skills could never appear regardless of `priority`.
 
-Telegram allows up to 100 BotCommands, but large command payloads can fail. Hermes defaults to 60 for reliability and clamps configured values to `1..100`; use `/help <page>` (e.g. `/help 2`) for the full command list.
+Telegram allows up to 100 BotCommands, but large command payloads can fail. Hermes defaults to 60 for reliability and clamps configured values to `0..100`; use `/help <page>` (e.g. `/help 2`) for the full command list. Set `max_commands: 0` to clear the menu; commands still work when typed.
 
 ### Inline command picker: search every command (no cap)
 

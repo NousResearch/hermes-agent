@@ -1026,6 +1026,19 @@ class TestTelegramMenuCommands:
         assert menu_cfg["priority"] == ["gym"]
         assert menu_cfg["priority_mode"] == "prepend"
 
+    def test_zero_max_commands_empties_the_menu(self):
+        """``max_commands: 0`` must turn the menu off instead of leaving one command (#90671)."""
+        from unittest.mock import patch
+        from hermes_cli.commands_platforms import telegram_menu_max_commands
+
+        raw_config = {"platforms": {"telegram": {"extra": {"command_menu": {"max_commands": 0}}}}}
+
+        with patch("hermes_cli.config.read_raw_config", return_value=raw_config):
+            menu, hidden = telegram_menu_commands(max_commands=telegram_menu_max_commands())
+
+        assert menu == []
+        assert hidden > 0
+
 
 # ---------------------------------------------------------------------------
 # Discord skill commands grouped by category

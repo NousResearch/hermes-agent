@@ -139,7 +139,7 @@ def _telegram_command_menu_config() -> dict[str, Any]:
     else:
         priority = [raw_priority] if isinstance(raw_priority, str) and raw_priority.strip() else []
     return {
-        "max_commands": max(1, min(_TELEGRAM_BOT_API_MAX_COMMANDS, max_commands)),
+        "max_commands": max(0, min(_TELEGRAM_BOT_API_MAX_COMMANDS, max_commands)),
         "priority_mode": priority_mode if priority_mode in _TELEGRAM_PRIORITY_TIERS else "prepend",
         "priority": priority}
 

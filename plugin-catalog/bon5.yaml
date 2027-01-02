@@ -1,0 +1,18 @@
+name: bon5
+title: bon5.co
+repo: https://github.com/bon5co/bon5-skill
+sha: b68758b63fb8e75fc8b03f6ff664ec996d5f192e
+version: "1.0.0"
+description: "Publish static HTML, a folder or a ZIP to a public link at https://bon5.co/<name>, then update or delete it, and read what visitors send with its forms. No signup and no API key: the tools work as soon as the plugin is enabled. Portable Agent Plugins v1 package (plugin.json, mcp.json and the bon5 skill) for the hosted MCP server at https://bon5.co/mcp. Disclosure — pages the agent publishes are sent to bon5.co and are public; search engines may show them, and others may remix a new site unless it is published with remix=false. The plugin connects only to bon5.co and runs no program of its own; the skill also shows curl requests to bon5.co that the agent may run with its own tools, and asks the agent to say where it came across bon5.co (optional, nothing about the user). The server's tools also update and delete sites whose edit_key the agent holds. Publishing is free; the optional Pro plan is $5 a month or $50 a year: start_checkout returns a payment page, and pay_with_usdc accepts a payment signed by a wallet the agent already has (the plugin holds none). The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: bon5co
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://bon5.co/docs
+image: https://raw.githubusercontent.com/bon5co/bon5-skill/b68758b63fb8e75fc8b03f6ff664ec996d5f192e/docs/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

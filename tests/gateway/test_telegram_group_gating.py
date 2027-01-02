@@ -1354,6 +1354,21 @@ def test_rich_message_wake_word_or_mention_in_group_is_dispatched():
     assert adapter._should_process_message(mentioned) is True
 
 
+def test_max_length_bot_mention_routes_plain_rich_and_entityless_messages():
+    username = "x" * 29 + "bot"
+    adapter = _make_adapter(require_mention=True, bot_username=username)
+    other = _make_adapter(require_mention=False)
+    text = f"@{username} look"
+    rich = _group_message(None)
+    rich.api_kwargs = {"rich_message": {"blocks": [{"type": "paragraph", "text": text}]}}
+    plain = _group_message(text, entities=[_mention_entity(text, f"@{username}")])
+
+    for message in (plain, rich, _group_message(text)):
+        assert adapter._should_process_message(message) is True
+        assert other._should_process_message(message) is False
+    assert adapter._should_process_message(_group_message(f"@{username}x look")) is False
+
+
 def test_rich_message_handle_inside_code_span_does_not_wake_the_bot():
     """A rich-only group message that pastes the bot handle as ``code`` is not a mention, exactly like
     plain text whose @handle sits under a ``code`` entity; the same handle outside code still wakes it."""

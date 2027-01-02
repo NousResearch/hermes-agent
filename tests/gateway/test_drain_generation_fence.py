@@ -82,10 +82,27 @@ def _stub_turn(runner, monkeypatch, ctx, result):
         setattr(runner, f"_run_agent_{name}", AsyncMock())
     runner._run_agent_start_turn_worker = MagicMock(return_value=SimpleNamespace(executor_task=None))
     runner._run_agent_await_turn_worker = AsyncMock(return_value=result)
-    runner._run_agent_evict_on_fallback = MagicMock()
     runner._run_agent_queued_followup = AsyncMock(return_value={"final_response": "stale follow-up"})
     runner._run_agent_cleanup_turn_tasks = AsyncMock()
     runner._run_agent_mark_streamed_delivery = AsyncMock()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_turn_retires_its_fallback_for_release_unless_it_timed_out(monkeypatch, timed_out):
+    runner, _, source, key = _setup()
+    generation = runner._begin_session_run_generation(key)
+    agent = SimpleNamespace(model="backup", _provider_fallback_active=True)
+    ctx = TurnContext(source=source, session_key=key, run_generation=generation, agent_holder=[agent])
+    # The watchdog can return a failure while the worker is still unwinding.
+    result = {"failed": True, "final_response": "timeout"} if timed_out else {"final_response": "ok"}
+    _stub_turn(runner, monkeypatch, ctx, result)
+    runner._agent_cache = {key: (agent, "sig")}
+    runner._session_state(key).turn.agent = agent
+
+    await runner._run_agent_inner("input", "context", [], source, "sess-1", session_key=key, run_generation=generation)
+    assert key not in runner._agent_cache
+    assert runner._session_state(key).turn.retired_agents == ([] if timed_out else [agent])
 
 
 @pytest.mark.asyncio

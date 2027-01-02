@@ -1339,12 +1339,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await self._run_agent_backup_interrupt_check(turn_ctx, _interrupt_detected, interrupt_monitor)
         return self._run_agent_timeout_result(worker, turn_ctx)
 
-    def _run_agent_evict_on_fallback(self, turn_ctx: TurnContext) -> None:
+    def _run_agent_evict_on_fallback(self, turn_ctx: TurnContext, *, release_after_turn: bool = True) -> None:
         """Evict the cached agent after a fallback served a SUCCESSFUL run (so /model shows the active model and the next
-        message retries the primary). Skip failed runs (evict → recreate loops) and a benched primary a rebuild would retry."""
+        message retries the primary). Skip failed runs (evict → recreate loops), a benched primary a rebuild would retry and a turn /stop or /new replaced."""
         from agent.fallback_cooldown import primary_still_benched
         session_key, _agent, _result_for_fb = turn_ctx.session_key, turn_ctx.agent_holder[0], turn_ctx.result_holder[0]
-        if _agent is None or not hasattr(_agent, 'model') or (_result_for_fb and _result_for_fb.get("failed")) or primary_still_benched(_agent):
+        if _agent is None or not hasattr(_agent, 'model') or not turn_ctx._run_still_current() or (_result_for_fb and _result_for_fb.get("failed")) or primary_still_benched(_agent):
             return
         # A provider fallback is drift even when it serves the configured model name on another endpoint.
         if getattr(_agent, "_provider_fallback_active", False) is not True:
@@ -1357,7 +1357,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent, _cfg_model):
                 return
         _agent._evicted_on_fallback = session_key or True
-        self._evict_cached_agent(session_key)
+        self._evict_cached_agent(session_key, release_after_turn=release_after_turn)
 
     async def _run_agent_finalize_streaming_tts(self, turn_ctx: TurnContext, adapter: Any) -> None:
         """Finalize the streaming-TTS consumer on the outer event-loop thread (covers early returns
@@ -1988,8 +1988,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             response = await self._run_agent_await_turn_worker(worker, turn_ctx, _interrupt_detected, interrupt_monitor)
             if isinstance(response, dict):
                 response["_notification_reply_muted"] = turn_ctx.mute_notification_reply
-            self._run_agent_evict_on_fallback(turn_ctx)
-
+            # A timeout returns while the worker may still be using its clients: evict as before, but don't release them.
+            self._run_agent_evict_on_fallback(turn_ctx, release_after_turn=not (isinstance(response, dict) and response.get("failed")))
             # Interrupted OR queued message (/queue)?
             result = turn_ctx.result_holder[0]
             adapter = self._delivery_adapter_for(source)

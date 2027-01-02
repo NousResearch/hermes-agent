@@ -60,6 +60,44 @@ class TestAgentCacheMemoryLifecycle:
         agent._memory_manager = manager
         return agent, provider
 
+    @pytest.mark.parametrize("superseded", [False, True])
+    def test_fallback_releases_only_its_own_writer_after_turn(self, superseded):
+        from types import SimpleNamespace
+        from gateway.turn_context import TurnContext
+
+        runner = _make_runner()
+        key = "agent:main:telegram:dm:1"
+        generation = runner._begin_session_run_generation(key)
+        ctx = TurnContext(session_key=key, run_generation=generation,
+                          _run_still_current=runner._run_still_current_fn(key, generation))
+        events = []
+        resident, provider = self._agent_with_writer_provider("fallback-test", events)
+        try:
+            # /stop or /new can install a successor before the old worker returns.
+            if superseded:
+                generation = runner._begin_session_run_generation(key)
+            runner._session_state(key).turn.agent = resident
+            runner._agent_cache[key] = (resident, "sig")
+            ctx.agent_holder[0] = SimpleNamespace(model="fallback") if superseded else resident
+            ctx.agent_holder[0]._provider_fallback_active = True
+            ctx.result_holder[0] = {"final_response": "ok"}
+
+            runner._run_agent_evict_on_fallback(ctx)
+            assert provider.writer.is_alive()
+            assert runner._release_running_agent_state(key, run_generation=generation)
+            if superseded:
+                assert runner._agent_cache[key][0] is resident
+                assert provider.writer.is_alive()
+                assert not hasattr(ctx.agent_holder[0], "_evicted_on_fallback")
+                assert events == []
+            else:
+                assert key not in runner._agent_cache
+                provider.writer.join(timeout=5)
+                assert not provider.writer.is_alive()
+                assert events == ["shutdown"]
+        finally:
+            resident.close()
+
     def test_release_clients_joins_real_provider_writer_thread(self):
         """Soft eviction must stop a real provider's writer thread (the leak), without extraction."""
         events = []

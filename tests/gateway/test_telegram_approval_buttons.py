@@ -458,3 +458,68 @@ async def test_a_tapped_schedule_card_keeps_its_kind_without_a_request_id():
                 patch("approval.gate.resolve_gateway_approval_card", return_value=0):
             await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
     assert "no command was waiting" not in query.edit_message_text.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed,repair", [(0, "ok"), (8, "rejected"), (8, "missing"), (16, "late")])
+async def test_approval_keyboard_repair_shares_the_send_budget(monkeypatch, elapsed, repair):
+    from plugins.platforms.telegram import adapter as telegram
+
+    adapter = _make_adapter()
+    now, budgets = [0], []
+    monkeypatch.setattr(telegram, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def send(*args, **kwargs):
+        now[0] += elapsed
+        return SimpleNamespace(message_id=42, chat_id=12345, reply_markup=None)
+
+    async def edit(**kwargs):
+        assert (kwargs["chat_id"], kwargs["message_id"]) == (12345, 42)
+        if repair == "rejected":
+            raise RuntimeError("keyboard refused")
+        return SimpleNamespace(reply_markup=None if repair == "missing" else kwargs["reply_markup"])
+
+    async def bounded(coro, timeout, **kwargs):
+        budgets.append(timeout)
+        return await coro
+
+    monkeypatch.setattr(telegram, "_await_with_thread_deadline", bounded)
+    monkeypatch.setattr(telegram, "InlineKeyboardMarkup", lambda rows: SimpleNamespace(inline_keyboard=rows))
+    adapter._send_control_message = send
+    adapter._bot.edit_message_reply_markup.side_effect = edit
+    receipt = await adapter.send_exec_approval(chat_id="12345", command="test", session_key="s", request_id="req")
+    assert receipt.success is (repair == "ok")
+    assert budgets == ([] if elapsed >= 10 else [10 - elapsed])
+    if not receipt.success:
+        assert not (adapter._approval_state or adapter._approval_request_ids or adapter._approval_kinds)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny_only", [True, False])
+async def test_approval_hint_is_localized_and_never_adds_an_action(monkeypatch, deny_only):
+    monkeypatch.setenv("HERMES_LANGUAGE", "zh-hant")
+    adapter = _make_adapter()
+    adapter._bot.send_message.return_value = MagicMock(message_id=42)
+    command = "```" + "x" * 5000 if deny_only else "test"
+    await adapter.send_exec_approval(chat_id="12345", command=command, session_key="s")
+    body = adapter._bot.send_message.await_args.kwargs["text"]
+    assert utf16_len(body) <= 4096
+    assert ("/approve" in body) is not deny_only
+    if not deny_only:
+        assert "/deny" in body and "執行一次" in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_unsent_approval_drops_every_callback_field(cancel):
+    import asyncio
+
+    adapter = _make_adapter()
+    adapter._bot.send_message.side_effect = asyncio.CancelledError() if cancel else RuntimeError("transport unavailable")
+    posting = adapter.send_exec_approval(chat_id="12345", command="test", session_key="s", request_id="req")
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await posting
+    else:
+        assert not (await posting).success
+    assert not (adapter._approval_state or adapter._approval_request_ids or adapter._approval_kinds)

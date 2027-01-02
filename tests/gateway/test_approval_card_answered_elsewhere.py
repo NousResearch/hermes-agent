@@ -67,6 +67,9 @@ async def test_a_card_answered_elsewhere_ends_in_the_decided_state(waiting, plat
     assert shown.lower() in body.lower() and "rm -rf build" in body
     # A busy chat skips a preview edit; the metadata names the workspace the card was sent from.
     assert adapter.edit_message.await_args.kwargs == {"finalize": True, "metadata": {"team_id": "T1"}}
+    if platform == "telegram":
+        await async_wait_until(lambda: not adapter._approval_state, what="the retired card released its callback")
+        assert not (adapter._approval_request_ids or adapter._approval_kinds)
 
 
 @pytest.mark.asyncio

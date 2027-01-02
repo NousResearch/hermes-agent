@@ -1000,6 +1000,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not background:
             adapter.pause_typing_for_chat(ctx._status_chat_id)
             self._close_native_stream_boundary("Approval")
+            # Like clarify, don't let buffered commentary land below the prompt.
+            holder = getattr(ctx, "stream_consumer_holder", None)
+            flush = getattr(holder[0] if holder else None, "flush_pending_sync", None)
+            if callable(flush):
+                with suppress(Exception):
+                    flush(timeout=3.0)
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
@@ -1044,6 +1050,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     # Timeout ≠ failure: the card may have posted with a late ack. The prompt
                     # registration stays alive so a tap still resolves; re-sending made duplicate
                     # cards + orphaned "/approve: nothing pending".
+                    register_timeout_notice(self, approval_data, command=cmd, card_message_id=None, card_future=fut)
                     logger.warning(
                         "Button-based approval send timed out — treating "
                         "as possibly-delivered (no re-send; the prompt "
@@ -1108,17 +1115,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                "Exec approval text prompt send (success=%s, outcome=%s, message_id=%s, error=%s, request_id=%s, session=%s)",
                                getattr(res, "success", None), outcome, getattr(res, "message_id", None), getattr(res, "error", None),
                                approval_data.get("request_id"), ctx.session_key)
-                # No card to edit on the text path: the prompt has no buttons to drop and carries
-                # the /approve instructions, so the timeout notice is posted as a new message.
-                register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
-            if background and outcome not in ("sent", "ambiguous"):
-                # Nobody else can still show a background child's prompt: undelivered fails it closed.
-                raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
-                    "Approval notification was not delivered")
-        except Exception as e:
-            logger.error("Failed to send approval request: %s", e)
-            if background:
-                raise
+        except Exception:
+            logger.debug("Approval text delivery failed", exc_info=True)
+            outcome = "failed"
+        if outcome in ("sent", "ambiguous"):
+            register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
+        elif outcome == "declined":
+            raise _ExecApprovalDeclined("Approval notification was declined by the connector")
+        elif background or self._approval_owner is None:
+            # Only a foreground owner can still publish this prompt via register_approval.
+            raise RuntimeError("Approval notification was not delivered")
 
     # ── run_sync phases ─────────────────────────────────────────────────────────────────────
 

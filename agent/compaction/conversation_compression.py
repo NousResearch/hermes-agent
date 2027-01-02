@@ -247,7 +247,7 @@ from agent.compaction.persistence.locks import (
 from agent.compaction._engine_bindings import (
     context_engine_persistence, context_engine_session_db, close_context_engine_session_db,
     _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
-    finalize_context_engine_compression_notification,
+    finalize_context_engine_compression_notification, arm_plugin_verdict,
 )
 from agent.compaction.persistence.recovery import (
     _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _reopen_orphaned_parent,
@@ -1557,7 +1557,6 @@ def _publish_admitted(
 ) -> tuple[list, str]:
     """Rebuild the prompt, store the admitted rows, settle every surface on what was kept."""
     agent, attempt = req.agent, req.attempt
-    message_count = len(candidate.before)
     effect_before = _snapshot_compression_effect_input(candidate.before, req.verbatim_tail)
     request_state = RequestState(agent)
     prompt = _rebuild_system_prompt_at_boundary(agent, req.system_message, request_state.tool_refresh)
@@ -1566,10 +1565,11 @@ def _publish_admitted(
     prompt = request_state.settle(commit.rolled_back, prompt, req.system_message)
     compressed = publish_selected_candidate(messages, commit.rows, attempt.selected_in_place)  # the one write
     estimate = _finish_compaction_boundary(req, compressed, commit, prompt, record_completed)
+    if not commit.rolled_back:
+        arm_plugin_verdict(agent.context_compressor, candidate.before, admitted.rows)
     logger.info(
         "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
-        agent.session_id or "none", message_count, len(compressed), f"{estimate:,}",
-    )
+        agent.session_id or "none", len(candidate.before), len(compressed), f"{estimate:,}")
     lifecycle.commit_status = "aborted" if commit.failed else "committed"
     # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
     rewritten = commit.stored or compressed is not messages

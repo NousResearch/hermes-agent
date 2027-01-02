@@ -89,6 +89,17 @@ def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: s
         return False
 
 
+def arm_plugin_verdict(compressor: Any, before: list, after: list) -> None:
+    """Let the next real prompt count give the attempt budget back after a plugin engine shrank the chat. A plugin
+    reports no progress of its own, so the sizes decide; the built-in compressor arms its own verdict."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    if not isinstance(compressor, ContextCompressor):
+        compressor._verify_compaction_cleared_threshold = (
+            estimate_messages_tokens_rough(after) < estimate_messages_tokens_rough(before))
+
+
 def _queue_context_engine_compression_notification(agent: Any, *, new_session_id: str, old_session_id: str) -> None:
     """Stage exactly one existing hook call for an outer host transaction."""
     from agent.compaction.host_defaults import pending_engine_notice

@@ -347,12 +347,17 @@ def flush_pending_moa_usage(
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
 
 
-def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> None:
-    """Hand an accepted response's usage to the context engine and consume the pending compaction verdict.
-    The host arms ``awaiting_real_usage_after_compression`` on any engine, so the host consumes it: a plugin
-    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself."""
+def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> bool:
+    """Hand an accepted response's usage to the context engine and consume the pending compaction verdict;
+    True when a completed compaction was waiting for this reading. The host arms
+    ``awaiting_real_usage_after_compression`` and the verdict on any engine, so the host consumes them: a plugin
+    engine only tracks tokens (``ContextEngine`` contract) and never clears them itself."""
+    completed_compaction_pending = bool(getattr(compressor, "_verify_compaction_cleared_threshold", False))
     compressor.update_from_response(usage)
     compressor.awaiting_real_usage_after_compression = False
+    if completed_compaction_pending:
+        compressor._verify_compaction_cleared_threshold = False
+    return completed_compaction_pending
 
 
 def discard_pending_compaction_verdict(compressor: Any) -> None:
@@ -541,12 +546,8 @@ def record_response_usage(
     # Context authority (compressor, image calibration, anchor, budget rearm) only from a response
     # whose output the transcript keeps; a dropped/reworked reply would price tokens it no longer holds.
     if accepted:
-        # Capture the boundary latch before update_from_response() consumes it: only the real
-        # prompt count right after a compaction rearms the budget.
-        _completed_compaction_pending = bool(
-            getattr(compressor, "_verify_compaction_cleared_threshold", False)
-        )
-        feed_compressor_usage(compressor, usage_dict)
+        # Only the real prompt count right after a compaction rearms the budget.
+        _completed_compaction_pending = feed_compressor_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate

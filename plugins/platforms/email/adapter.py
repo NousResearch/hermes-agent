@@ -12,7 +12,6 @@ import re
 import smtplib
 import socket
 import ssl
-import string
 import time
 import uuid
 from email.header import decode_header
@@ -23,6 +22,7 @@ from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
 from html import unescape as _html_unescape
 from email import encoders
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -39,6 +39,16 @@ from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from utils import atomic_json_write, is_truthy_value
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
+
+from .sender_auth import (
+    ReceiverPolicy,
+    _ASCII_LOWER,
+    _MISSING_AUTHSERV_REASON,
+    _NO_AUTH_RESULTS_REASON,
+    _UNTRUSTED_AUTHSERV_REASON,
+    _verify_sender_authentication,
+    parse_receiver_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +79,6 @@ _SINGLE_BRACKET_FROM_RE = re.compile(r'([^"<>]*)<([^<>\s]+)>\s*')
 # Exactly one addr-spec: a bracketed ``a@x,b@y`` would become a multi-recipient chat_id and reply To:, and a ``:``
 # makes the reply To: a group whose recipient is not the chat_id.
 _SINGLE_ADDR_SPEC_RE = re.compile(r"[^@,;:]+@[^@,;:]+")
-# Sender addresses fold ASCII case only: str.lower() maps U+212A KELVIN SIGN to "k", so a non-ASCII local part could
-# fold onto an allowlisted address while authentication only proves the domain.
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _COMMENT_RE = re.compile(r"\([^()]*\)")
 # Longest From: value we parse. parseaddr is pure Python and superlinear on hostile input (~1s at 100KB, GIL held);
 # a real mailbox plus display name stays far below this (RFC 5322 caps a line at 998 chars).
@@ -83,11 +90,8 @@ _PREAUTH_FETCH = (
     f"(BODY.PEEK[HEADER.FIELDS (FROM AUTHENTICATION-RESULTS {' '.join(h.upper() for h in _AUTOMATED_HEADERS)})]"
     f"<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>)"
 )
-# Authentication-Results clause head (``dmarc=pass``), matched only at the start of a clause.
-_AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE)
-_NO_AUTH_RESULTS_REASON = "no Authentication-Results header"
-_UNTRUSTED_AUTHSERV_REASON = "no Authentication-Results from trusted authserv-id"
-_MISSING_AUTHSERV_REASON = "authserv-id is not configured; refusing to trust Authentication-Results"
+# A filtered HEADER.FIELDS view hides intervening fields, so it cannot establish adjacency.
+_SPLIT_PREAUTH_FETCH = f"(BODY.PEEK[HEADER]<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>)"
 _OPT_OUT_HINT = "set platforms.email.require_authenticated_sender: false (or EMAIL_TRUST_FROM_HEADER=true) to accept the risk."
 # Operator-fixable reasons a granted sender's mail fails authentication, and the fix each log line names.
 _DROP_HINTS = {
@@ -97,16 +101,6 @@ _DROP_HINTS = {
 # A missing pin is account config, not one sender's mail, so connect() names its fix once per account.
 _MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_id) to the receiving MTA's exact authserv-id, "
                           "or " + _OPT_OUT_HINT)
-# One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
-# any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
-_QUOTED = r'"(?:[^"\\]|\\.)*"'
-_AUTH_PROP_RE = re.compile(
-    r'(header\.from|header\.d|header\.i|'
-    r'smtp\.mailfrom|smtp\.mail|smtp\.from|'
-    rf'envelope-from|mailfrom|return-path)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
-    rf'|(?:{_QUOTED}|[^\s"])+',
-    re.IGNORECASE,
-)
 
 
 def _esecret_int(name: str, default: int) -> int:
@@ -338,112 +332,6 @@ def _strip_comments(text: str) -> str:
     return text
 
 
-def _ar_clauses(text: str) -> Optional[list[str]]:
-    """Split an Authentication-Results value on ``;`` outside quoted-strings and (nested) comments; comments are
-    dropped, quoted-strings kept (``header.from="x"`` stays readable). ``None`` when a quote or comment is unbalanced."""
-    clauses, cur, depth, quoted, i = [], [], 0, False, 0
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and (quoted or depth):
-            if quoted:
-                cur.append(text[i:i + 2])
-            i += 2
-            continue
-        if quoted:
-            quoted = c != '"'
-            cur.append(c)
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth:
-                cur.append(" ")
-        elif c == "(":
-            depth = 1
-        elif c == '"':
-            quoted = True
-            cur.append(c)
-        elif c == ")":
-            return None  # stray close paren: unbalanced
-        elif c == ";":
-            clauses.append("".join(cur))
-            cur = []
-        else:
-            cur.append(c)
-        i += 1
-    return None if quoted or depth else clauses + ["".join(cur)]
-
-
-def _auth_props(text: str) -> list[tuple[str, str]]:
-    """``(property, value)`` pairs (``header.from=x``) of one comment-free Authentication-Results clause, property
-    lowercased, surrounding quotes stripped. Quoted-string contents are never scanned for properties."""
-    return [(p.lower(), v.strip('"')) for p, v in _AUTH_PROP_RE.findall(text) if p]
-
-
-def _domain_of(address: str) -> str:
-    """Lowercased domain part of an email address, or ''."""
-    return address.rpartition("@")[2].strip().translate(_ASCII_LOWER)  # A-Z only, like the identity (U+212A stays)
-
-
-def _domains_aligned(a: str, b: str) -> bool:
-    """Relaxed DMARC alignment: equal, or one is a dot-suffix of the other."""
-    a = (a or "").strip().translate(_ASCII_LOWER).rstrip(".")
-    b = (b or "").strip().translate(_ASCII_LOWER).rstrip(".")
-    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
-
-
-def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str, *, authserv_id: str) -> tuple[bool, str]:
-    """Verify the ``From:`` domain is authenticated; returns ``(authenticated, reason)``.
-    ``From:`` is attacker-controlled (GHSA-rxqh-5572-8m77); the only trustworthy signal is the
-    ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
-    FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
-    pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
-    True on DMARC pass, aligned SPF pass, or aligned DKIM pass. No header or no pin → fail-closed
-    (opt out via ``EmailAdapter._require_authenticated_sender``)."""
-    from_domain = _domain_of(from_addr)
-    if not from_domain:
-        return False, "missing From domain"
-    if not (headers := msg.get_all("Authentication-Results")):
-        return False, _NO_AUTH_RESULTS_REASON
-    trusted = " ".join(str(headers[0]).split())
-    # _ar_clauses removes RFC 8601 CFWS comments and ignores semicolons inside them, so supported
-    # receiver variants remain valid without allowing a lower field or a related domain to satisfy the pin.
-    if (clauses := _ar_clauses(trusted)) is None:
-        return False, "unbalanced quote or comment in Authentication-Results"
-    if not authserv_id:  # without a pin the topmost header may be one the sender wrote
-        return False, _MISSING_AUTHSERV_REASON
-    if clauses[0].strip().lower() != authserv_id:
-        return False, _UNTRUSTED_AUTHSERV_REASON
-    # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
-    # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
-    results: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {"dmarc": [], "spf": [], "dkim": []}
-    for clause in clauses:
-        if m := _AUTH_METHOD_RE.match(clause):
-            results[m.group(1).lower()].append((m.group(2).lower(), _auth_props(clause)))
-
-    def aligned(props: list[tuple[str, str]], names: tuple[str, ...], *, required: bool = True) -> bool:
-        domains = [_domain_of(v) for p, v in props if p in names]
-        return (bool(domains) or not required) and all(_domains_aligned(d, from_domain) for d in domains)
-
-    if len(results["dmarc"]) > 1:
-        return False, "ambiguous dmarc result"
-    # every header.from in the dmarc clause must be the From domain we parsed (absent header.from: trust the verdict)
-    if any(r == "pass" and aligned(props, ("header.from",), required=False) for r, props in results["dmarc"]):
-        return True, "dmarc=pass"
-    # one SMTP transaction has one MAIL FROM verdict: a second spf clause means the SPF signal is not trusted
-    if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(
-        spf[1], ("smtp.mailfrom", "smtp.mail", "smtp.from", "envelope-from", "mailfrom", "return-path")
-    ):
-        return True, "spf=pass aligned"
-    # Check each signature separately. Use header.i only when header.d is absent.
-    # header.from identifies the visible sender and cannot establish DKIM alignment.
-    for result, props in results["dkim"]:
-        if result != "pass":
-            continue
-        identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
-        if aligned(props, (identity,)):
-            return True, "dkim=pass aligned"
-    return False, f"authentication failed ({trusted[:120]})"
-
-
 def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool = False) -> list[dict[str, Any]]:
     """Extract attachment metadata and cache files locally (nothing when *skip_attachments*)."""
     attachments = []
@@ -477,6 +365,13 @@ def _attach_file(msg: MIMEMultipart, path: Path, filename: str) -> None:
         encoders.encode_base64(part)
         part.add_header("Content-Disposition", f"attachment; filename={filename}")
         msg.attach(part)
+
+
+class _Preauth(Enum):
+    ACCEPT = auto()
+    REJECT = auto()
+    RETRY = auto()
+    SKIP_UNREAD = auto()
 
 
 class EmailAdapter(BasePlatformAdapter):
@@ -526,8 +421,17 @@ class EmailAdapter(BasePlatformAdapter):
             self._require_authenticated_sender = not _esecret_bool("EMAIL_TRUST_FROM_HEADER", False)
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
-        self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
+        pins = extra.get("authserv_id")
+        if pins is None or pins == "":
+            pins = _get_secret("EMAIL_AUTHSERV_ID", "")
+        self._authserv_id = parse_receiver_ids(pins)
+        if pins and not self._authserv_id:
+            logger.warning("[Email] Invalid authserv_id list; use exact receiver names without wildcards or empty entries")
+        self._receiver_policy = ReceiverPolicy.from_config(extra, self._authserv_id)
         self._seen_uids: set = set()
+        # Oversized messages stay UNSEEN on the server. Normal UID trimming
+        # must not continually put them back into the header fetch queue.
+        self._oversized_uids: dict[bytes, None] = {}
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
         self._inbox_check = asyncio.Lock()
@@ -790,13 +694,70 @@ class EmailAdapter(BasePlatformAdapter):
             self._set_fatal_error("email_imap_fetch_failed", self._last_fetch_error or "IMAP fetch failed", retryable=True)
             await self._notify_fatal_error()
 
-    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
-        """Remember a rejected UID and mark it seen without fetching its MIME body."""
+    def _finish_uid(self, uid: bytes) -> None:
+        # A large batch can evict this UID before the next checkpoint.
+        self._unfetched.discard(int(uid))
         self._seen_uids.add(uid)
         self._trim_seen_uids()
+
+    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
+        """Remember a rejected UID and mark it seen without fetching its MIME body."""
+        self._finish_uid(uid)
         status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
+
+    def _preauthorize_uid(
+        self, imap: imaplib.IMAP4, uid: Any, preauthorize: Callable[[dict[str, Any]], bool],
+    ) -> bool:
+        result = self._check_headers(imap, uid, preauthorize)
+        if result is _Preauth.RETRY:
+            # A later UID can advance the restart watermark past this message.
+            self._unfetched.add(int(uid))
+        elif result is _Preauth.REJECT:
+            self._mark_uid_consumed(imap, uid)
+        elif result is _Preauth.SKIP_UNREAD:
+            self._oversized_uids[uid] = None
+            if len(self._oversized_uids) > self._seen_uids_max:
+                del self._oversized_uids[next(iter(self._oversized_uids))]
+            self._finish_uid(uid)
+        return result is _Preauth.ACCEPT
+
+    def _check_headers(
+        self, imap: imaplib.IMAP4, uid: Any, preauthorize: Callable[[dict[str, Any]], bool],
+    ) -> _Preauth:
+        """Read selected fields first. Fetch wire order only for a possible split block."""
+        for spec in (_PREAUTH_FETCH, _SPLIT_PREAUTH_FETCH):
+            status, data = imap.uid("fetch", uid, spec)
+            if status != "OK":
+                return _Preauth.RETRY
+            raw = _imap_payload(data)
+            if spec == _SPLIT_PREAUTH_FETCH:
+                if not raw or raw.isspace():
+                    # Selected fields already exist. An empty follow-up cannot
+                    # establish a rejection, so leave the UID eligible for retry.
+                    return _Preauth.RETRY
+                if len(raw) > _MAX_PREAUTH_HEADER_BYTES:
+                    # Do not poll a permanently oversized header in a tight loop.
+                    # Keep the server's unread flag intact for manual review.
+                    logger.warning("[Email] Full header exceeds %d bytes for UID %s; left unread for review",
+                                   _MAX_PREAUTH_HEADER_BYTES, uid)
+                    return _Preauth.SKIP_UNREAD
+            if raw is None or len(raw) > _MAX_PREAUTH_HEADER_BYTES:
+                logger.warning("[Email] Unusable pre-authorization headers for UID %s, skipping", uid)
+                break
+            try:
+                msg = BytesHeaderParser().parsebytes(raw)
+                if (spec == _PREAUTH_FETCH and self._require_authenticated_sender
+                        and self._receiver_policy.needs_wire_order(msg)):
+                    continue  # Only authorize against the complete, ordered header section.
+                candidate = self._message_metadata(uid, msg)
+                if candidate is not None and preauthorize(candidate):
+                    return _Preauth.ACCEPT
+            except Exception:
+                logger.exception("[Email] Failed to authorize message UID %s, skipping", uid)
+            break
+        return _Preauth.REJECT
 
     def _fetch_new_messages(self, preauthorize: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
         """Fetch unseen messages; bounded headers pass *preauthorize* before RFC822 is requested."""
@@ -805,25 +766,9 @@ class EmailAdapter(BasePlatformAdapter):
             with self._inbox() as imap:
                 status, data = imap.uid("search", None, "UNSEEN")
                 for uid in (data[0].split() if status == "OK" and data and data[0] else []):
-                    if uid in self._seen_uids:
+                    if uid in self._seen_uids or uid in self._oversized_uids:
                         continue
-                    header_status, header_data = imap.uid("fetch", uid, _PREAUTH_FETCH)
-                    if header_status != "OK":
-                        self._unfetched.add(int(uid))
-                        continue
-                    raw_headers = _imap_payload(header_data)
-                    if raw_headers is None or len(raw_headers) > _MAX_PREAUTH_HEADER_BYTES:
-                        logger.warning("[Email] Unusable pre-authorization headers for UID %s, skipping", uid)
-                        self._mark_uid_consumed(imap, uid)
-                        continue
-                    try:
-                        candidate = self._parse_fetched_headers(uid, raw_headers)
-                        accepted = candidate is not None and preauthorize(candidate)
-                    except Exception as auth_exc:
-                        logger.error("[Email] Failed to authorize message UID %s, skipping: %s", uid, auth_exc)
-                        accepted = False
-                    if not accepted:
-                        self._mark_uid_consumed(imap, uid)
+                    if not self._preauthorize_uid(imap, uid, preauthorize):
                         continue
                     status, msg_data = imap.uid("fetch", uid, "(RFC822)")
                     if status != "OK":
@@ -831,8 +776,7 @@ class EmailAdapter(BasePlatformAdapter):
                         continue  # transient per-UID refusal: leave unseen so the next poll retries
                     # Mark seen once a response arrived (even malformed) so garbage is skipped once, not retried forever —
                     # but NOT before the fetch: a connection failure must leave the rest of the batch eligible for the next poll.
-                    self._seen_uids.add(uid)
-                    self._trim_seen_uids()
+                    self._finish_uid(uid)
                     if (raw_email := _imap_payload(msg_data)) is None:
                         logger.warning("[Email] Unexpected IMAP response structure for UID %s, skipping", uid)
                         continue
@@ -866,14 +810,12 @@ class EmailAdapter(BasePlatformAdapter):
         if _is_automated_sender(sender_addr, dict(msg.items())):
             logger.debug("[Email] Skipping automated sender: %s", sender_addr)
             return None
-        sender_authenticated, auth_reason = _verify_sender_authentication(msg, sender_addr, authserv_id=self._authserv_id)
+        sender_authenticated, auth_reason = _verify_sender_authentication(
+            msg, sender_addr, authserv_id=self._authserv_id, policy=self._receiver_policy,
+        )
         return {"uid": uid, "sender_addr": sender_addr, "sender_name": sender_name, "subject": subject,
                 "message_id": msg.get("Message-ID", ""), "in_reply_to": msg.get("In-Reply-To", ""),
                 "date": msg.get("Date", ""), "sender_authenticated": sender_authenticated, "auth_reason": auth_reason}
-
-    def _parse_fetched_headers(self, uid: bytes, raw_headers: bytes | bytearray) -> Optional[dict[str, Any]]:
-        """Parse the bounded IMAP header preflight without constructing a MIME tree."""
-        return self._message_metadata(uid, BytesHeaderParser().parsebytes(bytes(raw_headers)))
 
     def _parse_fetched_message(self, uid: bytes, raw_email: bytes | bytearray) -> Optional[dict[str, Any]]:
         """Parse an authorized RFC822 payload into a dispatchable dict."""

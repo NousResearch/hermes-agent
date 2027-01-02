@@ -38,6 +38,6 @@ optional_env:
     prompt: "Home address"
     password: false
   - name: EMAIL_AUTHSERV_ID
-    description: "Exact authserv-id on your mail server's topmost Authentication-Results header, e.g. mx.google.com (required unless EMAIL_TRUST_FROM_HEADER=true)"
-    prompt: "Receiving MTA authserv-id"
+    description: "Trusted authserv-id for the topmost Authentication-Results header. Use a comma-separated list for multiple IDs. Required unless EMAIL_TRUST_FROM_HEADER=true."
+    prompt: "Receiving MTA authserv-id(s), comma-separated"
     password: false

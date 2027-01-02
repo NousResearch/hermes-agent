@@ -54,6 +54,7 @@ from plugins.platforms.slack.adapter import SlackAdapter
 # ---------------------------------------------------------------------------
 
 BOT_USER_ID = "U_BOT_123"
+SECONDARY_BOT_USER_ID = "U_BOT_456"
 CHANNEL_ID = "C0AQWDLHY9M"
 OTHER_CHANNEL_ID = "C9999999999"
 
@@ -366,4 +367,77 @@ def test_mention_detection_text_ignores_quoted_blockkit_mention():
             }
         ],
     }
-    assert f"<@{BOT_USER_ID}>" not in _slack_mention_detection_text(event)
+    assert f"<@{BOT_USER_ID}>" not in _slack_mention_detection_text(event, BOT_USER_ID)
+
+
+def _section(text, kind="mrkdwn"):
+    return {"type": "section", "text": {"type": kind, "text": text}}
+
+
+async def _deliver_bot_post(block, *, team="T_PRIMARY", sender="U_RELEASE"):
+    adapter = SlackAdapter(PlatformConfig(enabled=True, token="***", extra={
+        "allow_bots": "mentions", "require_mention": True, "strict_mention": True}))
+    adapter._app = MagicMock()
+    adapter._app.client = AsyncMock()
+    adapter._bot_user_id = BOT_USER_ID
+    adapter._team_clients = {"T_PRIMARY": adapter._app.client, "T_SECONDARY": AsyncMock()}
+    adapter._team_bot_user_ids = {"T_PRIMARY": BOT_USER_ID, "T_SECONDARY": SECONDARY_BOT_USER_ID}
+    adapter.handle_message = AsyncMock()
+    await adapter._handle_slack_message({
+        "type": "message", "subtype": "bot_message", "bot_id": "B_RELEASE", "user": sender,
+        "team": team,
+        "channel": CHANNEL_ID, "channel_type": "channel", "ts": "1234567890.000001",
+        "text": "Release notification", "blocks": [block],
+    })
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_secondary_workspace_bot_post_requires_its_own_bot_mention():
+    adapter = await _deliver_bot_post(_section(f"<@{SECONDARY_BOT_USER_ID}> release"), team="T_SECONDARY")
+    adapter.handle_message.assert_awaited_once()
+
+    adapter = await _deliver_bot_post(_section(f"<@{BOT_USER_ID}> release"), team="T_SECONDARY")
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_secondary_workspace_drops_own_bot_posts():
+    adapter = await _deliver_bot_post(
+        _section(f"<@{SECONDARY_BOT_USER_ID}> release"), team="T_SECONDARY", sender=SECONDARY_BOT_USER_ID)
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", [
+    _section(f"Hey <!channel> <@{BOT_USER_ID}> <@U_ALICE>! I will do a release"),
+    _section(f"Hey <@{BOT_USER_ID}|hermes>! I will do a release"),
+    _section(f"```\nold log\n```\n<@{BOT_USER_ID}> I will do a release"),
+    {"type": "section", "fields": [{"type": "mrkdwn", "text": f"<@{BOT_USER_ID}> I will do a release"}]},
+    {"type": "context", "elements": [{"type": "mrkdwn", "text": f"<@{BOT_USER_ID}> I will do a release"}]},
+])
+async def test_bot_post_mentioning_us_only_in_mrkdwn_block_is_delivered(block):
+    """An app that builds blocks by hand passes both the allow_bots and the channel mention gate."""
+    adapter = await _deliver_bot_post(block)
+    adapter.handle_message.assert_awaited_once()
+    assert "I will do a release" in adapter.handle_message.await_args.args[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", [
+    _section("Hey <@U_ALICE>! I will do a release"),
+    _section(f"<@{BOT_USER_ID}>", kind="plain_text"),
+    _section(f"&gt; <@{BOT_USER_ID}> old ping\nstatus: green"),
+    _section(f"&gt;&gt;&gt; quoted\n<@{BOT_USER_ID}> old ping"),
+    _section(f"```\nnotify <@{BOT_USER_ID}>\n```"),
+    _section(f"the field holds `<@{BOT_USER_ID}>`"),
+])
+async def test_bot_post_only_showing_our_mention_is_dropped(block):
+    adapter = await _deliver_bot_post(block)
+    adapter.handle_message.assert_not_awaited()
+
+
+def test_naming_someone_else_in_a_mrkdwn_block_does_not_address_the_post_to_them():
+    """An alert with empty text must not start with the on-call's mention in the routing text."""
+    event = {"text": "", "blocks": [_section("Disk full. Owner: <@U_ALICE>")]}
+    assert _slack_mention_detection_text(event, BOT_USER_ID) == ""

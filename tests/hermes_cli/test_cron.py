@@ -189,17 +189,30 @@ class TestCronDoctor:
         assert "hermes cron edit" in out
         assert "script not found" in out
 
-    def test_doctor_reports_healthy_jobs(self, tmp_cron_dir, capsys):
+    def test_doctor_checks_monitor_and_job_scripts_independently(self, tmp_cron_dir, capsys):
         scripts_dir = tmp_cron_dir / "scripts"
         scripts_dir.mkdir()
-        (scripts_dir / "ok.py").write_text("print('ok')\n", encoding="utf-8")
-        create_job(prompt="Daily digest", schedule="every 1h", script="ok.py")
+        script = scripts_dir / "digest.py"
+        monitor = scripts_dir / "watch.py"
+        script.touch()
+        monitor.touch()
+        create_job(prompt="Daily digest", schedule="every 1h", script=script.name, monitor_script=monitor.name)
 
         rc = cron_command(Namespace(cron_command="doctor"))
 
         out = capsys.readouterr().out
         assert rc == 0
         assert "✓ Cron doctor found no issues" in out
+
+        monitor.rename(scripts_dir / "renamed.py")
+        assert cron_command(Namespace(cron_command="doctor")) == 1
+        assert f"monitor script not found: {monitor.resolve()}" in capsys.readouterr().out
+
+        script.unlink()
+        assert cron_command(Namespace(cron_command="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"script not found: {script.resolve()}" in out
+        assert f"monitor script not found: {monitor.resolve()}" in out
 
     def test_doctor_reports_delivery_failure_once(self, tmp_cron_dir, capsys):
         """A delivery_failed run is a delivery issue, not a failed agent run.

@@ -1055,7 +1055,7 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
 def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute) -> list[dict[str, Any]]:
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
-    excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
+    excludes (role='tool' or an excluded session source); everything else is a LIKE substring scan
     with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term.
     Nearly every recent row holds one of several common two-character words, so the default sort
     puts rows with more of the words first (#161060)."""

@@ -22,7 +22,7 @@ from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _tr
 from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
-    _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
+    _FTS_TRASH_PREFIX, _FTS_TRIGRAM_EXCLUSION_VERSION, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
     _ensure_fts_schema, _execute_ddl_script_transactional, _fts_external_index_empty_with_messages, _fts_trash_tables, _has_fts_trash,
     _meta_row, _present_fts_tables,
 )
@@ -64,10 +64,12 @@ def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, res
     # A restart can still have trash from its previous attempt.
     optimizer._demote_fts_tables(conn, f"{_FTS_TRASH_PREFIX}{time.time_ns()}_")
     _execute_ddl_script_transactional(conn.cursor(), FTS_SQL + (FTS_TRIGRAM_SQL if holder._trigram_available else ""))
-    # The v30 trigram migration was deferred on cold repair. Only advance with the new
-    # filtered view and its backfill claim, so a normal opener cannot restart it mid-fill.
+    # The source-filtered trigram migration is deferred on cold repair. Advance only with the
+    # new filtered view and its backfill claim, on the same threshold normal open reads, so a
+    # normal opener neither restarts it mid-fill nor rebuilds a second time on reopen.
     if holder._trigram_available:
-        conn.execute("UPDATE schema_version SET version = ? WHERE version < 30", (SCHEMA_VERSION,))
+        conn.execute("UPDATE schema_version SET version = ? WHERE version < ?",
+                     (SCHEMA_VERSION, _FTS_TRIGRAM_EXCLUSION_VERSION))
     return "start"
 
 

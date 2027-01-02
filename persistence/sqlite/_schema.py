@@ -486,9 +486,17 @@ def _sqlite_table_exists(cursor: sqlite3.Cursor, name: str) -> bool:
     ).fetchone() is not None
 
 
+# Schema version whose migration last changed the source-filtered trigram view (v29 cron, v30
+# delegate child, v36 Kanban): a store behind it owes one trigram rebuild. The normal-open
+# migration and the cold-repair staging gate read this one threshold, so repair cannot install
+# the current view and claim its backfill while leaving schema_version behind for the next
+# normal open to rebuild a second time.
+_FTS_TRIGRAM_EXCLUSION_VERSION = 36
+
+
 def _migrate_trigram_cron_exclusion(holder: StoreHolder, cursor: sqlite3.Cursor) -> bool:
     """Install the source-filtered trigram view and purge historical rows (v29 cron exclusion,
-    v30 subagent exclusion: both only change the view/trigger predicate and rebuild from it).
+    v30 subagent, v36 Kanban: change the view/trigger predicate and rebuild from it).
     Legacy inline indexes stay opt-in (their content is private to the vtable). A v1 external
     layout whose vtable still declares ``tool_calls`` is left to ``optimize-storage``: swapping
     the view underneath would make 'rebuild' read a column the view no longer has. Otherwise
@@ -1285,9 +1293,9 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                                "WHERE id = ?", (parent_id, session_id))
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
-    if current_version < 30 and fts5_available:
-        # v29: cron sessions leave the trigram substring index (they stay in the word index);
-        # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
+    if current_version < _FTS_TRIGRAM_EXCLUSION_VERSION and fts5_available:
+        # v29 cron, v30 delegate-child, v36 Kanban: remove only from the trigram
+        # substring index. These transcripts stay in the standard word index.
         # Repair installs the current view and claims its backfill atomically; never rebuild twice.
         fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
 

@@ -330,6 +330,100 @@ class TestRenderDeliveryExtra:
 
 
 # ===================================================================
+# Event filtering
+# ===================================================================
+
+
+class TestEventFilter:
+    """Tests for event type filtering in _handle_webhook."""
+
+    @pytest.mark.asyncio
+    async def test_github_event_header_accepts_a_non_object_body(self):
+        adapter = _make_adapter(routes={"ci": {
+            "secret": "secret", "signature": "github", "events": ["push"], "prompt": "Process push"}})
+        adapter.handle_message = AsyncMock()
+        body = b"[1, 2]"
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/ci", data=body, headers={
+                "Content-Type": "application/json", "X-GitHub-Event": "push",
+                "X-Hub-Signature-256": _github_signature(body, "secret")})
+            assert resp.status == 202
+
+    @staticmethod
+    async def _post(pin, family, payload, event_headers, events):
+        """Send *payload*, validly signed for *family*, with *event_headers*; ``(status, answered event)``."""
+        adapter = _make_adapter(routes={"ci": {
+            "secret": "secret", "signature": pin, "events": events, "prompt": "Process it"}})
+        adapter.handle_message = AsyncMock()
+        body = json.dumps(payload).encode()
+        timestamp = str(int(time.time()))
+        signed = {
+            "v2": lambda: {"X-Webhook-Timestamp": timestamp,
+                           "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)},
+            "standard": lambda: {"webhook-id": "msg_1", "webhook-timestamp": timestamp,
+                                 "webhook-signature": _svix_signature(body, "secret", "msg_1", timestamp)},
+            "linear": lambda: {"Linear-Signature": _generic_signature(body, "secret")},
+        }[family]()
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/ci", data=body, headers={
+                "Content-Type": "application/json", **signed, **event_headers})
+            return resp.status, (await resp.json()).get("event")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin", "family"), [("generic", "v2"), ("generic", "standard"), ("linear", "linear")])
+    @pytest.mark.parametrize(("payload", "headers"), [
+        ({"event_type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
+        ({"type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
+        ({"event_type": {"id": 1}, "type": "comment"}, ("X-GitHub-Event",)),  # only text is an event name
+        ({"object_kind": "note", "event_type": "comment"}, ("X-GitHub-Event",)),  # not GitLab's own header
+    ])
+    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(
+            self, pin, family, payload, headers):
+        """These signatures cover the body, not the event headers. A header naming another event is
+        whatever a replayer of that signed request adds to it, so the body's own event name decides."""
+        for header in headers:
+            assert await self._post(pin, family, payload, {header: "deploy"}, ["deploy"]) == (200, "comment")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin", "family", "header", "event", "payload"), [
+        ("generic", "v2", "X-GitHub-Event", "push", {"action": "opened"}),
+        ("generic", "v2", "X-GitHub-Event", "issues", {"action": "typed", "type": {"id": 1, "name": "Bug"}}),
+        ("generic", "v2", "X-GitHub-Event", "push", {"event_type": True, "type": 1}),
+        ("generic", "v2", "X-GitLab-Event", "Merge Request Hook",
+         {"object_kind": "merge_request", "event_type": "merge_request"}),
+        # GitLab's own signing token: its default body, and a custom webhook template without object_kind.
+        ("generic", "standard", "X-GitLab-Event", "Merge Request Hook",
+         {"object_kind": "merge_request", "event_type": "merge_request"}),
+        ("gitlab", "standard", "X-GitLab-Event", "Push Hook", {"type": "push"}),
+        # The same template on a route that is not pinned to gitlab but lists GitLab's header name.
+        ("generic", "standard", "X-GitLab-Event", "Push Hook", {"type": "push"}),
+        (None, "standard", "X-GitLab-Event", "Push Hook", {"event_type": "push"}),
+    ])
+    async def test_a_provider_delivery_still_takes_its_event_from_the_header(
+            self, pin, family, header, event, payload):
+        """GitLab's signing token and a forwarder that re-signs GitHub or GitLab deliveries keep working:
+        GitHub's body names no event in text, and GitLab's spells it differently from the header."""
+        assert await self._post(pin, family, payload, {header: event}, [event]) == (202, event)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("events", [["comment"], None])  # None: an empty ``events:`` key
+    async def test_a_gitlab_event_name_the_route_does_not_list_leaves_the_signed_event_type(self, events):
+        assert await self._post("generic", "standard", {"type": "comment"}, {"X-GitLab-Event": "Push Hook"},
+                                events) == (202, "comment")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin", "family"), [("generic", "v2"), (None, "v2"), ("linear", "linear")])
+    async def test_a_listed_gitlab_event_name_counts_only_under_the_scheme_gitlab_signs_with(self, pin, family):
+        """GitLab signs with Standard Webhooks, so under V2 or Linear its header is only an added one."""
+        assert await self._post(pin, family, {"type": "comment"}, {"X-GitLab-Event": "Push Hook"},
+                                ["Push Hook", "deploy"]) == (200, "comment")
+
+    @pytest.mark.asyncio
+    async def test_a_numeric_event_type_still_matches_a_route_that_lists_it(self):
+        assert await self._post("generic", "v2", {"type": 1}, {}, [1]) == (202, 1)
+
+
+# ===================================================================
 # Payload filters
 # ===================================================================
 

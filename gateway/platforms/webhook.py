@@ -252,6 +252,37 @@ def _validate_svix_signature(body: bytes, secret: str, msg_id: str, timestamp: s
     return False
 
 
+# Families whose signature covers the body and whose senders name the event there, not in a GitHub or
+# GitLab header (a GitLab signing token is Standard Webhooks too: see ``_event_type``).
+_BODY_EVENT_FAMILIES = frozenset({"v2", "standard", "linear"})
+
+
+def _event_type(family: Optional[str], headers, payload, route: dict) -> str:
+    """The delivery's event name. GitHub and GitLab name it in a header, so the header comes first. No
+    signature covers that header: where the body is signed and names the event itself (generic V2,
+    Standard Webhooks / Svix, Linear), the body's ``event_type``/``type`` comes first, because a header
+    is what a replayer of that signed request can add to get past the route's ``events:``.
+
+    GitLab signs with Standard Webhooks as well, and a relay may re-sign a provider's delivery; their
+    routes list the provider's header names. So only text is an event name there (GitHub's ``issues`` has
+    an object under ``type``), and a GitLab delivery keeps its header, where ``merge_request`` is spelled
+    ``Merge Request Hook``. GitLab's are a body with ``object_kind``, a *route* pinned to ``gitlab``, and,
+    for a custom webhook template on any other route, a header name in GitLab's own ``<EVENT> Hook``
+    spelling that the route's ``events`` lists: the operator wrote that name for GitLab. That last one
+    counts only under Standard Webhooks, the scheme GitLab signs with."""
+    gitlab = headers.get("X-GitLab-Event", "")
+    event = headers.get("X-GitHub-Event", "") or gitlab
+    body = payload if isinstance(payload, dict) else {}
+    named = [value for value in (body.get("event_type"), body.get("type")) if value]
+    if family in _BODY_EVENT_FAMILIES:
+        text = next((value for value in named if isinstance(value, str)), "")
+        from_gitlab = (route.get("signature") == "gitlab" or "object_kind" in body
+                       or (family == "standard" and gitlab.endswith(" Hook")
+                           and gitlab in (route.get("events") or ())))
+        event = (from_gitlab and gitlab) or text or event
+    return event or next(iter(named), "unknown")
+
+
 class WebhookAdapter(BasePlatformAdapter):
     """Generic webhook receiver that triggers agent runs from HTTP POSTs."""
 
@@ -839,8 +870,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
-        event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+        event_type = _event_type(family, headers, payload, route_config)  # ty: ignore[invalid-argument-type]
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1075,7 +1105,8 @@ class WebhookAdapter(BasePlatformAdapter):
                                "'X-Webhook-Signature-V2' (HMAC-SHA256 of '<timestamp>.<body>').", route_name)
             return None
         # V1, GitHub and Linear are the same body-only MAC under one secret, so an unpinned route
-        # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265).
+        # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265). The same
+        # goes for a V2 MAC, sent with "<timestamp>.<body>" as the body: no timestamp check, no event name.
         allowed = _UNPINNED_SIGNATURE_FAMILIES if scheme is None else _SIGNATURE_SCHEMES.get(scheme, frozenset())
         if family not in allowed:
             logger.warning("[webhook] Route '%s' is pinned to signature '%s'; rejecting a %s signature",

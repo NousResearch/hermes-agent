@@ -78,7 +78,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 
 | Property | Required | Description |
 |----------|----------|-------------|
-| `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Event type is read from `X-GitHub-Event`, `X-GitLab-Event`, or `event_type` in the payload. |
+| `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Hermes checks `X-GitHub-Event` and `X-GitLab-Event` before the payload fields `event_type` and `type`. For generic V2, Standard Webhooks / Svix and Linear signatures, Hermes checks `event_type` and then `type` first, because the signature covers the body and not those headers. It falls back to the headers if neither field holds text, and keeps `X-GitLab-Event` first for GitLab deliveries (a body with `object_kind`, a route with `signature: gitlab`, or, on a request signed with Standard Webhooks as GitLab does, a GitLab name such as `Push Hook` that this list contains). Without a `signature` pin, a captured V2 request can get around this; see [Pin the signature scheme](#pin-the-signature-scheme). |
 | `secret` | **Yes** | HMAC secret for signature validation. Falls back to the global `secret` if not set on the route. Set to `"INSECURE_NO_AUTH"` for testing only (skips validation). |
 | `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers) or `linear` (`Linear-Signature`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme (the behaviour before this key existed). `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
 | `profile` | No | Agent authorized to execute this route when `gateway.multiplex_profiles` is enabled. Omit it for a default-agent-only route; set an agent name (for example `coder`) to bind the route and its secret to `/p/coder/webhooks/<route>`. Dynamic subscriptions set it with `hermes webhook subscribe <name> --route-profile coder`. |
@@ -325,7 +325,7 @@ platforms:
     extra:
       routes:
         gitlab-mr:
-          events: ["merge_request"]
+          events: ["Merge Request Hook"]
           secret: "your-gitlab-secret-token"
           signature: gitlab
           prompt: |
@@ -652,7 +652,7 @@ If a secret is configured but no recognized signature header is present, the req
 
 ### Pin the signature scheme [#pin-the-signature-scheme]
 
-GitHub and Linear use the same body-only HMAC digest as generic V1. An unpinned route accepts the GitHub and Linear signature formats, but rejects the generic V1 header on its own. A repeated body is recognized as a duplicate while its delivery identity is remembered (see [Idempotency](#idempotency)). Set `signature` on every route so it accepts only the scheme its sender uses:
+GitHub and Linear use the same body-only HMAC digest as generic V1. An unpinned route accepts the GitHub and Linear signature formats, but rejects the generic V1 header on its own. A repeated body is recognized as a duplicate while its delivery identity is remembered (see [Idempotency](#idempotency)). A captured V2 request can also be re-sent to an unpinned route as a GitHub or Linear one, which skips the V2 timestamp window and the rule that the signed body names the event; `signature: generic` prevents that. Set `signature` on every route so it accepts only the scheme its sender uses:
 
 ```yaml
 routes:
@@ -751,7 +751,7 @@ A rendered prompt is always conversation text: one that starts with `/` (an issu
 
 - Check that the event type is in your route's `events` list
 - GitHub events use values like `pull_request`, `push`, `issues` (the `X-GitHub-Event` header value)
-- GitLab events use values like `merge_request`, `push` (the `X-GitLab-Event` header value)
+- GitLab events use values like `Merge Request Hook`, `Push Hook` (the `X-GitLab-Event` header value)
 - If `events` is empty or not set, all events are accepted
 
 ### Agent not responding

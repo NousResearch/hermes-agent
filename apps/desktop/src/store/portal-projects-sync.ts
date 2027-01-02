@@ -1177,6 +1177,12 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   return job
 }
 
+/** After a change notice: a pull already running may have read before the change, so let it finish and pull again. */
+export async function syncChangedPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
+  await inFlightSync.get(agentSidebarKey(owner))?.promise.catch(() => undefined)
+  await syncPortalAgentProjects(owner)
+}
+
 export interface CreateSyncedProjectOptions {
   folder?: string | null
   moveSessionId?: string

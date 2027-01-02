@@ -12,7 +12,7 @@ import {
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'
 import { observePortalBackendSessionsSupport } from '@/store/portal-projects'
-import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { syncChangedPortalAgentProjects, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $projects } from '@/store/projects'
 
 import { agentKey, agentOwner } from '../use-simplified-agents'
@@ -191,7 +191,7 @@ export function useSyncPortalBackendProjects(
       pendingQueue = createPortalProjectSyncQueue()
 
       for (const owner of selectPortalOwnersForSyncQueue(agentsRef.current, queue)) {
-        void syncPortalAgentProjects(owner)
+        void syncChangedPortalAgentProjects(owner)
       }
     }
 

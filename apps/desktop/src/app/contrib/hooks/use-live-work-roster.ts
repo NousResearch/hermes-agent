@@ -203,7 +203,7 @@ function syncRosterRoutes(sources: Map<string, RosterSource>) {
  *  a minute (so a finished child clears without re-dialing every tick). A backend
  *  without the RPC is probed at the slowest retry cadence. Other failures back
  *  off exponentially. Neither failure is evidence that work has ended. A window that is visible without
- *  the focus polls nothing; the focused one tells it which chats' work started or ended. */
+ *  the focus polls nothing; the other windows tell it which chats' work started or ended. */
 export function useLiveWorkRoster() {
   const gatewayState = useStore($gatewayState)
   // Route keys (`primary:<profile>`, `ambient`) name a socket, not a backend:
@@ -417,7 +417,8 @@ export function useLiveWorkRoster() {
     const tellWorkChanged = (ids: readonly string[], before: readonly string[] = []) => {
       const changed = [...ids.filter(id => !before.includes(id)), ...before.filter(id => !ids.includes(id))]
 
-      if (changed.length > 0 && isWindowViewed()) {
+      // Also without the focus: the others must hear that work they show has ended.
+      if (changed.length > 0) {
         tellPeers({ ids: changed, kind: 'live-work' })
       }
     }

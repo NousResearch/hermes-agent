@@ -21,6 +21,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
+import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
+import { $workspaceIsPage } from '@/app/routes'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
@@ -28,12 +30,25 @@ import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
+import { $layoutEditRevealsHidden } from '@/components/pane-shell/edit-mode'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
-import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
+import { tabStripPinnedForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { paneChrome, type TabActionsMenu, type TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import {
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  closeTreePane,
+  moveTreePane,
+  setTreeGroupTabStrip,
+  stripZoneNow
+} from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import {
+  $workspaceMode,
   $workspaceOwnerChats,
+  $workspaceOwnerKey,
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
   workspaceSessionRenameable
@@ -41,6 +56,7 @@ import {
 import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { $registryVersion } from '@/contrib/registry'
 import { runtimeTranslations, useI18n } from '@/i18n'
 import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -1446,19 +1462,63 @@ function SessionTabActionsMenu({
   )
 }
 
-const hideWorkspaceTabBar = () => {
+const WORKSPACE_TAB_BAR_STORES = [
+  $hiddenTreePanes,
+  $layoutEditRevealsHidden,
+  $layoutTree,
+  $narrowViewport,
+  $portalShell,
+  $registryVersion,
+  $routeCollapsedPanes,
+  $workspaceIsPage,
+  $workspaceMode,
+  $workspaceOwnerKey
+] as const
+
+const hideableWorkspaceGroup = () => {
   const tree = $layoutTree.get()
   const group = tree ? findGroupOfPane(tree, 'workspace') : null
+
+  if (!group) {
+    return null
+  }
+
+  const zone = stripZoneNow(group)
+
+  if (tabStripPinnedForZone(zone)) {
+    return null
+  }
+
+  if (!$portalShell.get()) {
+    return group
+  }
+
+  return zone.active &&
+    !isPortalZoneStripless(group, {
+      active: zone.active,
+      headerVeto: paneChrome(zone.paneFor(zone.active)).headerVeto,
+      tree,
+      workspaceIsPage: $workspaceIsPage.get()
+    })
+    ? group
+    : null
+}
+
+const hideWorkspaceTabBar = () => {
+  const group = hideableWorkspaceGroup()
 
   if (group) {
     setTreeGroupTabStrip(group.id, 'never')
   }
 }
 
-const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+const useCanHideWorkspaceTabBar = () =>
+  useStoresSelector(WORKSPACE_TAB_BAR_STORES, () => Boolean(hideableWorkspaceGroup()))
+
+const workspaceTabTarget = (storedSessionId: string, canHideTabBar: boolean): SessionTabMenuTarget => ({
   extraItems: kit => botChatTabMenuItems(kit, storedSessionId),
   onClose: () => closeTreePane('workspace'),
-  onHideTabBar: hideWorkspaceTabBar,
+  onHideTabBar: canHideTabBar ? hideWorkspaceTabBar : undefined,
   storedSessionId,
   tabPaneId: 'workspace'
 })
@@ -1470,12 +1530,22 @@ const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
  *  no session — no menu. */
 export function WorkspaceTabMenu({ children }: { children: React.ReactElement }) {
   const selected = useStore($selectedStoredSessionId)
+  const canHideTabBar = useCanHideWorkspaceTabBar()
 
   if (!selected) {
     return children
   }
 
-  return <SessionTabMenu {...workspaceTabTarget(selected)}>{children}</SessionTabMenu>
+  return <SessionTabMenu {...workspaceTabTarget(selected, canHideTabBar)}>{children}</SessionTabMenu>
+}
+
+function WorkspaceTabActionsMenu({
+  storedSessionId,
+  ...props
+}: TabActionsMenuProps & { storedSessionId: string }) {
+  const canHideTabBar = useCanHideWorkspaceTabBar()
+
+  return <SessionTabActionsMenu {...props} {...workspaceTabTarget(storedSessionId, canHideTabBar)} />
 }
 
 /** The main tab's button menu (see `PaneChrome.tabActions`); none on a fresh
@@ -1483,7 +1553,7 @@ export function WorkspaceTabMenu({ children }: { children: React.ReactElement })
 export const workspaceTabActions = (): TabActionsMenu | undefined => {
   const selected = $selectedStoredSessionId.get()
 
-  return selected ? props => <SessionTabActionsMenu {...props} {...workspaceTabTarget(selected)} /> : undefined
+  return selected ? props => <WorkspaceTabActionsMenu {...props} storedSessionId={selected} /> : undefined
 }
 
 const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({

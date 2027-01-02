@@ -95,10 +95,17 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
+# The UTC word after a stated time. Leave compound zones such as "UTC +8" and "UTC (Asia/Shanghai)" to the
+# existing fallback.
+_UTC_WORD = (
+    r"(?:(?P<utc_word>\s+(?:UTC|GMT|Z)\b|\s*\((?:UTC|GMT|Z)\))"
+    r"(?!\s*(?:\(?[+-]\d|/|\([a-z_]+/)))?"
+)
 # "resets at 3:00 PM", "try again at 15:00 UTC", "rests until 2026-12-04T03:00:00Z": a stated instant.
 _RESETS_AT_RE = re.compile(
     r"(?:resets?|rests?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on|until)\s+"
     r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?)"
+    rf"{_UTC_WORD}"
     r"|(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
     re.IGNORECASE,
 )
@@ -135,7 +142,7 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
     """Seconds until the instant a "resets at ..." names. A bare clock time is its next occurrence
     (UTC when the text says so, else this host's local time); one with no am/pm or minutes is a bare
     number ("resets at 5 requests") and not a time."""
-    iso, hour, minute, meridiem, utc = m.groups()
+    iso, utc_word, hour, minute, meridiem, utc = m.groups()
     now = datetime.now(UTC)
     if iso:
         try:
@@ -143,7 +150,7 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
         except ValueError:
             return None
         if when.tzinfo is None:
-            zone = _unstated_zone(m)
+            zone = UTC if utc_word else _unstated_zone(m)
             when = when.replace(tzinfo=zone) if zone else when.astimezone()
         return max(0.0, (when - now).total_seconds())
     if minute is None and meridiem is None:
@@ -206,14 +213,15 @@ _ABSOLUTE_RESET_RE = re.compile(
     r"(?P<iso>\d{4}-\d{2}-\d{2})[T ](?P<iso_time>\d{2}:\d{2}(?::\d{2})?)"
     r"(?P<iso_zone>Z|[+-]\d{2}:?\d{2})?"
     r"|(?:(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?)"
-    r")(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?)"
+    rf"){_UTC_WORD}(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
     re.IGNORECASE,
 )
 # Time-first dated form: "resets at 3pm (Asia/Tokyo) on Nov 20" or "resets 3pm on Nov 20 (Asia/Tokyo)".
 _TIME_FIRST_RESET_RE = re.compile(
     r"resets?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?"
+    rf"{_UTC_WORD}"
     r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"
     r"\s+on\s+(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\b"
     r"(?:\s*\((?P<zone_after>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
@@ -243,8 +251,9 @@ _CLOCK_IN_DELTA_RE = (
 )
 _CLOCK_RESET_RE = re.compile(
     r"resets?\s+(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?:\s*(?P<meridiem>am|pm))?"
     r"(?!\s+\d{1,2}:\d{2})(?=[\s(]|[.,;]|$)"
+    rf"{_UTC_WORD}"
     r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"
     + _CLOCK_IN_DELTA_RE,
     re.IGNORECASE,
@@ -255,6 +264,10 @@ _TRAILING_ON_DATE_RE = re.compile(
     r"\s+on\s+(?:[A-Za-z]{3,9}\.?\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b",
     re.IGNORECASE,
 )
+
+
+def _message_zone_name(match: "re.Match[str]") -> Optional[str]:
+    return "UTC" if match.group("utc_word") else match.group("zone")
 
 
 def _resolve_message_zone(name: Optional[str]):
@@ -313,13 +326,15 @@ def _dated_reset_instant(match: "re.Match[str]", now: float, zone_name: Optional
 def _absolute_reset_instant(match: "re.Match[str]", now: float) -> Optional[float]:
     """Epoch of one absolute ``resets <when>`` match, or None when it cannot be trusted."""
     if not match.group("iso"):
-        return _dated_reset_instant(match, now, match.group("zone"))
+        return _dated_reset_instant(match, now, _message_zone_name(match))
     try:
         instant = datetime.fromisoformat(f"{match.group('iso')}T{match.group('iso_time')}")
         designator = match.group("iso_zone")
         if designator:
             tzinfo = (UTC if designator.upper() == "Z"
                       else datetime.strptime(designator.replace(":", ""), "%z").tzinfo)
+        elif match.group("utc_word"):
+            tzinfo = UTC
         else:
             tzinfo = (None if match.group("zone") else _unstated_zone(match)) or _resolve_message_zone(match.group("zone"))
         if tzinfo is None:
@@ -349,7 +364,7 @@ def _clock_reset_instant(match: "re.Match[str]", now: float) -> Optional[float]:
     hm = _parse_clock_hm(match.group("hour"), match.group("minute"), match.group("meridiem"))
     if hm is None:
         return None
-    tzinfo = _resolve_message_zone(match.group("zone"))
+    tzinfo = _resolve_message_zone(_message_zone_name(match))
     if tzinfo is None:  # unknown zone name: the clock is unreadable, the delta is not
         return None
     local_now = datetime.fromtimestamp(now, tz=tzinfo)
@@ -374,7 +389,7 @@ def reset_instant_from_message(message: str, *, now: Optional[float] = None) -> 
     for pattern, parse in (
         (_ABSOLUTE_RESET_RE, _absolute_reset_instant),
         (_TIME_FIRST_RESET_RE, lambda m, ref: _dated_reset_instant(
-            m, ref, m.group("zone") or m.group("zone_after"))),
+            m, ref, _message_zone_name(m) or m.group("zone_after"))),
         (_CLOCK_RESET_RE, _clock_reset_instant),
     ):
         for match in pattern.finditer(text):

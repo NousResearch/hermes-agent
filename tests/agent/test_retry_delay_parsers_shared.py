@@ -90,7 +90,11 @@ def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(mon
         china = f"{reset.astimezone(timezone(timedelta(hours=8))):%Y-%m-%d %H:%M:%S}"
         for message in (f"Usage limit reached for 5 hour. Your limit will reset at {china}",
                         f"Weekly/Monthly Limit Exhausted. Your limit will reset at {china}",
+                        f"Usage limit reached for 5 hour. Your limit will reset at {china} UTC +8",
+                        f"Usage limit reached for 5 hour. Your limit will reset at {china} UTC (Asia/Shanghai)",
                         f"rests until {reset:%Y-%m-%dT%H:%M:%SZ} (quota)",
+                        f"Rate limit exceeded. Your quota resets at {reset:%Y-%m-%d %H:%M:%S} UTC",
+                        f"Usage limit reached for 5 hour. Your limit will reset at {reset:%Y-%m-%d %H:%M:%S} (UTC)",
                         f"Quota used up, resets at {reset.astimezone():%Y-%m-%d %H:%M:%S}"):
             error = Exception(message)
             error.status_code, error.body = 429, {"error": {"code": "1308", "message": message}}
@@ -100,6 +104,39 @@ def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(mon
                 assert abs(reset_at - reset.timestamp()) < 30, message
             if "resets at" in message or "will reset at" in message:  # the reader Kanban uses on a worker's output
                 assert abs(reset_instant_from_message(message) - reset.timestamp()) < 30, message
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("zone", ["UTC-8", "GMT-8", "GMT+8"])
+def test_local_reset_round_trips_when_utc_or_gmt_names_a_nonzero_offset(monkeypatch, zone):
+    from agent.auxiliary_unavailable import format_local_reset
+
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        reset = (datetime.now(UTC) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        message = f"Quota resets at {format_local_reset(reset.timestamp())}."
+        assert reset_instant_from_message(message) == reset.timestamp()
+        assert reset_delay_from_message(message) == pytest.approx(reset.timestamp() - time.time(), abs=2)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("word", [" UTC", " (UTC)", " GMT", " Z"])
+def test_a_reset_naming_utc_is_the_same_instant_in_every_form_and_host_zone(monkeypatch, word):
+    now = datetime(2026, 11, 20, 7, 0, tzinfo=UTC).timestamp()
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        for when in ("at 2026-11-20 15:00{}", "Nov 20, 3pm{}", "Nov 20, 15:00{}", "at 3pm{} on Nov 20", "at 15:00{}"):
+            assert reset_instant_from_message(f"Weekly limit hit, resets {when.format(word)}", now=now) == now + 8 * 3600, when
+        china = reset_instant_from_message("Weekly limit hit, resets at 15:00 UTC+8", now=now)
+        assert china != now + 8 * 3600, "a compound zone is not UTC"
     finally:
         monkeypatch.undo()
         time.tzset()

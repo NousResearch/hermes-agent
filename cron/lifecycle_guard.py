@@ -1086,8 +1086,31 @@ def _expand_candidate_path(candidate: str) -> Optional[Path]:
         return None
 
 
+def _git_bash_host_path(candidate: str) -> Optional[Path]:
+    """The Windows file a Git Bash spelling (``/c/...``) names, when this host has it; win32
+    ``Path`` reads that spelling as drive-relative. ``None`` off Windows or when nothing is there,
+    so a remote backend's own ``/c/...`` stays the only candidate."""
+    if sys.platform != "win32" or not candidate.startswith("/"):
+        return None
+    from terminal_backends.local import msys_drive_to_windows
+
+    windows = msys_drive_to_windows(candidate)
+    if windows == candidate:
+        return None
+    path = _expand_candidate_path(windows)
+    try:
+        return path if path is not None and path.exists() else None
+    except (OSError, ValueError):
+        return None
+
+
 def _resolved_or_nothing(candidate: str, cwd: Optional[str]) -> Iterator[Path]:
-    """Yield *candidate* anchored on *cwd* (or the process cwd) when it is a real path."""
+    """Yield *candidate* anchored on *cwd* (or the process cwd) when it is a real path. A Git Bash
+    spelling of a file on a Windows host is yielded first as that file."""
+    host_path = _git_bash_host_path(candidate)
+    if host_path is not None:
+        yield host_path
+    candidate = re.sub(r"^\$(?:HOME|\{HOME\})(?=/|$)", "~", candidate)
     path = _expand_candidate_path(candidate)
     if path is None:
         return

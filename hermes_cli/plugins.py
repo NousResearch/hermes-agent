@@ -1367,6 +1367,35 @@ def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
     return failed if loaded else None
 
 
+def config_disabled_plugins_nowait() -> list[tuple[PluginManifest, list[str], list[str]]]:
+    """The plugins the last sweep skipped because ``plugins.disabled`` names them, each with every entry of
+    that list that does (key, manifest name or older key, as ``gate_manifest`` matches them: all have to go
+    before it loads) and the keys of the other plugins only those entries turn off (a shared manifest name).
+    Empty while this home's plugins are not loaded."""
+    from hermes_cli.plugin_identity import keyed_identity
+    from hermes_cli.plugins_discovery import DISABLED_VIA_CONFIG, IN_BOTH_LISTS
+
+    skipped: list[PluginManifest] = []
+    winners: dict[str, PluginManifest] = {}
+
+    def _read(manager: PluginManager) -> bool:
+        skipped.extend(p.manifest for p in manager._plugins.values() if p.error in (DISABLED_VIA_CONFIG, IN_BOTH_LISTS))
+        winners.update(manager.installed_manifests())
+        return True
+
+    if not _loaded_registry_nowait(_read):
+        return []
+    disabled = _get_disabled_plugins()
+    named_by = {key: keyed_identity(key, m.name, winners) & disabled for key, m in winners.items()}
+    found = []
+    for manifest in skipped:
+        key = manifest_key(manifest)
+        entries = named_by.get(key, frozenset())
+        found.append((manifest, sorted(entries), sorted(
+            other for other, names in named_by.items() if other != key and names and names <= entries)))
+    return found
+
+
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
     """Return a stable snapshot of callbacks registered for a hook."""
     return get_plugin_manager().iter_hook_callbacks(hook_name)

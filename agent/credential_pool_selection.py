@@ -117,13 +117,30 @@ def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledC
     return available[0]
 
 
-def borrowed_pool_root(provider: str) -> Optional[Path]:
-    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
+def borrowed_pool_root(provider: str, rows: Optional[list[dict[str, Any]]] = None) -> Optional[Path]:
+    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store).
+    *rows* is a runtime write: rows this profile only reads from root are root's too, whatever the provider."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
     from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
-    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
-        return _borrowed_single_use_pool_root()
-    return None
+    if _profile_owns_pool_provider(provider) or not (
+            uses_single_use_refresh_grants(provider) or (rows and _all_rows_from_root(provider, rows))):
+        return None
+    return _borrowed_single_use_pool_root()
+
+
+def _all_rows_from_root(provider: str, rows: list[dict[str, Any]]) -> bool:
+    """Whether a profile with no stored rows for *provider* got every one of *rows* from root. A pasted key can come
+    from nowhere else, even when root has dropped it since; any other row (``env:VAR``, a login this profile seeded)
+    must hold the same secret as root's row of that id."""
+    from hermes_cli.auth import _entry_ids, _load_global_auth_store, pool_is_per_profile
+    if pool_is_per_profile(provider):
+        return False
+    pool = _load_global_auth_store().get("credential_pool")
+    stored = _entry_ids((pool.get(provider) if isinstance(pool, dict) else None) or [])
+    return all(
+        str(row.get("source") or "").split(":", 1)[0] == "manual"
+        or bool(fp := row.get("secret_fingerprint")) and fp == stored.get(row.get("id"), {}).get("secret_fingerprint")
+        for row in rows)
 
 
 class CredentialPoolSelectionMixin:
@@ -153,6 +170,19 @@ class CredentialPoolSelectionMixin:
     def candidates(self) -> list[PooledCredential]:
         with self._lock:  # ty: ignore[unresolved-attribute]
             return list(self._candidates())
+
+    def _borrows_api_keys(self) -> bool:
+        """Whether a runtime save of this pool goes to the default profile's API keys: their order is its owner's, so
+        this profile's round-robin turns stay in memory. Single-use logins still take turns through that store."""
+        from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+        provider: str = self.provider  # ty: ignore[unresolved-attribute]
+        return (self._store_seen is None and not uses_single_use_refresh_grants(provider)
+                and borrowed_pool_root(provider, [e.to_dict() for e in self._runtime_rows()]) is not None)
+
+    def _runtime_rows(self) -> list[PooledCredential]:
+        """The rows a runtime save writes: not a default profile's env key this one has no value for (a bare reference)."""
+        rows = self._savable_rows()
+        return [e for e in rows if e.access_token or not e.source.startswith("env:")] if self._lent_ids else rows
 
     def _savable_rows(self) -> list[PooledCredential]:
         """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
@@ -461,7 +491,7 @@ class CredentialPoolSelectionMixin:
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
         """After a write: take the rows the store overrode with a peer's newer token pair, and the written order."""
-        from agent.credential_pool import PooledCredential
+        from agent.credential_pool import STRATEGY_ROUND_ROBIN, PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
         read_fingerprints = getattr(self._persisted_token_pairs, "fingerprints", {})
@@ -487,6 +517,8 @@ class CredentialPoolSelectionMixin:
             if pair != (entry.access_token, entry.refresh_token):
                 self._replace_entry(entry, PooledCredential.from_dict(self.provider, row))
         # A write may have kept a newer order on disk: select in that order from now on, not the stale one.
+        if self._borrows_api_keys() and self._strategy == STRATEGY_ROUND_ROBIN:  # ty: ignore[unresolved-attribute]
+            return
         priorities = {row_id: row.get("priority") for row_id, row in rows.items()}
         self._entries = sorted((
             replace(e, priority=priorities[e.id])
@@ -654,7 +686,7 @@ class CredentialPoolSelectionMixin:
             rotated = [candidate for candidate in self._entries if candidate.id != entry.id]
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
-        if rotate or (count and self._store_seen is not None):
+        if (rotate and not self._borrows_api_keys()) or (count and self._store_seen is not None):
             # A round-robin rotation is a deliberate reorder; a counted pick keeps the order on disk.
             self._persist(preserve_disk_order=not rotate)
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry

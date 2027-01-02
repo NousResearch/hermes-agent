@@ -13,8 +13,6 @@
 #     --install-root <path>    repo checkout (HERMES_HOME/hermes-agent)
 #     [--branch <ref> | --channel stable|canary|main]  default: branch main
 #     --desktop-pid <pid>      the Electron main process to wait out
-#     [--force]                the user chose to stop running work: `hermes
-#                              update --force` instead of waiting for it
 #     [--handoff-run <id>]     hand-off protocol 2: adopt ONLY the Desktop's
 #                              bridge marker carrying `run:<id>`
 #     [--marker-op reclaim|withdraw]  the Desktop's marker helper: one verdict
@@ -75,6 +73,7 @@ while [ $# -gt 0 ]; do
     --relaunch-cwd) RELAUNCH_CWD="$2"; shift 2 ;;
     --sandbox-fallback) SANDBOX_FALLBACK=1; shift ;;
     --no-gateway) NO_GATEWAY=1; shift ;;
+    # Stop running work instead of waiting for it. The Desktop looks for this line before passing it.
     --force) FORCE_FLAG="--force"; shift ;;
     --no-ui) NO_UI=1; shift ;;
     --no-marker-cleanup) NO_MARKER_CLEANUP=1; shift ;;
@@ -611,9 +610,22 @@ linux_gate() {
   GATE=manual GATE_MSG="Update complete, but the rebuilt app can't relaunch itself (its sandbox helper needs root ownership). Reopen Hermes to finish."
 }
 
+mac_stage_dir() { # bundle path [suffix] -> hidden folder beside it, which holds the staged copy
+  printf '%s/.%s.%s' "${1%/*}" "${1##*/}" "${2:-update-new}"
+}
+
+MAC_LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+mac_stage_drop() { # bundle path [suffix] -- nonzero when there was nothing to remove
+  local stage; stage="$(mac_stage_dir "$@")"
+  [ -e "$stage" ] || [ -L "$stage" ] || return 1
+  # Launchers register the copy while it is written, and the record outlives the folder.
+  [ ! -x "$MAC_LSREGISTER" ] || run_bounded 15 "$MAC_LSREGISTER" -u "$stage/${1##*/}" >/dev/null 2>&1
+  rm -rf "$stage" 2>/dev/null
+}
+
 mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
-  # Start-of-run recovery for BOTH bundle swappers (this script's .old/.new and
-  # `hermes desktop`'s .hermes-update-old/-new). The update marker serialises
+  # Start-of-run recovery for BOTH bundle swappers (this script's .old/.update-new and
+  # `hermes desktop`'s .hermes-update-old/-new, plus older releases' .new). The update marker serialises
   # swappers, so anything left here belongs to a dead run. A missing bundle
   # with its aside copy present means the swap died between its two renames:
   # put the previous app back (the staged copy may be partial). A present
@@ -635,6 +647,9 @@ mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
       rm -rf "$staged" 2>/dev/null && log "removed a leftover $staged"
     fi
   done
+  for staged in update-new hermes-update-new; do
+    if mac_stage_drop "$target" "$staged"; then log "removed a leftover $(mac_stage_dir "$target" "$staged")"; fi
+  done
 }
 
 # Test seams of mac_swap, inert in a real run: --self-test-swap-interrupt
@@ -648,7 +663,7 @@ swap_checkpoint() { # step
 }
 
 mac_swap() {
-  local rebuilt="" c
+  local rebuilt="" c stage staged
   for c in "$INSTALL_ROOT/apps/desktop/release/mac-arm64/Hermes.app" \
            "$INSTALL_ROOT/apps/desktop/release/mac/Hermes.app"; do
     [ -d "$c" ] && { rebuilt="$c"; break; }
@@ -664,8 +679,10 @@ mac_swap() {
     publish_stage "Installing the new app"
     mac_bundle_recover "$RELAUNCH_TARGET"
     swap_checkpoint start
-    if ! "$MAC_DITTO" "$rebuilt" "$RELAUNCH_TARGET.new"; then
-      rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+    # Spotlight can keep the name a bundle was copied under, so stage it under its final name.
+    stage="$(mac_stage_dir "$RELAUNCH_TARGET")" staged="$stage/${RELAUNCH_TARGET##*/}"
+    if ! mkdir -m 700 "$stage" || ! "$MAC_DITTO" "$rebuilt" "$staged"; then
+      mac_stage_drop "$RELAUNCH_TARGET"
       DONE_NOTE="Hermes was updated, but the new app could not be staged; the previous app was kept. Run the update again."
       add_warning "app-swap" "bundle copy failed; previous app kept"
       return
@@ -676,12 +693,12 @@ mac_swap() {
     trap '' HUP INT QUIT TERM
     swap_checkpoint staged
     if ! mv "$RELAUNCH_TARGET" "$RELAUNCH_TARGET.old"; then
-      rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+      mac_stage_drop "$RELAUNCH_TARGET"
       DONE_NOTE="Hermes was updated, but the new app could not replace the old one; the previous app was kept. Run the update again."
       add_warning "app-swap" "could not move the old bundle aside; previous app kept"
-    elif swap_checkpoint aside; ! mv "$RELAUNCH_TARGET.new" "$RELAUNCH_TARGET"; then
+    elif swap_checkpoint aside; ! mv "$staged" "$RELAUNCH_TARGET"; then
       if mv "$RELAUNCH_TARGET.old" "$RELAUNCH_TARGET"; then
-        rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+        mac_stage_drop "$RELAUNCH_TARGET"
         DONE_NOTE="Hermes was updated, but the new app could not be installed; the previous app was restored. Run the update again."
         add_warning "app-swap" "bundle install failed; rolled back to the previous app"
       else
@@ -691,6 +708,7 @@ mac_swap() {
     else
       swap_checkpoint installed
       rm -rf "$RELAUNCH_TARGET.old" 2>/dev/null || true
+      mac_stage_drop "$RELAUNCH_TARGET"
       log "swapped app bundle"
     fi
     trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal QUIT' QUIT; trap 'on_signal TERM' TERM
@@ -1283,7 +1301,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
     [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
-    exec "${UPDATE_INVOKE[@]}" update --yes $FORCE_FLAG $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
+    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then
     : > "$go"
@@ -1306,7 +1324,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   [ -z "$PENDING_SIGNAL" ] || on_signal "$PENDING_SIGNAL"
 }
 
-log "running: ${UPDATE_INVOKE[*]} update --yes $FORCE_FLAG $GATEWAY_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
+log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
 publish_stage "Updating code and dependencies"
 run_update
 log "hermes update exit code: $CODE"

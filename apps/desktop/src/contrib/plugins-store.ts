@@ -77,22 +77,68 @@ function loadDecisions(): Record<string, boolean> {
 
 export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
 
+/** Choices made in this window that storage refused: they hold here until the window closes or another window
+ *  saves a newer one for the same plugin. */
+const unsavedChoices: Record<string, boolean> = {}
+
+/** Plugins turned off in this window, as opposed to an "off" it read. */
+const offHere = new Set<string>()
+
+function parseDecisions(raw: null | string): null | Record<string, boolean> {
+  try {
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : null
+  } catch {
+    return null
+  }
+}
+
+/** Every window's saved choices plus this one's unsaved ones; null when nothing is saved or it cannot be read. */
+function sharedDecisions(): null | Record<string, boolean> {
+  try {
+    const stored = parseDecisions(window.localStorage.getItem(DECISIONS_KEY))
+
+    return stored && { ...stored, ...unsavedChoices }
+  } catch {
+    return null
+  }
+}
+
+/** What this window goes by, given the shared record: a plugin turned off here stays off until it is turned on
+ *  here or the window reloads. The record can be an old copy, written whole by a tab of an earlier version. */
+function heldHere(shared: Record<string, boolean>): Record<string, boolean> {
+  return { ...shared, ...Object.fromEntries([...offHere].map(id => [id, false])) }
+}
+
+// Every window shares the saved record. One that kept the copy it read at boot would load an updated plugin
+// by an old choice.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key !== DECISIONS_KEY) {
+      return
+    }
+
+    const before = parseDecisions(event.oldValue) ?? {}
+
+    for (const [id, on] of Object.entries(parseDecisions(event.newValue) ?? {})) {
+      if (before[id] !== on) {
+        delete unsavedChoices[id]
+      }
+    }
+
+    const shared = sharedDecisions()
+
+    if (shared) {
+      $pluginDecisions.set(heldHere(shared))
+    }
+  })
+}
+
 /** Whether a plugin should register: the user's explicit choice if any, else
  *  the plugin's own default (true for ordinary plugins, false for opt-in). */
 export function pluginActive(id: string, defaultEnabled = true): boolean {
   const decisions = $pluginDecisions.get()
 
   return id in decisions ? decisions[id] : defaultEnabled
-}
-
-function saveDecisions(next: Record<string, boolean>) {
-  $pluginDecisions.set(next)
-
-  try {
-    window.localStorage.setItem(DECISIONS_KEY, JSON.stringify(next))
-  } catch {
-    // Nonfatal.
-  }
 }
 
 /** The saved choice for *id*, or undefined when the user made none. */
@@ -102,8 +148,25 @@ export function savedPluginChoice(id: string): boolean | undefined {
   return Object.hasOwn(decisions, id) ? decisions[id] : undefined
 }
 
+/** Save one choice. The others are read back from storage first: this window's copy can be older than a choice
+ *  made in another one, and writing it whole would undo that choice. */
 export function savePluginChoice(id: string, enabled: boolean): void {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+  if (enabled) {
+    offHere.delete(id)
+  } else {
+    offHere.add(id)
+  }
+
+  const shared = sharedDecisions() ?? $pluginDecisions.get()
+  const next = { ...shared, [id]: enabled }
+  $pluginDecisions.set({ ...heldHere(shared), [id]: enabled })
+
+  try {
+    window.localStorage.setItem(DECISIONS_KEY, JSON.stringify(next))
+    Object.keys(unsavedChoices).forEach(saved => delete unsavedChoices[saved])
+  } catch {
+    unsavedChoices[id] = enabled
+  }
 }
 
 // What the last load of each disk plugin's plugin.js exported, by file. Choices are keyed by the exported

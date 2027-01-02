@@ -36,6 +36,7 @@ from agent.redaction.gates import (
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.shell_assignment import env_sub
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -235,15 +236,22 @@ _PREFIX_PATTERNS = [
 ]
 
 # ENV assignment: KEY=value where KEY carries a secret-like name. Uppercase keys
-# tolerate spaces around "=" and allow the keyword embedded anywhere
+# tolerate the INI/TOML ``KEY = value`` form and allow the keyword embedded anywhere
 # (``MYTOKEN=…``) — an all-caps key is almost never prose. Bare ``KEY``/``PASS``/
 # ``PW`` suffixes are included; _key_has_secret_keyword rejects ``KEYBOARD=``.
 # The regex is IGNORECASE so lowercase env names (``openai_key=…``) are caught here too. The secret name
 # must sit at a word boundary (``_``-delimited or whole-word) so generic prose words (``password=``,
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
+# ``_ENV_ASSIGN_SEP`` reads any whitespace around ``=``; what that whitespace means in a command is decided
+# per match (agent.redaction.shell_assignment), so an empty assignment keeps the program visible with no
+# second pattern (#179755). A lone empty quote is no secret.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+_ENV_ASSIGN_SEP = r"\s*=\s*(?!['\"]{1,2}(?:\s|$))"
+_ENV_ASSIGN_KEY = rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})"
+_ENV_ASSIGN_LOWER_KEY = r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))"
+_ENV_ASSIGN_RE = re.compile(rf"{_ENV_ASSIGN_KEY}{_ENV_ASSIGN_SEP}(['\"]?)(\S+)\2")
+_ENV_ASSIGN_LOWER_RE = re.compile(rf"{_ENV_ASSIGN_LOWER_KEY}{_ENV_ASSIGN_SEP}(['\"]?)(\S+)\2", re.IGNORECASE)
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -288,16 +296,6 @@ _CLI_SECRET_ARGV_RE = re.compile(
 _CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
 _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
 
-# Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
-# bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
-# The lookbehind anchors each attempt to the start of an identifier run; without
-# it re.sub retries the greedy prefix at every byte of a long opaque payload.
-# See #77484.
-_ENV_ASSIGN_LOWER_RE = re.compile(
-    r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))\s*=\s*(['\"]?)(\S+)\2",
-    re.IGNORECASE,
-)
-
 # Lowercase / dotted config-file keys (``spring.datasource.password=x``,
 # line-start ``password=x``). Carve-outs vs prose/code/URLs: values stop at
 # whitespace AND ``&`` (form bodies go pair-by-pair via _redact_form_body);
@@ -312,7 +310,9 @@ _ENV_ASSIGN_LOWER_RE = re.compile(
 # (contains a dot), which is unambiguously a config key — never a prose word. 3. _CFG_ANCHORED_RE matches a
 # bare secret-word key only at line start (optionally after ``export``), so conversational ``I have
 # password=foo`` mid-sentence is left alone.
-_CFG_VALUE = r"(['\"]?)([^\s&]+?)\2(?=[\s&]|$)"
+# An empty quoted value (``API_KEY=""``) holds nothing to mask, and masking it made an empty
+# assignment look like a secret beside the command that follows (#179755).
+_CFG_VALUE = r"(?!['\"]{1,2}(?=[\s&]|$))(['\"]?)([^\s&]+?)\2(?=[\s&]|$)"
 # Linear pre-gate for the _CFG_*_RE subs: no secret keyword => neither can match.
 _CFG_SECRET_WORD_RE = re.compile(_SECRET_CFG_NAMES, re.IGNORECASE)
 
@@ -1294,10 +1294,12 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
-def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
+def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False,
+                        command: bool = False) -> str:
     """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
     that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
-    params are intentionally passed through, see redact_sensitive_text).
+    params are intentionally passed through, see redact_sensitive_text). ``command=True`` reads a
+    shell command line: a space ends the value, so the word after an empty assignment is the program, not a secret (#179755).
 
     ``mask_nonreusable`` masks the assignments with the ``«redacted:…»`` sentinel that
     ``file_read=True`` already uses for prefix-matched credentials. Without it an agent
@@ -1308,15 +1310,14 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
-            text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
-        _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
-        text = _ENV_ASSIGN_RE.sub(_redact_env, text)
+            text = redact_spaced_cfg_assignments(text, mask, command=command)  # stops at a quoted value's space
+        text = env_sub(_ENV_ASSIGN_RE, text, mask, command=command)
         if "://" not in text:  # lowercase names would match URL params
             # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
             # passed through (see note near the bottom of this function; _redact_strict_url_credentials
             # handles the opt-in case). The uppercase regex above is all-caps-only, so it never matches URL
             # params; the lowercase one would (issue #77484).
-            text = _ENV_ASSIGN_LOWER_RE.sub(_redact_env, text)
+            text = env_sub(_ENV_ASSIGN_LOWER_RE, text, mask, command=command)
         # The keyword pre-gate is exact and matters: _CFG_DOTTED_RE backtracks
         # quadratically on long unbroken [A-Za-z0-9_.\-] runs.
         # Lowercase/dotted config keys (issue #16413). Skip URLs entirely — web-URL query params are
@@ -1327,9 +1328,9 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
         # base64/hex blobs in compaction payloads); the linear keyword scan prevents that pathological path
         # on secret-free text.
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):
-            text = _CFG_DOTTED_RE.sub(_redact_env, text)
-            text = _CFG_ANCHORED_RE.sub(_redact_env, text)
-            text = redact_spaced_cfg_assignments(text, mask)
+            text = env_sub(_CFG_DOTTED_RE, text, mask, command=command)
+            text = env_sub(_CFG_ANCHORED_RE, text, mask, command=command)
+            text = redact_spaced_cfg_assignments(text, mask, command=command)
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1455,8 +1456,10 @@ def _redact_exact_values(text: str) -> str:
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
-    """Apply all redaction patterns to a block of text.
+                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                          command: bool = False) -> str:
+    """Apply all redaction patterns to a block of text. ``command=True``: the text is a shell
+    command line, so an ASCII space after ``=`` ends the value instead of starting one (#179755).
 
     Safe on any string. Enabled by default (``security.redact_secrets: false``
     disables); ``force=True`` is for safety boundaries that must never return
@@ -1504,13 +1507,14 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
                                     secret_file=secret_file, redact_url_credentials=redact_url_credentials,
-                                    keep_phone_numbers=keep_phone_numbers)
+                                    keep_phone_numbers=keep_phone_numbers, command=command)
 
 
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
-                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                             command: bool = False) -> str:
     """The pattern passes of ``redact_sensitive_text`` alone: no registered exact values, no preference
     gate. A classifier (does this value have a credential shape?) must not read a registry, or another
     profile's values would decide what this one treats as secret."""
@@ -1547,7 +1551,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
-        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, folded, mask_nonreusable=file_read))
+        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(
+            t, folded, mask_nonreusable=file_read, command=command))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and

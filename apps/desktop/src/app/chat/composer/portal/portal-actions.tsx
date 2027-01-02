@@ -13,6 +13,7 @@ import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
 import { useTouchSendTap } from '../touch-send-tap'
+import { useTouchTapClick } from '../touch-text-entry'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -58,6 +59,11 @@ export function PortalPrimaryActions({
   const c = t.composer
   // Mint the live engine's session grant while the user reaches for Talk.
   const prewarmVoice = useVoiceLivePrewarm(!disabled && !busy)
+  // iPhone Safari drops the click of a first tap (#169453): a touch host clicks from touchend. Talk
+  // and Stop share one slot, so one tracker: a tap that began on Send never lands on either.
+  const primaryTap = useTouchTapClick()
+  const queueTap = useTouchTapClick()
+  const steerTap = useTouchTapClick()
 
   const touchSend = useTouchSendTap(() => recordAction('composer.send', 'click'))
 
@@ -79,8 +85,9 @@ export function PortalPrimaryActions({
   }
 
   // Only Send cancels its press default: it has the pointerup submit as a
-  // fallback if the canceled press costs the click. Stop and Talk have no such
-  // fallback, so their pointerdown must leave the click path untouched.
+  // fallback if the canceled press costs the click. Stop and Talk act on the
+  // click (their own tap's, on a touch host), so their pointerdown must leave
+  // the click path untouched.
   const sendPress = {
     ...touchPress,
     onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -94,6 +101,7 @@ export function PortalPrimaryActions({
       {busy && canSteer && onSteer && (
         <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.steer} placement="control">
           <Button
+            {...steerTap}
             aria-label={c.steer}
             className={GHOST_ICON_BTN}
             disabled={disabled}
@@ -114,6 +122,7 @@ export function PortalPrimaryActions({
           placement="control"
         >
           <Button
+            {...queueTap}
             aria-label={c.queueMessage}
             className={cn(GHOST_ICON_BTN, 'portal-composer-queue')}
             disabled={disabled}
@@ -129,6 +138,7 @@ export function PortalPrimaryActions({
       {busy ? (
         <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.stop} placement="control">
           <Button
+            {...primaryTap}
             aria-label={c.stop}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-stop')}
             disabled={disabled}
@@ -175,6 +185,7 @@ export function PortalPrimaryActions({
           placement="control"
         >
           <Button
+            {...primaryTap}
             aria-label={c.talkToHermes}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-talk')}
             disabled={disabled}

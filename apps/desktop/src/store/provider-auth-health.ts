@@ -19,6 +19,7 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { loginOwnerName } from '@/store/connection-names'
 import { dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -76,6 +77,13 @@ function withOwner(heading: string, entry: Pick<ProviderAuthHealthEntry, 'connec
   return owner ? `${heading} · ${owner}` : heading
 }
 
+/** Reasons a background Refresh cannot clear: only a fresh sign-in replaces the credential. */
+const TERMINAL_STALE_REASONS: Record<string, true> = {
+  expired_no_refresh: true,
+  missing_tokens: true,
+  refresh_rejected: true
+}
+
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
@@ -84,11 +92,14 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
   const machine = connectionId || ($connection.get()?.connectionId ?? null)
   const detail = entry.detail?.trim()
   const unreachable = entry.reason === 'probe_unreachable'
+  const terminal = Object.hasOwn(TERMINAL_STALE_REASONS, entry.reason ?? '')
   const message =
     detail ||
     (unreachable
       ? `Could not reach ${label} to verify sign-in. Click Refresh to retry.`
-      : `${label} sign-in expired. Sign in again, then click Refresh.`)
+      : terminal
+        ? translateNow('notifications.providerAuth.signInExpired', label)
+        : `${label} sign-in expired. Sign in again, then click Refresh.`)
   const id = toastId(entry.provider, profile, connectionId)
 
   notify({
@@ -113,14 +124,16 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     },
     persistent: !unreachable,
     placement: 'default',
-    secondaryAction: {
-      label: refreshing ? 'Refreshing…' : 'Refresh',
-      onClick: () => {
-        programmaticWithdrawals.add(id)
-        queueMicrotask(() => programmaticWithdrawals.delete(id))
-        void refreshProviderAuth(entry.provider, profile, connectionId)
-      }
-    },
+    secondaryAction: terminal
+      ? undefined
+      : {
+          label: refreshing ? 'Refreshing…' : 'Refresh',
+          onClick: () => {
+            programmaticWithdrawals.add(id)
+            queueMicrotask(() => programmaticWithdrawals.delete(id))
+            void refreshProviderAuth(entry.provider, profile, connectionId)
+          }
+        },
     title: withOwner(unreachable ? `${label} verification unavailable` : `${label} sign-in expired`, entry)
   })
 }

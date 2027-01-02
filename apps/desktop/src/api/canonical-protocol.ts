@@ -3,7 +3,7 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { randomUuid, type ServerRequest } from '@hermes/shared'
 import { isOptionWord, typedModelWords } from '@hermes/shared/slash-input'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
@@ -61,6 +61,27 @@ const canonicalOwners = new WeakMap<object, string>()
 export const canonicalOwnerProfile = (value: object): string | undefined => canonicalOwners.get(value)
 
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
+
+/** Stamp a `plugin.request` with the agent whose copy of the chat asks. The gateway names none and asks only
+ *  sockets attached to the chat: attached to one agent's copy, it is that one. Attached to several with the
+ *  same id nobody can tell, and the socket's own tag stays. */
+export function ownPluginRequest(
+  request: ServerRequest,
+  attachedAs: (sessionId: string) => Set<string>,
+  displayNames: ReadonlyMap<string, string>
+): ServerRequest {
+  const sessionId = request.method === 'plugin.request' ? request.params.session_id : undefined
+
+  if (typeof sessionId === 'string') {
+    const [profile, another] = attachedAs(sessionId)
+
+    if (profile && !another) {
+      recordCanonicalOwner(request, displayNames.get(canonicalSessionKey(sessionId, profile)) ?? profile)
+    }
+  }
+
+  return request
+}
 
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
 // that are canonical mutations, not gateway-executed slash commands. `--provider`
@@ -188,6 +209,20 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   }
 
   return { rewind: null, submit }
+}
+
+// A scheduled run's first message shows only the job's own prompt. Resent or edited, it goes back inside everything
+// the run was given (session_rules/typed_ask.py::job_prompt_replay does the same for the legacy submit).
+export function withJobFrame(submit: Record<string, unknown>, receipt: unknown): Record<string, unknown> {
+  const target = (receipt as { target_message?: { content?: unknown; display_metadata?: { job_prompt?: unknown } | null } } | null)
+    ?.target_message
+
+  const [content, prompt] = [target?.content, target?.display_metadata?.job_prompt]
+
+  if (typeof content !== 'string' || typeof prompt !== 'string' || !prompt || typeof submit.text !== 'string') { return submit }
+  const at = content.lastIndexOf(prompt)
+
+  return at < 0 ? submit : { ...submit, text: content.slice(0, at) + submit.text + content.slice(at + prompt.length) }
 }
 
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
@@ -362,7 +397,12 @@ export class CanonicalDesktopProtocol {
     // A confirmed fence refusal did not mutate. Ambiguous transport failures keep
     // the original revision/id so a retry cannot overwrite another user's edit.
     this.forgetMutation(params)
-    // The owner names its current fences on the refusal: adopt them so the next attempt presents them.
+
+    // The owner names its CURRENT fences on a mutation's refusal: adopt them so the next attempt
+    // presents them. A refused turn control (Stop, steer, redirect, prompt answer) names its own
+    // fence too, but adopting that one would move a cache no turn announcement backs, so the very
+    // next control would present a generation the client never saw.
+    if (typeof params.operation !== 'string') { return }
     const { revision, execution_generation } = refusalData(error)
     const owner = canonicalSessionKey(params.session_id, params.profile)
 

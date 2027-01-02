@@ -1465,3 +1465,39 @@ describe('batch attachment ingestion (HADESK-593)', () => {
     ])
   })
 })
+
+describe('pasting a clipboard with nothing to attach', () => {
+  const paste = async (pathless: boolean | undefined, options?: { silent?: boolean }) => {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        saveClipboardImage: async () => '',
+        ...(pathless === undefined ? {} : { clipboardHoldsPathlessFile: async () => pathless })
+      }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/w', requestGateway: vi.fn() })
+    )
+
+    await act(() => result.current.pasteClipboardImage(options))
+
+    return $notifications.get().map(({ message }) => message)
+  }
+
+  afterEach(() => {
+    cleanup()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('says that a file copied over Remote Desktop cannot be pasted, for Ctrl+V (silent) and the menu', async () => {
+    expect(await paste(true, { silent: true })).toEqual([expect.stringContaining('Remote Desktop')])
+    clearNotifications()
+    expect(await paste(true)).toEqual([expect.stringContaining('Remote Desktop')])
+  })
+
+  it('stays as it was for an empty clipboard, and where the host cannot tell', async () => {
+    expect(await paste(false, { silent: true })).toEqual([])
+    expect(await paste(undefined)).toEqual(['No image found in clipboard'])
+  })
+})

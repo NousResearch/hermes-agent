@@ -32,7 +32,7 @@ from gateway.platforms.event import MessageEvent, abandon_processing, closing_tu
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
-from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
+from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply, with_work_verdict
 from gateway.response_filters import (
     display_kind_for_event, display_metadata_for_event, is_machinery_display_kind, persisted_user_metadata_for_event,
     reply_expected_metadata,
@@ -1321,7 +1321,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             done, _ = await asyncio.wait({worker.executor_task}, timeout=5.0)
             if done:
                 # Prefer the real result even if the watchdog fired in the same window (its reply persisted).
-                return worker_completed(worker.executor_task.result())  # marked before stream delivery
+                return with_work_verdict(worker_completed(worker.executor_task.result()), turn_ctx)  # marked before stream delivery
             if worker.agent_timeout is not None:
                 if worker.timeout_fired.is_set():
                     break

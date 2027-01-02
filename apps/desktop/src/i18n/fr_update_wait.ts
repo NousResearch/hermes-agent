@@ -6,10 +6,12 @@ export const frUpdateWait: UpdateWaitCopy = {
     'Le travail en cours n’est jamais interrompu. Lancer la mise à jour attend la fin de ces tâches avant le redémarrage.',
   windowsAppBody:
     'Hermes se ferme le temps que ce travail se termine, pendant 10 minutes au maximum, puis se met à jour et se rouvre. Ce qui est encore en cours après ce délai est arrêté.',
-  thisDeviceBody:
-    'Hermes se ferme et laisse d’abord ce travail se terminer, pendant environ 30 minutes au maximum par défaut, puis se met à jour et se rouvre. La mise à jour n’arrête rien de tout cela.',
-  thisDeviceForceBody:
-    'Les réponses de chat dans cette app et les exécutions planifiées sont coupées et ne sont pas relancées. Les commandes en arrière-plan sont arrêtées. Les sous-agents en arrière-plan ne reprennent après le redémarrage que si delegation.auto_resume est activé.',
+  sourceAppBody:
+    'Hermes se ferme et attend la fin de ce travail, en général 30 minutes au maximum, puis se met à jour et se rouvre.',
+  sourceStopNote:
+    'Si vous l’arrêtez, les réponses interrompues dans cette application ou dans un terminal ne reprennent pas d’elles-mêmes : renvoyez votre message.',
+  sourceConfirmBody:
+    'Cela arrête tout ce que Hermes exécute sur cet ordinateur, y compris ce qui a démarré depuis l’affichage de cette liste.',
   preflightErrorHeading: 'Impossible de vérifier les tâches actives',
   retryCheck: 'Réessayer la vérification',
   updateWhenIdle: 'Mettre à jour une fois inactif',

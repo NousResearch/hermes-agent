@@ -62,6 +62,7 @@ import {
   narrowingStatusFilter
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
+import { openAgentBotChat } from './simplified-bot-chat-row'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, searchHitsWithoutCopies, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
@@ -498,6 +499,15 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         openProvisionalChat(row.id)
 
         return
+      }
+
+      if (row?.bot_chat) {
+        const key = sessionAgentKey(row, agents.owner)
+        const agent = agents.agents.find(item => agentKey(item) === key)
+
+        if (agent && openAgentBotChat(agent)) {
+          return
+        }
       }
 
       props.onResumeSession(id, row)

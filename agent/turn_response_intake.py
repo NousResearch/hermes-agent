@@ -12,11 +12,14 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 from agent.think_scrubber import THINK_TAG_NAMES
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
     CODEX_FALLBACK_ACTIVATED, continue_codex_incomplete, normalize_response_for_agent, partial_result,
@@ -24,8 +27,6 @@ from agent.turn_truncation import (
 )
 
 logger = logging.getLogger("agent.conversation_loop")
-
-from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
 
 PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
     "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "
@@ -118,21 +119,36 @@ def coerce_content_text(raw: Any) -> str:
     return str(raw)
 
 
+def _moa_aggregator_for_hook(agent: Any) -> dict[str, str] | None:
+    """Provider and model that wrote a MoA turn's response, or None off the MoA path: the payload's own
+    ``provider``/``model`` name the virtual preset, which has no price."""
+    from agent.moa_loop import MoAClient
+
+    client = agent.client
+    slot = client.last_aggregator_slot if isinstance(client, MoAClient) else None
+    if not isinstance(slot, dict) or not slot.get("model"):
+        return None
+    return {"provider": slot.get("provider") or "", "model": slot["model"]}
+
+
 def _fire_post_api_request_hook(
     agent: Any, response: Any, assistant_message: Any, finish_reason: Any, *, api_messages: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
     effective_task_id: Any, turn_id: Any,
 ) -> None:
     from agent.conversation_loop import _moa_reference_metrics_for_hook
+    from agent.prompt_cache_clock import sent_write_tier
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
         from agent.auxiliary_hooks import end_loop_aux_attempt
         end_loop_aux_attempt(agent, response, normalized=(
-            assistant_message, finish_reason, agent._usage_summary_for_api_request_hook(response)))
+            assistant_message, finish_reason,
+            agent._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(agent))))
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            write_tier = sent_write_tier(agent)
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,
@@ -155,14 +171,15 @@ def _fire_post_api_request_hook(
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),
                 response=agent._api_response_payload_for_hook(
-                    response, assistant_message, finish_reason=finish_reason
+                    response, assistant_message, finish_reason=finish_reason, write_tier=write_tier
                 ),
-                usage=agent._usage_summary_for_api_request_hook(response),
+                usage=agent._usage_summary_for_api_request_hook(response, write_tier=write_tier),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,
                 assistant_content_chars=len(assistant_message.content or ""),
                 assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
                 moa_references=_moa_reference_metrics_for_hook(agent),
+                moa_aggregator=_moa_aggregator_for_hook(agent),
             )
     except Exception:
         pass
@@ -195,7 +212,7 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     """Relay the model's output to the progress callback: a subagent sends its first line to the
     parent display; a top-level agent with a structured callback gets ``reasoning.available``
     carrying extracted reasoning only — never the visible reply (#132477)."""
-    _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip()
+    _think_text = _REASONING_TAG_RE.sub('', strip_dsml_markup(content or "").strip()).strip()
     first_line = _think_text.split('\n')[0][:80] if _think_text else ""
 
     if getattr(agent, '_delegate_depth', 0) > 0:
@@ -289,6 +306,7 @@ def normalize_model_response(
         agent._vprint(f"{agent.log_prefix}❌ Max retries (2) for incomplete scratchpad. Saving as partial.", force=True, diagnostic=True)
         agent._incomplete_scratchpad_retries = 0
         rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
+        _reset_read_dedup_caches(effective_task_id)
         agent._cleanup_task_resources(effective_task_id)
         agent._persist_session(messages, conversation_history)
         return _verdict("return", partial_result(

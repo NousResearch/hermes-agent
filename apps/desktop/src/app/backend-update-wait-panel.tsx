@@ -64,13 +64,8 @@ function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string 
   return unit.title?.trim() || sidePromptLabel(unit, copy) || kindFallbackLabel(unit.kind, copy)
 }
 
-function workRowSubtitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
+function workRowSubtitle(unit: UpdateActiveWorkUnit): string {
   const parts: string[] = []
-
-  // What stopping does depends on the kind of work; without a title of its own, the title already says it.
-  if (unit.title?.trim()) {
-    parts.push(kindFallbackLabel(unit.kind, copy))
-  }
 
   if (unit.profile && unit.profile !== 'default') {
     parts.push(unit.profile)
@@ -146,7 +141,7 @@ function ActiveWorkList({
     <ul className={listClass} data-testid="backend-update-active-work">
       {items.map((unit, index) => {
         const title = workRowTitle(unit, w)
-        const subtitle = workRowSubtitle(unit, w)
+        const subtitle = workRowSubtitle(unit)
         const canOpen = Boolean(unit.session_id)
 
         return (
@@ -282,8 +277,8 @@ export function ActiveWorkNotice({
 
 export function BackendUpdatePreflightNotice({
   body,
+  confirmBody,
   error,
-  forceBody,
   forcing,
   items,
   loading = false,
@@ -292,11 +287,11 @@ export function BackendUpdatePreflightNotice({
   owner,
   ownerMode
 }: {
-  /** What waiting does, when it is not a remote backend's update. */
+  /** What the update does about this work; the backend's wait by default. */
   body?: string
+  /** What confirming the stop does; the backend's restart by default. */
+  confirmBody?: string
   error?: string | null
-  /** What stopping the work does, likewise. */
-  forceBody?: string
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
   loading?: boolean
@@ -342,7 +337,7 @@ export function BackendUpdatePreflightNotice({
     <ActiveWorkNotice body={body ?? w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
-          body={forceBody}
+          body={confirmBody}
           count={items.length}
           embedded
           forcing={forcing || loading}

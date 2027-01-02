@@ -3,7 +3,7 @@ import { createContext, type RefObject } from 'react'
 import { getHermesConfigRecord, type ProfileScope, saveHermesConfig } from '@/hermes'
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { diffConfig, isPlainObject, mergeConfig } from './helpers'
+import { applyListEdit, diffConfig, isPlainObject, mergeConfig } from './helpers'
 
 /** An entry the user removed (Delete), stamped with the draft version that removed it. */
 export interface DraftRemoval {
@@ -148,6 +148,44 @@ function withoutEntry(patch: HermesConfigRecord, path: readonly string[]): Herme
     : patch
 }
 
+const isTextList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string')
+
+/** The paths of *patch* that hold a list of texts. */
+const textListPaths = (patch: HermesConfigRecord, at: readonly string[] = []): string[][] =>
+  Object.entries(patch).flatMap(([key, value]) =>
+    isTextList(value)
+      ? [[...at, key]]
+      : isPlainObject(value)
+        ? textListPaths(value, [...at, key])
+        : []
+  )
+
+/** *patch* with each edited list applied to the one saved right now. A save replaces a whole list, and the
+ *  page's copy can be old: an "Always allow" answered in a chat since then must not be lost with it. */
+async function ontoSavedLists(
+  patch: HermesConfigRecord,
+  baseline: HermesConfigRecord,
+  writeScope: ProfileScope | undefined
+): Promise<HermesConfigRecord> {
+  const paths = textListPaths(patch)
+
+  if (paths.length === 0) {
+    return patch
+  }
+
+  const saved = await getHermesConfigRecord(writeScope)
+
+  return paths.reduce((next, path) => {
+    const now = entryAt(saved, path)?.value
+    const before = entryAt(baseline, path)?.value ?? []
+
+    return isTextList(now) && isTextList(before)
+      ? withEntry(next, path, applyListEdit(now, before, entryAt(patch, path)?.value as string[]))
+      : next
+  }, patch)
+}
+
 /** *config*'s own values for the keys *imported* sets (an edit made since the import wins). */
 function importedPart(config: HermesConfigRecord, imported: HermesConfigRecord): HermesConfigRecord {
   const part: HermesConfigRecord = {}
@@ -206,10 +244,18 @@ export async function saveDraftSnapshot(
   )
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
 
-  // Owned keys are the backend's: whatever the snapshot holds for them is never sent.
-  const plain = withOwnedFrom(snapshot, pending.baseline, pending.ownedKeys)
+  // Lists as they stand now: while this save was queued, the one before it may have added entries it
+  // found in the file, and a snapshot without them would delete them.
+  const current = textListPaths(snapshot).reduce((next, path) => {
+    const list = entryAt(pending.config, path)?.value
 
-  const patch = unset.reduce(
+    return isTextList(list) ? withEntry(next, path, list) : next
+  }, snapshot)
+
+  // Owned keys are the backend's: whatever the snapshot holds for them is never sent.
+  const plain = withOwnedFrom(current, pending.baseline, pending.ownedKeys)
+
+  const edited = unset.reduce(
     (next, path) => {
       const recreated = entryAt(plain, path)
 
@@ -218,7 +264,9 @@ export async function saveDraftSnapshot(
     diffConfig(pending.baseline, plain)
   )
 
+  // Read before the wait below: an import that arrives during it is not in this snapshot.
   const imported = pending.imported
+  const patch = await ontoSavedLists(edited, pending.baseline, pending.writeScope)
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
 
   if (!result.ok) {
@@ -230,6 +278,22 @@ export async function saveDraftSnapshot(
   // field to its pre-save value diffs to nothing and the revert never reaches disk.
   pending.baseline = plain
   pending.savedVersion = v
+
+  // The page takes over what the save kept, under any edit made since: an approval it does not show
+  // would outlive clearing the list.
+  for (const path of textListPaths(patch)) {
+    const value = entryAt(patch, path)?.value as string[]
+    const asked = entryAt(plain, path)?.value
+    const typed = entryAt(pending.config, path)?.value
+
+    if (!sameConfigValue(value, asked)) {
+      pending.baseline = withEntry(pending.baseline, path, value)
+
+      if (isTextList(asked) && isTextList(typed)) {
+        pending.config = withEntry(pending.config, path, applyListEdit(value, asked, typed))
+      }
+    }
+  }
 
   if (pending.imported === imported) {
     pending.imported = undefined

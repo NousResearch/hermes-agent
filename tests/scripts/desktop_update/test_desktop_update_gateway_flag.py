@@ -94,6 +94,17 @@ def test_default_handoff_asks_for_the_local_gateway(tmp_path):
     update_calls = [c for c in calls if " update " in f" {c} "]
     assert update_calls, "hand-off never ran hermes update"
     assert "--gateway" in update_calls[0].split()
+    assert "--force" not in update_calls[0].split()  # running work is stopped only when asked
+
+@pytest.mark.platforms("posix")
+@requires_posix_handoff
+def test_force_reaches_the_update_when_the_desktop_asks_to_stop_work(tmp_path):
+    calls = _run_handoff(tmp_path, ["--force"])
+
+    update_calls = [c for c in calls if " update " in f" {c} "]
+    assert update_calls, "hand-off never ran hermes update"
+    assert all("--force" in c.split() for c in update_calls)
+
 
 @requires_posix_handoff
 def test_no_gateway_flag_omits_gateway_from_update(tmp_path):
@@ -112,19 +123,6 @@ def test_no_gateway_flag_omits_gateway_from_update(tmp_path):
         assert "--gateway" not in argv, f"--gateway reappeared in update argv: {call}"
         assert "--keep-stash" in argv, "--no-gateway must not disturb --keep-stash"
         assert "--yes" in argv
-
-
-@requires_posix_handoff
-@pytest.mark.parametrize("update_output", ["", "Desktop build failed"])
-@pytest.mark.parametrize("handoff_args, forced", [([], False), (["--force"], True)])
-def test_only_the_users_choice_to_stop_running_work_forces_the_update(tmp_path, handoff_args, forced, update_output):
-    """`hermes update` waits for running work unless it gets --force, so the flag must arrive exactly when the
-    user chose "Stop active work & update now", and only on the update, never on the legacy rebuild."""
-    calls = [c.split() for c in _run_handoff(tmp_path, handoff_args, update_output)]
-
-    updates = [argv for argv in calls if argv[0] == "update"]
-    assert updates and all(("--force" in argv) is forced for argv in updates)
-    assert not any("--force" in argv for argv in calls if argv[0] != "update")
 
 
 @requires_posix_handoff

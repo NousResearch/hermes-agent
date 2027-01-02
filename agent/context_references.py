@@ -445,7 +445,10 @@ def _read_file_reference(
         # A bare "not supported" warning was a dead end (the model gave up); the file IS
         # on disk where the agent's tools run, so hand it an actionable block instead.
         return (None, _binary_reference_block(ref, path)), ""
-    if ref.line_start is not None:
+    line_start, line_end = ref.line_start, ref.line_end
+    # A zero or reversed range (a direct ContextReference can bypass the parser) falls
+    # back to the full-file path below, including its oversize guard.
+    if line_start is not None and line_start >= 1 and (line_end is None or line_end >= line_start):
         # A ranged ref wants a slice, not the file: stream to the window so a GB-scale
         # file serves :1-5 without being materialized. Lines are read in bounded pieces
         # (budget + 1) so even a single-line giant (minified JSON, one-line logs) cannot
@@ -474,10 +477,10 @@ def _read_file_reference(
 
         parts, total_chars = [], 0
         with path.open(encoding="utf-8") as fh:
-            for _ in range(max(ref.line_start - 1, 0)):
+            for _ in range(line_start - 1):
                 if _next_line(fh, collect=False) is None:
                     break
-            for _ in range((ref.line_end or ref.line_start) - ref.line_start + 1):
+            for _ in range((line_end or line_start) - line_start + 1):
                 line = _next_line(fh, collect=True, remaining=None if char_budget is None else char_budget - total_chars)
                 if line is None:
                     break
@@ -872,7 +875,13 @@ def _parse_file_reference_value(value: str) -> tuple[str, int | None, int | None
     start = m and m.group("start")
     if not start:  # no line range: the whole value is the (possibly quoted) path
         return _strip_reference_wrappers(value), None, None
-    return m.group("qpath") or m.group("path"), int(start), int(m.group("end") or start)
+    first = int(start)
+    end = m.group("end")
+    last = first if end is None else int(end)
+    # Lines are 1-indexed; a zero or reversed range is silently ignored (full file).
+    if first < 1 or last < first:
+        return m.group("qpath") or m.group("path"), None, None
+    return m.group("qpath") or m.group("path"), first, last
 
 
 def _is_binary_file(path: Path) -> bool:

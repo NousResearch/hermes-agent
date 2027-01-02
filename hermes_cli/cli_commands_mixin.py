@@ -10,6 +10,7 @@ import argparse
 import atexit
 import io
 import json
+import mimetypes
 import os
 import shlex
 import subprocess
@@ -510,8 +511,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return print(f"  {result.get('error') or _t('shared.could_not_generate_diff')}")
         stat, diff = result.get("stat", ""), result.get("diff", "")
         untracked = result.get("untracked", [])
-        if result.get("empty") or (not stat and not diff and not untracked):
+        staged_stat, staged_diff = result.get("staged_stat", ""), result.get("staged_diff", "")
+        if result.get("empty") or (not stat and not diff and not untracked and not staged_stat):
             return print(f"  {_gt('diff.no_changes')}")
+        if staged_stat:
+            print(f"\n  {_t(_DIFF_LABELS['staged'])}:")
+            self._print_diff_text(staged_stat)
+            if staged_diff and not stat_only:
+                self._print_diff_body(staged_diff, _t("diff.stat_hint"))
         if stat:
             print(f"\n  {_t(_DIFF_LABELS[mode])}:")
             self._print_diff_text(stat)
@@ -1531,7 +1538,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        files = [(str(path), mimetypes.guess_type(str(path))[0] or "")
+                 for path in getattr(self, "_slash_submit_images", None) or ()]
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager(), files=files)
+        if result.get("files_used"):
+            self._slash_submit_images = None  # else they go back on the composer
         if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
             self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():

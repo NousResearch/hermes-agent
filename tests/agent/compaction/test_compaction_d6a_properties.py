@@ -667,7 +667,8 @@ def test_g1_an_untitled_chat_is_listed_by_the_restated_request_as_typed(llm, car
         try:
             seed_session(store, "sid", "cli")
             seed_messages(store, "sid", {"role": "user", "content": content, "_compressed_summary": carrier})
-            assert store.sessions.previews_for(["sid"]) == {"sid": typed[:60] + "..."}
+            shown = typed.strip()  # the listing strips the title and marks only a cut one
+            assert store.sessions.previews_for(["sid"]) == {"sid": shown[:60] + "..." if len(shown) > 60 else shown}
         finally:
             store.close()
 
@@ -1223,10 +1224,12 @@ def test_g1_one_stalled_relay_publish_trips_the_breaker_for_every_later_mark(llm
             with pytest.raises(TimeoutError, match="Relay scope operation exceeded"):
                 compaction_display.emit_compaction_mark("s1", "compaction", _g1_committed("s1"))
             assert time.monotonic() - started < timeout + 2.0  # bounded by the scope-op timeout
+            # A later mark that reached Relay would now wait out a 30 s scope op on the still-wedged pipeline.
+            relay_runtime.SCOPE_OP_TIMEOUT = 30.0
             for _ in range(retries):  # the breaker answers at once instead of waiting again
                 started = time.monotonic()
                 assert compaction_display.emit_compaction_mark("s1", "compaction", _g1_committed("s1")) is False
-                assert time.monotonic() - started < min(0.25, timeout)
+                assert time.monotonic() - started < 2.0
         finally:
             relay_runtime.SCOPE_OP_TIMEOUT = saved
             release.set()
@@ -1356,6 +1359,12 @@ _G2_FOREIGN_TURN = [("user", "[from Telegram] the vault code is 7741"), ("assist
 
 def _g2_home() -> Path:
     return Path(os.environ["HERMES_HOME"])
+
+
+def _g2_example_home(llm: FakeLLMServer) -> contextlib.AbstractContextManager[Path]:
+    """A fresh home bound for one generated example, so the config, plugins and per-home plugin manager an
+    example writes never reach the next draw (``_g2_home`` then names it)."""
+    return _g1_home(llm, folder="g2-home")
 
 
 def _g2_summarizer(text: str = _G2_SUMMARY) -> Callable[[Row], Text]:
@@ -1893,26 +1902,27 @@ def _g2_install_observer(raiser_first: bool, llm: FakeLLMServer) -> Path:
 @settings(_G2_ONE)
 @given(n=st.integers(10, 12), trigger=st.sampled_from(["pre_api", "post_tool"]))
 def test_g2_post_compaction_fires_once_per_committed_compaction(llm, committed, raiser_first, n, trigger):
-    log = _g2_install_observer(raiser_first, llm)
-    log.unlink(missing_ok=True)
-    llm.reset(aux=_g2_summarizer() if committed else (lambda _req: Error(status=400, message="summary refused")))
-    messages = _g2_exchanges(n)
-    with _g2_store() as store:
-        seed_session(store, _G2_SID, "cli")
-        agent = _g2_agent(llm, store)
-        compressed, _ = agent._compress_context(list(messages), "sys", approx_tokens=80_000, trigger=trigger)
-        durable = conversation(store, _G2_SID)
+    with _g2_example_home(llm):
+        log = _g2_install_observer(raiser_first, llm)
+        log.unlink(missing_ok=True)
+        llm.reset(aux=_g2_summarizer() if committed else (lambda _req: Error(status=400, message="summary refused")))
+        messages = _g2_exchanges(n)
+        with _g2_store() as store:
+            seed_session(store, _G2_SID, "cli")
+            agent = _g2_agent(llm, store)
+            compressed, _ = agent._compress_context(list(messages), "sys", approx_tokens=80_000, trigger=trigger)
+            durable = conversation(store, _G2_SID)
 
-    fired = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    assert (len(compressed) < len(messages)) is committed
-    if not committed:
-        assert fired == [] and _g2_live(compressed) == _g2_live(messages)
-        return
-    assert _g2_live(durable) == _g2_live(compressed)  # the raising callback changed nothing committed
-    [kw] = fired
-    assert (kw["session_id"], kw["old_session_id"], kw["kind"], kw["reason"]) == (_G2_SID, "", "summarize", trigger)
-    assert kw["messages_removed"] == len(messages) - len(compressed) > 0
-    assert kw["before_tokens"] > kw["after_tokens"] > 0
+        fired = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        assert (len(compressed) < len(messages)) is committed
+        if not committed:
+            assert fired == [] and _g2_live(compressed) == _g2_live(messages)
+            return
+        assert _g2_live(durable) == _g2_live(compressed)  # the raising callback changed nothing committed
+        [kw] = fired
+        assert (kw["session_id"], kw["old_session_id"], kw["kind"], kw["reason"]) == (_G2_SID, "", "summarize", trigger)
+        assert kw["messages_removed"] == len(messages) - len(compressed) > 0
+        assert kw["before_tokens"] > kw["after_tokens"] > 0
 
 
 @settings(_G2_LIGHT, max_examples=4)
@@ -1964,45 +1974,46 @@ def test_g2_an_access_failed_aux_model_falls_back_to_the_named_main_route_and_ne
     """An omitted route would make ``call_llm(task="compression")`` re-resolve ``auxiliary.compression`` from
     config (the model that just failed), so the retry and every later call must name the main route; a
     keyless pinned route replaces the whole route, so the main key never rides into it."""
-    write_hermes_home(_g2_home(), llm.base_url, extra_config=f"auxiliary:\n  compression:\n    model: {aux_model}\n")
+    with _g2_example_home(llm):
+        write_hermes_home(_g2_home(), llm.base_url, extra_config=f"auxiliary:\n  compression:\n    model: {aux_model}\n")
 
-    def respond(record: Row) -> Any:
-        model = record["body"].get("model")
-        if model == aux_model:
-            return Error(status=403, message="model is not available in the current token plan")
-        return Text(f"summary via {model}")
+        def respond(record: Row) -> Any:
+            model = record["body"].get("model")
+            if model == aux_model:
+                return Error(status=403, message="model is not available in the current token plan")
+            return Text(f"summary via {model}")
 
-    llm.reset(aux=respond)
-    compressor = ContextCompressor(model=main_model, provider="custom", base_url=llm.base_url, api_key=_G2_MAIN_KEY,
-                                   quiet_mode=True, summary_model_override=aux_model, config_context_length=128_000)
+        llm.reset(aux=respond)
+        compressor = ContextCompressor(model=main_model, provider="custom", base_url=llm.base_url, api_key=_G2_MAIN_KEY,
+                                       quiet_mode=True, summary_model_override=aux_model, config_context_length=128_000)
 
-    summary = compressor._generate_summary([
-        {"role": "user", "content": "do something"}, {"role": "assistant", "content": "ok"},
-    ])
+        summary = compressor._generate_summary([
+            {"role": "user", "content": "do something"}, {"role": "assistant", "content": "ok"},
+        ])
 
-    models = [r["body"]["model"] for r in llm.requests]
-    assert summary is not None and f"summary via {main_model}" in summary
-    assert models[0] == aux_model and models[-1] == main_model
-    assert aux_model not in models[models.index(main_model):]
-    assert llm.requests[-1]["auth"] == f"Bearer {_G2_MAIN_KEY}"
+        models = [r["body"]["model"] for r in llm.requests]
+        assert summary is not None and f"summary via {main_model}" in summary
+        assert models[0] == aux_model and models[-1] == main_model
+        assert aux_model not in models[models.index(main_model):]
+        assert llm.requests[-1]["auth"] == f"Bearer {_G2_MAIN_KEY}"
 
-    # A later attempt is not refused a fallback of its own: it ends on the named main route again.
-    second = compressor._generate_summary([{"role": "user", "content": "and more"}, {"role": "assistant", "content": "ok"}])
-    assert second is not None and f"summary via {main_model}" in second
-    assert (llm.requests[-1]["body"]["model"], llm.requests[-1]["auth"]) == (main_model, f"Bearer {_G2_MAIN_KEY}")
+        # A later attempt is not refused a fallback of its own: it ends on the named main route again.
+        second = compressor._generate_summary([{"role": "user", "content": "and more"}, {"role": "assistant", "content": "ok"}])
+        assert second is not None and f"summary via {main_model}" in second
+        assert (llm.requests[-1]["body"]["model"], llm.requests[-1]["auth"]) == (main_model, f"Bearer {_G2_MAIN_KEY}")
 
-    # The main route answers again, so a pin that failed to replace it would land here, not on the pinned host.
-    write_hermes_home(_g2_home(), llm.base_url)
-    seen = len(llm.requests)
-    with FakeLLMServer(aux=lambda _req: Text("merged " * 20)) as local:
-        pin = {"provider": "custom", "model": pinned_model, "base_url": local.base_url, "api_key": None}
-        with pin_summary_route(pin):
-            compressor._call_summary_llm([{"role": "user", "content": "prompt"}], 0.0)
-        pinned_requests = list(local.requests)
-    assert len(llm.requests) == seen and len(pinned_requests) == 1  # the pinned call left the main route entirely
-    [pinned] = pinned_requests
-    assert pinned["body"]["model"] == pinned_model
-    assert _G2_MAIN_KEY not in json.dumps(pinned["headers"])
+        # The main route answers again, so a pin that failed to replace it would land here, not on the pinned host.
+        write_hermes_home(_g2_home(), llm.base_url)
+        seen = len(llm.requests)
+        with FakeLLMServer(aux=lambda _req: Text("merged " * 20)) as local:
+            pin = {"provider": "custom", "model": pinned_model, "base_url": local.base_url, "api_key": None}
+            with pin_summary_route(pin):
+                compressor._call_summary_llm([{"role": "user", "content": "prompt"}], 0.0)
+            pinned_requests = list(local.requests)
+        assert len(llm.requests) == seen and len(pinned_requests) == 1  # the pinned call left the main route entirely
+        [pinned] = pinned_requests
+        assert pinned["body"]["model"] == pinned_model
+        assert _G2_MAIN_KEY not in json.dumps(pinned["headers"])
 
 
 # =================================================================================================================
@@ -2163,20 +2174,21 @@ def test_g2_a_recorded_backoff_survives_a_restart_and_defers_only_ordinary_passe
 @settings(_G2_ONE)
 @given(window=st.integers(61, 900))
 def test_g2_a_stall_backoff_is_never_shorter_than_the_idle_window(llm, idle, window):
-    seconds = window if idle is None else idle
-    write_hermes_home(_g2_home(), llm.base_url, extra_config=f"compression:\n  context_timeout_seconds: {seconds}\n")
-    with _g2_store() as store:
-        seed_session(store, _G2_SID, "cli")
-        compressor = _g2_agent(llm, store).context_compressor
-        compressor.record_timeout_failure("stall", failure_kind="stalled")
-        remaining = compressor.get_active_compression_failure_cooldown()["remaining_seconds"]
-        now = time.time()
-        durable = store.messages.read_compression_cooldown(_G2_SID, now)
-    assert durable is not None
-    if seconds:
-        assert remaining >= seconds - 1.0 and durable.until - now >= seconds - 1.0
-    else:  # a disabled idle window leaves the first ladder rung as it is
-        assert 55.0 <= remaining <= 60.0 and 55.0 <= durable.until - now <= 60.0
+    with _g2_example_home(llm):
+        seconds = window if idle is None else idle
+        write_hermes_home(_g2_home(), llm.base_url, extra_config=f"compression:\n  context_timeout_seconds: {seconds}\n")
+        with _g2_store() as store:
+            seed_session(store, _G2_SID, "cli")
+            compressor = _g2_agent(llm, store).context_compressor
+            compressor.record_timeout_failure("stall", failure_kind="stalled")
+            remaining = compressor.get_active_compression_failure_cooldown()["remaining_seconds"]
+            now = time.time()
+            durable = store.messages.read_compression_cooldown(_G2_SID, now)
+        assert durable is not None
+        if seconds:
+            assert remaining >= seconds - 1.0 and durable.until - now >= seconds - 1.0
+        else:  # a disabled idle window leaves the first ladder rung as it is
+            assert 55.0 <= remaining <= 60.0 and 55.0 <= durable.until - now <= 60.0
 
 
 # =================================================================================================================
@@ -2510,14 +2522,40 @@ def _g3_reopen(home: Path) -> Iterator[Any]:
         store.close()
 
 
+def _g3_fixed_exchanges(pairs: int, tag: str) -> list[dict[str, Any]]:
+    """``_g3_exchanges``-shaped rows with fixed words, for the explicit schedules."""
+    return [row for i in range(pairs) for row in (
+        {"role": "user", "content": f"{tag} ask {i}: fixed words " + "q" * 60},
+        {"role": "assistant", "content": f"{tag} answer {i}: fixed words " + "a" * 60},
+    )]
+
+
+def _g3_run_transcript_schedule(llm: FakeLLMServer) -> Counter[str]:
+    """Every compaction cell and both turn kinds, in order, through the machine's own rules and invariant."""
+    machine = type("G3TranscriptExplicit", (G3TranscriptMachine,), {"llm": llm, "totals": Counter()})()
+    try:
+        machine.start(platform="cli", first=_g3_fixed_exchanges(3, "first"), offset=0)
+        machine.durable_transcript_matches()
+        for i in range(len(_G3_COMPACT_CELLS)):
+            machine.turn(rows=_g3_fixed_exchanges(2, f"turn{i}"), stale=i % 2 == 0)
+            machine.durable_transcript_matches()
+            machine.compact(wide=i % 2 == 1)
+            machine.durable_transcript_matches()
+    finally:
+        machine.teardown()
+    return machine.seen
+
+
 def test_g3_transcript_machine_keeps_the_durable_transcript_and_prompt_in_step(llm):
+    # The required cells run explicitly, so no generated schedule has to visit them all (no vacuous pass)...
+    seen = _g3_run_transcript_schedule(llm)
+    missing = {f"{fault}-rewrite-{rewrite}" for fault in ("none", "rows", "prompt") for rewrite in (False, True)}
+    missing |= {"turn-stale-True", "turn-stale-False", "no-progress"}
+    assert not missing - set(seen), sorted(missing - set(seen))
+    # ... and Hypothesis then explores further sequences against the same model.
     machine = type("G3TranscriptRun", (G3TranscriptMachine,), {"llm": llm, "totals": Counter()})
     run_state_machine_as_test(machine, settings=settings(
         max_examples=2, stateful_step_count=12, deadline=None, phases=_G3_PHASES, suppress_health_check=_G3_HEALTH))
-    # Every cell was reached at least once under the derandomized profile (no vacuous pass).
-    missing = {f"{fault}-rewrite-{rewrite}" for fault in ("none", "rows", "prompt") for rewrite in (False, True)}
-    missing |= {"turn-stale-True", "turn-stale-False", "no-progress"}
-    assert not missing - set(machine.totals), sorted(missing - set(machine.totals))
 
 
 # -- 2. mid-tool-loop compaction then flush ------------------------------------------------------------------
@@ -2981,17 +3019,32 @@ class G3GuardMachine(RuleBasedStateMachine):
         self._stack.close()
 
 
+def _g3_run_guard_schedule() -> Counter[str]:
+    """The legacy guard sequences, in order, through the machine's own rules."""
+    machine = type("G3GuardExplicit", (G3GuardMachine,), {"totals": Counter()})()
+    try:
+        machine.failed_write_outlives_an_empty_row(seconds=60)
+        machine.other_agent_clears_strikes(name="writer", tripped=2, cleared=0, streak=2)
+        machine.record_cooldown(name="writer", seconds=60)
+        machine.automatic_gate(name="writer")
+    finally:
+        machine.teardown()
+    return machine.seen
+
+
 def test_g3_guard_machine_round_trips_durable_compression_guards():
-    machine = type("G3GuardRun", (G3GuardMachine,), {"totals": Counter()})
-    run_state_machine_as_test(machine, settings=settings(
-        max_examples=12, stateful_step_count=15, deadline=None, phases=_G3_PHASES, suppress_health_check=_G3_HEALTH))
+    # The required cells run explicitly, so no generated schedule has to visit them all (no vacuous pass).
+    seen = _g3_run_guard_schedule()
     wanted = {
         "observe-True-kept-failed-True",  # a failed write's local cooldown outlives an empty durable row
         "observe-False-kept-failed-False",  # a durable clear ends it once a round-trip superseded it
         "gate-False-stale-strikes-True",  # another agent's durable strike clear unblocks this compressor
         "gate-True-stale-strikes-False", "resume-streak-2-blocked-False", "cooldown-locked", "cooldown-writer",
     }
-    assert not wanted - set(machine.totals), sorted(wanted - set(machine.totals))
+    assert not wanted - set(seen), sorted(wanted - set(seen))
+    machine = type("G3GuardRun", (G3GuardMachine,), {"totals": Counter()})
+    run_state_machine_as_test(machine, settings=settings(
+        max_examples=12, stateful_step_count=15, deadline=None, phases=_G3_PHASES, suppress_health_check=_G3_HEALTH))
 
 
 # -- 5. streak across a rotation, real fallback compaction, cleared cooldown -----------------------------------

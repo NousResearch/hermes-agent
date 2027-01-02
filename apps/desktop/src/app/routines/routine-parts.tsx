@@ -163,7 +163,7 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
           <StatusChip status={issue} />
         </p>
         {(detail || next) && (
-          <p className="routines-banner-detail">
+          <p className="routines-banner-detail" data-selectable-text="true">
             {detail && next
               ? `${detail}${/[.!?。！？]$/.test(detail) ? ' ' : ' · '}${next}`
               : detail || next}

@@ -13,9 +13,6 @@ import * as updaterProcess from '../updater-process'
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
 import type { SourceUpdate } from './checkout-source'
 import { fakeHelperScript } from './marker-helper.test-helpers'
-import { runningWorkRefusal } from './running-work'
-
-import type { UpdaterApplyOptions } from './index'
 
 const IS_WINDOWS: boolean = process.platform === 'win32'
 
@@ -49,7 +46,6 @@ function handoffFixture(remote: boolean, scriptText: string = ''): { root: strin
     resolveUpdateRoot: (): string => root,
     resolveUpdaterBinary: (): null => null,
     remoteGatewayActive: (): boolean => remote,
-    activeWork: async (): Promise<readonly unknown[]> => [],
     emitUpdateProgress: vi.fn(),
     rememberLog: vi.fn(),
     startHermes: vi.fn(async (): Promise<void> => {}),
@@ -117,65 +113,75 @@ it.each([true, false])(
   }
 )
 
-// `hermes update` waits for running work unless it gets --force (#144796): what the user chose in the dialog decides.
-describe.skipIf(IS_WINDOWS)('an update while this device is working', () => {
-  const chat = { kind: 'chat', title: 'Long report' }
+// The script comes from the checkout, so it can be older than this app: it is asked to stop work only
+// when it knows how, and running work is then named first.
+const SHIPPED_SCRIPT = path.resolve(import.meta.dirname, '../../../../scripts/desktop-update/posix.sh')
 
-  /** The dialog's press, as main.ts runs it; answers the hand-off script's arguments, if it started. */
-  async function press(opts: UpdaterApplyOptions, work: readonly unknown[]) {
-    const { root, deps } = handoffFixture(false)
-    const spawned: string[][] = []
-    vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, args, options) => {
-      spawned.push(args)
+it.skipIf(IS_WINDOWS).each([
+  ['the script this app ships with', () => fs.readFileSync(SHIPPED_SCRIPT, 'utf8'), true],
+  ['an older script', () => 'case "$1" in\n    --no-gateway) shift ;;\nesac\n', false]
+])('names running work and stops it only through a script that can: %s', async (_name, script, supported) => {
+  const { root, deps } = handoffFixture(false, script())
+  const chat = { kind: 'chat', title: 'Long report' }
+  let work: unknown[] = [chat]
+  let args: string[] | undefined
+  let canStop = true
+  deps.activeWork = async () => ({ work, canStop })
+  deps.handoffClaimTimeoutMs = 10_000
+
+  // Each script claims the update the way it really does: the shipped one by run id, the older one by marker.
+  const runs = supported ? mockProtocol2Spawn(deps.hermesHome, 'adopts') : []
+
+  if (!supported) {
+    vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, spawnArgs, options) => {
+      args = spawnArgs
       scriptTakesMarker(deps.hermesHome, options)
 
       return { unref: (): void => {} }
     })
-
-    try {
-      const strategy = createCheckoutStrategy({ ...deps, activeWork: async () => work })
-      const refusal = await runningWorkRefusal(strategy, opts.confirmActiveWork === true)
-      const result = refusal ?? (await strategy.apply(opts))
-
-      return { result, spawned, deps, marker: fs.existsSync(markerPath(deps.hermesHome)) }
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
   }
 
-  it('asks first and touches nothing', async () => {
-    const { result, spawned, deps, marker } = await press({}, [chat])
+  /** Apply, and whether the script it started was told to stop work (undefined: none was started). */
+  const apply = async (opts?: Parameters<ReturnType<typeof createCheckoutStrategy>['apply']>[0]) => {
+    args = undefined
+    const result = await createCheckoutStrategy(deps).apply(opts)
+    const run = runs.pop()
+    await run?.claimant
+    fs.rmSync(markerPath(deps.hermesHome), { force: true })
 
-    expect(result).toEqual({ ok: false, mechanism: 'posix-handoff', error: 'active-work', activeWork: [chat] })
-    expect(spawned).toEqual([])
-    expect(marker).toBe(false)
-    expect(deps.emitUpdateProgress).not.toHaveBeenCalled()
-    expect(deps.quit).not.toHaveBeenCalled()
-  })
+    return { result, forced: (run?.args ?? args)?.includes('--force') }
+  }
 
-  it('does not ask on an idle device, and does not force', async () => {
-    const { result, spawned } = await press({}, [])
+  const started = (forced: boolean) => ({ result: { ok: true, handedOff: true }, forced })
+  const stop = { confirmActiveWork: true, stopActiveWork: true }
 
-    expect(result).toMatchObject({ ok: true, handedOff: true })
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]).not.toContain('--force')
-  })
+  try {
+    expect(await apply()).toMatchObject(
+      supported
+        ? { result: { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true }, forced: undefined }
+        : started(false)
+    )
+    if (supported) {
+      canStop = false // another supervisor runs that gateway: named, with only the wait on offer
+      expect((await apply()).result).toMatchObject({ error: 'active-work', activeWork: [chat], canStopActiveWork: false })
+    }
 
-  it('"Update when idle" leaves the wait to the updater', async () => {
-    const { result, spawned } = await press({ confirmActiveWork: true }, [chat])
+    expect(await apply({ confirmActiveWork: true })).toMatchObject(started(false))
+    expect(await apply(stop)).toMatchObject(started(supported))
 
-    expect(result).toMatchObject({ ok: true, handedOff: true })
-    expect(spawned[0]).not.toContain('--force')
-  })
+    // Unconfirmed, nothing is stopped, even when the work could not be listed.
+    work = []
+    expect(await apply({ stopActiveWork: true })).toMatchObject(started(false))
+    work = [chat]
 
-  it('"update now" passes --force to the script', async () => {
-    const { result, spawned } = await press({ confirmActiveWork: true, stopActiveWork: true }, [chat])
-
-    expect(result).toMatchObject({ ok: true, handedOff: true })
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]).toContain('--force')
-    expect(spawned[0]).toContain('--install-root')
-  })
+    // The fresh check decides: with nothing to install no work is stopped, and a failed check says so.
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', updateAvailable: false })
+    expect(await apply(stop)).toMatchObject(started(false))
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', error: 'fetch-failed' })
+    expect(await apply()).toMatchObject({ result: { ok: false, error: 'fetch-failed' }, forced: undefined })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('cancels the live Windows wrapper tree when a legacy script misses the claim deadline', async () => {

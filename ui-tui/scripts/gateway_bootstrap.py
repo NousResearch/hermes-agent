@@ -54,7 +54,8 @@ def bootstrap(start: bool, recover: bool = False) -> dict:
     # runs the profile elsewhere before it resolves the path, and resolving a link can lead out of the
     # Hermes root, past its marker.
     try:
-        attached = attach_gateway(get_hermes_home(), start=start, recover=recover, timeout=DEFAULT_ENSURE_TIMEOUT)
+        attached = attach_gateway(get_hermes_home(), start=start, recover=recover, timeout=DEFAULT_ENSURE_TIMEOUT,
+                                  early=True)
     except TicketUnavailable as exc:
         # Attachable, then no ticket: the verdict `hermes gateway attach` reports. Ink echoes only its
         # `gateway inaccessible:` lines inline, the refusal's repair command among them.

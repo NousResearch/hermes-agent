@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from speech.command_provider import _get_provider_section as _get_stt_section
+from speech.transcription.languages import language_codes, single_language
+from utils import base_url_host_matches, is_truthy_value
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -35,10 +37,11 @@ LOCAL_STT_COMMAND_ENV = "HERMES_LOCAL_STT_COMMAND"
 LOCAL_STT_LANGUAGE_ENV = "HERMES_LOCAL_STT_LANGUAGE"
 COMMON_LOCAL_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 
-GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-OPENAI_BASE_URL = os.getenv("STT_OPENAI_BASE_URL", "https://api.openai.com/v1")
-XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1")
-ELEVENLABS_STT_BASE_URL = os.getenv("ELEVENLABS_STT_BASE_URL", "https://api.elevenlabs.io/v1")
+# The vendors' own addresses. The env overrides are read per request, next to the key (``env_base_url``).
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+XAI_STT_BASE_URL = "https://api.x.ai/v1"
+ELEVENLABS_STT_BASE_URL = "https://api.elevenlabs.io/v1"
 GEMINI_STT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"  # stt.gemini.base_url overrides
 # DeepInfra STT base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 
@@ -65,6 +68,12 @@ STT_MODEL_CONFIG_KEY = {"elevenlabs": "model_id"}
 OPENAI_MODELS = frozenset(STT_MODEL_CATALOG["openai"])
 GROQ_MODELS = frozenset(STT_MODEL_CATALOG["groq"])
 RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
+# OpenAI models that take a ``languages`` list, one code per item, instead of a single ``language``.
+OPENAI_LANGUAGE_LIST_MODELS = frozenset({"gpt-transcribe", "gpt-live-transcribe"})
+# OpenAI shuts these down on 2027-02-26 and names ``gpt-transcribe`` as the replacement
+# (developers.openai.com/api/docs/deprecations). They keep being used until OpenAI refuses them.
+RETIRING_OPENAI_MODELS = frozenset({"whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"})
+OPENAI_SUCCESSOR_MODEL = "gpt-transcribe"
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
@@ -151,6 +160,63 @@ def _process_error_detail(exc: subprocess.CalledProcessError) -> str:
 
 def _log_prompt_unsupported(label: str) -> None:
     logger.debug("%s does not support transcription prompts — proceeding without the prompt.", label)
+
+
+def openai_language_fields(model: str, language: Optional[str]) -> dict[str, Any]:
+    """The request field carrying a language hint to *model*: every language named, or the only one."""
+    if model in OPENAI_LANGUAGE_LIST_MODELS:
+        return {"languages": codes} if (codes := language_codes(language)) else {}
+    return {"language": code} if (code := single_language(language)) else {}
+
+
+def elevenlabs_request_fields(cfg: dict[str, Any]) -> dict[str, str]:
+    """The ``stt.elevenlabs`` switches as form fields, for the relay and the desktop's direct request alike.
+    Always sent: ElevenLabs labels noises ("[clicking]") when ``tag_audio_events`` is missing."""
+    return {key: str(is_truthy_value(cfg.get(key, False))).lower() for key in ("tag_audio_events", "diarize")}
+
+
+def xai_request_fields(cfg: dict[str, Any], language: Optional[str]) -> dict[str, str]:
+    """The ``stt.xai`` switches as form fields, for the relay and the desktop's direct request alike.
+    ``format`` (inverse text normalization) requires ``language``; /v1/stt answers HTTP 400
+    "Field 'language' is required when 'format' is true" otherwise, so with stt.language ""
+    (auto-detect) the flag is dropped instead of failing every transcription."""
+    flags = ((("format", True),) if language else ()) + (("diarize", False),)
+    return {flag: "true" for flag, default in flags if is_truthy_value(cfg.get(flag, default))}
+
+
+def env_base_url(env_var: str, default: str) -> str:
+    """The address override in *env_var* right now, else *default*. Read by the key's own resolver, so a key
+    added to a running process, or another profile's key, is never sent to an address it does not belong to."""
+    from tools.tool_backend_helpers import resolve_provider_secret
+    return resolve_provider_secret(env_var, "") or default
+
+
+def is_managed_audio_gateway(base_url: Any) -> bool:
+    """Is *base_url* the Nous gateway, which passes speech on to OpenAI?"""
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
+def serves_openai_models(base_url: Optional[str]) -> bool:
+    """OpenAI itself or the Nous gateway to it, never someone's own OpenAI-compatible server."""
+    return (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
+            or is_managed_audio_gateway(base_url))
+
+
+def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
+    """*model*, or the provider's default when *model* belongs to the other vendor or was shut down.
+    Behind ``openai`` may be someone's own server, which can serve any name: replaced only for OpenAI itself and
+    the Nous gateway to it."""
+    if provider == "groq":
+        foreign, default = OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL
+    elif provider == "openai" and serves_openai_models(base_url):
+        foreign, default = GROQ_MODELS, DEFAULT_STT_MODEL
+    else:
+        return model
+    if model not in foreign | RETIRED_GROQ_MODELS:
+        return model
+    logger.info("Model %s not available on %s, using %s", model, stt_provider_label(provider), default)
+    return default
 
 
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):

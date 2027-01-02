@@ -40,7 +40,7 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 import { readStatusCode } from './api-transport'
 import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
-import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { namesCatalogCopy, profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { shellMessages } from './shell-wording'
 
 const AT_COOKIE_VARIANTS = ['__Host-hermes_session_at', '__Secure-hermes_session_at', 'hermes_session_at']
@@ -766,6 +766,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/skills/hub/sources',
   'POST /api/skills/hub/uninstall',
   'POST /api/skills/hub/update',
+  'POST /api/skills/hub/update-one',
   // Gateway lifecycle: the handlers take `?profile=` and already decide, per
   // profile, whether X has its own gateway or is served by the default
   // multiplexer (409 / restart the multiplexer). Spawning from the primary keeps
@@ -1076,7 +1077,11 @@ function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = 
     return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile, opts.requestBody) : path
   }
 
-  return pathWithProfileScope(path, profile)
+  // The setup collection only names a copy on POST (or a GET with ?name=).
+  // Keep the historical method-less handling for all other remote paths.
+  const method = profileCollectionRoute(String(path).split('?', 1)[0]) === 'catalog/setup' ? opts.requestMethod : undefined
+
+  return pathWithProfileScope(path, profile, method || undefined)
 }
 
 /** Extra profile-valued query keys, beyond `profile`, that name the same
@@ -1172,7 +1177,7 @@ function pathWithProfileScope(path, profile, method?: string) {
 
   // A path that already names its profile never also carries the ambient one: the two disagree
   // whenever the sidebar is on another profile or "All profiles", and the gateway refuses the pair.
-  if (parsed.searchParams.has('profile')
+  if (parsed.searchParams.has('profile') || namesCatalogCopy(parsed, method)
       || (profileRouteSuffix(parsed.pathname) && !profileCollectionRoute(parsed.pathname, method))) {
     return path
   }
@@ -1238,7 +1243,7 @@ const SSH_EXPLICIT_PROFILE_PATTERNS: ReadonlyArray<RegExp> = [
   /^DELETE \/api\/ops\/hooks$/,
   /^DELETE \/api\/credentials\/pool\/[^/]+\/[^/]+$/,
   /^DELETE \/api\/sessions\/empty$/,
-  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update)$/
+  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update|update-one)$/
 ]
 
 function needsExplicitProfileScope(path, method?: string | null): boolean {

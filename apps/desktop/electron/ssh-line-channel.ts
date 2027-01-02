@@ -26,7 +26,10 @@ const STDERR_TAIL = 2048
 const STOP_GRACE_MS = 1500
 
 /** `startMarker`: drop every line up to and including the first one equal to it. */
-export function createChildLineStream(child: any, { startMarker }: { startMarker?: string } = {}): RemoteLineStream {
+export function createChildLineStream(
+  child: any,
+  { redact = text => text, startMarker }: { redact?: (text: string) => string; startMarker?: string } = {}
+): RemoteLineStream {
   let started = !startMarker
   const lineListeners: Array<(line: string) => void> = []
   const closeListeners: Array<(info: { code: null | number; stderr: string }) => void> = []
@@ -39,7 +42,7 @@ export function createChildLineStream(child: any, { startMarker }: { startMarker
       return
     }
 
-    closed = { code, stderr: stderr.trim() }
+    closed = { code, stderr: redact(stderr.trim()) }
 
     for (const listener of closeListeners) {
       listener(closed)

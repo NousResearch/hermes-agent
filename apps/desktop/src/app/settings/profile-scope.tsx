@@ -5,6 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
+import { activeOptionId, useActiveOption } from '@/lib/active-option'
 import { ChevronDown, Search } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { useLoginOwnerName } from '@/store/connection-names'
@@ -137,6 +138,8 @@ function AgentScopeSearchList({
   )
   const activeIndex = filtered.length > 0 ? Math.min(highlighted, filtered.length - 1) : -1
 
+  const { fieldProps, listId } = useActiveOption(true, filtered[activeIndex]?.name)
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!filtered.length) {
       return
@@ -159,6 +162,8 @@ function AgentScopeSearchList({
       <div className="portal-scope-search">
         <Search aria-hidden className="size-3.5 shrink-0 text-(--ui-text-tertiary)" />
         <input
+          {...fieldProps}
+          aria-expanded
           aria-label={placeholder}
           autoFocus
           className="portal-scope-search-input"
@@ -168,11 +173,12 @@ function AgentScopeSearchList({
           }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
+          role="combobox"
           type="text"
           value={query}
         />
       </div>
-      <div aria-label={listboxLabel} className="portal-scope-options" role="listbox">
+      <div aria-label={listboxLabel} className="portal-scope-options" id={listId} role="listbox">
         {filtered.length === 0 ? (
           <p className="portal-scope-empty">No matching agents</p>
         ) : (
@@ -186,6 +192,7 @@ function AgentScopeSearchList({
                 className="portal-scope-option"
                 data-active={isActive ? 'true' : undefined}
                 data-highlighted={index === activeIndex ? 'true' : undefined}
+                id={activeOptionId(listId, profile.name)}
                 key={profile.name}
                 onClick={() => onSelect(profile.name)}
                 onMouseEnter={() => setHighlighted(index)}

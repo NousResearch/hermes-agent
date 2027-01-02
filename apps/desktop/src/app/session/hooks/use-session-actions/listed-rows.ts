@@ -1,5 +1,6 @@
 /** Finding, dropping and restoring a chat's row in the three sidebar lists. */
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { chatListedAgain } from '@/store/removed-chat-copies'
 import {
   $cronSessions,
   $messagingSessions,
@@ -65,6 +66,8 @@ export function listedSliceTarget(session: SessionInfo): ListedSessionSlice {
 
 export function restoreListedSession(session: SessionInfo, slice?: ListedSessionSlice): void {
   const target: ListedSessionSlice = slice ?? listedSliceTarget(session)
+
+  chatListedAgain(session)
 
   const replaced = isRowOfChat(session.id, session)
   const prepend = (prev: SessionInfo[]) => [session, ...prev.filter(existing => !replaced(existing))]

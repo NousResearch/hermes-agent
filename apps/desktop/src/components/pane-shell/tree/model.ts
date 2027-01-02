@@ -408,6 +408,44 @@ export function insertAtGroup(
   return normalize(walk(node))
 }
 
+/** What a pane stood beside: a zone or a whole split, by its node and, for when that is gone, its panes. */
+export interface Neighbour {
+  /** The pane stands right of or below it. */
+  after: boolean
+  id: string
+  orientation: Orientation
+  panes: string[]
+  /** The pane's size, the neighbour's being 1. */
+  share: number
+}
+
+/** Insert `paneId` beside the whole neighbour. Without the pane between them, a split may have merged into
+ *  the row or column around it: its zones that still stand together there are taken as one. */
+export function insertBeside(root: LayoutNode, neighbour: Neighbour, paneId: string): LayoutNode | null {
+  const { after, id, orientation, panes, share } = neighbour
+  const added = group([paneId])
+  const inside = (n: LayoutNode) => allPaneIds(n).every(pane => panes.includes(pane))
+
+  const walk = (n: LayoutNode): LayoutNode => {
+    if (n.type === 'group' || n.id === id || inside(n)) {
+      return split(orientation, after ? [n, added] : [added, n], after ? [1, share] : [share, 1])
+    }
+
+    const from = n.children.findIndex(child => allPaneIds(child).some(pane => panes.includes(pane)))
+    const run = inside(n.children[from]!) ? n.children.slice(from).findIndex(child => !inside(child)) : 1
+    const count = run < 0 ? n.children.length - from : run
+    const weights = n.weights.slice(from, from + count)
+    const next = walk(count > 1 ? split(n.orientation, n.children.slice(from, from + count), weights) : n.children[from]!)
+    // Joining this very row or column, the pane adds its own size; the others keep theirs.
+    const joins = next.type === 'split' && next.children.includes(added) && orientation === n.orientation
+    const weight = weights.reduce((a, b) => a + b, 0) * (joins ? 1 + share : 1)
+
+    return { ...n, children: n.children.toSpliced(from, count, next), weights: n.weights.toSpliced(from, count, weight) }
+  }
+
+  return normalize(walk(root))
+}
+
 /**
  * The tree's VISIBLE shape: pane stacks + split orientations, with empty
  * groups skipped (editor-session trees may still hold them) and single-child

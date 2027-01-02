@@ -70,7 +70,7 @@ def _build_agent_with_db(db, session_id: str, platform: str = "cli"):
 def _msgs(n=20):
     # Large enough that the fake compressor's output is a genuine shrink —
     # the no-growth commit guard refuses compressions that grow the
-    # transcript (see test_compression_rotation_state.py for the same shape).
+    # transcript.
     return [
         {
             "role": "user" if i % 2 == 0 else "assistant",

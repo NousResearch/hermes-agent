@@ -510,6 +510,47 @@ describe('buildToolView title actions', () => {
   })
 })
 
+// Direct, and through the tool_call bridge (the gateway's present-tense label as toolName).
+describe.each([
+  ['session_search', 'Searching past sessions  recall: "tea"', 'Searching past chats', 'Searched past chats'],
+  ['text_to_speech', 'Generating speech  Hello', 'Generating speech', 'Generated speech'],
+  ['desktop_project', 'Desktop Project  create', 'Updating workspace', 'Updated workspace']
+])('buildToolView titles of %s', (name, label, pending, done) => {
+  it.each([
+    ['direct', { toolName: name }],
+    ['bridged', { innerToolName: name, labelPreview: '', toolName: label }]
+  ])('reads as finished once it is (%s)', (_path, tool) => {
+    const title = (result?: unknown) => buildToolView(part({ args: { query: 'tea' }, result, ...tool }), '').title
+
+    expect(title()).toBe(pending)
+    expect(title({ success: true })).toBe(done)
+  })
+})
+
+it('a past-chat search that failed keeps its finished title, and a tool without titles its label', () => {
+  const bridged = {
+    args: { query: 'tea' },
+    innerToolName: 'session_search',
+    labelPreview: 'recall: "tea"',
+    toolName: 'Searching past sessions  recall: "tea"'
+  }
+
+  const failed = buildToolView(part({ isError: true, result: { error: 'locked' }, ...bridged }), '')
+  const found = buildToolView(part({ result: { count: 2, results: [{}, {}] }, ...bridged }), '')
+  const plugin = buildToolView(part({ innerToolName: 'weather', result: {}, toolName: 'Weather  Oslo' }), '')
+
+  expect(failed).toMatchObject({ status: 'error', title: 'Searched past chats' })
+  expect(found.countLabel).toBe('2 results')
+  expect(plugin.title).toBe('Weather  Oslo')
+})
+
+it('a memory write through the bridge that did not land never reads as saved', () => {
+  const failed = { isError: true, result: { error: 'disk full', success: false } }
+  const title = (tool: object) => buildToolView(part({ ...failed, ...tool }), '').title
+
+  expect(title({ innerToolName: 'memory', labelPreview: '', toolName: 'Saving memory' })).toBe(title({ toolName: 'memory' }))
+})
+
 // #85132: Windows agents write `C:\\...` / UNC paths; those must get the same
 // artifact preview tag a POSIX `/Users/...` path gets.
 describe('Windows absolute preview targets', () => {

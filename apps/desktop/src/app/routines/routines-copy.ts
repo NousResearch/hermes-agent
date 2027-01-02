@@ -55,7 +55,12 @@ export interface RoutinesCopy {
     /** Hides one failed run's alert; `dismissHint` is its tooltip. */
     dismiss: string
     dismissHint: string
+    /** Opens a new chat with the routine's own agent, its composer holding an unsent edit request. */
+    askToEdit: string
+    askToEditHint: string
   }
+  /** The unsent edit request: names the routine and its exact job id so the agent changes this one. */
+  editInChatPrompt: (name: string, id: string) => string
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
@@ -221,8 +226,12 @@ const en: RoutinesCopy = {
     viewError: 'View error',
     undo: 'Undo',
     dismiss: 'Dismiss',
-    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.'
+    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.',
+    askToEdit: 'Ask agent to edit',
+    askToEditHint: 'Opens a chat with this routine’s agent and a draft to finish. Nothing is sent until you send it.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edit my routine "${name}" (job ${id}). If it no longer exists, tell me instead of creating a new one. Change: `,
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
@@ -279,7 +288,7 @@ const en: RoutinesCopy = {
     everyDays: count => `Every ${count} ${plural(count, 'day', 'days')}`,
     custom: 'On a custom schedule'
   },
-  askInChatPrompt: 'Set up a routine that ',
+  askInChatPrompt: 'Set up a routine: ',
   railAttention: count => `${count} ${plural(count, 'routine needs', 'routines need')} attention`,
   frequency: 'Frequency',
   selectFrequency: 'Select frequency',
@@ -380,8 +389,12 @@ const fr: RoutinesCopy = {
     viewError: 'Voir l’erreur',
     undo: 'Annuler',
     dismiss: 'Ignorer',
-    dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.'
+    dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.',
+    askToEdit: 'Demander à l’agent de modifier',
+    askToEditHint: 'Ouvre une discussion avec l’agent de cette routine et un brouillon à compléter. Rien n’est envoyé avant que vous l’envoyiez.'
   },
+  editInChatPrompt: (name, id) =>
+    `Modifie ma routine « ${name} » (tâche ${id}). Si elle n’existe plus, dis-le-moi au lieu d’en créer une nouvelle. Changement : `,
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
@@ -539,8 +552,12 @@ const de: RoutinesCopy = {
     viewError: 'Fehler ansehen',
     undo: 'Rückgängig',
     dismiss: 'Verwerfen',
-    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.'
+    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.',
+    askToEdit: 'Agent bearbeiten lassen',
+    askToEditHint: 'Öffnet einen Chat mit dem Agenten dieser Routine und einem Entwurf zum Ergänzen. Nichts wird gesendet, bevor du es sendest.'
   },
+  editInChatPrompt: (name, id) =>
+    `Ändere meine Routine „${name}“ (Job ${id}). Wenn sie nicht mehr existiert, sag es mir, statt eine neue anzulegen. Änderung: `,
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
@@ -698,8 +715,12 @@ const es: RoutinesCopy = {
     viewError: 'Ver error',
     undo: 'Deshacer',
     dismiss: 'Descartar',
-    dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.'
+    dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.',
+    askToEdit: 'Pedir al agente que la edite',
+    askToEditHint: 'Abre un chat con el agente de esta rutina y un borrador para completar. No se envía nada hasta que lo envíes.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edita mi rutina «${name}» (tarea ${id}). Si ya no existe, dímelo en lugar de crear una nueva. Cambio: `,
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
@@ -857,8 +878,12 @@ const ja: RoutinesCopy = {
     viewError: 'エラーを表示',
     undo: '元に戻す',
     dismiss: '閉じる',
-    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。'
+    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。',
+    askToEdit: 'エージェントに編集を頼む',
+    askToEditHint: 'このルーティンのエージェントとのチャットを開き、下書きを用意します。送信するまで何も送られません。'
   },
+  editInChatPrompt: (name, id) =>
+    `ルーティン「${name}」（ジョブ ${id}）を編集して。もう存在しない場合は、新しく作らずにそう教えて。変更内容：`,
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
@@ -1016,8 +1041,12 @@ const zh: RoutinesCopy = {
     viewError: '查看错误',
     undo: '撤销',
     dismiss: '忽略',
-    dismissHint: '隐藏这次失败。例行任务及其时间安排保持不变，再次失败时会重新显示在这里。'
+    dismissHint: '隐藏这次失败。例行任务及其时间安排保持不变，再次失败时会重新显示在这里。',
+    askToEdit: '让智能体编辑',
+    askToEditHint: '打开与此例行任务所属智能体的对话，并准备好草稿。在你发送之前不会发送任何内容。'
   },
+  editInChatPrompt: (name, id) =>
+    `编辑我的例行任务“${name}”（任务 ${id}）。如果它已不存在，请告诉我，不要新建一个。修改内容：`,
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
@@ -1175,8 +1204,12 @@ const zhHant: RoutinesCopy = {
     viewError: '查看錯誤',
     undo: '復原',
     dismiss: '忽略',
-    dismissHint: '隱藏這次失敗。例行任務及其時間安排維持不變，再次失敗時會重新顯示在這裡。'
+    dismissHint: '隱藏這次失敗。例行任務及其時間安排維持不變，再次失敗時會重新顯示在這裡。',
+    askToEdit: '請智慧體編輯',
+    askToEditHint: '開啟與此例行任務所屬智慧體的對話，並備好草稿。在你送出之前不會送出任何內容。'
   },
+  editInChatPrompt: (name, id) =>
+    `編輯我的例行任務「${name}」（任務 ${id}）。如果它已不存在，請告訴我，不要新建一個。修改內容：`,
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
@@ -1351,8 +1384,12 @@ const ru: RoutinesCopy = {
     viewError: 'Открыть ошибку',
     undo: 'Отменить',
     dismiss: 'Скрыть',
-    dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.'
+    dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.',
+    askToEdit: 'Попросить агента изменить',
+    askToEditHint: 'Открывает чат с агентом этой задачи и черновик для дописывания. Ничего не отправится, пока вы не отправите.'
   },
+  editInChatPrompt: (name, id) =>
+    `Измени мою регулярную задачу «${name}» (задание ${id}). Если её больше нет, скажи мне, а не создавай новую. Изменение: `,
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
@@ -1511,8 +1548,12 @@ const ar: RoutinesCopy = {
     viewError: 'عرض الخطأ',
     undo: 'تراجع',
     dismiss: 'تجاهل',
-    dismissHint: 'إخفاء هذا الفشل. تبقى المهمة الروتينية وجدولها كما هما، وسيظهر أي فشل جديد هنا مجددًا.'
+    dismissHint: 'إخفاء هذا الفشل. تبقى المهمة الروتينية وجدولها كما هما، وسيظهر أي فشل جديد هنا مجددًا.',
+    askToEdit: 'اطلب من الوكيل تعديلها',
+    askToEditHint: 'يفتح محادثة مع وكيل هذه المهمة ومسودة لإكمالها. لا يُرسل شيء حتى ترسله.'
   },
+  editInChatPrompt: (name, id) =>
+    `عدّل مهمتي الروتينية «${name}» (المهمة ${id}). إن لم تعد موجودة فأخبرني بدلًا من إنشاء واحدة جديدة. التعديل: `,
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',

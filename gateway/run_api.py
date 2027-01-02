@@ -619,7 +619,9 @@ class GatewayRuntimeAPI:
         draining_socket = (descriptor['state'] in {'ready', 'draining'}
             and (self.runner._draining or descriptor['state'] == 'draining')
             and scope['type'] == 'websocket' and scope['path'] == '/api/ws')
-        if not runtime_ready(self.runner) and not draining_socket:
+        from gateway import early_attach
+        early = early_attach.admits(self.runner, scope)
+        if not runtime_ready(self.runner) and not draining_socket and not early:
             admitted = _restart_wait_read(self.runner, scope)
             if not admitted:
                 admitted, receive = await _restart_wait_socket_ticket(self.runner, scope, receive)
@@ -652,7 +654,7 @@ class GatewayRuntimeAPI:
             # Only a socket admitted INTO the restart wait (to answer a parked prompt) outlives it. One
             # opened before the wait is cut as before: its client reconnects to the next owner, and a
             # held one (a kanban worker polling its card) would otherwise pin the drain to its cap.
-            if ((descriptor['state'] != 'ready' or self.runner._draining) and not allow_draining
+            if (not (runtime_ready(self.runner) or early_attach.is_open(self.runner)) and not allow_draining
                     and not (admitted_in_wait and restart_wait_open(self.runner))):
                 return {'type': 'websocket.disconnect', 'code': 1013}
             return message
@@ -708,7 +710,7 @@ class GatewayRuntimeAPI:
         # A restart's after-turn wait still owns its turns: an interactive client attaches to answer
         # a parked approval/clarify (#139041); stop() closes this window.
         def refused() -> bool:
-            return ((descriptor['state'] != 'ready' or self.runner._draining) and not allow_draining
+            return (not (runtime_ready(self.runner) or early_attach.is_open(self.runner)) and not allow_draining
                     and not admitted_in_wait)
         if refused():
             await ws.close(code=1013)

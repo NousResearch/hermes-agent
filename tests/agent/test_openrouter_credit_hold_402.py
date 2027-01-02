@@ -75,5 +75,5 @@ def test_an_idle_second_key_takes_over_at_once_and_a_sole_key_waits(tmp_path, mo
     held, *others = pool.entries()
     assert others, "premise: the pool has a second key"
     assert first_429_rotates(context, pool, held, "m", held.base_url)
-    monkeypatch.setattr(pool, "entries", lambda: [held])
+    monkeypatch.setattr(pool, "candidates", lambda: [held])
     assert not first_429_rotates(context, pool, held, "m", held.base_url)

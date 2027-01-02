@@ -475,7 +475,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
         with patch("hermes_cli.tools_config_post_setup._ensure_browser_use_cli") as ensure, patch(
             "shutil.which", return_value=None
         ), patch("subprocess.run"), patch("pm.ensure"), patch(
-            "hermes_cli.browser_runtime.chromium_executable", return_value="/pm/chrome"
+            "hermes_cli.browser_runtime.chromium_executable", return_value=__file__
         ), patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             _run_post_setup(key)
         ensure.assert_called_once()

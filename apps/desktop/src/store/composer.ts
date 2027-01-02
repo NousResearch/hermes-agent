@@ -598,12 +598,16 @@ export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDe
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)
 }
 
+/** Whether a draft's text was typed, line breaks included. A lone break was not: it is the one an
+ *  emptied editor keeps for its caret, and a typed break always comes with it. */
+export const hasTypedText = (text: string): boolean => text !== '\n' && /[\S\n]/.test(text)
+
 export function stashSessionDraft(scope: string | null | undefined, text: string, attachments: ComposerAttachment[]) {
   const key = draftKey(scope)
 
   draftsBySession.delete(key)
 
-  if (text.trim() || attachments.length > 0) {
+  if (hasTypedText(text) || attachments.length > 0) {
     draftsBySession.set(key, cloneDraft({ attachments, text }))
   } else if (isFreshDraftScope(key)) {
     // The fresh draft was sent or emptied — a restore notice has nothing left
@@ -664,7 +668,7 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
   const source = draftsBySession.get(from)
 
-  if (!source || (!source.text.trim() && source.attachments.length === 0)) {
+  if (!source || (!hasTypedText(source.text) && source.attachments.length === 0)) {
     return false
   }
 

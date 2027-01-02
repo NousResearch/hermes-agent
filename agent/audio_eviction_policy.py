@@ -248,15 +248,18 @@ def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     if not isinstance(digests, MediaDigests):
         digests = agent._media_digests = MediaDigests()
     digests.next_request()
-    route = dict(provider=(getattr(agent, "provider", "") or "").strip(), model=(getattr(agent, "model", "") or "").strip())
-    if decide_media_input_mode("video", route["provider"], route["model"], cfg,
-                               requested_provider=getattr(agent, "requested_provider", "") or "") != "native":
+    provider = (getattr(agent, "provider", "") or "").strip()
+    model = (getattr(agent, "model", "") or "").strip()
+    requested = getattr(agent, "requested_provider", "") or ""
+    base_url = (agent.base_url or "").strip() or None
+    if decide_media_input_mode("video", provider, model, cfg, requested_provider=requested,
+                               base_url=base_url) != "native":
         api_messages, _ = collapse_video_groups(api_messages, "this model does not take video input")
     else:  # before the audio steps: a video sent as its file carries its own soundtrack
         api_messages = attach_native_videos(agent, api_messages, cfg, digests)
     takes_audio = decide_media_input_mode(
-        "audio", route["provider"], route["model"], cfg,
-        requested_provider=getattr(agent, "requested_provider", "") or "", api_mode=getattr(agent, "api_mode", "") or "",
+        "audio", provider, model, cfg,
+        requested_provider=requested, api_mode=getattr(agent, "api_mode", "") or "", base_url=base_url,
     ) == "native"
     if not takes_audio:
         return strip_audio_parts(api_messages)[0]

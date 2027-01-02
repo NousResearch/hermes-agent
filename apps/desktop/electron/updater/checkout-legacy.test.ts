@@ -35,7 +35,6 @@ it('moves a checkout without a source probe to main, but surfaces a broken probe
     // command card, which exposes the target without spawning anything.
     resolveUpdaterBinary: vi.fn((): null => null),
     remoteGatewayActive: (): boolean => false,
-    activeWork: async () => [],
     emitUpdateProgress: vi.fn(),
     rememberLog: vi.fn(),
     startHermes: vi.fn(async (): Promise<void> => {}),

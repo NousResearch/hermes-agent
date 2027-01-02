@@ -63,19 +63,14 @@ def _usage_summary(response: Any) -> Optional[dict[str, Any]]:
     raw_usage = getattr(response, "usage", None)
     if response is None or not raw_usage:
         return None
-    from dataclasses import asdict
-
+    from agent.api_request_hooks import hook_usage_summary
     from agent.usage_pricing import normalize_usage
 
     # Every auxiliary attempt returns from ``chat.completions.create``: native adapters
     # (Codex Responses, Anthropic Messages) translate their usage to prompt/completion
     # tokens first, so the native api_mode/provider shape would read zeros here.
     cu = normalize_usage(raw_usage, api_mode="chat_completions")
-    summary = asdict(cu)
-    summary.pop("raw_usage", None)
-    summary["prompt_tokens"] = cu.prompt_tokens
-    summary["total_tokens"] = cu.total_tokens
-    return summary
+    return hook_usage_summary(cu, response)
 
 
 def _first_choice_message(response: Any) -> Any:

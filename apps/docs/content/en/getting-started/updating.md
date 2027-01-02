@@ -201,8 +201,8 @@ On an older Windows installation that still keeps its data in
 
 Download it from the [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
 Choose **Hermes Desktop** to run the agent on this computer. **Hermes Light** is
-a smaller app that only connects to an agent already running on another computer
-or server. To install Hermes Desktop:
+a smaller app that connects to an agent already running on another computer
+or server. On Linux you can also add a local agent to it later. To install Hermes Desktop:
 
 - **macOS (Apple Silicon, macOS 13 or later):** open the DMG and copy
   `Hermes Agent Canary.app` to Applications. In-app updates use the signed ZIP
@@ -261,7 +261,6 @@ On Linux and macOS, `hermes update` stops every gateway running from this instal
 - A gateway the updater cannot stop through its supervisor (an s6 or custom systemd unit, `--external-supervisor`, a launchd job that started this update) is left running and refreshed after the update, as before.
 - `--no-gateway-restart` stops nothing; you manage the gateways.
 - `hermes update --force` (Linux and macOS) skips the wait for in-flight work. Each gateway is stopped at once and prints one `⏹ <gateway>: stopped by --force, interrupting N unit(s): …` line naming the chat turns, cron jobs and background delegations it was running. Those are interrupted (background delegations as resumable) and its tool and background processes are stopped; a gateway still alive about 12 seconds later is killed, and the background processes it recorded are stopped for it (`⏹ <gateway>: also stopped N background process(es) it left behind`). The update then runs and the gateways start again on the new code as usual. If a stop still has not finished after the kill (a systemd stop job still running, or a process that survives SIGKILL), the update stops before changing the checkout and names the unit or PID to check; nothing is started behind that stop, and the next `hermes` command restarts the stopped gateways once it has finished.
-- In the desktop app on Linux and macOS (source installs), **Update now** lists this work first and asks. **Update when idle** closes Hermes and waits as described above; **Stop active work & update now** runs the update with `--force`; **Maybe later** changes nothing. Chat replies in the app and cron runs that are cut off are not repeated. Background subagents continue after the restart only with [`delegation.auto_resume`](/user-guide/features/delegation) on.
 - The pause never blocks an update, apart from the unfinished `--force` stop above. If it cannot list, record or stop the gateways, it restarts anything it stopped, says so, and the update continues the way it did before the pause existed: gateways run through the swap and are restarted afterwards.
 
 Windows already paused its gateways before the update (they lock files the dependency sync replaces) and restarts them once the update completes, after the builds.
@@ -286,6 +285,11 @@ API, ACP, cron, agent chat). What an existing install sees on its first update:
   with `/discard <admission_id>` in `hermes chat` (or the Desktop/TUI equivalent), or from a
   script with `hermes sessions discard <session> --yes`, before later inputs run. A cron delivery a gateway had claimed but not finished is likewise
   fenced `unknown` and recorded `delivery_failed`.
+- **A gateway from v2026.8.19 or older is not replaced for you.** It cannot say what it is still
+  running, so the Desktop app and `hermes chat` leave it alone and show the command to run once its
+  work is done: `hermes gateway stop`, or `hermes gateway uninstall` when a login service runs it.
+  Then open Hermes again. To start the current gateway at login, turn **Settings → System → Startup
+  → Run Hermes in the background at login** off and on again.
 - **Rolling back is unsupported once the new gateway has written `state.db`.** See
   [Rolling back to an older release](#rolling-back-to-an-older-release).
 
@@ -337,6 +341,8 @@ The restart happens when the gateway is idle: the running gateway keeps serving 
 ```
 
 Chat turns show their session key, model and current tool; cron jobs show the job id, name and the process running them (an external restart-safe worker on systemd installs, otherwise the gateway itself). `hermes gateway status` lists the same units while the gateway is draining. To stop waiting, finish or kill the listed work, or start the update with `hermes update --force`, which stops every gateway at once and interrupts that work (see [Gateway downtime during an update](#gateway-downtime-during-an-update)). A second `hermes update --force` cannot cut short an update that is already waiting: that update holds the update lock, so the second one is refused until it finishes.
+
+On Linux and macOS the update also waits like this before it changes any files. During that first wait you can still open Hermes in a terminal: it connects to the running gateway as usual. Once the files are about to change, new connections are refused until the update finishes. The Desktop app is the exception: on the computer being updated it stays closed until the update is done.
 
 The updater's wait is bounded (the `draining (up to …)` figure), the work is not: when that wait runs out on a gateway that is still doing work, the updater and the gateway restart command leave it running and print one line naming what it is still doing. The gateway keeps its restart pending and exits at its first idle moment; its service (systemd, launchd or an external supervisor) then starts it on the new code, and the update's fleet check lists it as `restart pending`, not stale. A gateway started by hand with `gateway run` exits the same way and needs starting again. The pre-swap pause works the same way: it stops nothing that is still working and the update carries on without the pause.
 

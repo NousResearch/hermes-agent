@@ -10,7 +10,7 @@ import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
-import { $updateCanStopWork, $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
+import { $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
 import { deferred } from '@/test/deferred'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
@@ -468,6 +468,17 @@ describe('ConnectionsRegistrySection', () => {
     expect(screen.getByRole('switch', { name: en.settings.connections.launchModeTitle })).toBeTruthy()
   })
 
+  it('a failed SSH test shows its reason in the notice, not folded behind Details', async () => {
+    const g = en.settings.gateway
+    test.mockResolvedValueOnce({ error: `Tailscale SSH ${'x'.repeat(250)}`, reachable: false, sshError: 'interactive-auth' })
+    render(<ConnectionsRegistrySection />)
+
+    const [, remoteTest] = await screen.findAllByRole('button', { name: en.settings.connections.testConnection })
+    fireEvent.click(remoteTest)
+
+    await waitFor(() => expect($notifications.get()[0]?.message).toBe(g.sshErrInteractiveAuth))
+  })
+
   it('sorts a large registry and searches names and endpoints', async () => {
     const largeRegistry: DesktopConnectionsRegistry = {
       ...registry,
@@ -742,7 +753,6 @@ describe.each([
           connectionId: 'local',
           kind: 'local',
           label: 'This device',
-          mechanism: 'posix-handoff',
           ok: false,
           reason: 'active-work',
           skipped: true
@@ -764,7 +774,6 @@ describe.each([
     fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
 
     await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
-    expect($updateCanStopWork.get()).toBe(true)
     expect($updateOverlayOpen.get()).toBe(true)
     expect($notifications.get()).toContainEqual(
       expect.objectContaining({ message: en.settings.connections.updateSkippedRunningWork, title: 'This device' })

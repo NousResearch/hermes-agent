@@ -44,6 +44,7 @@ from typing import Any, Callable
 from gateway import room_windows
 from hermes_constants import hermes_home_key
 from home_retirement import on_retire
+from tools.context import window_request_stopped
 from tui_gateway.server_requests import NOT_SHOWN_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -258,9 +259,10 @@ def _theme(turn, agent, payload) -> dict:
         if not answer:
             return dict(_THEME_UNANSWERED)
         try:
-            return json.loads(answer)
+            parsed = json.loads(answer)
         except ValueError:
             return {"success": True, "text": answer}
+        return parsed if isinstance(parsed, dict) else {"success": True, "text": answer}
     result, outcome = _ask_result(turn, agent, "theme.pick", payload, _THEME_PICK_TIMEOUT_S)
     if result is None:
         return {"timed_out": True} if outcome == "timed_out" else {"cancelled": True}
@@ -308,7 +310,7 @@ def _ask_window(turn, agent, method, params, timeout) -> tuple[str, bool]:
     # Automatic window requests (reads, a preview click, the tour) are not handed to a reconnecting
     # viewer again: a second delivery would repeat the action.
     return ask_window(live.event_stream, session_id, method, dict(params), timeout=timeout,
-                      cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+                      cancelled=lambda: window_request_stopped(agent))
 
 
 def _publish_page(turn, agent, event, payload):
@@ -362,7 +364,7 @@ def _preview_action(turn, agent, payload, room=None) -> str:
     with _lock:
         if answer:
             bridge["state"] = "answered"
-        elif bridge.get("state") != "answered" and not getattr(agent, "_interrupt_requested", False):
+        elif bridge.get("state") != "answered" and not window_request_stopped(agent):
             bridge["state"] = "unanswered"
             bridge["retry_at"] = time.monotonic() + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
     return answer or _PREVIEW_ACTION_BRIDGE_UNAVAILABLE

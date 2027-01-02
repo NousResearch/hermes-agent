@@ -28,16 +28,11 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceActiveWork, type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
+import { runningWorkRefusal } from './running-work'
 
-import type {
-  UpdaterApplyOptions,
-  UpdaterApplyResultWire,
-  UpdaterMechanism,
-  UpdaterStatusWire,
-  UpdaterStrategy
-} from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 function isValidPid(pid: number | undefined): pid is number {
   return pid !== undefined && Number.isInteger(pid)
@@ -68,8 +63,6 @@ export interface CheckoutStrategyDeps {
    * host it would become a competing long-poll consumer (#117529).
    */
   remoteGatewayActive: () => boolean
-  /** What this device's gateway is doing: on macOS and Linux `hermes update` waits for it. */
-  activeWork: () => Promise<readonly unknown[]>
 
   emitUpdateProgress: (payload: { stage: string; message: string; percent: number | null }) => void
   rememberLog: (chunk: unknown) => void
@@ -77,6 +70,8 @@ export interface CheckoutStrategyDeps {
   stopBackendsForUpdate: () => Promise<void>
   repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
+  /** What this device's gateway is running now; empty when none runs. */
+  activeWork?: (updateRoot: string) => Promise<SourceActiveWork>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
   quit: () => void
@@ -439,17 +434,27 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     return failure
   }
 
+  /** The macOS/Linux script can stop running work. One that cannot (an older checkout) waits for it unasked, as before. */
+  function canStopActiveWork(): boolean {
+    const handoff = resolvePosixScriptHandoff(deps.resolveUpdateRoot())
+
+    try {
+      return handoff !== null && /^\s*--force\)/m.test(readFileSync(handoff.scriptPath, 'utf8'))
+    } catch {
+      return false
+    }
+  }
+
   async function apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
-    const stopActiveWork: boolean = !deps.isWindows && opts?.stopActiveWork === true
-    const result: UpdaterApplyResultWire = await applyBody(stopActiveWork)
+    const result: UpdaterApplyResultWire = await applyBody(opts)
     result.mechanism = mechanism
 
     return result
   }
 
-  return { mechanism, check, apply, ...(deps.isWindows ? {} : { activeWork: deps.activeWork }) }
+  return { mechanism, check, apply }
 
-  async function applyBody(stopActiveWork: boolean): Promise<UpdaterApplyResultWire> {
+  async function applyBody(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     const status: UpdaterStatusWire = await check({ force: true })
 
     if (!status.supported || status.error) {
@@ -494,7 +499,9 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       // script owns swap/relaunch, and the app is DEAD during the update so
       // there is nothing to reap around. Checkouts that predate the script
       // get the manual `hermes update` card once; their next update pulls it.
-      return await applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopActiveWork)
+      return await namingRunningWork(status, opts, stopWork =>
+        applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopWork)
+      )
     }
 
     if (!updater || status.channel) {
@@ -661,6 +668,30 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     )
 
     return { ok: true, handedOff: true, updater }
+  }
+
+  /**
+   * Install, unless running work has to be named to the user first. *status* is the fresh check: work is
+   * named, and stopped, only for an update that is really there.
+   */
+  async function namingRunningWork(
+    status: UpdaterStatusWire,
+    opts: UpdaterApplyOptions | undefined,
+    install: (stopWork: boolean) => Promise<UpdaterApplyResultWire>
+  ): Promise<UpdaterApplyResultWire> {
+    if (status.updateAvailable !== true || !canStopActiveWork()) {
+      return install(false)
+    }
+
+    const confirmed: boolean = opts?.confirmActiveWork === true
+    const running = confirmed ? undefined : await deps.activeWork?.(deps.resolveUpdateRoot())
+
+    const refusal = await runningWorkRefusal(
+      { mechanism, activeWork: async () => running?.work ?? [], canStopActiveWork: running?.canStop === true },
+      confirmed
+    )
+
+    return refusal ?? install(confirmed && opts?.stopActiveWork === true)
   }
 
   async function applyPosixHandoff(

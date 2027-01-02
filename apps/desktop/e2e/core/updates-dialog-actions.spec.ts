@@ -37,7 +37,7 @@ window.hermesDesktop = {
   updates: {
     apply: async opts => {
       window.__applied.push(opts)
-      return opts?.confirmActiveWork ? { handedOff: true, ok: true } : { activeWork: work, error: 'active-work', mechanism: status.mechanism, ok: false }
+      return opts?.confirmActiveWork ? { handedOff: true, ok: true } : { activeWork: work, error: 'active-work', canStopActiveWork: params.has('posix'), ok: false }
     },
     check: async () => status
   }
@@ -264,7 +264,7 @@ for (const shell of ['portal', 'classic']) {
     test(`${shell}: the confirm step closes cleanly on ${leave}`, async () => {
       const { applied, confirm, errors, page, stop } = await openStopChoice(shell, 700)
       await stop.click()
-      await expect.poll(() => reachable(page, 'button', CONFIRM)).toBe(true)
+      await expect.poll(() => reachable(page, 'button', CONFIRM), { timeout: 5000 }).toBe(true)
 
       if (leave === 'Escape') {
         await page.keyboard.press('Escape')
@@ -289,7 +289,7 @@ for (const shell of ['portal', 'classic']) {
     test(`${shell}: ${name} on the stop button does not confirm it`, async () => {
       let landed = 0
 
-      for (const height of [480, 600, 720, 860]) {
+      for (const height of [480, 540, 600, 720, 860]) {
         const { applied, confirm, page, stop } = await openStopChoice(shell, height)
         await stop.scrollIntoViewIfNeeded()
         const box = (await stop.boundingBox())!

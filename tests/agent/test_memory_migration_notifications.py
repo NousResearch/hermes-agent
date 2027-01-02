@@ -58,3 +58,16 @@ def test_a_gateway_hosted_cli_session_prints_the_startup_warning_on_its_first_tu
     agent._replay_startup_warnings()  # first turn: the viewer's sink is wired now
     agent._replay_startup_warnings()
     assert agent.printed == ["✓ Something moved out of core — installed its plugin."]
+
+
+def test_a_gateway_hosted_cli_session_prints_a_warning_raised_during_a_turn_at_once():
+    agent = StartupAgent("cli")
+    agent._gateway_session_key = "agent:main:cli:dm:local"
+    agent._warning_presentation_enabled = lambda: True
+    agent._print_fn = print  # wired for the turn, removed when it returns
+    agent._emit_startup_warning("raised in the turn")
+    agent._print_fn = None
+    agent._emit_startup_warning("raised after it")
+    assert agent.printed == ["raised in the turn"]
+    agent._replay_startup_warnings()
+    assert agent.printed == ["raised in the turn", "raised after it"]

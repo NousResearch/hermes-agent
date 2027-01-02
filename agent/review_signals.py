@@ -89,7 +89,12 @@ def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> boo
 
 def reviews_due(agent: Any, messages: list[dict[str, Any]], memory_due: bool) -> tuple[bool, bool]:
     """(memory, skills) to review at the end of this turn; ``memory_due`` is the memory trigger's own verdict."""
-    skills = skill_review_due(agent, messages)
+    from agent.background_review import with_owed_background_review
+
+    skills, ask_first = skill_review_due(agent, messages)
+    if skills:  # an owed review that needed no question still needs none
+        owed = with_owed_background_review(agent, False, False)[1]
+        agent._ask_before_skill_review = ask_first and (agent._ask_before_skill_review or not owed)
     return memory_due or (skills and memory_joins_skill_review(agent, messages)), skills
 
 
@@ -97,20 +102,26 @@ def _user_followed_up(messages: list[dict[str, Any]]) -> bool:
     return sum(1 for message in messages if user_wrote(message)) > 1
 
 
-def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> bool:
-    """The skill-review trigger. A short conversation is reviewed as soon as a turn shows something worth
+def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> tuple[bool, bool]:
+    """(due, ask first). A short conversation is reviewed as soon as a turn shows something worth
     learning (``learnable_evidence``), after half an interval once the user has followed up (a correction to an
     answer or a commit leaves no sign), or after the interval. A long one is reviewed once per interval, and
-    only at a sign; without one it waits for several intervals."""
+    only at a sign; without one it waits for several intervals. A reply without any sign may be no more
+    than thanks: the review then asks a model about the user's messages first. Never at a ``redo``: a correction to
+    one document reads like a wish for that document only, and its lesson would be lost."""
     interval, iterations = agent._skill_nudge_interval, agent._iters_since_skill
     if interval <= 0 or iterations <= 0 or "skill_manage" not in agent.valid_tool_names:
-        return False
+        return False, False
     short = len(messages) <= _SHORT_CONVERSATION_MESSAGES
     if iterations >= interval * (1 if short else _QUIET_INTERVAL_FACTOR):
-        return True
-    if short and iterations >= interval * _ANSWERED_SHARE and _user_followed_up(messages):
-        return True
-    return (short or iterations >= interval) and bool(learnable_evidence(messages, code_writes=short))
+        return True, False
+    if not short and iterations < interval:
+        return False, False
+    signs = learnable_evidence(messages, code_writes=short)
+    if signs or not short:
+        return bool(signs), False
+    due = iterations >= interval * _ANSWERED_SHARE and _user_followed_up(messages)
+    return due, due
 
 
 def background_review_enabled(agent: Any) -> bool:

@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from 'react'
 import type { ComposerAttachment } from '@/store/composer'
 import type { QueuedPromptEntry } from '@/store/composer-queue'
 
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 
 import { PortalComposer } from './portal-composer'

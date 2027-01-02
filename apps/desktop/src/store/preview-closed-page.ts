@@ -20,6 +20,7 @@ import {
   rememberActiveTab,
   restorePreviewTab
 } from './preview'
+import { noteUserClosedTabs } from './preview-agent-tab'
 import { noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import { $draftMachine, $pendingRuntimeByTab, currentSessionId, setPendingRuntime } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
@@ -96,13 +97,14 @@ export function closedPageChatId({ machine, profile, tab, targetProfile }: Close
   return isStillListed ? id : currentSessionId(id)
 }
 
-/** The Browser pages among `closing` join the closed-tab history. Call before they close. */
+/** The user closes `closing`: the Browser pages among them join the closed-tab history. Call before they close. */
 export function rememberClosedPages(
   profile: string,
   tabs: readonly PreviewTab[],
   closing: ReadonlySet<string>
 ): void {
   const tree = $layoutTree.get()
+  noteUserClosedTabs(closing)
 
   tabs.forEach((tab, index) => {
     const url = shownPageUrl(tab)

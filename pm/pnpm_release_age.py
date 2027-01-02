@@ -33,6 +33,13 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int) ->
                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
+def _patches(workspace: Path) -> list[str]:
+    import hermes_yaml
+
+    config = hermes_yaml.safe_load(workspace.read_text(encoding="utf-8")) if workspace.is_file() else None
+    return [str(path) for path in ((config or {}).get("patchedDependencies") or {}).values()]
+
+
 def _stage_inputs(pnpm: str, root: Path, scratch: Path, env: dict[str, str]) -> None:
     listed = _run([pnpm, "list", "--recursive", "--depth", "-1", "--json"], cwd=root, env=env, timeout=120)
     if listed.returncode != 0:
@@ -41,8 +48,9 @@ def _stage_inputs(pnpm: str, root: Path, scratch: Path, env: dict[str, str]) -> 
         relative = Path(project["path"]).resolve().relative_to(root.resolve())
         (scratch / relative).mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / relative / "package.json", scratch / relative / "package.json")
-    for name in _ROOT_INPUTS:
+    for name in (*_ROOT_INPUTS, *_patches(root / "pnpm-workspace.yaml")):
         if (root / name).is_file():
+            (scratch / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / name, scratch / name)
 
 

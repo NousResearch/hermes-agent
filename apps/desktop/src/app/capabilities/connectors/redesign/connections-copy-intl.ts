@@ -80,6 +80,14 @@ export const ja: ConnectionsCopy = {
       `切断しても Hermes 内のものは削除されません。${name} を使ったチャットやファイルは、あなたが削除するまで残ります。${name} に Hermes が表示されなくなったかは、${name} アカウントのセキュリティ設定で確認してください。`,
     title: name => `${name} を切断しますか？`
   },
+  empty: {
+    addBody: '独自の MCP サーバーは追加できます。',
+    offlineBody: 'アプリを確認できませんでした。オンラインに戻ったら、もう一度お試しください。',
+    offlineTitle: 'Hermes はオフラインです',
+    signIn: 'サインイン',
+    signedOutBody: '管理対象アプリは Nous アカウントで使えます。MCP サーバーはサインインせずに追加できます。',
+    signedOutTitle: 'サインインするとアプリが表示されます'
+  },
   errors: {
     connectBody: 'サインインを完了したか確認して、もう一度お試しください。',
     connectTitle: name => `${name} に接続できませんでした`,
@@ -123,6 +131,7 @@ export const ja: ConnectionsCopy = {
   },
   page: {
     appsTab: 'アプリ',
+    emptyTitle: '現在利用できるアプリはありません',
     subtitle: 'Hermes があなたの代わりに使えるアプリとツール。',
     title: '接続'
   },
@@ -352,6 +361,14 @@ export const zh: ConnectionsCopy = {
       `断开连接不会删除 Hermes 中的任何内容：已使用 ${name} 的对话和文件会保留，直到你删除它们。要确认 ${name} 不再列出 Hermes，请查看你的 ${name} 账户的安全设置。`,
     title: name => `断开 ${name}？`
   },
+  empty: {
+    addBody: '你仍然可以添加自己的 MCP 服务器。',
+    offlineBody: '无法检查你的应用。恢复联网后请重试。',
+    offlineTitle: 'Hermes 已离线',
+    signIn: '登录',
+    signedOutBody: '托管应用随 Nous 账户提供。无需登录也可以添加 MCP 服务器。',
+    signedOutTitle: '登录后即可查看应用'
+  },
   errors: {
     connectBody: '请确认已完成登录，然后重试。',
     connectTitle: name => `无法连接 ${name}`,
@@ -395,6 +412,7 @@ export const zh: ConnectionsCopy = {
   },
   page: {
     appsTab: '应用',
+    emptyTitle: '暂无可用应用',
     subtitle: 'Hermes 可以为你使用的应用和工具。',
     title: '连接'
   },
@@ -622,6 +640,14 @@ export const zhHant: ConnectionsCopy = {
       `中斷連線不會刪除 Hermes 中的任何內容：已使用 ${name} 的對話和檔案會保留，直到你刪除它們。要確認 ${name} 不再列出 Hermes，請查看你的 ${name} 帳戶的安全性設定。`,
     title: name => `中斷 ${name} 的連線？`
   },
+  empty: {
+    addBody: '你仍然可以新增自己的 MCP 伺服器。',
+    offlineBody: '無法檢查你的應用程式。恢復連線後請再試一次。',
+    offlineTitle: 'Hermes 已離線',
+    signIn: '登入',
+    signedOutBody: '代管應用程式隨 Nous 帳號提供。不登入也可以新增 MCP 伺服器。',
+    signedOutTitle: '登入後即可查看應用程式'
+  },
   errors: {
     connectBody: '請確認已完成登入，然後再試一次。',
     connectTitle: name => `無法連線至 ${name}`,
@@ -665,6 +691,7 @@ export const zhHant: ConnectionsCopy = {
   },
   page: {
     appsTab: '應用程式',
+    emptyTitle: '目前沒有可用的應用程式',
     subtitle: 'Hermes 可以為你使用的應用程式與工具。',
     title: '連線'
   },
@@ -909,6 +936,14 @@ export const ru: ConnectionsCopy = {
       `Отключение ничего не удаляет в Hermes: чаты и файлы, где уже использовался ${name}, остаются, пока вы их не удалите. Чтобы убедиться, что ${name} больше не показывает Hermes, проверьте настройки безопасности своего аккаунта ${name}.`,
     title: name => `Отключить ${name}?`
   },
+  empty: {
+    addBody: 'Вы всё равно можете добавить свой MCP-сервер.',
+    offlineBody: 'Не удалось проверить приложения. Повторите попытку, когда связь восстановится.',
+    offlineTitle: 'Hermes не в сети',
+    signIn: 'Войти',
+    signedOutBody: 'Управляемые приложения доступны с аккаунтом Nous. MCP-сервер можно добавить и без входа.',
+    signedOutTitle: 'Войдите, чтобы увидеть приложения'
+  },
   errors: {
     connectBody: 'Убедитесь, что вход завершён, и повторите попытку.',
     connectTitle: name => `Не удалось подключить ${name}`,
@@ -954,6 +989,7 @@ export const ru: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Приложения',
+    emptyTitle: 'Пока нет доступных приложений',
     subtitle: 'Приложения и инструменты, которые Hermes может использовать за вас.',
     title: 'Подключения'
   },
@@ -1183,6 +1219,14 @@ export const ar: ConnectionsCopy = {
       `قطع الاتصال لا يحذف شيئًا في Hermes: تبقى المحادثات والملفات التي استخدمت ${name} حتى تحذفها. للتأكد من أن ${name} لم يعد يعرض Hermes، راجع إعدادات الأمان في حسابك على ${name}.`,
     title: name => `قطع اتصال ${name}؟`
   },
+  empty: {
+    addBody: 'لا يزال بإمكانك إضافة خادم MCP خاص بك.',
+    offlineBody: 'تعذّر التحقق من تطبيقاتك. أعد المحاولة بعد عودة الاتصال.',
+    offlineTitle: 'Hermes غير متصل',
+    signIn: 'تسجيل الدخول',
+    signedOutBody: 'تتوفر التطبيقات المُدارة مع حساب Nous. يمكنك إضافة خادم MCP دون تسجيل الدخول.',
+    signedOutTitle: 'سجّل الدخول لعرض تطبيقاتك'
+  },
   errors: {
     connectBody: 'تأكد من إكمال تسجيل الدخول ثم أعد المحاولة.',
     connectTitle: name => `تعذّر اتصال ${name}`,
@@ -1226,6 +1270,7 @@ export const ar: ConnectionsCopy = {
   },
   page: {
     appsTab: 'التطبيقات',
+    emptyTitle: 'لا توجد تطبيقات متاحة حاليًا',
     subtitle: 'التطبيقات والأدوات التي يمكن لـ Hermes استخدامها نيابةً عنك.',
     title: 'الاتصالات'
   },

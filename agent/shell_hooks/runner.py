@@ -12,7 +12,7 @@ from agent.shell_hooks.consent import _unapproved_change, allowlist_entry_for
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
-from agent.shell_hooks.wire import _DEFAULT_BLOCK_MESSAGE, _is_json_object, _parse_response, _serialize_payload
+from agent.shell_hooks.wire import _DEFAULT_BLOCK_MESSAGE, _is_json_object, _is_unfinished_object, _parse_response, _serialize_payload
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,9 @@ def _evaluate_result(
                        r["returncode"], spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     stdout = (r["stdout"] or "").strip()
     parsed = _parse_response(spec.event, stdout)
+    if r.get("stdout_cut") and (blocking_event or spec.event == "pre_llm_call") and _is_unfinished_object(stdout):
+        # The answer goes on past what is kept, so it may be a veto: never let it pass as "no directive".
+        return {"action": "block", "message": f"hook {spec.command} answered with more JSON than Hermes keeps"}
     if parsed is None and fail_closed and r["returncode"] != 0:
         return _fail_closed_block(
             spec, f"hook exited {r['returncode']} with no directive",

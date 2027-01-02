@@ -25,7 +25,6 @@ function deps(root: string, status: SourceUpdate | null, isWindows: boolean): Ch
     resolveUpdateRoot: (): string => root,
     resolveUpdaterBinary: vi.fn((): null => null),
     remoteGatewayActive: (): boolean => false,
-    activeWork: async () => [],
     emitUpdateProgress: vi.fn(),
     rememberLog: vi.fn(),
     startHermes: vi.fn(async (): Promise<void> => {}),

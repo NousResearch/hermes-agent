@@ -557,6 +557,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
   const customCSS = theme.customCSS?.trim()
 
+  // A custom skin's CSS may draw on the page, so a cover in the page's colour stands down (app/chat/stage.css).
+  root.toggleAttribute('data-theme-css', Boolean(customCSS))
+
   if (!customCSS) {
     if (cssEl) {
       cssEl.remove()

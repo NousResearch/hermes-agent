@@ -237,6 +237,18 @@ class TestCrossProfileProjectTree:
 
         assert labels == {"Only default", "Only worker"}
 
+    @pytest.mark.parametrize("flags", [(True, False), (False, True), (True, True)])
+    def test_a_shared_folder_is_archived_only_when_every_profile_archived_it(self, flags):
+        from hermes_cli.web_routers.profiles import _merge_profile_tree
+
+        merged = {}
+        for name, archived in zip(("default", "worker"), flags):
+            node = {"id": "/repo", "path": "/repo", "isAuto": True, **({"inArchivedProject": True} if archived else {})}
+            _merge_profile_tree(merged, [node], name, 3)
+
+        (project,) = merged.values()
+        assert bool(project.get("inArchivedProject")) is all(flags)
+
     def test_a_named_profile_reads_only_its_own_tree(self, client, profiles_on_disk, tmp_path):
         # The per-profile read a native grant makes; its caller merges the profiles by mergeKey.
         for name in profiles_on_disk:

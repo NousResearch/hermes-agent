@@ -86,21 +86,25 @@ def _clarify_window(authority):
 def open_approval(authority, session_id, generation, route, data, *, timeout_s=None):
     """Publishes first, then records (see the module docstring for durability)."""
     from approval.gate import observe_gateway_settle
+    from gateway.config import Platform
     from gateway.session_busy_controls import dismiss_if_input_waits
     from gateway.session_contract import SessionRef
     from gateway.session_prompt_hooks import control_opened
     live = authority.sessions[session_id]
     created_at = time.time()
     deadline_at = _deadline(created_at, timeout_s if timeout_s is not None else data.get('timeout_s'))
+    apps_only = getattr(live.source, 'platform', None) == Platform.LOCAL
     shown = {}
 
     def register():
         shown.update(live.controls.register(session_id, route, generation, data, timeout_s=timeout_s,
-                                            created_at=created_at, deadline_at=deadline_at))
+                                            created_at=created_at, deadline_at=deadline_at, apps_only=apps_only))
         control_opened(authority, session_id, live.controls, data['request_id'])
 
     authority.with_running_generation(session_id, generation, register)
     prompt_id = data['request_id']
+    # Viewers hear the end of the wait from the wait itself, whether or not the ledger can be written.
+    observe_gateway_settle(route, prompt_id, lambda reason: live.controls.close(session_id, prompt_id, reason))
 
     def write():
         ledger.record_open(_state_meta(authority), session_id=session_id, kind='approval', prompt_id=prompt_id,

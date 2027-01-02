@@ -21,6 +21,7 @@ export type SessionRuntimeStatePatch = Partial<
     | 'reasoningEffortWire'
     | 'revision'
     | 'serviceTier'
+    | 'tierRevision'
     | 'yolo'
   >
 >
@@ -43,7 +44,8 @@ export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch
   'reasoningEffortPending',
   'reasoningEffortWire',
   'fast',
-  'serviceTier'
+  'serviceTier',
+  'tierRevision'
 ]
 
 /** Model and policy fields held back while an in-flight pick owns the slice; the revision still advances. */
@@ -60,19 +62,41 @@ export function stripPatchKeys(
   }
 }
 
+type KnownRuntimeState = Pick<ClientSessionState, 'model' | 'modelRevision' | 'provider' | 'revision'> &
+  Partial<Pick<ClientSessionState, 'fast' | 'reasoningEffort' | 'reasoningEffortPending' | 'serviceTier' | 'tierRevision'>>
+
+/** The effort and tier fields of a slice that some frame already reported. */
+function reportedPolicyKeys(known: KnownRuntimeState): (keyof SessionRuntimeStatePatch)[] {
+  const effort = known.reasoningEffortPending === false || Boolean(known.reasoningEffort)
+  const tier = known.tierRevision !== undefined || Boolean(known.fast || known.serviceTier)
+
+  return [
+    ...(effort ? (['reasoningEffort', 'reasoningEffortPending', 'reasoningEffortWire'] as const) : []),
+    ...(tier ? (['fast', 'serviceTier', 'tierRevision'] as const) : [])
+  ]
+}
+
 /** Fence a runtime snapshot (`session.activate` / `session.resume` info) the way `session.info` is fenced:
  *  one older than the cached revision keeps out of the model, policy and revision fields, so a late
  *  snapshot can neither restore an older route nor lower the fence; one an in-flight pick holds back
  *  leaves that pick's paint alone but keeps its policy for the pick's rollback; an accepted route is
- *  recorded so a failed pick cannot roll back over it. */
+ *  recorded so a failed pick cannot roll back over it.
+ *  The revision counts every change of the chat, a read mark too. While no model was reported yet, an older
+ *  snapshot still fills in the model and what else is missing, never what a newer frame reported. */
 export function fenceRuntimeSnapshotPatch(
   patch: SessionRuntimeStatePatch,
-  known: Pick<ClientSessionState, 'model' | 'provider' | 'revision'> | undefined,
+  known: KnownRuntimeState | undefined,
   pickKey: string
 ): void {
   const { model, provider, revision } = patch
+  const stale = revision !== undefined && known?.revision !== undefined && revision < known.revision
 
-  if (revision !== undefined && known?.revision !== undefined && revision < known.revision) {
+  if (stale) {
+    stripPatchKeys(patch, reportedPolicyKeys(known))
+    delete patch.revision
+  }
+
+  if (stale && known.modelRevision !== undefined) {
     stripPatchKeys(patch, STALE_REVISION_PATCH_KEYS)
   } else if (shouldHoldBackSessionInfoModel(pickKey, { model, provider, revision })) {
     if (revision !== undefined) {
@@ -107,6 +131,10 @@ export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined):
 
     if (typeof payload?.model === 'string' || typeof payload?.provider === 'string') {
       patch.modelRevision = payload.revision
+    }
+
+    if (typeof payload?.fast === 'boolean' || typeof payload?.service_tier === 'string') {
+      patch.tierRevision = payload.revision
     }
   }
 
@@ -184,10 +212,12 @@ export function applySessionInfoStatePatch(
 ): ClientSessionState {
   const revision = monotonicRevision(state.revision, patch.revision)
   const modelRevision = monotonicRevision(state.modelRevision, patch.modelRevision)
+  const tierRevision = monotonicRevision(state.tierRevision, patch.tierRevision)
 
   if (
     revision === state.revision &&
     modelRevision === state.modelRevision &&
+    tierRevision === state.tierRevision &&
     sessionInfoFieldsUnchanged(state, patch)
   ) {
     return state
@@ -197,7 +227,8 @@ export function applySessionInfoStatePatch(
     ...state,
     ...patch,
     ...(revision !== undefined ? { revision } : {}),
-    ...(modelRevision !== undefined ? { modelRevision } : {})
+    ...(modelRevision !== undefined ? { modelRevision } : {}),
+    ...(tierRevision !== undefined ? { tierRevision } : {})
   }
 }
 

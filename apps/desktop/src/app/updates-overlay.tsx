@@ -296,7 +296,13 @@ export function UpdatesOverlay() {
   }
 
   const handleForceInstall = () => {
-    void (isBackend ? forceBackendUpdate() : applyUpdates({ confirmActiveWork: true, stopActiveWork: true }))
+    if (!isBackend) {
+      void applyUpdates({ confirmActiveWork: true, stopActiveWork: true })
+
+      return
+    }
+
+    void forceBackendUpdate()
   }
 
   const handleCancelWait = () => {

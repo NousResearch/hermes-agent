@@ -118,7 +118,8 @@ async def probe(root, base, mode):
                 # follow-up redirects the running turn instead of taking its own FIFO row.
                 'display': {'busy_input_mode': 'queue'},
                 'approvals': {'mode': 'off'},
-                'auxiliary': {'title_generation': {'enabled': False}}}
+                # The last model requests are checked: no title or background review may add one.
+                'auxiliary': {'title_generation': {'enabled': False}, 'background_review': {'enabled': False}}}
             (home / 'config.yaml').write_text(json.dumps(cfg))
             env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
             env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),

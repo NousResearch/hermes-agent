@@ -27,7 +27,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { focusedReviewOrigin, openReview } from '@/store/review'
 
 import { $widthClass } from './breakpoints'
-import { dockMissingTool, prepareDeveloperToolPanel } from './developer-tool-panel'
+import { dockMissingTool, openInDeveloperToolPanel, prepareDeveloperToolPanel } from './developer-tool-panel'
 
 export interface OverflowTabEntry {
   active: boolean
@@ -290,8 +290,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
     }
 
     dockMissingTool(paneId)
-    openFn()
-    prepareDeveloperToolPanel(paneId)
+    openInDeveloperToolPanel(paneId, openFn)
     showTreePane(paneId)
   }
 

@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
@@ -700,6 +701,27 @@ describe('added-by-you rows', () => {
     expect(screen.getByText(/added by you/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
+  })
+
+  it('deletes a model from disk only after the app asked', async () => {
+    const id = 'Hermes-4.3-36B-Q5_K_M'
+    vi.mocked(hermes.getLocalModelsStatus).mockResolvedValue({
+      ...BASE_STATUS,
+      models: [{ id, size_bytes: 25 * 2 ** 30, size_label: '25.0 GB' }]
+    })
+    vi.mocked(hermes.getLocalCatalog).mockResolvedValue({ models: [] })
+    vi.mocked(hermes.deleteLocalModel).mockClear()
+    renderPane()
+    await screen.findByText(id)
+
+    for (const isConfirmed of [false, true]) {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete model' }))
+      expect($confirmRequest.get()?.title).toContain(id)
+      expect(hermes.deleteLocalModel).not.toHaveBeenCalled()
+      await act(async () => settleConfirm(isConfirmed))
+    }
+
+    expect(hermes.deleteLocalModel).toHaveBeenCalledExactlyOnceWith(id, expect.anything())
   })
 })
 

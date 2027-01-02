@@ -10,11 +10,14 @@ import {
   rosterQueryOptions,
   rosterWindowIsViewed
 } from './data'
+import { $activityToasts } from './roster-actions'
 import { sortRosterBots } from './roster-pane-derivation'
 import { publishRosterSnapshot } from './roster-pane-lifecycle'
 import { adoptBotSectionsFromMeta } from './user-sections'
 
 type RosterSnapshot = Awaited<ReturnType<ReturnType<typeof rosterQueryOptions>['queryFn']>>
+
+const followsChanges = () => rosterWindowIsViewed() || $activityToasts.get()
 
 /**
  * The roster's publisher where the shell hosts no Bots pane (the redesign's Agents page): the
@@ -22,7 +25,8 @@ type RosterSnapshot = Awaited<ReturnType<ReturnType<typeof rosterQueryOptions>['
  * reader — the redesign's agent rows and group chats, the chat-empty card, group membership,
  * hidden bots, Screen auto-raise — would see an empty roster. It observes the pane's own query
  * on a slow focus-gated backstop (`ROSTER_POLL_BACKSTOP_MS`), refreshes promptly (coalesced)
- * on `sessions.changed`, catches up on window return when stale, re-keys with the active
+ * on `sessions.changed` (while the window is away too, when the user asked for activity
+ * notifications: they come from this roster), catches up on window return when stale, re-keys with the active
  * connection, refetches when the socket opens, and publishes each new `profiles`/`sources`
  * pair exactly as the pane does. Returns the stop function.
  */
@@ -73,7 +77,7 @@ export function startRosterPublisher(): () => void {
         dirtyWhileAway = false
         void observer.refetch()
       }
-    } else if (changed && !viewed && sessionTimer !== null) {
+    } else if (changed && !followsChanges() && sessionTimer !== null) {
       clearTimeout(sessionTimer)
       sessionTimer = null
       dirtyWhileAway = true
@@ -99,7 +103,7 @@ export function startRosterPublisher(): () => void {
             return
           }
 
-          if (!rosterWindowIsViewed()) {
+          if (!followsChanges()) {
             dirtyWhileAway = true
 
             return
@@ -118,7 +122,7 @@ export function startRosterPublisher(): () => void {
           sessionTimer = setTimeout(() => {
             sessionTimer = null
 
-            if (!rosterWindowIsViewed() || host.state.gateway.get() !== 'open') {
+            if (!followsChanges() || host.state.gateway.get() !== 'open') {
               dirtyWhileAway = true
 
               return

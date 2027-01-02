@@ -17,8 +17,7 @@ import type {
   DesktopUpdateStatus,
   DesktopUpdateStatusPatch,
   DesktopVersionInfo,
-  HermesConnection,
-  UpdaterMechanismClient
+  HermesConnection
 } from '@/global'
 import { checkHermesUpdate, getActionStatus, setHermesUpdateChannel, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -97,8 +96,8 @@ $desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey()
 export const $updateApply = atom<UpdateApplyState>(IDLE)
 /** Running work the last install stopped to show: the update keeps Hermes closed until it ends. */
 export const $updateRunningWork = atom<readonly UpdateActiveWorkUnit[]>([])
-/** Whether that update can stop the work instead of waiting for it: macOS and Linux, `hermes update --force`. */
-export const $updateCanStopWork = atom<boolean>(false)
+/** Whether that source update can stop the work instead of waiting; undefined for a Windows app update. */
+export const $updateCanStopWork = atom<boolean | undefined>(undefined)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -864,9 +863,9 @@ export function setBackendUpdateChannel(
 }
 
 /** Show the work that stopped an install of the app update; the dialog's button then installs. */
-export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], mechanism?: UpdaterMechanismClient): void {
+export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], canStop?: boolean): void {
   $updateApply.set(STOPPED_FOR_WORK)
-  $updateCanStopWork.set(mechanism === 'posix-handoff')
+  $updateCanStopWork.set(canStop)
   $updateRunningWork.set(work)
   $updateOverlayTarget.set('client')
   $updateOverlayOpen.set(true)
@@ -875,7 +874,7 @@ export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], mechan
 /** A failed install ends in the error view; one stopped for running work goes back to the dialog, which names it. */
 function settleFailedApply(result: DesktopUpdateApplyResult | undefined): void {
   if (result?.error === 'active-work') {
-    confirmRunningWork(result.activeWork ?? [], result.mechanism)
+    confirmRunningWork(result.activeWork ?? [], result.canStopActiveWork)
 
     return
   }

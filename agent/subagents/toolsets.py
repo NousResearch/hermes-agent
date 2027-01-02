@@ -210,22 +210,47 @@ def child_role(tool_list: Optional[list[str]], *, orchestrator_enabled: bool, ch
     return "orchestrator" if orchestrator_enabled and child_depth < max_spawn else "leaf"
 
 
-def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
-    """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
-    narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
-    is refused before any child is built."""
+def _cap_gives_tools(parent_agent, cap: list[str]) -> tuple[bool, bool]:
+    """Whether a child of ``parent_agent`` built from ``cap`` gets a tool ``(from the cap's own toolsets, at
+    all)``: the role, narrowing and deny subtraction the child gets, and the selection and availability filter
+    its tool list is built with (tools/schemas.py). The two differ by the parent MCP toolsets that
+    inherit_mcp_toolsets appends."""
     from agent.subagents.config import _get_max_spawn_depth, _get_orchestrator_enabled
     from tools.registry import registry
-    from tools.toolsets import _select_tool_names
+    from tools.toolsets import _select_tool_names, session_platform_tool_drops
     role = child_role(cap, orchestrator_enabled=_get_orchestrator_enabled(),
                       child_depth=getattr(parent_agent, "_delegate_depth", 0) + 1, max_spawn=_get_max_spawn_depth())
     enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role)
-    # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
-    # naming only absent or disabled toolsets pass while the child gets none of what it asked for. Same selection
-    # and availability filter the child's tool list is built with (tools/schemas.py).
-    capped = [name for name in enabled if name in set(cap)]
-    if registry.get_definitions(_select_tool_names(capped, disabled, quiet_mode=True), quiet=True):
+
+    def gives(names: list[str]) -> bool:
+        carried = _select_tool_names(names, disabled, quiet_mode=True) - session_platform_tool_drops("subagent")
+        return bool(registry.get_definitions(carried, quiet=True))
+    return gives([name for name in enabled if name in set(cap)]), gives(enabled)
+
+
+def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
+    """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one), so a cap
+    naming only toolsets the parent lacks or disables is refused before any child is built. Judges the cap's own
+    toolsets: inherited MCP toolsets would otherwise let such a cap pass while the child gets none of what it
+    asked for."""
+    if _cap_gives_tools(parent_agent, cap)[0]:
         return None
     return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
             "(the parent lacks or disables them, or they are unavailable here). Fix the route's toolsets or pick "
             "another route.")
+
+
+def plugin_list_error(parent_agent, requested: list[str]) -> Optional[str]:
+    """Why a plugin's ``allowed_toolsets`` would launch a child with no tool at all (None when it gets one). A
+    child left with only inherited MCP tools still starts, with a warning; so does a toolset that has no tools
+    registered, which cannot be judged."""
+    from tools.toolsets import _select_tool_names
+    own, any_tool = _cap_gives_tools(parent_agent, requested)
+    if own or not _select_tool_names(requested, [], quiet_mode=True):
+        return None
+    problem = (f"The requested toolsets ({', '.join(requested)}) give a subagent no tool in this session: they are "
+               "disabled or unavailable here.")
+    if any_tool:
+        logger.warning("%s It starts with only the parent's MCP tools.", problem)
+        return None
+    return f"{problem} Nothing was started."

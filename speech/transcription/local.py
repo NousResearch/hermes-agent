@@ -15,11 +15,13 @@ import shlex
 import subprocess
 import tempfile
 import time
+import traceback
 import importlib.util as _ilu
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from speech.transcription.audio import _find_whisper_binary, _prepare_local_audio, _run_quiet
+from speech.transcription.languages import language_codes, single_language
 from speech.transcription.settings import (
     DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, DEFAULT_WHISPER_MODEL, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
     OPENAI_MODELS, STT_MODEL_CATALOG, TINYASR_MODEL, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
@@ -171,6 +173,36 @@ def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
 
 
+# How CTranslate2 reports cudaErrorUnknown. After it the process's CUDA context is unusable, though a
+# fresh process may decode on the GPU again (#172290). Only a device nobody pinned to CUDA falls back.
+_CUDA_CONTEXT_FAULT = "CUDA failed with error unknown error"
+
+# Models that hit that fault, by id(): (model, GPU buffers of the failed decode, error). Freeing CUDA
+# memory afterwards can abort the process in CTranslate2's destructors, so entries are never removed.
+_cuda_faulted: dict[int, tuple[object, list[object], str]] = {}
+
+
+def cuda_failure_falls_back_to_cpu(exc: BaseException, device: Optional[str]) -> bool:
+    """Should a CUDA failure move the model to CPU? An explicit CUDA ``stt.local.device`` keeps a fault."""
+    return _looks_like_cuda_lib_error(exc) or (
+        device in (None, "auto", "cpu") and _CUDA_CONTEXT_FAULT in str(exc))
+
+
+def keep_faulted_model(model: object, exc: BaseException) -> None:
+    """After a CUDA context fault, hold *model* and the buffers in the failed decode's frames forever."""
+    if _CUDA_CONTEXT_FAULT not in str(exc) or id(model) in _cuda_faulted:
+        return
+    buffers = [value for frame, _ in traceback.walk_tb(exc.__traceback__) for value in frame.f_locals.values()
+               if type(value).__module__.startswith("ctranslate2")]
+    _cuda_faulted[id(model)] = (model, buffers, str(exc))
+
+
+def refuse_faulted_model(model: object) -> None:
+    """Raise a faulted model's own error again instead of decoding with it."""
+    if id(model) in _cuda_faulted:
+        raise RuntimeError(f"{_cuda_faulted[id(model)][2]}. Restart Hermes to use the GPU again.")
+
+
 # Why CUDA proved unusable in this process (first missing-library failure), or None. Once set,
 # every later model load goes straight to CPU: CUDA is an opportunistic choice, never a retry loop.
 _cuda_unusable: Optional[str] = None
@@ -182,8 +214,9 @@ def mark_cuda_unusable(exc: BaseException) -> None:
     if _cuda_unusable is not None:
         return
     _cuda_unusable = str(exc)
+    hint = " Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU." if _looks_like_cuda_lib_error(exc) else ""
     logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
-                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
+                   "process.%s", exc, hint)
 
 
 def _sysctl_value(name: str) -> str:
@@ -276,7 +309,7 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
     try:
         return _create_whisper_model(model_name, device=device, compute_type=compute_type)
     except Exception as exc:
-        if not _looks_like_cuda_lib_error(exc):
+        if not cuda_failure_falls_back_to_cpu(exc, device):
             raise
         mark_cuda_unusable(exc)
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
@@ -312,7 +345,7 @@ def build_local_transcribe_kwargs(stt_config: Optional[dict[str, Any]] = None) -
     # threshold knobs were dead for that first gate (non-English speech decodes at
     # lower avg_logprob and was silently discarded). Same values feed both gates.
     kwargs["no_speech_threshold"], kwargs["log_prob_threshold"] = _confidence_thresholds(local_cfg)
-    forced_lang = _resolve_stt_language("local", stt_config)
+    forced_lang = single_language(_resolve_stt_language("local", stt_config))
     if forced_lang:
         kwargs["language"] = forced_lang
     initial_prompt = local_cfg.get("initial_prompt")
@@ -362,9 +395,10 @@ def _transcribe_local_command(
     command_template = _get_local_command_template()
     if not command_template:
         return _error_result(f"{LOCAL_STT_COMMAND_ENV} not configured and no local whisper binary was found")
-    # Language: hook override > stt.local.language > stt.language > env > "en".
+    # Language: hook override > stt.local.language > stt.language > env > "en". A whisper command cannot
+    # always detect, so of several languages it gets the first.
     configured_language = language or _resolve_stt_language("local")
-    language = _normalize_local_stt_language(configured_language) or DEFAULT_LOCAL_STT_LANGUAGE
+    language = _normalize_local_stt_language(next(iter(language_codes(configured_language)), None)) or DEFAULT_LOCAL_STT_LANGUAGE
     normalized_model = _whisper_model(model_name)
     try:
         if not os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():

@@ -781,7 +781,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if isinstance(mem_notif, bool):
             mem_notif = "on" if mem_notif else "off"
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
-        agent.clarify_callback = self._clarify_callback_sync
+        from gateway.needs_you.questions import keep_unanswered
+        agent.clarify_callback = lambda asked: keep_unanswered(
+            self, asked, self._clarify_callback_sync, retire=self._retire_clarify_card)
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
         # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
         agent.clarify_context_callback = (
@@ -865,7 +867,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         for index, entry in enumerate(questions):
             question = f"{entry['question']}{hint}"
             raw, answered = self._ask_clarify_question(
-                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last)
+                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last,
+                clarify_id=entry.get("ask_id"))
             if raw == CANCELLED:
                 reply["outcome"] = "cancelled"
                 break
@@ -879,7 +882,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             answers[entry["qid"]] = None if raw == SKIPPED else raw
         return reply
 
-    def _ask_clarify_question(self, question, choices, multi_select, rearm: bool = True) -> tuple[str, bool]:
+    def _retire_clarify_card(self, clarify_id, waiting=False) -> None:
+        """Make an unanswered question's native card stop looking answerable; *waiting*: it is kept in the
+        Inbox. Adapters without a persistent card have no such method."""
+        retire = getattr(type(self._ctx._status_adapter), "retire_clarify_card", None)
+        if callable(retire):
+            notice = t("gateway.clarify.waiting") if waiting else _clarify_expired_notice()
+            self._schedule(retire(self._ctx._status_adapter, clarify_id, notice), "Clarify card retire failed to schedule")
+
+    def _ask_clarify_question(self, question, choices, multi_select, rearm: bool = True, clarify_id: str | None = None) -> tuple[str, bool]:
         """One card: register, send, wait, then retire it (no answer) or re-arm (answer).
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
@@ -892,7 +903,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # user inactivity (#112684).
             return UNDELIVERED_NO_SURFACE, False
         session_key = ctx.session_key or ""
-        clarify_id = uuid.uuid4().hex[:10]
+        named, clarify_id = clarify_id is not None, clarify_id or uuid.uuid4().hex[:10]
         choices = list(choices) if choices else None
         send_kwargs = dict(
             chat_id=ctx._status_chat_id, question=question, choices=choices, clarify_id=clarify_id,
@@ -951,13 +962,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Branch on the explicit flag, never on the text: a real answer can start with '[' (a
         # "[A] staging" label, "[urgent] ..." free text) and must not be mistaken for a sentinel.
         if not answered:
-            # No answer arrived (timeout, /new, run end): retire the native card so it stops
-            # looking answerable. Adapters without a persistent card have no such method.
-            retire = getattr(type(ctx._status_adapter), "retire_clarify_card", None)
-            if callable(retire):
-                self._schedule(
-                    retire(ctx._status_adapter, clarify_id, _clarify_expired_notice()),
-                    "Clarify card retire failed to schedule")
+            # No answer arrived (timeout, /new, run end). ``keep_unanswered`` gives each question its id and
+            # retires the card itself, once it knows whether the question still waits.
+            if not named:
+                self._retire_clarify_card(clarify_id)
         elif rearm:
             # Reopen typing IMMEDIATELY, not on the LLM's first post-answer token (native streaming
             # otherwise re-seeds lazily on the first delta: ~48s of dead air). request_reopen_seed is

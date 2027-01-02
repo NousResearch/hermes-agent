@@ -24,5 +24,37 @@ export const zhHantInbox: InboxCopy = {
   markAllReadFailed: '無法將所有結果標記為已讀',
   newResultsTitle: (count: number) => `${count} 則新的排程工作結果`,
   newResultsBody: '開啟收件匣查看。',
-  resultGone: '此結果已不在收件匣中。'
+  resultGone: '此結果已不在收件匣中。',
+  waiting: {
+    title: '等待你處理',
+    count: (count: number) => `${count} 項等待你處理`,
+    kinds: {
+      approval: '核准',
+      card: '受阻的卡片',
+      lost_turn: '中斷的回合',
+      question: '問題'
+    },
+    blocks: {
+      chat: () => '此聊天正在等待你的回答',
+      nothing: () => '聊天已繼續處理其他工作',
+      queue: (held: number) => `此聊天已停止。等待中的訊息：${held}`,
+      task: (held: number) => `卡片已停止。等待中的卡片：${held}`,
+      turn: () => '正在執行的回合在等待你的回答'
+    },
+    choices: {
+      once: '允許一次',
+      session: '在此聊天中允許',
+      deny: '拒絕',
+      discard: '放手'
+    },
+    untitled: '未命名聊天',
+    answerLabel: '你的回答',
+    openChat: '開啟聊天',
+    dismiss: '放棄問題',
+    alreadyAnswered: (answer: string) => `已經回答過：${answer}`,
+    inChat: '你之後已在此聊天中傳過訊息，問題已關閉。如果仍有需要，請在該聊天中回答。',
+    seeChat: '此請求包含此處無法完整顯示的詳細資料。請開啟聊天以允許。',
+    gone: '此項已不再等待你：已回答、已過期或聊天已不存在。',
+    answerFailed: '無法傳送回答'
+  }
 }

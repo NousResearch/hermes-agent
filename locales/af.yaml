@@ -779,6 +779,35 @@ gateway:
     owner_notice: "'n Boodskap van onbekende {platform}-gebruiker {who} is laat val. As dit jy is of iemand wat jy vertrou, {allowlist}; of stel `unauthorized_dm_behavior: pair` vir {platform} in {home}/config.yaml sodat onbekende senders 'n koppelkode ontvang wat jy met `hermes pairing approve {platform} <code>` kan goedkeur."
   picker:
     page_info: " ({start}–{end} van {total})"
+  inbox:
+    header: "📥 Wag vir jou: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "klets sonder titel"
+    kind:
+      approval: "Goedkeuring"
+      question: "Vraag"
+      lost_turn: "Onderbroke beurt"
+      card: "Geblokkeerde kaart"
+    choices: "Keuses: {choices}"
+    blocks:
+      turn: "Hou op: die lopende beurt"
+      chat: "Hou op: hierdie klets, totdat jy antwoord"
+      queue: "Hou op: hierdie klets, met {count} boodskap(pe) wat wag"
+      task: "Hou op: hierdie kaart en {count} kaart(e) daarna"
+      nothing: "Die klets het met ander werk aangegaan"
+    empty: "Niks wag vir jou nie."
+    how: "Antwoord: {command} answer <id> <teks of nommer>. Laat vaar 'n vraag: {command} dismiss <id>."
+    this_chat_only: "Net hierdie klets word gewys. Om almal te sien, stuur /inbox in 'n private klets as admin (allow_admin_from)."
+    answered: "Beantwoord: {answer}"
+    dismissed: "Laat vaar. Die klets is nie ingelig nie."
+    already_answered: "Reeds beantwoord: {answer}"
+    in_chat: "Jy het sedertdien in hierdie klets geskryf, so die vraag is gesluit. Antwoord daar as dit nog saak maak."
+    see_chat: "Hierdie versoek het besonderhede wat nie hier pas nie. Laat dit in sy klets toe; hier kan jy dit net weier."
+    gone: "Dit wag nie meer nie: dit is beantwoord, het verval of die klets is weg."
+    invalid: "Kies een van: {choices}"
+    failed: "Kon nie antwoord nie: {reason}"
+    not_an_agent: "'n Agent kan nie namens die gebruiker antwoord nie. Voer dit self in 'n terminaal uit of antwoord in die inkassie."
+
   clarify:
     hint_single: "Antwoord met die nommer, die opsieteks, of jou eie antwoord."
     hint_multi: "Veelvuldige keuses toegelaat — antwoord met die nommers geskei deur kommas of spasies (bv. \"1, 3\"), die opsieteks, of jou eie antwoord."
@@ -787,6 +816,7 @@ gateway:
     answered: "✅ geantwoord: {response}"
     cancelled: "↩️ Verduideliking gekanselleer — jou boodskap sal as 'n opvolg hanteer word."
     expired: "⏳ Hierdie prompt het verval — stuur asseblief 'n nuwe versoek."
+    waiting: "⏳ Steeds oop. Antwoord hier wanneer jy wil, of vanaf /inbox."
     native_stream_placeholder: "💬 Wag vir jou keuse..."
     skip_hint: 'Antwoord "skip" om hierdie vraag oor te slaan.'
   errors:
@@ -1690,6 +1720,8 @@ slash:
     description: "Vra 'n newevraag oor die huidige gesprek sonder om dit te onderbreek"
   agents:
     description: "Wys aktiewe agente en lopende take"
+  inbox:
+    description: "Lys wat in jou kletse op jou antwoord wag, en beantwoord dit"
   journey:
     description: "Open die leerreis-tydlyn"
   queue:

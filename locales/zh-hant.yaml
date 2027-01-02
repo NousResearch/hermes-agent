@@ -779,6 +779,35 @@ gateway:
     owner_notice: "已捨棄來自未識別 {platform} 使用者 {who} 的訊息。如果那是你或你信任的人，請{allowlist}；或在 {home}/config.yaml 中為 {platform} 設定 `unauthorized_dm_behavior: pair`，讓未知傳送者收到配對碼，你再以 `hermes pairing approve {platform} <code>` 批准。"
   picker:
     page_info: " （第 {start}–{end} 項，共 {total} 項）"
+  inbox:
+    header: "📥 等待你處理：{count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "未命名聊天"
+    kind:
+      approval: "核准"
+      question: "問題"
+      lost_turn: "中斷的回合"
+      card: "受阻的卡片"
+    choices: "選項：{choices}"
+    blocks:
+      turn: "受阻：正在執行的回合"
+      chat: "受阻：此聊天，直到你回答"
+      queue: "受阻：此聊天，後面還有 {count} 則訊息"
+      task: "受阻：此卡片及其後的 {count} 張卡片"
+      nothing: "聊天已繼續處理其他工作"
+    empty: "沒有等待你處理的事項。"
+    how: "回答：{command} answer <id> <文字或選項編號>。放棄問題：{command} dismiss <id>。"
+    this_chat_only: "僅顯示此聊天。要查看全部，請以管理員身分在私人聊天中傳送 /inbox (allow_admin_from)。"
+    answered: "已回答：{answer}"
+    dismissed: "已放棄。未通知該聊天。"
+    already_answered: "已經回答過：{answer}"
+    in_chat: "你之後已在此聊天中傳過訊息，問題已關閉。如果仍有需要，請在該聊天中回答。"
+    see_chat: "此請求包含此處無法完整顯示的詳細資料。請在其聊天中允許；在這裡只能拒絕。"
+    gone: "此項已不再等待：已回答、已過期或聊天已不存在。"
+    invalid: "請選擇其中一項：{choices}"
+    failed: "無法回答：{reason}"
+    not_an_agent: "代理不能代替使用者回答。請自己在終端機執行，或在收件匣中回答。"
+
   clarify:
     hint_single: "請回覆編號、選項文字，或你自己的答案。"
     hint_multi: "可複選 — 請回覆以逗號或空格分隔的編號（例如「1, 3」）、選項文字，或你自己的答案。"
@@ -787,6 +816,7 @@ gateway:
     answered: "✅ 已回答：{response}"
     cancelled: "↩️ 已取消釐清 — 你的訊息將作為後續訊息處理。"
     expired: "⏳ 此提問已逾期 — 請重新送出請求。"
+    waiting: "⏳ 問題仍然有效。隨時可以在這裡回答，或透過 /inbox 回答。"
     native_stream_placeholder: "💬 等待你的選擇..."
     skip_hint: '回覆「skip」即可略過此問題。'
   errors:
@@ -1690,6 +1720,8 @@ slash:
     description: "針對目前對話提出附帶問題，而不中斷它"
   agents:
     description: "顯示活躍的代理與執行中的任務"
+  inbox:
+    description: "列出各聊天中等待你回答的事項並作答"
   journey:
     description: "開啟學習歷程時間軸"
   queue:

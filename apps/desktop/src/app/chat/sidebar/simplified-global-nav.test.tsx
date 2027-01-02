@@ -21,7 +21,7 @@ import {
   GLOBAL_NAV_MAX_WIDTH,
   setGlobalNavWidth
 } from '@/store/global-nav'
-import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
+import { $inboxAvailable, $inboxUnreadCount, $inboxWaiting, type WaitingRow } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $machineVersions, machineVersionFrom } from '@/store/machine-versions'
 import { $mailAvailable } from '@/store/mail'
@@ -54,6 +54,7 @@ afterEach(() => {
   $cronJobs.set([])
   $inboxAvailable.set(false)
   $inboxUnreadCount.set(0)
+  $inboxWaiting.set([])
   $mailAvailable.set(false)
   selectRoutine(null)
   $updateStatus.set(null)
@@ -124,6 +125,21 @@ it('opens the available Inbox and reflects its unread count', () => {
   expect(row.hasAttribute('aria-description')).toBe(false)
   act(() => $inboxAvailable.set(false))
   expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+it('counts what waits for an answer on the Inbox row, together with unread results', () => {
+  mount('/')
+  act(() => {
+    $inboxAvailable.set(true)
+    $inboxWaiting.set([{ key: 'a' }, { key: 'b' }] as WaitingRow[])
+  })
+  const row = screen.getByRole('button', { name: en.sidebar.nav.inbox })
+  expect(within(row).getByText('2')).toBeTruthy()
+  expect(row.getAttribute('aria-description')).toBe(en.inbox.waiting.count(2))
+
+  act(() => $inboxUnreadCount.set(3))
+  expect(within(row).getByText('5')).toBeTruthy()
+  expect(row.getAttribute('aria-description')).toBe(`${en.inbox.waiting.count(2)}, ${en.inbox.unreadCount(3)}`)
 })
 
 it('shows Mail in the rail only when enabled for the active account', () => {

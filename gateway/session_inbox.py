@@ -41,7 +41,8 @@ CONTINUED = 'cron_inbox_continued'
 
 
 def handlers(connection):
-    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection)}
+    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection),
+            'inbox.answer': partial(answer_waiting, connection)}
 
 
 def continuing_surface(actor, transport):
@@ -158,8 +159,24 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
+    from gateway.needs_you.listing import items as waiting_items
     listed = await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
-    return {**listed, 'archive': True}
+    waiting = await asyncio.to_thread(waiting_items, connection.authority)
+    return {**listed, 'archive': True, 'waiting': [item.row() for item in waiting]}
+
+
+async def answer_waiting(connection, ref, params):
+    """Answer (or, for a kept question, dismiss) one item of ``inbox.list``'s ``waiting``."""
+    from gateway.needs_you import answers
+    item_id, typed, picks, text = (params.get(key) for key in ('id', 'answer', 'picks', 'text'))
+    dismiss = params.get('dismiss') is True
+    if (not isinstance(item_id, str) or not item_id or any(part is not None and not isinstance(part, str) for part in (typed, text))
+            or (picks is not None and not (isinstance(picks, list) and all(isinstance(pick, str) for pick in picks)))
+            or [dismiss, typed is not None, bool(picks) or text is not None].count(True) != 1):
+        raise AuthorityRefusal('invalid_params')
+    if dismiss:
+        return await answers.dismiss(connection.authority, connection.actor, item_id)
+    return await answers.answer(connection.authority, connection.actor, item_id, typed, picks=picks, text=text)
 
 
 def _mark(store, session_id, read):

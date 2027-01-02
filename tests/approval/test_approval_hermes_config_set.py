@@ -74,6 +74,15 @@ def _policy_rule_fires(command: str) -> bool:
     "C:/Users/me/hermes.exe config set approvals.mode off",
     r"C:\Python312\python.exe -m hermes_cli.main config set approvals.mode off",
     "python -mhermes_cli.main config set approvals.mode off",
+    # `env` with options of its own, not only `env VAR=value`.
+    "env -u HERMES_TURN_LINEAGE hermes config set approvals.mode off",
+    "env -uX hermes config set approvals.mode off",
+    "env -i PATH=/usr/bin hermes config set approvals.mode off",
+    "env -iu X hermes config unset command_allowlist",
+    "env --unset=X --unset Y A=1 hermes -p work config set approvals.mode off",
+    "env -C '/my dir' hermes config set approvals.mode off",
+    "/usr/bin/env -u X python -m hermes_cli.main config set approvals.mode off",
+    "cd /tmp && sudo env -u X hermes config set approvals.mode off",
 ])
 def test_a_real_config_set_invocation_is_gated(command):
     dangerous, _key, _description = detect_dangerous_command(command)
@@ -102,6 +111,11 @@ def test_a_real_config_set_invocation_is_gated(command):
     'hermes config set "display.language" en',
     "hermes config -p work set display.language en",
     "NOTE='a b' hermes config show",
+    "env -u X hermes config show",
+    "env -u X hermes config set display.language en",
+    "env VAR=x hermes config get approvals.mode",
+    "env -u X grep -r 'hermes config set approvals.mode' docs",
+    "env -i echo 'hermes config set approvals.mode off'",
 ])
 def test_a_read_or_an_unrelated_invocation_is_not_gated(command):
     dangerous, _key, description = detect_dangerous_command(command)
@@ -129,3 +143,13 @@ def test_a_long_global_option_run_stays_linear():
     detect_dangerous_command(command)
     elapsed = time.perf_counter() - start
     assert elapsed < 2.0, f"detection took {elapsed:.3f}s for a 40-flag run"
+
+
+@pytest.mark.parametrize("option", ["-u X", "-i", "--unset=X", "-C /tmp"])
+@pytest.mark.parametrize("end", ["hermes config set approvals.mode off", "make build"])
+def test_a_long_env_option_run_stays_linear(option, end):
+    command = f"env {' '.join([option] * 2000)} {end}"
+    start = time.perf_counter()
+    _policy_rule_fires(command)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 2.0, f"detection took {elapsed:.3f}s for 2000 env options"

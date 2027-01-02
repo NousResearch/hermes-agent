@@ -5813,11 +5813,12 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
-/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
+/** ``waiting``: what needs the user's answer, oldest blocking item first. ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
   archive?: boolean
+  waiting?: WaitingItem[]
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5830,6 +5831,22 @@ export interface InboxItem {
   running: boolean
   failed?: boolean | null
 }
+/** One thing the user has to decide. ``blocks`` says what it holds up: the running ``turn``, the ``chat`` (idle until it is answered), the messages ``queue``d behind a lost turn, a board ``task``, or ``nothing`` (the chat went on with other work). ``held``: how many messages or cards wait behind it. ``see_chat``: an approval with details only its card in the chat shows, so this row offers ``deny`` alone. ``request_id``: a question its turn still waits for; ``clarify.activity`` takes it while the answer is being written. */
+export interface WaitingItem {
+  id: string
+  kind: 'approval' | 'question' | 'lost_turn' | 'card'
+  session_id: string
+  asker: string
+  since: number
+  text: string
+  detail: string
+  choices: string[]
+  multi_select: boolean
+  blocks: 'turn' | 'chat' | 'queue' | 'task' | 'nothing'
+  held: number
+  see_chat?: boolean
+  request_id?: string | null
+}
 export interface InboxReadParams {
   profile?: string | null
   session_id: string
@@ -5838,6 +5855,21 @@ export interface InboxReadParams {
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+}
+/** One of: ``picks`` (options as listed) and/or ``text`` (the person's own words, never read as an option; both together only where several answers are allowed); ``answer`` (what followed a command: an option's number or label, several apart by commas, or own words); ``dismiss`` (a kept question only). */
+export interface InboxAnswerParams {
+  profile?: string | null
+  id: string
+  answer?: string | null
+  picks?: string[] | null
+  text?: string | null
+  dismiss?: boolean
+}
+/** ``already_answered`` carries the answer that stands; ``in_chat``: the person wrote in the chat since, so it is answered there; ``see_chat``: its details are only in the chat, so it is allowed there; ``invalid`` and ``see_chat`` carry the choices there are. */
+export interface InboxAnswerResult {
+  status: 'answered' | 'dismissed' | 'already_answered' | 'in_chat' | 'see_chat' | 'gone' | 'invalid'
+  answer?: string | null
+  choices?: string[] | null
 }
 export interface KanbanRunParams {
   board: string
@@ -8258,7 +8290,7 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
-  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  /** Someone is filling in this question's card: its wait starts its timeout again. Anyone who may answer it, with its chat open or from the Inbox. An older gateway has no such method; clients ignore the refusal. */
   'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
@@ -8301,6 +8333,8 @@ export interface CanonicalRpcMethods {
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
+  /** Answer one item of inbox.list's waiting list through the path its own card uses. */
+  'inbox.answer': { params: InboxAnswerParams; result: InboxAnswerResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
@@ -8405,6 +8439,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.retry',
   'groups.workspace.set',
   'image.attach_bytes',
+  'inbox.answer',
   'inbox.list',
   'inbox.read',
   'kanban.run',

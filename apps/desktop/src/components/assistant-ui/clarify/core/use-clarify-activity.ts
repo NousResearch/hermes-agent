@@ -1,9 +1,7 @@
-import { useCallback, useRef } from 'react'
+import { useCallback } from 'react'
 
+import { useAnswerActivity } from '@/lib/use-answer-activity'
 import { type ClarifyRequest, reportClarifyActivity } from '@/store/clarify'
-
-/** At most one report per this long: far below any clarify timeout, far above a keystroke. */
-const REPORT_EVERY_MS = 5_000
 
 /**
  * The callback a question card calls on every pick and keystroke: it tells the gateway someone is answering
@@ -14,16 +12,10 @@ export function useClarifyActivity(
   gateway: null | Parameters<typeof reportClarifyActivity>[0],
   request: ClarifyRequest | null
 ): () => void {
-  const last = useRef({ at: 0, id: '' })
+  const report = useCallback(
+    () => (gateway && request ? reportClarifyActivity(gateway, request) : undefined),
+    [gateway, request]
+  )
 
-  return useCallback(() => {
-    const now = Date.now()
-
-    if (!gateway || !request || (last.current.id === request.requestId && now - last.current.at < REPORT_EVERY_MS)) {
-      return
-    }
-
-    last.current = { at: now, id: request.requestId }
-    reportClarifyActivity(gateway, request)?.catch(() => undefined)
-  }, [gateway, request])
+  return useAnswerActivity(gateway && request?.requestId, report)
 }

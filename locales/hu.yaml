@@ -789,6 +789,35 @@ gateway:
     owner_notice: "Eldobtam egy ismeretlen {platform} felhasználó ({who}) üzenetét. Ha te vagy az, vagy valaki, akiben megbízol, {allowlist}; vagy állítsd be az `unauthorized_dm_behavior: pair` értéket a(z) {platform} platformhoz a {home}/config.yaml fájlban, hogy az ismeretlen feladók párosítókódot kapjanak, amit a `hermes pairing approve {platform} <code>` paranccsal hagyhatsz jóvá."
   picker:
     page_info: " ({start}–{end} / {total})"
+  inbox:
+    header: "📥 Rád vár: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "névtelen csevegés"
+    kind:
+      approval: "Jóváhagyás"
+      question: "Kérdés"
+      lost_turn: "Megszakadt kör"
+      card: "Blokkolt kártya"
+    choices: "Lehetőségek: {choices}"
+    blocks:
+      turn: "Feltartja: a futó kört"
+      chat: "Feltartja: ezt a csevegést, amíg nem válaszolsz"
+      queue: "Feltartja: ezt a csevegést, {count} üzenet vár mögötte"
+      task: "Feltartja: ezt a kártyát és {count} utána következőt"
+      nothing: "A csevegés más munkával folytatódott"
+    empty: "Semmi sem vár rád."
+    how: "Válasz: {command} answer <id> <szöveg vagy sorszám>. Kérdés elvetése: {command} dismiss <id>."
+    this_chat_only: "Csak ez a csevegés látszik. Az összeshez küldd a /inbox parancsot privát csevegésben adminként (allow_admin_from)."
+    answered: "Megválaszolva: {answer}"
+    dismissed: "Elvetve. A csevegés nem kapott értesítést."
+    already_answered: "Már megválaszolva: {answer}"
+    in_chat: "Azóta írtál ebbe a csevegésbe, ezért a kérdés lezárult. Válaszolj ott, ha még fontos."
+    see_chat: "Ennek a kérésnek olyan részletei vannak, amelyek itt nem férnek el. Engedélyezd a csevegésében; itt csak elutasíthatod."
+    gone: "Ez már nem vár: megválaszolták, lejárt, vagy a csevegés megszűnt."
+    invalid: "Válassz ezek közül: {choices}"
+    failed: "Nem sikerült válaszolni: {reason}"
+    not_an_agent: "Egy ügynök nem válaszolhat a felhasználó helyett. Futtasd te magad egy terminálban, vagy válaszolj a beérkezettek között."
+
   clarify:
     hint_single: "Válaszolj a sorszámmal, az opció szövegével vagy a saját válaszoddal."
     hint_multi: "Több választás is lehetséges — válaszolj a sorszámokkal vesszővel vagy szóközzel elválasztva (pl. \"1, 3\"), az opció szövegével vagy a saját válaszoddal."
@@ -797,6 +826,7 @@ gateway:
     answered: "✅ válasz: {response}"
     cancelled: "↩️ Pontosítás megszakítva — az üzenetedet folytatásként kezelem."
     expired: "⏳ Ez a kérdés lejárt — küldj új kérést."
+    waiting: "⏳ Még nyitott. Válaszolj itt, amikor csak szeretnél, vagy a /inbox paranccsal."
     native_stream_placeholder: "💬 Várom a választásodat..."
     skip_hint: 'Válaszolj „skip” szóval a kérdés kihagyásához.'
   errors:
@@ -1707,6 +1737,8 @@ slash:
     description: "Mellékes kérdés az aktuális beszélgetésről, megszakítás nélkül"
   agents:
     description: "Aktív ügynökök és futó feladatok megjelenítése"
+  inbox:
+    description: "Felsorolja, mi vár a válaszodra a csevegéseidben, és megválaszolja"
   journey:
     description: "A tanulási út időrendjének megnyitása"
   queue:

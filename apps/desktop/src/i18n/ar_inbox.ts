@@ -26,5 +26,37 @@ export const arInbox: InboxCopy = {
   markAllReadFailed: 'تعذّر تعليم كل النتائج كمقروءة',
   newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام المجدولة`,
   newResultsBody: 'افتح صندوق الوارد لقراءتها.',
-  resultGone: 'لم تعد هذه النتيجة في صندوق الوارد.'
+  resultGone: 'لم تعد هذه النتيجة في صندوق الوارد.',
+  waiting: {
+    title: 'بانتظارك',
+    count: (count: number) => `${count} بانتظارك`,
+    kinds: {
+      approval: 'موافقة',
+      card: 'بطاقة معطّلة',
+      lost_turn: 'دور متوقف',
+      question: 'سؤال'
+    },
+    blocks: {
+      chat: () => 'هذه المحادثة تنتظر إجابتك',
+      nothing: () => 'تابعت المحادثة عملًا آخر',
+      queue: (held: number) => `هذه المحادثة متوقفة. الرسائل المنتظرة: ${held}`,
+      task: (held: number) => `البطاقة متوقفة. البطاقات المنتظرة: ${held}`,
+      turn: () => 'الدور الجاري ينتظر إجابتك'
+    },
+    choices: {
+      once: 'السماح مرة واحدة',
+      session: 'السماح في هذه المحادثة',
+      deny: 'رفض',
+      discard: 'تركه'
+    },
+    untitled: 'محادثة بلا عنوان',
+    answerLabel: 'إجابتك',
+    openChat: 'فتح المحادثة',
+    dismiss: 'إسقاط السؤال',
+    alreadyAnswered: (answer: string) => `أُجيب عنه من قبل: ${answer}`,
+    inChat: 'لقد كتبتَ في هذه المحادثة بعد ذلك، لذا أُغلق السؤال. أجب هناك إن كان لا يزال مهمًا.',
+    seeChat: 'يحتوي هذا الطلب على تفاصيل لا تتسع هنا. افتح المحادثة للسماح به.',
+    gone: 'لم يعد هذا بانتظارك: أُجيب عنه أو انتهت مهلته أو حُذفت محادثته.',
+    answerFailed: 'تعذّر إرسال الإجابة'
+  }
 }

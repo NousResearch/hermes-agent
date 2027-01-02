@@ -14,7 +14,7 @@
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
  */
-import { GatewayTransportError } from '@hermes/shared'
+import { GatewayTransportError, type InboxAnswerResult, type WaitingItem } from '@hermes/shared'
 import { atom, batch } from 'nanostores'
 
 import { INBOX_ROUTE } from '@/app/routes'
@@ -68,7 +68,20 @@ export interface InboxRow extends InboxItem {
   key: string
 }
 
+/** Options as listed and the person's own words: two fields, so a typed `1` is never read as option 1.
+ *  Both together only where several answers are allowed. */
+export type WaitingReply = { dismiss: true } | { picks?: string[]; text?: string }
+
+/** That, and whose agent asks. */
+export interface WaitingRow extends WaitingItem {
+  connectionId: null | string
+  profile: string
+  key: string
+}
+
 interface InboxListResponse {
+  /** What needs the user's answer. Older gateways never send it. */
+  waiting?: WaitingItem[]
   /** Set by a gateway that leaves out the runs the user archived. */
   archive?: boolean
   items: InboxItem[]
@@ -94,9 +107,14 @@ const INBOX_FOCUS_MIN_GAP_MS = 5_000
 // Older backends broadcast no change events, and a gateway may not watch every
 // agent it serves: poll slowly instead (`syncPoll`).
 const BACKSTOP_POLL_MS = 60_000
+// A question or an approval that starts to wait changes nothing a tick reports for a chat this window knows
+// (`noticeMayAffectInbox`), and may wait in another app's chat: a window in view asks for it.
+const WAITING_POLL_MS = 15_000
 
 export const $inboxItems = atom<InboxRow[]>([])
 export const $inboxUnreadCount = atom(0)
+/** What needs the user's answer: the oldest that holds work up first, what holds nothing up last. */
+export const $inboxWaiting = atom<WaitingRow[]>([])
 /** False until a backend answers `inbox.list`; false again once every visible
  *  agent answers -32601 (older backend). Hides the sidebar entry rather than
  *  showing a dead page. */
@@ -116,6 +134,8 @@ export const $inboxUnsupported = atom(false)
 
 interface OwnerPage {
   items: InboxRow[]
+  /** Null: this gateway lists nothing that waits (an older one). */
+  waiting: null | WaitingRow[]
   unreadCount: number
   settled: Set<string>
   pendingWrites: Map<string, { unread: boolean }>
@@ -255,6 +275,14 @@ function publish(): void {
       $inboxItems.set(items)
     }
 
+    const waiting = [...pages.values()]
+      .flatMap(page => page.waiting ?? [])
+      .sort((a, b) => Number(a.blocks === 'nothing') - Number(b.blocks === 'nothing') || a.since - b.since)
+
+    if (!sameList($inboxWaiting.get(), waiting)) {
+      $inboxWaiting.set(waiting)
+    }
+
     $inboxUnreadCount.set(lists.reduce((sum, page) => sum + page.unreadCount, 0))
     // An agent still loading or failing transiently says nothing about support.
     if (loaded || allUnsupported) {
@@ -386,6 +414,25 @@ function announce(fresh: InboxRow[]): void {
   })
 }
 
+/** The listed rows, each one as it was when nothing in it changed. */
+function keepRows(
+  before: null | undefined | WaitingRow[],
+  items: WaitingItem[],
+  toRow: (item: WaitingItem) => WaitingRow
+): WaitingRow[] {
+  const known = new Map(before?.map(row => [row.key, row]))
+
+  return items.map(item => {
+    const next = toRow(item)
+    const old = known.get(next.key)
+
+    // `choices` is a new array in every answer.
+    return old && sameShallow({ ...old, choices: next.choices }, next) && sameList(old.choices, next.choices)
+      ? old
+      : next
+  })
+}
+
 function commit(
   connectionId: null | string,
   profile: string,
@@ -435,7 +482,16 @@ function commit(
     pendingWrites,
     removals,
     settled,
-    unreadCount: Math.max(0, unreadCount)
+    unreadCount: Math.max(0, unreadCount),
+    waiting:
+      response.waiting === undefined
+        ? null
+        : keepRows(previous?.waiting, response.waiting, item => ({
+            ...item,
+            connectionId,
+            key: JSON.stringify([connectionId, profile, item.id]),
+            profile
+          }))
   })
 
   return fresh
@@ -640,6 +696,22 @@ export async function markInboxItemRead(item: InboxRow, read = true): Promise<vo
   }
 }
 
+/** Someone is writing the answer to a question its turn still waits for: its timeout starts again. */
+export function reportAnswering({ connectionId, profile, request_id, session_id }: WaitingRow): Promise<unknown> {
+  return requestGatewayForAgent(connectionId, profile, 'clarify.activity', { request_id, session_id })
+}
+
+/** Answer one waiting item through its own gateway (`dismiss` drops a kept question), then list again. */
+export async function answerWaiting(
+  { connectionId, id, profile }: WaitingRow,
+  reply: WaitingReply
+): Promise<InboxAnswerResult> {
+  const result = await requestGatewayForAgent<InboxAnswerResult>(connectionId, profile, 'inbox.answer', { id, ...reply })
+  await refreshInbox(new Set([profile]))
+
+  return result
+}
+
 const MAX_CONCURRENT_READS = 6
 
 /** True while `markAllInboxRead` is saving. */
@@ -725,8 +797,7 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, connectionId: null |
   }
 
   const inboxIds = new Set(
-    $inboxItems
-      .get()
+    [...$inboxItems.get(), ...$inboxWaiting.get()]
       .filter(entry => entry.connectionId === connectionId && entry.profile === profile)
       .map(entry => entry.session_id)
   )
@@ -783,6 +854,18 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
       pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
     }
   }
+
+  const waitingTimer = setInterval(() => {
+    if (!open() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return
+    }
+
+    const due = [...pages].filter(([profile, page]) => page.waiting && !reads.has(profile)).map(([profile]) => profile)
+
+    if (due.length) {
+      void refreshInbox(new Set(due))
+    }
+  }, WAITING_POLL_MS)
 
   const changed = new Set<string>()
   const onTick = (tick: number) => {
@@ -875,6 +958,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
   onScopeOrState()
 
   return () => {
+    clearInterval(waitingTimer)
     unsubscribers.forEach(unsubscribe => unsubscribe())
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {

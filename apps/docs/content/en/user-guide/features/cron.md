@@ -893,6 +893,8 @@ A failed delivery stays visible after later runs:
 
 ### Inbox delivery (`inbox`)
 
+The same page also lists [what waits for your answer](inbox.md).
+
 `inbox` files each run's own session (the transcript the scheduler already writes for that
 fire) into the agent's **Inbox**, a sidebar entry in the Desktop app and the Web app with an
 unread badge and a notification when a new result lands. Nothing is copied: the inbox item IS

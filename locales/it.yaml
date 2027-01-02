@@ -779,6 +779,35 @@ gateway:
     owner_notice: "Scartato un messaggio dall'utente {platform} non riconosciuto {who}. Se sei tu o qualcuno di cui ti fidi, {allowlist}; oppure imposta `unauthorized_dm_behavior: pair` per {platform} in {home}/config.yaml, così i mittenti sconosciuti ricevono un codice di pairing che puoi approvare con `hermes pairing approve {platform} <code>`."
   picker:
     page_info: " ({start}–{end} di {total})"
+  inbox:
+    header: "📥 In attesa di te: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "chat senza titolo"
+    kind:
+      approval: "Approvazione"
+      question: "Domanda"
+      lost_turn: "Turno interrotto"
+      card: "Scheda bloccata"
+    choices: "Scelte: {choices}"
+    blocks:
+      turn: "Blocca: il turno in corso"
+      chat: "Blocca: questa chat, finché non rispondi"
+      queue: "Blocca: questa chat, con {count} messaggio/i in attesa"
+      task: "Blocca: questa scheda e {count} scheda/e successive"
+      nothing: "La chat è andata avanti con altro"
+    empty: "Niente è in attesa di te."
+    how: "Rispondi: {command} answer <id> <testo o numero>. Scarta una domanda: {command} dismiss <id>."
+    this_chat_only: "È mostrata solo questa chat. Per vederle tutte invia /inbox in privato come amministratore (allow_admin_from)."
+    answered: "Risposto: {answer}"
+    dismissed: "Scartata. La chat non è stata avvisata."
+    already_answered: "Già risposto: {answer}"
+    in_chat: "Hai già scritto in questa chat da allora, quindi la domanda è chiusa. Rispondi lì se serve ancora."
+    see_chat: "Questa richiesta ha dettagli che qui non ci stanno. Consentila nella sua chat; qui puoi solo rifiutarla."
+    gone: "Non è più in attesa: ha avuto risposta, è scaduta o la chat non c'è più."
+    invalid: "Scegli tra: {choices}"
+    failed: "Impossibile rispondere: {reason}"
+    not_an_agent: "Un agente non può rispondere al posto dell'utente. Esegui il comando tu stesso in un terminale o rispondi nella posta in arrivo."
+
   clarify:
     hint_single: "Rispondi con il numero, il testo dell'opzione o una tua risposta."
     hint_multi: "Selezione multipla consentita — rispondi con i numeri separati da virgole o spazi (es. \"1, 3\"), il testo dell'opzione o una tua risposta."
@@ -787,6 +816,7 @@ gateway:
     answered: "✅ risposta: {response}"
     cancelled: "↩️ Chiarimento annullato — il tuo messaggio verrà gestito come follow-up."
     expired: "⏳ Questa richiesta è scaduta — invia una nuova richiesta."
+    waiting: "⏳ Ancora aperta. Rispondi qui quando vuoi, o da /inbox."
     native_stream_placeholder: "💬 In attesa della tua scelta..."
     skip_hint: 'Rispondi "skip" per saltare questa domanda.'
   errors:
@@ -1690,6 +1720,8 @@ slash:
     description: "Fai una domanda a margine sulla conversazione attuale senza interromperla"
   agents:
     description: "Mostra gli agenti attivi e le attività in esecuzione"
+  inbox:
+    description: "Elenca ciò che attende la tua risposta nelle chat e permette di rispondere"
   journey:
     description: "Apri la timeline del percorso di apprendimento"
   queue:

@@ -20,6 +20,7 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   $inboxUnsupported,
+  $inboxWaiting,
   type InboxRow,
   refreshInbox
 } from '@/store/inbox'
@@ -44,6 +45,7 @@ import { InboxScroller } from './inbox-scroller'
 import { MarkAllReadButton } from './mark-all-read-button'
 import { inboxRun, openInboxItem, useInboxAlertTarget } from './open-inbox-item'
 import { useInboxFilter } from './use-inbox-filter'
+import { WaitingList } from './waiting-list'
 
 type InboxViewProps = React.ComponentProps<'section'>
 
@@ -65,6 +67,7 @@ export function InboxView(props: InboxViewProps) {
   const copy = t.inbox
   const items = useStore($inboxItems)
   const loaded = useStore($inboxLoaded)
+  const anyWaiting = useStore($inboxWaiting).length > 0
   const loadError = useStore($inboxLoadError)
   const unsupported = useStore($inboxUnsupported)
   const onlyAgent = useStore($onlyAgent)
@@ -112,6 +115,7 @@ export function InboxView(props: InboxViewProps) {
   }
 
   const portal = usePortalShell()
+  const empty = items.length === 0 && !anyWaiting
   // The name says nothing once it is known to be the only agent on any machine. Classic always keeps it.
   const showAgent = !portal || !onlyAgent
   const filtered = useInboxFilter(items)
@@ -135,7 +139,7 @@ export function InboxView(props: InboxViewProps) {
   )
 
   const body =
-    unsupported || (loadError && items.length === 0) ? (
+    unsupported || (loadError && empty) ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState description={unsupported ? copy.unsupported : undefined} title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
@@ -145,7 +149,7 @@ export function InboxView(props: InboxViewProps) {
       </div>
     ) : !loaded ? (
       <PageLoader label={copy.loading} />
-    ) : items.length === 0 ? (
+    ) : empty ? (
       // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
       <div className="grid h-full place-items-center px-6" data-page-surface="">
         <EmptyState
@@ -158,10 +162,11 @@ export function InboxView(props: InboxViewProps) {
           title={copy.emptyTitle}
         />
       </div>
-    ) : groups.length === 0 ? (
+    ) : groups.length === 0 && !anyWaiting ? (
       <InboxNoUnread onRetry={() => void refresh()} retrying={refreshing} />
     ) : (
       <InboxScroller>
+        <WaitingList agentLabel={profile => (showAgent ? agentLabel(profile) : undefined)} now={now} />
         <InboxList>
           {groups.map(group => (
             <li key={group.key}>

@@ -779,6 +779,35 @@ gateway:
     owner_notice: "인식되지 않은 {platform} 사용자 {who}의 메시지를 버렸어요. 본인이거나 신뢰하는 사람이라면 {allowlist}. 또는 {home}/config.yaml에서 {platform}에 `unauthorized_dm_behavior: pair`를 설정하면 알 수 없는 발신자가 페어링 코드를 받고, `hermes pairing approve {platform} <code>`로 승인할 수 있어요."
   picker:
     page_info: " ({start}–{end} / {total})"
+  inbox:
+    header: "📥 답변 대기: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "제목 없는 대화"
+    kind:
+      approval: "승인"
+      question: "질문"
+      lost_turn: "중단된 턴"
+      card: "막힌 카드"
+    choices: "선택지: {choices}"
+    blocks:
+      turn: "막고 있는 것: 실행 중인 턴"
+      chat: "막고 있는 것: 답할 때까지 이 대화"
+      queue: "막고 있는 것: 이 대화, 뒤에 메시지 {count}개 대기"
+      task: "막고 있는 것: 이 카드와 이후 카드 {count}개"
+      nothing: "대화는 다른 작업을 계속했습니다"
+    empty: "기다리는 것이 없습니다."
+    how: "답하기: {command} answer <id> <텍스트 또는 번호>. 질문 버리기: {command} dismiss <id>."
+    this_chat_only: "이 대화만 표시됩니다. 모두 보려면 관리자로서 개인 대화에서 /inbox 를 보내세요 (allow_admin_from)."
+    answered: "답변함: {answer}"
+    dismissed: "버렸습니다. 대화에는 알리지 않았습니다."
+    already_answered: "이미 답변됨: {answer}"
+    in_chat: "그 뒤로 이 대화에 글을 쓰셨기 때문에 질문이 닫혔습니다. 아직 필요하면 그 대화에서 답하세요."
+    see_chat: "이 요청에는 여기에 다 표시할 수 없는 세부 정보가 있습니다. 허용은 해당 대화에서 하세요. 여기서는 거부만 할 수 있습니다."
+    gone: "더 이상 대기 중이 아닙니다. 답변되었거나, 만료되었거나, 대화가 없습니다."
+    invalid: "다음 중에서 고르세요: {choices}"
+    failed: "답할 수 없습니다: {reason}"
+    not_an_agent: "에이전트는 사용자를 대신해 답할 수 없습니다. 터미널에서 직접 실행하거나 받은 편지함에서 답하세요."
+
   clarify:
     hint_single: "번호, 선택지 텍스트, 또는 직접 작성한 답으로 답해 주세요."
     hint_multi: "여러 개를 선택할 수 있어요 — 쉼표나 공백으로 구분한 번호(예: \"1, 3\"), 선택지 텍스트, 또는 직접 작성한 답으로 답해 주세요."
@@ -787,6 +816,7 @@ gateway:
     answered: "✅ 답변: {response}"
     cancelled: "↩️ 확인 질문이 취소되었어요 — 메시지는 후속 메시지로 처리돼요."
     expired: "⏳ 이 질문은 만료되었어요 — 새 요청을 보내 주세요."
+    waiting: "⏳ 아직 열려 있습니다. 언제든 여기서 또는 /inbox 에서 답하세요."
     native_stream_placeholder: "💬 선택을 기다리고 있어요..."
     skip_hint: '이 질문을 건너뛰려면 "skip"이라고 답장하세요.'
   errors:
@@ -1690,6 +1720,8 @@ slash:
     description: "현재 대화를 중단하지 않고 곁가지 질문하기"
   agents:
     description: "활성 에이전트와 실행 중인 작업 표시"
+  inbox:
+    description: "대화 전체에서 답변을 기다리는 항목을 보고 답합니다"
   journey:
     description: "학습 여정 타임라인 열기"
   queue:

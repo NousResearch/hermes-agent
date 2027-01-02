@@ -195,13 +195,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "verify_on_stop": False,
         # Inactivity warning (seconds), once per run before gateway_timeout; no interrupt. 0 = off.
         "gateway_timeout_warning": 900,
-        # Max seconds any surface (CLI, TUI/Desktop, messaging gateway) blocks an agent awaiting a
-        # clarify-tool reply; then it unblocks with "[user did not respond within Xm]". 0 or less =
-        # unlimited. Resolved by approval/clarify_gateway.py::resolve_clarify_timeout (a legacy
-        # top-level ``clarify.timeout`` still wins when explicitly set).
-        # 90s: an unanswered question must not hold the turn (and the chat) for long. A user who
-        # writes anything instead of answering cancels the question at once and their message runs.
+        # Max seconds any surface blocks an agent awaiting a clarify-tool reply; 0 or less = unlimited (a legacy
+        # top-level ``clarify.timeout`` still wins when set). 90s: an unanswered question must not hold the turn
+        # for long. Writing anything else cancels the question at once and that message runs.
         "clarify_timeout": 90,
+        # true = an unanswered question then stays open in the Inbox (/inbox, `hermes inbox`) instead of being
+        # dropped: the agent goes on or ends its turn, and the answer, whenever it comes, continues that chat.
+        "clarify_waits": False,
         # "Still working" status interval (seconds); 0 = off. Lower = faster feedback, more noise;
         # 180 catches spinning weak-model runs before users /restart.
         "gateway_notify_interval": 180,

@@ -52,6 +52,18 @@
   padding-inline: var(--page-content-inset);
 }
 
+/* The waiting cards sit on the same column as the results below them, and their text on the title's. */
+:where(:root[data-shell='portal']) .inbox-list > .inbox-waiting {
+  max-width: none;
+  margin-inline: calc(-1 * var(--page-content-inset));
+  padding-inline: 0;
+}
+
+:where(:root[data-shell='portal']) .inbox-waiting > h2,
+:where(:root[data-shell='portal']) .inbox-waiting [data-slot='inbox-waiting-item'] {
+  padding-inline: var(--page-content-inset);
+}
+
 /* A fold lines up with the card above it: its caret under the unread dot, its words under the name. */
 :where(:root[data-shell='portal']) .inbox-list .inbox-fold-toggle {
   --tw-ring-inset: inset;

@@ -45,7 +45,7 @@ import {
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
-import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
+import { $inboxAvailable } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $mailAvailable, mailNavShown } from '@/store/mail'
 import { $selectedStoredSessionId } from '@/store/session'
@@ -91,7 +91,7 @@ import {
   restoreChat,
   shareChatReturn
 } from './chat-return'
-import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
+import { INBOX_NAV_ITEM, inboxNavShown, useInboxCount } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -188,7 +188,8 @@ interface RailButtonProps {
   collapsed: boolean
   /** Something here needs the user (Routines: a failed or overdue routine), as a dot or count. */
   alert?: string
-  unreadCount?: number
+  /** What is new here (Inbox), as a count with its description. */
+  news?: { count: number; description: string }
   label: string
   metric?: IaAction
   onNavigate: () => void
@@ -206,15 +207,15 @@ function RailButton({
   area,
   children,
   collapsed,
-  unreadCount = 0,
   label,
   metric,
+  news,
   onNavigate,
   panel,
   spot
 }: RailButtonProps) {
-  const { t } = useI18n()
-  const description = unreadCount > 0 ? t.inbox.unreadCount(unreadCount) : alert
+  const count = news?.count ?? 0
+  const description = news?.description || alert
   const tipLabel = description ? `${label} · ${description}` : label
   const handleClick = () => {
     if (metric) {
@@ -252,12 +253,12 @@ function RailButton({
       <span aria-hidden className="portal-nav-row-icon">
         {children}
         {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
-        {unreadCount > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
+        {count > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
       </span>
       <span className="portal-nav-row-label">{label}</span>
-      {unreadCount > 0 && (
+      {count > 0 && (
         <span aria-hidden className="portal-nav-row-count">
-          {unreadCount}
+          {count}
         </span>
       )}
     </button>
@@ -884,7 +885,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
-  const inboxUnreadCount = useStore($inboxUnreadCount)
+  const inboxCount = useInboxCount()
   const mailAvailable = useStore($mailAvailable)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
@@ -1044,6 +1045,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       key={item.id}
       label={item.label}
       metric={item.metric}
+      news={item.area === 'inbox' ? inboxCount : undefined}
       onNavigate={() => {
         RAIL_LANDINGS[item.area]?.()
 
@@ -1076,7 +1078,6 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       // navigate back from that page, so the panel toggle follows the ROUTE, not the highlight.
       panel={panelFor(item.area, item.area === 'chat' ? routeView === 'chat' : item.active)}
       spot={item.spot}
-      unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
     >
       <item.icon />
     </RailButton>

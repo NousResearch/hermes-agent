@@ -22,6 +22,7 @@ import logging
 import queue
 import sys
 import threading
+import time
 from copy import deepcopy
 
 logger = logging.getLogger(__name__)
@@ -61,14 +62,21 @@ class PromptTable(dict):
     def __init__(self):
         super().__init__()
         self.observed: dict[str, _Opened] = {}
+        self.opened_at: dict[str, float] = {}
+
+    def __setitem__(self, prompt_id, value):
+        super().__setitem__(prompt_id, value)
+        self.opened_at[prompt_id] = time.time()
 
     def __delitem__(self, prompt_id):
         super().__delitem__(prompt_id)
+        self.opened_at.pop(prompt_id, None)
         _settle(self.observed.pop(prompt_id, None), "settled")
 
     def pop(self, prompt_id, *default):
         held = prompt_id in self
         value = super().pop(prompt_id, *default)
+        self.opened_at.pop(prompt_id, None)
         if held:
             _settle(self.observed.pop(prompt_id, None), "settled")
         return value

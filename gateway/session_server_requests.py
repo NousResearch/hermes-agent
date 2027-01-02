@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 import uuid
 from typing import Literal
 
@@ -40,11 +41,12 @@ _POLL_S = 0.25
 
 class _Pending:
     __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "not_shown",
-                 "outcome", "params", "qids", "recipients", "renewed", "replay", "result", "session_id", "target",
+                 "opened_at", "outcome", "params", "qids", "recipients", "renewed", "replay", "result", "session_id", "target",
                  "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
+        self.opened_at = time.time()
         self.session_id = session_id
         self.method = method
         # The frame's params as sent, so a viewer that reconnects gets the request again; ``replay`` False
@@ -248,6 +250,13 @@ def open_requests(events, session_id) -> list[dict]:
         return [{"id": rid, "method": p.method,
                  "params": {**p.params, "answers": dict(p.locked)} if p.locked else dict(p.params)}
                 for rid, p in waiting_now]
+
+
+def opened_at(request_id) -> float:
+    """When the open request *request_id* was sent; now when it was settled meanwhile."""
+    with _lock:
+        pending = _open.get(request_id)
+    return pending.opened_at if pending is not None else time.time()
 
 
 def withdraw(events, session_id, method) -> int:

@@ -50,8 +50,9 @@ _PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint'})
 _SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'footer', 'busy', 'verbose',
                                'yolo', 'fast', 'personality'})
 # Typed `/approve` / `/deny`: the messaging handler resolves THIS session's waiting approval (its
-# route is the session key), the same waiter `approval.respond` answers by prompt id.
-_APPROVAL_COMMANDS = frozenset({'approve', 'deny'})
+# route is the session key), the same waiter `approval.respond` answers by prompt id. `/inbox` can answer
+# any chat's approval, so it asks for the same capability.
+_APPROVAL_COMMANDS = frozenset({'approve', 'deny', 'inbox'})
 # Reports with no messaging handler: the classic CLI's own text, built by the owner for this
 # session (gateway/session_info_reads.py).
 _INFO_READS = frozenset({'toolsets', 'platforms'})

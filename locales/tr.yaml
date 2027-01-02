@@ -779,6 +779,35 @@ gateway:
     owner_notice: "Tanınmayan {platform} kullanıcısı {who} tarafından gönderilen bir mesaj yoksayıldı. Bu sizseniz veya güvendiğiniz biriyse {allowlist}; ya da bilinmeyen göndericilerin `hermes pairing approve {platform} <code>` ile onaylayabileceğiniz bir eşleştirme kodu alması için {home}/config.yaml içinde {platform} için `unauthorized_dm_behavior: pair` ayarlayın."
   picker:
     page_info: " ({start}–{end} / {total})"
+  inbox:
+    header: "📥 Seni bekleyenler: {count}"
+    row: "[{id}] {kind} · {asker} · {age}"
+    untitled: "başlıksız sohbet"
+    kind:
+      approval: "Onay"
+      question: "Soru"
+      lost_turn: "Yarıda kalan tur"
+      card: "Engellenen kart"
+    choices: "Seçenekler: {choices}"
+    blocks:
+      turn: "Beklettiği: çalışan tur"
+      chat: "Beklettiği: sen yanıtlayana kadar bu sohbet"
+      queue: "Beklettiği: bu sohbet, arkasında {count} mesaj bekliyor"
+      task: "Beklettiği: bu kart ve sonraki {count} kart"
+      nothing: "Sohbet başka işle devam etti"
+    empty: "Seni bekleyen bir şey yok."
+    how: "Yanıtla: {command} answer <id> <metin ya da numara>. Soruyu bırak: {command} dismiss <id>."
+    this_chat_only: "Yalnızca bu sohbet gösteriliyor. Tümünü görmek için özel sohbette yönetici olarak /inbox gönder (allow_admin_from)."
+    answered: "Yanıtlandı: {answer}"
+    dismissed: "Bırakıldı. Sohbete bildirilmedi."
+    already_answered: "Zaten yanıtlandı: {answer}"
+    in_chat: "O zamandan beri bu sohbete yazdın, bu yüzden soru kapandı. Hâlâ önemliyse orada yanıtla."
+    see_chat: "Bu isteğin buraya sığmayan ayrıntıları var. Kendi sohbetinde izin ver; burada yalnızca reddedebilirsin."
+    gone: "Bu artık beklemiyor: yanıtlandı, süresi doldu ya da sohbet silindi."
+    invalid: "Şunlardan birini seç: {choices}"
+    failed: "Yanıtlanamadı: {reason}"
+    not_an_agent: "Bir ajan kullanıcı adına yanıt veremez. Bunu terminalde kendin çalıştır ya da gelen kutusunda yanıtla."
+
   clarify:
     hint_single: "Numarayı, seçenek metnini veya kendi yanıtınızı yazın."
     hint_multi: "Birden fazla seçim yapılabilir — numaraları virgül veya boşlukla ayırarak (örn. \"1, 3\"), seçenek metnini veya kendi yanıtınızı yazın."
@@ -787,6 +816,7 @@ gateway:
     answered: "✅ yanıtlandı: {response}"
     cancelled: "↩️ Netleştirme iptal edildi — mesajınız devam mesajı olarak işlenecek."
     expired: "⏳ Bu sorunun süresi doldu — lütfen yeni bir istek gönderin."
+    waiting: "⏳ Hâlâ açık. İstediğinde burada ya da /inbox üzerinden yanıtla."
     native_stream_placeholder: "💬 Seçiminiz bekleniyor..."
     skip_hint: 'Bu soruyu atlamak için "skip" yazın.'
   errors:
@@ -1690,6 +1720,8 @@ slash:
     description: "Geçerli konuşmayı kesmeden onunla ilgili bir yan soru sor"
   agents:
     description: "Aktif ajanları ve çalışan görevleri göster"
+  inbox:
+    description: "Sohbetlerinde yanıtını bekleyenleri listeler ve yanıtlar"
   journey:
     description: "Öğrenme journey zaman çizelgesini aç"
   queue:

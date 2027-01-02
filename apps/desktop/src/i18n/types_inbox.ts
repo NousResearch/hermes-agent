@@ -37,4 +37,30 @@ export interface InboxCopy {
   newResultsBody: string
   /** An alert's result was deleted before the alert was clicked. */
   resultGone: string
+  /** What needs the user's answer, above the results. */
+  waiting: InboxWaitingCopy
+}
+
+export interface InboxWaitingCopy {
+  title: string
+  /** Badge aria-label on the sidebar row. */
+  count: (count: number) => string
+  kinds: Record<'approval' | 'card' | 'lost_turn' | 'question', string>
+  /** What the item holds up; the count is the messages or cards behind it. */
+  blocks: Record<'chat' | 'nothing' | 'queue' | 'task' | 'turn', (held: number) => string>
+  /** An approval's and an interrupted turn's buttons. */
+  choices: Record<string, string>
+  /** Stand-in for a chat with no title. */
+  untitled: string
+  answerLabel: string
+  openChat: string
+  /** Drops a question without answering it. */
+  dismiss: string
+  alreadyAnswered: (answer: string) => string
+  /** The person wrote in its chat since, which closed the question. */
+  inChat: string
+  /** On an approval whose details only its card in the chat shows; the row offers Deny and Open chat. */
+  seeChat: string
+  gone: string
+  answerFailed: string
 }

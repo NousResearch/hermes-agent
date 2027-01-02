@@ -147,6 +147,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="<question>", busy_policy="dispatch"),
     CommandDef("agents", "Show active agents and running tasks", "Session",
                aliases=("tasks",), args_hint="[--all]", busy_policy="dispatch"),
+    CommandDef("inbox", "List what waits for your answer across your chats, and answer it", "Session",
+               args_hint="[answer <id> <text> | dismiss <id>]", subcommands=("answer", "dismiss"),
+               busy_policy="dispatch"),
     CommandDef("journey", "Open the learning journey timeline",
                "Session", aliases=("learning", "memory-graph"), cli_only=True,
                args_hint="[list|delete <id>|edit <id>]", subcommands=("list", "delete", "edit")),
@@ -532,7 +535,7 @@ for _cmd in COMMAND_REGISTRY:
 HELP_SESSION_SUBGROUPS: dict[str, tuple[str, ...]] = {
     "Context": ("compress", "compact", "context", "ctx", "status"),
     "Background & Automation": (
-        "bg", "btw", "agents", "tasks", "queue", "q", "steer", "s", "goal",
+        "bg", "btw", "agents", "tasks", "inbox", "queue", "q", "steer", "s", "goal",
         "refine", "loop", "moa", "journey", "learning", "memory-graph")}
 
 # All names + aliases the gateway dispatches. Config-gated commands are

@@ -1266,6 +1266,23 @@ class TestRetryExhaustion:
         assert len(request_ids) == 1
         assert logical_completions == [(request_ids.pop(), "success")]
 
+    @pytest.mark.parametrize("last_part", ["\n3. Researchers described", None], ids=["cut mid-text", "nothing more"])
+    def test_refused_text_includes_the_parts_an_output_limit_split_off(self, agent, last_part):
+        """A long answer cut by the output limit, then stopped by the filter, keeps its earlier part."""
+        self._setup_agent(agent)
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="1. Vendor A.\n2. Vendor B.", finish_reason="length"),
+            _mock_response(content=last_part, finish_reason="content_filter"),
+        ]
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("write the digest")
+        assert result["failure_reason"] == "content_policy_blocked"
+        assert result["refused_text"] == f"1. Vendor A.\n2. Vendor B.{last_part or ''}"
+
     def test_content_filter_refusal_surfaced_not_retried(self, agent):
         """A model refusal must be surfaced immediately, NOT laundered into
         the empty-response retry loop and reported as "rate limited" / "no
@@ -1303,6 +1320,7 @@ class TestRetryExhaustion:
         assert "content_policy_blocked" in result.get("error", "")
         # The model's refusal text is surfaced to the user, not swallowed.
         assert "I won't help with that." in (result.get("final_response") or "")
+        assert result["refused_text"] == ""  # an explanation, not an unfinished answer
         # Crucial regression guard: a deterministic refusal is NOT retried —
         # exactly one API call, no empty-response retry loop.
         assert agent.client.chat.completions.create.call_count == 1

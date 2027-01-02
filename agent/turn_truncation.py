@@ -13,6 +13,7 @@ import logging
 import re
 from contextlib import suppress
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.dsml_markup import strip_dsml_markup
@@ -799,22 +800,32 @@ def handle_content_policy_refusal(
     messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    truncated_response_parts: Sequence[tuple[str, bool]] = (),
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _content_policy_blocked_result
+    from agent.conversation_loop import _content_policy_blocked_result, _join_truncated_parts
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
-    _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
+    _raw_text = getattr(_refusal_result, "content", None) or ""
+    _refusal_text = _raw_text.strip()
+    # The report so far, with the parts an output limit split off, joined untrimmed: the space or line break
+    # between two parts may be the first character of the later one. A structured refusal is the provider's
+    # explanation, promoted to ``content`` by the transport: no part of the report.
+    _provider_data = getattr(_refusal_result, "provider_data", None) or {}
+    _explained = _provider_data.get("refusal")
+    _last_part = "" if isinstance(_explained, str) and _explained.strip() == _refusal_text else _raw_text
+    _answer_so_far = agent._strip_think_blocks(
+        _join_truncated_parts([*truncated_response_parts, (_last_part, False)])).strip()
     if not _refusal_text:
         _refusal_text = (agent._extract_reasoning(_refusal_result) or "").strip()
     # Anthropic stop_reason=refusal carries its reason on stop_details (category + optional explanation),
     # not in a content block — without it a classifier halt reads as "(no text)" (#113689).
-    _stop_details = (getattr(_refusal_result, "provider_data", None) or {}).get("stop_details")
+    _stop_details = _provider_data.get("stop_details")
     if not _refusal_text and isinstance(_stop_details, dict):
         _refusal_text = str(_stop_details.get("explanation") or "").strip() or (
             f"provider refusal category: {_stop_details['category']}" if _stop_details.get("category") else ""
@@ -891,4 +902,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ) | {"failure_attempts": failed_on_route})
+    ) | {"failure_attempts": failed_on_route, "refused_text": _answer_so_far})

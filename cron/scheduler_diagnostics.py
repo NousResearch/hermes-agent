@@ -16,7 +16,12 @@ def format_run_error(exc: BaseException) -> str:
     traceback_text = redact_sensitive_text(
         "".join(format_exception(exc)), force=True, redact_url_credentials=True,
     )
-    return f"## Error\n\n```\n{traceback_text}\n```\n"
+    doc = f"## Error\n\n```\n{traceback_text}\n```\n"
+    if refused_text := getattr(exc, "refused_text", None):
+        doc += ("\n## Incomplete response\n\nThe provider's safety filter stopped this response, so it is not a "
+                "finished report. Text received before that:\n\n"
+                + redact_sensitive_text(refused_text, force=True, redact_url_credentials=True) + "\n")
+    return doc
 
 
 def external_worker_stderr_tail(path: Path) -> str:

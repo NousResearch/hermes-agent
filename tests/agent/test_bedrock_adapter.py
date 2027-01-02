@@ -294,6 +294,50 @@ class TestConvertMessagesToConverse:
         tool_use = [b["toolUse"] for b in msgs[1]["content"] if "toolUse" in b]
         assert [tu["input"] for tu in tool_use] == [{}, {"path": "a.txt"}]
 
+    @pytest.mark.parametrize("bad_input", ['"oops"', [1, 2], None, 7])
+    def test_non_object_input_from_anthropic_blocks_replays_as_empty(self, bad_input):
+        """The Anthropic->Converse fallback re-sources input from ``tool_calls`` when it can; a block
+        with no matching call carries its own input, which must still go out as an object."""
+        from agent.bedrock_adapter import convert_messages_to_converse
+        messages = [
+            {"role": "user", "content": "Read the file"},
+            {
+                "role": "assistant",
+                "content": "",
+                "anthropic_content_blocks": [
+                    {"type": "tool_use", "id": "call_bad", "name": "read_file", "input": bad_input},
+                    {"type": "tool_use", "id": "call_ok", "name": "read_file", "input": {"path": "a.txt"}},
+                ],
+            },
+        ]
+        _system, msgs = convert_messages_to_converse(messages)
+        tool_use = [b["toolUse"] for b in msgs[1]["content"] if "toolUse" in b]
+        assert [tu["input"] for tu in tool_use] == [{}, {"path": "a.txt"}]
+
+    def test_streamed_non_object_input_is_kept_for_dispatch_validation(self):
+        """Only replay normalizes: an incoming call whose arguments are not an object must reach the
+        executor unchanged so it is rejected ("Tool arguments must be a valid JSON object"), not run
+        with ``{}``. The same call replays as ``{}`` on the next request."""
+        from agent.bedrock_adapter import convert_messages_to_converse, normalize_converse_stream_events
+        events = {"stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockStart": {"contentBlockIndex": 0, "start": {
+                "toolUse": {"toolUseId": "call_1", "name": "read_file"},
+            }}},
+            {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": "[1, 2]"}}}},
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {"messageStop": {"stopReason": "tool_use"}},
+            {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 8}}},
+        ]}
+        message = normalize_converse_stream_events(events).choices[0].message
+        call = message.tool_calls[0]
+        assert json.loads(call.function.arguments) == [1, 2]
+        replay = {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call.id, "type": "function",
+             "function": {"name": call.function.name, "arguments": call.function.arguments}}]}
+        _system, msgs = convert_messages_to_converse([{"role": "user", "content": "go"}, replay])
+        assert [b["toolUse"]["input"] for b in msgs[1]["content"] if "toolUse" in b] == [{}]
+
     def test_assistant_with_tool_calls(self):
         from agent.bedrock_adapter import convert_messages_to_converse
         messages = [

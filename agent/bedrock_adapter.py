@@ -953,6 +953,13 @@ def _tool_use_block(tool_use_id, name, input_dict) -> dict:
     return {"toolUse": {"toolUseId": tool_use_id, "name": name, "input": input_dict}}
 
 
+def _replay_tool_use_block(tool_use_id, name, input_value) -> dict:
+    """Outbound ``toolUse`` block. Converse requires ``input`` to be an object, so a stored one that is
+    not (``"oops"``, ``[1]``, ``null``) goes out as ``{}``. Only replay uses this: a streamed call's
+    arguments reach ``_parse_tool_args`` unchanged, so the executor still rejects a non-object call."""
+    return _tool_use_block(tool_use_id, name, input_value if isinstance(input_value, dict) else {})
+
+
 def _decode_redacted(encoded) -> Optional[bytes]:
     """Strict base64 → bytes; None for empty/non-str/undecodable input."""
     try:
@@ -988,20 +995,16 @@ def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
                     content_blocks.append({"reasoningContent": {"redactedContent": redacted}})
         elif "toolUse" in block and isinstance(block["toolUse"], dict):
             tu = block["toolUse"]
-            tool_input = tu.get("input")
-            content_blocks.append(_tool_use_block(
-                tu.get("toolUseId", ""), tu.get("name", ""), tool_input if isinstance(tool_input, dict) else {}))
+            content_blocks.append(_replay_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input")))
     return content_blocks
 
 
 def _parse_tool_args(args) -> Any:
-    """JSON-decode a tool-call argument string; {} on failure or when the value is not a JSON object
-    (``toolUse.input`` must be an object, and a stored ``"oops"``/``[1]``/``null`` would be replayed on every later turn)."""
+    """JSON-decode a tool-call argument string; {} on failure; non-str passes through."""
     try:
-        parsed = json.loads(args) if isinstance(args, str) else args
+        return json.loads(args) if isinstance(args, str) else args
     except (json.JSONDecodeError, TypeError):
         return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _redacted_reasoning_block(encoded) -> Optional[dict]:
@@ -1023,7 +1026,7 @@ _ANTHROPIC_TO_CONVERSE = {
     "redacted_thinking": lambda b, args: _redacted_reasoning_block(b.get("data")),
     "text": lambda b, args: {"text": b["text"]} if isinstance(b.get("text"), str) and b["text"].strip() else None,
     # Input is re-sourced from the redacted tool_calls, never the raw captured block.
-    "tool_use": lambda b, args: _tool_use_block(b.get("id", ""), b.get("name", ""), args.get(b.get("id"), b.get("input", {}))),
+    "tool_use": lambda b, args: _replay_tool_use_block(b.get("id", ""), b.get("name", ""), args.get(b.get("id"), b.get("input", {}))),
 }
 
 
@@ -1080,7 +1083,7 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
         content_blocks.extend(_convert_content_to_converse(content))
     for tc in (msg.get("tool_calls", []) or []):
         fn = tc.get("function", {})
-        content_blocks.append(_tool_use_block(tc.get("id", ""), fn.get("name", ""), _parse_tool_args(fn.get("arguments", "{}"))))
+        content_blocks.append(_replay_tool_use_block(tc.get("id", ""), fn.get("name", ""), _parse_tool_args(fn.get("arguments", "{}"))))
     return content_blocks
 
 

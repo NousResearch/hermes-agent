@@ -1806,6 +1806,19 @@ class TestFinalPayloadHasNoBlankTextBlocks:
             {"type": "tool_use", "id": "call_9", "name": "read_file", "input": {}}
         ]
 
+    @pytest.mark.parametrize("bad_input", ['"oops"', [1, 2], None, 7])
+    def test_non_object_input_replays_as_empty_on_every_carrier(self, bad_input):
+        """The guard sits on the finished turn, so it also covers an ordered block with no matching
+        tool_call and a pre-shaped ``content`` tool_use, and leaves valid object inputs alone."""
+        from agent.anthropic_message_convert import _convert_assistant_message
+        good = {"type": "tool_use", "id": "call_ok", "name": "read_file", "input": {"path": "a.txt"}}
+        bad = {"type": "tool_use", "id": "call_bad", "name": "read_file", "input": bad_input}
+        ordered = _convert_assistant_message(
+            {"role": "assistant", "content": "", "anthropic_content_blocks": [dict(bad), dict(good)]})
+        shaped = _convert_assistant_message({"role": "assistant", "content": [dict(bad), dict(good)]})
+        for turn in (ordered, shaped):
+            assert [b["input"] for b in turn["content"] if b["type"] == "tool_use"] == [{}, {"path": "a.txt"}]
+
     def test_leading_synthesized_user_turn_is_non_blank(self):
         """_ensure_leading_user_turn's synthesized filler must itself be
         non-whitespace -- regression for the literal " " placeholder bug."""

@@ -156,24 +156,56 @@ def _ic_slot(agent, lock_attr: str, slot: str):
 
 
 class SteerPart(NamedTuple):
-    """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
-    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed."""
+    """One buffered steer.
+
+    ``ticket`` is the gateway withdrawal control identity.  WebUI/display
+    identity is the explicit ``(session_id, steer_id)`` pair; keeping the two
+    fields separate prevents browser steering from changing gateway drain and
+    withdraw semantics.
+    """
     ticket: Any
     text: str
     voice: Optional[str] = None
+    steer_id: Any = None
+    session_id: Any = None
+
+
+def _coerce_steer_part(part) -> SteerPart:
+    """Normalize legacy dict/object parts without losing identity metadata."""
+    if isinstance(part, SteerPart):
+        return part
+    if not isinstance(part, (dict, str)) and all(
+        hasattr(part, name) for name in ("text", "ticket", "voice", "steer_id", "session_id")
+    ):
+        # Preserve existing object identity when the full metadata API is present.
+        return part
+    if isinstance(part, dict):
+        return SteerPart(
+            ticket=part.get("ticket"), text=str(part.get("text") or ""),
+            voice=part.get("voice"), steer_id=part.get("steer_id"),
+            session_id=part.get("session_id") or part.get("_session_id"),
+        )
+    if isinstance(part, str):
+        return SteerPart(None, part)
+    return SteerPart(
+        ticket=getattr(part, "ticket", None), text=str(getattr(part, "text", "") or ""),
+        voice=getattr(part, "voice", None), steer_id=getattr(part, "steer_id", None),
+        session_id=getattr(part, "session_id", None) or getattr(part, "_session_id", None),
+    )
 
 
 def _steer_parts(agent) -> list:
     """The buffered steers as ``SteerPart`` s; ``_pending_steer`` is their newline join. A buffer another
     writer set directly is one ticketless, typed part."""
     pending = _ic_slot(agent, "_pending_steer_lock", "_pending_steer")
-    parts = vars(agent).get("_pending_steer_parts") or []
+    parts = [_coerce_steer_part(part) for part in vars(agent).get("_pending_steer_parts") or []]
     if "\n".join(part.text for part in parts) != (pending or ""):
         return [SteerPart(None, pending)] if pending else []
-    return list(parts)
+    return parts
 
 
 def _set_steer_parts(agent, parts: list) -> None:
+    parts = [_coerce_steer_part(part) for part in parts]
     agent._pending_steer_parts = parts
     agent._pending_steer = "\n".join(part.text for part in parts) or None
 
@@ -184,7 +216,29 @@ def last_drained_steer_parts(agent, steer_text: str) -> list:
     drained, parts = vars(agent).get("_steer_last_drain", (None, None))
     if drained != steer_text or not parts:
         return [(steer_text, None)]
-    return [(part.text, part.voice) for part in parts]
+    return [(_coerce_steer_part(part).text, _coerce_steer_part(part).voice) for part in parts]
+
+
+def last_drained_steer_id(agent, session_id):
+    """Return one drained part's WebUI ID only with its complete owner.
+
+    A joined drain has no single display identity, so it cannot borrow the
+    first part's ID. The gateway ``ticket`` remains separate.
+    """
+    if session_id is None or isinstance(session_id, bool) or not str(session_id).strip():
+        return None
+    expected_session = str(session_id).strip()
+    drained, parts = vars(agent).get("_steer_last_drain", (None, []))
+    if drained is None or len(parts or []) != 1:
+        return None
+    part = _coerce_steer_part(parts[0])
+    if str(drained) != part.text:
+        return None
+    if part.session_id is None or str(part.session_id).strip() != expected_session:
+        return None
+    if part.steer_id is None or isinstance(part.steer_id, bool) or not str(part.steer_id).strip():
+        return None
+    return str(part.steer_id).strip()
 
 
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
@@ -204,6 +258,7 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         drained, parts = vars(agent).pop("_steer_last_drain", (None, None))
         if drained != steer_text or not parts:
             parts = [SteerPart(None, steer_text)]
+        parts = [_coerce_steer_part(part) for part in parts]
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
         _set_steer_parts(agent, parts + _steer_parts(agent))
@@ -430,17 +485,32 @@ class InterruptControlMixin:
                 _drop_pending_steers(self)
         return TurnEndSettlement(leftover, user_stop)
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
-        """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls remain separate and are drained one at a time. Returns False for empty
-        text. ``ticket`` names the submission, so ``withdraw_steer`` can settle exactly it, whatever text
-        others carry. ``voice``: the surface heard it said aloud, in that mode
-        (voice_turn_route.VOICE_ASIDE_MODES)."""
+    def steer(
+        self, text: str, *, ticket=None, voice: Optional[str] = None,
+        steer_id=None, session_id=None,
+    ) -> bool:
+        """Queue a steer, preserving gateway ticket and WebUI identity separately.
+
+        A WebUI ``steer_id`` is valid only when ``session_id`` is also supplied;
+        ordinary CLI steers may omit both identity fields.
+        """
         if not text or not text.strip():
             return False
+        if steer_id is not None:
+            if session_id is None or isinstance(session_id, bool) or not str(session_id).strip():
+                raise ValueError("session_id is required when steer_id is provided")
+            if isinstance(steer_id, bool) or not str(steer_id).strip():
+                raise ValueError("steer_id must be a non-empty value")
+            session_id = str(session_id).strip()
+            steer_id = str(steer_id).strip()
+        elif session_id is not None:
+            session_id = str(session_id).strip()
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            _set_steer_parts(
+                self,
+                _steer_parts(self) + [SteerPart(ticket, cleaned, voice, steer_id, session_id)],
+            )
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True

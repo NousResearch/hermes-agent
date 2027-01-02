@@ -149,6 +149,64 @@ class TestSteerDrain:
 
 
 
+def test_spoken_steer_row_persists_identity_and_voice_metadata():
+    from agent.voice_turn_route import spoken_steer_row
+
+    agent = _bare_agent()
+    agent.steer("hello", steer_id="steer-7", session_id="session-a", voice="chained")
+    assert agent._drain_pending_steer() == "hello"
+
+    row = spoken_steer_row(agent, "hello", "session-a")
+    assert row["session_id"] == "session-a"
+    assert row["steer_id"] == "steer-7"
+    assert row["display_metadata"]["steer_id"] == "steer-7"
+    assert row["display_metadata"]["session_id"] == "session-a"
+    assert row["display_metadata"]["voice_aside"] is True
+
+
+def test_joined_drain_does_not_borrow_one_parts_steer_identity():
+    from agent.interrupt_control import SteerPart, last_drained_steer_id
+
+    agent = _bare_agent()
+    agent._steer_last_drain = ("one\ntwo", [
+        SteerPart(None, "one", steer_id="steer-1", session_id="session-a"),
+        SteerPart(None, "two", steer_id="steer-2", session_id="session-a"),
+    ])
+    assert last_drained_steer_id(agent, "session-a") is None
+
+
+def test_dict_pending_parts_keep_identity_and_voice_metadata():
+    from agent.interrupt_control import _set_steer_parts
+    from agent.voice_turn_route import spoken_steer_row
+
+    agent = _bare_agent()
+    _set_steer_parts(agent, [{
+        "text": "hello", "ticket": "ticket-1", "voice": "chained",
+        "steer_id": "steer-7", "session_id": "session-a",
+    }])
+    assert agent._pending_steer == "hello"
+    assert agent._drain_pending_steer() == "hello"
+
+    row = spoken_steer_row(agent, "hello", "session-a")
+    assert row["steer_id"] == "steer-7"
+    assert row["session_id"] == "session-a"
+    assert row["display_metadata"]["voice_aside"] is True
+
+
+def test_webui_steer_id_requires_session_id():
+    from agent.interrupt_control import last_drained_steer_id
+
+    agent = _bare_agent()
+    with pytest.raises(ValueError):
+        agent.steer("hello", steer_id="steer-7")
+
+    agent.steer("hello", steer_id="steer-7", session_id="session-a")
+    assert agent._drain_pending_steer() == "hello"
+    assert last_drained_steer_id(agent, None) is None
+    assert last_drained_steer_id(agent, "session-b") is None
+    assert last_drained_steer_id(agent, "session-a") == "steer-7"
+
+
 class TestActiveTurnRedirect:
     def test_rejects_when_no_turn_is_active(self):
         agent = _bare_agent()
@@ -574,13 +632,25 @@ class TestSteerInjection:
     def test_activation_callback_fires_after_steer_row_is_appended(self):
         agent = _bare_agent()
         activated = []
-        agent._webui_steer_activated = activated.append
+        agent._webui_steer_activated = lambda text, session_id=None: activated.append(text)
         agent.steer("extra note")
         messages = [{"role": "tool", "content": "existing output", "tool_call_id": "1"}]
         agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
         assert messages[-1]["role"] == "user"
         assert activated == ["extra note"]
 
+    def test_pre_api_tail_also_emits_activation_after_steer_row(self):
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        activated = []
+        agent._webui_steer_activated = lambda text, session_id=None: activated.append(text)
+        agent.steer("pre-API guidance")
+        messages = [{"role": "tool", "content": "existing output", "tool_call_id": "1"}]
+
+        assert _deliver_pending_steer_at_tool_tail(agent, messages)
+        assert messages[-1]["role"] == "user"
+        assert activated == ["pre-API guidance"]
 
 
 class TestSteerThreadSafety:

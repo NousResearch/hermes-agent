@@ -197,9 +197,9 @@ def drain_terminal_webui_steer(agent: Any, messages: Any, api_call_count: Any) -
             from agent.voice_turn_route import spoken_steer_row
             steer_text = _drain_leftover()
             if steer_text:
-                messages.append(spoken_steer_row(agent, steer_text))
+                messages.append(spoken_steer_row(agent, steer_text, getattr(agent, "session_id", None)))
                 agent._session_messages = messages
-                _activated(steer_text)
+                _activated(steer_text, session_id=getattr(agent, "session_id", None))
                 return True
     return False
 

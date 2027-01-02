@@ -297,10 +297,10 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     if not steer_text:
         return False
     from agent.voice_turn_route import spoken_steer_row
-    messages.append(spoken_steer_row(agent, steer_text))
+    messages.append(spoken_steer_row(agent, steer_text, getattr(agent, "session_id", None)))
     _activated = getattr(agent, '_webui_steer_activated', None)
     if callable(_activated):
-        _activated(steer_text)
+        _activated(steer_text, session_id=getattr(agent, "session_id", None))
     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
     return True
 

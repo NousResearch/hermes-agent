@@ -10,12 +10,12 @@ def test_midrun_steers_keep_prompt_response_order(real_loop, monkeypatch):
     activated = []
     emitted = []
 
-    def on_activated(text):
+    def on_activated(text, session_id=None):
         activated.append(text)
-        agent._webui_steer_emit(text, phase="drain")
+        agent._webui_steer_emit(text, phase="drain", session_id=session_id)
 
     agent._webui_steer_activated = on_activated
-    agent._webui_steer_emit = lambda text, phase="drain", steer_id=None: emitted.append(
+    agent._webui_steer_emit = lambda text, phase="drain", steer_id=None, session_id=None: emitted.append(
         (text, phase, steer_id)
     )
 

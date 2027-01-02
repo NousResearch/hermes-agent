@@ -3140,10 +3140,10 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # user message (which persists like any other user turn).
         _requeue_pending_steer(agent, steer_text)
         return
-    messages.append(spoken_steer_row(agent, steer_text))
+    messages.append(spoken_steer_row(agent, steer_text, getattr(agent, "session_id", None)))
     _activated = getattr(agent, '_webui_steer_activated', None)
     if callable(_activated):
-        _activated(steer_text)
+        _activated(steer_text, session_id=getattr(agent, "session_id", None))
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

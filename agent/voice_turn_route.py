@@ -164,18 +164,35 @@ def framed_steer_text(parts: Any) -> str:
     return "\n".join(f"{VOICE_ASIDE_MODES[mode].note}\n{text}" if mode else text for text, mode in parts)
 
 
-def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
-    """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
-    spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
-    from agent.interrupt_control import last_drained_steer_parts
+def spoken_steer_row(agent: Any, steer_text: str, session_id) -> dict[str, Any]:
+    """Build a mid-turn steer row with an explicit owning session.
+
+    Spoken parts are framed in ``api_content``; the row is flagged a voice aside
+    when all of it was spoken.  A WebUI steer ID is persisted only together with
+    its session owner, never inferred from message text.
+    """
+    from agent.interrupt_control import last_drained_steer_parts, last_drained_steer_id
     from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
     row = tag_turn_row(steer_user_row(steer_text))
+    steer_id = last_drained_steer_id(agent, session_id)
+    if steer_id is not None:
+        owner_session_id = str(session_id).strip()
+        row["session_id"] = owner_session_id
+        row["steer_id"] = steer_id
+        row["display_metadata"] = {
+            **(row.get("display_metadata") if isinstance(row.get("display_metadata"), dict) else {}),
+            "steer_id": steer_id,
+            "session_id": owner_session_id,
+        }
     parts = last_drained_steer_parts(agent, steer_text)
     if any(mode for _, mode in parts):
         row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
     if spoken_mode(mode for _, mode in parts):
-        row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
+        row["display_metadata"] = {
+            **(row.get("display_metadata") if isinstance(row.get("display_metadata"), dict) else {}),
+            VOICE_ASIDE_DISPLAY_METADATA_KEY: True,
+        }
     return row
 
 

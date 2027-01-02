@@ -124,10 +124,11 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                 image_drop_keys=("aspect_ratio",),  # aspect is t2v-only; `generate_audio` is a real toggle (unset = audio on)
                                 aspect_ratios=("21:9", "5:2", "16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"), resolutions=("480p", "720p", "1080p"),
                                 durations=(1, 15), audio=True, end_image=True, video_input=media_ops.GROK_EDIT),
-    # v1.1 (Aug 2026) added text-to-video and a 360p-4k resolution enum; v1.0 was image-only.
-    "gemini-omni-flash": _family("Gemini Omni Flash 1.1 (via FAL)", "~60-120s", "premium", "Google. Text & image to video with native audio, physics-grounded motion, up to 4K, 3-10s.",
-                                 "google/gemini-omni-flash/v1.1/text-to-video", "google/gemini-omni-flash/v1.1/image-to-video", duration_int=True,
-                                 aspect_ratios=("16:9", "9:16"), resolutions=("360p", "720p", "1080p", "4k"), durations=(3, 10), audio_native=True,
+    # v1.1 (Aug 2026) added text-to-video and a 360p-4k resolution enum; v1.2 (Nov 2026) raises the duration cap to 15s
+    # at ~18% lower per-second prices with the same keys.
+    "gemini-omni-flash": _family("Gemini Omni Flash 1.2 (via FAL)", "~60-120s", "premium", "Google. Text & image to video with native audio, physics-grounded motion, up to 4K, 3-15s.",
+                                 "google/gemini-omni-flash/v1.2/text-to-video", "google/gemini-omni-flash/v1.2/image-to-video", duration_int=True,
+                                 aspect_ratios=("16:9", "9:16"), resolutions=("360p", "720p", "1080p", "4k"), durations=(3, 15), audio_native=True,
                                  end_image=True),
     # ─── Tiers the managed gateway already runs (#149304) ─────────────
     # Each row mirrors fal's live OpenAPI for both endpoints and the Portal FAL rule for the same ids: keys outside both are never sent.

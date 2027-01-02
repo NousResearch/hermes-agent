@@ -12,6 +12,7 @@ import re
 from typing import Any, Optional
 
 from gateway.platforms.base import SendResult, utf16_len
+from plugins.platforms.telegram import telegram_reaction_replies as reaction_replies
 from plugins.platforms.telegram.telegram_chat_migration import edit_refusal, sent_message_id
 from plugins.platforms.telegram.telegram_chunking import (
     separate_chunk_indicator_from_fence, split_raw_carrying_emphasis)
@@ -92,6 +93,7 @@ async def edit_overflow_split(
         new_id = sent_message_id(sent_msg) if getattr(sent_msg, "message_id", None) else prev_id
         if finalize and new_id != prev_id:
             await adapter._record_sent_text(chat_id, new_id, quotable_text(chunk))
+            await reaction_replies.remember(adapter, sent_msg)
         continuation_ids.append(new_id)
         delivered_chunks.append(chunk)
         prev_id = new_id

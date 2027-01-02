@@ -1525,6 +1525,13 @@ than true/false is ignored with a warning in the gateway log. See also [the rela
 
 ## Message Reactions
 
+To treat a newly added emoji as a text reply, set `telegram.reaction_triggers` in `config.yaml` (off by default). Use `true` for any standard emoji or a list for selected emoji; an empty list disables it. Unlike Slack, both modes only accept reactions to this bot’s own messages indexed while enabled, for up to 48 hours or the last 1,000 messages in the shared index, whichever comes first. Standalone `hermes send` messages aren’t indexed for reactions. The bot must be an administrator to receive group reactions. Normal sender, chat and topic rules apply; removals, unknown messages and unknown forum topics do nothing. This is separate from the bot’s own processing reactions.
+
+```yaml
+telegram:
+  reaction_triggers: ["👍", "❤️", "😘"]
+```
+
 The bot can add emoji reactions to messages as visual processing feedback:
 
 - 👀 when the bot starts processing your message

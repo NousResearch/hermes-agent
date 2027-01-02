@@ -372,24 +372,38 @@ async def _run_runner_command(runner, live, name, arg, kind, shell, handed_off=N
         return t('cli.plugin.command_error', error=str(e) or type(e).__name__)
 
 
-def _skill_directive(name, arg, route):
+def _skill_directive(name, arg, route, *, explicit=True):
     """A local session's ``/skill`` (its plugin skills included, as on main's interactive surfaces),
-    stacked ``/skill-a /skill-b do X`` too: built here, so no client loads plugins to resolve one."""
+    stacked ``/skill-a /skill-b do X`` too: built here, so no client loads plugins to resolve one.
+    Bare slash fallbacks pass ``explicit=False`` so colliding skills stay unreachable unless invoked
+    explicitly via ``/skill <target>`` (or a direct ``_skill_directive`` call)."""
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, revoked_command_notice, split_stacked_skill_commands,
+        get_explicit_skill_commands, get_interactive_skill_commands,
+        resolve_slash_key, revoked_command_notice, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
-    skills = get_interactive_skill_commands()
+    if not explicit and name.strip().lstrip('/').lower() == 'skill':
+        stripped = arg.strip()
+        if not stripped:
+            raise AuthorityRefusal('unsupported_command')
+        target, *rest = stripped.split(None, 1)
+        name, arg = target.lstrip('/'), (rest[0] if rest else '')
+        explicit = True
+    skills = get_explicit_skill_commands() if explicit else get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)
     if key is None:
         if notice := revoked_command_notice(name):  # typed, or what a quick alias points at
             return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
-    stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
-    message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
+    stacked = (build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route,
+                                                      include_colliding=explicit, commands=skills)
+               if extra else None)
+    message = (stacked[0] if stacked
+               else build_skill_invocation_message(key, arg, task_id=route,
+                                                   include_colliding=explicit, commands=skills))
     if not message:
         if notice := revoked_command_notice(name):
             return {'type': 'exec', 'output': notice}
@@ -765,7 +779,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
             with _profile_runtime_scope(home), _session_workspace(authority.runner, live.source):
-                return _skill_directive(name, arg, live.route)
+                return _skill_directive(name, arg, live.route, explicit=False)
         return await asyncio.to_thread(build)
 
     if canonical in _INFO_READS:

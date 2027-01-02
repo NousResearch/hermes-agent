@@ -369,6 +369,89 @@ class DistributionDeclarations(_Declaration):
         return self
 
 
+def _installed_plugins(rows: Any, newer: bool) -> list[PluginRequirement]:
+    if not isinstance(rows, list):
+        raise ValueError("plugins must be a list")
+    if not all(isinstance(row, dict) for row in rows):
+        raise needs_newer_hermes()
+    found, known = UnknownFields(), PluginRequirement.model_fields
+    split = [found.split(row, known, "plugins") for row in rows]
+    plugins = DistributionDeclarations.model_validate(
+        {"plugins": [rest for rest, _ in split]}
+    ).plugins
+    for plugin, (_, extra) in zip(plugins, split):
+        # Required or not: nothing acts on an entry that is not fully read.
+        plugin._extra, plugin._unsupported = extra, newer or bool(extra)
+    return plugins
+
+
+def _reads(key: str, value: Any) -> bool:
+    try:
+        Marketplace.model_validate({key: value})
+    except ValueError:
+        return False
+    return True
+
+
+def _installed_marketplace(market: Any, newer: bool) -> Marketplace:
+    if not isinstance(market, dict):
+        raise ValueError("marketplace must be a mapping")
+    found = UnknownFields()
+    known = Marketplace.model_fields.keys() | _MISPLACED
+    market, extra = found.split(market, known, "marketplace")
+    market = dict(market)
+    if "routines" in market:
+        # Only what they are called and do. The routines themselves are in the cron store.
+        market["routines"] = found.refuse(
+            market["routines"], Routine.model_fields, "routines"
+        )
+    if newer:
+        market = {key: value for key, value in market.items() if _reads(key, value)}
+    parsed = Marketplace.model_validate(market)
+    parsed._extra = extra
+    return parsed
+
+
+def _installed_rows(key: str, rows: Any, model: type[BaseModel]) -> Any:
+    found = UnknownFields()
+    rows = found.refuse(rows, model.model_fields, key)
+    parsed = DistributionDeclarations.model_validate({key: rows})
+    found.settle()
+    return getattr(parsed, key)
+
+
+def installed_declarations(
+    raw: dict, *, newer: bool, lenient: bool
+) -> dict[str, Any]:
+    """What this Hermes can read of a copy that is already on disk, for display and comparison.
+
+    A group only a newer Hermes reads is left out. ``newer`` says the whole manifest is in a newer
+    format, so no plugin in it is supported. ``lenient`` also leaves out a malformed group.
+    """
+    from hermes_cli.profile_distribution import NewerHermesRequired
+
+    read = {
+        "plugins": lambda rows: _installed_plugins(rows, newer),
+        "marketplace": lambda market: _installed_marketplace(market, newer),
+        "connectors": lambda rows: _installed_rows(
+            "connectors", rows, ConnectorRequirement
+        ),
+        "mcp_servers": lambda rows: _installed_rows(
+            "mcp_servers", rows, McpServerRequirement
+        ),
+    }
+    groups = {}
+    for key, value in raw.items():
+        try:
+            groups[key] = read[key](value)
+        except NewerHermesRequired:
+            continue
+        except ValueError:
+            if not lenient:
+                raise
+    return groups
+
+
 # Setup belongs at the top level. Ignored here, it would silently go missing.
 _MISPLACED = frozenset(
     {

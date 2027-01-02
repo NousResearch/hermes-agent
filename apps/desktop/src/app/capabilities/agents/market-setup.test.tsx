@@ -1490,6 +1490,18 @@ it('keeps a card in a newer format, shows none of its setup and offers no Add', 
   expect(screen.getAllByRole('button', { name: `Details: ${paper.title}` }).length).toBeGreaterThan(0)
 })
 
+it.each([
+  ['lists it in the newer format', { ...future, version: '2.0', bundled: true, repo: '', sha: '' }],
+  ['does not have it', tutor]
+])('asks for a newer Hermes for a bundled card when the machine %s', async (_what, own) => {
+  const hosted = { ...future, version: '2.0', bundled: true, repo: '', sha: '' }
+  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([hosted]))
+  mount([], setup, queryClient, connectionId, undefined, own)
+  await screen.findByText(newer)
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull()
+  expect(api.mock.calls.some(([call]) => call.path.startsWith(`${catalog}/setup`))).toBe(false)
+})
+
 it('reads the format number from the feed and from the machine', () => {
   const [feed] = parseAgentCatalog([{ ...future, toolsets: 'unreadable', plugins: 'unreadable' }])
   expect(feed).toMatchObject({ id, newerFormat: true, tools: [], plugins: [], job: '' })

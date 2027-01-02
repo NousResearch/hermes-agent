@@ -116,9 +116,10 @@ class Dependency:
 
 
 def is_unsupported(row: dict) -> bool:
-    """Whether a reported row is one :func:`inspect_dependencies` left unresolved on purpose.
-    A plugin the catalog refuses always has a commit."""
-    return row.get("status") == "incompatible" and not row.get("ref")
+    """Whether a reported row is one :func:`inspect_dependencies` left unresolved on purpose: it has a
+    title but no commit. The catalog gives a row both or neither."""
+    unresolved = bool(row.get("title")) and not row.get("ref")
+    return unresolved and row.get("status") in ("incompatible", "recalled")
 
 
 def _declarations(
@@ -371,9 +372,28 @@ def _resolve(
     for candidate in (key, source, repo):
         if hit := catalog.match_removed(candidate, removed):
             return replace(row, status="recalled", removed_reason=hit.reason or "")
-    if row.status not in ("missing", "incompatible"):
+    if row.status not in ("missing", "incompatible") or not row.ref:
         return row
     return _installed(row, tree, record, cfg)
+
+
+def _unsupported_state(
+    row: Dependency,
+    root: Path,
+    records: dict,
+    trees: dict,
+    cfg: dict,
+    removed: list[catalog.RemovedEntry],
+) -> Dependency:
+    """What a profile has of a plugin whose entry is not fully read. Never looked up in the catalog, so
+    it gets no commit and no action."""
+    if hit := catalog.match_removed(row.name, removed):
+        row = replace(row, status="recalled", removed_reason=hit.reason or "")
+    try:
+        found = _resolve(row, root, records, trees, cfg, removed)
+    except _READ_ERRORS:
+        return row
+    return row if found.status == "conflict" else found
 
 
 _READ_ERRORS = (
@@ -402,7 +422,11 @@ def _inspect_rows(
     result = []
     for original in rows:
         if original.status == "incompatible":
-            result.append(original)  # Unsupported: neither resolved nor observed.
+            result.append(
+                original
+                if catalog_only
+                else _unsupported_state(original, root, records, trees, cfg, removed)
+            )
             continue
         try:
             row = _admit(original, entries, removed)
@@ -444,7 +468,7 @@ def inspect_dependencies(
     metadata only. Never present that profile's setup or installs as the new agent's.
     As in Plugins, reads may refresh the public catalog cache. No plugin import,
     secret-source execution or connection test. Names in ``unsupported`` are reported
-    as incompatible and never looked up.
+    as incompatible or recalled and never looked up in the catalog.
     """
     profile = normalize_profile_name(profile)
     rows = _declarations(plugins, profile, unsupported)
@@ -488,10 +512,9 @@ def _reread(reviewed: Dependency, profile: str) -> Dependency:
         raise ReviewChanged(
             "Inspect the target agent before reviewing its dependencies."
         )
-    if is_unsupported(asdict(reviewed)):
-        return replace(reviewed, attempt=None)
     declaration = {"name": reviewed.name, "required": reviewed.required}
-    return inspect_dependencies([declaration], profile=profile)[0]
+    unsupported = {reviewed.name} if is_unsupported(asdict(reviewed)) else ()
+    return inspect_dependencies([declaration], profile=profile, unsupported=unsupported)[0]
 
 
 def prepare_dependency(reviewed: Dependency, *, profile: str) -> Dependency:

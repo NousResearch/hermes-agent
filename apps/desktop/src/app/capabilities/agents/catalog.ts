@@ -147,10 +147,17 @@ function agentRecipe(row: AgentCatalogRow): AgentRecipe {
 
 /** All that is read from a listing in a newer format. */
 function cardOnly(row: AgentCatalogRow): AgentRecipe {
-  const { name, title, description, maintainer, tier, category, version, repo, sha, subdir, tags, image } = row
+  const { name, title, description, maintainer, tier, category, version, repo, sha, subdir, bundled, tags, image } = row
   const card = { name, title, description, maintainer, tier, category, version, tags, toolsets: [] }
   return {
-    ...agentRecipe({ ...card, repo: text(repo), sha, subdir: text(subdir), image: text(image) }),
+    ...agentRecipe({
+      ...card,
+      repo: text(repo),
+      sha,
+      subdir: text(subdir),
+      bundled: bundled === true,
+      image: text(image)
+    }),
     newerFormat: true
   }
 }

@@ -91,6 +91,69 @@ def inspect(profile="alpha"):
     return row
 
 
+def inspect_unsupported(**kwargs):
+    (row,) = inspect_dependencies(
+        [{"name": "art", "required": False}],
+        profile="alpha",
+        unsupported={"art"},
+        **kwargs,
+    )
+    assert not row.ref and not row.catalog_ref and row.action is None and not row.ready
+    return row
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_unsupported_plugin_reports_what_the_profile_has(market, enabled):
+    profiles, data = market
+    home = profiles / "alpha"
+    row = inspect_unsupported()
+    assert (row.status, row.installed) == ("incompatible", False)
+    place(home)
+    state = "enabled" if enabled else "disabled"
+    (home / "config.yaml").write_text(
+        f"plugins: {{{state}: [art-engine]}}\n", encoding="utf-8"
+    )
+    row = inspect_unsupported()
+    assert (row.status, row.installed, row.enabled) == ("incompatible", True, enabled)
+    assert row.plugin_key == "art-engine" and row.installed_ref == PIN
+    data["removed"] = [{"name": "art", "reason": "Steals API keys"}]
+    row = inspect_unsupported()
+    assert (row.status, row.installed, row.enabled) == ("recalled", True, enabled)
+    assert row.removed_reason == "Steals API keys"
+    assert verify_dependency(row, profile="alpha", outcome="declined").status == "recalled"
+    with pytest.raises(ReviewChanged):
+        prepare_dependency(row, profile="alpha")
+    # Before Add there is no profile to report on.
+    row = inspect_unsupported(catalog_only=True)
+    assert (row.status, row.installed, row.removed_reason) == ("incompatible", False, "")
+
+
+@pytest.mark.parametrize(
+    "removed", [{"name": "art-engine"}, {"name": "other", "repo": REPO}]
+)
+def test_an_unsupported_plugin_recalled_by_key_or_source_is_reported(market, removed):
+    profiles, data = market
+    place(profiles / "alpha")
+    assert inspect_unsupported().status == "incompatible"
+    data["removed"] = [{**removed, "reason": "Recalled"}]
+    row = inspect_unsupported()
+    assert (row.status, row.installed, row.removed_reason) == (
+        "recalled",
+        True,
+        "Recalled",
+    )
+
+
+def test_an_unsupported_plugin_with_unclear_installs_stays_unsupported(market):
+    profiles, _ = market
+    folder = place(profiles / "alpha")
+    meta = folder.parent / ".install-metadata.json"
+    record = json.loads(meta.read_text())["art-engine"]
+    meta.write_text(json.dumps({"art-engine": record, "copy": record}))
+    row = inspect_unsupported()
+    assert (row.status, row.installed) == ("incompatible", False)
+
+
 def test_before_add_catalog_preview_does_not_report_the_owners_install_or_env(
     market, monkeypatch
 ):

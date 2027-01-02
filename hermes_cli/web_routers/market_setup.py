@@ -316,14 +316,14 @@ def _installed(home: Path, key: str, version: str):
             detail="The agent distribution changed locally. Setup could not be verified.",
         )
     manifest = DistributionManifest.from_dict(
-        hermes_yaml.safe_load(raw.decode("utf-8-sig")), catalog=True
+        hermes_yaml.safe_load(raw.decode("utf-8-sig")), catalog=True, installed=True
     )
     if (
         not manifest.installed_at
         or manifest.catalog_id != key
         or baseline.catalog_id != key
         or manifest.version != baseline.version
-        or tuple(sorted(p.name for p in manifest.plugins)) != baseline.plugins
+        or not manifest.lists_plugins(baseline.plugins)
     ):
         raise ownership.LifecycleError("Receipt mismatch")
     data = manifest.to_dict()

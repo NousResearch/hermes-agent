@@ -43,14 +43,12 @@ from gateway.platforms._shared import platform_gate_env as _auth_env
 from gateway.platforms.access_policy_mixin import GroupAccessGrants, group_sender_entries
 
 
-def _space_has_thread_of_another_profile(routes, space: str, profile: str) -> bool:
-    """Whether a route pins a thread of Google Chat *space* to a profile other than *profile*. A
-    thread-less Google Chat send outside cron replies under the space's last inbound thread
-    (``GoogleChatAdapter._resolve_thread_id``), so the gate cannot tell which conversation it
-    reaches once any thread there belongs to another profile."""
+def _space_has_thread_of_another_profile(routes, space: str, profile: str, *, platform: str = "google_chat") -> bool:
+    """Whether another profile owns a thread in this platform's chat/space. Google Chat also
+    carries the containing space in a globally addressed thread's resource name."""
     return any(
-        r.platform == "google_chat" and r.thread_id and r.profile != profile
-        and (r.chat_id == space or str(r.thread_id).startswith(f"{space}/threads/"))
+        r.platform == platform and r.thread_id and r.profile != profile
+        and (r.chat_id == space or (platform == "google_chat" and str(r.thread_id).startswith(f"{space}/threads/")))
         for r in routes)
 
 
@@ -251,7 +249,7 @@ class GatewayAuthorizationMixin:
         return self._primary_adapters() if profile_name == primary_profile else {}
 
     def _shared_bot_target_allowed(self, platform: Platform, profile: Optional[str], chat_id,
-                                   thread_id=None) -> bool:
+                                   thread_id=None, *, unknown_message: bool = False) -> bool:
         """Whether *profile* may send to a caller-chosen target through the adapter
         ``_adapters_for_profile`` gave it. A shared-bot satellite's map borrows the primary's bots
         unscoped (restored sources need that), so a target it picks itself — config- or
@@ -265,6 +263,11 @@ class GatewayAuthorizationMixin:
             return True
         dispatch_routes = [r for r in getattr(self.config, "profile_routes", None) or []
                            if r.enabled and r.bot_profile is None]
+        # An unknown bot message may be in another profile's topic. The existing Google Chat
+        # matcher supplies the same ambiguity rule without widening other verbs or own bots.
+        if unknown_message and _space_has_thread_of_another_profile(
+                dispatch_routes, str(chat_id or ""), profile_name, platform=platform.value):
+            return False
         if (platform.value == "google_chat" and not thread_id
                 and _space_has_thread_of_another_profile(dispatch_routes, str(chat_id or ""), profile_name)):
             return False

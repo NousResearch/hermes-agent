@@ -290,6 +290,64 @@ class TestVerifiedOutboundContext:
         assert payload["thread_id"] == expected
         assert dh.verified_message_thread("telegram", "8", "11") == ("" if fallback else "77")
 
+    def test_chatwide_buttons_real_profile_scope(self, monkeypatch, tmp_path):
+        from collections import OrderedDict
+
+        from gateway.authz_mixin import GatewayAuthorizationMixin
+        from gateway.config import GatewayConfig
+        from gateway.profile_routing import parse_profile_routes
+        from gateway.run import GatewayRunner
+        from gateway.session import SessionSource
+        from hermes_cli.platform_actions import PlatformActions
+        from hermes_cli.profiles import get_active_profile_name
+        from hermes_constants import get_hermes_home
+
+        class ScopedRunner(GatewayAuthorizationMixin, GatewayTurnMixin):
+            _resolve_profile_home_for_source = GatewayRunner._resolve_profile_home_for_source
+
+        homes = [(name, tmp_path / "profiles" / name) for name in ("sec", "other")]
+        for _, home in homes:
+            home.mkdir(parents=True)
+            (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **_: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict())
+        monkeypatch.setattr(dh, "_has_subscribers", lambda: False)
+        runner = ScopedRunner()
+        runner.config = GatewayConfig()
+        runner.config.multiplex_profiles = True
+        runner.config._runtime_profile_homes = homes
+        runner.config.profile_routes = parse_profile_routes([
+            {"name": "chat", "platform": "telegram", "profile": "sec", "chat_id": "100"},
+            {"name": "topic", "platform": "telegram", "profile": "other", "chat_id": "100", "thread_id": "8"},
+        ])
+        primary = _Adapter(SendResult(success=True, message_id="own"))
+        primary._running = True
+        primary.gateway_runner = runner
+        primary.reserved_callback_prefixes = ("ea:",)
+        primary.set_message_buttons = AsyncMock(return_value=True)
+        runner.adapters = {Platform.TELEGRAM: primary}
+        runner._profile_adapters = {"sec": {}, "other": {}}
+        runner._active_profile_name = lambda: "default"
+        own = SessionSource(platform=Platform.TELEGRAM, chat_id="100", thread_id="7", profile="sec")
+        foreign = SessionSource(platform=Platform.TELEGRAM, chat_id="100", thread_id="8", profile="other")
+        with patch("gateway.run._gateway_runner_ref", lambda: runner), \
+             patch("hermes_cli.plugin_capabilities.plugin_capability_granted", return_value=True):
+            for source, message_id in ((own, "own"), (foreign, "foreign")):
+                primary.result = SendResult(success=True, message_id=message_id)
+                event = MessageEvent(text="hi", message_type=MessageType.TEXT, message_id="in", source=source)
+                _send(primary, event, "k", "reply", {}, reply_to=None)
+            with primary._media_delivery_scope(own):
+                assert get_active_profile_name() == "sec"
+                assert get_hermes_home().resolve() == dict(homes)["sec"].resolve()
+                assert dh.verified_message_thread("telegram", "100", "own") == "7"
+                actions = PlatformActions("p")
+                allowed = asyncio.run(actions.set_message_buttons("telegram", "100", "own", []))
+                refused = asyncio.run(actions.set_message_buttons("telegram", "100", "foreign", []))
+        assert allowed["ok"] is True
+        assert refused.get("error") == "adapter_not_registered", refused
+        primary.set_message_buttons.assert_awaited_once_with("100", "own", [])
+
     def test_confirmed_send_records_without_subscribers_and_is_home_scoped(self, monkeypatch, tmp_path):
         from collections import OrderedDict
 
@@ -300,11 +358,11 @@ class TestVerifiedOutboundContext:
              patch("hermes_cli.profiles.get_active_profile_name", return_value="sec"):
             _send(adapter, _event(adapter), "k", "reply", {}, reply_to=None)
             assert dh.verified_message_thread("telegram", "8", "11") == "77"
-            assert dh.verified_message_thread("slack", "8", "11") == ""
+            assert dh.verified_message_thread("slack", "8", "11") is None
             with patch("hermes_constants.get_hermes_home", return_value=tmp_path / "two"):
-                assert dh.verified_message_thread("telegram", "8", "11") == ""
+                assert dh.verified_message_thread("telegram", "8", "11") is None
             with patch("hermes_cli.profiles.get_active_profile_name", side_effect=RuntimeError("unresolved")):
-                assert dh.verified_message_thread("telegram", "8", "11") == ""
+                assert dh.verified_message_thread("telegram", "8", "11") is None
 
     def test_unconfirmed_reconcile_cannot_create_delivery_proof(self, monkeypatch):
         from collections import OrderedDict
@@ -315,8 +373,8 @@ class TestVerifiedOutboundContext:
         consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False,
                              adapter=SimpleNamespace(edit_message=AsyncMock(return_value=result)))
         _mark(consumer, confirmed=False)
-        assert dh.verified_message_thread("telegram", "c1", "55") == ""
-        assert dh.verified_message_thread("telegram", "c1", "56") == ""
+        assert dh.verified_message_thread("telegram", "c1", "55") is None
+        assert dh.verified_message_thread("telegram", "c1", "56") is None
 
 
 class TestSessionSharedByTwoKeys:

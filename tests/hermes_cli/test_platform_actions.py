@@ -638,6 +638,83 @@ class TestSetMessageButtons:
             clear_session_vars(tokens)
         primary.set_message_buttons.assert_awaited_once()
 
+    @pytest.mark.parametrize("case", [
+        "foreign-record", "unknown-foreign", "own-topic", "own-root", "unknown-unpartitioned",
+        "default", "own-adapter", "non-satellite", "unknown-disabled-route", "unknown-other-bot-route", "authorization-error",
+    ])
+    def test_chatwide_outbound_message_matrix(self, tmp_path, monkeypatch, case):
+        from collections import OrderedDict
+
+        from gateway import delivery_hooks as dh
+        from gateway.config import GatewayConfig
+        from gateway.profile_routing import parse_profile_routes
+
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict())
+        monkeypatch.setattr(dh, "_has_subscribers", lambda: False)
+        primary = self._telegram()
+        cfg = GatewayConfig()
+        cfg.multiplex_profiles = case != "non-satellite"
+        foreign_route = {"name": "foreign", "platform": "telegram", "profile": "other", "chat_id": "100", "thread_id": "8"}
+        if case == "unknown-disabled-route":
+            foreign_route["enabled"] = False
+        if case == "unknown-other-bot-route":
+            foreign_route["bot_profile"] = "other"
+        routes = [{"name": "chat", "platform": "telegram", "profile": "sec", "chat_id": "100"}]
+        if case != "unknown-unpartitioned":
+            routes.append(foreign_route)
+        cfg.profile_routes = parse_profile_routes(routes)
+        profile = "default" if case == "default" else "sec"
+        maps = {"sec": {Platform.TELEGRAM: primary} if case == "own-adapter" else {}, "other": {}}
+        if case == "non-satellite":
+            maps.pop("sec")
+        with (
+            _grant(True),
+            _multiplex_runner_with(default={Platform.TELEGRAM: primary}, profiles=maps, config=cfg, active_profile=profile),
+            patch("hermes_cli.profiles.get_active_profile_name", return_value="sec") as active,
+            patch("gateway.run._multiplex_profile_homes", return_value=[("sec", tmp_path / "sec"), ("other", tmp_path / "other")]),
+        ):
+            for message, topic in (("own-topic", "7"), ("own-root", None)):
+                dh.notify_message_delivered_from_thread(None, kind="final", platform="telegram", chat_id="100",
+                                                        thread_id=topic, message_ids=[message])
+            active.return_value = "other"
+            dh.notify_message_delivered_from_thread(None, kind="final", platform="telegram", chat_id="100",
+                                                    thread_id="8", message_ids=["foreign-record"])
+            active.return_value = profile
+            if case == "authorization-error":
+                from gateway.run import _gateway_runner_ref
+                monkeypatch.setattr(_gateway_runner_ref(), "_shared_bot_target_allowed",
+                                    MagicMock(side_effect=RuntimeError("route lookup unavailable")))
+            message = case if case in ("foreign-record", "own-topic", "own-root") else "unknown"
+            result = asyncio.run(PlatformActions("p").set_message_buttons("telegram", "100", message, []))
+        if case in ("foreign-record", "unknown-foreign", "authorization-error"):
+            assert result.get("error") == "adapter_not_registered", result
+            primary.set_message_buttons.assert_not_awaited()
+        else:
+            assert result["ok"] is True, result
+            primary.set_message_buttons.assert_awaited_once()
+
+    def test_chatwide_other_verbs_remain_unchanged(self, tmp_path):
+        from gateway.config import GatewayConfig
+        from gateway.profile_routing import parse_profile_routes
+
+        primary = self._telegram()
+        cfg = GatewayConfig()
+        cfg.multiplex_profiles = True
+        cfg.profile_routes = parse_profile_routes([
+            {"name": "chat", "platform": "telegram", "profile": "sec", "chat_id": "100"},
+            {"name": "foreign", "platform": "telegram", "profile": "other", "chat_id": "100", "thread_id": "8"},
+        ])
+        with (
+            _grant(True),
+            _multiplex_runner_with(default={Platform.TELEGRAM: primary}, profiles={"sec": {}}, config=cfg),
+            patch("hermes_cli.profiles.get_active_profile_name", return_value="sec"),
+            patch("gateway.run._multiplex_profile_homes", return_value=[("sec", tmp_path / "sec")]),
+        ):
+            actions = PlatformActions("p")
+            assert asyncio.run(actions.add_reaction("telegram", "100", "unknown", "x"))["ok"] is True
+            assert asyncio.run(actions.set_thread_title("telegram", "100", "7", "title"))["ok"] is True
+            assert asyncio.run(actions.set_thread_title("telegram", "100", "8", "title"))["error"] == "adapter_not_registered"
+
     def test_core_routed_callbacks_are_refused_by_facade(self):
         """Exercise the live dispatcher and facade instead of parsing dispatcher source."""
         from gateway.config import PlatformConfig

@@ -809,6 +809,12 @@ inbound message's topic. The existing shared-bot route check still applies.
 Records are isolated by profile home, profile, platform, chat and message, and
 kept only in memory (the newest 1024 message records per process, FIFO eviction).
 Unknown, evicted or pre-restart messages remain refused for topic-only routes.
+For a chat-wide shared-bot satellite, they are also refused when an enabled
+route through the same shared bot assigns a topic in that chat to another
+profile; an unknown message might belong to that topic. A verified top-level
+message remains allowed, and unknown messages in an unpartitioned chat keep
+working (including clearing old buttons after restart). Default/non-satellite
+profiles, profiles with their own adapter, and other action verbs are unchanged.
 Records are captured even without hook subscribers; replaying a hook payload
 does not create delivery proof.
 

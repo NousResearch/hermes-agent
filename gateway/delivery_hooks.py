@@ -183,15 +183,15 @@ def _remember_delivery(fields: dict[str, Any]) -> None:
                     _DELIVERIES.popitem(last=False)
 
 
-def verified_message_thread(platform: str, chat_id: str, message_id: str) -> str:
-    """Topic for THIS profile's confirmed outbound message, else top-level/unknown (fail closed
-    for a topic-only shared-bot route). Caller-supplied observer payloads are never consulted."""
+def verified_message_thread(platform: str, chat_id: str, message_id: str) -> str | None:
+    """THIS profile's confirmed topic: ``""`` for verified top level, ``None`` for unknown.
+    Caller-supplied observer payloads are never consulted; lookup failures stay unknown."""
     try:
         key = _delivery_key(platform, chat_id, message_id)
         with _DELIVERY_LOCK:
-            return _DELIVERIES.get(key, "")
+            return _DELIVERIES.get(key)
     except Exception:
-        return ""
+        return None
 
 
 def _has_subscribers() -> bool:

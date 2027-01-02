@@ -22,6 +22,12 @@ def isolated_kanban_home_with_profiles(monkeypatch):
         with open(os.path.join(test_home, "profiles", prof, "config.yaml"), "w") as fh:
             fh.write("{}\n")  # identity marker: a bare dir is not a profile
     monkeypatch.setenv("HERMES_HOME", test_home)
+    # No ``sys.modules`` surgery here (see
+    # test_kanban_cli_dispatch_passthrough.py): deleting ``hermes_cli*`` modules
+    # splits the plugin-manager singleton between pre-delete holders and
+    # call-time re-imports, so subscriber hooks registered by other test files
+    # fire into the wrong manager. Env is already monkeypatched and home
+    # resolution reads HERMES_HOME dynamically on every call.
     from hermes_cli import kanban_db
     yield kanban_db
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import difflib
 import enum
 import hashlib
 import hmac
@@ -156,7 +157,7 @@ class _Registry:
 
 
 _REGISTRY = _Registry()
-from tools.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
+from agent.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
 _EXECUTOR = _DaemonExecutor(max_workers=8, thread_name_prefix="hermes-lifecycle")
 _SECRET = secrets.token_bytes(32)
 _ACTIVE_PARENT_AGENT: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_subagent_lifecycle_parent", default=None)
@@ -289,10 +290,12 @@ class SubagentLifecycleService:
             if request.correlation_id and correlation_key in _REGISTRY.correlations:
                 raise SubagentLifecycleError("Duplicate correlation_id for this parent session.")
         # Lazy: delegate construction stays internal, plugins never import private delegation helpers.
-        from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides, DEFAULT_MAX_ITERATIONS
-        from agent.subagents.config import _load_config, _resolve_delegation_credentials
+        from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides
+        from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
         # Routing precedence: request.provider > delegation config > parent.
-        routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
+        routing_cfg = {"provider": request.provider} if request.provider is not None else _load_config()
+        if request.model:
+            routing_cfg = {**routing_cfg, "model": request.model}
         try:
             creds = _resolve_delegation_credentials(routing_cfg, parent)
         except ValueError as exc:
@@ -300,7 +303,7 @@ class SubagentLifecycleService:
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
-            model=request.model or creds["model"], max_iterations=DEFAULT_MAX_ITERATIONS,
+            model=creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
@@ -386,9 +389,10 @@ class SubagentLifecycleService:
 
     def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
         """Registry record for a well-formed, capability-verified handle owned by the active parent."""
-        handle = _coerce_handle(handle)
-        if not _handle_is_well_formed(handle):
+        coerced = _coerce_handle(handle)
+        if coerced is None or not _handle_is_well_formed(coerced):
             return None
+        handle = coerced
         expected = self._capability(handle.subagent_id, handle.parent_session_id, handle.created_at)
         if not hmac.compare_digest(handle.capability, expected):
             return None
@@ -417,6 +421,7 @@ class SubagentLifecycleService:
             record.started_at = record.updated_at = time.time()
         try:
             from agent.subagents.spawn import _run_child_lifecycle
+            from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
@@ -426,7 +431,9 @@ class SubagentLifecycleService:
             else:
                 state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
             fields: dict[str, Any] = dict(
-                summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
+                # The typed late steer rides after the clip, so the clip never cuts it off.
+                summary=with_missed_steer_note(_clip(raw.get("summary")), missed_steer_of(raw)),
+                error_message=_clip(raw.get("error") or None),
                 error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
                 usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
                 tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},
@@ -440,7 +447,9 @@ class SubagentLifecycleService:
         result = dataclasses.replace(result, result_hash=hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
         with _REGISTRY.lock:
             record.agent, record.result, record.state = None, result, result.terminal_state
-            record.completed_at = record.updated_at = result.completed_at
+            record.completed_at = result.completed_at
+            if result.completed_at is not None:
+                record.updated_at = result.completed_at
 
     @staticmethod
     def _capability(subagent_id: str, parent_session_id: Optional[str], created_at: float) -> str:
@@ -461,10 +470,16 @@ class SubagentLifecycleService:
         if not request.allowed_toolsets:
             return
         # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
-        from toolsets import validate_toolset
-        unknown = {name for name in request.allowed_toolsets if not validate_toolset(name)}
-        if unknown:
-            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(sorted(unknown))}.")
+        from agent.subagents.toolsets import plugin_list_error
+        from tools.toolsets import get_toolset_names, validate_toolset
         enabled = getattr(parent, "enabled_toolsets", None)
-        if enabled is not None and not set(request.allowed_toolsets).issubset(set(enabled)):
-            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions.")
+        if unknown := sorted({name for name in request.allowed_toolsets if not validate_toolset(name)}):
+            known = {*get_toolset_names(), *(enabled or ())}
+            hints = [f"{name} (did you mean '{close[0]}'?)" if (close := difflib.get_close_matches(name, known, 1)) else name
+                     for name in unknown]
+            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(hints)}. Nothing was started.")
+        if enabled is not None and (missing := sorted(set(request.allowed_toolsets) - set(enabled))):
+            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions: this session lacks "
+                                         f"{', '.join(missing)}. Nothing was started.")
+        if error := plugin_list_error(parent, list(request.allowed_toolsets)):
+            raise SubagentLifecycleError(error)

@@ -10,6 +10,7 @@
 import { atom, host, useValue } from '@hermes/plugin-sdk'
 
 import { botActivitySession, botHandle, botRosterKey, isActiveRosterBot } from './data'
+import { botUnreadConnection, botUnreadProfile } from './remote-roster'
 import type { RosterActivityFilter, RosterRow } from './types'
 
 // ── human-readable row helpers ───────────────────────────────────────────────
@@ -77,6 +78,61 @@ export const BOT_ROSTER_SEARCH_THRESHOLD = 8
  *  another conversation entirely. */
 export function botCanonicalSessionId(bot: null | RosterRow | undefined): null | string {
   return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null
+}
+
+/** Which chat a bot's row speaks for and where its state is read from (the Bots row, the sidebar card). */
+export function botChatPresentation(bot: RosterRow, available: boolean) {
+  // A missing answer isn't an empty Bot Chat. Only a confirmed null should
+  // show a draft, and a side session must never stand in for the remote chat.
+  const unknown = bot.remoteSource && (bot.retained || !available || bot.canonical_session === undefined)
+  const canonicalSessionId = botCanonicalSessionId(bot)
+  const connectionId = botUnreadConnection(bot)
+  const remoteStatus = unknown || bot.remoteTurn === 'unknown' ? 'idle' : bot.remoteTurn
+
+  return {
+    canonicalSessionId,
+    ownerMarker: connectionId && bot.canonical_session?.id
+      ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
+      : undefined,
+    previewSession: bot.canonical_session || (bot.remoteSource ? null : bot.last_session),
+    remoteStatus: remoteStatus ?? (bot.remoteSource && canonicalSessionId ? ('idle' as const) : undefined)
+  }
+}
+
+/** Match a bare or synthetic RosterRow (from Portal agent cards or Agent
+ *  Settings) against the live roster and merge its canonical_session,
+ *  last_session, and description while keeping the caller's explicit route
+ *  fields intact. Single resolver home shared by SimplifiedBotChatRow and
+ *  openRosterBot. */
+export function listedRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow | undefined {
+  const key = botRosterKey(bot)
+  const isLocal = !bot.connectionId || bot.connectionId === 'local'
+
+  return (
+    roster.find(row => botRosterKey(row) === key) ??
+    (isLocal
+      ? roster.find(
+          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === bot.name
+        )
+      : undefined)
+  )
+}
+
+/** `bot` with what the roster knows of it filled in. */
+export function hydrateRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow {
+  const matched = listedRosterBot(bot, roster)
+
+  if (!matched) {
+    return bot
+  }
+
+  return {
+    ...matched,
+    ...bot,
+    canonical_session: bot.canonical_session ?? matched.canonical_session,
+    description: bot.description ?? matched.description,
+    last_session: bot.last_session ?? matched.last_session
+  }
 }
 
 /** Worker liveness window: kanban/tool workers heartbeat last_activity_at

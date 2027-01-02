@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { CONFIG_SUBPAGES, configSubpageForField } from './config-subpages'
 import { SECTIONS } from './constants'
@@ -37,7 +39,7 @@ describe('settings subpage routing', () => {
       for (const page of pages) {
         expect(resolveSettingsSubpage(view, new URLSearchParams({ page: page.id }))).toBe(page.id)
 
-        for (const locale of Object.values(TRANSLATIONS)) {
+        for (const locale of Object.values(TEST_CATALOGS)) {
           expect(locale.settings.subpages[page.labelKey]).toBeTruthy()
         }
       }
@@ -53,7 +55,7 @@ describe('settings subpage routing', () => {
     try {
       expect(settingsSubpages('gateway')).toEqual([])
       expect(resolveSettingsSubpage('gateway', new URLSearchParams({ page: 'devices' }))).toBeUndefined()
-      expect(settingSearchTargets(TRANSLATIONS.en).filter(target => target.view === 'gateway')).toEqual([])
+      expect(settingSearchTargets(TEST_CATALOGS.en).filter(target => target.view === 'gateway')).toEqual([])
     } finally {
       window.document.documentElement.removeAttribute('data-hermes-desktop-host')
     }
@@ -63,7 +65,7 @@ describe('settings subpage routing', () => {
   })
 
   it('gives every settings group its own nav label in every locale', () => {
-    for (const locale of Object.values(TRANSLATIONS)) {
+    for (const locale of Object.values(TEST_CATALOGS)) {
       const nav: Record<string, string> = locale.settings.nav
 
       for (const view of Object.keys(OTHER_SUBPAGES)) {
@@ -107,10 +109,12 @@ describe('settings subpage routing', () => {
   })
 
   it('makes every manifest row a routed, translated palette hit on a real page', () => {
+    const manifestViews: SettingsView[] = [...views, 'system']
+
     for (const viewKey of Object.keys(SETTINGS_MANIFEST) as ManifestViewKey[]) {
       const view = manifestView(viewKey)
       const subpages = settingsSubpages(view).map(page => page.id)
-      expect(views).toContain(view)
+      expect(manifestViews).toContain(view)
 
       for (const [key, setting] of Object.entries(SETTINGS_MANIFEST[viewKey])) {
         const id = SETTING_IDS[viewKey][key as keyof (typeof SETTING_IDS)[typeof viewKey]]
@@ -125,8 +129,9 @@ describe('settings subpage routing', () => {
           ).toBe(setting.subpage)
         }
 
-        for (const locale of Object.values(TRANSLATIONS)) {
-          expect(setting.copy(locale).label).toBeTruthy()
+        for (const [code, locale] of Object.entries(TEST_CATALOGS)) {
+          expect(setting.copy(locale, false, code).label).toBeTruthy()
+          expect(setting.copy(locale, true, code).label).toBeTruthy()
         }
       }
     }
@@ -134,17 +139,59 @@ describe('settings subpage routing', () => {
     // Platform-gated rows aside, the whole manifest reaches the palette.
     const definitions = Object.values(SETTINGS_MANIFEST).flatMap(rows => Object.values(rows))
     const gated = definitions.filter(setting => 'available' in setting).length
-    const targets = settingSearchTargets(TRANSLATIONS.en)
+    const targets = settingSearchTargets(TEST_CATALOGS.en)
     expect(targets.length).toBeGreaterThanOrEqual(definitions.length - gated)
     expect(new Set(targets.map(target => target.id)).size).toBe(targets.length)
-    expect(targets.map(target => target.label)).toEqual(
-      expect.arrayContaining([
-        'In-App Tips',
-        'Guided Tours',
-        'Keep computer awake',
-        'Auto-archive stale chats',
-        TRANSLATIONS.en.settings.about.updates
-      ])
-    )
+  })
+
+  // The redesign has Spacing where classic has its session list density: one setting id, two rows.
+  describe('the density setting in search', () => {
+    const target = () => settingSearchTargets(TEST_CATALOGS.en).find(row => row.id === SETTING_IDS.appearance.sessionDensity)!
+
+    afterEach(() => $shellChoice.set(null))
+
+    it('is Spacing in the redesign', () => {
+      $shellChoice.set(true)
+
+      expect(target().label).toBe('Spacing')
+    })
+
+    it('is the session list density in classic, which a search for "spacing" does not find', () => {
+      $shellChoice.set(false)
+
+      expect(target().label).toBe(TEST_CATALOGS.en.settings.appearance.sessionDensityTitle)
+      expect([target().label, target().description, ...target().keywords].join(' ').toLowerCase()).not.toContain('spacing')
+    })
+  })
+
+  // Two controls act only through the native app's bridge.
+  describe('the native-only controls in search', () => {
+    const NATIVE_ONLY = ['Keep computer awake', 'Disable F12 DevTools']
+    const labels = () => settingSearchTargets(TEST_CATALOGS.en).map(target => target.label)
+    const bridge = window.hermesDesktop
+
+    afterEach(() => {
+      window.hermesDesktop = bridge
+      $shellChoice.set(null)
+    })
+
+    it('are offered where the app can act on them', () => {
+      window.hermesDesktop = { ...bridge, setDisableF12: () => undefined, setKeepAwake: () => undefined } as never
+      $shellChoice.set(true)
+
+      expect(labels()).toEqual(expect.arrayContaining(NATIVE_ONLY))
+    })
+
+    it('are left out of the redesigned Webapp, whose bridge has neither', () => {
+      $shellChoice.set(true)
+
+      expect(labels().filter(label => NATIVE_ONLY.includes(label))).toEqual([])
+    })
+
+    it('stay in classic on either host', () => {
+      $shellChoice.set(false)
+
+      expect(labels()).toEqual(expect.arrayContaining(NATIVE_ONLY))
+    })
   })
 })

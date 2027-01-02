@@ -304,7 +304,7 @@ def test_wrapup_skips_already_persisted_tool_row():
     """An already-flushed tool row is append-only; mutating it would diverge the
     replayed transcript from the live wire bytes and break the prompt cache (same
     contract as _maybe_inject_iteration_budget_warning)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.conversation_loop import _maybe_inject_run_budget_wrapup
 
     agent = _StubAgent(budget=900, started=time.time() - 800)

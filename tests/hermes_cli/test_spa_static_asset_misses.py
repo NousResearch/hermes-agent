@@ -28,7 +28,7 @@ def _spa(monkeypatch, dist: Path, *, surface) -> TestClient:
 
 
 def _login_font_urls() -> list[str]:
-    """The fonts the dashboard ships under ``web/public`` (Mondwest and the terminal face). The
+    """The fonts the dashboard ships under ``web/public`` (the terminal face). The
     sign-in page itself loads Oswald and Mona Sans from Google Fonts and names none of them."""
     from hermes_cli.dashboard_auth.login_page import render_login_html
 
@@ -52,9 +52,9 @@ def test_the_sign_in_page_fonts_load_as_fonts(monkeypatch, tmp_path, surface):
 
 def test_a_font_in_the_served_bundle_wins(monkeypatch, tmp_path):
     (tmp_path / "fonts").mkdir()
-    (tmp_path / "fonts" / "Mondwest-Regular.woff2").write_bytes(b"bundle copy")
+    (tmp_path / "fonts" / "Bundled-Regular.woff2").write_bytes(b"bundle copy")
 
-    response = _spa(monkeypatch, tmp_path, surface="webapp").get("/fonts/Mondwest-Regular.woff2")
+    response = _spa(monkeypatch, tmp_path, surface="webapp").get("/fonts/Bundled-Regular.woff2")
 
     assert response.status_code == 200
     assert response.content == b"bundle copy"

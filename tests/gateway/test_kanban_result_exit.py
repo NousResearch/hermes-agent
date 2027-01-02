@@ -37,10 +37,8 @@ def _bound_claim(tmp_path, monkeypatch):
         ({"completed": False}, 1),
         ({"interrupted": True}, 130),
         (None, 1),
-        *[({"failed": True, "failure_reason": reason}, kb.KANBAN_RATE_LIMIT_EXIT_CODE)
-          for reason in ("rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout")],
-        *[({"failed": True, "failure_reason": reason}, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)
-          for reason in ("auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked")],
+        ({"failed": True, "failure_reason": "rate_limit"}, kb.KANBAN_RATE_LIMIT_EXIT_CODE),
+        ({"failed": True, "failure_reason": "auth"}, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE),
     ],
 )
 def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result, expected):

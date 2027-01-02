@@ -145,6 +145,27 @@ class TestCredentialStoreReads:
         assert redact_terminal_output(rc, "cat ~/.bashrc", force=True) == rc
 
 
+    @pytest.mark.parametrize("line, leak", [
+        ("machine example.com login bob password open\\ sesame\n", "sesame"),
+        ('machine h login bob password "open\\"sesame tail"\n', 'sesame tail"'),
+        ("machine h login bob password open\\\n", "open"),  # a lone trailing backslash stays in the token
+    ])
+    def test_netrc_backslash_escaped_values_are_masked_whole(self, line, leak):
+        # #157366: ``\ `` escapes a space inside a bare value and ``\"`` a quote inside a quoted
+        # value; the escaped character and everything after it belong to the same secret.
+        assert _is_secret_file_arg("~/.netrc")
+        for out in (redact_sensitive_text(line, force=True, file_read=True, secret_file=True),
+                    redact_terminal_output(line, "cat ~/.netrc", force=True)):
+            assert leak not in out
+
+
+def test_netrc_mask_stops_at_the_end_of_the_password_token():
+    # #157366 control: the escape branches never extend a plain password into the tokens after it.
+    line, head = "machine example.com login bob password hunter2weak port x\n", "machine example.com login bob password "
+    assert redact_sensitive_text(line, force=True, file_read=True, secret_file=True) == f"{head}«redacted-secret» port x\n"
+    assert redact_terminal_output(line, "cat ~/.netrc", force=True) == f"{head}*** port x\n"
+
+
 def test_ini_pass_is_linear_on_a_long_keyword_line():
     # A secret word repeated with no ``=``: the INI key run backtracked O(n^2) (12s at 80k chars).
     # A subprocess with a hard timeout, because an in-process regex cannot be interrupted.

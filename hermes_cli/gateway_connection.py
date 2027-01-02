@@ -11,13 +11,17 @@ the loop thread itself is a deadlock and raises.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import queue
 import threading
 import time
+from concurrent.futures import CancelledError
+from functools import partial
 
-from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
-                                       GatewayClientError, GatewayRPCError)
+from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
+                                       CLI_IDENTITY, GatewayClientError, GatewayRPCError, cli_reply_surface)
+from hermes_cli import prompt_suggestion
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,22 @@ RESUME_GONE = RESUME_REFUSALS | {"profile_mismatch"}
 # (``rebind_launch_key``: keyless or non-local, another key held, another fingerprint), or the viewer
 # lacks the ``session:control`` a rebind needs but may still read. Any other refusal is the resume's.
 _KEY_NOT_TAKEN = frozenset({"admission_conflict", "permission_denied"})
+# Pending rows a session's state keeps after the owner stops listing them (a turn's frames are read later).
+_REMEMBERED_ROWS = 256
+# Uploads an owner also queues for a later plain submit unless the socket carrying them declared, with
+# ``runtime.describe``, that its submits name their attachments (``gateway/session_images.py``).
+_UPLOADS = frozenset({"image.attach_bytes", "media.attach_bytes"})
+# What a person types in the CLI goes out as one of these.
+_TYPED = frozenset({"prompt.submit", "prompt.replace_queued", "session.steer", "session.redirect"})
+_DESCRIBE_BUDGET = 10
+
+
+class UploadNotDeclared(GatewayClientError):
+    """An upload refused before it was sent: its socket could not declare explicit attachments."""
+
+    def __init__(self, reason):
+        super().__init__(f"The gateway could not confirm it is ready for attachments ({reason}); nothing was "
+                         "sent. Send the message with its attachments again.")
 
 
 class CallStopped(GatewayClientError):
@@ -123,6 +143,10 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
+        # The next-prompt suggestion's track (``hermes_cli.prompt_suggestion``), advanced here on the loop
+        # thread so it sees every turn frame whichever consumer reads it; listeners repaint the composer.
+        self.prompt_suggestion = prompt_suggestion.EMPTY_PROMPT_SUGGESTION
+        self.suggestion_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
         self.admitted_turn: dict | None = None
         # The owner's pending admissions as last published (snapshot or ``session.info``), and the
@@ -143,6 +167,12 @@ class SessionState:
         self.queued_at: dict = {}
         self.recovered_seq = 0
         self.missed: set = set()
+        # Turns another surface sent into this session (Desktop, the TUI, another terminal), painted in
+        # this scrollback as they run (``gateway_tools_notify.viewer_turn_event``): the submission ids this
+        # viewer sent, each published pending row by admission id, and the foreign turns now running.
+        self.own_inputs: dict = {}  # an ordered set, bounded like ``admission_rows`` (``mark_own``)
+        self.admission_rows: dict = {}
+        self.viewer_turns: dict = {}
         # ``session.replay_gap``s seen, and how many a re-attach covered: the owner retired this viewer's
         # subscription on overflow, so its frames stop until ``GatewayConnection.reattach``.
         self.gaps = self.attached_gaps = 0
@@ -162,8 +192,28 @@ class SessionState:
         if isinstance(snapshot.get("pending"), list):
             self.pending = list(snapshot["pending"])
             self.pending_seq += 1  # a (re)attach replays no frames: the idle tick checks this viewer's /queue rows
+            self._remember_rows(self.pending)
         if self.info.get("title"):
             self.title = self.info["title"]
+        # Snapshot recovery replaces the stream without replaying missed turns; drop any older ghost.
+        if prompt_suggestion.reset(self):
+            for listener in list(self.suggestion_listeners):
+                listener()
+
+    def mark_own(self, submission_id):
+        """Record a submission this viewer sends, before it is sent: its turn is never another surface's."""
+        self.own_inputs[submission_id] = None
+        while len(self.own_inputs) > _REMEMBERED_ROWS:
+            self.own_inputs.pop(next(iter(self.own_inputs)))
+
+    def _remember_rows(self, rows):
+        """Keep each pending row past its publication: the owner drops a row from the list once it
+        settles, often before this viewer's consumer reads the turn's frames (bounded, oldest first)."""
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("admission_id"), str):
+                self.admission_rows[row["admission_id"]] = row  # the latest: a queued row's text can be replaced
+        while len(self.admission_rows) > _REMEMBERED_ROWS:
+            self.admission_rows.pop(next(iter(self.admission_rows)))
 
     def runs_route(self, model, provider=""):
         """Whether the session runs ``model`` (and ``provider``, when both sides name one)."""
@@ -177,6 +227,7 @@ class SessionState:
             if isinstance(payload.get("pending"), list):
                 self.pending = list(payload["pending"])
                 self.pending_seq += 1
+                self._remember_rows(self.pending)
             if payload.get("title"):
                 self.title = payload["title"]
         elif kind == "todo.updated" and isinstance(payload, dict):
@@ -192,6 +243,10 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
+        if kind in prompt_suggestion.FRAMES and prompt_suggestion.advance(self, kind, payload) \
+                and kind == "prompt.suggestion":
+            for listener in list(self.suggestion_listeners):
+                listener()
 
     def apply_usage(self, usage):
         """One session-cumulative usage dict (``session.usage`` payload or ``session.stats`` result)."""
@@ -213,10 +268,13 @@ class GatewayConnection:
         self._connect = connect
         self.events: queue.Queue = queue.Queue()
         self.states: dict[str, SessionState] = {}
+        self.provider_auth_listeners: list = []
         self.client = None
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
         self._live = None
+        self._declared_epoch = None  # the socket life whose owner heard ``runtime.describe``
+        self._named_epoch = None  # the socket life whose owner heard ``CLI_IDENTITY``
         self.loop = None
         self._thread = None
         self._ready = threading.Event()
@@ -228,6 +286,8 @@ class GatewayConnection:
         # dial again. Each connect bumps ``epoch``, and its loss is tagged with it (``lost_before``).
         self._detached = False
         self.epoch = 0
+        # Bumped by each ``skills.changed`` broadcast: a skill list read before it is read again.
+        self.skills_rev = 0
         # /bg and /btw answers by task id (hermes_cli/gateway_side.py); created by whichever of the
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
@@ -317,7 +377,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         try:
             async with connect() as client:
                 if self.epoch:
@@ -393,7 +453,20 @@ class GatewayConnection:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
+            if await self._decline_window_request(client, frame):
+                continue
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    for listener in list(self.provider_auth_listeners):
+                        try:
+                            listener(payload)
+                        except Exception:
+                            logger.debug("provider auth listener failed", exc_info=True)
+                continue
             if isinstance(params, dict):
+                if params.get("type") == "skills.changed":
+                    self.skills_rev += 1
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:
@@ -401,6 +474,23 @@ class GatewayConnection:
                     except Exception:  # pragma: no cover - a cache update must never stop the pump
                         logger.debug("session state update failed", exc_info=True)
             self.events.put(frame)
+
+    async def _decline_window_request(self, client, frame) -> bool:
+        """Answer at once a server request no terminal can (a preview read, a plugin's desktop half):
+        method-not-found, so the gateway passes it to a window or tells the agent none answered. On the
+        pump, so an idle prompt declines too; the prompts the CLI does answer stay queued for its turn."""
+        if not (isinstance(frame, dict) and isinstance(frame.get("method"), str) and "id" in frame):
+            return False
+        from hermes_cli.gateway_agent import terminal_answers
+        if terminal_answers(frame["method"]):
+            return False
+        reply = {"jsonrpc": "2.0", "id": frame["id"],
+                 "error": {"code": -32601, "message": f"a terminal does not answer {frame['method']}"}}
+        try:
+            await client.websocket.send(json.dumps(reply))
+        except Exception as exc:  # health: allow BLE001 -- the gateway's own wait bounds a lost decline
+            logger.debug("declining %s failed: %s", frame["method"], exc)
+        return True
 
     def _take_side(self, params):
         from hermes_cli.gateway_side import SIDE_EVENTS
@@ -454,14 +544,16 @@ class GatewayConnection:
         self.closed = True
 
     # -- requests ----------------------------------------------------------------------------
-    def reply(self, request_id, result):
+    def reply(self, request_id, result=None, *, error=None):
         """Answer one of the gateway's server→client requests (the ``sudo`` prompt): a JSON-RPC
-        response frame with the request's own id. Never raises; a lost reply times out gateway-side."""
+        response frame with the request's own id, carrying ``error`` (the request went unanswered)
+        instead of ``result`` when given. Never raises; a lost reply times out gateway-side."""
         import json
         client, loop = self.client, self.loop
         if client is None or loop is None:
             return False
-        frame = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
+        frame = json.dumps({"jsonrpc": "2.0", "id": request_id,
+                            **({"error": error} if error is not None else {"result": result})})
         try:
             asyncio.run_coroutine_threadsafe(client.websocket.send(frame), loop).result(10)
         except Exception as exc:  # health: allow BLE001 -- the gateway's own wait bounds a lost answer
@@ -490,7 +582,40 @@ class GatewayConnection:
         if live is None or loop is None:
             raise GatewayClientError(NOT_SENT)
         client, epoch = live
+        if method in _UPLOADS and self._declared_epoch != epoch:
+            self._declare_explicit_attachments(client, loop, epoch)
+            if self._live is not live:  # that socket died after declaring: never upload elsewhere
+                raise UploadNotDeclared("connection lost")
+        if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
+            params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
+            if getattr(client, "observe_computer_supported", False) is not True:
+                params.pop("observe_computer", None)  # older or remote owner: remain manual
+            if getattr(client, "automatic_turns_supported", False) is not True:
+                params.pop("automatic", None)
+        if (method in _TYPED and self._named_epoch != epoch and not (params.get("finite") or params.get("automatic"))
+                and getattr(client, "automatic_turns_supported", False) is True):
+            # Once per socket, ahead of the first input typed on it; the answer is not awaited. An owner
+            # that cannot tell a /goal or /loop prompt from a typed one is not told: it would name both.
+            self._named_epoch = epoch
+            asyncio.run_coroutine_threadsafe(client.rpc("client.capabilities", client=CLI_IDENTITY), loop)
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
+
+    def _declare_explicit_attachments(self, client, loop, epoch):
+        """``runtime.describe`` on the socket the upload is about to use, once per socket life, so that
+        owner never queues the upload for a later plain submit (a turn abandoned after staging would hand
+        it to the next text-only prompt). Only an owner without the verb keeps its legacy queue; any other
+        failure raises :class:`UploadNotDeclared` and the upload is not sent (the next one asks again)."""
+        try:
+            asyncio.run_coroutine_threadsafe(client.rpc("runtime.describe", _timeout=_DESCRIBE_BUDGET),
+                                             loop).result(_DESCRIBE_BUDGET + 5)
+        except GatewayRPCError as exc:
+            if not exc.unknown_method:
+                raise UploadNotDeclared(str(exc)) from exc
+        except (GatewayClientError, CancelledError) as exc:
+            raise UploadNotDeclared("connection lost") from exc
+        except TimeoutError as exc:
+            raise UploadNotDeclared("no answer") from exc
+        self._declared_epoch = epoch
 
     def call_until(self, method, wake, **params):
         """``call`` with no answer deadline, for a verb that lasts as long as the work it runs (a plugin
@@ -534,7 +659,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         task = asyncio.current_task()
         stop = asyncio.ensure_future(asyncio.to_thread(wake.wait))
         stop.add_done_callback(lambda _stop: answer.done() or task.cancel())
@@ -569,4 +694,5 @@ class GatewayConnection:
             return future.result(max(deadline - time.monotonic(), 0)), epoch
         except TimeoutError as exc:
             future.cancel()
-            raise GatewayClientError(f"Gateway did not answer {method}") from exc
+            logger.warning("gateway did not answer %s in time (%.0fs budget)", method, budget)
+            raise GatewayClientError(NO_ANSWER) from exc

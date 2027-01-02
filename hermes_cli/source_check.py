@@ -51,6 +51,7 @@ def source_git_env() -> dict[str, str]:
                 "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(key, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LANGUAGE"] = "C"  # callers match git's stderr by English phrases
     env.update(NO_LAZY_FETCH_ENV)
     return env
 
@@ -157,10 +158,15 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     A token GitHub rejects drops this request to anonymous rather than failing the
     check on a stale credential: 401, or a 403 that is not a spent rate limit (a
     suspended or restricted account's token, still printed by ``gh auth token``, #134335).
+    A token that cannot form a header at all is not sent.
     """
     from hermes_cli.github_api import github_token
 
     token = github_token()
+    if token is not None and not _sendable_token(token):
+        # http.client would refuse the header with a ValueError that quotes it (#138444).
+        logger.debug("The configured token cannot be sent as a header; requesting anonymously")
+        token = None
     try:
         return _request_with(url, accept, token)
     except urllib.error.HTTPError as exc:
@@ -174,6 +180,11 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     except urllib.error.HTTPError as exc:
         exc.hermes_authenticated = False
         raise
+
+
+def _sendable_token(token: str) -> bool:
+    """True when *token* can travel as a Bearer header: printable ASCII, no whitespace."""
+    return token.isascii() and token.isprintable() and not any(ch.isspace() for ch in token)
 
 
 def _request_with(url: str, accept: str, token: str | None) -> str:
@@ -525,9 +536,11 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
         result.update(channel=channel, targetSha=target, updateAvailable=co.head != target,
                       behind=0 if co.head == target else UPDATE_AVAILABLE_NO_COUNT,
                       sourceVersion=source_target.version, buildId=source_target.build_id)
-        # Forward-only pins the target to this checkout's own HEAD, newer than the release.
-        # Always present: Desktop names the release only on an explicit False.
-        result["aheadOfRelease"] = bool(getattr(source_target, "ahead", False))
+        # Forward-only pins the target to this checkout's own HEAD, newer than the release or of an
+        # unknown relation to it. Always present: Desktop names the release only on an explicit
+        # False and calls the checkout ahead only on True; a pin nobody proved is None.
+        proven = bool(getattr(source_target, "ahead_proven", False))
+        result["aheadOfRelease"] = (proven or None) if getattr(source_target, "ahead", False) else False
         # A release HEAD already contains moves the checkout back: Desktop names it a rollback,
         # not a new update. Local ancestry only; an unknown relation stays an update.
         result["rollback"] = bool(co.head and co.head != target and _commit_is_local(co, target) and _git_ok(
@@ -630,22 +643,37 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     """
     from hermes_cli.config import get_project_root, require_readable_config_before_write
     from hermes_cli.steward import read_install_stamp
-    from hermes_cli.update_channel import channel_record, install_id, resolve_update_channel, rides_default_channel
+    from hermes_cli.update_channel import (
+        channel_config_path,
+        channel_record,
+        install_id,
+        read_channel_config,
+        resolve_update_channel,
+        rides_default_channel,
+    )
     from hermes_cli.release_channels import validate_name
 
     embedded = (os.environ.get("HERMES_REVISION") or None) if install_root is None else None
     root = Path(install_root if install_root is not None else get_project_root()).resolve()
-    home = Path(home if home is not None else get_hermes_home()).resolve()
+    raw_home = Path(home if home is not None else get_hermes_home())
+    root_cfg_path = channel_config_path(raw_home)
+    home = raw_home.resolve()
     result = {"supported": False, "hermesRoot": str(root), "behind": None, "commits": []}
     unsupported = _unsupported_reason(read_install_stamp(root), root,
                                       explicit_root=install_root is not None, embedded=embedded)
     if unsupported:
         return {**result, **unsupported}
-    config = require_readable_config_before_write(home / "config.yaml")
-    if passive and (config.get("updates") or {}).get("check") is False:
-        return {**result, "reason": "disabled"}
-    channel = resolve_update_channel(config, root) if channel is None else validate_name(channel)
-    forward_only = rides_default_channel(channel_record(config, root), channel, root)
+    profile_config: dict | None = None
+    if passive:
+        profile_config = require_readable_config_before_write(home / "config.yaml")
+        if (profile_config.get("updates") or {}).get("check") is False:
+            return {**result, "reason": "disabled"}
+    if profile_config is not None and home == root_cfg_path.parent.resolve():
+        channel_config = profile_config
+    else:
+        channel_config = read_channel_config(raw_home)
+    channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
+    forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
     co = _read_checkout(root, _installed_git(git), embedded)
     desktop_config = _read_json(branch_config_path) if branch_config_path else None
     configured_branch = _configured_branch(desktop_config)
@@ -656,7 +684,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     else:
         result["branch"] = selected_branch
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
-                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 3,
+                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
                 "forwardOnly": forward_only}
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()
@@ -686,7 +714,33 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     return result
 
 
+def _load_home_dotenv(home: Path) -> None:
+    """Load *home*'s ``.env`` into this probe process before the credential ladder reads it.
+
+    This entry point is the Desktop's update probe: a bare interpreter that never imports
+    ``hermes_cli.main`` (whose import loads the dotenv) and inherits the Electron
+    environment, which carries no ``GITHUB_TOKEN``. Without the load the check ran on the
+    anonymous 60/hour quota and failed with 403s while the token sat in ``.env`` (#139087).
+    A load that fails keeps the anonymous check: the probe must still report a status.
+    External secret sources stay off: a slow password-manager helper must not stall a
+    background update check that only needs the home ``.env``.
+    """
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    try:
+        load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+    except Exception:
+        logger.debug("home dotenv unavailable to the update probe", exc_info=True)
+
+
 def main() -> None:
+    # Desktop runs this by path when the install has no launcher, so no entry point applied
+    # hermes_bootstrap's switch: without it, Windows looks for the bare ``git`` in the checkout
+    # before PATH. Set only the switch; the bootstrap's launch work does not belong in a passive check.
+    from hermes_platform.host.facts import os_family
+
+    if os_family() == "win32":
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     import argparse
     import contextlib
     import sys
@@ -704,11 +758,12 @@ def main() -> None:
                         help="Persist this install's channel (the Desktop selector), then report as usual.")
     args = parser.parse_args()
     with contextlib.redirect_stdout(sys.stderr):
+        _load_home_dotenv(args.home)
         if args.set_channel:
             from hermes_constants import set_hermes_home_override
             from hermes_cli.update_channel import set_install_channel
 
-            # The record belongs in the --home profile's config.yaml, as the check reads it.
+            # The record belongs in the root config.yaml of --home's Hermes root, as the check reads it.
             set_hermes_home_override(args.home)
             set_install_channel(args.set_channel, args.install_root)
             args.force = True

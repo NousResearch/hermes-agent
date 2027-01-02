@@ -129,12 +129,16 @@ def catalog_rows(
 
 
 def api_key_setup_schema(
-    name: str, badge: str, tag: str, *, key: str, prompt: str, url: str
+    name: str, badge: str, tag: str, *, key: str, prompt: str, url: str, aliases: Iterable[str] = ()
 ) -> dict[str, Any]:
-    """``get_setup_schema()`` dict for a provider authenticated by one env var."""
-    return {
-        "name": name, "badge": badge, "tag": tag, "env_vars": [{"key": key, "prompt": prompt, "url": url}],
-    }
+    """``get_setup_schema()`` dict for a provider authenticated by one env var.
+
+    ``aliases`` are the other env names runtime accepts for the same credential (Meta reads
+    ``MODEL_API_KEY`` / ``META_API_KEY`` / ``META_MODEL_API_KEY``); readiness checks them all."""
+    entry: dict[str, Any] = {"key": key, "prompt": prompt, "url": url}
+    if aliases:
+        entry["aliases"] = list(aliases)
+    return {"name": name, "badge": badge, "tag": tag, "env_vars": [entry]}
 
 
 class StaticImageGenProvider(ImageGenProvider):

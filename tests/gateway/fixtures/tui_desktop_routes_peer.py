@@ -277,6 +277,25 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     assert retried.get('result', {}).get('targets', [{}])[0].get('state') == 'initiated', retried
     assert seen == {'names': ['linear'], 'key': authority.sessions[sid].route, 'platform': 'local'}, seen
 
+    # A client on another machine gets its own link: made under the session's own context, with its listener or
+    # the address this socket was opened at, as the Connections page's sign-in returns there.
+    from types import SimpleNamespace
+    from tools.connectors import mcp
+
+    def signed(op, name, *, client_redirect_uri, public_base):
+        from gateway.session_context import get_session_env
+        seen.update(name=name, client=client_redirect_uri, public=public_base, key=get_session_env('HERMES_SESSION_KEY'))
+        return SimpleNamespace(auth_url='https://idp.example/authorize', flow=SimpleNamespace(flow_id='flow-1'))
+
+    mcp.sign_in = signed
+    loopback, opened_at = 'http://127.0.0.1:4100/callback', f'http://{ws.request.headers["Host"]}'
+    ask = {'owner': owner, 'op_id': operation.op_id, 'name': 'linear'}
+    for extra, expected in (({'client_redirect_uri': loopback}, (loopback, None)), ({}, (None, opened_at))):
+        seen.clear()
+        reply = await rpc(ws, 'connection.sign_in', **ask, **extra)
+        assert reply.get('result') == {'connect_url': 'https://idp.example/authorize', 'flow_id': 'flow-1'}, reply
+        assert seen == {'name': 'linear', 'client': expected[0], 'public': expected[1], 'key': authority.sessions[sid].route}
+
     def auth_failure(op, names):
         raise GatewayAuthError('expired', code='invalid_token', status=401)
 
@@ -291,8 +310,16 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     failed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
     assert failed['error']['code'] == 5034 and failed['error']['data']['reason'] == 'CONNECTOR_REQUEST_FAILED', failed
     connectors.connectors_available = lambda *a, **k: False
-    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(operation)
+        hosted_op = ConnectionOperation([Target('gmail', 'connector', 'connect')], session_key=authority.sessions[sid].route)
+        live.open(hosted_op)
+    hosted_op.transition('gmail', TargetState.failed, Actor.backend_watcher)
+    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['gmail'], reconnect=True)
     assert gated['error']['code'] == 4031 and gated['error']['data']['reason'] == 'CONNECTORS_UNAVAILABLE', gated
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(hosted_op)
+        live.open(operation)
     connectors.connectors_available = lambda *a, **k: True
     # A session whose tools leave out manage_connections cannot re-run a target, even with connectors on.
     toolless = (await rpc(ws, 'session.create', request_id='routes-toolless', source='gui', toolsets=[],

@@ -127,3 +127,35 @@ def test_a_real_sibling_write_lock_never_drops_the_subagent_retag(tmp_path, monk
     finally:
         raw.close()
     assert json.loads(model_config).get("_delegate_from") == "parent"
+
+
+def test_without_fts5_a_sibling_write_lock_defers_the_retag_instead_of_failing_the_open(tmp_path, monkeypatch):
+    """Without FTS5 the version never advances, so the v33 re-tag reruns on every open: a sibling
+    holding the write lock past the open's patience must only defer it, never fail the open."""
+    path = tmp_path / "state.db"
+    holder = StoreHolder(db_path=path)
+    create_session(holder, "parent", source="cli")
+    create_session(holder, "child", source="subagent")
+    holder._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET parent_session_id = 'parent', model_config = '{}' WHERE id = 'child'"))
+    holder._execute_write(lambda conn: conn.execute("UPDATE schema_version SET version = 32"))
+    holder.close()
+    monkeypatch.setattr(_schema, "_sqlite_supports_fts5", lambda holder, cursor: False)
+    monkeypatch.setattr(StoreHolder, "_WRITE_PATIENCE_S", 0.5)
+
+    sibling = sqlite3.connect(str(path), isolation_level=None)
+    sibling.execute("BEGIN IMMEDIATE")
+    try:
+        StoreHolder(db_path=path).close()
+    finally:
+        sibling.execute("COMMIT")
+        sibling.close()
+    assert _schema_version(path) == 32
+
+    StoreHolder(db_path=path).close()
+    raw = sqlite3.connect(str(path))
+    try:
+        model_config = raw.execute("SELECT model_config FROM sessions WHERE id = 'child'").fetchone()[0]
+    finally:
+        raw.close()
+    assert json.loads(model_config).get("_delegate_from") == "parent", "the deferred re-tag never ran"

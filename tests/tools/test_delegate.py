@@ -82,7 +82,7 @@ class TestStripBlockedTools(unittest.TestCase):
         must instead pass exact one-tool deny toolsets to AIAgent, where
         model_tools applies them after resolving the composite.
         """
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent()
         parent.enabled_toolsets = ["hermes-cli"]
@@ -116,7 +116,7 @@ class TestStripBlockedTools(unittest.TestCase):
         # execute_code for programmatic tool calling (Teknium, Jul 2026).
         self.assertNotIn("code_execution", disabled)
 
-        definitions = model_tools.get_tool_definitions(
+        definitions = tool_schemas.get_tool_definitions(
             enabled_toolsets=kwargs["enabled_toolsets"],
             disabled_toolsets=disabled,
             quiet_mode=True,
@@ -127,7 +127,7 @@ class TestStripBlockedTools(unittest.TestCase):
         self.assertTrue(DELEGATE_BLOCKED_TOOLS.isdisjoint(names))
 
     def test_orchestrator_composite_regains_only_delegate_task(self):
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent()
         parent.enabled_toolsets = ["hermes-cli"]
@@ -154,7 +154,7 @@ class TestStripBlockedTools(unittest.TestCase):
         _, kwargs = MockAgent.call_args
         disabled = kwargs["disabled_toolsets"]
         self.assertNotIn("delegation", disabled)
-        definitions = model_tools.get_tool_definitions(
+        definitions = tool_schemas.get_tool_definitions(
             enabled_toolsets=kwargs["enabled_toolsets"],
             disabled_toolsets=disabled,
             quiet_mode=True,
@@ -390,11 +390,11 @@ class TestToolNamePreservation(unittest.TestCase):
         """The process-global _last_resolved_tool_names must be restored
         after a subagent completes so the parent's execute_code sandbox
         generates correct imports."""
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent(depth=0)
         original_tools = ["terminal", "read_file", "web_search", "execute_code", "delegate_task"]
-        model_tools._last_resolved_tool_names = list(original_tools)
+        tool_schemas._last_resolved_tool_names = list(original_tools)
 
         with patch("run_agent.AIAgent") as MockAgent:
             mock_child = MagicMock()
@@ -405,7 +405,7 @@ class TestToolNamePreservation(unittest.TestCase):
 
             delegate_task(goal="Test tool preservation", parent_agent=parent)
 
-        self.assertEqual(model_tools._last_resolved_tool_names, original_tools)
+        self.assertEqual(tool_schemas._last_resolved_tool_names, original_tools)
 
 
 
@@ -975,7 +975,7 @@ class TestDelegationCredentialResolution(unittest.TestCase):
         self.assertEqual(creds["api_key"], "crof-key-abc")
         # Verify resolve_runtime_provider was called with the configured name
         mock_resolve.assert_called_once_with(
-            requested="crof.ai", target_model="deepseek-v4-pro-CEER"
+            requested="crof.ai", target_model="deepseek-v4-pro-CEER", explicit_api_key=None, explicit_base_url=None
         )
 
 class TestDelegationProviderIntegration(unittest.TestCase):
@@ -1656,17 +1656,17 @@ class TestOrchestratorRoleSchema(unittest.TestCase):
             if role_arg is not _SENTINEL:
                 kwargs["role"] = role_arg
             delegate_task(**kwargs)
-            return mock_child
+            return MockAgent.call_args.kwargs["child_identity"]  # bound at construction
 
     def test_role_is_depth_derived_not_caller_declared(self):
         """With max_spawn_depth=2 (mocked), a depth-1 child has depth budget
         left, so it becomes an orchestrator automatically — no role arg
         needed, and a passed legacy role arg is ignored either way."""
-        child = self._run_with_mock_child(_SENTINEL)
-        self.assertEqual(child._delegate_role, "orchestrator")
+        identity = self._run_with_mock_child(_SENTINEL)
+        self.assertEqual((identity.role, identity.depth), ("orchestrator", 1))
         # Legacy explicit role='leaf' does not override the depth derivation.
-        child = self._run_with_mock_child("leaf")
-        self.assertEqual(child._delegate_role, "orchestrator")
+        identity = self._run_with_mock_child("leaf")
+        self.assertEqual(identity.role, "orchestrator")
 
 
     def test_schema_omits_acp_transport_fields(self):
@@ -1728,7 +1728,7 @@ class TestOrchestratorRoleBehavior(unittest.TestCase):
             delegate_task(goal="test", role="orchestrator", parent_agent=parent)
             kwargs = MockAgent.call_args[1]
             self.assertIn("delegation", kwargs["enabled_toolsets"])
-            self.assertEqual(mock_child._delegate_role, "orchestrator")
+            self.assertEqual(kwargs["child_identity"].role, "orchestrator")
 
     @patch("agent.subagents.routes._resolve_delegation_credentials")
     @patch("agent.subagents.config._load_config",
@@ -1750,7 +1750,7 @@ class TestOrchestratorRoleBehavior(unittest.TestCase):
             delegate_task(goal="test", role="orchestrator", parent_agent=parent)
             kwargs = MockAgent.call_args[1]
             self.assertNotIn("delegation", kwargs["enabled_toolsets"])
-            self.assertEqual(mock_child._delegate_role, "leaf")
+            self.assertEqual(kwargs["child_identity"].role, "leaf")
 
 
     # ── Role-aware system prompt ────────────────────────────────────────

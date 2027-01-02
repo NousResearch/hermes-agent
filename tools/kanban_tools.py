@@ -17,8 +17,12 @@ from typing import Any, Callable, Optional
 
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
+from agent.runtime_cwd import process_cwd
 from hermes_cli.goals import judge_goal
+from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
+from utils.url_safety import create_ssrf_safe_client, is_safe_url
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
@@ -49,7 +53,7 @@ def _profile_has_kanban_toolset() -> bool:
             return False
         # Offer-time skill discovery has no platform selection. A saved opt-in
         # makes the playbook relevant; actual schemas still use the scope above.
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         platforms = config.get("platform_toolsets") or {}
         return any(
@@ -158,7 +162,8 @@ def _kanban_handler(tool_name: str) -> Callable:
         def wrapper(args: dict, **kw) -> str:
             try:
                 # Reject typos before a handoff can succeed without its artifacts.
-                properties = registry.get_schema(tool_name)["parameters"]["properties"]
+                schema = registry.get_schema(tool_name)
+                properties = schema["parameters"]["properties"] if schema is not None else {}
                 allowed = set(properties) | _UNDECLARED_ARGS.get(tool_name, frozenset())
                 unknown = sorted(set(args) - allowed)
                 _check(not unknown,
@@ -408,6 +413,12 @@ def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
     return metadata
 
 
+def _caller_cwd(kw: dict) -> str:
+    """Folder the calling session stands in: where its terminal's last ``cd`` left it, else its
+    configured or process directory (the same order the file tools resolve a relative path in)."""
+    return _authoritative_workspace_root(kw.get("task_id") or "default") or process_cwd()
+
+
 def _require_text(args: dict, name: str, message: Optional[str] = None) -> Any:
     """``args[name]``; rejects when missing or blank."""
     value = args.get(name)
@@ -424,6 +435,7 @@ def _parse_bool_arg(args: dict, name: str) -> bool:
         return bool(value)
     parsed = _BOOL_WORDS.get(str(value).strip().lower())
     _check(parsed is not None, f"{name} must be a boolean or 'true'/'false'")
+    assert parsed is not None
     return parsed
 
 
@@ -554,13 +566,22 @@ _auto_heartbeat_last_attempt: float = 0.0
 _auto_heartbeat_fence_warned = False
 
 
+def _throttled(last_attempt: float, now: float, interval: float) -> bool:
+    """Whether an attempt at ``last_attempt`` still holds off one at ``now``. ``0.0`` means never
+    attempted, not an instant: ``time.monotonic()`` counts from boot, so on a host up for less
+    than ``interval`` (a fresh CI VM, a just-booted box) it would swallow the first attempt."""
+    return bool(last_attempt) and now - last_attempt < interval
+
+
 def register_current_worker_from_env() -> bool:
     """Record this worker's pid on its run when the dispatcher died before it could
     (``adopt_worker_pid``). False only when the board says the run was already reclaimed:
     the caller must exit. Anything unreadable (no run id, delegate child, board error)
     lets the worker run, as before."""
     tid = os.environ.get("HERMES_KANBAN_TASK")
-    run_id = _worker_run_id(tid) if tid else None
+    if not tid:
+        return True
+    run_id = _worker_run_id(tid)
     if run_id is None or _is_delegated_child_context():
         return True
     try:
@@ -579,7 +600,7 @@ def heartbeat_current_worker_from_env() -> bool:
     global _auto_heartbeat_last_attempt, _auto_heartbeat_fence_warned
     tid = os.environ.get("HERMES_KANBAN_TASK")
     now = time.monotonic()
-    if not tid or (now - _auto_heartbeat_last_attempt) < _AUTO_HEARTBEAT_MIN_INTERVAL_SECONDS:
+    if not tid or _throttled(_auto_heartbeat_last_attempt, now, _AUTO_HEARTBEAT_MIN_INTERVAL_SECONDS):
         return False
     if _is_delegated_child_context():
         # An in-process delegate child's activity is not the worker's liveness; checked before
@@ -593,13 +614,14 @@ def heartbeat_current_worker_from_env() -> bool:
     try:
         from hermes_cli import kanban_db_dispatch as kbd
         with _board(None, quiet_close=True) as (kb, conn):
-            ops = ((kb.heartbeat_claim, {"claimer": os.environ.get("HERMES_KANBAN_CLAIM_LOCK")}),
-                   (kbd.heartbeat_worker, {"note": None, "expected_run_id": _worker_run_id(tid)}))
+            ops: tuple[tuple[str, Callable[[], Any]], ...] = (
+                ("heartbeat_claim", lambda: kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))),
+                ("heartbeat_worker", lambda: kbd.heartbeat_worker(conn, tid, note=None, expected_run_id=_worker_run_id(tid))),
+            )
             succeeded = True
-            for fn, kwargs in ops:
-                op = fn.__name__
+            for op, call_op in ops:
                 try:
-                    succeeded = bool(fn(conn, tid, **kwargs)) and succeeded
+                    succeeded = bool(call_op()) and succeeded
                 except PermissionError as exc:
                     # The board fence rejected the worker's own liveness write: this process
                     # inherited HERMES_DELEGATED_CHILD_CONTEXT next to HERMES_KANBAN_TASK, so it is
@@ -640,7 +662,7 @@ def inject_new_comments_from_env(agent: Any) -> bool:
     tid = os.environ.get("HERMES_KANBAN_TASK") if _is_dispatcher_owned_worker() else None
     now = time.monotonic()
     if (not tid or agent is None or not hasattr(agent, "steer")
-            or (now - _comment_poll_last_attempt) < _COMMENT_POLL_MIN_INTERVAL_SECONDS):
+            or _throttled(_comment_poll_last_attempt, now, _COMMENT_POLL_MIN_INTERVAL_SECONDS)):
         return False
     _comment_poll_last_attempt = now
     seen = _comment_watermark.get(tid)
@@ -663,9 +685,11 @@ def inject_new_comments_from_env(agent: Any) -> bool:
     fresh = [c for c in rows if (c.author or "").strip() != own and (c.body or "").strip()]
     if not fresh:
         return False
-    lines = [f"- {c.author or 'operator'}: {c.body.strip()}" for c in fresh]
+    # Indent continuation lines: a "- name:" line inside a body must not read as another author's note.
+    lines = ["\n  ".join(f"- {c.author or 'operator'}: {c.body.strip()}".splitlines()) for c in fresh]
     note = ("New note" + ("s" if len(fresh) > 1 else "")
-            + " on your kanban task from the operator (delivered mid-run). "
+            + " on your kanban task (delivered mid-run; each note starts with its author's name, "
+            + "which may be another agent rather than the user). "
             + "Take it into account for the work you're doing right now:\n" + "\n".join(lines))
     try:
         return bool(agent.steer(note))
@@ -693,7 +717,7 @@ def _handle_show(args: dict, **kw) -> str:
         })
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
-        return json.dumps({
+        shown = {
             "task": _fields(task, _TASK_FIELDS),
             "parents": kb.parent_ids(conn, tid),
             # Non-terminal parents; on a running card this means the dependency
@@ -706,7 +730,12 @@ def _handle_show(args: dict, **kw) -> str:
             "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
             "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
             # Same string build_worker_context hands the dispatcher at spawn time.
-            "worker_context": kb.build_worker_context(conn, tid)})
+            "worker_context": kb.build_worker_context(conn, tid)}
+        result = json.dumps(shown)
+        if len(result) > DEFAULT_RESULT_SIZE_CHARS:
+            # Every long field is in here twice; the context's copy is the one to shorten.
+            result = json.dumps({**shown, "worker_context": kb.build_worker_context(conn, tid, compact=True)})
+        return result
 
 
 @_kanban_handler("kanban_list")
@@ -765,7 +794,8 @@ def _handle_complete(args: dict, **kw) -> str:
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
-                created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+                created_cards=created_cards, expected_run_id=_worker_run_id(tid),
+                caller_cwd=_caller_cwd(kw))
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the
@@ -774,7 +804,7 @@ def _handle_complete(args: dict, **kw) -> str:
             # blocks or crashes the run instead of retrying. See #22923.
             return tool_error(
                 f"kanban_complete could not preserve the declared artifacts: {artifact_err}. "
-                f"Your task is still in-flight and its scratch workspace was kept. Fix the "
+                f"Your task is still in-flight and its workspace was kept. Fix the "
                 f"artifact path or storage error, then retry kanban_complete with the same "
                 f"handoff.")
         except kb.LiveClaimError as claim_err:
@@ -872,6 +902,16 @@ def _handle_schedule(args: dict, **kw) -> str:
     raw_reason = args.get("reason")
     _check(raw_reason is None or isinstance(raw_reason, str), "reason must be a string")
     reason = _redact(raw_reason.strip()) if raw_reason and raw_reason.strip() else None
+    raw_until = args.get("until")
+    _check(raw_until is None or isinstance(raw_until, str), "until must be a string")
+    until = raw_until.strip() if raw_until else None
+    # A park with neither a deadline nor a reason never wakes (no timer) and
+    # explains nothing, so the worker run would end with the card silently
+    # parked forever. An event park needs a reason; a timed park needs `until`.
+    _check(reason or until,
+           "kanban_schedule needs `until` or a `reason`: pass an ISO8601 `until` for a "
+           "timed wake, or a `reason` describing the external event that must unblock "
+           "the card (use `SCHEDULED_UNTIL=<ISO8601>` in it if the wake is time-based).")
     with _board(args.get("board")) as (kb, conn):
         # The goal loop treats ``scheduled`` as terminal like ``blocked``, so
         # parking would bypass the completion judge (see kanban_block, #38696).
@@ -880,8 +920,11 @@ def _handle_schedule(args: dict, **kw) -> str:
                "goal_mode tasks cannot be scheduled: use kanban_block with kind "
                f"in {sorted(_GOAL_MODE_BLOCK_ALLOWED_KINDS)} for a genuine external "
                "blocker, or kanban_complete so the completion judge can evaluate it.")
-        ok = kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id(tid))
+        try:
+            ok = kb.schedule_task(
+                conn, tid, reason=reason, expected_run_id=_worker_run_id(tid), until=until)
+        except ValueError as e:
+            raise _Reject(str(e)) from e
         _check(ok, f"could not schedule {tid} (unknown id or not in todo/ready/running/blocked)")
         return _ok_landed(kb, conn, tid, "scheduled", reason=reason)
 
@@ -916,14 +959,14 @@ def _handle_request_review(args: dict, **kw) -> str:
         try:
             ok, fail_reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=reviewer,
-                expected_run_id=_worker_run_id(tid), with_reason=True)
+                expected_run_id=_worker_run_id(tid), with_reason=True, caller_cwd=_caller_cwd(kw))
         except kb.ArtifactPreservationError as artifact_err:
             # Same contract as kanban_complete (#22923): the transition rolled
             # back, the task is untouched and retryable — say so explicitly or
             # the model treats the tool_error as terminal.
             return tool_error(
                 f"kanban_request_review could not preserve the declared artifacts: {artifact_err}. "
-                f"Your task is still in-flight (no state change) and its scratch workspace was "
+                f"Your task is still in-flight (no state change) and its workspace was "
                 f"kept. Fix the artifact path or storage error, then retry "
                 f"kanban_request_review with the same handoff.")
         _check(ok, f"could not request review for {tid}: "
@@ -1020,12 +1063,11 @@ _MAX_ATTACH_URL_REDIRECTS = 5
 def _download_url_with_cap(url: str, max_bytes: int) -> tuple[bytes, Optional[str]]:
     """Fetch ``url`` over http(s) capped at ``max_bytes`` -> ``(data, content_type)``.
     Every hop is SSRF-checked (redirects followed manually) so a model-controlled URL, or a
-    public host 302ing, cannot reach loopback/private/cloud-metadata ranges. ``ValueError``
+    public host 302ing, cannot reach loopback/private/cloud-metadata ranges; the client checks
+    again as it connects, so a name that rebinds in between is refused too. ``ValueError``
     for bad scheme, blocked target, too many redirects, or a body over the cap (checked
     while streaming, so nothing oversize is buffered)."""
     from urllib.parse import urljoin, urlparse
-    import httpx
-    from utils.url_safety import is_safe_url
     current_url = url
     for _ in range(_MAX_ATTACH_URL_REDIRECTS + 1):
         scheme = (urlparse(current_url).scheme or "").lower()
@@ -1036,8 +1078,8 @@ def _download_url_with_cap(url: str, max_bytes: int) -> tuple[bytes, Optional[st
                 f"URL blocked by SSRF protection (private/internal address): {current_url}")
         chunks: list[bytes] = []
         total = 0
-        with httpx.stream("GET", current_url, headers={"User-Agent": "hermes-kanban/attach"},
-                          timeout=30, follow_redirects=False) as resp:
+        with create_ssrf_safe_client(headers={"User-Agent": "hermes-kanban/attach"}, timeout=30) as client, \
+                client.stream("GET", current_url) as resp:
             if resp.is_redirect:
                 location = resp.headers.get("location")
                 if not location:
@@ -1288,7 +1330,7 @@ def _handle_unblock(args: dict, **kw) -> str:
     tid = str(tid)
     _enforce_worker_task_ownership(tid)
     with _board(args.get("board")) as (kb, conn):
-        _check(kb.unblock_task(conn, tid), f"could not unblock {tid} (not blocked or unknown)")
+        _check(kb.unblock_task(conn, tid), f"could not unblock {tid} (not blocked, held for a person, or unknown)")
         return _ok(task_id=tid, **_fields(kb.get_task(conn, tid), ("status",)))
 
 

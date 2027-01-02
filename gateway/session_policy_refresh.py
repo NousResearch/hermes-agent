@@ -6,13 +6,16 @@ The owner keeps that line on ``session.resume``: it re-derives exactly those fie
 current config and commits them as a new policy generation. ``reload.mcp`` commits the MCP part alone for the
 calling session. The creation flags (request_json), the model route and a committed ``/reasoning`` or workspace
 pick stay; a session with a turn running or queued keeps the policy that turn was admitted under. A Bot Chat an
-earlier build committed frozen follows its profile from the open on (``follow_bot_chat``).
+earlier build committed frozen follows its profile from the open on (``follow_bot_chat``), and one committed on
+a terminal surface runs on the Desktop's from then on (``desktop_bot_chat``).
 """
 import asyncio
 import json
 import logging
 from dataclasses import asdict, replace
 from functools import partial
+
+from persistence.core.answering import awaited_task, to_thread
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +54,11 @@ def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False):
 
 def _settings(policy, config, live, picked):
     """Follow the config-derived settings into *config*; the toolsets they select."""
-    from gateway.session_policy import _resolve_toolsets, session_pinned
+    from gateway.session_policy import SESSION_PINS, _resolve_toolsets, session_pinned
+    from hermes_cli.model_switch_providers import expand_default_alias
+    if 'model' in picked and not session_pinned(config, 'model', False) and expand_default_alias(config) is not config:
+        # A ``/model`` an older build committed without its pin, on an id an alias shares: still the user's pick.
+        config[SESSION_PINS] = {**(config.get(SESSION_PINS) or {}), 'model': True}
     request = json.loads(policy.request_json)
     live_agent = live.get('agent') or {}
     agent = dict(config.get('agent') or {})
@@ -94,7 +101,7 @@ def _mcp_servers(policy, config, live, toolsets, secrets, replaced):
     off as build_policy does (a managed worker binds this config, so it connects exactly these), and their
     names into the returned toolsets. An editor-MCP session keeps its frozen servers."""
     from gateway.session_policy import _extract_config_secrets, _resolve_toolsets
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     from persistence.core.errors import AuthorityRefusal
     if policy.editor_mcp_json is not None:
         return toolsets
@@ -125,12 +132,38 @@ def _mcp_servers(policy, config, live, toolsets, secrets, replaced):
         config.pop('mcp_servers', None)
     replaced.add('mcp_servers')
     servers = selected & enabled & picked if picked else selected & enabled
-    return tuple(sorted((set(toolsets) - set(sections[0]) - set(sections[1])) | servers))
+    drop = _server_toolsets(set(sections[0]) | set(sections[1]), servers)
+    return tuple(sorted((set(toolsets) - drop) | servers))
 
 
 def _server_name(servers, name):
     """The server a pick name selects: ``mcp-<server>`` is its bare alias unless a server has that name."""
     return name[4:] if name.startswith('mcp-') and name not in servers else name
+
+
+def _server_toolsets(names, kept):
+    """Toolset names owned by these MCP server keys.
+
+    A server's toolset is its key. ``mcp-<key>`` names the same server
+    (``_server_name``) unless a server is literally called ``mcp-<key>``.
+    A built-in or plugin toolset that shares the key stays: discovery
+    registers that server as ``mcp-<key>``, and that form is the server's
+    own toolset to drop once the server is no longer selected. A disabled
+    ``mcp_servers.memory`` entry therefore leaves the built-in ``memory``
+    toolset on a refreshed local session.
+    """
+    from tools.toolsets import TOOLSETS, _get_plugin_toolset_keys
+
+    protected = set(TOOLSETS) | _get_plugin_toolset_keys()
+    known = set(names)
+    owned = {name for name in known if name not in protected}
+    for name in known & protected:
+        if name in kept:
+            continue
+        alias = f'mcp-{name}'
+        if _server_name(known, alias) == name and alias not in protected:
+            owned.add(alias)
+    return owned
 
 
 def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
@@ -140,7 +173,7 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     from gateway.session_local import load_profile_config
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import SURFACES, restore_policy
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
     store = authority_persistence(authority)
     generation = store.sessions.get(session_id).runtime_generation
     stored = store.bindings.receipt(session_id).policy
@@ -154,8 +187,9 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     base = old
     if not mcp_only:
         # Opening a Bot Chat an earlier build froze adopts it: it follows its profile from now on.
-        from gateway.session_local_migration import follow_bot_chat
-        base = follow_bot_chat(authority, session_id, old, live, picked)
+        # The canonical Bot Chat committed on a terminal surface moves to the Desktop's on the same open.
+        from gateway.session_local_migration import desktop_bot_chat, follow_bot_chat
+        base = desktop_bot_chat(authority, session_id, follow_bot_chat(authority, session_id, old, live, picked))
     if adopt_only:
         return None if base is old else (stored, old, base, {}, set(), generation)
     policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only)
@@ -175,6 +209,49 @@ def _rebind(authority, session_id, old, policy, fresh, replaced):
     return bind_launch_key(authority, session_id, policy, launch_key(authority, old), config_secrets=secrets)
 
 
+def leave_trial_policy(authority, session_id, policy, picked=None):
+    """*policy* of a trial chat (``trial_chat``) as an ordinary chat's: what its next turn would run (route,
+    tools, settings) frozen in its own config, no longer followed. None for any other chat, and while that turn
+    (or the route being *picked*, a ``ModelSwitchResult``) is still the trial's (another endpoint may serve a
+    model of the same name), or while the profile names a provider and no model."""
+    from gateway.session_local import _lazy_model
+    from gateway.session_local_migration import trial_chat
+    from gateway.session_policy import FOLLOW_ADOPTED, _extract_config_secrets, profile_read_scope, route_launch_key
+    from hermes_cli.anon_auth import GUEST_MODEL, route_is_welcome_host
+    from hermes_cli.runtime_provider import uses_local_endpoint
+    if not trial_chat(authority, session_id, policy):
+        return None
+    with profile_read_scope(policy, authority):  # one read decides and is frozen
+        config, model = policy.effective(authority, secrets=False)
+        route = config.get('model') or {}
+        on_trial = (str(route.get('provider') or 'auto').strip().lower() in {'auto', 'nous'}
+                    and not uses_local_endpoint(route) and _lazy_model(authority, policy) == GUEST_MODEL)
+        if picked is not None:
+            stays = on_trial and picked.target_provider == 'nous' and route_is_welcome_host(picked.base_url)
+        else:
+            # A provider with no model named yet runs the trial's model name there: freezing that would outlast
+            # the model the user names next.
+            stays = on_trial or not (route.get('default') or route.get('model'))
+        if stays:
+            return None
+        if route_launch_key(authority, policy, config) is None:
+            policy = replace(policy, credential_ref=None)  # the key stays behind with the route it was given for
+        toolsets = policy.current_toolsets(config)
+        followed = policy.followed_sections
+    config, secrets = json.loads(json.dumps(config)), {}
+    config.pop(FOLLOW_ADOPTED)
+    route = config.setdefault('model', {})
+    route.pop('selection_profile', None)
+    # A block with an endpoint and no provider already routes to ``custom`` there.
+    route.setdefault('provider', 'custom' if route.get('base_url') else 'auto')
+    if route.get('api_key_from'):
+        route['api_key'] = None  # its pointer names the alias entry's own secret
+    for section in followed:
+        _extract_config_secrets(config.get(section), secrets, (section,))
+    return _rebind(authority, session_id, policy, replace(
+        policy, model=model, toolsets=toolsets, config_json=json.dumps(config)), secrets, followed)
+
+
 def _pending_adoptions(authority):
     """Frozen Bot Chats an open found to adopt but could not commit (a turn running or queued, a concurrent
     edit): the next open retries, whether or not that client is already attached."""
@@ -191,12 +268,16 @@ def _in_flight(authority):
     return found
 
 
+def pending_refresh(authority, session_id):
+    running = _in_flight(authority).get(session_id)
+    return running if running is not None and not running.done() else None
+
+
 async def refresh_settled(authority, session_id):
     """Wait out a refresh of *session_id* in flight. Its commit lands before its terminal cleanup (a sandbox
     teardown can take 10-15 s) and its publication; an attach meanwhile would find the stored policy ahead
     of the live one, which restore_local_session refuses."""
-    refreshes = _in_flight(authority)
-    while (running := refreshes.get(session_id)) is not None and not running.done():
+    while (running := pending_refresh(authority, session_id)) is not None:
         logger.debug('Session %s waits for its policy refresh to publish', session_id)
         await asyncio.wait({running})  # its outcome is its caller's; a cancelled waiter leaves it running
 
@@ -209,7 +290,8 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
     from gateway.session_runtime_workers import track_mutation
     await refresh_settled(authority, ref.session_id)
     refreshes = _in_flight(authority)
-    task = refreshes[ref.session_id] = track_mutation(authority, _commit_refresh(authority, ref, mcp_only, adopt_only))
+    task = refreshes[ref.session_id] = track_mutation(
+        authority, awaited_task(_commit_refresh(authority, ref, mcp_only, adopt_only)))
     task.add_done_callback(lambda done: refreshes.pop(ref.session_id, None) if refreshes.get(ref.session_id)
                            is done else None)
     return await asyncio.shield(task)
@@ -218,7 +300,7 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
 async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
-    prepared = await asyncio.to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
+    prepared = await to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
     # An MCP-only refresh never runs follow_bot_chat: it neither settles nor commits an adoption, so it
     # leaves a pending one for the next open.
     pending = _pending_adoptions(authority) if not mcp_only else set()
@@ -226,7 +308,7 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
         pending.discard(ref.session_id)
         return False
     stored, old, policy, secrets, replaced, generation = prepared
-    if policy.follows_profile and not old.follows_profile:
+    if (policy.follows_profile and not old.follows_profile) or policy.platform != old.platform:
         pending.add(ref.session_id)  # until this commit lands
     moved = json.loads(policy.terminal_json) != json.loads(old.terminal_json)
     policy = _rebind(authority, ref.session_id, old, policy, secrets, replaced)
@@ -270,7 +352,7 @@ def drop_session_terminal(authority, ref):
     from gateway.session_authorities import owner_scope
     from gateway.session_persistence import authority_persistence
     from tools.terminal_tool import _qualify_task_key, clear_session_cwd
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
     ids = {ref.session_id, authority_persistence(authority).bindings.receipt(ref.session_id).current_target}
     route = authority.sessions[ref.session_id].route
     from gateway.session_policy import unbind_turn_workspace
@@ -287,7 +369,6 @@ def drop_session_terminal(authority, ref):
 
 
 async def _publish(authority, ref, moved=False):
-    from gateway.session_local import publish_local_policy, publish_local_session_info
     if moved:  # before the drain can run a turn on the new binding with the old environment
         try:
             await asyncio.to_thread(drop_session_terminal, authority, ref)
@@ -295,6 +376,12 @@ async def _publish(authority, ref, moved=False):
             # Unpublished, restore refuses the stored/live pair and a retry sees nothing moved.
             logger.warning('Session %s refreshed without dropping its terminal environment', ref.session_id,
                            exc_info=True)
+    publish_committed_policy(authority, ref)
+
+
+def publish_committed_policy(authority, ref):
+    """Project the saved policy, including the generation stamp for already-attached viewers."""
+    from gateway.session_local import publish_local_policy, publish_local_session_info
     publish_local_policy(authority, ref.session_id)
     # A drain that ran during the off-loop commit saw the new stored policy beside the old live one and
     # paused; with both equal again, anything admitted meanwhile runs.

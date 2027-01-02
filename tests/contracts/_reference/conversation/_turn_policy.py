@@ -10,6 +10,8 @@ import re
 from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules import turns
+from session_rules.reference_labels import label_without_leading_references
+from session_rules.typed_ask import typed_ask_view
 
 #: ``display_metadata`` key of a row only the model sees.
 MODEL_ONLY_KEY = turns.MODEL_ONLY_DISPLAY_METADATA_KEY
@@ -59,6 +61,11 @@ def split_user_originated_turn(message: Mapping[str, Any]) -> tuple[Optional[dic
     return handoff, live
 
 
+def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The words of a steer row whose content holds the turn's prompt, from its sidecar (``turns.sidecar_steer_text``)."""
+    return turns.sidecar_steer_text(message)
+
+
 def user_originated_turn_view(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     result: Optional[dict[str, Any]] = turns.user_originated_turn_view(message)
     return result
@@ -87,7 +94,7 @@ def is_ephemeral_scaffolding(message: Any) -> bool:
 
 
 def repair_message_sequence(messages: list[dict[str, Any]]) -> None:
-    turns.repair_message_sequence(None, messages)
+    turns.repair_message_sequence(None, messages, store_read=True)
 
 
 def project_compaction_message_for_display(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -97,6 +104,7 @@ def project_compaction_message_for_display(message: Mapping[str, Any]) -> Option
 
 def skill_preview_text(text: str) -> str:
     """A skill invocation as its description, else the text before the skill excerpt (the skill step of the listing preview)."""
+    text = label_without_leading_references(text)
     described = turns.describe_skill_invocation(text)
     return str(described) if described is not None else text.split(turns.SKILL_EXCERPT_JOINT)[0]
 
@@ -152,6 +160,8 @@ def _canonical_replayed_user(message: Mapping[str, Any]) -> tuple[Any, bool]:
     """Canonical live content and whether the user row is a composite carrier (``SessionMessagesMixin._canonical_replayed_user_content``)."""
     if message.get("role") != "user":
         return None, False
+    if (steer := sidecar_steer_text(message)) is not None:
+        return steer, False
     handoff, live = split_user_originated_turn(message)
     composite = handoff is not None and live is not None
     return (live.get("content") if composite and live is not None else message.get("content")), composite
@@ -217,19 +227,24 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
-def prompt_preview(content: Any, display_kind: Optional[str], summary: bool) -> str:
-    """The timeline preview of a user row, ``""`` when it is no human prompt."""
-    message = project_compaction_message_for_display({"role": "user", "content": content, "display_kind": display_kind, "_compressed_summary": summary})
+def prompt_text(content: Any, display_kind: Optional[str], summary: bool, *,
+                display_metadata: Optional[Mapping[str, Any]] = None) -> str:
+    """What the user wrote in a stored user row, ``""`` when it is no human prompt."""
+    message = project_compaction_message_for_display({
+        "role": "user", "content": content, "display_kind": display_kind,
+        "_compressed_summary": summary, "display_metadata": display_metadata,
+    })
     if message is None or user_originated_turn_view(message) is None:
         return ""
-    text = message.get("content")
+    text = (typed_ask_view(message) or message).get("content")
     if isinstance(text, list):
         text = " ".join(part if isinstance(part, str) else part.get("text", "") for part in text if isinstance(part, (str, dict)))
-    if not isinstance(text, str):
-        return ""
-    text = " ".join(text.split())
-    if not text or _SYNTHETIC_PROMPT.match(text):
-        return ""
+    return text if isinstance(text, str) and text.strip() and not _SYNTHETIC_PROMPT.match(text) else ""
+
+
+def prompt_preview(content: Any, display_kind: Optional[str], summary: bool, display_metadata: Optional[Mapping[str, Any]]) -> str:
+    """The timeline preview of a user row, ``""`` when it is no human prompt."""
+    text = " ".join(prompt_text(content, display_kind, summary, display_metadata=display_metadata).split())
     return text if len(text) <= 120 else text[:119].rstrip() + "\u2026"
 
 

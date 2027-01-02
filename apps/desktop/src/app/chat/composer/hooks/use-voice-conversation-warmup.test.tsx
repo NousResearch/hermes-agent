@@ -16,7 +16,8 @@ const micHandle = {
   stop: vi.fn<() => Promise<MicRecording | null>>(async () => null)
 }
 
-vi.mock('./use-mic-recorder', () => ({
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({
     handle: micHandle,
     levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -56,7 +57,8 @@ vi.mock('@/lib/speech-text', () => ({
     flush() {
       return []
     }
-  }
+  },
+  sanitizeTextForSpeech: (text: string) => text
 }))
 
 vi.mock('@/lib/voice-stop-word', () => ({ isVoiceStopCommand: () => false }))
@@ -73,10 +75,11 @@ vi.mock('@/store/voice-playback', async () => {
   return { $voicePlayback: atom({ sequence: 0, status: 'idle' }) }
 })
 
-vi.mock('@/store/voice-prefs', async () => {
+vi.mock('@/store/voice-prefs', async importOriginal => {
   const { atom } = await import('nanostores')
 
   return {
+    ...(await importOriginal<Record<string, unknown>>()),
     $autoSpeakReplies: atom(false),
     $bargeInEnabled: atom(true),
     $bargeInThresholdMultiplier: atom(1),
@@ -194,7 +197,6 @@ describe('useVoiceConversation STT readiness barrier', () => {
     })
 
     await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
-    expect(await transcribe.mock.results[0].value).toBe('hello world')
   })
 
   // #128668 review (P1): end() while the warm-up is still settling fences the

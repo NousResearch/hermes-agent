@@ -37,7 +37,7 @@ export function formatElapsed(seconds: number): string {
 }
 
 /**
- * Seconds since the timer's origin, reported once a second while `active`.
+ * Seconds since the timer's origin, kept current while `active`.
  *
  * Origin, in order: an explicit `since` timestamp, else the `timerKey`'s
  * registry entry (survives unmount/remount), else mount time. Pass `since` when
@@ -55,7 +55,7 @@ export function useElapsedSeconds(active = true, timerKey?: string, since?: numb
     lastKey.current = timerKey
   }
 
-  // eslint-disable-next-line no-restricted-syntax -- timer origin is imperative state, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- timer origin is imperative state, not an atom mirror
   useEffect(() => {
     if (since !== undefined) {
       start.current = since
@@ -68,7 +68,10 @@ export function useElapsedSeconds(active = true, timerKey?: string, since?: numb
     }
   }, [active, since, timerKey])
 
-  useViewedInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - start.current) / 1000))), 1000, active)
+  // A quarter-second tick, not one per second from mount: an origin earlier than the mount (the
+  // waiting row counts from Enter) would otherwise turn each second over up to a second late. An
+  // unchanged value re-renders nothing.
+  useViewedInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - start.current) / 1000))), 250, active)
 
   return elapsed
 }

@@ -11,11 +11,12 @@ GitHub release carries the notes only; the binaries live in the R2 bucket
 under releases/tag/<tag>/, and the download links point at the R2 public
 URL (CLOUDFLARE_R2_PUBLIC_URL / --r2-base-url).
 
-Every run also publishes the same rows as a tiny HTML page in the bucket,
-so a build can be read straight from the download origin:
+Every run also publishes HTML pages in the bucket, so a build can be read
+straight from the download origin:
 
   releases/tag/<tag>/index.html     every admitted tag, including failed builds
-  releases/<channel>/index.html     latest successful stable or canary build;
+  releases/<channel>/index.html     latest successful stable or canary build
+                                    (scripts/releases/channel_page.py);
                                     failed prerequisites leave it unchanged
   releases/commit/<sha>/index.html  commit mode: every expected binary of
                                     one commit build, built or not
@@ -50,11 +51,13 @@ import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
 # Direct-script invocation starts with scripts/, not the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.releases import handoff, job_groups, r2, stable
+from scripts.releases.channel_page import file_sizes, render_channel_page
 from scripts.releases.desktop_targets import TARGETS as DESKTOP_TARGETS
 from scripts.releases.downloads_page import (
     DEFAULT_REPO,
@@ -78,10 +81,11 @@ END_MARKER = "<!-- /HERMES_BUILDS_TABLE -->"
 
 def render_tables(assets_by_app: dict, base_url: str,
                   incomplete_jobs: list[str] | None = None,
-                  run_url: str | None = None, *, smoke_results: dict | None = None) -> str:
+                  run_url: str | None = None, *, smoke_results: dict | None = None,
+                  windows_autoupdate_verified: bool = False) -> str:
     """The replacement block: marker + tables + end marker."""
     sections = []
-    for title, rows in table_rows(assets_by_app):
+    for title, rows in table_rows(assets_by_app, windows_autoupdate_verified=windows_autoupdate_verified):
         lines = [
             f"| {os_name} | {arch} | [{kind}]({r2.public_url_for(base_url, name)}) |"
             for os_name, arch, kind, name in rows
@@ -340,14 +344,55 @@ def existing_page(key: str) -> str | None:
         raise
 
 
-def write_channel_page(tag: str, assets_by_app: dict, base_url: str,
-                       *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None) -> str | None:
+def windows_feed_serves(tag: str, names: list[str], candidate: dict | None) -> bool:
+    """Whether the channel's App Installer feed, the page's Windows download, installs this build.
+    A canary's feed moves before its page; a stable one moves later, in the promotion that then
+    writes the stable page itself."""
+    if not any(system == "win" for system, _arch in parse_assets(names)["HermesBundled"]):
+        return True
+    channel = r2.channel_for_tag(tag)
+    feed = existing_page(f"releases/win32/{channel}/{channel}.appinstaller")
+    versions = [row["version"] for row in (candidate or {}).get("packages", []) if row["platform"] == "windows"]
+    expected = versions[0] if versions else stable.canary_windows_version(tag) if channel == "canary" else None
+    return bool(feed and expected) and ET.fromstring(feed.lstrip("\ufeff")).get("Version") == expected  # noqa: S314 -- our own published feed, read with bucket credentials
+
+
+PAST_CANARIES = 5
+
+
+def published_canaries_before(tag: str, repo: str) -> tuple[str, ...]:
+    """The newest published canaries older than canary ``tag``. The page also links the full list,
+    so a failed lookup only leaves the short one out."""
+    from hermes_cli.update_channel import canary_timestamp
+
+    gh = shutil.which("gh") or "gh"
+    try:
+        listed = subprocess.run(
+            [gh, "release", "list", "--repo", repo, "--limit", "50", "--json", "tagName,isDraft"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=60,
+        )
+    except subprocess.SubprocessError as err:
+        print(f"::warning::gh release list failed, so the canary page lists no past builds: {err}")
+        return ()
+    stamps = {row["tagName"]: canary_timestamp(row["tagName"]) for row in json.loads(listed.stdout) if not row["isDraft"]}
+    current = canary_timestamp(tag) or ""
+    older = [name for name, stamp in stamps.items() if stamp and stamp < current]
+    return tuple(sorted(older, key=lambda name: stamps[name] or "", reverse=True)[:PAST_CANARIES])
+
+
+def write_channel_page(tag: str, names: list[str], base_url: str,
+                       *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None,
+                       sizes: dict[str, int | None] | None = None, past: tuple[str, ...] = ()) -> str | None:
     """Publish releases/<channel>/index.html for the tag's own channel."""
     key = r2.channel_page_key_for(r2.channel_for_tag(tag))
     if not supersedes(existing_page(key), tag):
         print(f"::warning::{key} already describes a newer release; leaving it unchanged")
         return None
-    return write_page(key, render_page(tag, assets_by_app, base_url, repo=repo, smoke_results=smoke_results), base_url)
+    return write_page(
+        key,
+        render_channel_page(tag, names, base_url, repo=repo, smoke_results=smoke_results, sizes=sizes, past=past),
+        base_url,
+    )
 
 
 def r2_object_names_under(prefix: str) -> list[str]:
@@ -430,7 +475,8 @@ def _render_commit_summary(args, smoke_results: dict) -> int:
 
 
 def _write_tag_page(args, archive: str, assets: dict, incomplete: list[str],
-                    smoke_results: dict, *, commit_files: list[str] | None = None) -> None:
+                    smoke_results: dict, *, commit_files: list[str] | None = None,
+                    windows_autoupdate_verified: bool = False) -> None:
     """The archive's own page. A commit build's page links its commit, lists every staged
     downloadable artifact and lists its bundle defaults."""
     from hermes_cli.update_channel import is_commit_tag
@@ -442,8 +488,33 @@ def _write_tag_page(args, archive: str, assets: dict, incomplete: list[str],
                            repo=args.repo, smoke_results=smoke_results,
                            commit=args.candidate_commit if commit_page else None,
                            bundle_env=decode(args.bundle_env_json) if commit_page else None,
-                           commit_files=commit_files if commit_page else None),
+                           commit_files=commit_files if commit_page else None,
+                           windows_autoupdate_verified=windows_autoupdate_verified),
                args.r2_base_url)
+
+
+def _advance_channel_page(args, names: list[str], candidate: dict | None, smoke_results: dict) -> None:
+    channel = r2.channel_for_tag(args.tag)
+    if not windows_feed_serves(args.tag, names, candidate):
+        print(f"::notice::the {channel} Windows feed does not serve {args.tag} yet; leaving the {channel} page unchanged")
+        return
+    write_channel_page(
+        args.tag,
+        names,
+        args.r2_base_url,
+        repo=args.repo,
+        smoke_results=smoke_results,
+        sizes=file_sizes(candidate) if candidate is not None else None,
+        past=published_canaries_before(args.tag, args.repo) if channel == "canary" else (),
+    )
+
+
+def _windows_autoupdate_verified(candidate: dict | None, *, commit_claim: bool) -> bool:
+    if candidate is None or commit_claim:
+        return False
+    from scripts.bundles.msix_autoupdate import has_verified_windows_autoupdate
+
+    return has_verified_windows_autoupdate(candidate)
 
 
 def _finish_commit_build(args, parser, archive: str, block: str, names: list[str]) -> int:
@@ -546,6 +617,7 @@ def main() -> int:
     incomplete: list[str] = []
     assets: dict = {}
     commit_files: list[str] | None = None
+    windows_autoupdate_verified = _windows_autoupdate_verified(candidate, commit_claim=commit_claim)
     if args.pending_run_url:
         block = render_pending(args.pending_run_url)
         names: list[str] = []
@@ -566,11 +638,26 @@ def main() -> int:
                 names = [name for name in names if name in admitted]
             assets = parse_assets(names)
             incomplete = [] if candidate is not None else incomplete_release_jobs(os.environ.get("RELEASE_NEEDS"))
-            block = render_tables(assets, args.r2_base_url, incomplete, args.run_url, smoke_results=smoke_results)
+            block = render_tables(
+                assets,
+                args.r2_base_url,
+                incomplete,
+                args.run_url,
+                smoke_results=smoke_results,
+                windows_autoupdate_verified=windows_autoupdate_verified,
+            )
         # A failed run still owns its tag page, never the channel pointer
         # consumed by source updates. Missing artifacts never become downloads.
         if not args.dry_run:
-            _write_tag_page(args, archive, assets, incomplete, smoke_results, commit_files=commit_files)
+            _write_tag_page(
+                args,
+                archive,
+                assets,
+                incomplete,
+                smoke_results,
+                commit_files=commit_files,
+                windows_autoupdate_verified=windows_autoupdate_verified,
+            )
 
     if commit_claim:
         return _finish_commit_build(args, parser, archive, block, names)
@@ -590,7 +677,7 @@ def main() -> int:
     release = json.loads(view.stdout)
     body = release.get("body") or ""
     if not args.pending_run_url and not args.dry_run and not incomplete and names and not args.no_channel_page:
-        write_channel_page(args.tag, assets, args.r2_base_url, repo=args.repo, smoke_results=smoke_results)
+        _advance_channel_page(args, names, candidate, smoke_results)
     if MARKER not in body:
         print("::warning::release body has no HERMES_BUILDS_TABLE marker; leaving it unchanged")
         return 0

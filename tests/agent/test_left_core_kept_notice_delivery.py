@@ -34,12 +34,12 @@ class Agent(StatusOutputMixin):
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    import model_tools
+    from tools import schemas as tool_schemas
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(lcm_migrate, "_attempted", set())
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: [])
-    monkeypatch.setattr(model_tools, "check_toolset_requirements", dict)
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: [])
+    monkeypatch.setattr(tool_schemas, "check_toolset_requirements", dict)
     lcm_notices._queue_notice(tmp_path, KEPT)  # kept by the gateway's start
     return tmp_path
 
@@ -69,3 +69,19 @@ def test_a_cli_turn_prints_what_another_process_kept(home):
     agent = _start_and_run_a_turn(Agent("cli"))
     assert agent.printed == [KEPT]
     assert lcm_notices._claim_notices(home) == []
+
+
+@pytest.mark.parametrize(("chat_type", "shared_session", "told"), [
+    ("dm", False, True), ("group", False, False), ("channel", False, False), ("dm", True, False)])
+def test_a_group_turn_leaves_a_routine_notice_for_a_private_one(home, chat_type, shared_session, told):
+    """The gateway's own per-turn wiring says who reads the turn; ``dm`` + ``shared_session`` is a Slack group DM."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.slash_access import is_private_chat
+    source = SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type=chat_type, shared_session=shared_session)
+    lcm_notices._claim_notices(home)
+    lcm_notices._queue_notice(home, lcm_notices.RoutineNotice(KEPT))
+    notices = []
+    _start_and_run_a_turn(Agent("slack", notice_callback=notices.append, _shared_chat_turn=not is_private_chat(source)))
+    assert [notice.text for notice in notices] == ([KEPT] if told else [])
+    assert lcm_notices._claim_notices(home) == ([] if told else [KEPT])

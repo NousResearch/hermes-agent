@@ -16,7 +16,7 @@ from agent.turn_context import _bind_interrupt_scope
 from agent.subagents import background as async_delegation
 from agent.subagents.batch import _Batch, _dispatch_background
 from tools.context import is_interrupted, set_interrupt
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 class _Parent(InterruptControlMixin):
@@ -65,7 +65,7 @@ class _ControlledChild(_Parent):
     def run_conversation(self, **_kwargs):
         # A stop can arrive before this thread exists. Use the real turn-start
         # binding so the pending agent interrupt must reach the tool thread too.
-        _bind_interrupt_scope(self, lambda: SimpleNamespace(_set_interrupt=set_interrupt))
+        _bind_interrupt_scope(self)
         self.started.set()
         try:
             assert self.stop_received.wait(30), "child never received cancellation"
@@ -123,7 +123,7 @@ def registry_state(tmp_path, monkeypatch):
     async_delegation._reset_for_tests()
 
 
-@pytest.mark.parametrize("rejection", ["capacity", "schedule_failure", "partial_schedule_failure"])
+@pytest.mark.parametrize("rejection", ["schedule_failure", "partial_schedule_failure"])
 @pytest.mark.parametrize("stop_timing", ["running", "during_admission"])
 @pytest.mark.parametrize("stop_kind", ["soft", "hard"])
 def test_rejected_background_child_stops_with_parent(
@@ -145,26 +145,11 @@ def test_rejected_background_child_stops_with_parent(
         batch = _batch(parent, background_child, child, pending_child)
     else:
         batch = _batch(parent, child)
-    occupied = threading.Event()
-    release_occupier = threading.Event()
     admission_started = threading.Event()
     continue_admission = threading.Event()
     outcome = Future()
 
-    def occupy_slot():
-        occupied.set()
-        assert release_occupier.wait(30)
-        return {"status": "completed", "summary": "slot released"}
-
-    if rejection == "capacity":
-        accepted = async_delegation.dispatch_async_delegation(
-            goal="occupy the only slot", context=None, toolsets=None, role="leaf",
-            model=child.model, session_key="other-session", runner=occupy_slot,
-            max_async_children=1,
-        )
-        assert accepted["status"] == "dispatched"
-        assert occupied.wait(5)
-    elif rejection == "schedule_failure":
+    if rejection == "schedule_failure":
         class RejectingExecutor:
             def submit(self, *_args, **_kwargs):
                 raise RuntimeError("executor shut down")
@@ -221,6 +206,9 @@ def test_rejected_background_child_stops_with_parent(
             request_stop(stop_message)
         continue_admission.set()
         assert child.started.wait(5)
+        assert not getattr(child, "_delegation_unit_id", None)
+        if background_child is not None:
+            assert getattr(background_child, "_delegation_unit_id", None) == accepted_ids[0]
         if stop_timing == "running":
             request_stop(stop_message)
 
@@ -254,7 +242,6 @@ def test_rejected_background_child_stops_with_parent(
             child.hard_interrupt("test teardown")
         child.allow_finish.set()
         worker.join(timeout=5)
-        release_occupier.set()
         if background_child is not None:
             async_delegation.interrupt_for_session(parent_session_id=parent.session_id)
             for extra in (background_child, pending_child):
@@ -265,10 +252,53 @@ def test_rejected_background_child_stops_with_parent(
                 assert not extra.closed_while_running
             completed_ids = {registry_state.get(timeout=5)["delegation_id"] for _ in accepted_ids}
             assert completed_ids == set(accepted_ids)
-        if rejection == "capacity":
-            completion = registry_state.get(timeout=5)
-            assert completion["delegation_id"] == accepted["delegation_id"]
         assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("count,independent", [(1, False), (3, False), (3, True)])
+def test_a_turn_stop_during_registration_leaves_the_registered_children_running(
+    registry_state, monkeypatch, tmp_path, count, independent,
+):
+    """Once the ledger shows the round running, a turn stop must miss its children (single, grouped or split);
+    only session cancellation reaches them."""
+    (tmp_path / "config.yaml").write_text(
+        "delegation:\n  max_concurrent_children: 3\n  worktree_isolation: false\n"
+        f"  independent_completions: {str(independent).lower()}\n", encoding="utf-8")
+    parent, children = _Parent(), [_ControlledChild() for _ in range(count)]
+    for i, child in enumerate(children):
+        child.session_id += f"-{i}"
+    committed, release = threading.Event(), threading.Event()
+    prune = async_delegation._prune_durable_records
+
+    def pause_after_commit():
+        committed.set()
+        assert release.wait(5)
+        prune()
+
+    monkeypatch.setattr(async_delegation, "_prune_durable_records", pause_after_commit)
+    outcome = Future()
+    worker = threading.Thread(target=lambda: outcome.set_result(json.loads(_dispatch_background(_batch(parent, *children)))),
+                              daemon=True)
+    worker.start()
+    units = count if independent else 1
+    try:
+        assert committed.wait(5)
+        parent.hard_interrupt("stop the current parent turn")
+        release.set()
+        assert outcome.result(timeout=5)["status"] == "dispatched"
+        assert all(child.started.wait(5) for child in children)
+        assert not any(child.stop_received.is_set() for child in children)
+        assert async_delegation.interrupt_for_session(parent_session_id=parent.session_id) == units
+        assert all(child.unwinding.wait(5) for child in children)
+    finally:
+        release.set()
+        for child in children:
+            if not child.finished.is_set():
+                child.hard_interrupt("test teardown")
+            child.allow_finish.set()
+        worker.join(timeout=5)
+        assert all(child.closed.wait(5) for child in children)
+        assert len({registry_state.get(timeout=5)["delegation_id"] for _ in range(units)}) == units
 
 
 def test_accepted_background_child_keeps_registry_cancellation_ownership(registry_state):

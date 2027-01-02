@@ -12,6 +12,7 @@ from datetime import datetime, timezone, UTC
 from html import escape as html_escape
 import itertools
 import json
+from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 from hermes_cli.timefmt import coerce_epoch
@@ -22,7 +23,7 @@ from storage_limits import resolved_max_export_messages
 ExportFormat = Literal["jsonl", "markdown"]
 ExportOnly = Literal["user-prompts"]
 
-_EXPORT_FORMATS = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
+_EXPORT_FORMATS: dict[str, ExportFormat] = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
 _ONLY_ALIASES = {"user", "prompts", "user-prompts", "user_prompts"}
 
 
@@ -31,7 +32,7 @@ def normalize_export_format(fmt: str) -> ExportFormat:
     value = _EXPORT_FORMATS.get((fmt or "jsonl").strip().lower())
     if value is None:
         raise ValueError(f"Unsupported session export format: {fmt}")
-    return value  # type: ignore[return-value]
+    return value
 
 
 def normalize_export_only(only: Optional[str]) -> Optional[ExportOnly]:
@@ -253,7 +254,7 @@ def export_timings(messages: list[dict[str, Any]], session_id: Optional[str] = N
         "message_timestamps": {"available": len(timestamped), "missing": len(messages) - len(timestamped)},
         "first_message_at": iso(first_ts) if first_ts is not None else None,
         "last_message_at": iso(last_ts) if last_ts is not None else None,
-        "wall_clock_ms": max(0, round((last_ts - first_ts) * 1000)) if timestamped else None,
+        "wall_clock_ms": max(0, round((last_ts - first_ts) * 1000)) if first_ts is not None and last_ts is not None else None,
         "largest_gap_ms": max(i["gap_ms"] for i in intervals) if intervals else None,
         "role_counts": dict(role_counts),
         "tool_result_count": role_counts.get("tool", 0),
@@ -320,7 +321,7 @@ def load_save_snapshot(db: Any, session_id: str, fmt: str, *, persistence: Any =
 
 
 SAVE_USAGE = """/save — export the current session to a file
-Usage: /save <format> [filename] [redact]
+Usage: /save <format> [filename] [redact] [overwrite]
 
 Formats:
   json    full session snapshot (canonical export shape)
@@ -331,6 +332,8 @@ Options:
   filename   optional output name/path (default: auto-named;
              CLI saves under ~/.hermes/sessions/saved/)
   redact     scrub API keys, tokens, and credentials before writing
+  overwrite  replace an existing file of that name (otherwise the
+             export is saved beside it as name-2, name-3, ...)
 
 Examples:
   /save json
@@ -339,6 +342,31 @@ Examples:
   /save html session.html redact"""
 
 _SAVE_FORMAT_ALIASES = {"json": "json", "snapshot": "json", "md": "md", "markdown": "md", "html": "html"}
+_SAVE_FLAGS = {"redact": "redact", "--redact": "redact", "overwrite": "overwrite", "--overwrite": "overwrite"}
+
+
+def split_save_args(parts: list[str]) -> tuple[list[str], set[str]]:
+    """Peel the trailing ``redact`` / ``overwrite`` flags (any order) off ``/save`` args."""
+    parts, flags = list(parts), set()
+    while parts and parts[-1].lower() in _SAVE_FLAGS:
+        flags.add(_SAVE_FLAGS[parts.pop().lower()])
+    return parts, flags
+
+
+def write_new_file(path: Path, content: str) -> Path:
+    """Create ``path``, or the first free ``<stem>-N<suffix>`` beside it, and return the path written.
+    ``"x"`` makes the check and the create one step, so another process cannot take the name in between."""
+    candidate, n = path, 2
+    while True:
+        try:
+            with open(candidate, "x", encoding="utf-8") as f:
+                f.write(content)
+            return candidate
+        except FileExistsError:
+            if path.exists() and not path.is_file():  # a folder (an error), pipe or device: nothing to keep
+                path.write_text(content, encoding="utf-8")
+                return path
+            candidate, n = path.with_name(f"{path.stem}-{n}{path.suffix}"), n + 1
 
 
 def normalize_save_format(fmt: Optional[str]) -> str:

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from hermes_constants import get_hermes_home
+from agent.child_identity import ChildIdentity
 from agent.skill_utils import get_disabled_skill_names
 from tools import skill_usage
 from utils import atomic_json_write
@@ -202,7 +203,7 @@ def _archive_as_curator(_u, name: str) -> bool:
     try:
         return _u.archive_skill(name)[0]
     finally:
-        if tok is not None:
+        if tok is not None and callable(reset_ledger_actor):
             with contextlib.suppress(Exception):
                 reset_ledger_actor(tok)
 
@@ -836,8 +837,8 @@ def _render_report_markdown(p: dict[str, Any]) -> str:
     final = (p.get("llm_final") or "").strip()
     if final:
         lines += ["## LLM final summary\n", final, ""]
-    elif not error and (p.get("llm_summary") or ""):
-        lines += ["## LLM summary\n", p.get("llm_summary"), ""]
+    elif not error and isinstance(p.get("llm_summary"), str) and p["llm_summary"]:
+        lines += ["## LLM summary\n", p["llm_summary"], ""]
     lines += ["## Recovery\n", "- Restore an archived skill: `hermes curator restore <name>`",
               "- All archives live under `~/.hermes/skills/.archive/` and are recoverable by `mv`",
               "- See `run.json` in this directory for the full machine-readable record.", ""]
@@ -1043,6 +1044,7 @@ class _ReviewRuntimeBinding(NamedTuple):
     explicit_api_key: Optional[str]
     explicit_base_url: Optional[str]
     request_overrides: dict[str, Any]
+    api_mode: Optional[str] = None
 
 
 def _merge_request_overrides(runtime_overrides: Any, slot_extra_body: Any) -> dict[str, Any]:
@@ -1060,8 +1062,9 @@ def _resolve_review_runtime(cfg: dict[str, Any]) -> _ReviewRuntimeBinding:
       3. Main ``model.{provider,default/model}`` pair ("auto" + "" = main chat model)
     Non-empty slot ``api_key``/``base_url`` are returned as explicit overrides so ``resolve_runtime_provider`` doesn't reuse the main chat credential chain."""
     def _slot(provider: str, model: str, slot: dict[str, Any]) -> _ReviewRuntimeBinding:
-        api_key, base_url = ((str(v).strip() or None) if v is not None else None for v in (slot.get("api_key"), slot.get("base_url")))
-        return _ReviewRuntimeBinding(provider, model, api_key, base_url, _merge_request_overrides({}, slot.get("extra_body")))
+        api_key, base_url, api_mode = (
+            (str(v).strip() or None) if v is not None else None for v in (slot.get("api_key"), slot.get("base_url"), slot.get("api_mode")))
+        return _ReviewRuntimeBinding(provider, model, api_key, base_url, _merge_request_overrides({}, slot.get("extra_body")), api_mode)
 
     task = _subdict(cfg, "auxiliary", "curator")
     task_provider = (task.get("provider") or "").strip() or None
@@ -1084,13 +1087,17 @@ def _resolve_review_provider() -> tuple:
     overrides, provider, model_name, binding = {}, None, "", None
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_cli.runtime_provider import _parse_api_mode, resolve_runtime_provider
         binding = _resolve_review_runtime(load_config_readonly())
         model_name = binding.model
         rp = resolve_runtime_provider(
             requested=binding.provider, target_model=binding.model,
             explicit_api_key=binding.explicit_api_key, explicit_base_url=binding.explicit_base_url,
         )
+        # The slot's own api_mode is authoritative (same rule as every auxiliary task slot); the
+        # resolved route's mode only fills in when the slot names none.
+        if slot_api_mode := _parse_api_mode(binding.api_mode):
+            rp["api_mode"] = slot_api_mode
         provider = rp.get("provider") or binding.provider
         overrides = _merge_request_overrides(rp.get("request_overrides"), binding.request_overrides.get("extra_body"))
         if isinstance(rp.get("model"), str) and rp["model"].strip():
@@ -1118,7 +1125,7 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
         acp_command = rp.get("command")
         if isinstance(acp_command, str) and acp_command:
             agent_kwargs.update(acp_command=acp_command, acp_args=list(rp.get("args") or []))
-        from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.compaction.persistence.store import checkpoint_required_from_config
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_reasoning_config
 
@@ -1140,14 +1147,13 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
             # A curation run can compact (50-100 calls): under compression.checkpoint_required it needs the
             # provider it checkpoints with, scoped as a fork.
             skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
+            # Tag as autonomous background curation so skill_manage's background-review write guards
+            # (external/bundled/hub) fire; turn_context binds this onto the write-origin ContextVar at turn start.
+            child_identity=ChildIdentity(write_origin="background_review"),
         )
         # Disable recursive nudges — the curator must never spawn its own review.
         review_agent._memory_nudge_interval = 0
         review_agent._skill_nudge_interval = 0
-        # Tag as autonomous background curation so skill_manage's background-review
-        # write guards (external/bundled/hub) fire; turn_context binds this onto
-        # the write-origin ContextVar at turn start.
-        review_agent._memory_write_origin = "background_review"
         # Seed a shared read-before-write marks store in THIS context before any
         # tool worker spawns: workers run on copied contexts, so a store
         # auto-created later stays private to one worker and every patch is

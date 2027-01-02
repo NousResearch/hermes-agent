@@ -51,7 +51,7 @@ def offline_children(monkeypatch):
         "agent.model_metadata.get_model_context_length", lambda *a, **kw: 128000
     )
     monkeypatch.setattr(
-        "agent.context_compressor.get_model_context_length", lambda *a, **kw: 128000
+        "agent.compaction.context_compressor.get_model_context_length", lambda *a, **kw: 128000
     )
 
     def no_model_call(*args, **kwargs):
@@ -73,6 +73,7 @@ async def test_published_children_open_before_any_child_starts(
     def on_progress(event, *args, **payload):
         if event == "subagent.spawn_requested":
             sid = payload["child_session_id"]
+            assert payload["status"] == "queued"  # announced, not running until subagent.start
             # Check at publication, not just after the constructor returns.
             published.append((sid, session_row(connection.authority.persistence, sid)))
 

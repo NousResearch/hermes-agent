@@ -1,0 +1,29 @@
+name: hermes-lookout
+title: "Hermes Lookout"
+repo: https://github.com/Cesarus85/hermes-lookout
+sha: fd3e79a5551a370393763eee98ff4d8b573f04a0
+description: "Zero-residue, 0-token proactivity guard, anti-noise cron delivery gate, one-tap Telegram inline action buttons, native Hermes Web Dashboard & Desktop triage panels, and opt-in read-only background radar for Hermes Agent. Adds conversational scheduling guidance, duplicate/decline memory, local-model phantom-schedule detection, adaptive silence backoff, cross-device overnight background catch-up, low-yield cron detection, self-cleaning inbox (TTL + auto-resolve), and natural-language inbox management without ever modifying SOUL.md, MEMORY.md, cron/jobs.json, or foreign config keys. Disclosure — keeps its inbox, cooldowns, decisions and audit log in SQLite under the profile's plugin-data/hermes-lookout/ and changes only its own plugin settings through Hermes' config writer; reads recent sessions from state.db read-only; can block cronjob calls with an invalid script and rewrite cron delivery output when not in shadow mode; when enabled, sends notifications through the Hermes gateway, adds Telegram inline buttons whose \"Handle\" tap starts an agent turn, calls the read-only MCP tools you allowlist, and reads the Lookout inboxes of other profiles you list."
+maintainer: Cesarus85
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Cesarus85/hermes-lookout#readme
+version: "1.2.2"
+image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout/fd3e79a5551a370393763eee98ff4d8b573f04a0/docs/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - lookout_inbox
+  provides_hooks:
+    - on_session_start
+    - pre_llm_call
+    - pre_tool_call
+    - post_tool_call
+    - post_approval_response
+    - transform_llm_output
+    - on_session_end
+  provides_middleware: []
+  requires_env: []
+
+

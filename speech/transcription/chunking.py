@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from speech.transcription.audio import (
     _find_ffmpeg_binary, _probe_audio_duration, _run_quiet, _transcode_audio_for_stt)
+from speech.transcription.languages import agreed_language
 from speech.transcription.settings import MAX_FILE_SIZE, _error_result, _ok_result
 
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -33,6 +34,8 @@ _PROVIDER_MAX_BYTES = {
     "mistral": 500 * _MB,  # docs.mistral.ai/resources/known-limitations: 500 MB, 60 minutes
     "xai": 500 * _MB,  # docs.x.ai speech-to-text: "Max 500 MB" (413 above it)
     "elevenlabs": 5 * 1024 * _MB - 1,  # elevenlabs.io speech-to-text convert: "must be less than 5.0GB"
+    # aistudio.google.com/docs/file-input-methods: inline data is "100 MB per request"; base64 adds 4/3.
+    "gemini": 70 * _MB,
 }
 _PROVIDER_MAX_SECONDS = {"mistral": 3600.0}
 # OpenAI per-model duration caps, all measured live (the vendor docs give none in seconds):
@@ -140,6 +143,7 @@ def transcribe_oversized(
         logger.info("Transcribing %s (%.0fs) in %d segments of <= %.0fs",
                     os.path.basename(path), duration, len(parts), math.ceil(target))
         transcripts: list[str] = []
+        heard: list[object] = []
         provider = ""
         for index, part in enumerate(parts, start=1):
             result = dispatch(part)
@@ -152,6 +156,8 @@ def transcribe_oversized(
             text = (result.get("transcript") or "").strip()
             if text and not is_whisper_hallucination(text):
                 transcripts.append(text)
+                heard.append(result.get("language"))
     if not transcripts:
         return _error_result("Transcription returned an empty transcript", no_speech=True, provider=provider)
-    return {**_ok_result(" ".join(transcripts), provider), "segments": len(parts)}
+    # Each segment has its own probability; none of them speaks for the whole recording.
+    return {**_ok_result(" ".join(transcripts), provider, language=agreed_language(heard)), "segments": len(parts)}

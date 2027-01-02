@@ -30,7 +30,7 @@ _STRAY = 6041
 def _stray_host(home, **stray):
     host = FakeHost(home)
     host.stray_pid = _STRAY
-    host.stray = {_STRAY: {"idle_exit": True, "chats": 0, **stray}}
+    host.stray = {_STRAY: {"idle_exit": True, "chats": 1, **stray}}  # a chat is running on it
     return host
 
 
@@ -166,13 +166,16 @@ def test_move_rolls_back_when_systemd_cannot_stop_the_legacy_gateway(home, tmp_p
     assert "restore_legacy_unit:hermes.service" in host.calls
 
 
-def test_the_legacy_units_own_gateway_is_replaced_not_reported_as_outside_its_service(home, tmp_path, capsys):
+@pytest.mark.parametrize("stray", [{}, {"idle_exit": True, "chats": 0}], ids=["as-installed", "idle-exit-argv"])
+def test_the_legacy_units_own_gateway_is_replaced_not_reported_as_outside_its_service(home, tmp_path, capsys, stray):
     host, _ = _legacy_host(home, tmp_path)
     host.stray_pid = 7070  # the legacy unit's MainPID
+    host.stray = {7070: stray}
 
     code, out = _plan(host, capsys)
 
     assert code == engine.EXIT_OK and out["plan"]["blockers"] == [] and out["plan"]["forceable_blockers"] == []
+    assert not any("outside its service" in line for line in out["plan"]["takes_over"])
 
 
 @pytest.mark.parametrize(("unit", "env", "expected"), [

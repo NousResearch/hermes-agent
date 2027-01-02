@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +11,7 @@ from urllib.parse import urlparse
 from pm import paths
 from pm.filesystem import native
 from pm.lock import Lockfile
-from pm.package import InstallError
+from pm.package import InstallError, _absent_reason, probe_base_env
 from pm.packages import BinaryPackage, _RUST_TRIPLE, stage_python_vcruntime
 from pm.registry import register
 from pm.store import MUSL_TARGETS, flatten_single_dir
@@ -30,7 +29,7 @@ class Bws(BinaryPackage):
     def _probe_env(self) -> dict:
         # python is a staging-time DLL source, not a runtime dependency, so none of its env goes in. What
         # keeps the probe off python's DLL is verify() requiring the app-local copy, which the loader takes first.
-        return dict(os.environ)
+        return probe_base_env()
 
     def fetch_url(self, version: str, target: str) -> str:
         # The static musl build runs on glibc too. One portable Linux artifact
@@ -49,8 +48,8 @@ class Bws(BinaryPackage):
 
     def verify(self, entry: Path, target: str) -> str:
         # Ahead of the probe: without the DLL, bws.exe --version sits on the missing-DLL dialog until its timeout.
-        if target.startswith("win32") and not (entry / "vcruntime140.dll").is_file():
-            return "vcruntime140.dll is missing beside bws.exe"
+        if target.startswith("win32") and not (dll := entry / "vcruntime140.dll").is_file():
+            return _absent_reason(dll, entry, "vcruntime140.dll is missing beside bws.exe")
         return super().verify(entry, target)
 
 

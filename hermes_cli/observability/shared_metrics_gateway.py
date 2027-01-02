@@ -334,11 +334,14 @@ def start_reply_clock(source: Any, *, internal: bool = False) -> None:
 
     home = str(get_hermes_home())
     with _reply_lock:
-        for table, value in ((_reply_clocks, (time.monotonic(), home)), (_chat_homes, home)):
-            table.pop(key, None)
-            table[key] = value
-            while len(table) > _REPLY_CLOCK_MAX:
-                table.popitem(last=False)
+        _reply_clocks.pop(key, None)
+        _reply_clocks[key] = (time.monotonic(), home)
+        while len(_reply_clocks) > _REPLY_CLOCK_MAX:
+            _reply_clocks.popitem(last=False)
+        _chat_homes.pop(key, None)
+        _chat_homes[key] = home
+        while len(_chat_homes) > _REPLY_CLOCK_MAX:
+            _chat_homes.popitem(last=False)
 
 
 def _chat_home(adapter: Any, chat_id: Any) -> str | None:

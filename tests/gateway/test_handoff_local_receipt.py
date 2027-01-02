@@ -156,6 +156,48 @@ async def test_a_receipt_whose_current_segment_is_still_local_is_never_released(
     assert session_row(cold.persistence, head)['source'] == 'gui'
 
 
+@pytest.mark.asyncio
+async def test_acp_stop_preserves_a_chat_handed_off_during_the_sweep(tmp_path, monkeypatch):
+    """The stop reads every pair before its first write, so a ``/handoff`` can retire a receipt in
+    between: the end it had already queued for that chat stamps nothing, and the lane keeps it."""
+    from gateway.session_acp_lifecycle import end_idle_acp_sessions
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionActor
+    from gateway.session_local import create_local_session
+    from persistence.sqlite.authority import _local
+
+    runner = _Runner(tmp_path)
+    authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='warm')
+    owner = SessionActor('owner', 'fixture', frozenset({'session:create', 'session:read', 'session:control'}), 'socket')
+    refs = [create_local_session(authority, owner, {'request_id': f'acp-{n}', 'source': 'acp', 'cwd': str(tmp_path),
+                                                    'model': 'frozen', 'toolsets': []}) for n in range(2)]
+    rows = {str(ref.session_id): authority.persistence.bindings.receipt(ref.session_id).entry['session_id'] for ref in refs}
+    store, telegram, real_end = runner.session_store, _source(), _local.end_idle_local_session
+    order, moved = [], []
+
+    def end_then_hand_off(holder, **kwargs):
+        ended = real_end(holder, **kwargs)
+        order.append(str(kwargs['session_id']))
+        if not moved:
+            # The first end committed; the in-flight /handoff of the chat the sweep has not reached yet
+            # lands now, and its receipt is retired with the conversation.
+            other = next(ref for ref in refs if str(ref.session_id) != order[0])
+            moved.append(other)
+            store.get_or_create_session(telegram)
+            store.switch_session(store._generate_session_key(telegram), other.session_id, preserve_prompt_pin=False)
+        return ended
+
+    monkeypatch.setattr(_local, 'end_idle_local_session', end_then_hand_off)
+    assert end_idle_acp_sessions(authority) == 1
+    kept = moved[0]
+    ended = next(ref for ref in refs if ref is not kept)
+    assert session_row(authority.persistence, rows[str(ended.session_id)])['end_reason'] == 'acp_disconnect'
+    assert not _receipt_held(authority, kept.session_id), 'the hand-off retired the local receipt'
+    row = session_row(authority.persistence, rows[str(kept.session_id)])
+    assert (row['ended_at'], row['end_reason']) == (None, None), 'the lane keeps the chat it was handed'
+    assert str(store.get_or_create_session(telegram).session_id) == str(kept.session_id)
+
+
 async def _handed_off_bot_chat(tmp_path):
     """A Bot Chat the Desktop minted and a ``/handoff`` moved to Telegram, still open in that Desktop."""
     from gateway.session_authority import initialize_session_authority
@@ -592,12 +634,12 @@ def _serve(tmp_path, monkeypatch):
     return root, bot
 
 
-async def _boot(root, bot):
+async def _boot(root, bot, policy):
     """One gateway process: a real runner whose runtime builds one authority per served home."""
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
     from gateway.run_runtime import initialize_gateway_runtime
-    config = GatewayConfig()
+    config = GatewayConfig(**policy)
     config.multiplex_profiles = True
     config._runtime_profile_homes = (('default', root), ('bot', bot))
     runner = GatewayRunner(config)
@@ -613,9 +655,14 @@ def _shutdown(runner):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('policy, thread_id, suffix', [
+    ({}, None, ':system:handoff'),
+    ({'group_sessions_per_user': False}, None, ''),
+    ({'thread_sessions_per_user': True}, '42', ':42:system:handoff'),
+])
 @pytest.mark.parametrize('handed_off_by', ['this build', 'an older build'])
 async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_restart(
-        tmp_path, monkeypatch, handed_off_by):
+        tmp_path, monkeypatch, handed_off_by, policy, thread_id, suffix):
     """The reporter's topology: a named bot profile under a multiplexed gateway. The chat lives in
     that profile's own store, the handoff watcher's ``_process_handoff`` runs in its scope and keys
     the lane ``agent:bot:...``; after a restart the Webapp still finds and opens it there."""
@@ -635,9 +682,9 @@ async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_re
     root, bot = _serve(tmp_path, monkeypatch)
     process_ownership.reserve([root, bot])
     try:
-        runner = await _boot(root, bot)
+        runner = await _boot(root, bot, policy)
         runner._profile_adapters = {'bot': {Platform.TELEGRAM: SimpleNamespace(
-            create_handoff_thread=AsyncMock(return_value=None))}}
+            create_handoff_thread=AsyncMock(return_value=thread_id))}}
         runner._handle_message = AsyncMock(return_value='')  # the synthetic handoff turn itself
         async with _async_profile_runtime_scope(bot):
             warm = active_authority(runner)
@@ -660,14 +707,15 @@ async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_re
                 assert transcript_target(warm, ref) == warm.physical_target(ref)
         _shutdown(runner)
 
-        runner = await _boot(root, bot)
+        runner = await _boot(root, bot, policy)
         async with _async_profile_runtime_scope(bot):
             cold = active_authority(runner)
             webapp = SessionActor('webapp', cold.profile_id, frozenset({'session:read', 'session:control'}), 'browser')
             assert resolve_titled_session(cold, webapp, 'Bot Chat') == ref
             cold.authorize(webapp, ref, 'session:control')  # pin, rename, archive
             live = cold.sessions[ref.session_id]
-            assert live.source.platform == Platform.TELEGRAM and live.route.startswith('agent:bot:telegram:')
+            assert live.source.platform == Platform.TELEGRAM
+            assert live.route == 'agent:bot:telegram:group:-1001' + suffix
             assert not _receipt_held(cold, ref.session_id)
         _shutdown(runner)
         with sqlite3.connect(root / 'state.db') as conn:  # never the default profile's store

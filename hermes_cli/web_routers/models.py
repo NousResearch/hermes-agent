@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import logging
 from typing import Optional
@@ -21,7 +22,9 @@ from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.web_routers._common import config_write_scope, http_failure
+from hermes_cli.config_worker_save import merge_partial_save
+from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, http_failure
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -50,8 +53,18 @@ def _main_model_fields(model_cfg) -> tuple[str, str]:
 
 
 def _load_config_scoped(profile: Optional[str]) -> dict:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         return load_config()
+
+
+def _free_tier_pins_main_model(profile: Optional[str]) -> bool:
+    """On the free tier's route the agent build pins ``nous/welcome`` whatever ``model.default``
+    says (``anon_auth.pin_model_for_route``). A fresh install keeps the example config's
+    ``model.default``, so reporting that name painted a model no new session runs on."""
+    from hermes_cli.anon_auth import free_tier_route
+
+    with _config_profile_scope(profile):
+        return free_tier_route()
 
 
 # Blocking budget for /api/model/info's context-length resolution. The resolver
@@ -112,13 +125,22 @@ def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider
 
 @router.get("/api/model/info")
 def get_model_info(profile: Optional[str] = None):
-    """Resolved metadata for the configured model: auto-detected vs configured
+    """Resolved metadata for the model a new session runs on: auto-detected vs configured
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
-        model_cfg = _load_config_scoped(profile).get("model", "")
+        config = _load_config_scoped(profile)
+        model_cfg = config.get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
+        if not model_name:  # only an API key is set: name what a chat will really use
+            from hermes_cli.key_only_route import unset_model_route
+            with _config_profile_scope(profile):
+                key_provider, model_name = unset_model_route(config)
+            provider = key_provider or provider
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
+        if _free_tier_pins_main_model(profile):
+            from hermes_cli.anon_auth import GUEST_MODEL
+            model_name, provider, base_url = GUEST_MODEL, "nous", ""
         config_ctx = model_cfg.get("context_length") if isinstance(model_cfg, dict) else None
 
         if not model_name:
@@ -164,12 +186,16 @@ async def get_model_options(
     refresh: bool = False,
     include_unconfigured: bool = False,
     explicit_only: bool = False,
+    picker_usage: bool = False,
+    removed_provider: Optional[str] = None,
 ):
     """Authenticated providers + curated model lists — REST twin of the ``model.options``
     JSON-RPC on tui_gateway, same response shape so ``ModelPickerDialog`` shares the types.
     ``profile`` scopes the picker context so the Models page reads the SAME profile
     /api/model/set writes. ``refresh`` busts the per-provider model-id disk cache
-    (picker's explicit "Refresh Models"); normal opens stay on the 1h cache."""
+    (picker's explicit "Refresh Models"); normal opens stay on the 1h cache.
+    ``removed_provider`` asks one question instead of listing: ``provider_removed`` says whether the
+    profile can no longer resolve that name. An older backend ignores it and answers the list."""
     with http_failure("GET /api/model/options failed", 500, detail="Failed to list model options"):
         skew_msg = _dashboard_code_skew_guard()
         if skew_msg:
@@ -184,8 +210,11 @@ async def get_model_options(
             # block 15s on a models.dev cache miss, and _profile_scope's RLock held across
             # that starves concurrent /api/config and freezes the server.
             with _config_profile_scope(profile):
+                if removed_provider:
+                    from hermes_cli.runtime_provider_custom import provider_removed
+                    return {"providers": [], "provider_removed": provider_removed(removed_provider)}
                 return build_model_options_payload(
-                    load_picker_context(), explicit_only=bool(explicit_only),
+                    load_picker_context(), explicit_only=bool(explicit_only), picker_usage=picker_usage is True,
                     include_unconfigured=bool(include_unconfigured), refresh=bool(refresh))
 
         return await run_in_threadpool(_build_payload_scoped)
@@ -299,7 +328,7 @@ def get_moa_models(profile: Optional[str] = None):
     with http_failure("GET /api/model/moa failed", 500, detail="Failed to read MoA config"):
         from hermes_cli.moa_config import normalize_moa_config
 
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             cfg = load_config()
             return normalize_moa_config(cfg.get("moa") if isinstance(cfg, dict) else {})
 
@@ -334,6 +363,7 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
         # Serialize the full RMW with dashboard autosaves and with non-HTTP
         # save_config callers, which only hold the config module's reentrant lock.
         with config_write_scope(body.profile or profile), config_mod._CONFIG_LOCK:
+            config_write_allowed_or_409("save MoA config")
             legacy_flat_update = not body.presets
             if not legacy_flat_update:
                 raw = {
@@ -385,9 +415,9 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
                     existing_active = existing_moa.get("active_preset")
                     if isinstance(existing_active, str) and existing_active in existing_presets:
                         normalized["active_preset"] = existing_active
-            updated = config_mod._merge_partial_save(raw_cfg, {"moa": normalized})
+            updated = merge_partial_save(raw_cfg, {"moa": normalized})
             if not legacy_flat_update:
-                # ``_merge_partial_save`` retains undeclared metadata on surviving presets;
+                # ``merge_partial_save`` retains undeclared metadata on surviving presets;
                 # filter after that merge so omitted names are authoritative deletions.
                 merged_presets = updated["moa"]["presets"]
                 updated["moa"]["presets"] = {
@@ -441,9 +471,15 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             # catalog fetches / endpoint probes are network I/O, so they run BEFORE the lock;
             # only load→apply→save holds it.
             with _profile_scope(body.profile or profile):
+                # A managed install would silently skip save_config() below — including the
+                # auxiliary `__reset__` path — and still answer ok. Refuse inside the target
+                # profile's scope before preparing or writing anything.
+                config_write_allowed_or_409("save model assignment")
                 prepared = (_prepare_main_assignment(load_config(), provider, model, base_url, api_key)
                             if scope == "main" else None)
-                with CONFIG_MUTATION_LOCK:
+                # A submitted key or endpoint takes several writes: .env, the assignment, the endpoint's row.
+                several = SAVE_GATE.save() if api_key or base_url else contextlib.nullcontext()
+                with several, CONFIG_MUTATION_LOCK:
                     return _apply_model_assignment_sync(
                         scope, provider, model, task, base_url, api_key,
                         reasoning_effort=reasoning_effort, prepared=prepared)

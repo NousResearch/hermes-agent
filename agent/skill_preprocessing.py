@@ -7,7 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from agent.compression_marker import elide
+from agent.compaction.stubs import elide
 from hermes_cli._subprocess_compat import IS_WINDOWS, windows_hide_flags
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
         if IS_WINDOWS:
             # CreateProcess searches System32 before PATH and may pick WSL's
             # launcher. Reuse the terminal's native Git Bash resolution.
-            from tools.environments.local import _find_bash
+            from terminal_backends.local import _find_bash
             bash = _find_bash()
         completed = subprocess.run(
             [bash, "-c", command],

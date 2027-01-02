@@ -46,6 +46,17 @@ describe('provider wait visibility', () => {
     }
   )
 
+  it('ends a network wait when the network is back, before the model says anything', () => {
+    const line = "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back"
+    emit('status.update', { kind: 'lifecycle', text: line })
+    emit('thinking.delta', { text: line })
+    emit('status.update', { kind: 'process', text: 'a background command ended' })
+    expect($providerWaitSessions.get()).toEqual({ [SID]: line })
+
+    emit('status.update', { kind: 'lifecycle', text: '🌐 Network back after 9s — continuing.' })
+    expect($providerWaitSessions.get()).toEqual({})
+  })
+
   it('clears the wait when its runtime session is dropped', () => {
     emit('thinking.delta', { text: '⏳ waiting on local-model — 30s with no output yet' })
 

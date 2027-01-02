@@ -8,11 +8,15 @@ https://chromedevtools.github.io/devtools-protocol/
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import traceback
 from typing import Any, Callable, Dict, Optional
 
+from agent.redaction.cdp_path import redact_cdp_url
+from browser import session_cdp as browser_session_cdp
+from browser.session_cdp import _cdp_call, _run_async
+from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -98,30 +102,15 @@ def _redact_cdp_output(
     return redacted
 
 
-# ``websockets`` is a direct dependency; wrap so a stale env yields a clean error.
+# ``websockets`` is a direct dependency; wrap so a stale env yields a clean error. The raw CDP transport
+# itself lives in ``browser.session_cdp`` (shared with the supervisor, which must not import this tool).
 try:
-    import websockets
     from websockets.exceptions import WebSocketException
 
     _WS_AVAILABLE = True
 except ImportError:
-    websockets = None  # type: ignore[assignment]
     WebSocketException = Exception  # type: ignore[assignment,misc]
     _WS_AVAILABLE = False
-
-
-def _run_async(coro):
-    """Run an async coroutine from a sync handler, safe inside or outside a loop."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        import concurrent.futures
-        import contextvars
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
-    return asyncio.run(coro)
 
 
 def _resolve_cdp_endpoint() -> str:
@@ -185,13 +174,13 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
     try:
         infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
     except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
-        logger.debug("browser_cdp: page-URL probe failed: %s", exc)
+        logger.debug("browser_cdp: page-URL probe failed: %s", redact_cdp_url(exc))
         return _PAGE_URL_UNVERIFIED
     acted = next((t for t in infos if t.get("targetId") == target_id), None) if target_id else None
     url = str((acted or {}).get("url") or "")
     if url and url_blocked(url):
         return url
-    if url and acted.get("type") == "page":
+    if url and acted is not None and acted.get("type") == "page":
         return None
     page_urls = (str(t.get("url") or "") for t in infos if t.get("type") == "page")
     return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(u)), None)
@@ -271,48 +260,6 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     return None
 
 
-async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id: Optional[str],
-                    timeout: float) -> dict[str, Any]:
-    """Make a single CDP call. With ``target_id``, ``Target.attachToTarget(flatten=True)`` multiplexes a
-    page-level session over the browser-level WebSocket; without it ``method`` runs at browser level."""
-    assert websockets is not None  # guarded by _WS_AVAILABLE at call-site
-    from agent.proxy_bypass import loopback_connect_kwargs
-    # max_size=None: CDP responses (e.g. DOM.getDocument) can be large; ping_interval=None: CDP
-    # servers don't expect pings.
-    async with websockets.connect(ws_url, max_size=None, open_timeout=timeout, close_timeout=5,
-                                  ping_interval=None, **loopback_connect_kwargs(ws_url)) as ws:
-        next_id = 1
-
-        async def _send(req: dict[str, Any], what: str) -> dict[str, Any]:
-            nonlocal next_id
-            call_id, next_id = next_id, next_id + 1
-            await ws.send(json.dumps({"id": call_id, **req}))
-            deadline = asyncio.get_running_loop().time() + timeout
-            while True:  # ignore events / out-of-order responses
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise TimeoutError(f"Timed out {what}")
-                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
-                if msg.get("id") == call_id:
-                    return msg
-
-        req: dict[str, Any] = {"method": method, "params": params or {}}
-        if target_id:
-            msg = await _send({"method": "Target.attachToTarget", "params": {"targetId": target_id, "flatten": True}},
-                              f"attaching to target {target_id}")
-            if "error" in msg:
-                raise RuntimeError(f"Target.attachToTarget failed: {msg['error']}")
-            session_id = msg.get("result", {}).get("sessionId")
-            if not session_id:
-                raise RuntimeError("Target.attachToTarget did not return a sessionId")
-            req["sessionId"] = session_id
-
-        msg = await _send(req, f"waiting for response to {method}")
-        if "error" in msg:
-            raise RuntimeError(f"CDP error: {msg['error']}")
-        return msg.get("result", {})
-
-
 def _redact_cdp_method_result(method: str, result: Any) -> Any:
     """Redact a CDP result with ``method``'s binary-path exemptions; every success return goes through here."""
     return _redact_cdp_output(result, always_paths=_CDP_ALWAYS_BINARY_PATHS.get(method, ()),
@@ -328,7 +275,10 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
         return tool_error(f"CDP supervisor is not available: {exc}. frame_id routing requires a running "
                           "supervisor attached via /browser connect or an active Browserbase session.")
 
-    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)  # the tool is using it: not idle
+    if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
+        browser_session_cdp.ensure_cdp_supervisor(task_id)
+        supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
     if supervisor is None:
         return tool_error(f"No CDP supervisor is attached for task={task_id!r}. Call browser_exec or "
                           "/browser connect first so the supervisor can attach; Page.getFrameTree lists the "
@@ -341,6 +291,10 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
         with supervisor._state_lock:  # type: ignore[attr-defined]
             raw = supervisor._frames.get(frame_id)  # type: ignore[attr-defined]
         frame_info = raw.to_dict() if raw is not None else None
+    if frame_info is None or (frame_info.get("is_oopif") and not frame_info.get("session_id")):
+        # A frame in a tab the supervisor never attached (a second tab), or an OOPIF whose child session
+        # went away: attach the target holding it. None keeps what we already had for the error below.
+        frame_info = supervisor.attach_frame(frame_id, timeout=timeout) or frame_info
     if frame_info is None:
         return tool_error(f"frame_id {frame_id!r} not found in supervisor state. "
                           "Call Page.getFrameTree to see the current frames.")
@@ -363,10 +317,46 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
             return tool_error("CDP call via supervisor failed: loop unavailable", cdp_docs=CDP_DOCS_URL)
         result_msg = fut.result(timeout=timeout + 2)
     except Exception as exc:
-        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {exc}", cdp_docs=CDP_DOCS_URL)
+        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {redact_cdp_url(exc)}", cdp_docs=CDP_DOCS_URL)
 
+    owning_page = frame_info.get("page_target_id")
+    if owning_page:
+        # The tab that owns this frame is the task's page — an inspection, not the tab browser_exec drives.
+        supervisor.set_driven_target(owning_page, by_exec=False)
+    elif not supervisor.has_driven_page:
+        # Frame found, owning page unknown: still a page this task drove, never one to overwrite later.
+        supervisor.set_driven_target(None, by_exec=False)
     return json.dumps({"success": True, "method": method, "frame_id": frame_id, "session_id": child_sid,
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
+
+
+def _target_is_page_on(endpoint: str, target_id: str) -> bool:
+    """Whether ``target_id`` is a page on ``endpoint``. A worker/service_worker (or another endpoint's
+    target) is not a tab the vault could focus, and a target list that cannot be read must not move the
+    driven tab either."""
+    try:
+        infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
+    except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
+        logger.debug("browser_cdp: driven-target probe failed: %s", redact_cdp_url(exc))
+        return False
+    return any(t.get("targetId") == target_id and t.get("type") == "page" for t in infos)
+
+
+def _record_driven_target(task_id: str, target_id: str, endpoint: str) -> None:
+    """Record the tab a targeted ``browser_cdp`` call drove on the task's supervisor, attaching one on the
+    configured endpoint when the call was the first thing to touch it. Only a ``page`` target on the
+    supervisor's OWN endpoint is the task's tab: inspecting a worker, or a target of another browser, leaves
+    the tab browser_exec recorded (and the Desktop preview default) untouched. The record is an inspection
+    (``by_exec=False``), so it never displaces the tab browser_exec drives; it only tells the task it has a
+    page of its own."""
+    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
+    if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
+        browser_session_cdp.ensure_cdp_supervisor(task_id)
+        supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
+    if supervisor is None or supervisor.cdp_url != endpoint:
+        return
+    if _target_is_page_on(endpoint, target_id):
+        supervisor.set_driven_target(target_id, by_exec=False)
 
 
 def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id: Optional[str] = None,
@@ -397,7 +387,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
                           "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)
     if not endpoint.startswith(("ws://", "wss://")):
-        return tool_error(f"CDP endpoint is not a WebSocket URL: {endpoint!r}. Expected ws://... or wss://... — "
+        return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
                           "browser is actually listening on the debug port.")
     call_params: dict[str, Any] = params or {}
@@ -416,19 +406,24 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     try:
         result = _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))
     except TimeoutError as exc:
-        return tool_error(f"CDP call timed out after {safe_timeout}s: {exc}", method=method)
+        return tool_error(f"CDP call timed out after {safe_timeout}s: {redact_cdp_url(exc)}", method=method)
     except RuntimeError as exc:
-        return tool_error(str(exc), method=method)
+        return tool_error(redact_cdp_url(exc), method=method)
     except WebSocketException as exc:
-        return tool_error(f"WebSocket error talking to CDP at {endpoint}: {exc}. The browser may have "
+        # The endpoint can carry a gateway token in its path (#158758): every echo goes through redact_cdp_url.
+        return tool_error(f"WebSocket error talking to CDP at {redact_cdp_url(endpoint)}: {redact_cdp_url(exc)}. The browser may have "
                           "disconnected — try '/browser connect' again.", method=method)
-    except Exception as exc:  # pragma: no cover — unexpected
-        logger.exception("browser_cdp unexpected error")
-        return tool_error(f"Unexpected error: {type(exc).__name__}: {exc}", method=method)
+    except Exception as exc:  # health: allow BLE001 -- traceback logged below, redacted; exc_info would leak CDP path tokens
+        # The log formatter does not mask CDP path tokens, so the traceback is redacted here
+        # instead of handing the raw exception to exc_info.
+        logger.error("browser_cdp unexpected error:\n%s",
+                     redact_cdp_url("".join(traceback.format_exception(exc))).rstrip())
+        return tool_error(f"Unexpected error: {type(exc).__name__}: {redact_cdp_url(exc)}", method=method)
 
     payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
     if target_id:
         payload["target_id"] = target_id
+        _record_driven_target(effective_task_id, target_id, endpoint)  # only a page of THIS browser
     return json.dumps(payload, ensure_ascii=False)
 
 

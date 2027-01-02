@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import * as gateway from '@/store/gateway'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
-import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
+import { $delegationOutcomesBySession, $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
 import { ComposerStatusStack } from './index'
 
@@ -20,6 +20,7 @@ Element.prototype.animate = vi.fn(() => ({ cancel() {} }) as Animation)
 afterEach(() => {
   cleanup()
   $subagentsBySession.set({})
+  $delegationOutcomesBySession.set({})
   _resetSessionOwnerHintsForTests()
   vi.restoreAllMocks()
 })
@@ -47,7 +48,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )
@@ -64,11 +65,44 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
     subagent_id: 'worker'
   })
   view.rerender(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="other" />
     </MemoryRouter>
   )
   expect(document.querySelector('[data-slot="subagent-transcript"]')).toBeNull()
+})
+
+it('records only terminal subagent.list outcomes, under the session that was asked', async () => {
+  vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) =>
+    method === 'subagent.list'
+      ? ({
+          subagents: [],
+          delegations: [],
+          outcomes: [
+            { delegation_id: 'deleg_bg', task_index: 0, status: 'completed' },
+            { delegation_id: 'deleg_bg-2', task_index: 1, status: 'timeout' },
+            { delegation_id: 'deleg_bg', task_index: 2, status: 'running' },
+            { delegation_id: '', task_index: 3, status: 'completed' },
+            { delegation_id: 'deleg_bg', status: 'completed' }
+          ]
+        } as never)
+      : ({} as never)
+  )
+  setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId="parent" />
+    </MemoryRouter>
+  )
+
+  await waitFor(() =>
+    expect($delegationOutcomesBySession.get()).toEqual({
+      parent: [
+        { delegationId: 'deleg_bg', status: 'completed', taskIndex: 0 },
+        { delegationId: 'deleg_bg-2', status: 'failed', taskIndex: 1 }
+      ]
+    })
+  )
 })
 
 it('does not resurrect a child completed while the roster snapshot was in flight', async () => {
@@ -85,7 +119,7 @@ it('does not resurrect a child completed while the roster snapshot was in flight
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
   upsertSubagent('parent', { subagent_id: 'worker', goal: 'Finishing work' })
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )
@@ -96,4 +130,32 @@ it('does not resurrect a child completed while the roster snapshot was in flight
   )
   expect(screen.queryByText('Finishing work')).toBeNull()
   expect($subagentsBySession.get().parent[0].status).toBe('completed')
+})
+
+it('drops an in-flight timed snapshot of an earlier delegation that straddles a live continued start', async () => {
+  let resolve!: (value: unknown) => void
+  vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) =>
+    method === 'subagent.list'
+      ? ((await new Promise<unknown>(r => {
+          resolve = r
+        })) as never)
+      : ({} as never)
+  )
+  setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId="parent" />
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(resolve).toBeTypeOf('function'))
+  act(() =>
+    upsertSubagent('parent', { subagent_id: 'sa-1', delegation_id: 'd2', status: 'running' }, true, 'subagent.start')
+  )
+  await act(async () =>
+    resolve({
+      subagents: [{ subagent_id: 'sa-1', delegation_id: 'd1', status: 'running', started_at: 100 }],
+      delegations: []
+    })
+  )
+  expect($subagentsBySession.get().parent).toMatchObject([{ id: 'sa-1', delegationId: 'd2', status: 'running' }])
 })

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from typing import NoReturn
 from typing import List
 
 from rich.console import Console
@@ -19,7 +20,7 @@ def _console() -> Console:
     return Console()
 
 
-def _fail(c: Console, message: str) -> None:
+def _fail(c: Console, message: str) -> NoReturn:
     c.print(message)
     sys.exit(1)
 
@@ -129,51 +130,25 @@ def _cmd_reload(args) -> None:
         c.print(f"[dim]Total bundles now: {diff['total']}[/]")
 
 
+_HANDLERS = {
+    "list": _cmd_list,
+    "show": _cmd_show,
+    "create": _cmd_create,
+    "delete": _cmd_delete,
+    "reload": _cmd_reload,
+}
+
+
 def register_cli(subparser) -> None:
-    """Build the ``hermes bundles`` argparse tree (called from hermes_cli/main.py, which owns the
-    top-level subparser)."""
-    subs = subparser.add_subparsers(dest="bundles_action")
+    """Build the ``hermes bundles`` argparse tree."""
+    from hermes_cli.subcommands.bundles import attach_bundles_subcommands
 
-    p_list = subs.add_parser("list", help="List installed skill bundles")
-    p_list.set_defaults(_bundles_handler=_cmd_list)
-
-    p_show = subs.add_parser("show", help="Show one bundle's contents")
-    p_show.add_argument("name", help="Bundle name")
-    p_show.set_defaults(_bundles_handler=_cmd_show)
-
-    p_create = subs.add_parser(
-        "create",
-        help="Create a new skill bundle",
-        description=(
-            "Create a new bundle. Skills can be passed via --skill (repeat for "
-            "multiple) or entered interactively when omitted."))
-    p_create.add_argument("name", help="Bundle name (becomes the /slash command)")
-    p_create.add_argument(
-        "--skill", "-s", action="append", default=[],
-        help="Skill name to include (repeat for multiple)")
-    p_create.add_argument(
-        "--description", "-d", default="",
-        help="Human-readable description shown in /help and `hermes bundles list`")
-    p_create.add_argument(
-        "--instruction", "-i", default="",
-        help="Extra guidance prepended to the loaded skill content")
-    p_create.add_argument(
-        "--force", "-f", action="store_true", help="Overwrite an existing bundle with the same name"
-    )
-    p_create.set_defaults(_bundles_handler=_cmd_create)
-
-    p_delete = subs.add_parser("delete", help="Delete a skill bundle")
-    p_delete.add_argument("name", help="Bundle name")
-    p_delete.set_defaults(_bundles_handler=_cmd_delete)
-
-    p_reload = subs.add_parser("reload", help="Re-scan the bundles directory and report changes")
-    p_reload.set_defaults(_bundles_handler=_cmd_reload)
-
-    # Ensure a fresh scan when any bundles subcommand runs.
-    scan_bundles()
+    attach_bundles_subcommands(subparser)
 
 
 def bundles_command(args) -> None:
     """Dispatch ``hermes bundles <subcommand>`` to the right handler."""
-    handler = getattr(args, "_bundles_handler", None) or _cmd_list  # no subcommand → list
+    # Ensure a fresh scan when any bundles subcommand runs (never during parser construction).
+    scan_bundles()
+    handler = _HANDLERS.get(getattr(args, "bundles_action", None)) or _cmd_list
     handler(args)

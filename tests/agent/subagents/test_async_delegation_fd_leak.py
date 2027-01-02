@@ -64,7 +64,7 @@ def _still_open(connections):
     still_open = []
     for conn in connections:
         try:
-            conn.total_changes
+            _ = conn.total_changes
         except sqlite3.ProgrammingError:  # closed
             continue
         still_open.append(conn)

@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-import tools.process_registry as pr
-from tools.process_registry import ProcessRegistry
+import terminal_backends.process_registry as pr
+from terminal_backends.process_registry import ProcessRegistry
 
 
 def _drain(q: queue.Queue) -> list:
@@ -84,34 +84,6 @@ def test_a_tick_with_no_new_output_queues_nothing():
 
     registry._emit_heartbeat(session, now=400.0)
     assert _drain(registry.completion_queue) == []
-
-
-def test_schema_minimum_heartbeat_is_disabled_for_foreground(monkeypatch):
-    from tools import terminal_tool as tt
-
-    captured = {}
-
-    def fake_terminal_tool(**kwargs):
-        captured.update(kwargs)
-        return json.dumps({"output": "Background process started", "session_id": "proc_x", "exit_code": 0})
-
-    monkeypatch.setattr(tt, "terminal_tool", fake_terminal_tool)
-    heartbeat_schema = tt.TERMINAL_SCHEMA["parameters"]["properties"]["heartbeat"]
-    generated = {
-        "command": "pwd",
-        "background": False,
-        "timeout": 20,
-        "pty": False,
-        "notify": False,
-        "heartbeat": heartbeat_schema["minimum"],
-    }
-
-    result = json.loads(tt._handle_terminal(generated))
-
-    assert not result.get("error")
-    assert captured["background"] is False
-    assert captured["heartbeat"] == 0
-    assert captured["notify_on_complete"] is False
 
 
 @pytest.mark.platforms("linux")

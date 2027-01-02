@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -111,16 +110,6 @@ def test_churn_invisible_under_autocrlf_true_is_still_found(tmp_path: Path) -> N
     )
     assert as_git_sees_it.stdout.strip() == ""
     assert b"\r\n" in (repo / "a.py").read_bytes()
-
-    _normalize_managed_eol(GIT_CMD, repo)
-
-    assert _dirty(repo) == set()
-    assert b"\r\n" not in (repo / "a.py").read_bytes()
-    assert _autocrlf(repo) == "false"
-
-
-def test_churn_is_cleared_and_the_pin_is_persisted(tmp_path: Path) -> None:
-    repo = _managed_repo(tmp_path, {"a.py": b"x = 1\n", "b.md": b"# Title\n\nbody\n"})
 
     _normalize_managed_eol(GIT_CMD, repo)
 

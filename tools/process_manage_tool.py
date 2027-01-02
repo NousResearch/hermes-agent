@@ -3,8 +3,8 @@ terminal(background=true) processes held by the process registry."""
 
 import json
 
-from tools.process_registry import _not_found, _redact_process_result, process_registry
-from tools.process_registry_wait import process_deadline_floor
+from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
+from terminal_backends.process_registry_wait import process_deadline_floor
 from tools.registry import registry, tool_error
 
 PROCESS_SCHEMA = {
@@ -103,7 +103,7 @@ def _handle_process(args, **kw):
             return json.dumps(_not_found(session_id), ensure_ascii=False)
         handler, redact = _SESSION_ACTIONS[action]
         from tools.process_registry_wait_policy import apply_wait_poll_policy
-        result = apply_wait_poll_policy(action, session_id, handler(session_id, args))
+        result = apply_wait_poll_policy(action, session_id, handler(session_id, args), kw.get("task_id"))
         return json.dumps(_redact_process_result(result) if redact else result, ensure_ascii=False)
     return tool_error(f"Unknown process action: {action}. Use: list, poll, log, wait, kill, write, submit, close, handoff")
 

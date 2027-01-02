@@ -48,7 +48,7 @@ def _run(parent, sid):
 
 def _completions(delegation_ids):
     """Wait for every listed unit's completion event (one drain: waiting per id would drop a sibling's event)."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     pending = set(delegation_ids)
 
     def drained():

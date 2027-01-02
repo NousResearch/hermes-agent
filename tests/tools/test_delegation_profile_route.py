@@ -241,7 +241,7 @@ def test_profile_child_lease_and_schema_retry_run_inside_the_target_profile(two_
 
 
 @pytest.mark.parametrize("failing", ["agent.secret_scope.set_secret_scope",
-                                     "tools.terminal_scope.install_profile_terminal_scope"])
+                                     "terminal_backends.terminal_scope.install_profile_terminal_scope"])
 def test_profile_scope_that_fails_to_enter_leaves_the_parent_in_its_own_profile(two_profiles, failing):
     """A step of the scope binding that raises unwinds the steps already bound: the parent never stays
     inside the child's profile (home override, secret scope, multiplex flag)."""
@@ -267,10 +267,10 @@ class _ProfileProvider:
         return {"profile": "coder"}
 
 
-def _resolve_coder_task():
+def _resolve_coder_task(**requested):
     from agent.subagents.routes import resolve_task_routes
     with patch("agent.subagents.routes._active_provider", return_value=_ProfileProvider()):
-        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent())
+        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent(), requested)
 
 
 def test_profile_route_is_refused_under_a_managed_worker_config_snapshot(two_profiles, monkeypatch):
@@ -320,6 +320,20 @@ def test_profile_pinned_to_a_missing_acp_command_is_refused_at_routing(two_profi
     (route,), error = _resolve_coder_task()
     assert error is None and route.creds == {}
     assert "hermes-test-missing-acp-binary" in (route.error or "") and "coder" in route.error
+
+
+@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("glm", True), ("custom", False), ("openrouter", False)])
+def test_a_call_may_name_a_profile_routes_provider_as_its_profile_does(two_profiles, named, runs):
+    """The profile's own spelling (``z.ai``), another alias of it and the runtime id they resolve to name its route; the launching
+    parent's provider does not."""
+    _, coder = two_profiles
+    _set_config(coder, model={"provider": "z.ai", "default": "glm-5"})
+    (coder / ".env").write_text("GLM_API_KEY=coder-key\nGLM_BASE_URL=http://127.0.0.1:9/v1\n", encoding="utf-8")
+    routes, error = _resolve_coder_task(provider=named)
+    if runs:
+        assert error is None and routes[0].error is None and routes[0].creds["provider"] == "zai"
+    else:
+        assert routes == [] and "'zai'" in error and "No subagent was started" in error
 
 
 def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_profiles):
@@ -381,16 +395,26 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
         clear_session_vars(tokens)
 
 
-def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(two_profiles):
+@pytest.fixture
+def room_profiles(two_profiles, monkeypatch):
+    from gateway import run as gateway_run
+
+    launch, _ = two_profiles
+    # The gateway snapshots its launch home on first import, possibly in an earlier pooled test.
+    monkeypatch.setattr(gateway_run, "_hermes_home", launch)
+    return two_profiles
+
+
+def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(room_profiles):
     """A Group Chat member turn (room policy ``smart``) delegating to ``coder`` (``approvals.mode: manual``):
     the child's dangerous command is gated at ``manual`` inside its profile scope, while the member's own
     turn keeps the room's ``smart``."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval_context
+    from approval import context as approval_context
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     seen = {}
@@ -420,16 +444,16 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
         reset_room_execution_policy(token)
 
 
-def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two_profiles, monkeypatch):
+def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(room_profiles, monkeypatch):
     """A 'session' grant on the member's terminal must not authorize a different profile's terminal."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval, approval_context
-    from tools.approval_context import reset_current_session_key, set_current_session_key
-    from tools.approval_detection import detect_dangerous_command
+    from approval import gate as approval, context as approval_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from approval.detection.patterns import detect_dangerous_command
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
@@ -489,7 +513,7 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
 def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_session(two_profiles, monkeypatch):
     """A 'session' grant given inside a profile-routed child covers that child's profile only, and
     ``clear_session`` (gateway /new, /stop) retires it with the conversation's other grants."""
-    from tools import approval
+    from approval import gate as approval
     from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles
@@ -523,3 +547,82 @@ def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_contai
             assert terminal_tool._resolve_container_task_id("parent-task") == "profile:coder"
     finally:
         clear_session_vars(tokens)
+
+
+_PROFILE_DISABLED = ["code_execution", "tts", "session_search", "connections"]
+
+
+def _toolset_parent(disabled=None):
+    parent = _parent()
+    parent.enabled_toolsets = ["terminal", "file", "web", "code_execution", "tts", "session_search", "connections"]
+    parent.disabled_toolsets = disabled
+    return parent
+
+
+def test_profile_child_reaches_no_disabled_tool_directly_or_through_tool_search(two_profiles, monkeypatch):
+    """The disabled toolsets leave the direct tools, the tool_search catalog, hosted connector search and the
+    connector call gate (``connections`` off means no ``connectors__*`` tool), not just the direct list."""
+    from types import SimpleNamespace
+
+    from agent.agent_init import _load_tools
+    from agent.subagents.routes import _route_to_task_route
+    from tools.calls import handle_function_call
+
+    _, coder = two_profiles
+    _set_config(coder, agent={"disabled_toolsets": _PROFILE_DISABLED})
+    parent = _toolset_parent()
+    _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    hosted = MagicMock(return_value=([[]], None))
+    monkeypatch.setattr("tools.connectors.search.connector_entries_by_group", hosted)
+    enabled, disabled = built["enabled_toolsets"], built["disabled_toolsets"]
+    agent = SimpleNamespace(quiet_mode=True, platform="subagent", enabled_toolsets=enabled, disabled_toolsets=disabled)
+    _load_tools(agent, enabled, disabled)
+    found = json.loads(handle_function_call(
+        "tool_search", {"queries": ["execute python code speech session search"]},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+    connector = json.loads(handle_function_call(
+        "connectors__notes__LIST_ITEMS", {},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+
+    surface = json.dumps(agent.tools) + json.dumps(found)
+    for tool in ("execute_code", "text_to_speech", "session_search", "manage_connections"):
+        assert tool not in surface
+    assert not hosted.called
+    assert "not available" in connector.get("error", "")
+
+
+def test_profile_child_gets_only_tools_both_the_parent_and_the_profile_have(two_profiles):
+    """A saved tool list caps the routed child (terminal, files, MCP servers and delegate_task included) and never
+    adds to the parent's; a profile that never saved one leaves the parent's tools as they were."""
+    from agent.subagents.routes import _route_to_task_route
+    from tools.toolsets import _select_tool_names
+
+    _, coder = two_profiles
+    parent = _parent()
+    parent.enabled_toolsets, parent.disabled_toolsets = ["hermes-cli", "x_search", "crm"], None
+
+    def build(**config):
+        _set_config(coder, **config)
+        with patch("agent.subagents.spawn._get_max_spawn_depth", return_value=2):
+            _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+        return (_select_tool_names(built["enabled_toolsets"], built["disabled_toolsets"], quiet_mode=True),
+                built["enabled_toolsets"], built["child_identity"].role)
+
+    tools, toolsets, role = build()
+    assert {"terminal", "write_file", "x_search", "delegate_task"} <= tools
+    assert "crm" in toolsets and role == "orchestrator"
+
+    tools, toolsets, role = build(platform_toolsets={"cli": ["web", "spotify", "no_mcp"]})
+    assert tools == {"web_search", "web_extract"} and role == "leaf"
+    assert not {"crm", "spotify"} & set(toolsets)
+
+    assert build(platform_toolsets={"cli": []})[0] == set()
+
+    parent.enabled_toolsets = ["mcp-file", "mcp-crm"]  # MCP servers; the first shares its name with a built-in toolset
+    tools, toolsets, _ = build(platform_toolsets={"cli": ["file", "crm"]})
+    assert not {"write_file", "read_file"} & tools and {"mcp-file", "mcp-crm"} <= set(toolsets)
+
+    parent.enabled_toolsets = ["all"]
+    assert build(platform_toolsets={"cli": ["web", "no_mcp"]})[0] == {"web_search", "web_extract"}

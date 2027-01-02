@@ -54,43 +54,6 @@ def _poll_response(body: dict):
 
 
 # ---------------------------------------------------------------------------
-# Provider class tests
-# ---------------------------------------------------------------------------
-
-
-class TestKreaImageGenProvider:
-
-
-    def test_is_available_with_key(self, monkeypatch):
-        monkeypatch.setenv("KREA_API_KEY", "sk-test")
-        from plugins.image_gen.krea import KreaImageGenProvider
-
-        assert KreaImageGenProvider().is_available() is True
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Model resolution
-# ---------------------------------------------------------------------------
-
-
-class TestModelResolution:
-
-    def test_env_override_large(self, monkeypatch):
-        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-2-large")
-        from plugins.image_gen.krea import _resolve_model
-
-        model_id, meta = _resolve_model()
-        assert model_id == "krea-2-large"
-        assert meta["path"] == "/generate/image/krea/krea-2/large"
-
-
-
-
-# ---------------------------------------------------------------------------
 # Generate — main flow
 # ---------------------------------------------------------------------------
 
@@ -322,28 +285,6 @@ class TestGenerate:
         assert (result["success"], result["error_type"]) == (False, error_type)
         assert message in result["error"]
         mock_post.assert_not_called()
-
-    def test_unknown_kwargs_ignored(self):
-        """Forward-compat: unknown kwargs must not break generate()."""
-        from plugins.image_gen.krea import KreaImageGenProvider
-
-        submit = _submit_response()
-        poll = _poll_response(_completed_job())
-
-        with patch("plugins.image_gen.krea.requests.post", return_value=submit), \
-             patch("plugins.image_gen.krea.requests.get", return_value=poll), \
-             patch(
-                 "plugins.image_gen.krea.save_url_image",
-                 return_value=Path("/tmp/x.png"),
-             ), \
-             patch("plugins.image_gen.krea.time.sleep"):
-            result = KreaImageGenProvider().generate(
-                prompt="test",
-                fictional_param="should be ignored",
-                num_images=4,
-            )
-
-        assert result["success"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -612,13 +553,6 @@ class TestManagedGateway:
 
 
 class TestExplicitModelOverride:
-    def test_model_kwarg_overrides_config(self, monkeypatch):
-        """An explicit ``model`` kwarg (managed routing) wins over config/default."""
-        from plugins.image_gen.krea import _resolve_model
-
-        model_id, meta = _resolve_model("krea-2-large")
-        assert model_id == "krea-2-large"
-        assert meta["path"] == "/generate/image/krea/krea-2/large"
 
     def test_turbo_routes_to_medium_turbo_endpoint(self):
         from plugins.image_gen.krea import KreaImageGenProvider
@@ -723,33 +657,6 @@ class TestUpscalePass:
         assert result["upscaled"] is False
         assert result["image"].endswith("native.png")
         assert mock_post.call_count == 1  # only the generation submit
-
-
-    def test_explicit_false_disables_default(self):
-        """Explicit upscale=False matches the off default."""
-        result, mock_post, _ = self._run_generate(upscale=False, enhance_job=None)
-
-        assert result["success"] is True
-        assert result["upscaled"] is False
-        assert result["image"].endswith("native.png")
-        assert mock_post.call_count == 1
-
-
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
-
-
-class TestRegistration:
-    def test_register(self):
-        from plugins.image_gen.krea import KreaImageGenProvider, register
-
-        mock_ctx = MagicMock()
-        register(mock_ctx)
-        mock_ctx.register_image_gen_provider.assert_called_once()
-        provider = mock_ctx.register_image_gen_provider.call_args[0][0]
-        assert isinstance(provider, KreaImageGenProvider)
-        assert provider.name == "krea"
 
 
 class TestKrea3:

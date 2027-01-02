@@ -24,10 +24,8 @@ The fix flushes ``_session_messages`` to the session DB in
 (identity-tracked in ``_flush_messages_to_session_db``), so agents that DID
 finish gracefully re-flush nothing.
 
-These tests exercise BOTH a lightweight unit path (the flush hook is invoked
-with the in-flight messages) AND a true E2E path (a real ``AIAgent`` flush
-against a real store in a temp ``HERMES_HOME``, read back through the
-real ``SessionStore.load_transcript``).
+The test drives a real ``AIAgent`` flush against a real store in a temp
+``HERMES_HOME`` and reads the turn back from the store.
 """
 
 from __future__ import annotations
@@ -35,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -52,20 +49,6 @@ def _mock_dotenv(monkeypatch):
     monkeypatch.setitem(sys.modules, "dotenv", fake)
 
 
-def _make_runner():
-    from gateway.run import GatewayRunner
-
-    runner = object.__new__(GatewayRunner)
-    # _finalize_shutdown_agents offloads _cleanup_agent_resources to a worker
-    # thread via _run_in_executor_with_context (#53175). Stub it to run inline
-    # so the bounded-cleanup path is exercised deterministically in tests.
-    async def _inline_executor(func, *args):
-        return func(*args)
-
-    runner._run_in_executor_with_context = _inline_executor
-    return runner
-
-
 def _finalize(runner, agents):
     """Drive the now-async _finalize_shutdown_agents from sync test bodies."""
     if not hasattr(runner, "_run_in_executor_with_context"):
@@ -73,43 +56,6 @@ def _finalize(runner, agents):
             return func(*args)
         runner._run_in_executor_with_context = _inline_executor
     asyncio.run(runner._finalize_shutdown_agents(agents))
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# Unit: _finalize_shutdown_agents calls the flush hook with the in-flight
-# transcript before teardown.
-# ─────────────────────────────────────────────────────────────────────────
-class _FakeAgent:
-    def __init__(self, session_messages=None, has_flush=True):
-        if session_messages is not None:
-            self._session_messages = session_messages
-        if has_flush:
-            self._flush_messages_to_session_db = MagicMock()
-            self._drop_trailing_empty_response_scaffolding = MagicMock()
-        self.shutdown_memory_provider = MagicMock()
-        self.close = MagicMock()
-        self.session_id = "sess-1"
-
-
-class TestFinalizeShutdownFlushesInflightTranscript:
-    def test_inflight_messages_flushed_before_teardown(self):
-        """The mid-turn transcript (tail = pending tool result) is flushed
-        to the session DB during shutdown finalization."""
-        runner = _make_runner()
-        inflight = [
-            {"role": "user", "content": "scan the repo and summarise"},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
-            ]},
-            {"role": "tool", "tool_call_id": "c1", "content": "huge output..."},
-        ]
-        agent = _FakeAgent(session_messages=inflight)
-
-        _finalize(runner, {"agent:main:discord:dm:42": agent})
-
-        agent._flush_messages_to_session_db.assert_called_once_with(inflight)
-        # Cleanup still happens after the flush.
-        agent.close.assert_called_once()
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -187,4 +133,3 @@ class TestShutdownTranscriptSurvivesResumeE2E:
         # Tail is a tool result — exactly what the _has_fresh_tool_tail resume
         # branch in _handle_message_with_agent expects to handle.
         assert roles[-1] == "tool", roles
-

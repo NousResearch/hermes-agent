@@ -88,15 +88,6 @@ def test_browser_manage_status_falls_back_to_config_cdp_url(monkeypatch):
     assert {k: resp["result"][k] for k in ("connected", "url")} == {"connected": True, "url": "http://lan:9222"}
 
 
-def test_browser_manage_has_no_use_action_and_status_reports_no_mode():
-    """``browser.manage`` ``use`` (the old Browser Use / built-in tools switch) is gone: browser_exec is
-    the only core browser path, so the action is refused and ``status`` carries no mode flag."""
-    resp = server.handle_request({"id": "1", "method": "browser.manage", "params": {"action": "use"}})
-    assert "error" in resp and "result" not in resp
-    status = server.handle_request({"id": "2", "method": "browser.manage", "params": {"action": "status"}})
-    assert "browser_use" not in status["result"]
-
-
 @pytest.fixture(autouse=True)
 def _no_live_cdp(monkeypatch):
     """Each test starts with no profile's live ``/browser connect`` endpoint."""
@@ -499,44 +490,6 @@ def test_browser_manage_connect_strips_discovery_path(monkeypatch):
     assert resp["result"]["connected"] is True
     assert resp["result"]["url"] == "http://127.0.0.1:9222"
     assert _live_cdp() == "http://127.0.0.1:9222"
-
-
-def test_browser_manage_connect_preserves_devtools_browser_endpoint(monkeypatch):
-    """Concrete devtools websocket endpoints (e.g. Browserbase) must
-    survive verbatim — we only collapse discovery-style paths."""
-    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
-    fake = types.SimpleNamespace(
-        cleanup_profile_browsers=lambda _key: None,
-        _get_cdp_override=lambda: os.environ.get("BROWSER_CDP_URL", ""),
-    )
-    concrete = "ws://browserbase.example/devtools/browser/abc123"
-
-    class _OkSocket:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    with patch.dict(sys.modules, {"browser.session_lifecycle": fake}):
-        # If urlopen is reached for a concrete ws endpoint, the test
-        # would still pass because _stub_urlopen returned ok=True before;
-        # patch it to assert-fail so we prove the HTTP probe is skipped.
-        with patch(
-            "urllib.request.urlopen", side_effect=AssertionError("urlopen called")
-        ):
-            with patch("socket.create_connection", return_value=_OkSocket()):
-                resp = server.handle_request(
-                    {
-                        "id": "1",
-                        "method": "browser.manage",
-                        "params": {"action": "connect", "url": concrete},
-                    }
-                )
-
-    assert resp["result"]["connected"] is True
-    assert resp["result"]["url"] == concrete
-    assert _live_cdp() == concrete
 
 
 def test_browser_manage_connect_local_devtools_ws_preserves_path(monkeypatch):

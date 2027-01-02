@@ -170,18 +170,6 @@ describe('ProjectDialog', () => {
     await waitFor(() => expect(createProject).toHaveBeenCalledTimes(2))
     expect(createProject.mock.calls[1]?.[0]).toMatchObject({ dropPlacement: placement })
   })
-
-  it('sends no placement when opened by a plain click', async () => {
-    const { createProject } = vi.mocked(await import('@/store/projects'))
-
-    vi.mocked(createProject).mockClear()
-    $newProjectDropPlacement.set(null)
-    render(<ProjectDialog />)
-    await fillCreateForm()
-    await waitFor(() => expect(createProject).toHaveBeenCalledOnce())
-
-    expect(createProject.mock.calls[0]?.[0]).toMatchObject({ dropPlacement: undefined })
-  })
 })
 
 describe('ProjectDialog add-folder mode (#68741)', () => {

@@ -1,4 +1,4 @@
-"""Behavior contracts for Windows site-package .hpkg zipimport pilot (lark_oapi)."""
+"""Behavior contracts for native site-package .hpkg zipimport packing."""
 from __future__ import annotations
 
 import importlib.util
@@ -30,12 +30,63 @@ def _make_baked_lark_site(tmp_path: Path) -> Path:
     (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: lark-oapi\nVersion: 1.7.5\n", encoding="utf-8")
     (dist / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
     (dist / "top_level.txt").write_text("lark_oapi\n", encoding="utf-8")
+    (dist / "RECORD").write_text("".join(f"{p.relative_to(site).as_posix()},,\n" for p in sorted([*pkg.rglob("*.py"), *dist.iterdir()])),
+                                 encoding="utf-8")
     subprocess.run(
         [sys.executable, "-I", "-m", "compileall", "-q", "-f",
          "--invalidation-mode", "unchecked-hash", str(pkg)],
         check=True,
     )
     return site
+
+
+@pytest.mark.platforms("posix")
+def test_shared_install_can_read_archives_and_path_file_with_restrictive_umask(tmp_path):
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    previous = os.umask(0o077)
+    try:
+        hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    finally:
+        os.umask(previous)
+    for name in ("lark_oapi.hpkg", hpkg_packages.HPKG_PTH_NAME):
+        assert (site / name).stat().st_mode & 0o777 == 0o644
+
+
+_RECORD = "lark_oapi-1.7.5.dist-info/RECORD"
+
+
+@pytest.mark.parametrize(("path", "text"), [
+    pytest.param("sibling-1.dist-info/RECORD", '"lark_oapi/other,client.py",,\n', id="shared"),
+    pytest.param("sibling-1.dist-info/RECORD", "{site}/lark_oapi/__init__.py,,\n", id="shared-absolute",
+                 marks=pytest.mark.platforms("any")),
+    pytest.param(_RECORD, "{record}sibling/__init__.py,,\n", id="extra-root"),
+    pytest.param(_RECORD, None, id="missing-record"),
+    pytest.param("lark_oapi/unclaimed.md", "outside the wheel", id="unowned"),
+    pytest.param("lark_oapi-1.7.5.dist-info/notes.txt", "outside the wheel", id="unowned-metadata"),
+    pytest.param("lark_oapi-1.7.5.dist-info/unclaimed.pyc", "outside the wheel", id="unowned-metadata-pyc"),
+    pytest.param("lark_oapi/__pycache__/__init__.pyc", "outside the wheel", id="unowned-cache-pyc"),
+    pytest.param("lark_oapi/__pycache__/notes.md", "outside the wheel", id="unowned-cache"),
+])
+def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, path, text):
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    record = site / _RECORD
+    target = site / path
+    if text is None:
+        target.unlink()
+    else:
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(text.format(site=site, record=record.read_text(encoding="utf-8")), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="RECORD"):
+        hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    assert (site / "lark_oapi" / "__init__.py").is_file()
+    assert (record.parent / "METADATA").is_file()
+    assert not (site / "lark_oapi.hpkg").exists()
+    assert not (site / hpkg_packages.HPKG_PTH_NAME).exists()
 
 
 def test_pack_lark_oapi_hpkg_is_deterministic_importable_and_audited_by_bytecode(tmp_path: Path):
@@ -219,3 +270,111 @@ def test_archive_audit_reports_the_staged_interpreters_verdict(tmp_path: Path):
     staged.write_text("#!/bin/sh\necho '[0, [\"demo/__init__.py\"], 0]'\n", encoding="utf-8")
     staged.chmod(0o755)
     assert bytecode.verify_hpkg_archive_bytecode(archive, staged) == (0, ["demo/__init__.py"], 0)
+
+
+def test_pack_pilot_site_packages_packs_passive_marker_sdks_and_rejects_data_files(tmp_path: Path):
+    """Audited pure-Python SDKs with passive py.typed/.keep/.md files pack cleanly into
+    deterministic .hpkg archives while native binaries and runtime data files still fail closed."""
+    from scripts.bundles import bytecode, hpkg_packages
+
+    site = tmp_path / "site-packages"
+    for pkg_name, version, passive in (
+        ("openai", "2.54.0", ("py.typed", "lib/.keep", "resources/api.md")),
+        ("anthropic", "0.125.0", ("py.typed", "lib/foundry.md")),
+        ("cdp_use", "1.4.5", ("py.typed",)),
+    ):
+        pkg = site / pkg_name
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            f'"""Synthetic {pkg_name}."""\nNAME = "{pkg_name}"\n', encoding="utf-8"
+        )
+        for rel in passive:
+            target = pkg / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("marker\n", encoding="utf-8")
+        dist = site / f"{pkg_name}-{version}.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {pkg_name.replace('_', '-')}\nVersion: {version}\n",
+            encoding="utf-8",
+        )
+        (dist / "RECORD").write_text("".join(
+            f"{p.relative_to(site).as_posix()},,\n" for p in [*pkg.rglob("*"), dist / "METADATA"] if p.is_file()
+        ), encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+             "--invalidation-mode", "unchecked-hash", str(pkg)],
+            check=True,
+        )
+
+    packed = hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    assert [entry["package"] for entry in packed] == ["openai", "anthropic", "cdp_use"]
+    assert (site / hpkg_packages.HPKG_PTH_NAME).read_text(encoding="utf-8") == (
+        "anthropic.hpkg\ncdp_use.hpkg\nopenai.hpkg\n"
+    )
+    with zipfile.ZipFile(site / "openai.hpkg") as zf:
+        names = set(zf.namelist())
+        assert {"openai/__init__.py", "openai/__init__.pyc", "openai/py.typed",
+                "openai/lib/.keep", "openai/resources/api.md"} <= names
+
+    missing, unparseable = bytecode._uncovered(site, Path(sys.executable))
+    assert missing == [] and unparseable == 0
+
+    # Non-passive files (.pyd, .json, .pem) still fail closed and leave the loose package intact.
+    bad_site = _make_baked_lark_site(tmp_path / "with-pyd")
+    (bad_site / "lark_oapi" / "native.pyd").write_bytes(b"MZ")
+    with pytest.raises(ValueError, match="ineligible non-Python"):
+        hpkg_packages.pack_site_package_hpkg(bad_site, "lark_oapi", Path(sys.executable))
+    assert (bad_site / "lark_oapi" / "__init__.py").is_file()
+    assert not (bad_site / "lark_oapi.hpkg").exists()
+
+
+def test_pack_site_package_hpkg_verifies_pep420_namespace_packages(tmp_path: Path):
+    """PEP 420 namespace packages (such as mistralai 2.x, which has no top-level __init__.py)
+    import via NamespaceLoader at the root and zipimporter on their concrete subpackages."""
+    from scripts.bundles import hpkg_packages
+
+    site = tmp_path / "site-packages"
+    sub = site / "mistralai" / "client"
+    sub.mkdir(parents=True)
+    (sub / "__init__.py").write_text('"""Synthetic mistralai.client."""\nCLIENT_OK = True\n', encoding="utf-8")
+    (sub / "py.typed").write_text("", encoding="utf-8")
+    dist = site / "mistralai-2.10.1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: mistralai\nVersion: 2.10.1\n", encoding="utf-8"
+    )
+    (dist / "RECORD").write_text("mistralai/client/__init__.py,,\nmistralai/client/py.typed,,\nmistralai-2.10.1.dist-info/METADATA,,\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+         "--invalidation-mode", "unchecked-hash", str(site / "mistralai")],
+        check=True,
+    )
+
+    other = site / "extension-1.dist-info"
+    other.mkdir()
+    (other / "RECORD").write_text("mistralai/client/py.typed,,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="RECORD"):
+        hpkg_packages.pack_site_package_hpkg(site, "mistralai", Path(sys.executable))
+    assert (sub / "py.typed").is_file()
+    (other / "RECORD").unlink()
+    other.rmdir()
+
+    result = hpkg_packages.pack_site_package_hpkg(site, "mistralai", Path(sys.executable))
+    assert result is not None
+    assert (site / "mistralai.hpkg").is_file()
+    assert not (site / "mistralai").exists()
+
+    probe = (
+        "import importlib.metadata, inspect, site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import mistralai, mistralai.client\n"
+        "assert type(mistralai.__loader__).__name__ == 'NamespaceLoader', mistralai.__loader__\n"
+        "assert any('mistralai.hpkg' in str(p) for p in mistralai.__path__), list(mistralai.__path__)\n"
+        "assert type(mistralai.client.__loader__).__name__ == 'zipimporter', mistralai.client.__loader__\n"
+        "assert mistralai.client.CLIENT_OK is True\n"
+        "assert importlib.metadata.version('mistralai') == '2.10.1'\n"
+        "assert 'Synthetic mistralai.client' in inspect.getsource(mistralai.client)\n"
+    )
+    proc = subprocess.run([sys.executable, "-I", "-S", "-c", probe, str(site)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

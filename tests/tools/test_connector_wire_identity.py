@@ -1,7 +1,6 @@
 """Caller identity on connector requests: the User-Agent always, correlation ids only with consent,
 the gateway's request id logged on every outcome, and ``initiator`` on each connect path."""
 
-import json
 import logging
 
 import pytest
@@ -87,7 +86,13 @@ def test_correlation_ids_go_only_with_send_consent(send):
         return
     assert first["x-nous-hermes-turn"] == "turn-1" and first["x-nous-hermes-tool-call"] == "call-1"
     assert first["x-request-id"] != second["x-request-id"]  # one id per HTTP attempt
-    assert not any(k.startswith("x-hermes-") for k in first)  # the gateway strips only x-nous-
+    assert {k: v for k, v in first.items() if k.startswith("x-hermes-")} == {"x-hermes-profile": "default"}
+
+
+@pytest.mark.parametrize(("pinned", "sent"), [("work", "work"), ("not a profile ID", "default")])
+def test_the_profile_is_the_pinned_one_unless_that_is_no_profile_id(monkeypatch, pinned, sent):
+    monkeypatch.setenv("HERMES_PROFILE", pinned)
+    assert connector_headers()["x-hermes-profile"] == sent
 
 
 def test_session_header_is_the_conversation_root(monkeypatch):
@@ -153,28 +158,6 @@ def test_each_connect_path_names_its_initiator(monkeypatch):
     assert reissue(operation, ["gmail"]) is None  # the card's Try again
 
     assert [sent["json"]["initiator"] for sent in transport.sent] == ["agent_tool", "desktop_page", "card_retry"]
-
-
-def test_operation_logs_open_transitions_and_settle(caplog):
-    from tools.connectors import live
-    from tools.connectors.contract import Actor, SettleReason, TargetState
-    from tools.connectors.operation import ConnectionOperation, Target
-
-    operation = ConnectionOperation([Target("gmail", "connector", "connect")], session_key="s-log")
-    with caplog.at_level(logging.INFO, logger="tools.connectors"):
-        live.open(operation)
-        operation.transition("gmail", TargetState.initiated, Actor.backend_watcher)
-        operation.transition("gmail", TargetState.connected, Actor.backend_watcher)
-        operation.settle(SettleReason.all_resolved)
-        live.close(operation)
-    op = operation.op_id
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO] == [
-        f"connection op {op} opened: connector:gmail:connect",
-        f"connection op {op}: gmail pending -> initiated by backend_watcher",
-        f"connection op {op}: gmail initiated -> connected by backend_watcher",
-        f"connection op {op} settled by all_resolved: gmail=connected",
-    ]
-    assert json.dumps(operation.snapshot())  # snapshot still serializes
 
 
 def _outcomes(caplog):

@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -39,8 +41,11 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
+
+    # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
+    _user_turn_count: int
 
     def __init__(self):
         self.session_id = "sess-1"
@@ -73,12 +78,16 @@ class _FakeAgent:
 
         self.context_compressor.should_compress = _fake_should_compress
         self.context_compressor.should_compress_info = _fake_should_compress_info
-        self._cached_system_prompt = "SYSTEM"
+        self._cached_system_prompt: str | None = "SYSTEM"
         self._memory_store = None
         self._memory_manager = None
+        self.prefill_messages = []
+        self.ephemeral_system_prompt = None
+        self._session_db = None
         self._memory_nudge_interval = 0
         self._turns_since_memory = 0
-        self._user_turn_count = 0
+        # The per-session usage state normal init installs (usage anchors, turn counter, session totals).
+        _set_defaults(self, _USAGE_STATE)
         self._todo_store = _FakeTodoStore()
         self._tool_guardrails = _FakeGuardrails()
         self._compression_warning = None
@@ -167,7 +176,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: s,
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     return build_turn_context(**kwargs)
@@ -184,6 +192,82 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_turn_start_log_keeps_the_message_text_out_of_info(caplog):
+    """INFO+ log lines reach `hermes debug share` uploads (#46006)."""
+    text = "Password:\nblue lantern 7731"
+    with caplog.at_level("DEBUG", logger="agent.turn_context"):
+        _build(_FakeAgent(), user_message=text)
+    info = [r.getMessage() for r in caplog.records if r.levelname != "DEBUG"]
+    assert any(m.startswith("conversation turn:") and f"msg_len={len(text)}" in m for m in info), info
+    assert not any("lantern" in m for m in info), info
+    assert any("lantern" in r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
+
+
+def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    web = _build(agent, user_message="Show the report")
+    assert web.messages[-1]["content"] == "Show the report"
+    assert "MEDIA:/absolute/path/to/file" in web.messages[-1]["api_content"]
+    # A tool-heavy turn can leave the last user message far behind the tail.
+    history = web.messages + [{"role": "assistant", "content": "progress"} for _ in range(220)]
+    arm_surface_turn(agent)  # An older client: default to the launch interface.
+    terminal = _build(agent, user_message="Explain", conversation_history=history)
+    assert "superseded" in terminal.messages[-1]["api_content"]
+    assert terminal.active_system_prompt == web.active_system_prompt
+
+
+def test_cold_restore_rechecks_the_surface_when_compaction_drops_the_notice(monkeypatch):
+    from agent.surface_switch import stage_surface_switch_note
+    from agent.compaction.turn.preflight_flow import CompactionOutcome
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    prompt = "SYSTEM\n\nPlatform: cli"
+    agent._cached_system_prompt = prompt
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+        history = _build(agent, user_message="Get the report").messages
+        arm_surface_turn(agent)
+    assert "MEDIA:/absolute/path/to/file" in history[-1]["api_content"]
+
+    def restore(agent, system_message, conversation_history):
+        agent._cached_system_prompt = prompt
+        assert not stage_surface_switch_note(agent, prompt, conversation_history)
+
+    def compress(agent, *, messages, **_):
+        return CompactionOutcome(messages=messages[-1:], active_system_prompt=prompt, conversation_history=None,
+                                 current_turn_user_idx=0, compressed=True)
+
+    agent._cached_system_prompt = None
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow.run_turn_start_compaction", compress)
+    ctx = _build(agent, user_message="Send it", conversation_history=history, restore_or_build_system_prompt=restore)
+    assert "MEDIA:/absolute/path/to/file" in ctx.messages[-1]["api_content"]
+
+
+@pytest.mark.parametrize("surface, expected", [("hud", "HUD mode"), ("voice-live", "spoken aloud")])
+def test_special_turn_after_handoff_is_not_overridden_by_a_terminal_note(surface, expected):
+    from agent.surface_switch import stage_surface_switch_note
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent.valid_tool_names = {"read_window_below"}
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    history = _build(agent, user_message="Show the report").messages
+    with surface_turn_scope({"surface": surface}):
+        arm_surface_turn(agent)
+    stage_surface_switch_note(agent, agent._cached_system_prompt, history)
+    ctx = _build(agent, conversation_history=history)
+    note = ctx.messages[-1]["api_content"]
+    assert expected in note and "superseded" not in note
 
 
 def test_preflight_timeout_stops_turn_before_provider_boundary():
@@ -286,14 +370,14 @@ _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "co
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:
     """A compaction summary flipped into the user role, with the live ask merged after its end marker."""
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     return f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}" + (f"\n\n{ask}" if ask else "")
 
 
 def _compaction_returning_history(history_for):
     """A turn-start compaction that hands back what ``conversation_history_after_compression`` does."""
-    from agent.turn_context_compaction import CompactionOutcome
+    from agent.compaction.turn.preflight_flow import CompactionOutcome
 
     def run(agent, *, messages, active_system_prompt, current_turn_user_idx, **_):
         return CompactionOutcome(
@@ -354,7 +438,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
     end-of-turn recall on it, and a provider may save no transcript of its own. Turn-start compaction
     rebinds the history after this turn's message is appended, so the value has to be read before it."""
     if compaction is not None:
-        monkeypatch.setattr("agent.turn_context_compaction.run_turn_start_compaction", compaction)
+        monkeypatch.setattr("agent.compaction.turn.preflight_flow.run_turn_start_compaction", compaction)
     agent, mm = _agent_with_memory_manager()
 
     _build(agent, user_message="Now decode it back.", conversation_history=history)
@@ -366,7 +450,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
 def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_leading):
     """Compaction can wrap the turn before its context is appended (turn-start) or after (a later
     pass); either way the stamp names the person's ask, never the summary or the injected notes."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.turn_context import (
         _previous_user_message_text, _stamp_typed_ask_once, append_notes_to_multimodal_content,
     )
@@ -404,7 +488,7 @@ def test_gateway_notes_on_a_multimodal_turn_stamp_the_persisted_ask():
                                            {"type": "text", "text": "[barge-in note]"}, image] if override else
                [{"type": "text", "text": "what is this"}, image]}
         agent = SimpleNamespace(_gateway_turn_context_notes="GATEWAY NOTE", _persist_user_message_override=override)
-        _merge_gateway_notes(agent, [row], 0, "")
+        _merge_gateway_notes(agent, [row], 0, "", "")
 
         assert row["content"][-1] == {"type": "text", "text": "GATEWAY NOTE"}
         assert _previous_user_message_text([row, {"role": "assistant", "content": "x"}]) == expected
@@ -439,7 +523,7 @@ def test_a_row_rewrite_keeps_a_reaction_another_writer_added(tmp_path, vetoed):
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}, image]}
     [row["_row_id"]] = seed_messages(db, "s", {"role": "user", "content": "secret plan"})
     db.messages.set_reaction("s", row["_row_id"], "👍", author="user")
-    agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
+    agent = types.SimpleNamespace(_session_db=db, _current_turn_message_uid=None, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False)
     _append_multimodal_context(agent, row, "", "PLUGIN NOTE", preflight_compressed=False)
     if vetoed:
@@ -467,7 +551,7 @@ def test_gateway_notes_alone_on_a_stored_image_turn_backfill_the_row(tmp_path):
     agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False,
                                   _gateway_turn_context_notes="GATEWAY NOTE")
-    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "")
+    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "", "")
     _append_multimodal_context(agent, row, "", plugin_user_context, preflight_compressed=False)
 
     reloaded = conversation(db, "s")
@@ -483,7 +567,7 @@ def test_a_vetoed_turn_drops_its_typed_ask_stamp():
 
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}],
            "display_metadata": {TYPED_ASK: "secret plan"}}
-    _withhold_blocked_prompt(SimpleNamespace(_session_db=None), row, row["content"])
+    _withhold_blocked_prompt(SimpleNamespace(_session_db=None, _current_turn_message_uid=None), row, row["content"])
 
     assert TYPED_ASK not in row["display_metadata"]
     assert "secret plan" not in _previous_user_message_text([row, {"role": "assistant", "content": "x"}])
@@ -516,7 +600,7 @@ def test_turn_author_reaches_the_agent_through_the_real_facade(monkeypatch):
 
     monkeypatch.setattr("agent.process_bootstrap.OpenAI",
                         lambda **_kw: SimpleNamespace(chat=SimpleNamespace(completions=_Completions())))
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
     agent = AIAgent(model="test-model", api_key="k", base_url="http://localhost:1/v1", platform="cli",
                     max_iterations=2, quiet_mode=True, skip_memory=True)
     agent._disable_streaming = True
@@ -629,8 +713,18 @@ def test_recall_indicator_emitted_when_memory_injected():
 
     # A substantive query — a trivial prompt ("hi", "hello") skips prefetch_all
     # entirely, so there'd be nothing to indicate. See is_trivial_prompt.
-    _build(agent, user_message="what did we decide about the deploy pipeline?")
+    ctx = _build(agent, user_message="what did we decide about the deploy pipeline?")
+    agent._emit_status.assert_not_called()  # shown by the turn's first request, not the prologue
 
+    from agent.turn_context import build_api_messages
+    send = types.SimpleNamespace(
+        api_mode="chat_completions", ephemeral_system_prompt=None, _compression_warning=None,
+        _current_turn_timestamp=agent._current_turn_timestamp, session_id=agent.session_id,
+        _copy_reasoning_content_for_api=lambda _s, _t: None, _should_sanitize_tool_calls=lambda: False)
+    build_api_messages(send, ctx.messages, current_turn_user_idx=ctx.current_turn_user_idx,
+                       ext_prefetch_cache=ctx.ext_prefetch_cache, plugin_user_context="", active_system_prompt="",
+                       recall_state=ctx.turn_recall)
+    ctx.turn_recall.announce_first()  # announce_api_call, as the request goes out
     agent._emit_status.assert_any_call("👁️ Hindsight — recalled 2 memories")
 
 
@@ -689,10 +783,10 @@ def test_between_turns_refresh_adds_late_tool_when_servers_registered():
 
     new_def = {"type": "function", "function": {"name": "mcp_x_tool", "description": "", "parameters": {}}}
 
-    import model_tools
-    import tools.mcp.client
-    with patch("tools.mcp.discovery.has_registered_mcp_tools", return_value=True), \
-         patch.object(model_tools, "get_tool_definitions", return_value=[new_def]):
+    from tools import schemas as tool_schemas
+    import tools.mcp.manager
+    with patch("tools.mcp.manager.has_registered_mcp_tools", return_value=True), \
+         patch.object(tool_schemas, "get_tool_definitions", return_value=[new_def]):
         _build(agent)
 
     assert "mcp_x_tool" in agent.valid_tool_names

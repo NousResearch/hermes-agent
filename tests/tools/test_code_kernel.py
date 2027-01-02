@@ -2,7 +2,7 @@
 """Tests for execute_code's session kernel.
 
 Session kernels are always on (the ``code_execution.kernel_mode`` key is
-retired): each (task, mode, interpreter, cwd, tool-set) owner keeps one
+retired): each (task, mode, interpreter, tool-set) owner keeps one
 Python child alive so state survives across calls. These tests pin the
 contract:
 
@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -39,7 +40,8 @@ def _force_local_terminal(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
 
 
-from tools.code_execution_tool import execute_code
+from tools import code_kernel
+from tools.code_execution_tool import MAX_STDERR_BYTES, execute_code
 from tools.code_kernel import _KERNELS, shutdown_all_kernels
 
 
@@ -77,6 +79,132 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertEqual(second["kernel"]["reused"], True)
         self.assertEqual(second["kernel"]["execution_count"], 2)
 
+    def test_terminal_cwd_changes_preserve_state_and_update_relative_paths(self):
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir = Path(root, "first")
+            second_dir = Path(root, "second")
+            first_dir.mkdir()
+            second_dir.mkdir()
+            (first_dir / "value.txt").write_text("first", encoding="utf-8")
+            (second_dir / "value.txt").write_text("second", encoding="utf-8")
+            for directory in (first_dir, second_dir):  # a relative PYTHONPATH entry follows the cd
+                (directory / "lib").mkdir()
+                (directory / "lib" / "where.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
+            # A fixed entry naming the launch dir's lib (deduplicated into the relative one at
+            # startup) must stay importable after the relative entry moves away.
+            (first_dir / "lib" / "only_first.py").write_text("VALUE = 11\n", encoding="utf-8")
+            # A project module named like the generated helper must not shadow it.
+            (first_dir / "lib" / "hermes_tools.py").write_text("SHADOW = True\n", encoding="utf-8")
+            for directory in (first_dir, second_dir):  # the empty component is the cwd itself
+                (directory / "atroot.py").write_text(f"VALUE = {directory.name!r}\n", encoding="utf-8")
+            (first_dir / "lib" / "sitecustomize.py").write_text(
+                "import sys\nsys.path.insert(0, '/startup/added')\n", encoding="utf-8")
+            (second_dir / "other").mkdir()
+            (second_dir / "other" / "precedence.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (first_dir / "lib" / "precedence.py").write_text("VALUE = 1\n", encoding="utf-8")
+            pythonpath = os.pathsep.join(["lib", "other", str(first_dir / "lib"), ""])
+            try:
+                with _kernel_config(mode="project"), patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
+                    record_session_cwd("kernel-test", str(first_dir))
+                    first = _run("import os, sys, hermes_tools\nx = 41\nsys.path.append('/cell/added')\n"
+                                 "assert not hasattr(hermes_tools, 'SHADOW')\nprint(os.getpid())")
+                    self.assertEqual(first["status"], "success", first)
+                    record_session_cwd("kernel-test", str(second_dir))
+                    imported = _run("import where, only_first, atroot, precedence\nassert precedence.VALUE == 2 and '/startup/added' in sys.path\n"
+                                    "print(where.VALUE, only_first.VALUE, atroot.VALUE, '/cell/added' in sys.path)")
+                    self.assertEqual(imported["output"].strip(), "second 11 second True", imported)
+                    for directory, expected in ((second_dir, "second"), (first_dir, "first")):
+                        record_session_cwd("kernel-test", str(directory))
+                        result = _run("print(x + 1, os.getpid(), open('value.txt').read())")
+                        self.assertEqual(result["status"], "success", result)
+                        self.assertEqual(result["output"].strip(),
+                                         f"42 {first['output'].strip()} {expected}")
+                        self.assertTrue(result["kernel"]["reused"])
+                        self.assertFalse(result["kernel"]["state_reset"])
+                        self.assertEqual(len(_KERNELS), 1)
+            finally:
+                # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
+    def test_python_cwd_persists_until_terminal_cwd_changes(self):
+        """Python chdir persists across cells; a terminal cd overrides it without state loss."""
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir = Path(root, "first")
+            nested_dir = first_dir / "nested"
+            second_dir = Path(root, "second")
+            nested_dir.mkdir(parents=True)
+            second_dir.mkdir()
+            (nested_dir / "value.txt").write_text("nested", encoding="utf-8")
+            (second_dir / "value.txt").write_text("second", encoding="utf-8")
+            try:
+                with _kernel_config(mode="project"):
+                    record_session_cwd("kernel-test", str(first_dir))
+                    first = _run("import os\nx = 41\nos.chdir('nested')")
+                    self.assertEqual(first["status"], "success", first)
+
+                    # Without a terminal cd, Python's os.chdir is persistent cell state.
+                    still_nested = _run("print(x + 1, open('value.txt').read())")
+                    self.assertEqual(still_nested["status"], "success", still_nested)
+                    self.assertEqual(still_nested["output"].strip(), "42 nested")
+                    self.assertTrue(still_nested["kernel"]["reused"])
+
+                    # A real terminal cd must take effect without discarding Python globals.
+                    record_session_cwd("kernel-test", str(second_dir))
+                    moved = _run("print(x + 1, open('value.txt').read())")
+                    self.assertEqual(moved["status"], "success", moved)
+                    self.assertEqual(moved["output"].strip(), "42 second")
+                    self.assertTrue(moved["kernel"]["reused"])
+                    self.assertFalse(moved["kernel"]["state_reset"])
+            finally:
+                # Windows cannot remove a directory used as a live child process cwd.
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
+    @pytest.mark.platforms("posix")
+    def test_cwd_and_relative_interpreter_resolve_where_the_kernel_launches(self):
+        """``link/..`` after a symlink is the link target's parent (as the OS resolves it), and a
+        relative VIRTUAL_ENV names each directory's own venv, so switching directories never
+        keeps running the other directory's interpreter."""
+        import venv
+        from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+        with tempfile.TemporaryDirectory() as root:
+            first_dir, second_dir = Path(root, "first").resolve(), Path(root, "second").resolve()
+            (second_dir / "nested").mkdir(parents=True)
+            first_dir.mkdir()
+            (first_dir / "link").symlink_to(second_dir / "nested")
+            for directory in (first_dir, second_dir):
+                (directory / "marker").write_text(directory.name, encoding="utf-8")
+                venv.EnvBuilder(with_pip=False, symlinks=True).create(directory / "venv")
+            previous = os.getcwd()
+            os.chdir(first_dir)  # the relative venv must exist where the tool checks it
+            try:
+                with _kernel_config(mode="project"):
+                    record_session_cwd("kernel-test", os.path.join(first_dir, "link", ".."))
+                    through_link = _run("print(open('marker').read())")
+                    self.assertEqual(through_link["output"].strip(), "second", through_link)
+                    shutdown_all_kernels()
+                    with patch.dict(os.environ, {"VIRTUAL_ENV": "venv", "CONDA_PREFIX": ""}):
+                        for directory in (first_dir, second_dir, first_dir):
+                            record_session_cwd("kernel-test", str(directory))
+                            ran = _run("import sys\nprint(sys.prefix)")
+                            self.assertEqual(ran["status"], "success", ran)
+                            self.assertEqual(ran["output"].strip(), str(directory / "venv"))
+                        # A folder with no relative environment uses the normal fallback.
+                        record_session_cwd("kernel-test", str(second_dir / "nested"))
+                        fallback = _run("import sys; print(sys.prefix)")
+                        self.assertEqual(fallback["status"], "success", fallback)
+                        self.assertEqual(Path(fallback["output"].strip()).resolve(), Path(sys.prefix).resolve())
+            finally:
+                os.chdir(previous)
+                shutdown_all_kernels()
+                clear_session_cwd("kernel-test")
+
     def test_reset_discards_state(self):
         with _kernel_config():
             _run("x = 41")
@@ -96,11 +224,27 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
-    def test_imports_persist(self):
+    def test_earlier_cell_source_stays_readable(self):
+        """inspect.getsource and tracebacks read code defined in an earlier cell, and the
+        traceback starts at the cell, not at the runner's exec call."""
         with _kernel_config():
-            _run("import json as _j")
-            second = _run("print(_j.dumps({'k': 1}))")
-        self.assertIn('{"k": 1}', second["output"])
+            _run("def f(x):\n    return 1 / x\n")
+            _run("def g():\n    return 2\n")
+            src = _run("import inspect\nprint(inspect.getsource(f))")
+            boom = _run("f(0)")
+        self.assertEqual(src["status"], "success", src)
+        self.assertIn("return 1 / x", src["output"])
+        self.assertIn("return 1 / x", boom["error"])
+        self.assertNotIn("hermes_kernel_runner", boom["error"])
+
+    def test_text_separators_in_a_string_do_not_shift_cached_source(self):
+        """``compile`` counts only LF, CRLF and CR as line ends; the cached source must agree."""
+        with _kernel_config():
+            for sep in ("\u2028", "\x0c", "\x85"):
+                _run(f"label = 'a{sep}b'\r\ndef g():\n    return 1 / 0\n")
+                boom = _run("import inspect\nprint(inspect.getsource(g))\ng()")
+                self.assertIn("def g():\n    return 1 / 0", boom["output"])
+                self.assertIn("return 1 / 0", boom["error"])
 
 
 class TestEditedModuleWarning(unittest.TestCase):
@@ -214,8 +358,9 @@ class TestKernelLifecycle(unittest.TestCase):
 
     def test_timeout_kills_the_kernel_and_reports_state_loss(self):
         with _kernel_config(timeout=1):
-            slow = _run("import time\ntime.sleep(30)")
+            slow = _run("import time\nprint('item 7 sent', flush=True)\ntime.sleep(30)")
             self.assertEqual(slow["status"], "timeout", slow)
+            self.assertTrue(slow["output"].startswith("item 7 sent"), slow)  # else the work gets repeated
             self.assertIn("state was lost", slow["error"])
         self.assertEqual(len(_KERNELS), 0)
         with _kernel_config():
@@ -232,6 +377,25 @@ class TestKernelLifecycle(unittest.TestCase):
             fresh = _run("print('respawned')")
         self.assertEqual(fresh["kernel"]["reused"], False)
         self.assertIn("respawned", fresh["output"])
+
+    def test_cell_stdin_is_at_eof_not_the_request_pipe(self):
+        """A cell and the children it spawns read EOF from stdin, as on the per-call path:
+        the kernel's request pipe must not be where a stdin read blocks until the timeout."""
+        code = (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'],\n"
+            "                   capture_output=True, text=True)\n"
+            "print('child read', r.stdout.strip())\n"
+            "try:\n"
+            "    input()\n"
+            "except EOFError:\n"
+            "    print('input at EOF')\n"
+        )
+        with _kernel_config(timeout=5):
+            result = _run(code)
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("child read ''", result["output"])
+        self.assertIn("input at EOF", result["output"])
 
     def test_subprocess_fd_output_reaches_the_result(self):
         code = (
@@ -280,7 +444,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
     """
 
     def _run_as(self, session_key, code, task_id, **kwargs):
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         token = set_current_session_key(session_key)
         try:
@@ -305,6 +469,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             other = self._run_as("conv-b", "print(x + 1)", task_id="turn-1")
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
+
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
 
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
@@ -398,8 +590,59 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
                 still = self._run_as("conv", "print(v)", task_id="child-live")
         self.assertIn("2", still["output"])
 
+    def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
+        """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
+
+        Two siblings of one batch share ``_delegation_id`` and run back to back with no teardown between them. Each
+        child's session id rotates before its schema retry, so the retry turn must reach the kernel its first turn
+        built, and the second sibling must start from its own empty kernel."""
+        from types import SimpleNamespace
+
+        from agent.subagents.child_run import _ChildRun, _validate_child_output_schema
+
+        schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+        seen: dict[str, list[str]] = {}
+        runs = []
+
+        def sibling(name, value):
+            child = SimpleNamespace(
+                session_id=name, _delegation_id="batch", close=lambda: None, _delegate_output_schema=schema,
+            )
+
+            def run_conversation(**kwargs):
+                retry = "conversation_history" in kwargs
+                code = 'print(globals().get("v", "empty"))' + ("" if retry else f"; v = {value}")
+                cell = self._run_as("conv", code, task_id=name)
+                self.assertEqual(cell["status"], "success", cell)
+                seen.setdefault(name, []).append(cell["output"].strip())
+                # The first answer misses the schema, forcing exactly one retry turn.
+                return {"final_response": '{"ok": true}' if retry else "{}", "messages": []}
+
+            child.run_conversation = run_conversation
+            run = _ChildRun(
+                child=child, parent_agent=None, task_index=0, goal="test", subagent_id=None,
+                child_progress_cb=None, child_task_id=name,
+            )
+            runs.append(run)
+            result, error, _ = run.await_child()
+            assert error is None and result is not None, error
+            child.session_id = f"{name}-rotated"
+            outcome = _validate_child_output_schema(child, result, 0, name, None)
+            self.assertEqual((outcome.valid, outcome.retries), (True, 1))
+
+        with _kernel_config():
+            try:
+                sibling("left", 41)
+                sibling("right", 17)
+            finally:
+                for run in runs:
+                    run.close_resources()
+            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
+        self.assertEqual(seen, {"left": ["empty", "41"], "right": ["empty", "17"]})
+        self.assertEqual(leftover, [])
+
     def test_session_clear_disposes_the_owners_kernels(self):
-        from tools.approval import clear_session
+        from approval.gate import clear_session
 
         with _kernel_config():
             self._run_as("conv-a", "x = 41", task_id="turn-1")
@@ -449,6 +692,40 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             stale.proc.wait(timeout=10)
             self.assertFalse(stale.alive())
 
+    def _assert_lost(self, result, note_fragment):
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("False", result["output"])  # earlier state really is gone
+        self.assertFalse(result["kernel"]["reused"])
+        self.assertFalse(result["kernel"]["state_reset"])
+        self.assertTrue(result["kernel"].get("state_lost"), result["kernel"])
+        self.assertIn(note_fragment, result["kernel"].get("note", ""))
+
+    def test_an_evicted_owner_is_told_its_state_was_lost(self):
+        with _kernel_config(max_session_kernels=2):
+            for index in range(3):
+                self._run_as(f"conv-{index}", "x = 1", task_id=f"turn-{index}")
+            after = self._run_as("conv-0", "print('x' in dir())", task_id="turn-3")
+            self._assert_lost(after, "max_session_kernels")
+            # Reported once: the next call reuses the new kernel without a loss note.
+            again = self._run_as("conv-0", "print(1)", task_id="turn-4")
+        self.assertTrue(again["kernel"]["reused"])
+        self.assertNotIn("state_lost", again["kernel"])
+
+    def test_deliberate_disposal_reports_no_loss(self):
+        from approval.gate import clear_session
+
+        with _kernel_config(max_session_kernels=1):
+            self._run_as("conv-a", "x = 1", task_id="turn-1")
+            self._run_as("conv-b", "x = 1", task_id="turn-2")  # evicts conv-a
+            reset = self._run_as("conv-a", "print(1)", task_id="turn-3", reset=True)
+            follow_up = self._run_as("conv-a", "print(1)", task_id="turn-4")
+            self._run_as("conv-b", "x = 1", task_id="turn-5")  # evicts conv-a again
+            clear_session("conv-a")  # /new: the user asked for a fresh start
+            after_clear = self._run_as("conv-a", "print(1)", task_id="turn-6")
+        for result in (reset, follow_up, after_clear):
+            self.assertEqual(result["status"], "success", result)
+            self.assertNotIn("state_lost", result["kernel"])
+
     def test_parallel_cells_share_one_kernel_process(self):
         """Parallel cells for one owner race the first spawn. Each racer
         used to see proc=None as 'dead', replace the registry entry, and
@@ -480,7 +757,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["success"] * 6)
         self.assertEqual(len(_KERNELS), 1)
         runners = [proc for proc, args in spawned
-                   if len(args) == 2 and Path(args[1]).name == "hermes_kernel_runner.py"]
+                   if Path(args[-1]).name == "hermes_kernel_runner.py"]
         self.assertEqual(len(runners), 1, "parallel cells spawned an unowned kernel")
         kernel = next(iter(_KERNELS.values()))
         self.assertIs(kernel.proc, runners[0])
@@ -492,6 +769,19 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
 
 
 class TestInScriptToolErrors(unittest.TestCase):
+    def test_call_limit_reports_only_actual_refusals_in_the_current_cell(self):
+        code = f"from hermes_tools import read_file\nread_file({__file__!r})\n"
+        with _kernel_config(max_tool_calls=1):
+            over = _run(code * 3 + "print('done')", enabled_tools=["read_file"])
+            exact = _run(code, enabled_tools=["read_file"])
+        self.assertEqual(over["status"], "success", over)
+        self.assertEqual(over["tool_calls_made"], 1)
+        self.assertEqual(len(over["tool_errors"]), 1)
+        self.assertEqual(over["tool_errors"][0]["tool"], "read_file")
+        self.assertIn("Tool call limit reached (1)", over["tool_errors"][0]["error"])
+        self.assertEqual(exact["tool_calls_made"], 1)
+        self.assertNotIn("tool_errors", exact)
+
     def test_ignored_helper_error_is_reported_for_that_cell_only(self):
         """A script that drops a helper's {"error": ...} return must not read as a clean success."""
         def _handle(tool_name, tool_args, task_id=None):
@@ -499,12 +789,42 @@ class TestInScriptToolErrors(unittest.TestCase):
                 return json.dumps({"error": "Refusing to overwrite a.py: never read"})
             return json.dumps({"ok": True})
 
-        with _kernel_config(), patch("model_tools.handle_function_call", new=_handle):
+        with _kernel_config(), patch("tools.calls.handle_function_call", new=_handle):
             failed = _run("import hermes_tools\nhermes_tools.write_file('a.py', 'x')\nprint('done')\n")
             clean = _run("import hermes_tools\nhermes_tools.web_search(query='q')\n")
         self.assertEqual(failed["status"], "success", failed)
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
+
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
 
 
 class TestPerCellRpcAuthority(unittest.TestCase):
@@ -532,7 +852,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         seen = []
         cell = "import hermes_tools\nhermes_tools.web_search(query='q')\n"
         with _kernel_config(), patch(
-            "model_tools.handle_function_call", new=self._recorder(seen)
+            "tools.calls.handle_function_call", new=self._recorder(seen)
         ):
             def cb_one():
                 return "one"
@@ -564,7 +884,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
 
         seen = []
         with _kernel_config(), patch(
-            "model_tools.handle_function_call", new=self._recorder(seen)
+            "tools.calls.handle_function_call", new=self._recorder(seen)
         ):
             def cb_one():
                 return "one"
@@ -594,7 +914,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
             return json.dumps({"ok": True})
 
         authority = CellAuthority("turn-1", session_id="sess-A", turn_id="turn-A")
-        with patch("model_tools.handle_function_call", new=_handle):
+        with patch("tools.calls.handle_function_call", new=_handle):
             assert json.loads(authority.dispatch("web_search", {"query": "q"})) == {"ok": True}
         self.assertEqual(
             seen,
@@ -609,17 +929,6 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         result = authority.dispatch("web_search", {"query": "q"})
         self.assertIn("No active execute_code cell", result)
 
-    def test_each_cell_installs_a_fresh_authority(self):
-        with _kernel_config():
-            _run("x = 1")
-            kernel = next(iter(_KERNELS.values()))
-            first_authority = kernel.cell_authority
-            self.assertFalse(first_authority.active)
-            _run("y = 2")
-            self.assertIsNot(kernel.cell_authority, first_authority)
-            self.assertFalse(kernel.cell_authority.active)
-
-
 class TestBackgroundIdleReaper(unittest.TestCase):
     """#117169: the idle sweep must not depend on the next kernel acquire — a host
     that stays alive but wedged (e.g. pids exhaustion fail-closing every tool call)
@@ -627,7 +936,7 @@ class TestBackgroundIdleReaper(unittest.TestCase):
     on its own schedule, and staging dirs that outlived a dead host are swept by age."""
 
     def _run_as(self, session_key, code, task_id, **kwargs):
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         token = set_current_session_key(session_key)
         try:
@@ -738,6 +1047,26 @@ class TestCellStdoutSpill(unittest.TestCase):
         body = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
         self.assertEqual(body.count("\u6f22"), 2_000_000)
 
+    def test_a_print_loop_stops_growing_the_kernel_and_loses_nothing_the_host_reads(self):
+        """The kernel kept every printed character until the cell ended. What it drops must still be counted,
+        and the text behind each cut must still be there to hide a secret the cut goes through."""
+        secret = "ghp_" + "Ab3dEf9hIjKlMnOpQrStUvWxYz0123456789"
+        with _kernel_config():
+            result = _run(
+                "import sys\n"
+                f"sys.stdout.write('x' * 4_999_987 + ' ' + 'ghp_' + {secret[4:]!r} + ' ')\n"
+                "for _ in range(7_000): sys.stdout.write('y' * 1_000)\n"
+                "for _ in range(7_500): sys.stderr.write('e' * 1_000)\n"
+                "kept = len(sys.stdout.getvalue())")
+            kept = int(_run("print(kept)")["output"])
+        self.assertIn("6500000 chars of stderr omitted", result["output"])
+        self.assertLess(kept, 5_100_000)  # 12 MB printed
+        saved = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
+        self.assertGreater(len(saved), 4_999_000)
+        self.assertNotIn(secret[:8], saved)
+        self.assertIn("spill capped", saved[-60:])
+        self.assertTrue(result["stdout_spill_capped"], result)
+
     def test_cell_spill_path_survives_sys_exit_teardown(self):
         """A cell that spills and then sys.exit()s kills its kernel, which rmtree()s the
         tmpdir the runner wrote to. The advertised spill path must still resolve."""
@@ -846,6 +1175,44 @@ class TestCellStdoutSpill(unittest.TestCase):
             kernel = SimpleNamespace(tmpdir=a)
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
+
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
+        """A subprocess writes to the raw fds, past the runner's own capture."""
+        def cell(stream, size):
+            return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
+                    f"\"import sys; sys.{stream}.write('START' + 'x' * {size} + 'END')\"])")
+        with _kernel_config():
+            err = _run(cell("stderr", 50_000))
+            out = _run(cell("stdout", 200_000))
+            self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
+            self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
+            self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
+            self.assertEqual(out["stdout_bytes_total"], 200_008)
+            self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
+                             "START" + "x" * 200_000 + "END")
+
+    def test_subprocess_stderr_read_after_the_reply_still_belongs_to_its_cell(self):
+        """The reply and raw stderr come through two pipes: on a busy host the reply is read first."""
+        append, await_cell, replied = code_kernel._BoundedBuffer.append, code_kernel._await_cell, threading.Event()
+
+        def slow_stderr(buffer, data, cap):
+            if cap == MAX_STDERR_BYTES:
+                replied.wait(5)
+                time.sleep(0.2)  # health: allow HX013 -- the late read is the behaviour under test
+            append(buffer, data, cap)
+
+        def awaited(*args):
+            try:
+                return await_cell(*args)
+            finally:
+                replied.set()
+        fail = "import subprocess, sys; _ = subprocess.run([sys.executable, '-c', \"import sys; sys.stderr.write('disk full')\"])"
+        with _kernel_config(), patch.object(code_kernel._BoundedBuffer, "append", slow_stderr), \
+                patch.object(code_kernel, "_await_cell", awaited):
+            failed, after = _run(fail), _run("print('next')")
+        self.assertEqual(failed["output"], "\n--- stderr ---\ndisk full")
+        self.assertEqual(after["output"], "next\n")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

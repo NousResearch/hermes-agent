@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { $shellChoice } from '@/store/shell-variant'
 
+import { normalizePreviewAddress } from './preview-address'
+import { PreviewBrowserBar } from './preview-browser-bar'
 const baseProps = {
   canGoBack: false,
   canGoForward: false,
@@ -29,9 +32,14 @@ function installBridge(writeClipboard: ReturnType<typeof vi.fn>) {
   desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
 }
 
+beforeEach(() => {
+  $shellChoice.set(false)
+})
+
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(null)
   delete desktopWindow.hermesDesktop
 })
 
@@ -79,6 +87,52 @@ describe('normalizePreviewAddress', () => {
 })
 
 describe('PreviewBrowserBar', () => {
+  it('names the site asking for a password, then the page on screen again', () => {
+    const asking = 'https://next.test/end'
+    const rendered = render(<PreviewBrowserBar {...baseProps} signInUrl={asking} />)
+    expect(address(rendered).value).toBe(asking)
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('keeps an address typed during a prompt, and drops it when its load ends without a page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} loading signInUrl="https://asking.test/" />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://other.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loading />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loadFailed />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('names the asking site after a typed address redirects to the one already on screen', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://start.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+    expect(address(rendered).value).toBe('https://start.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} signInUrl={baseProps.url} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('offers saved logins only for the native browser surface', () => {
+    const view = render(<PreviewBrowserBar {...baseProps} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).not.toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} nativeControls={false} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).toBeNull()
+    expect(view.getByRole('textbox', { name: 'Address' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy()
+  })
+
   it('disables back and forward when there is no history', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
 
@@ -98,15 +152,6 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: label }))
 
     expect(spy).toHaveBeenCalledOnce()
-  })
-
-  it('closes the preview from the visible toolbar control', () => {
-    const onClose = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
-
-    fireEvent.click(rendered.getByRole('button', { name: 'Close' }))
-
-    expect(onClose).toHaveBeenCalledOnce()
   })
 
   // #92500: the pane fills the layout with no strip ✕ in reach, so the bar's
@@ -220,21 +265,6 @@ describe('PreviewBrowserBar', () => {
     expect(onNavigate).not.toHaveBeenCalled()
   })
 
-  it('navigates to about:blank like any other address', () => {
-    const onNavigate = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onNavigate={onNavigate} />)
-    const input = address(rendered)
-
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: 'about:blank' } })
-
-    expect(address(rendered).getAttribute('aria-invalid')).toBeNull()
-
-    fireEvent.keyDown(input, { key: 'Enter' })
-
-    expect(onNavigate).toHaveBeenCalledWith('about:blank')
-  })
-
   it('leaves an empty field unflagged', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
     const input = address(rendered)
@@ -301,5 +331,93 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: 'Pop in' }))
 
     expect(onPopIn).toHaveBeenCalledOnce()
+  })
+})
+
+// A page's tab ✕ rides the strip, but a lone page (or a hidden strip) must
+// still have a close in reach: the redesigned bar keeps one beside the address.
+describe('browser bar close control', () => {
+  it('closes the page from the bar in the portal shell', () => {
+    $shellChoice.set(true)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the classic bar close control', () => {
+    $shellChoice.set(false)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('page zoom', () => {
+  const change = vi.fn()
+
+  it('shows the percent as a reset button only when the page is not at 100%', () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 125 }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom (125%)' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-reset')
+  })
+
+  it('steps from the more-actions menu, which has no zoom row without a page zoom', async () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Zoom in' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-in')
+    // Stays open for the next step.
+    expect(screen.getByRole('menuitem', { name: 'Zoom out' })).toBeTruthy()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(screen.queryByRole('menuitem', { name: 'Zoom in' })).toBeNull()
+  })
+})
+
+describe('browser bar expand control', () => {
+  it('Escape in the address field gives the address back and is not passed on to restore the page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    const input = address(rendered)
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'half typed' } })
+
+    while (input.value === 'half typed') {
+      // `false`: the key was used, so the window's Escape handlers leave the page expanded.
+      expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    }
+
+    expect(input.value).toBe('https://example.com')
+  })
+
+  it('fills the workspace and restores from one button, and is not in the classic bar or on a file', () => {
+    $shellChoice.set(true)
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+
+    fireEvent.click(rendered.getByRole('button', { name: 'Fill the workspace' }))
+    expect($expandedPane.get()).toBe('preview-tile:url:browser-1')
+    fireEvent.click(rendered.getByRole('button', { name: 'Restore size' }))
+    expect($expandedPane.get()).toBeNull()
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="file:/work/a.html" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
+
+    $shellChoice.set(false)
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
   })
 })

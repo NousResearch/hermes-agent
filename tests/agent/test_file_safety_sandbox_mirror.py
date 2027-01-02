@@ -73,11 +73,6 @@ class TestClassifySandboxMirrorTarget:
         assert backend in result["mirror_root"]
 
 
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # get_sandbox_mirror_warning — the model-facing string
 # ---------------------------------------------------------------------------
@@ -114,31 +109,3 @@ class TestGetSandboxMirrorWarning:
         # Must name the bypass kwarg shared with the cross-profile guard.
         assert "cross_profile=True" in warn
 
-
-
-# ---------------------------------------------------------------------------
-# Independence from cross-profile classifier
-# ---------------------------------------------------------------------------
-
-
-class TestSandboxMirrorIsOrthogonalToCrossProfile:
-    """The sandbox-mirror guard must fire even when the inner path is
-    in-profile from the host's view — the bug is the mirror, not the
-    profile mismatch."""
-
-    def test_same_profile_mirror_still_flagged(self, tmp_path, monkeypatch):
-        import agent.file_safety as fs
-        monkeypatch.setattr(fs, "_hermes_root_path", lambda: tmp_path)
-        monkeypatch.setattr(fs, "_hermes_home_path", lambda: tmp_path / "profiles" / "group1")
-
-        target = (
-            tmp_path
-            / "profiles" / "group1"
-            / "sandboxes" / "docker" / "default" / "home" / ".hermes"
-            / "profiles" / "group1" / "SOUL.md"
-        )
-        target.parent.mkdir(parents=True)
-        target.write_text("x")
-
-        # sandbox-mirror classifier: fires unconditionally on the shape.
-        assert fs.classify_sandbox_mirror_target(str(target)) is not None

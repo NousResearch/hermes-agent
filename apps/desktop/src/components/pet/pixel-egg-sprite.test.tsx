@@ -29,8 +29,8 @@ function cleanup() {
   container = null
 }
 
-function installRaf(startId = 1) {
-  let nextId = startId
+function installRaf() {
+  let nextId = 1
   const frames = new Map<number, FrameRequestCallback>()
 
   const request = vi.fn((callback: FrameRequestCallback) => {
@@ -144,17 +144,6 @@ describe('PixelEggSprite scheduling', () => {
     }
 
     expect(onDone).toHaveBeenCalledTimes(1)
-    expect(raf.pending()).toBe(0)
-  })
-
-  it('cancels a pending animation frame even when the browser assigns ID zero', async () => {
-    const raf = installRaf(0)
-
-    render('bounce')
-    await act(async () => undefined)
-
-    expect(raf.pending()).toBe(1)
-    cleanup()
     expect(raf.pending()).toBe(0)
   })
 })

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionEntry, SessionSource
 
@@ -54,9 +55,8 @@ class _Store:
 
 def _idle_agent(session_id, *, idle_after=120, idle_for=600.0):
     """A cached agent on a route without keep-alives (no ``_prompt_cache_warmer``)."""
-    compressor = SimpleNamespace(threshold_tokens=2_000, summary_target_ratio=0.2, last_compression_rough_tokens=0,
-                                 awaiting_real_usage_after_compression=False,
-                                 get_active_compression_failure_cooldown=lambda: None)
+    compressor = ContextCompressor(model="gpt-test", config_context_length=16_384, quiet_mode=True)
+    compressor.threshold_tokens = 2_000
     return SimpleNamespace(session_id=session_id, compression_enabled=True,
                            compression_idle_compact_after_seconds=idle_after,
                            _last_activity_ts=time.time() - idle_for, context_compressor=compressor,
@@ -81,7 +81,7 @@ def make_runner():
         runner._agent_cache_lock = threading.Lock()
         runner.compacted = []
 
-        async def compress(source, entry, history, request, *, trigger=None):
+        async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
             runner.compacted.append((entry.session_id, trigger))
             return "Compressed"
         runner._run_manual_compression = compress

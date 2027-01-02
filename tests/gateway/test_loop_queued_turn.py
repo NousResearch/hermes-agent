@@ -8,8 +8,7 @@ import pytest
 
 from gateway.run import GatewayRunner
 from gateway.session_automation import route_wake_identity
-from hermes_cli import goals
-
+from hermes_cli.goals import manager as goals
 KEY = "agent:main:telegram:dm:1"
 
 
@@ -151,10 +150,103 @@ def test_a_stopped_or_replaced_loop_drops_its_unstarted_tick_turn(home):
     assert asyncio.run(loop_tick_is_current(runner, SimpleNamespace(message_id="human-1", metadata={}), "sid-x"))
 
 
+def test_a_slash_command_ticks_turn_is_not_dropped_by_its_own_completion(home):
+    """``/loop 1m /<skill>``: the watcher completes the tick right after ``handle_message`` only spawned the
+    command's turn; that turn must still run when it reaches the claim guard (``--times 1`` ran nothing)."""
+    from gateway.config import Platform
+    from gateway.run_loop_acceptance import loop_tick_is_current
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    runner = _runner()
+    source = SimpleNamespace(platform=Platform.TELEGRAM, chat_id="1", thread_id=None, message_id=None)
+    spawned = []
+
+    async def handle_message(event):  # the adapter only starts the turn in the background
+        spawned.append(event)
+
+    runner._loop_route_source = lambda _route, _profile: (source, KEY)
+    runner._delivery_adapter_for = lambda _source: SimpleNamespace(handle_message=handle_message)
+    runner._prime_revived_route = lambda _adapter, _source: None
+    runner._revived_sender_authorized = lambda *_a: True
+    dispatch_loop_command(LoopManager("sid-slash"), "1m /my-skill check CI --times 1")
+    mgr = LoopManager("sid-slash")
+    mgr.state.route, mgr.state.next_due_at = {"platform": "telegram", "chat_id": "1"}, 0
+    mgr._save()
+
+    state = LoopManager("sid-slash").state
+    asyncio.run(runner._loop_wakeup_fire_one("sid-slash", state, state.next_due_at + 1, set()))
+    assert [e.text for e in spawned] == ["/my-skill check CI"]
+    assert asyncio.run(loop_tick_is_current(runner, spawned[0], "sid-slash"))
+
+
+def test_a_slash_command_ticks_turn_never_completes_a_later_ticks_claim(home):
+    """The slash tick was completed at dispatch; when its spawned skill turn finishes, a tick claimed
+    meanwhile (another driver, or a replacing loop's tick queued behind that turn) keeps its claim."""
+    from unittest.mock import AsyncMock
+
+    from gateway.config import Platform
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    runner = _runner()
+    source = SimpleNamespace(platform=Platform.TELEGRAM, chat_id="1", thread_id=None, message_id=None)
+    spawned = []
+
+    async def handle_message(event):
+        spawned.append(event)
+
+    runner._loop_route_source = lambda _route, _profile: (source, KEY)
+    runner._delivery_adapter_for = lambda _source: SimpleNamespace(handle_message=handle_message)
+    runner._prime_revived_route = lambda _adapter, _source: None
+    runner._revived_sender_authorized = lambda *_a: True
+    dispatch_loop_command(LoopManager("sid-sh"), "1m /my-skill check CI")
+    mgr = LoopManager("sid-sh")
+    mgr.state.route, mgr.state.next_due_at = {"platform": "telegram", "chat_id": "1"}, 0
+    mgr._save()
+    state = LoopManager("sid-sh").state
+    asyncio.run(runner._loop_wakeup_fire_one("sid-sh", state, state.next_due_at + 1, set()))
+    slash_turn = spawned[0]
+
+    token, _identity = _queued_tick(runner, "sid-sh")  # a later tick claimed while the skill turn runs
+    runner.session_store = object()
+    runner._async_session_store = SimpleNamespace(
+        _store=runner.session_store, get_or_create_session=AsyncMock(return_value=SimpleNamespace(session_id="sid-sh")))
+    runner._post_turn_manager = AsyncMock(side_effect=lambda *_a, **_k: LoopManager("sid-sh"))
+    runner._post_turn_goal_continuation = AsyncMock()
+    asyncio.run(runner._run_post_turn_hooks(agent_result="skill reply", source=source, is_internal=True,
+                                            event=slash_turn))
+    assert LoopManager("sid-sh").owns_tick(token)
+
+
+def test_a_queued_tick_reaching_its_turn_while_paused_is_dropped_and_stays_due(home):
+    """A tick queued behind a reply, then ``hermes pause``: its internal turn skips the inbound estop gate,
+    so the claim guard holds it back and releases the claim without spending a run."""
+    from agent.estop import disengage, engage
+    from gateway.run_loop_acceptance import loop_tick_is_current
+    from hermes_cli.loops import LoopManager
+
+    runner = _runner()
+    _token, identity = _queued_tick(runner, "sid-p")
+    event = SimpleNamespace(message_id=identity, metadata={"gateway_session_id": "sid-p"})
+    engage("test")
+    try:
+        assert not asyncio.run(loop_tick_is_current(runner, event, "sid-p"))
+    finally:
+        disengage()
+    state = LoopManager("sid-p").state
+    assert state.status == "active" and not state.awaiting_response and state.ticks_fired == 0
+    assert LoopManager("sid-p").is_due()  # fires as soon as the pause lifts, not one interval later
+    # A human turn is not this guard's to hold: the inbound estop gate already answered it.
+    engage("test")
+    try:
+        assert asyncio.run(loop_tick_is_current(runner, SimpleNamespace(message_id="human-1", metadata={}), "sid-p"))
+    finally:
+        disengage()
+
+
 def test_worker_compression_keeps_the_tick_claim(home):
     """P1-c: the compression migration's codec round-trips the claim (and the heartbeat form's quiet flag)."""
     from hermes_cli.loops import LoopManager, dispatch_loop_command
-    from persistence.sqlite.workers._compression import _migrate_worker_automation
+    from persistence.sqlite.workers._compression import _migrate_rotation_automation
 
     dispatch_loop_command(LoopManager("parent-1"), "1m check CI --later --forever")
     mgr = LoopManager("parent-1")
@@ -163,7 +255,7 @@ def test_worker_compression_keeps_the_tick_claim(home):
     token = mgr.state.queued_turn
     holder = goals._get_session_db()._store.holder()
     with holder._lock:
-        _migrate_worker_automation(holder, holder._conn, "parent-1", "child-1")
+        _migrate_rotation_automation(holder, holder._conn, "parent-1", "child-1")
         holder._conn.commit()
     child = LoopManager("child-1").state
     assert child.awaiting_response and child.queued_turn == token and child.quiet

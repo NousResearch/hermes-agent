@@ -145,15 +145,6 @@ def test_a_config_the_gateway_cannot_merge_still_delivers_the_other_destinations
     assert error and f"hermes plugins install {feature.plugin}" in error
 
 
-@pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
-def test_origin_on_a_moved_platform_names_the_install(feature):
-    error = _deliver_result(
-        {"id": "j1", "name": "Report", "deliver": "origin",
-         "origin": {"platform": feature.platform, "chat_id": "chat-1"}},
-        "the report", adapters=None, loop=None)
-    assert error and f"hermes plugins install {feature.plugin}" in error
-
-
 @pytest.mark.parametrize("deliver", ["all,{p}", "{p},all", "{p}", "origin", "origin,{p}"])
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
 def test_a_saved_moved_platform_home_is_reported_once(feature, deliver):
@@ -181,8 +172,8 @@ _SHAPES = ["{p}", "{p}:chat-1", "{p}:chat-2", "{p}:chat-1:t9", "{p}:oc_chat", "{
            "{p}:oc_chat:omt_other", "origin", "all"]
 _ORIGINS = [None, {"chat_id": "chat-1"}, {"chat_id": "chat-2"}, {"chat_id": "oc_chat", "thread_id": "omt_topic"}]
 _ROUTES = {"routed": [{"chat_id": "chat-1"}, {"chat_id": "oc_chat", "thread_id": "omt_topic"}], "unrouted": []}
-# ``own_bot``: the satellite runs a bot of its own on another platform, so cron sends through its own
-# adapters and never borrows the primary's.
+# ``own_bot``: the satellite runs a bot of its own on another platform (Telegram), so cron keeps
+# Telegram on its own adapter and still borrows the primary on the routed moved platform.
 _CORPUS = [(shape, origin, routes, loaded, primary_parser, False)
            for shape in _SHAPES for origin in _ORIGINS for routes in _ROUTES
            for loaded in (False, True) for primary_parser in (False, True)] + [
@@ -211,7 +202,7 @@ def _run_case(root, feature, shape, origin, routes, loaded, primary_parser, own_
 
     import hermes_yaml as yaml
     from cron.scheduler_delivery import _origin_unresolved
-    from cron.scheduler_preflight import _preflight_check_delivery, shared_route_adapters_for_current_home
+    from cron.scheduler_preflight import _preflight_check_delivery, cron_delivery_adapters
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 
     home = root / "profiles" / "fitness"
@@ -262,8 +253,11 @@ def _run_case(root, feature, shape, origin, routes, loaded, primary_parser, own_
              patch("gateway.config.load_gateway_config", return_value=_config("telegram" if own_bot else None)), \
              patch.dict("os.environ", home_env), \
              patch("asyncio.run_coroutine_threadsafe", side_effect=run_now):
-            delivered = _deliver_result(job, "the report", adapters={Platform.TELEGRAM: MagicMock()} if own_bot else (
-                shared_route_adapters_for_current_home(primary_adapters)), loop=loop, for_failure=failure_only)
+            own_adapters = {Platform.TELEGRAM: MagicMock()} if own_bot else {}
+            owned = {Platform.TELEGRAM} if own_bot else None
+            delivered = _deliver_result(
+                job, "the report", adapters=cron_delivery_adapters(own_adapters, owned, primary_adapters),
+                loop=loop, for_failure=failure_only)
     finally:
         reset_hermes_home_override(token)
         for scope in scopes:

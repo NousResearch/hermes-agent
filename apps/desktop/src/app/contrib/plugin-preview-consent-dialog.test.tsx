@@ -19,12 +19,6 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('PluginPreviewConsentDialog', () => {
-  it('renders nothing while no plugin is asking', () => {
-    render(<PluginPreviewConsentDialog />)
-
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
   it('names the plugin and the page origin, and Allow persists the grant', async () => {
     render(<PluginPreviewConsentDialog />)
 

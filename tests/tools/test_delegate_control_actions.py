@@ -424,7 +424,7 @@ def test_completion_notification_carries_delegation_attribution(monkeypatch):
     non-default): this test pins the ATTRIBUTION path, which only renders
     when child process notifications are surfaced at all.
     """
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(
         ProcessRegistry,
@@ -477,7 +477,7 @@ def test_child_completion_notification_suppressed_by_default(monkeypatch):
     """With no user config, subagent-owned completion events are DROPPED from
     the parent drain (not delivered, not requeued)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -494,7 +494,7 @@ def test_async_delegation_event_from_child_never_suppressed(monkeypatch):
     the parent even while the same child's process notifications are
     suppressed."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -520,7 +520,7 @@ def test_async_delegation_event_from_child_never_suppressed(monkeypatch):
 def test_parent_owned_completion_unaffected_by_suppression(monkeypatch):
     """Processes the parent itself started (non sa- task_id) still notify."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -543,7 +543,7 @@ def test_surface_flag_true_restores_child_notification_delivery(monkeypatch):
     """delegation.surface_child_process_notifications=true restores the legacy
     behavior: child completion delivered with attribution."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(
         _cfg,
@@ -564,7 +564,7 @@ def test_surface_flag_true_restores_child_notification_delivery(monkeypatch):
 def test_child_watch_match_suppressed_by_default(monkeypatch):
     """watch_match events from sa- sessions follow the same suppression."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -591,7 +591,7 @@ def test_child_completion_with_collapsed_container_task_id_suppressed(monkeypatc
     owner_task_id (the raw spawning id), or child events with
     task_id="default" walk straight past it into the parent chat."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -630,7 +630,7 @@ def test_spawn_local_stamps_owner_task_id_and_event_carries_it(monkeypatch, noti
     real subagent-spawned process (collapsed task_id) is suppressed on
     drain. Exercises the actual spawn -> _move_to_finished -> drain path."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -655,7 +655,7 @@ def test_spawn_local_without_owner_defaults_to_task_id(monkeypatch, notification
     """Backward compat: callers that don't pass owner_task_id behave exactly
     as before (owner falls back to task_id; parent-owned still delivers)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -679,7 +679,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
     """format_process_notification resolves attribution from owner_task_id
     when task_id is a collapsed container key (surface flag on)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     from agent.completion_notices.rendering import format_process_notification
 
     monkeypatch.setattr(

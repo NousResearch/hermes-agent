@@ -66,10 +66,10 @@ def test_home_keyed_caches_serve_each_profile_its_own_config(tmp_path, monkeypat
     (b / "cache" / "image_token_costs.json").write_text(json.dumps({"m@gw.example": 3000}), encoding="utf-8")
 
     import agent.auxiliary_client as ac
-    import agent.image_token_cost as itc
+    import agent.compaction.context_accounting as itc
     from agent import models_dev
     import tools.computer_use.tool as cu
-    from tools.mcp import loop as mcp_tool_loop
+    from tools.mcp import runtime as mcp_tool_loop
 
     ac._reset_aux_semaphores()
     # The catalog memo is process-wide: start cold so the seeded disk catalog is what answers.

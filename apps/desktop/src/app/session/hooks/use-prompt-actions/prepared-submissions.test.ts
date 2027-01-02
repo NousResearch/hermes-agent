@@ -1,8 +1,14 @@
+// @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest'
+
+import { getSessionMessages } from '@/api/sessions'
+import { noteListedSubmissions } from '@/store/admitted-submissions'
 
 import { listPreparedImageDrafts, type PreparedSubmission, preparedSubmissionKey, readPreparedSubmission, removePreparedSubmission, writePreparedSubmission } from './prepared-submissions'
 import { storedJournal } from './prepared-submissions-test-utils'
 import type { SubmissionDestination } from './submission-destination'
+
+vi.mock('@/api/sessions', async original => ({ ...(await original<object>()), getSessionMessages: vi.fn(async () => ({ messages: [] })) }))
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 
@@ -17,11 +23,32 @@ test('image recovery never offers expanded slash intent as an ordinary draft and
     await writePreparedSubmission(key, { id: key, text, attachments, params: { submission_id: key }, owner: { connectionId: 'local', profile: 'default' } })
   }
 
+  noteListedSubmissions('stored', [])
   const before = storedJournal()
   expect((await listPreparedImageDrafts('stored', destination.scopeKey)).map(entry => entry.key)).toEqual([ordinary])
   expect(await listPreparedImageDrafts('another', destination.scopeKey)).toEqual([])
   expect(storedJournal()).toEqual(before)
   expect((await readPreparedSubmission(slash))?.text).toBe('expanded skill instructions')
+})
+
+test('a send the chat already holds is retired instead of offered as an image draft', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  const destination = { scopeKey: 'local::default' } as SubmissionDestination
+  const image: PreparedSubmission['attachments'] = [{ id: '/cache/a.png', kind: 'image', label: 'a.png' }]
+
+  // Their windows closed before the gateway's answer: only the chat knows which of them arrived.
+  for (const [id, attachments] of [['ran', image], ['waiting', image], ['text-only', []], ['never-arrived', image]] as const) {
+    await writePreparedSubmission(preparedSubmissionKey('chat', destination, id, [...attachments]), {
+      id, text: id, attachments: [...attachments], params: { submission_id: id }, owner: { connectionId: 'local', profile: 'default' }
+    })
+  }
+
+  const row = (submission_id: string) => ({ content: submission_id, display_metadata: { submission_id }, role: 'user' })
+  vi.mocked(getSessionMessages).mockResolvedValue({ messages: [row('ran'), row('text-only')] } as never)
+  noteListedSubmissions('chat', ['waiting'])
+
+  expect((await listPreparedImageDrafts('chat', destination.scopeKey)).map(draft => draft.id)).toEqual(['never-arrived'])
+  expect(Object.values(storedJournal()).map(entry => entry.id)).toEqual(['never-arrived'])
 })
 
 test('a browser journal read lists the storage keys once, however many stores it reads', async () => {

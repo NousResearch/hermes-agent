@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseMultipleKeypresses } from '../parse-keypress.js'
+import { type ParsedKey, parseMultipleKeypresses } from '../parse-keypress.js'
 
 import { InputEvent } from './input-event.js'
 
-function parseOne(sequence: string) {
-  const [keys] = parseMultipleKeypresses({ incomplete: '', mode: 'NORMAL' }, sequence)
+function parseOne(sequence: string): ParsedKey {
+  const [keys] = parseMultipleKeypresses({ incomplete: '', mode: 'NORMAL', pasteBuffer: '' }, sequence)
   expect(keys).toHaveLength(1)
 
-  return keys[0]!
+  const first = keys[0]!
+
+  if (first.kind === 'mouse' || first.kind === 'response') {
+    throw new Error(`Expected ParsedKey, got ${first.kind}`)
+  }
+
+  return first
 }
 
 describe('enhanced keyboard modifier parsing', () => {

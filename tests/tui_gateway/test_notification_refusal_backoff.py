@@ -30,7 +30,7 @@ def test_canonical_busy_notification_backs_off_without_consuming_work(monkeypatc
         monkeypatch.setattr(server, "time", SimpleNamespace(sleep=waits.append, time=lambda: 1))
         session = {"history_lock": threading.RLock(), "session_key": key, "running": False}
         registry = SimpleNamespace(completion_queue=queue.Queue())
-        monkeypatch.setattr("tools.process_registry.process_registry", registry)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
         monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "")
         completed = []
         monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: completed.append(a))

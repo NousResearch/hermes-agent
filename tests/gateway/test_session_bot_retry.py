@@ -2,7 +2,7 @@
 
 ``gateway/session_bot.py`` admits a Bot Chat delivery into the authority FIFO. When that admission
 SETTLES ``failed`` with a committed result whose error classifies transient
-(``tools.bot_failure_reasons.result_retry_action``), one retry is admitted under the derived
+(``bots.failure_reasons.result_retry_action``), one retry is admitted under the derived
 identity ``bot:<id>:retry``; the delivery's receipt follows it. A repeated ``deliver`` of the same
 id or an owner restart (``recover_bot_deliveries``) re-reads that admission instead of minting
 another, and an unknown/non-transient admission is never replayed.
@@ -47,7 +47,8 @@ async def bot(tmp_path, monkeypatch):
         if error is None:
             return 'pong'
         authority.pending_results[row['admission_id']] = {
-            'result': {'final_response': '', 'messages': [], 'failed': True, 'error': error}, 'usage': {}}
+            'result': {'final_response': '', 'messages': [], 'failed': True, 'error': error,
+                       'context_length': 1000}, 'usage': {}}
         return ''
 
     monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
@@ -77,7 +78,7 @@ async def _settle_quietly(bot):
 
 async def _settled(bot, count):
     from gateway.session_bot import _result
-    from tools.bot_live_delivery import read_delivery_result
+    from bots.live_delivery import read_delivery_result
     for _ in range(200):
         await asyncio.sleep(0.02)
         rows = _admissions(bot)
@@ -131,7 +132,7 @@ async def test_retry_that_fails_again_and_non_transient_failures_are_never_repla
     await _settle_quietly(bot)
     assert [r['request_id'] for r in _admissions(bot)][2:] == ['bot:' + other]
     from gateway.session_bot import _result
-    from tools.bot_live_delivery import read_delivery_result
+    from bots.live_delivery import read_delivery_result
     auth = _result(bot.authority, (await asyncio.to_thread(read_delivery_result, bot.home, other)))
     assert (auth['status'], auth['reason']) == ('failed', 'provider_auth_or_access'), auth
 
@@ -143,7 +144,7 @@ async def test_context_overflow_retries_once_unless_the_failed_dm_is_still_an_op
     row, and refuses (recorded, typed) when the DM is still the durable tail: the owner execution has
     no adoption seam, and a second copy would merge into the unanswered one."""
     from gateway.session_bot import deliver
-    from tools.bot_live_delivery import read_delivery_result
+    from bots.live_delivery import read_delivery_result
     bot.errors[:] = ["This model's maximum context length is 200000 tokens"]
     await deliver(bot.connection, dict(id=KEY, profile='default', message='ping'))
     receipt = await _settled(bot, 2)
@@ -160,6 +161,18 @@ async def test_context_overflow_retries_once_unless_the_failed_dm_is_still_an_op
             break
     assert record['retry']['refused'] == 'open_user_tail' and len(_admissions(bot)) == 3
     assert (record['status'], record['reason']) == ('failed', 'context_overflow'), record
+
+
+@pytest.mark.asyncio
+async def test_a_message_larger_than_the_window_is_never_retried(bot):
+    from gateway.session_bot import deliver, recover_bot_deliveries
+    bot.errors[:] = ['maximum context length exceeded']
+    await deliver(bot.connection, dict(id=KEY, profile='default', message='x' * 8000))
+    receipt = await _settled(bot, 1)
+    await recover_bot_deliveries(bot.authority)
+    await _settle_quietly(bot)
+    assert (receipt['status'], receipt['reason']) == ('failed', 'context_overflow'), receipt
+    assert len(_admissions(bot)) == 1
 
 
 @pytest.mark.asyncio
@@ -215,7 +228,7 @@ async def test_receipt_file_stays_pending_while_a_draining_owner_leaves_the_retr
     transiently while the owner drains is interim there (``claimed``), never the final ``failed``:
     the restarted owner's recovery admits the one retry and the same wait gets its answer."""
     from gateway.session_bot import deliver, recover_bot_deliveries
-    from tools.bot_live_delivery import await_delivery_async
+    from bots.live_delivery import await_delivery_async
     import gateway.session_finite as finite
     started, gate = asyncio.Event(), asyncio.Event()
     execute = finite.execute_finite_admission
@@ -260,7 +273,7 @@ async def test_mailbox_file_lock_held_elsewhere_never_stalls_the_owner_loop(bot)
     import time
     from gateway.session_bot import deliver
     from hermes_cli.active_sessions import _FileLock
-    from tools.bot_live_delivery import _locked, _root
+    from bots.live_delivery import _locked, _root
     with _locked(bot.home):
         pass
     from tests.waiting import async_wait_until

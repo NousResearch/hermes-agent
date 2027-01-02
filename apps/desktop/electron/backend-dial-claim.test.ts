@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { BackendDialClaims, DIAL_ROUTE_REPLACED } from './backend-dial-claim'
-import { backendScopeKey, parseBackendScopeKey } from './connection-registry'
+import { backendScopeKey, backendScopePrefix, parseBackendScopeKey } from './connection-registry'
 import { resolveDesktopConnectionRequest } from './desktop-profile'
 
 describe('BackendDialClaims (#90812)', () => {
@@ -246,4 +246,17 @@ describe('resolved window routes share one dial claim (#90812)', () => {
       expect(other).toHaveBeenCalledTimes(1)
     }
   )
+})
+
+it('a dial begun before a sign-in is not joined after it, and other machines keep theirs', async () => {
+  const claims = new BackendDialClaims()
+  const refused = Promise.withResolvers<string>()
+  const stale = claims.run(backendScopeKey('team', 'work'), () => refused.promise)
+  const other = claims.run(backendScopeKey('team-2', 'work'), async () => 'other')
+  claims.forgetScope(backendScopePrefix('team'))
+
+  await expect(claims.run(backendScopeKey('team', 'work'), async () => 'signed in')).resolves.toBe('signed in')
+  refused.reject(new Error('not signed in'))
+  await expect(stale).rejects.toThrow('replaced')
+  await expect(other).resolves.toBe('other')
 })

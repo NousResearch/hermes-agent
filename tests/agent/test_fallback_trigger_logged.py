@@ -6,6 +6,7 @@ answers, so without a log line nothing records why the session left its primary 
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -27,8 +28,8 @@ def _run(agent, caplog):
     with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
         return retry_invalid_response(
             agent, response=SimpleNamespace(choices=[], error=None), error_details=["response.choices is empty"],
-            _retry=TurnRetryState(), thinking_spinner=None, messages=[], api_messages=[], api_kwargs=None,
-            active_system_prompt=None, conversation_history=None, retry_count=0, max_retries=3,
+            _retry=TurnRetryState(), thinking_spinner=None, messages=[], api_kwargs=None,
+            conversation_history=None, retry_count=0, max_retries=3,
             compression_attempts=0, api_call_count=1, api_request_id="r", api_start_time=0.0, api_duration=0.4,
             effective_task_id="t", turn_id="turn",
         )
@@ -70,15 +71,14 @@ def test_nous_rate_guard_fallback_logs(monkeypatch, caplog):
     from agent import nous_rate_guard
     from agent.turn_api_call import nous_rate_limit_guard
 
-    monkeypatch.setattr(nous_rate_guard, "nous_rate_limit_remaining", lambda **kw: 600)
+    monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600))
     monkeypatch.setattr("hermes_cli.anon_auth.is_anonymous_agent", lambda agent: False)
     monkeypatch.setattr("hermes_cli.anon_auth.apply_model_switch", lambda agent: None)
-    monkeypatch.setattr("agent.conversation_loop._arm_fallback_restart", lambda *a: "sys")
     agent = _agent(switches=True)
     with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
         verdict = nous_rate_limit_guard(
-            agent, _retry=TurnRetryState(), api_messages=[], messages=[], conversation_history=[],
-            active_system_prompt="system", retry_count=0, compression_attempts=0, api_call_count=0,
+            agent, _retry=TurnRetryState(), messages=[], conversation_history=[],
+            retry_count=0, compression_attempts=0, api_call_count=0,
         )
     assert verdict.action == "break"
     assert len(_switch_lines(caplog)) == 1 and _switch_lines(caplog)[0].startswith("Nous rate limit recorded")

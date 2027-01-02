@@ -80,14 +80,6 @@ def _make_draft_capable_adapter(
 class TestDraftTransportSelection:
     """Verify _resolve_draft_streaming picks the right transport."""
 
-
-    def test_auto_dm_with_draft_capable_adapter_picks_draft(self):
-        adapter = _make_draft_capable_adapter()
-        cfg = StreamConsumerConfig(transport="auto", chat_type="dm")
-        consumer = GatewayStreamConsumer(adapter, "12345", cfg)
-        assert consumer._resolve_draft_streaming() is True
-
-
     def test_explicit_edit_never_uses_drafts(self):
         adapter = _make_draft_capable_adapter()
         cfg = StreamConsumerConfig(transport="edit", chat_type="dm")

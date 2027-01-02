@@ -1,0 +1,266 @@
+/* The redesigned chat stage (Figma 906:19804, conversation 16292:16175).
+   The transcript and the docked composer share ONE centred column (up to 960,
+   tokens/space.css): the composer's card its full width, the turns inside it by
+   the card's own inset. Both resolve 100cqw against this container, so they
+   measure the same box even though one lives in the scroller and the other
+   overlays it. */
+:root[data-shell='portal'] :is([data-chat-surface], [data-room-surface]) {
+  --portal-conversation-width: var(--portal-column-conversation);
+  --portal-conversation-inset: var(--portal-composer-inset);
+  --portal-conversation-gutter: var(--portal-column-conversation-gutter);
+  --portal-conversation-column: min(var(--portal-conversation-width), 100cqw - 2 * var(--portal-conversation-gutter));
+  --portal-landing-composer-width: var(--portal-column-landing);
+  /* Figma's sizes are the Default text-size preset; other presets scale from it. */
+  --chat-text-scale: var(--chat-text-scale-relative, 1);
+  container: chat-stage / inline-size;
+}
+
+/* The landing also needs the stage height to decide whether the composer can
+   float in the middle. Decoration only; the editor keeps its stable host
+   through the first response. */
+:root[data-shell='portal'] [data-chat-surface][data-chat-landing='true'] {
+  container: chat-stage / size;
+}
+
+/* Docked 30px above the stage floor (491:40634). A line scrolling under the composer dissolves over a
+   short run above the dock's content instead of being cut mid-glyph (short windows show it most).
+   On a plain page the dock's floor does that: it is painted in exactly the page's colour. A page with a
+   picture or texture has no colour to match, so there the floor stands down and the transcript itself
+   fades out (below). An empty chat has nothing to cover and gets neither. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  isolation: isolate;
+  width: calc(var(--portal-conversation-column) + 10px);
+  padding-top: var(--portal-composer-dock-fade);
+  padding-bottom: var(--portal-composer-dock-floor);
+}
+
+/* The simplified composer (HADESK-378) sits closer to the floor: its 54px card
+   is the dock's only content, so a compact 12px floor anchors it near the window
+   bottom without leaving the old 30px of dead space under it. */
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has([data-portal-composer]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  mask-image: linear-gradient(to bottom, transparent, var(--portal-raw-black) var(--portal-composer-dock-fade));
+  pointer-events: none;
+}
+
+/* What puts a picture or texture on the page: the launch's artwork, the OS material under Glass, a
+   theme's own CSS (data-theme-css, themes/context.tsx) and the Backdrop image. */
+:root[data-shell='portal']:is(
+    [data-hermes-glass],
+    [data-custom-skin][data-theme-css],
+    .dark[data-artwork-dark]:not([data-custom-skin], [data-artwork-dark='none']),
+    [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
+  )
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal']
+  [data-chat-backdrop]
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal']
+  [data-chat-empty]:not([data-chat-empty-owned])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+  content: none;
+}
+
+/* The dock's top edge is the composer surface's height above the scroller's end (portal-composer.css,
+   --thread-viewport-height), so the fade sits where the floor's does. The mask belongs to the still
+   scroller, not to the turns moving in it. Beside the dock's column it stays open for the scrollbar.
+   The height is published in 8px steps (use-composer-metrics.ts), so the fade starts half a step early
+   and is over by the dock's content whichever way it was rounded. Only where a composer is docked
+   (data-composer-docked, surface-vars.ts): anywhere else it would erase the last lines for good. */
+:root[data-shell='portal']:is(
+    [data-hermes-glass],
+    [data-custom-skin][data-theme-css],
+    .dark[data-artwork-dark]:not([data-custom-skin], [data-artwork-dark='none']),
+    [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
+  )
+  [data-composer-docked]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *),
+:root[data-shell='portal']
+  [data-composer-docked][data-chat-backdrop]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *) {
+  --dock-side: calc((100% - var(--portal-conversation-column) - 10px) / 2);
+  --dock-top: calc(100% - var(--dock-overlap, var(--composer-surface-measured-height)) - 4px);
+  mask-image:
+    linear-gradient(
+      to bottom,
+      var(--portal-raw-black) var(--dock-top),
+      transparent calc(var(--dock-top) + var(--portal-composer-dock-fade))
+    ),
+    linear-gradient(
+      to right,
+      var(--portal-raw-black) var(--dock-side),
+      transparent var(--dock-side) calc(100% - var(--dock-side)),
+      var(--portal-raw-black) calc(100% - var(--dock-side))
+    );
+}
+
+:root[data-shell='portal']
+  [data-chat-landing='true']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  width: calc(min(var(--portal-landing-composer-width), var(--portal-conversation-column)) + 10px);
+}
+
+/* Figma centres the composer in the stage above a 30px bottom pad. A short
+   pane, a software keyboard, or a `chat.empty` plugin rendering its own empty
+   screen needs the ordinary bottom dock so the composer never floats on top of it.
+   `data-chat-empty-owned` is that plugin's content, mirrored onto the surface by the
+   empty host (thread/empty-host.ts): a `:has()` on the surface here restyled the whole
+   transcript on every keystroke. */
+@container chat-stage (min-height: 34rem) {
+  :root[data-shell='portal']
+    [data-chat-landing='true']:where(:not([data-chat-empty-owned]))
+    [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+    top: calc(50% - 0.9375rem);
+    bottom: auto;
+    translate: -50% -50%;
+    padding-block: 0;
+  }
+}
+
+.chat-landing-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--portal-space-compact);
+}
+
+.chat-landing-agent .discovery-welcome-title,
+.chat-landing-agent + .discovery-landing-subtitle {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* When a `chat.empty` plugin owns the empty stage, suppress core's landing
+   greeting and starters above the composer so the two never double-stack. */
+:root[data-shell='portal']
+  [data-chat-landing='true'][data-chat-empty-owned]
+  :is(.discovery-landing-greeting, .chat-landing-starters) {
+  display: none;
+}
+
+/* An agent's starters, between its greeting and the composer: the composer's 5px
+   grab inset keeps all three on one left edge. */
+:root[data-shell='portal'] .chat-landing-starters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block-start: var(--portal-space-compact);
+  padding-inline: 5px;
+}
+
+:root[data-shell='portal'] [data-slot='composer-dock'][data-popped-out] .chat-landing-starters,
+:root[data-shell='portal'][data-virtual-keyboard='open'] .chat-landing-starters {
+  display: none;
+}
+
+/* Profile switch / sync notice over the stage: a flat 6px plate in body type. */
+:root[data-shell='portal'] [data-slot='chat-switch-pill'] {
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background-color: var(--ui-bg-elevated);
+  box-shadow: none;
+  font-family: var(--portal-font-body);
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+/* The chat's top chrome: the zone's own header row is the 48px chat bar (tree-group), carrying the
+   leading compact nav button (below 640px), the tab strip on the left and this trailing cluster on
+   the right. It is in flow, at the top of the chat column, never above the window. */
+:root[data-shell='portal'] [data-slot='portal-chat-bar-leading'] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  background-color: transparent;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+  padding-inline-start: 0.25rem;
+  background-color: transparent;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) .portal-chrome-button {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+}
+
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) :is(.portal-chat-view, [data-slot='button']) {
+  block-size: 1.75rem;
+}
+/* The status pill (the conversation's machine // agent): quiet mono ink, no band of its own. */
+:root[data-shell='portal'] .portal-chat-status-pill {
+  max-inline-size: 14rem;
+  overflow: hidden;
+  padding: 0.1875rem 0.4375rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-caption);
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .portal-chat-view {
+  gap: 0.25rem;
+  block-size: var(--portal-row-chrome);
+  padding-inline: var(--portal-space-tight);
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-chrome);
+  font-size: var(--portal-type-ui-size);
+}
+
+:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open'], [aria-expanded='true']) {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--ui-text-primary);
+}
+
+/* Compact and short windows (breakpoints.ts: max-width 639.98px; max-height 30rem) dock the composer
+   closer to the floor: a phone's height is the transcript's. */
+@media (max-width: 639.98px), (max-height: 30rem) {
+  :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+    --portal-composer-dock-floor: var(--portal-space-compact);
+  }
+
+  /* On the surface: the scroller's fade reads it as well as the dock's. */
+  :root[data-shell='portal'] [data-chat-surface] {
+    --portal-composer-dock-fade: var(--portal-space-tight);
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-chat-surface] {
+  --portal-composer-dock-fade: var(--portal-space-tight);
+}

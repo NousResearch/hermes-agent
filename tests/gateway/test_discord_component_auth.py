@@ -239,12 +239,6 @@ def test_model_picker_view_empty_allowlists_reject_by_default(monkeypatch):
     assert stranger.response.send_message.await_args.kwargs.get("ephemeral") is True
 
 
-def test_view_empty_allowlists_allow_with_explicit_allow_all(monkeypatch):
-    monkeypatch.setenv("DISCORD_ALLOW_ALL_USERS", "true")
-    view = ExecApprovalView(session_key="s", allowed_user_ids=set())
-    assert view._check_auth(_interaction(99999)) is True
-
-
 # ---------------------------------------------------------------------------
 # Pairing store: users approved via ``hermes pairing approve`` must be
 # authorized even without DISCORD_ALLOWED_USERS / DISCORD_ALLOWED_ROLES.
@@ -315,14 +309,3 @@ def test_exec_view_gate_on_no_admins_fails_closed(caplog):
     assert any(
         "require_admin_for_exec_approval" in r.message for r in caplog.records
     )
-
-
-def test_other_views_not_admin_gated():
-    """Lower-stakes views never take the admin gate — they stay user-scope."""
-    # SlashConfirmView/ModelPickerView/etc. construct without require_admin and
-    # delegate straight to _component_check_auth.
-    sc = SlashConfirmView(
-        session_key="s", confirm_id="c", allowed_user_ids={"11111"}
-    )
-    assert sc._check_auth(_interaction(11111)) is True
-

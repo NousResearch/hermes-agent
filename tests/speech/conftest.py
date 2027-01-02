@@ -68,3 +68,27 @@ def disable_lazy_stt_install():
     """
     with patch("speech.transcription.transcriber._try_lazy_install_stt", return_value=False):
         yield
+
+
+@pytest.fixture
+def portaudio_init_fails(monkeypatch, tmp_path):
+    """Make ``import sounddevice`` fail the way it does on a headless box with no audio server.
+
+    sounddevice calls ``Pa_Initialize()`` at import time and raises its own ``PortAudioError``
+    (a plain ``Exception`` subclass, not an ``OSError``) when no host API can start, e.g.
+    ``PulseAudio_Initialize: Can't connect to server``. numpy is stubbed so the probe reaches
+    the sounddevice import even when the test venv has no numpy.
+    """
+    import sys
+    import types
+
+    (tmp_path / "sounddevice.py").write_text(
+        "class PortAudioError(Exception):\n"
+        "    pass\n"
+        "raise PortAudioError(\"Error initializing PortAudio: Unanticipated host error \"\n"
+        "                     \"[PaErrorCode -9999]: 'PulseAudio_Initialize: Can't connect to server'\")\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sounddevice", raising=False)
+    monkeypatch.setitem(sys.modules, "numpy", sys.modules.get("numpy") or types.ModuleType("numpy"))

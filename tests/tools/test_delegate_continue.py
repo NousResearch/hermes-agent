@@ -6,6 +6,8 @@ Only the model is scripted: registry, child build, store, dispatch and completio
 """
 
 import json
+import sqlite3
+import subprocess
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -14,11 +16,12 @@ from unittest.mock import MagicMock, patch
 import hermes_yaml as yaml
 import pytest
 
+from agent.child_identity import bind_child_identity
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, session_row
 from tests.fixtures.storage_seed import seed_session
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture(autouse=True)
@@ -40,17 +43,20 @@ class _ScriptedModel:
 
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
+        from tools.terminal_tool import get_session_cwd
 
-        child = MagicMock()
+        child = MagicMock(_delegate_continue_history=None, _session_init_model_config={})
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it
         child.get_activity_summary.return_value = {"api_call_count": 1, "current_tool": None, "last_activity_ts": 0}
-        db = kw["session_db"]
+        db = child._session_db = kw["session_db"]
+        bind_child_identity(child, kw.get("child_identity"))  # as AIAgent's construction binds it
 
         def run_conversation(user_message, conversation_history=None, **_):
             from tests.fixtures.storage_seed import seed_messages, seed_session
             self.turns.append({"session_id": child.session_id, "message": user_message,
+                               "cwd": get_session_cwd(child._subagent_id),
                                "history": conversation_history, "home": str(get_hermes_home())})
             seed_session(db, child.session_id, "subagent", parent_session_id=kw.get("parent_session_id"))
             reply = f"done: {user_message}"
@@ -99,6 +105,56 @@ def _spawn(parent, goal):
     return out["subagent_ids"][0], out["delegation_id"]
 
 
+@pytest.fixture
+def twin_parents(tmp_path):
+    """Two conversations of two profiles that share one session id, as a restored store leaves them."""
+    homes = [tmp_path / "profiles" / name for name in ("alpha", "beta")]
+    for home in homes:
+        home.mkdir(parents=True)
+    with open_persistence(profile_scope(home=homes[0])) as alpha, open_persistence(profile_scope(home=homes[1])) as beta:
+        yield _parent("shared-sess", alpha), _parent("shared-sess", beta)
+
+
+def test_only_its_own_profile_can_continue_a_finished_child(twin_parents):
+    from agent.subagents.spawn import delegate_task
+
+    alpha, beta = twin_parents
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(alpha, "write the parser")
+        refused = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", parent_agent=beta))
+        assert "No finished subagent" in refused["error"]
+        assert len(model.turns) == 1
+
+        delegate_task(action="continue", subagent_id=sid, message="more", parent_agent=alpha)
+    assert [turn["message"] for turn in model.turns][1:] == ["more"]
+
+
+def test_only_its_own_profile_sees_and_controls_a_running_child(twin_parents):
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+    from agent.subagents.spawn import delegate_task
+
+    alpha, beta = twin_parents
+    child = MagicMock(_subagent_id="sa-twin", _parent_session_id="shared-sess", _delegate_depth=1,
+                      _delegate_parent_ref=None, _session_db=alpha._session_db, _live_transcript_path=None)
+    child.steer.return_value = True
+    _register_child(child, alpha, "alpha's task", owner_session_id=None, owner_transport=None, owner_session_record=None)
+    try:
+        assert json.loads(delegate_task(action="list", parent_agent=beta))["count"] == 0
+        for action in ("steer", "stop"):
+            out = json.loads(delegate_task(action=action, subagent_id="sa-twin", message="turn left", parent_agent=beta))
+            assert "No live subagent" in out["error"]
+        child.steer.assert_not_called()
+        child.hard_interrupt.assert_not_called()
+
+        assert json.loads(delegate_task(action="list", parent_agent=alpha))["count"] == 1
+        out = json.loads(delegate_task(action="steer", subagent_id="sa-twin", message="turn left", parent_agent=alpha))
+        assert out["status"] == "queued"
+    finally:
+        _unregister_subagent("sa-twin")
+
+
 def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets():
     from agent.subagents.spawn import delegate_task
 
@@ -129,6 +185,79 @@ def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets()
     assert [m["content"] for m in stored][-2:] == ["now add tests for it", "done: now add tests for it"]
 
 
+@pytest.mark.parametrize("site", ["agent", "registry"])
+@pytest.mark.parametrize("named", [
+    {"model": "other-model"},
+    {"provider": "other-provider"},
+    {"model": {"id": "other-model"}},
+    {"tasks": [{"goal": "now add tests for it", "model": "other-model"}]},
+    {"tasks": json.dumps([{"goal": "now add tests for it", "provider": "other-provider"}])},
+], ids=["model", "provider", "malformed", "task", "json-string-task"])
+def test_a_continue_naming_a_route_starts_nothing_and_leaves_the_child_continuable(site, named):
+    """A continued child keeps the route it ran on, so a ``model``/``provider`` on the call is refused before the
+    child is claimed: it never runs on another model than the one named, and the corrected resend runs it. Blank
+    values name nothing."""
+    from run_agent import AIAgent
+    from tools.registry import registry
+    import tools.delegate_task_tool  # registers delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+
+        def send(**extra):
+            args = {"action": "continue", "subagent_id": sid, "message": "now add tests for it", **extra}
+            if site == "agent":
+                return json.loads(AIAgent._dispatch_delegate_task(parent, args))
+            return json.loads(registry.get_entry("delegate_task").handler(args, parent_agent=parent))
+
+        refused = send(**named)
+        if "delegation_id" in refused:  # let a wrongly started child finish before the test fails
+            _completion(refused["delegation_id"])
+        assert "error" in refused and len(model.builds) == 1, refused
+        assert "without" in refused["error"] and "other-" not in refused["error"]
+        out = send(model="", provider=None)
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [t["message"] for t in model.turns][1:] == ["now add tests for it"]
+
+
+def test_continue_after_the_parent_rotated_keeps_the_child_marked_as_its_parents_delegate():
+    """Regression for #162922. The retired ``compression.in_place: false`` moved the chat to a new session id.
+    A continue after that rebuilt the child with the chat's NEW id as its ``_delegate_from`` while the row kept its
+    original parent, so every reader that matches marker to parent took the child for the chat's continuation."""
+    from agent.subagents.spawn import delegate_task
+    from persistence.conversation.sessions import END_REASON_COMPRESSION
+
+    class _ConfigWritingModel(_ScriptedModel):
+        """Also merges the constructor config into the child's row each turn, as ``AIAgent._ensure_db_session`` does."""
+
+        def __call__(self, **kw):
+            child = super().__call__(**kw)
+            run_turn = child.run_conversation.side_effect
+
+            def run_and_persist_config(*args, **kwargs):
+                result = run_turn(*args, **kwargs)
+                kw["session_db"].sessions.patch_model_config(child.session_id, child._session_init_model_config)
+                return result
+            child.run_conversation.side_effect = run_and_persist_config
+            return child
+
+    model = _ConfigWritingModel()
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        parent.persistence.sessions.end(parent.session_id, END_REASON_COMPRESSION)
+        parent.session_id = seed_session(parent.persistence, "parent-sess-2", "cli", parent_session_id="parent-sess")
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="now add tests for it",
+                                       background=True, parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+
+    child_row = parent.persistence.sessions.get(model.turns[1]["session_id"])
+    assert child_row.model_config["_delegate_from"] == child_row.parent_session_id == "parent-sess"
+
+
 def test_an_inherited_route_refuses_once_the_parent_switched_provider():
     from agent.subagents.spawn import delegate_task
     from agent.subagents.registry import _recent_subagents
@@ -150,6 +279,26 @@ def test_an_inherited_route_refuses_once_the_parent_switched_provider():
         _completion(out["delegation_id"])
     assert (model.builds[1]["provider"], model.builds[1]["base_url"]) == ("openrouter", "https://openrouter.ai/api/v1")
 
+
+def test_a_continue_refused_at_admission_can_be_continued_again():
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.registry import _recent_subagents
+
+    model = _ScriptedModel()
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        with patch("agent.subagents.background._persist_dispatch", side_effect=OSError("disk full")):
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                           parent_agent=parent))
+        assert out.get("reason") == "admission_failed", out
+        assert len(model.turns) == 1 and "resume" in _recent_subagents[sid]  # never ran, nothing consumed
+
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                       parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [turn["message"] for turn in model.turns][1:] == ["more"]
 
 def test_continue_on_a_running_child_points_to_steer():
     from agent.subagents.spawn import _register_subagent, _unregister_subagent, delegate_task
@@ -470,3 +619,204 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
             assert close_done.wait(10)
             if attempted and attempted.get("status") == "dispatched":
                 _completion(attempted["delegation_id"])
+
+
+@pytest.mark.parametrize("retained", ["both", "record", "memory"])
+@pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
+def test_a_child_at_its_iteration_limit_still_owes_its_structured_answer(finished, retained):
+    """A child stopped by its iteration limit was continued without its ``output_schema``: prose came back with no
+    ``schema_valid`` and no correction turn. The limit's own summary gets that correction too, on the first run and on
+    a continue. A finished child already gave that answer; its follow-up is a new request. *retained*: what survived
+    of the first run, its durable record (a restart), its in-process spec (the record expired) or both."""
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.spawn import delegate_task
+    from hermes_constants import get_hermes_home
+
+    schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
+    if retained == "record":
+        schema = {}  # An empty schema still requires syntactically valid JSON.
+    replies = iter([('{"count": 1}', True), ("three of them", True)] if finished else [
+        ("still counting", False), ('{"count": 1}', True), ("three of them", False), ('{"count": 3}', True)])
+    model = _ScriptedModel()
+
+    def build(**kw):
+        child = model(**kw)
+        run_turn = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            text, completed = next(replies)
+            return {**run_turn(user_message, **rest), "final_response": text, "completed": completed,
+                    "turn_exit_reason": "text_response" if completed else "max_iterations_reached(1/1)"}
+        child.run_conversation.side_effect = run_conversation
+        return child
+
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=build):
+        out = json.loads(delegate_task(tasks=[{"goal": "count the files", "output_schema": schema}], background=True,
+                                       parent_agent=parent))
+        first = _completion(out["delegation_id"])["results"][0]
+        assert first["schema_valid"] is True and json.loads(first["summary"]) == {"count": 1}
+        assert first["exit_reason"] == ("completed" if finished else "max_iterations")
+        sid = out["subagent_ids"][0]
+        wait_until(lambda: _recent_subagents[sid]["state"] == "resumable", what="the first run to settle")
+        if retained == "record":
+            _recent_subagents.clear()
+        elif retained == "memory":
+            with sqlite3.connect(get_hermes_home() / "state.db") as db:
+                assert db.execute("DELETE FROM resumable_subagents WHERE subagent_id = ?", (sid,)).rowcount == 1
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                       parent_agent=parent))
+        entry = _completion(out["delegation_id"])["results"][0]
+
+    if finished:
+        assert entry["summary"] == "three of them" and "schema_valid" not in entry and len(model.turns) == 2
+    else:
+        assert entry["schema_valid"] is True and json.loads(entry["summary"]) == {"count": 3}
+        assert "OUTPUT CONTRACT" in model.turns[3]["message"] and len(model.turns) == 4
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_schema_retry_preserves_partial_answer_or_explicit_stop(blocked):
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _validate_child_output_schema
+
+    def retry(**kwargs):
+        assert not blocked, "a BLOCKED report must not trigger a correction"
+        return {"failed": True, "completed": False, "final_response": "Usage limit reached", "api_calls": 1}
+
+    child = SimpleNamespace(_delegate_output_schema={}, run_conversation=retry)
+    text = "BLOCKED: could not confirm the last write" if blocked else "Found three matching files"
+    result = {"final_response": text, "api_calls": 1}
+    outcome = _validate_child_output_schema(child, result, 0, "task", None)
+    assert result["final_response"] == text
+    assert outcome.valid is False and outcome.errors
+    assert outcome.retries == (0 if blocked else 1)
+    assert result["api_calls"] == 1 + outcome.retries
+
+
+@pytest.fixture
+def full_pool(monkeypatch):
+    """One background slot, held by another chat's unit until the returned event is set."""
+    from agent.subagents import background
+
+    release = threading.Event()
+    monkeypatch.setattr("agent.subagents.batch._get_max_async_children", lambda: 1)
+
+    def occupy():
+        held = background.dispatch_async_delegation(
+            goal="hold the only slot", context=None, toolsets=None, role="leaf", model="m", session_key="other-chat",
+            runner=lambda: release.wait(60) and {"status": "completed", "summary": "x"}, max_async_children=1)
+        assert held["status"] == "dispatched", held
+        return release
+    yield occupy
+    release.set()
+
+
+def test_a_full_pool_queues_spawns_and_continues_outside_the_turn(full_pool):
+    """Every call returns while the slot is taken; the calls then run one by one, oldest first, and report once.
+    One stopped while it waits never starts and reports at once."""
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "warm up")
+        release = full_pool()
+
+        def call(**kw):
+            out = json.loads(delegate_task(background=True, parent_agent=parent, **kw))
+            assert out["status"] == "dispatched" and out["queued"] is True, out
+            return out
+        stopped = call(tasks=[{"goal": "never"}])
+        follow_up = call(action="continue", subagent_id=sid, message="follow up")
+        spawned = call(tasks=[{"goal": "last"}])
+        listed = json.loads(delegate_task(action="list", parent_agent=parent))["subagents"]
+        assert [(e["status"], e["running_seconds"]) for e in listed] == [("queued", None)] * 3
+
+        delegate_task(action="stop", subagent_id=stopped["subagent_ids"][0], parent_agent=parent)
+        never_ran = _completion(stopped["delegation_id"])
+        assert never_ran["results"][0]["not_started"] is True and never_ran["total_duration_seconds"] == 0
+        assert len(model.turns) == 1, "nothing may start while the slot is taken"
+
+        release.set()
+        finished = {}  # a call may publish before the one it waited for: keep every event
+
+        def both_reported():
+            while not process_registry.completion_queue.empty():
+                evt = process_registry.completion_queue.get_nowait()
+                finished[evt.get("delegation_id")] = evt
+            return {follow_up["delegation_id"], spawned["delegation_id"]} <= finished.keys()
+        wait_until(both_reported, what="both waiting calls to report")
+        assert [finished[call["delegation_id"]]["results"][0]["status"] for call in (follow_up, spawned)] == ["completed"] * 2
+    assert [turn["message"].splitlines()[-1] for turn in model.turns[1:]] == ["follow up", "last"]
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_a_queued_child_works_where_its_parent_delegated(full_pool, tmp_path, monkeypatch, isolated):
+    """The parent moves to another project, commits in the first one and starts a new turn while the call waits."""
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents import worktree
+    from tools.terminal_tool import record_session_cwd
+
+    def git(repo, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    create, trees = worktree.create_subagent_worktree, []
+
+    def created(*args, **kw):
+        trees.append((info := create(*args, **kw)) and (info["repo_root"], git(info["path"], "rev-parse", "HEAD")))
+        return info
+    monkeypatch.setattr(worktree, "create_subagent_worktree", created)
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: isolated)
+    first, second = tmp_path / "A", tmp_path / "B"
+    for repo in (first, second):
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "commit", "-q", "--allow-empty", "-m", repo.name)
+    delegated_at = git(first, "rev-parse", "HEAD")
+
+    model, parent = _ScriptedModel(), _parent()
+    parent._current_task_id = "turn-1"
+    record_session_cwd("turn-1", str(first))
+    with patch("run_agent.AIAgent", side_effect=model):
+        release = full_pool()
+        out = json.loads(delegate_task(tasks=[{"goal": "fix it here"}], background=True, parent_agent=parent))
+        assert out.get("queued") is True, out
+        git(first, "commit", "-q", "--allow-empty", "-m", "later work")
+        parent._current_task_id = "turn-2"
+        for turn in ("turn-1", "turn-2"):
+            record_session_cwd(turn, str(second))
+        release.set()
+        result = _completion(out["delegation_id"])["results"][0]
+    assert result["status"] == "completed"
+    assert trees == ([(str(first), delegated_at)] if isolated else [])
+    assert isolated or model.turns[0]["cwd"] == str(first)
+
+
+def test_a_continue_past_the_waiting_limit_is_refused_and_stays_continuable(full_pool):
+    from agent.subagents.background import interrupt_for_session
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "warm up")
+        release = full_pool()
+        for _ in range(40):  # a model that never stops asking
+            out = json.loads(delegate_task(tasks=[{"goal": "pile up"}], background=True, parent_agent=parent))
+            if out.get("status") != "dispatched":
+                break
+        assert out.get("reason") == "queue_full" and len(model.turns) == 1, "the pile must end in a refusal, never a run"
+
+        def follow_up():
+            return json.loads(delegate_task(action="continue", subagent_id=sid, message="follow up", background=True,
+                                            parent_agent=parent))
+        refused = follow_up()
+        assert (refused["status"], refused["reason"]) == ("rejected", "queue_full")
+        assert len(model.turns) == 1, "a refused continue must not run inline"
+        interrupt_for_session(parent_session_id=parent.session_id)
+        release.set()
+        from agent.subagents.background import active_count
+        wait_until(lambda: active_count() == 0, what="the slot to free")
+        _completion(follow_up()["delegation_id"])
+    assert len(model.turns) == 2

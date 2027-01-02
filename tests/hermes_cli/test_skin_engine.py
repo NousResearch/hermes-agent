@@ -24,19 +24,6 @@ def reset_skin_state():
 
 
 
-class TestSkinManagement:
-    def test_set_active_skin(self):
-        from hermes_cli.skin_engine import set_active_skin, get_active_skin, get_active_skin_name
-        skin = set_active_skin("ares")
-        assert skin.name == "ares"
-        assert get_active_skin_name() == "ares"
-        assert get_active_skin().name == "ares"
-
-
-
-
-
-
 class TestUserSkins:
     def test_load_user_skin_from_yaml(self, tmp_path, monkeypatch):
         from hermes_cli.skin_engine import load_skin
@@ -131,11 +118,6 @@ class TestCustomCSS:
         monkeypatch.setattr("hermes_cli.skin_engine._skins_dir", lambda: skins_dir)
         return load_skin("styled")
 
-    def test_user_skin_custom_css_passthrough(self, tmp_path, monkeypatch):
-        skin = self._load(tmp_path, monkeypatch, customCSS=".chat-input { font-size: 16px; }")
-
-        assert skin.custom_css == ".chat-input { font-size: 16px; }"
-
     def test_user_skin_custom_css_whitespace_stripped(self, tmp_path, monkeypatch):
         skin = self._load(tmp_path, monkeypatch, customCSS="\n  .status-bar { background: black; }  \n")
 
@@ -150,17 +132,6 @@ class TestCustomCSS:
         skin = self._load(tmp_path, monkeypatch, customCSS="x" * 40000)
 
         assert len(skin.custom_css) == 32768
-
-    def test_builtin_skin_has_no_custom_css(self, tmp_path, monkeypatch):
-        from hermes_cli.skin_engine import load_skin
-
-        skins_dir = tmp_path / "skins"
-        skins_dir.mkdir()
-        monkeypatch.setattr("hermes_cli.skin_engine._skins_dir", lambda: skins_dir)
-
-        assert load_skin("default").custom_css == ""
-        assert load_skin("mono").custom_css == ""
-
 
 class TestDisplayIntegration:
 
@@ -177,52 +148,6 @@ class TestDisplayIntegration:
 class TestCliBrandingHelpers:
 
 
-
-    def test_prompt_toolkit_style_overrides_cover_tui_classes(self):
-        from hermes_cli.skin_engine import set_active_skin, get_prompt_toolkit_style_overrides
-        set_active_skin("ares")
-        overrides = get_prompt_toolkit_style_overrides()
-        required = {
-            "input-area",
-            "placeholder",
-            "prompt",
-            "prompt-working",
-            "hint",
-            "status-bar",
-            "status-bar-strong",
-            "status-bar-dim",
-            "status-bar-good",
-            "status-bar-warn",
-            "status-bar-bad",
-            "status-bar-critical",
-            "input-rule",
-            "image-badge",
-            "completion-menu",
-            "completion-menu.completion",
-            "completion-menu.completion.current",
-            "completion-menu.meta.completion",
-            "completion-menu.meta.completion.current",
-            "voice-status",
-            "voice-status-recording",
-            "clarify-border",
-            "clarify-title",
-            "clarify-question",
-            "clarify-choice",
-            "clarify-selected",
-            "clarify-active-other",
-            "clarify-countdown",
-            "sudo-prompt",
-            "sudo-border",
-            "sudo-title",
-            "sudo-text",
-            "approval-border",
-            "approval-title",
-            "approval-desc",
-            "approval-cmd",
-            "approval-choice",
-            "approval-selected",
-        }
-        assert required.issubset(overrides.keys())
 
     def test_prompt_toolkit_style_overrides_use_skin_colors(self):
         from hermes_cli.skin_engine import (

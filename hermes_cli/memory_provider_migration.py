@@ -98,12 +98,13 @@ def _note_success(home: Path, plugin: str) -> None:
     _failure_stamp(home, plugin).unlink(missing_ok=True)
 
 
-def _plugin_choice(home: Path):
+def _plugin_choice(home: Path, *, scan: bool = False):
     """*home*'s ``memory.provider`` and plugin lists as the agent sees them, in one side-effect-free
     read: the loader's YAML layers (user config, ``${VAR}`` expansion, managed overlay; no defaults).
-    The active home (an agent start) reads in the scope it has; another home (the update scan) reads its
-    own files only, and a ``${VAR}`` provider there (from either file) is left to that profile's agent
-    start. This scans every profile on ``hermes update``; the CLI config loader would
+    The active home (an agent start) reads in the scope it has; another home reads its own files only.
+    In the update *scan* (which loads no external secret sources, its own home included) and for another
+    home, a ``${VAR}`` provider or ``plugins.disabled`` entry (from either file) is left
+    to that profile's agent start. This scans every profile on ``hermes update``; the CLI config loader would
     set a profile up (directories, ``SOUL.md``) and the cached effective reader keeps a config backup,
     just to be read. A config that does not parse selects,
     enables and disables nothing, as in the memory loader."""
@@ -118,32 +119,40 @@ def _plugin_choice(home: Path):
     # The active home (agent start) keeps the scope it already has; any other (the update scan) gets its
     # own files only: no vault or helper is asked for secrets just to learn there is nothing to migrate.
     bound = hermes_home_key(get_hermes_home()) == hermes_home_key(home)
+    unresolved = scan or not bound  # a reference may name a value this read cannot see
     try:
         with nullcontext() if bound else bind_profile_scope(home, hydrate_secrets=False):
             config = read_yaml_layers(home)
-        # The winning value before expansion: a managed pin, else the user's own.
-        raw = "" if bound else str((((load_managed_config() if is_key_managed("memory.provider")
-                                      else read_home_selection(home)) or {}).get("memory") or {}).get("provider") or "")
+        user = read_home_selection(home) if unresolved else None
+
+        def winning(section: str, key: str):  # the value before expansion: a managed pin, else the user's own
+            layer = load_managed_config() if is_key_managed(f"{section}.{key}") else user
+            return ((layer or {}).get(section) or {}).get(key)
+
+        raw = str(winning("memory", "provider") or "") if unresolved else ""
+        raw_disabled = winning("plugins", "disabled") if unresolved else None
     except Exception:  # health: allow BLE001 -- malformed config.yaml: the loader turns nothing on from it either
         logger.debug("memory provider migration: unreadable config for %s", home, exc_info=True)
         return PluginChoice()
     memory, plugins = (config.get(key) if isinstance(config.get(key), dict) else {} for key in ("memory", "plugins"))
     selected = memory.get("provider")
-    if "${" in raw:
+    if "${" in raw or (isinstance(raw_disabled, list) and any("${" in str(v) for v in raw_disabled)):
         # A reference may resolve through a secret source this scan does not load: which provider the agent
-        # uses is unknown here, so its own start (full scope) migrates it, never a guess from the scan.
-        logger.info("memory provider migration: %s selects memory.provider %r; left to its agent start", home, raw)
+        # uses, or whether it is turned off, is unknown here, so its own start (full scope) migrates it,
+        # never a guess from the scan.
+        logger.info("memory provider migration: %s selects memory.provider %r (plugins.disabled %r); left to "
+                    "its agent start", home, raw, raw_disabled)
         selected = ""
     enabled, disabled = (frozenset(v for v in plugins.get(key) if isinstance(v, str))
                          if isinstance(plugins.get(key), list) else frozenset() for key in ("enabled", "disabled"))
     return PluginChoice(selected.strip() if isinstance(selected, str) else "", enabled, disabled)
 
 
-def _still_wanted(name: str, home: Path) -> bool:
+def _still_wanted(name: str, home: Path, *, scan: bool = False) -> bool:
     """*home* still selects *name* and has not disabled it, from one read taken now (under the
     installer lock), not when the attempt began. A catalog plugin not installed yet has one spelling in
     ``plugins.disabled``, its name, which is also the directory and manifest name the loader matches."""
-    choice = _plugin_choice(home)
+    choice = _plugin_choice(home, scan=scan)
     return choice.selected == name and name not in choice.disabled
 
 
@@ -196,10 +205,10 @@ def catalog_install_hint(name: str, *, category: Optional[str] = None) -> Option
     return _install_command(name, get_hermes_home())
 
 
-def _pending_provider(home: Path, *, say: Callable[[str], None]) -> Optional[str]:
+def _pending_provider(home: Path, *, say: Callable[[str], None], scan: bool = False) -> Optional[str]:
     """The provider *home* needs from the catalog, or None (nothing to do, or a catalog miss already
     reported through *say*). Read-only."""
-    choice = _plugin_choice(home)  # one read: the provider and the off switch agree
+    choice = _plugin_choice(home, scan=scan)  # one read: the provider and the off switch agree
     name = choice.selected
     from agent.memory_provider import is_core_memory_provider
     if is_core_memory_provider(name) or provider_present(name, home):
@@ -246,7 +255,8 @@ def kept_off_sentence(name: str, home: Path) -> str:
 
 def _install_pending(home: Path, name: str, *, install: Callable[[str], dict],
                      say: Callable[[str], None], wait: float = 900.0, backoff: bool = False,
-                     gated: bool = False, aside: Optional[Callable[[str], None]] = None) -> _Outcome:
+                     gated: bool = False, aside: Optional[Callable[[str], None]] = None,
+                     scan: bool = False) -> _Outcome:
     """Install *name* into *home* under the installer lock every unattended plugin installer holds
     (:func:`default_plugins.installer_lock`). The home is read again under the lock: another Hermes
     process may have placed the provider while this one waited (nothing reported: that one reports its
@@ -263,7 +273,7 @@ def _install_pending(home: Path, name: str, *, install: Callable[[str], dict],
             if provider_present(name, home):
                 logger.info("memory provider '%s' was installed for %s by another Hermes process meanwhile", name, home)
                 return _Outcome.PRESENT
-            if not _still_wanted(name, home):
+            if not _still_wanted(name, home, scan=scan):
                 logger.info("memory provider '%s' is no longer selected (or is disabled) for %s; not installing it",
                             name, home)
                 return _Outcome.NOT_WANTED
@@ -374,13 +384,15 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
     """The unattended install into *home*: a ``plugins.disabled`` entry naming the plugin when its enable
     runs keeps it off (``kept_disabled``), never lifted."""
     def _install(name: str) -> dict:
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)
         try:
-            return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
-                                            assume_deps_consent=(name in _LEFT_CORE and _unattended_consent())
-                                            if consent is None else consent)
+            with install_origin("migration"):
+                return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
+                                                assume_deps_consent=(name in _LEFT_CORE and _unattended_consent())
+                                                if consent is None else consent)
         finally:
             reset_hermes_home_override(token)
     return _install
@@ -412,7 +424,7 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
     pending: dict[tuple[str, bool], list[Path]] = {}
     for home in dependency_homes():
         try:
-            name = _pending_provider(home, say=labelled(home))
+            name = _pending_provider(home, say=labelled(home), scan=True)
             if name and not _update_may_install(home, name, say=labelled(home)):
                 continue
             consent = bool(name) and _home_consent(home)
@@ -432,7 +444,7 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
             with shared_dependency_answers():
                 for index, home in enumerate(homes):
                     outcome = _install_pending(home, name, install=_install_into(home), say=labelled(home),
-                                               gated=not _interactive())
+                                               gated=not _interactive(), scan=True)
                     if outcome is _Outcome.PRESENT:
                         installed.append(name)
                     if outcome in (_Outcome.PRESENT, _Outcome.NOT_WANTED, _Outcome.REFUSED):  # this home's own answer
@@ -553,4 +565,6 @@ def recover_at_startup(name: str, *, say: Optional[Callable[[str], None]] = None
         _attempted.discard(key)
     else:
         _lock_busy.pop(key, None)
+        if say is None and outcome in (_Outcome.NOT_WANTED, _Outcome.REFUSED, _Outcome.BACKED_OFF):
+            _attempted.discard(key)  # no install ran: a watched start in this process reports or retries it
     return outcome is _Outcome.PRESENT

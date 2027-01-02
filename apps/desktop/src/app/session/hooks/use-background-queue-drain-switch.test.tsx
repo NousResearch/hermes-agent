@@ -4,6 +4,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type { HermesGateway } from '@/hermes'
 import {
   beginBackendTransition,
   endBackendTransition,
@@ -14,6 +15,7 @@ import {
   enqueueQueuedPrompt,
   resetFrozenQueuedTransportsForTests
 } from '@/store/composer-queue'
+import { setPrimaryGateway } from '@/store/gateway'
 import { $sessions, setSessions, setSessionsLoading } from '@/store/session'
 import { clearAllSessionStates } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
@@ -37,6 +39,7 @@ function Harness({ submitText }: { submitText: SubmitText }) {
 const settle = (ms = 0) => act(() => new Promise<void>(resolve => window.setTimeout(resolve, ms)))
 
 beforeEach(() => {
+  setPrimaryGateway({ connectionState: 'open' } as HermesGateway)
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   resetFrozenQueuedTransportsForTests()
   clearAllSessionStates()
@@ -49,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setPrimaryGateway(null)
   resetBackendTransitionsForTests()
   $queuedPromptsBySession.set({})
   resetFrozenQueuedTransportsForTests()

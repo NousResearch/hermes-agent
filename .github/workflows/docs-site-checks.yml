@@ -25,9 +25,12 @@ jobs:
         with:
           toolchain: all
           node-package-manager: npm
-          node-cache-dependency-path: website/package-lock.json
+          node-cache-dependency-path: apps/docs/package-lock.json
 
-      - name: Install website dependencies
+      - name: Check the Python plugin reference without importing plugins
+        run: python -m scripts.ci.python_packages griffelib==2.4.1 -- apps/docs/scripts/generate-sdk-docs.py --check
+
+      - name: Install docs app dependencies
         uses: ./.github/actions/retry
         with:
           command: just docs-install
@@ -51,8 +54,30 @@ jobs:
       - name: Lint docs diagrams
         run: just docs-lint-diagrams
 
-      - name: Build Docusaurus
-        # Build only the default (en) locale in CI — the full bilingual
-        # build runs in deploy-site.yml on push-to-main / release.
-        # Same pattern Docusaurus uses internally (build:fast --locale en).
+      - name: Typecheck docs app TypeScript sources
+        run: |
+          summary="$(just --summary)"
+          if [[ " ${summary} " =~ [[:space:]]docs-typecheck[[:space:]] ]]; then
+            just docs-typecheck
+          else
+            echo "Skipping docs-typecheck: target commit justfile predates recipe"
+          fi
+
+      - name: Docs app tests
+        run: npm run test
+        working-directory: apps/docs
+
+      - name: Build the Next.js docs server
+        # The CI build never queries Algolia or deploys its client bundle.
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: TESTAPP
+          NEXT_PUBLIC_ALGOLIA_SEARCH_KEY: fixture
         run: just docs-build
+
+      - name: Check that translated section links name real anchors
+        working-directory: apps/docs
+        run: node --import tsx scripts/check-fragments.mjs
+
+      - name: Check the bilingual search index without publishing
+        working-directory: apps/docs
+        run: npm run search:sync -- --dry-run

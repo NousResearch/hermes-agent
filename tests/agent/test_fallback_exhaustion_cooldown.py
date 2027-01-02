@@ -23,8 +23,8 @@ from agent.fallback_cooldown import _FALLBACK_EXHAUSTED_COOLDOWN_S
 
 def _make_agent(fallback_model=None):
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(

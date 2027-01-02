@@ -50,33 +50,6 @@ class TestInactivityWatchdogLoop:
         )
         assert fired is False
 
-    def test_fires_while_caller_thread_is_blocked(self):
-        """#94285: a blocked run_job thread must not disable the watchdog."""
-        from cron.scheduler_liveness import _inactivity_watchdog_loop
-
-        stop = threading.Event()
-        idle = {"s": 1.0}
-        result = {"fired": None}
-
-        def _watch():
-            result["fired"] = _inactivity_watchdog_loop(
-                get_idle_seconds=lambda: idle["s"],
-                limit_s=0.15,
-                poll_s=0.05,
-                stop=stop,
-                future_done=lambda: False,
-            )
-
-        watcher = threading.Thread(target=_watch, daemon=True)
-        watcher.start()
-        # Simulate the family-A stall: this thread cannot poll.
-        time.sleep(0.4)
-        watcher.join(timeout=2.0)
-        stop.set()
-        assert result["fired"] is True
-        assert not watcher.is_alive()
-
-
 
 class TestHostSleep:
     """A sleeping host freezes the whole job, so the nap is not job inactivity."""

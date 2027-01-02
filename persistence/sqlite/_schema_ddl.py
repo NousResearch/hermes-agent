@@ -1,11 +1,16 @@
 """The state.db DDL text, the SQL fragments it is built from, and the FTS layout checks that compare a database's stored tables with it."""
 
+import functools
 import logging
 import re
 import sqlite3
 from typing import Sequence
 
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from persistence.authority.vocabulary import STEERING
+from persistence.housekeeping.maintenance import (
+    SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
+    SESSIONS_LIST_REVISION_TRIGGERS,
+)
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -29,6 +34,17 @@ def _sql_json_extract(expression: str, path: str) -> str:
         f"THEN {expression} ELSE json_object() END)"
     )
     return f"json_extract({safe_json}, {_sql_literal(path)})"
+
+
+def _non_continuation_child_sql(child: str = "", parent: str = "?") -> str:
+    """``  AND ...`` clauses rejecting children that are NOT compression continuations of *parent*
+    (branch/delegate/reset forks, tool sessions).  Markers are bound to the parent id: continuations
+    inherit ``model_config`` verbatim, so a marker naming another row is inherited, not a fork.
+    ``child`` is the column prefix (``""``, ``"c."``); single owner so prune and compression agree."""
+    return "".join(
+        f"  AND COALESCE({_sql_json_extract(f'{child}model_config', f'$.{marker}')}, '') != {parent}\n"
+        for marker in ("_branched_from", "_delegate_from", "_reset_from")
+    ) + f"  AND COALESCE({child}source, '') != 'tool'\n"
 
 # ── Session lineage predicates ({a} = sessions alias) ───────────────────────
 
@@ -66,13 +82,59 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
         f" AND NOT ({_COMPRESSION_CHILD_SQL.format(a=alias)}) AND NOT ({_RESET_CHILD_SQL.format(a=alias)}))")
 
 
+# Whether the second ``?`` is the first ``?`` or one of its compression ancestors (the continuation edge
+# every lineage walk shares: the parent ended ``compression`` and no marker of the child names it).
+_SEGMENT_OF_SQL = (
+    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
+    + _non_continuation_child_sql("c.", "p.id") + ") SELECT 1 FROM segment WHERE id = ?")
+
+
+def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list[tuple[str, str]]:
+    """``(id, parent_session_id)`` of each worker's FIRST segment whose ``_delegate_from`` names another
+    session: what a continue wrote, since it stamped whichever owner continued the child (its delegator's
+    newer segment once that rotated, or an ancestor further up) over the session that delegated it
+    (#162922). A first segment's marker belongs on its parent; a worker's own compression continuation
+    copies the marker and must keep it, so a row is returned only on a proof no continuation can meet:
+
+    - it and its parent store two different ``_subagent_id``s (the parent is another worker's row); or
+    - its marker names a later compression segment of its parent.
+
+    Everything else keeps its marker, damaged or not: a parent that stores no id may be the same worker's
+    earlier segment (a row from before the id was kept, or one a chat was switched onto), and neither
+    ``source`` nor ``created_source`` says otherwise once the peer stamp has relabelled the row."""
+    marker, own, parent_own = (_sql_json_extract(f"{row}.model_config", f"$.{key}")
+                               for row, key in (("s", "_delegate_from"), ("s", "_subagent_id"), ("p", "_subagent_id")))
+    rows = cursor.execute(
+        f"SELECT s.id, s.parent_session_id, {marker}, {own}, {parent_own} FROM sessions s "
+        "LEFT JOIN sessions p ON p.id = s.parent_session_id "
+        f"WHERE s.parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', s.parent_session_id)").fetchall()
+
+    def first_segment(parent_id, named, subagent, parent_subagent) -> bool:
+        if subagent != parent_subagent and all(isinstance(i, str) and i for i in (subagent, parent_subagent)):
+            return True
+        return cursor.execute(_SEGMENT_OF_SQL, (named, parent_id)).fetchone() is not None
+
+    return [(row[0], row[1]) for row in rows if first_segment(*row[1:])]
+
+
 # v32 (#140315): no data migration. #106742 added runtime_epoch, session_admissions, worker_executions,
 # worker_receipts and three columns to SCHEMA_SQL under v31. Drift is detected by the schema read probe
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
-SCHEMA_VERSION = 33
+# v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
+# v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
+SCHEMA_VERSION = 35
+
+# Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
+# reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+READER_OPTIONAL_COLUMNS = {
+    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "session_admissions": frozenset({"started_at"}),
+}
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
@@ -114,7 +176,20 @@ _FTS_OLD_INDEXED_CONTENT_SQL = _fts_indexed_content_sql("old")
 _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_update",
                  "messages_fts_trigram_insert", "messages_fts_trigram_delete", "messages_fts_trigram_update")
 
-SCHEMA_SQL = """
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+LOCAL_LINEAGE_LEN_EXPR = (
+    f"(CASE WHEN key GLOB '{POLICY_PREFIX}*' AND json_valid(value) "
+    "THEN json_array_length(value, '$.lineage') END)"
+)
+LOCAL_POLICY_GLOB_LITERAL = f"'{POLICY_PREFIX}*'"
+
+
+def local_policy_target_expr(value_col: str = 'value') -> str:
+    """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
+    return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
+
+
+SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -170,6 +245,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_at REAL,
     last_activity_description TEXT,
     last_activity_provenance TEXT,
+    -- When the running turn started; NULL while idle (conversation/_store/turn_clock.py).
+    turn_started_at REAL,
     api_call_count INTEGER DEFAULT 0,
     handoff_state TEXT,
     handoff_platform TEXT,
@@ -180,6 +257,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     compression_ineffective_count INTEGER NOT NULL DEFAULT 0,
     compression_recovery_deadline REAL,
     compression_overload_streak INTEGER NOT NULL DEFAULT 0,
+    -- Committed compactions of this session (#146153): the compressor restores it on bind.
+    compression_count INTEGER NOT NULL DEFAULT 0,
     profile_name TEXT,
     transport_profile TEXT,
     rewind_count INTEGER NOT NULL DEFAULT 0,
@@ -191,6 +270,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     tool_names TEXT,
     transcript_revision INTEGER NOT NULL DEFAULT 0,
     prompt_cache_clock TEXT,
+    project_id TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );
@@ -226,6 +306,13 @@ CREATE TABLE IF NOT EXISTS messages (
     absorbed_message_uids TEXT,
     tool_call_uids TEXT,
     tool_call_uid TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    request_row INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_uid TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL,
+    PRIMARY KEY (request_row, call_uid, attempt_uid)
 );
 
 CREATE TABLE IF NOT EXISTS session_model_usage (
@@ -269,6 +356,11 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     outcome TEXT,
     owner_epoch INTEGER,
     generation INTEGER,
+    -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
+    -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
+    transcript_mark INTEGER,
+    -- Epoch seconds of the claim that made the row ``started``; NULL for a row claimed before the column existed.
+    started_at REAL,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
@@ -281,7 +373,15 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- index, so it beats the UNIQUE autoindex's bare principal_id prefix even without ANALYZE stats.
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
-    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '""" + CRON_PRINCIPAL_ID + """';
+    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -296,6 +396,8 @@ CREATE TABLE IF NOT EXISTS worker_executions (
 -- inside the write transaction; without this each probe scanned the whole (only-growing) table.
 CREATE INDEX IF NOT EXISTS idx_worker_executions_session_status
     ON worker_executions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_worker_executions_open
+    ON worker_executions(status, owner_epoch) WHERE status != 'terminal';
 CREATE TABLE IF NOT EXISTS worker_receipts (
     execution_id TEXT NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
     sequence INTEGER NOT NULL CHECK (sequence > 0),
@@ -307,6 +409,12 @@ CREATE TABLE IF NOT EXISTS worker_receipts (
 CREATE TABLE IF NOT EXISTS state_meta (
     key TEXT PRIMARY KEY,
     value TEXT
+);
+
+-- Which session each sessions_list_revision bump touched (written by the same triggers, newest rows only).
+CREATE TABLE IF NOT EXISTS {SESSION_CHANGE_JOURNAL} (
+    revision INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS gateway_routing (
@@ -451,14 +559,62 @@ CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
 """
 
-SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
-SESSIONS_LIST_REVISION_TRIGGERS = (
-    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
-)
-_LIST_REVISION_BUMP = (
-    f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
-    "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
-)
+# These state_meta indexes read ``value``; create_state_meta_value_indexes builds them after _reconcile_columns.
+# Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
+# runs on every session-list / count read, including cold StoreHolder opens (/api/status,
+# dashboard self-test) and post-write cache misses. Without this index it reads and
+# JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
+# tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
+# of MB per call.
+LOCAL_LINEAGE_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR})
+"""
+
+# Local-policy target lookups (live_listing_facts, session_current_segments,
+# retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+# tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+# so those lookups never read the receipt blob or JSON-parse it.
+LOCAL_POLICY_TARGET_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL}
+"""
+
+# Keep the expression and partial-index predicate in sync with moved_receipts.
+LOCAL_RECEIPT_TARGET_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
+    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
+) WHERE key GLOB 'gateway.local_policy.v1:*'
+"""
+
+
+def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
+    """Create the state_meta indexes that read ``value``; both writable schema paths call this after _reconcile_columns."""
+    for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
+        cursor.execute(sql)
+    # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
+    from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
+    from persistence.sqlite.conversation._store.rare_rows import create_rare_rows
+    from persistence.sqlite.conversation._store.reply_hold_rows import create_reply_holds
+    if create_uid_index_if_empty(cursor):
+        create_rare_rows(cursor)
+        create_reply_holds(cursor)
+
+_LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
+
+
+def _list_revision_bump(row: str) -> str:
+    """Bump the revision and journal the touched row under it; the prune also drops rows a reset revision outran."""
+    return (
+        f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
+        "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
+        f"    INSERT OR REPLACE INTO {SESSION_CHANGE_JOURNAL}(revision, session_id) VALUES ({_LIST_REVISION_NOW}, {row}.id);\n"
+        f"    DELETE FROM {SESSION_CHANGE_JOURNAL}\n"
+        f"    WHERE revision <= {_LIST_REVISION_NOW} - {SESSION_CHANGE_JOURNAL_ROWS} OR revision > {_LIST_REVISION_NOW};\n"
+    )
+
+
+
 _LIST_REVISION_FIELDS = ", ".join(SESSION_PROJECTION_FIELDS)
 _LIST_REVISION_CHANGES = "\n  OR ".join(f"old.{field} IS NOT new.{field}" for field in SESSION_PROJECTION_FIELDS)
 SESSIONS_LIST_REVISION_SQL = f"""
@@ -466,18 +622,18 @@ DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]}
 AFTER INSERT ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]}
 AFTER DELETE ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("old")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]}
 AFTER UPDATE OF {_LIST_REVISION_FIELDS} ON sessions
 WHEN {_LIST_REVISION_CHANGES}
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.
@@ -487,6 +643,14 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+DROP TRIGGER IF EXISTS sessions_turn_clock_end;
+CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
+AFTER UPDATE OF ended_at ON sessions
+WHEN new.ended_at IS NOT NULL AND new.turn_started_at IS NOT NULL
+BEGIN
+    -- An ended session runs no turn, whichever of the end paths closed it.
+    UPDATE sessions SET turn_started_at = NULL WHERE id = new.id;
+END;
 DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard;
 CREATE TRIGGER IF NOT EXISTS sessions_runtime_ledger_delete_guard
 BEFORE DELETE ON sessions
@@ -581,8 +745,9 @@ WHEN new.role IS NOT old.role
   OR new.tool_call_id IS NOT old.tool_call_id
   OR new.tool_calls IS NOT old.tool_calls
   OR new.tool_name IS NOT old.tool_name
-  OR new.display_kind IS NOT old.display_kind
+  OR (new.display_kind IS NOT old.display_kind AND new.role = 'user')
 BEGIN
+    -- display_kind keys only a user row (steer / handoff): settling a held reply keeps its slot.
     UPDATE messages SET display_identity = NULL, display_order = NULL
     WHERE id = new.id OR (
         session_id = old.session_id AND display_identity = old.display_identity
@@ -627,6 +792,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_effective_activity
 CREATE INDEX IF NOT EXISTS idx_sessions_local_created_started
     ON sessions(created_source, started_at DESC)
     WHERE source = 'local';
+CREATE INDEX IF NOT EXISTS idx_sessions_project_id
+    ON sessions(project_id)
+    WHERE project_id IS NOT NULL;
 -- The Inbox listing key (cron/inbox.py): the newest LIVE sessions carrying the marker. A JSON marker
 -- has no column to index, so the index sorts on started_at and makes the marker the partial
 -- predicate: the planner walks only the keyed rows instead of scanning sessions, and a compressed root
@@ -1083,3 +1251,35 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         )
         repaired.append(family)
     return repaired
+
+
+def execute_schema_columns(schema_sql: str) -> dict[str, dict[str, str]]:
+    """Execute the DDL in an in-memory database and read PRAGMA table_info (no regex)."""
+    ref = sqlite3.connect(":memory:")
+    try:
+        ref.executescript(schema_sql)
+        table_columns: dict[str, dict[str, str]] = {}
+        for (tbl,) in ref.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            cols: dict[str, str] = {}
+            info = ref.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            for _cid, col_name, col_type, notnull, default, pk in info:
+                # Reconstruct the type expression for ALTER TABLE ADD COLUMN
+                parts = [col_type] if col_type else []
+                if notnull and not pk:
+                    parts.append("NOT NULL")
+                if default is not None:
+                    parts.append(f"DEFAULT {default}")
+                cols[col_name] = " ".join(parts)
+            table_columns[tbl] = cols
+    finally:
+        ref.close()
+    return table_columns
+
+
+@functools.cache
+def declared_columns() -> dict[str, tuple[str, ...]]:
+    """SCHEMA_SQL's column names per table, one answer for every store this process opens. Never read from a
+    profile's ``schema_columns.json``: one wrong file would then judge every other profile's store."""
+    return {table: tuple(cols) for table, cols in execute_schema_columns(SCHEMA_SQL).items()}

@@ -4,7 +4,9 @@
 from __future__ import annotations
 import json
 from typing import Any, Mapping, MutableMapping, Optional
-from session_rules.turns import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, uid_list, coalesce_tool_call_id
+from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, coalesce_tool_call_id, uid_list, valid_uid_map_value,
+)
 from persistence.sqlite._state.common import _json_or
 from persistence.sqlite.conversation._store.rules import TOOL_CALL_UID
 
@@ -24,14 +26,13 @@ def _uid_list(value: Any) -> list[str]:
 
 def _uid_map(value: Any) -> dict[str, Any]:
     """Normalize a ``{tool call id: uid}`` map (a live dict, or the JSON text an export/import carries): a
-    non-empty string uid, or a list of them for a provider id repeated inside one row (one per occurrence,
-    see ``merge_tool_call_uids``); anything else is dropped, and a non-map is ``{}``."""
+    non-empty string uid, or a list of per-occurrence uids (see ``pack_tool_call_uids``, including ``None``
+    holes for mixed legacy + UID-bearing folded rows); anything else is dropped, and a non-map is ``{}``."""
     if isinstance(value, str):
         value = _json_or(value, {}, "Failed to deserialize a tool-call uid map, falling back to {}")
     if not isinstance(value, dict):
         return {}
-    return {k: v for k, v in value.items() if isinstance(k, str) and k and (
-        (isinstance(v, str) and v) or (isinstance(v, list) and v and all(isinstance(u, str) and u for u in v)))}
+    return {k: v for k, v in value.items() if isinstance(k, str) and k and valid_uid_map_value(v)}
 
 
 def _tool_call_uid_map(msg: Mapping[str, Any]) -> dict[str, Any]:

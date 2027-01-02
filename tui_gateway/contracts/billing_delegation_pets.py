@@ -212,6 +212,7 @@ class SubscriptionStateResult(Result):
 
     ok: bool
     logged_in: bool
+    paid_plan: bool | None = None
     is_admin: bool | None = None
     can_change_plan: bool | None = None
     org_name: str | None = None
@@ -451,15 +452,23 @@ method("handoff.request", params=HandoffRequestParams, result=HandoffRequestResu
        doc="Queue a handoff to a messaging platform's home channel; the gateway watcher claims it.")
 
 
+class HandoffStateParams(SessionParams):
+    """``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login."""
+
+    wait: bool | None = None
+
+
 class HandoffStateResult(Result):
-    """``state`` is pending | running | completed | failed, or '' when nothing was requested."""
+    """``state`` is pending | running | completed | failed, or '' when nothing was requested.
+    ``waiting``: pending until the platform's bot has logged in."""
 
     state: str
     platform: str
     error: str
+    waiting: bool | None = None
 
 
-method("handoff.state", params=SessionParams, result=HandoffStateResult,
+method("handoff.state", params=HandoffStateParams, result=HandoffStateResult,
        doc="Poll the handoff row for this session.")
 
 

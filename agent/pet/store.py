@@ -160,7 +160,9 @@ def install_pet(slug: str, *, force: bool = False, timeout: float = _DOWNLOAD_TI
     meta.setdefault("id", slug)
     meta.setdefault("displayName", entry.display_name)
     _write_pet_json(directory, meta)
-    return _usable_pet(slug, f"install of '{slug}' did not produce a spritesheet")
+    pet = _usable_pet(slug, f"install of '{slug}' did not produce a spritesheet")
+    assert pet is not None
+    return pet
 
 
 def slugify(name: str) -> str:
@@ -194,7 +196,9 @@ def register_local_pet(spritesheet, *, slug: str, display_name: str = "", descri
         raise PetStoreError(f"could not write spritesheet for '{slug}': {exc}") from exc
     meta = {"id": slug, "displayName": display_name or slug, "description": description or "", "spritesheetPath": sprite_path.name}
     _write_pet_json(directory, {**meta, "createdBy": "generator"})
-    return _usable_pet(slug, f"register of generated pet '{slug}' did not produce a spritesheet")
+    pet = _usable_pet(slug, f"register of generated pet '{slug}' did not produce a spritesheet")
+    assert pet is not None
+    return pet
 
 
 def export_pet(slug: str) -> tuple[str, bytes]:
@@ -228,7 +232,7 @@ def thumbnail_png(slug: str, *, source_url: str = "", timeout: float = 30.0) -> 
     never fetches arbitrary client URLs). Server-side so it rides the authenticated
     gateway as a same-origin data URL, sidestepping CSP/hotlink limits.
     """
-    if not (slug := slug.strip()):
+    if not (slug := _safe_slug(slug)):
         return None
     if (cache := _thumb_path(slug)).is_file():
         with contextlib.suppress(OSError):

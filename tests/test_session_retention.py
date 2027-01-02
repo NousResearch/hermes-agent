@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import os
 import sys
+from types import SimpleNamespace
 
+import pytest
+
+from agent.agent_runtime_helpers import dump_api_request_debug
 from persistence import SessionArtifacts
+from session_rescue import divert_session_transcript_jsonl
 from session_retention import remove_session_files
+from session_rules.session_files import session_file_stem
 
 
 def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
@@ -37,6 +43,52 @@ def test_remove_session_files_removes_legacy_session_prefix_snapshot(tmp_path):
     remove_session_files(tmp_path, [sid])
 
     assert not (tmp_path / f"session_{sid}.json").exists()
+
+
+def _request_dump(directory, sid):
+    agent = SimpleNamespace(
+        api_mode="chat_completions", base_url="https://provider.invalid/v1", client=SimpleNamespace(),
+        session_id=sid, logs_dir=directory, log_prefix="", verbose_logging=False,
+        _mask_api_key_for_logs=lambda _key: "masked", _vprint=lambda _message: None)
+    return dump_api_request_debug(agent, {"model": "test", "messages": []}, reason="test")
+
+
+def test_removal_finds_the_request_dump_of_an_id_with_other_characters(tmp_path):
+    dump = _request_dump(tmp_path, "agent:main:team.chat")
+    assert dump is not None and dump.name.startswith("request_dump_agent_main_team_chat~")
+    remove_session_files(tmp_path, ["agent:main:team"])
+    assert dump.exists()
+    remove_session_files(tmp_path, ["agent:main:team.chat"])
+    assert not dump.exists()
+
+
+@pytest.mark.parametrize("other", ["generated", "generated-uppercase", "padded"])
+def test_removing_a_session_keeps_the_files_of_one_with_a_similar_id(tmp_path, other):
+    first = "../outside"
+    second = {"generated": session_file_stem(first), "generated-uppercase": session_file_stem(first).upper(),
+              "padded": f"{first} "}[other]
+    for folder, gone, kept in (("one", first, second), ("two", second, first)):
+        sessions_dir = tmp_path / folder / "sessions"
+        sessions_dir.mkdir(parents=True)
+        files = {sid: [_request_dump(sessions_dir, sid)] for sid in (gone, kept)}
+        if other != "padded":  # a rescue drops outer spaces, so it is shared there
+            for sid, paths in files.items():
+                paths.append(divert_session_transcript_jsonl(sid, [{"role": "user"}], sessions_dir=sessions_dir))
+        assert len({path.name.lower() for paths in files.values() for path in paths}) == sum(map(len, files.values()))
+        remove_session_files(sessions_dir, [gone])
+        assert not any(path.exists() for path in files[gone])
+        assert all(path.exists() for path in files[kept])
+
+
+def test_removing_a_padded_id_keeps_the_files_of_the_bare_id(tmp_path):
+    # Both ids can name a stored session.
+    names = {"s1.jsonl", "session_s1.json", "request_dump_s1_0.json"}
+    for name in names:
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    remove_session_files(tmp_path, ["s1 ", " s1"])
+
+    assert {path.name for path in tmp_path.iterdir() if path.is_file()} == names
 
 
 def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):

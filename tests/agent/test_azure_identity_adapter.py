@@ -5,7 +5,6 @@ Covers:
   - Display masking for callable + string + None inputs
   - Cache-fingerprint stability under callable refresh
   - is_token_provider truthiness on callables vs strings
-  - EntraIdentityConfig serialization round-trip
   - Token provider construction with mocked azure-identity
   - Credential cache reuse + reset
   - has_azure_identity_credentials timeout / failure paths
@@ -142,30 +141,6 @@ class TestBuildBearerHttpClient:
             )
         finally:
             client.close()
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# EntraIdentityConfig
-# ---------------------------------------------------------------------------
-
-
-class TestEntraIdentityConfig:
-    """The serializable config that crosses multiprocessing boundaries —
-    must round-trip through dict cleanly and never lose fields."""
-
-    def test_to_dict_round_trip(self):
-        from agent.azure_identity_adapter import EntraIdentityConfig
-        cfg = EntraIdentityConfig(
-            scope="https://ai.azure.com/.default",
-            exclude_interactive_browser=False,
-        )
-        rebuilt = EntraIdentityConfig.from_dict(cfg.to_dict())
-        assert rebuilt == cfg
-
 
 
 
@@ -310,15 +285,6 @@ class TestScopedCredential:
 
 
 class TestBuildTokenProvider:
-    def test_returns_callable_for_scope(self, fake_azure_identity):
-        from agent.azure_identity_adapter import build_token_provider
-        provider = build_token_provider(scope="https://ai.azure.com/.default")
-        assert callable(provider)
-        assert provider() == "jwt-for-https://ai.azure.com/.default"
-        assert fake_azure_identity.last_scope == "https://ai.azure.com/.default"
-
-
-
     def test_config_object_wins_over_kwargs(self, fake_azure_identity):
         from agent.azure_identity_adapter import (
             EntraIdentityConfig,

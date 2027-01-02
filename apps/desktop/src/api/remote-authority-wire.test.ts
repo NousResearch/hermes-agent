@@ -338,3 +338,51 @@ test.each(['unsubscribe', 'close'] as const)('a held open is not delivered after
     await shut(client, server)
   }
 })
+
+test('native_dial=browser is immediately canonical without advertising desktop_local, while native local still does', async () => {
+  const server = await listen()
+  const sockets: FixtureSocket[] = []
+  const framesByConnection: FixtureFrame[][] = []
+
+  server.on('connection', (socket: FixtureSocket) => {
+    const frames: FixtureFrame[] = []
+    sockets.push(socket)
+    framesByConnection.push(frames)
+    socket.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString())
+      frames.push(frame)
+      reply(socket, frame)
+    })
+  })
+
+  const port = (server.address() as { port: number }).port
+  const browserClient = new HermesGateway()
+  const localClient = new HermesGateway()
+
+  try {
+    await browserClient.connect(`ws://127.0.0.1:${port}/api/ws?native_dial=browser&ticket=browser-ticket`)
+    expect(browserClient.connectionState).toBe('open')
+    expect(browserClient.sessionWire).toBe('canonical')
+    await expect(browserClient.request('ping')).resolves.toEqual({})
+    sockets[0].send(readyFrame())
+    await vi.waitFor(() =>
+      expect(framesByConnection[0].some(frame => frame.method === 'client.capabilities' && frame.params.server_requests)).toBe(true)
+    )
+    expect(framesByConnection[0].some(frame => frame.method === 'client.capabilities' && frame.params.desktop_local)).toBe(false)
+
+    await localClient.connect(`ws://127.0.0.1:${port}/api/ws?native_dial=1&ticket=local-ticket`)
+    expect(localClient.connectionState).toBe('open')
+    expect(localClient.sessionWire).toBe('canonical')
+    await vi.waitFor(() =>
+      expect(framesByConnection[1].some(frame => frame.method === 'client.capabilities' && frame.params.desktop_local === true)).toBe(true)
+    )
+
+    localClient.close()
+    await localClient.connect(`ws://127.0.0.1:${port}/api/ws?native_dial=browser&ticket=browser-redial`)
+    await expect(localClient.request('ping')).resolves.toEqual({})
+    expect(framesByConnection[2].some(frame => frame.method === 'client.capabilities' && frame.params.desktop_local)).toBe(false)
+  } finally {
+    localClient.close()
+    await shut(browserClient, server)
+  }
+})

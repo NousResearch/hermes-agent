@@ -1,14 +1,12 @@
 # Contributor Quick Reference
 
-For occasional contributors and PR authors. Full developer docs: https://hermes-agent.nousresearch.com/docs/developer-guide/
+For occasional contributors and PR authors. Full developer docs: https://hermesagent.com/docs/developer-guide/
 
 ### Project Layout
 
 ```
 hermes-agent/
 ├── run_agent.py          # AIAgent — core conversation loop
-├── model_tools.py        # Tool discovery and dispatch
-├── toolsets.py           # Toolset definitions
 ├── cli.py                # Interactive CLI (HermesCLI)
 ├── persistence/          # Session storage contracts; persistence/sqlite/ is the SQLite store
 ├── persistence_assembly.py # open_persistence(): opens a profile's store
@@ -23,7 +21,7 @@ hermes-agent/
 │   └── platforms/        # Platform adapters (telegram, discord, etc.)
 ├── cron/                 # Job scheduler
 ├── tests/                # Extensive pytest suite (run via scripts/run_tests.sh)
-└── website/              # Docusaurus docs site
+└── apps/docs/           # Docs site (content/en/ holds the developer guide)
 ```
 
 Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys) — both under `$HERMES_HOME` when it is set.
@@ -59,7 +57,7 @@ registry.register(
 **2. Add `"tools.your_tool"` to `_TOOL_MODULES` in `tools/registry.py`.**
 `just check` fails when a tool file is missing from it.
 
-**3. Wire it into a toolset in `toolsets.py`** — add the name to
+**3. Wire it into a toolset in `tools/toolsets.py`** — add the name to
 `_HERMES_CORE_TOOLS` (every platform) or to a specific toolset.
 
 All handlers must return JSON strings. Use `get_hermes_home()` for paths,

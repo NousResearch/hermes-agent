@@ -19,6 +19,7 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
+import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { $notifications } from '@/store/notifications'
 import {
@@ -43,6 +44,8 @@ const BLENDER = {
   summary: 'Build and render 3D scenes in your Blender.',
   title: 'Blender'
 }
+
+const OTHER = { ...BLENDER, catalogName: 'other', repo: 'https://github.com/x/other', title: 'Other' }
 
 const installCalls = () =>
   requestGateway.mock.calls.filter(([method, params]) => method === 'plugins.manage' && params?.action === 'install')
@@ -106,6 +109,43 @@ afterEach(() => {
 })
 
 describe('A reviewed catalog pick', () => {
+  it.each([
+    ['C:\\Users\\ana\\AppData\\Local\\hermes', '~/AppData/Local/hermes/plugins/'],
+    ['/home/ana/.hermes', '~/.hermes/plugins/'],
+    ['/srv/hermes', '/srv/hermes/plugins/']
+  ])('names the folder of the backend at %s', async (path, shown) => {
+    $profiles.set($profiles.get().map(profile => (profile.is_default ? { ...profile, path } : profile)))
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+
+    expect(await within(dialog).findByText(text => text.includes(`(${shown})`))).toBeTruthy()
+  })
+
+  it.each([
+    ['the profiles have not loaded', () => $profiles.set([]), 'default', 'Hermes'],
+    ['the profile is not in the list', () => undefined, 'gone', 'gone'],
+    [
+      'the backend reports none',
+      () => $profiles.set($profiles.get().map(profile => ({ ...profile, path: '' }))),
+      'research',
+      'Research Bot'
+    ]
+  ])('names the agent without a folder when %s', async (_case, arrange, active, name) => {
+    arrange()
+    $activeGatewayProfile.set(active)
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+
+    expect(await within(dialog).findByText(`Installs for ${name}.`)).toBeTruthy()
+    expect(dialog.textContent).not.toMatch(/backend|plugins\//)
+  })
+
   it('shows only name, one line and Verified until Advanced reveals source, version and profile', async () => {
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))
@@ -113,7 +153,7 @@ describe('A reviewed catalog pick', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Blender' })
     expect(within(dialog).getByText('Verified')).toBeTruthy()
     expect(within(dialog).getByText(BLENDER.summary)).toBeTruthy()
-    expect(within(dialog).getByText('Reviewed by Nous. Installs for default and turns on right away.')).toBeTruthy()
+    expect(within(dialog).getByText('Reviewed by Nous. Installs for Hermes and turns on right away.')).toBeTruthy()
     expect(within(dialog).queryByText(BLENDER.repo)).toBeNull()
     expect(within(dialog).queryByRole('combobox')).toBeNull()
     expect(within(dialog).queryByRole('checkbox')).toBeNull()
@@ -124,7 +164,7 @@ describe('A reviewed catalog pick', () => {
     expect(within(dialog).getByText(BLENDER.repo)).toBeTruthy()
     expect(within(dialog).getByText('Reviewed pin abec9e82')).toBeTruthy()
     expect(await within(dialog).findByText('Agent plugin · blender')).toBeTruthy()
-    expect(within(dialog).getByRole('combobox', { name: 'Install for profile' })).toBeTruthy()
+    expect(within(dialog).getByRole('combobox', { name: en.settings.plugins.installModal.profileLabel })).toBeTruthy()
     // Contents are read-only: the package decides its halves, not a checklist.
     expect(within(dialog).queryByRole('checkbox')).toBeNull()
   })
@@ -149,6 +189,151 @@ describe('A reviewed catalog pick', () => {
     await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
     expect(installCalls()).toHaveLength(1)
     expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender', enable: true, force: false })
+  })
+
+  it('closing a running install hides the dialog and the install still lands (HADESK-51)', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    await waitFor(() => expect(installButton().textContent).toBe('Installing…'))
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Blender' }), { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // Picking it again while it runs shows the running install instead of starting a second one.
+    act(() => openPluginInstallRequest(BLENDER))
+    expect(within(await screen.findByRole('dialog', { name: 'Blender' })).getByText('Installing…')).toBeTruthy()
+    reply.resolve({ ok: true, plugin_name: 'blender', enabled: true })
+
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(installCalls()).toHaveLength(1)
+    expect($notifications.get().some(note => note.kind === 'success')).toBe(true)
+  })
+
+  it('brings a background install back when it fails', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    reply.resolve({ ok: false, error: 'Blender was not found on this computer.' })
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    expect(within(dialog).getByRole('alert').textContent).toBe('Blender was not found on this computer.')
+  })
+
+  it('another pick never drops a background install still waiting on its inspection', async () => {
+    const inspection = deferred<unknown>()
+    const reply = deferred<unknown>()
+    probePluginRepo.mockImplementation(async (repo: string) =>
+      repo === BLENDER.repo ? inspection.promise : { ok: true, agent: true, agentName: 'other', warnings: [] }
+    )
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    act(() => openPluginInstallRequest(OTHER))
+    await screen.findByRole('dialog', { name: 'Other' })
+    await act(async () => inspection.resolve({ ok: true, agent: true, agentName: 'blender', warnings: [] }))
+
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+    expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender' })
+    await act(async () => reply.resolve({ ok: false, error: 'Blender was not found on this computer.' }))
+    // Its failure waits for the dialog on screen instead of replacing it.
+    expect(screen.getByRole('dialog', { name: 'Other' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    expect(within(dialog).getByRole('alert').textContent).toBe('Blender was not found on this computer.')
+  })
+
+  it('installs a second plugin while the first still runs, and each finishes on its own', async () => {
+    const replies: Record<string, ReturnType<typeof deferred<unknown>>> = { blender: deferred(), other: deferred() }
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install'
+        ? replies[String(params.catalog_name)].promise
+        : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    fireEvent.click(await screen.findByRole('button', { name: /^Install$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    act(() => openPluginInstallRequest(OTHER))
+    const dialog = await screen.findByRole('dialog', { name: 'Other' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Install$/ }))
+    await waitFor(() => expect(installCalls().map(call => call[1]?.catalog_name)).toEqual(['blender', 'other']))
+
+    // The first one finishing leaves the second's dialog alone.
+    await act(async () => replies.blender.resolve({ ok: true, plugin_name: 'blender', enabled: true }))
+    expect(within(screen.getByRole('dialog', { name: 'Other' })).getByText('Installing…')).toBeTruthy()
+    await act(async () => replies.other.resolve({ ok: true, plugin_name: 'other', enabled: true }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(installCalls()).toHaveLength(2)
+  })
+
+  it('a machine switch mid-install sends nothing more to the new machine', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+
+    act(() =>
+      $connection.set({ mode: 'local', connectionId: 'other' } as NonNullable<ReturnType<typeof $connection.get>>)
+    )
+    const switchedAt = requestGateway.mock.calls.length
+    reply.resolve({ ok: true, plugin_name: 'blender', enabled: true })
+
+    // The install landed on the machine it started on; the inventory refresh after it is not sent to the new one.
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(requestGateway.mock.calls.slice(switchedAt)).toEqual([])
+  })
+
+  it('a machine switch never brings a background install to the front', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    act(() =>
+      $connection.set({ mode: 'local', connectionId: 'other' } as NonNullable<ReturnType<typeof $connection.get>>)
+    )
+
+    // The hidden install is not put back on screen on the new machine.
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    reply.resolve({ ok: true, plugin_name: 'blender', enabled: true })
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
   })
 
   it('reads the repository at its reviewed pin, not the default branch', async () => {
@@ -189,7 +374,7 @@ describe('A reviewed catalog pick', () => {
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))
     fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))
-    fireEvent.click(screen.getByRole('combobox', { name: 'Install for profile' }))
+    fireEvent.click(screen.getByRole('combobox', { name: en.settings.plugins.installModal.profileLabel }))
     fireEvent.click(await screen.findByRole('option', { name: 'Research Bot' }))
 
     expect(screen.getByText('Reviewed by Nous. Installs for Research Bot and turns on right away.')).toBeTruthy()
@@ -364,6 +549,9 @@ describe('A raw git URL', () => {
   })
 
   it('pins a custom install to a full commit SHA and refuses anything shorter', async () => {
+    probePluginRepo.mockImplementation(async ({ ref }) => ({
+      ok: true, agent: true, agentName: 'plugin', desktop: false, warnings: [], sha: ref || 'a'.repeat(40)
+    }))
     requestGateway.mockImplementation(async method =>
       method === 'plugins.manage' ? { ok: true, plugin_name: 'plugin', plugins: [] } : { plugins: [] }
     )
@@ -375,7 +563,8 @@ describe('A raw git URL', () => {
     expect(installButton().disabled).toBe(true)
     const sha = 'ABCDEF0123456789abcdef0123456789abcdef01'
     fireEvent.change(pin, { target: { value: ` ${sha} ` } })
-    expect(installButton().disabled).toBe(false)
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    expect(probePluginRepo).toHaveBeenLastCalledWith({ identifier: 'https://github.com/example/plugin', ref: sha.toLowerCase() })
     fireEvent.click(installButton())
     await waitFor(() => expect(installCalls()[0]?.[1]).toMatchObject({ enable: true, ref: sha.toLowerCase() }))
   })
@@ -418,7 +607,14 @@ describe('Unified package desktop half on a local backend', () => {
   it('holds both halves to the commit Electron inspected', async () => {
     const reviewed = '0123456789abcdef0123456789abcdef01234567'
     $connection.set({ mode: 'remote' } as NonNullable<ReturnType<typeof $connection.get>>)
-    probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, sha: reviewed, warnings: [] })
+    probePluginRepo.mockResolvedValue({
+      ok: true,
+      agent: true,
+      agentName: 'pkg',
+      desktop: true,
+      sha: reviewed,
+      warnings: []
+    })
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'install' ? { ok: true, plugin_name: 'pkg' } : { plugins: [] }
     )
@@ -432,7 +628,11 @@ describe('Unified package desktop half on a local backend', () => {
 
     await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
     expect(installCalls()[0]?.[1]).toMatchObject({ action: 'install', inspected_sha: reviewed })
-    expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false, sha: reviewed })
+    expect(installDesktopPlugin).toHaveBeenCalledWith({
+      identifier: 'https://github.com/example/pkg',
+      force: false,
+      sha: reviewed
+    })
   })
 
   it('still clones the desktop half for a remote backend', async () => {
@@ -513,7 +713,13 @@ describe('Unified package desktop half on a local backend', () => {
     reconcileDesktopPlugins.mockImplementation(async () => ['/app/desktop-plugins/pkg'])
     const desktopPluginsRoot = vi.fn(async () => '/app/desktop-plugins')
     const readDir = vi.fn(async () => ({ entries: [] }))
-    vi.stubGlobal('hermesDesktop', { desktopPluginsRoot, installDesktopPlugin, probePluginRepo, readDir, reconcileDesktopPlugins })
+    vi.stubGlobal('hermesDesktop', {
+      desktopPluginsRoot,
+      installDesktopPlugin,
+      probePluginRepo,
+      readDir,
+      reconcileDesktopPlugins
+    })
     renderFlow()
     act(() => openPluginInstallRequest({ repo: 'https://github.com/example/pkg' }))
     expect(await screen.findByText('This package includes')).toBeTruthy()
@@ -576,6 +782,40 @@ describe('Unified package desktop half on a local backend', () => {
     const toasts = $notifications.get().map(n => n.message)
     expect(toasts).toContain('Agent plugin pkg installed')
     expect(toasts).not.toContain('Desktop plugin pkg installed')
+    expect(installDesktopPlugin).not.toHaveBeenCalled()
+  })
+
+  it('installs an agent-only catalog plugin via gateway inspection when local git is unavailable', async () => {
+    const peeled = '1'.repeat(40)
+    $connection.set({ mode: 'remote', url: 'https://remote.example' } as never)
+    probePluginRepo.mockResolvedValue({
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      unavailable: true,
+      error: 'git is not available'
+    })
+    requestGateway.mockImplementation(async (method, params) => {
+      if (method === 'plugins.manage' && params?.action === 'inspect') {
+        return { ok: true, agent: true, agent_name: 'blender', desktop: false, sha: peeled, warnings: [] }
+      }
+
+      if (method === 'plugins.manage' && params?.action === 'install') {
+        return { ok: true, plugin_name: 'blender', enabled: true }
+      }
+
+      return { plugins: [] }
+    })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin, probePluginRepo })
+
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    fireEvent.click(installButton())
+
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+    expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender', inspected_sha: peeled })
     expect(installDesktopPlugin).not.toHaveBeenCalled()
   })
 })

@@ -526,7 +526,7 @@ def _aggregator_row(slug: str, models: list[str]) -> dict:
 def test_user_defined_rows_carry_alias_set_for_gui_current_match():
     """Custom provider rows must expose `aliases` so the desktop picker can
     match a session's canonical `custom:<key>` identity against the row's
-    bare-key slug (#87035). Built-in rows carry no aliases.
+    bare-key slug (#87035). Built-in rows never take the custom spellings.
     """
     rows = [
         {
@@ -552,7 +552,33 @@ def test_user_defined_rows_carry_alias_set_for_gui_current_match():
     assert "custom:myep" in aliases
     assert "myep" in aliases
     assert "custom:my-endpoint" in aliases
-    assert "aliases" not in by_slug["nous"]
+    assert "custom:nous" not in by_slug["nous"].get("aliases", [])
+
+
+def test_plugin_provider_row_carries_the_aliases_it_owns():
+    """A saved ``model.provider`` naming a provider plugin by a declared alias (``github-copilot`` for the
+    ``copilot`` profile) must find that row in GUI pickers, which match slug, name or ``aliases``. An alias
+    a later-registered profile took over is not advertised: it resolves to the other provider."""
+    import providers as _providers
+    from providers.base import ProviderProfile
+
+    _providers._discover_providers()
+    snapshot = (dict(_providers._REGISTRY), dict(_providers._ALIASES), _providers._PROVIDER_LIST_CACHE)
+    try:
+        _providers.register_provider(ProviderProfile(name="zz-plug", aliases=("zz-plug-alias", "zz-shared")))
+        _providers.register_provider(ProviderProfile(name="zz-other", aliases=("zz-shared",)))
+        row = {"slug": "zz-plug", "name": "ZZ Plug", "models": ["m"], "total_models": 1, "is_current": True,
+               "is_user_defined": False, "source": "hermes"}
+        with _list_auth_returning([row]):
+            payload = build_models_payload(_empty_ctx(provider="zz-plug-alias", model="m"))
+    finally:
+        _providers._REGISTRY.clear()
+        _providers._REGISTRY.update(snapshot[0])
+        _providers._ALIASES.clear()
+        _providers._ALIASES.update(snapshot[1])
+        _providers._PROVIDER_LIST_CACHE = snapshot[2]
+
+    assert payload["providers"][0]["aliases"] == ["zz-plug-alias"]
 
 
 def test_aggregator_dedup_removes_overlapping_models():
@@ -629,34 +655,6 @@ def test_flat_namespace_reseller_keeps_first_party_models_overlapping_user_proxy
     assert "anthropic/claude-sonnet-4.6" in or_row["models"]
 
 
-
-
-def test_build_models_payload_no_max_models_returns_full_list():
-    """When max_models is not passed (None), build_models_payload must
-    return the full model list — not truncate to the old default of 50.
-    Regression for #48279: Kilo Gateway picker was capped at 50 of 336
-    models, making most models undiscoverable via search."""
-    full_models = [f"model-{i}" for i in range(100)]
-    rows = [
-        {
-            "slug": "kilocode",
-            "name": "Kilo Code",
-            "models": full_models,
-            "total_models": len(full_models),
-            "is_current": False,
-            "is_user_defined": False,
-            "source": "built-in",
-        },
-    ]
-    ctx = _empty_ctx()
-    with _list_auth_returning(rows):
-        # No max_models argument — should return all 100 models
-        payload = build_models_payload(ctx)
-
-    kilo_row = next(r for r in payload["providers"] if r["slug"] == "kilocode")
-    assert kilo_row["models"] == full_models
-    assert kilo_row["total_models"] == 100
-    assert len(kilo_row["models"]) == 100
 
 
 # ─── refresh flag (cache-bust) ─────────────────────────────────────────

@@ -7,24 +7,31 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
-from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
+from typing import Any, Callable, Optional, Protocol, Sequence
+from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
-from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _sql_json_extract
+from persistence.sqlite._state.common import _shape_preview, casefold_sql
+from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.sqlite._schema_ddl import (
+    _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
+)
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
+from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import path_text, repo_root_text, LOCAL_CHAT_PREFIX
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _non_continuation_child_sql,
-    _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
-    _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
+    _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
+    _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
+    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, _NOT_A_BARE_ONESHOT_SQL,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
+from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -78,7 +85,7 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
 
 
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
-    prefix = cwd_prefix.rstrip("/\\") or cwd_prefix
+    prefix = path_text(cwd_prefix.rstrip("/\\") or cwd_prefix)
     # ``_``/``%`` are LIKE wildcards but ordinary path characters: unescaped, a
     # prefix also matches sibling directories. The ``=`` arm keeps the raw prefix.
     esc = _escape_like(prefix)
@@ -91,7 +98,7 @@ def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
 def _workspace_key_clause(key: str) -> tuple[str, list[str]]:
     """WHERE for ``workspace_key(row) == key``: git_repo_root equals ``key``, or (rows predating
     per-session git metadata) cwd is at/under ``key``."""
-    prefix = key.rstrip("/\\") or key
+    prefix = path_text(key.rstrip("/\\") or key)
     cwd_clause, cwd_params = _cwd_prefix_clause(prefix)
     return (
         f"(s.git_repo_root = ? OR (COALESCE(s.git_repo_root, '') = '' AND {cwd_clause}))",
@@ -104,10 +111,21 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
+
+
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
-# as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages), and so
+# does one whose only message is shown but kept from the model (refused, or stopped before its turn began).
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (? <= 1 AND s.message_count = 0 AND EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = s.id
+        AND kept.compacted = 1 AND kept.display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}'))
+    OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
         UNION
@@ -128,7 +146,7 @@ def _session_filter_where(
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -156,15 +174,20 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 2 if min_message_count > 0 else []),
+        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 4 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
             params.extend(values)
+    if exclude_oneshot_runs:
+        where.append(_NOT_A_BARE_ONESHOT_SQL)
     if archived_only:
         where.append("s.archived = 1")
     elif not include_archived:
         where.append("s.archived = 0")
+    # Archived-only is the recovery view for hidden Bot Mode sessions (#90946).
+    if not include_hidden and not archived_only:
+        where.append("s.hidden = 0")
     return where, params
 
 
@@ -322,6 +345,18 @@ _INHERIT_PARENT_META_SQL = (
 )
 
 
+_INHERIT_PARENT_PROJECT_SQL = (
+    "UPDATE sessions\n                       SET "
+    + _inherit_col_sql("project_id")
+    + "\n                     WHERE id = ? AND parent_session_id IS NOT NULL"
+    + "".join(
+        f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
+        "\n                           != parent_session_id"
+        for marker in ("_delegate_from", "_reset_from")
+    )
+)
+
+
 _FORK_EDGE_EXCLUSION_SQL = "".join(
     f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
     "\n                           != parent_session_id"
@@ -345,33 +380,51 @@ _INHERIT_PARENT_ROUTING_SQL = (
 )
 
 
-def _own_profile_name(holder: StoreHolder) -> Optional[str]:
+class _HasDbPath(Protocol):
+    @property
+    def db_path(self) -> Path | str: ...
+
+
+def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
-    profile's store. None outside the profile tree — NULL beats a fabricated owner."""
+    profile's store. None outside the profile tree — NULL beats a fabricated owner. A shared holder has the
+    resolved path, so for a ``state.db`` linked to another disk the owner is the one profile holding that link."""
     try:
         from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
         root = get_default_hermes_root().resolve()
-        parent = Path(holder.db_path).resolve().parent
-        if parent == root:
-            return "default"
-        is_profile_dir = parent.parent == root / "profiles"
-        if is_profile_dir and PROFILE_ID_RE.fullmatch(parent.name):
-            return parent.name
+        path = Path(holder.db_path)
+        target = path.resolve()
+
+        def named(folder: Path) -> Optional[str]:
+            if folder == root:
+                return "default"
+            return folder.name if folder.parent == root / "profiles" and PROFILE_ID_RE.fullmatch(folder.name) else None
+        if owner := named(path.parent.resolve()) or named(target.parent):
+            return owner
+        links = [link for link in (root / "state.db", *(root / "profiles").glob("*/state.db"))
+                 if link.is_symlink() and link.resolve() == target]
+        links = [link for link in links if link.parent / link.readlink() not in links]  # a link to an owner's own link
+        if len(links) == 1:
+            return named(links[0].parent)
     except Exception:  # health: allow BLE001 -- an underivable profile is None
         logger.debug("own-profile derivation failed", exc_info=True)
     return None
 
 
-def _inherit_parent_session_metadata(conn, session_id: str) -> None:
+def _inherit_parent_session_metadata(conn, session_id: str, *, inherit_project: bool) -> None:
     """NULL-fill a child's cwd/git/profile from its parent (profile_name only within the same
-    ``agent:<ns>:`` namespace). Gateway routing columns are inherited ONLY by compression forks
+    ``agent:<ns>:`` namespace). Project membership is NULL-filled only with ``inherit_project``,
+    by the write that adds the parent edge: afterwards NULL is the user's auto, not missing data.
+    Gateway routing columns are inherited ONLY by compression forks
     (a crash before the gateway re-records the peer would strand the child unroutable); delegate
     and branch children must NOT inherit them (peer recovery could repoint traffic into a
     subagent's session), including when their parent row itself ended on compression — a long
     batch outlives its coordinator's rotation, and two live rows holding one routing key is the
     shape reported in #92859."""
     conn.execute(_INHERIT_PARENT_META_SQL, (session_id,))
+    if inherit_project:
+        conn.execute(_INHERIT_PARENT_PROJECT_SQL, (session_id,))
     conn.execute(_INHERIT_PARENT_ROUTING_SQL, (session_id,))
 
 
@@ -501,6 +554,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
+        restore_turn_clock(conn, session_id)
         # Resuming re-activates the chat: drop the idle sweep's archive (never a manual one).
         _unarchive_auto_archived_lineage(conn, session_id)
     holder._execute_write(_do)
@@ -541,7 +595,8 @@ def update_session_cwd(
     if not session_id or not cwd:
         return None
     branch = (git_branch or "").strip()
-    repo_root = (git_repo_root or "").strip()
+    repo_root = repo_root_text(cwd, git_repo_root)
+    cwd = path_text(cwd)
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if current is None:
@@ -574,7 +629,8 @@ def publish_session_git_metadata(
         return False
     fields = [
         (col, val) for col, val in (
-            ("git_branch", (git_branch or "").strip()), ("git_repo_root", (git_repo_root or "").strip()),
+            ("git_branch", (git_branch or "").strip()),
+            ("git_repo_root", repo_root_text(cwd, git_repo_root)),
         ) if val
     ]
     if not fields:
@@ -582,7 +638,7 @@ def publish_session_git_metadata(
     return holder._write_rowcount(
         f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
         "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, cwd, generation],
+        [val for _, val in fields] + [session_id, path_text(cwd), generation],
     ) == 1
 
 
@@ -598,7 +654,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance] = None,
+    provenance: Optional[ActivityProvenance | str] = None, turn_started_at: Optional[float] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -610,21 +666,14 @@ def touch_session_activity(
     if not session_id:
         return
     when = float(ts if ts is not None else time.time())
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_at = ?, "
-        "last_activity_description = ?, last_activity_provenance = ? "
-        "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
-        (
-            when, bound_activity_description(description),
-            normalize_activity_provenance(provenance).value, session_id, when,
-        ),
-        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(
+        lambda conn: stamp_activity(conn, session_id, when, description, provenance, turn_started_at),
+        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
-    """Clear activity labels after a turn (``last_activity_at`` is kept so idle / watchdog clocks stay
-    continuous). A no-op clear skips the write transaction.
+    """Clear activity labels and the turn clock after a turn (``last_activity_at`` is kept so idle / watchdog
+    clocks stay continuous). A no-op clear skips the write transaction.
 
     Description and provenance are observation labels for *what was happening at* that timestamp during
     an active turn; once the turn is idle they must not keep advertising "compressing" / "executing
@@ -637,17 +686,15 @@ def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
         return
     try:
         row = holder._read_one(
-            "SELECT last_activity_description, last_activity_provenance FROM sessions WHERE id = ?",
+            "SELECT last_activity_description, last_activity_provenance, turn_started_at FROM sessions WHERE id = ?",
             (session_id,),
         )
     except sqlite3.Error:
         row = None
-    if row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value):
+    if (row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value)
+            and row[2] is None):
         return
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
-        ("", ActivityProvenance.UNKNOWN.value, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(lambda conn: clear_activity(conn, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def update_session_meta(
@@ -663,13 +710,13 @@ def update_session_meta(
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
     """Store the full assembled system prompt snapshot."""
-    def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
-        _delete_unreferenced_system_prompts(conn)
-    holder._execute_write(_do)
+    holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
+
+
+def _update_system_prompt_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
+) -> None:
+    point_session_at_stored_text(conn, session_id, "system_prompt_hash", holder._store_system_prompt(conn, system_prompt))
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -679,9 +726,7 @@ def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) ->
     (legacy rows: an inline JSON name list); ``get_session`` resolves either."""
     payload = json.dumps(pin) if pin is not None else None
     def _do(conn):
-        conn.execute("UPDATE sessions SET tool_names = ? WHERE id = ?",
-                     (holder._store_system_prompt(conn, payload), session_id))
-        _delete_unreferenced_system_prompts(conn)
+        point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 
@@ -800,7 +845,7 @@ def session_yolo_enabled(session_meta: Optional[dict[str, Any]]) -> bool:
     return bool(_parse_model_config((session_meta or {}).get("model_config")).get("yolo_mode"))
 
 
-def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
+def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]:
     """Get a session by ID (drains queued token deltas first so cost readers see exact totals)."""
     holder.flush_for_read()
     row = holder._read_one(
@@ -814,10 +859,10 @@ def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]
 
 
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
-    """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
+    """Picker/identity columns only: skips ``get_session``'s prompt/tool JOIN and usage flush (turn-path reads)."""
     row = holder._read_one(
-        "SELECT id, source, title, started_at, ended_at, message_count, model, hidden, archived "
-        "FROM sessions WHERE id = ?",
+        "SELECT id, source, title, started_at, ended_at, end_reason, parent_session_id, message_count, model, "
+        "hidden, archived FROM sessions WHERE id = ?",
         (session_id,),
     )
     return dict(row) if row else None
@@ -875,26 +920,6 @@ def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> in
                SET profile_name = ?
              WHERE profile_name IS NULL OR TRIM(profile_name) = ''""",
         (stamp,),
-    ) or 0)
-
-
-def backfill_acp_session_cwd(holder: StoreHolder) -> int:
-    """Promote ``model_config.cwd`` into the cwd column for ACP rows lacking one.
-
-    ACP sessions minted before the adapter populated the column still carry
-    their workspace inside ``model_config``, written by the same adapter that
-    knew the real directory — so this is a record being promoted, not a guess.
-    Only fills NULL/empty; an explicit column value always wins. Returns the
-    number of rows changed.
-    """
-    return int(holder._write_rowcount(
-        """UPDATE sessions
-                  SET cwd = json_extract(model_config, '$.cwd')
-                WHERE source = 'acp'
-                  AND COALESCE(cwd, '') = ''
-                  AND json_valid(model_config)
-                  AND COALESCE(json_extract(model_config, '$.cwd'), '') != ''""",
-        (),
     ) or 0)
 
 
@@ -1017,9 +1042,10 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # Clear the accidental end stamp, or a LATER deliberate archive (which never
     # writes end_reason) would auto-resurrect on the next lookup.
-    holder._write_sql(
-        "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],),
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],))
+        restore_turn_clock(conn, tip["id"])
+    holder._execute_write(_do)
     return True
 
 
@@ -1048,17 +1074,18 @@ def set_session_hidden(holder: StoreHolder, session_id: str, hidden: bool) -> bo
 
 def set_session_read(holder: StoreHolder, session_id: str, read: bool = True) -> bool:
     """Mark read/unread across the compression lineage. ``last_read_at`` is a watermark: unread when
-    activity postdates it (no write on the message path). NULL = never tracked = read; 0 = unread."""
+    a message postdates it (no write on the message path). NULL = never tracked = read; 0 = unread."""
     return _set_lineage_column(holder, "last_read_at", session_id, time.time() if read else 0.0)
 
 
 def session_unread(session_row: dict[str, Any]) -> bool:
-    """Unread = activity postdates the ``last_read_at`` watermark (NULL = read)."""
+    """A heartbeat can advance MRU order without adding anything to read."""
     last_read = session_row.get("last_read_at")
     if last_read is None:
         return False
-    last_active = session_row.get("last_active") or session_row.get("started_at")
-    return float(last_active or 0) > float(last_read)
+    if "unread" in session_row:
+        return bool(session_row["unread"])
+    return float(last_read) == 0 or float(session_row.get("_last_message_at") or 0) > float(last_read)
 
 
 _SESSION_COMPACT_EXCLUDED = frozenset(
@@ -1081,16 +1108,19 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
+        # Titles compare casefolded in any script; ids stay on LOWER(), which folds ASCII only.
+        title_sql = casefold_sql("COALESCE(cs.title, '')")
+        # Stripped before folding: casefold() can split a letter into marks the strip would drop.
+        compact_needle = re.sub(r"[\W_]+", "", search_needle).casefold()
         search_clause = (
             "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
+            f" WHERE cq.root_id = s.id AND ({title_sql} LIKE ? ESCAPE '\\'"
             " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
         )
-        params.extend([like(search_needle)] * 2)
+        params.extend([like(search_needle.casefold()), like(search_needle.lower())])
         if compact_needle:
             search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
+                f" OR REPLACE(REPLACE(REPLACE(REPLACE({title_sql},"
                 " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
             )
             params.append(like(compact_needle))
@@ -1108,7 +1138,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None,
+    lineage_limit: int | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1137,6 +1167,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    # A sender scope holds on each candidate and the shown tip; an out-of-scope root lends neither title nor start.
+    (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
+    candidate_clauses.append(scope_sql)
+    candidate_params.extend(scope_params)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
@@ -1218,8 +1252,8 @@ def list_recent_sessions_bounded(
                 tip.id,
                 tip.source,
                 tip.model,
-                COALESCE(tip.title, s.title) AS title,
-                s.started_at AS started_at,
+                CASE WHEN {scope_sql} THEN COALESCE(tip.title, s.title) ELSE tip.title END AS title,
+                CASE WHEN {scope_sql} THEN s.started_at ELSE tip.started_at END AS started_at,
                 tip.ended_at,
                 tip.end_reason,
                 tip.message_count,
@@ -1235,14 +1269,14 @@ def list_recent_sessions_bounded(
               AND s.archived = 0
               AND s.hidden = 0
               AND {_LISTABLE_CHILD_SQL}
-              AND {_delegate_from_json('s.model_config')} IS NULL
+              AND {_delegate_from_json('s.model_config')} IS NULL AND {tip_scope_sql}
             ORDER BY rt.activity DESC, s.started_at DESC, tip.id DESC
             LIMIT ?
         """
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit,
+        lineage_limit, *scope_params, *scope_params, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds
@@ -1294,7 +1328,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_preview: bool = True, exclude_oneshot_runs: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1307,14 +1341,9 @@ def list_sessions_rich(
         exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
-        local_created_sources=local_created_sources, workspace_key=workspace_key,
+        local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
-    # The archived-only view is the recovery surface for rows that dropped out of every
-    # default list: a session that is archived AND hidden (Bot Mode marks its sessions
-    # hidden) must still be reachable there, or nothing but direct DB access can bring
-    # it back (#90946).
-    if not include_hidden and not archived_only:
-        where_clauses.append("s.hidden = 0")
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
     if not include_children:
@@ -1323,10 +1352,11 @@ def list_sessions_rich(
         heads = exclude_superseded_segments(holder, where_clauses, params)
     where_sql = _where_sql(where_clauses)
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
+    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {_compact_session_cols(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {_sql_preview_raw()},\n                    "
+        + f",\n                    {preview_expr}, {_sql_last_message_at()} AS _last_message_at,\n                    "
     )
     prompt_join = (
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
@@ -1352,7 +1382,7 @@ def list_sessions_rich(
         # every page: ~12s of a 13s list on a 25k-session store where 1 row had
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().lower()
+        search_needle = (search_query or "").strip()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
@@ -1369,6 +1399,7 @@ def list_sessions_rich(
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
                 ),
                 chain_max AS (
                     SELECT
@@ -1404,7 +1435,14 @@ def list_sessions_rich(
                 LIMIT ? OFFSET ?
             """
         params.extend([limit, offset])
-    sessions = [_list_row(row) for row in holder._read_all(query, params)]
+    try:
+        rows = holder._read_all(query, params)
+    except sqlite3.OperationalError as exc:
+        # Like the tip walk, a reader on a pre-created_source store can only check markers.
+        if not order_by_last_active or "no such column: parent.created_source" not in str(exc):
+            raise
+        rows = holder._read_all(query.replace(_SUBAGENT_CHILD_CLAUSE, ""), params)
+    sessions = [_list_row(row) for row in rows]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin
@@ -1416,10 +1454,9 @@ def list_sessions_rich(
             session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
-            workspace_key=workspace_key,
+            workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
+            exclude_oneshot_runs=exclude_oneshot_runs,
         )
-        if not include_hidden and not archived_only:
-            pinned_clauses.append("s.hidden = 0")
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
         pinned_clauses.append("s.pinned = 1")
@@ -1436,15 +1473,41 @@ def list_sessions_rich(
                 seen_ids.add(s["id"])
                 sessions.append(s)
     if project_compression_tips and not include_children:
-        from persistence.sqlite.conversation._store.session_list import project_compression_tips
-        sessions = project_compression_tips(holder, sessions, compact_rows)
+        from persistence.sqlite.conversation._store.session_list import (
+            project_compression_tips as _project_compression_tips,
+        )
+        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
+    if include_preview:
+        from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
+        hydrate_branch_first_messages(holder, sessions)
     # last_read_at is lineage-stamped, so root and tip watermarks agree.
     for s in sessions:
         s["unread"] = session_unread(s)
+        s.pop("_last_message_at", None)
     return sessions
+
+
+def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, str]:
+    """Return ``{session_id: preview}`` for the requested session ids only (batched under SQLite's variable cap)."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    if not unique:
+        return {}
+    from persistence.sqlite._state.common import _shape_preview
+    from persistence.sqlite.conversation._store.sql_common import _id_chunks
+
+    out: dict[str, str] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, {_sql_preview_raw('s.id')} FROM sessions s "
+            f"WHERE s.id IN ({_session_ids_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            out[str(row["id"])] = _shape_preview(row["_preview_raw"])
+    return out
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
@@ -1483,7 +1546,7 @@ def _is_explicit_branch_session(holder: StoreHolder, session_id: str) -> bool:
     return row is not None and bool(_parse_model_config(row[0]).get("_branched_from"))
 
 
-def _session_lineage_root_to_tip(holder: StoreHolder, session_id: str) -> list[str]:
+def _session_lineage_root_to_tip(holder: ReadHolder, session_id: str) -> list[str]:
     if not session_id:
         return [session_id]
     chain: list[str] = []
@@ -1563,19 +1626,21 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    local_created_sources: Sequence[str] | None = None,
+    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
         exclude_children=exclude_children, source=source, sources=sources,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
-        local_created_sources=local_created_sources,
+        local_created_sources=local_created_sources, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)[0]
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
+    return int(row[0]) if row is not None else 0
 
 
 def session_count_ge(holder: StoreHolder, n: int = 1) -> bool:
@@ -1606,7 +1671,7 @@ def session_count_by_source(
     return {str(row["source"]): int(row["count"] or 0) for row in rows}
 
 
-def declared_scope_identity(holder: StoreHolder, session_id: str) -> tuple[bool, str]:
+def declared_scope_identity(holder: ReadHolder, session_id: str) -> tuple[bool, str]:
     """(is_fork_child, source) in ONE read (prompt_cache_scope needs both from the same row).
     Missing row → (False, ""); DB errors propagate (fail closed).
 
@@ -1714,12 +1779,12 @@ def delete_session(
             [*scope, *_collect_delegate_child_ids(conn, scope)]
             if exclude_active_write_guards or expected_ids is not None else None
         )
-        if exclude_active_write_guards and _guarded_ids(holder, conn, target_ids):
+        if exclude_active_write_guards and target_ids is not None and _guarded_ids(holder, conn, target_ids):
             # Delegate children cascade with the root, so a guard on any of them refuses too.
             raise SessionActiveWriteGuardError(
                 f"session '{session_id}' (or a delegate child) has an active turn lease or compression lock"
             )
-        if expected_ids is not None and expected_ids != set(target_ids):
+        if expected_ids is not None and target_ids is not None and expected_ids != set(target_ids):
             return False
         if expected_display_messages is not None and any(
             _display_messages_from_conn(holder, conn, covered_id) != expected
@@ -1804,7 +1869,8 @@ def delete_sessions(
 ) -> tuple[int, tuple[str, ...]]:
     """Bulk delete with :meth:`delete_session` semantics per row, in ONE transaction. Unknown ids
     are skipped (UI selection can race another tab's delete). With ``exclude_active_write_guards``, rows
-    protected by an active turn lease or compression lock are skipped and, when given, appended
+    protected by an active turn lease or compression lock, or whose admission/worker ledger holds live
+    (queued, started or unknown) work, are skipped and, when given, appended
     to ``skipped_ids`` so callers can tell the user. Returns the number deleted.
 
     With ``include_compression_chain=True``, each selected id is expanded to its full
@@ -1834,6 +1900,10 @@ def delete_sessions(
         # compression lock anywhere in it) keeps its selected root listed too.
         expanded = expand(existing)
         guard_pool = [*expanded, *_collect_delegate_child_ids(conn, expanded)]
+        from persistence.sqlite.conversation._store.retirement import _LIVE_LEDGER_SQL
+
+        def _guarded_or_busy(ids):  # queued/started/unknown ledger work would refuse the whole batch at retirement
+            return _guarded_ids(holder, conn, ids) or any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in ids)
         if exclude_active_write_guards:
             # A root is skipped when it or any delegate child it would cascade is guarded, so the
             # cascade below never deletes a guarded row reported back as kept. When the chain
@@ -1841,18 +1911,18 @@ def delete_sessions(
             # a torn chain would re-surface it (the root re-projects onto a surviving link).
             # One batched check first; per-root attribution only when something is guarded.
             active_ids: set = set()
-            if _guarded_ids(holder, conn, guard_pool):
+            if _guarded_or_busy(guard_pool):
                 if include_compression_chain:
                     for sid in existing:
                         member_lineage = set(_expand_compression_lineage(holder, conn, [sid]))
                         member_lineage.add(sid)
-                        if _guarded_ids(holder, conn, [*member_lineage,
+                        if _guarded_or_busy([*member_lineage,
                                 *_collect_delegate_child_ids(conn, list(member_lineage))]):
                             active_ids.add(sid)
                 else:
                     active_ids = {
                         sid for sid in existing
-                        if _guarded_ids(holder, conn, [*(members := expand([sid])),
+                        if _guarded_or_busy([*(members := expand([sid])),
                                                     *_collect_delegate_child_ids(conn, members)])
                     }
             existing = [sid for sid in existing if sid not in active_ids]
@@ -1881,24 +1951,30 @@ def delete_sessions(
     return count, tuple(removed_ids)
 
 
+# An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.
 _EMPTY_SESSION_WHERE = (
     "message_count = 0 AND ended_at IS NOT NULL AND archived = 0 AND NOT EXISTS ("
-    "SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+    f"SELECT 1 FROM messages WHERE messages.session_id = sessions.id) AND NOT {_voice_chat_sql('sessions.model_config')}"
 )
 
 
+# The delete-empty sweep's rows: a pinned chat is kept even while empty, as every bulk prune keeps it.
+_EMPTY_SWEEP_WHERE = f"{_EMPTY_SESSION_WHERE} AND {_not_pinned_sql('sessions')}"
+
+
 def count_empty_sessions(holder: StoreHolder) -> int:
-    """Count of empty, ended, non-archived sessions; ended_at guards a fresh session's first message."""
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")[0]
+    """Count of empty, ended, non-archived, unpinned sessions; ended_at guards a fresh session's first message."""
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SWEEP_WHERE}")
+    return int(row[0]) if row is not None else 0
 
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
-    """Delete every empty, ended, non-archived session in one transaction, orphaning (not cascading)
-    children; transcript files are swept too."""
+    """Delete every empty, ended, non-archived, unpinned session in one transaction, orphaning (not
+    cascading) children; transcript files are swept too."""
     removed_ids: list[str] = []
     def _do(conn):
         session_ids = {row["id"] for row in conn.execute(
-            f"SELECT id FROM sessions WHERE {_EMPTY_SESSION_WHERE}"
+            f"SELECT id FROM sessions WHERE {_EMPTY_SWEEP_WHERE}"
         ).fetchall()}
         from persistence.sqlite.conversation._store.retirement import retire_prunable
         session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)

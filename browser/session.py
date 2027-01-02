@@ -25,6 +25,10 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from bots.desktop import placement, runtime as desktop_runtime
+from browser import lightpanda, session_real_profile
+from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
+from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
 from hermes_constants import hermes_home_key
 from utils import env_int
@@ -32,6 +36,11 @@ from utils import env_int
 logger = logging.getLogger(__name__)
 
 LOCAL_SUFFIX = "::local"
+# browser_exec's ``local=true`` real-profile route under a cloud backend: its own key, so the cloud route's key
+# never resolves to the user's profile (and vice versa).
+REAL_PROFILE_SUFFIX = "::rp"
+# ``real_profile_choice`` of a session whose choice is not known: it is never reused for the next call.
+UNKNOWN_CHOICE = "unknown"
 
 # Inactivity timeout: config.yaml is authoritative; BROWSER_INACTIVITY_TIMEOUT stays a legacy env fallback.
 DEFAULT_SESSION_INACTIVITY_TIMEOUT = int(DEFAULT_CONFIG.get("browser", {}).get("inactivity_timeout", 120))
@@ -53,9 +62,12 @@ _session_last_activity: dict[str, float] = {}
 # OWNING profile's scope (#86402).
 _session_owner_homes: dict[str, str] = {}
 _cleanup_failures: dict[str, int] = {}  # consecutive janitor failures (#100738)
+# Ref-counts of tasks a blocking user prompt holds out of the idle reaper (``session_lifecycle.pin_session_activity``).
+_pinned_activity_tasks: dict[str, int] = {}
 _cleanup_lock = threading.Lock()  # protects every dict above
 _cleanup_thread: Optional[threading.Thread] = None
 _cleanup_running = False
+_cleanup_stop = threading.Event()  # ends the janitor's wait at once
 _cleanup_done = False
 
 # A session built while its profile published a new live endpoint is closed and rebuilt; bounded so a
@@ -72,8 +84,8 @@ def build_browser_env() -> dict:
     (Chrome's SingletonSocket overflows the AF_UNIX path cap under a deep scratch dir)."""
     from agent.proxy_bypass import add_loopback_no_proxy
     from hermes_constants import socket_safe_tmpdir
-    from tools.bot_desktop.runtime import desktop_env
-    from tools.environments.local import served_profile_child_env
+    from bots.desktop.runtime import desktop_env
+    from terminal_backends.local import served_profile_child_env
     env = add_loopback_no_proxy(desktop_env(served_profile_child_env(inherit_credentials=False)))
     env["TMPDIR"] = socket_safe_tmpdir()
     return env
@@ -87,7 +99,7 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     human lease with the screen already gone still fences (computer_use does the same)."""
     if not (session_info.get("features") or {}).get("local"):
         return False
-    from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
@@ -96,7 +108,7 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
     if not shares_bot_desktop_browser(session_info):
         return False
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     return _bd_lease.human_holds()
 
 
@@ -108,7 +120,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     try:
         admitted = _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -117,7 +129,8 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     if _bd_lease.get().epoch != admitted.epoch:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
-                         "discarded. Tell the user what you need; retry once they hand back."}
+                         "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "
+                         "back control, check the result. Do not repeat a potentially duplicate action while its outcome is unknown."}
     return result
 
 
@@ -126,7 +139,7 @@ def ensure_screen_for_headed_chromium() -> None:
     profile gets its screen first. Headless browsing and Lightpanda never bring one up."""
     from browser.session_cloud import is_headed_mode
     if is_headed_mode():
-        from tools.bot_desktop.runtime import ensure_started_for_tool
+        from bots.desktop.runtime import ensure_started_for_tool
         ensure_started_for_tool()
 
 
@@ -146,6 +159,7 @@ def owner_task_id(session_key: str) -> str:
     """The task a session key belongs to: strips the ``::local`` sidecar suffix and the ``@<home>`` served
     profile tag browser_exec adds (per-turn cleanup is called with the bare task id)."""
     key = session_key[: -len(LOCAL_SUFFIX)] if is_local_sidecar_key(session_key) else session_key
+    key = key.removesuffix(REAL_PROFILE_SUFFIX)
     return key.rsplit("@", 1)[0] if "@" in key else key
 
 
@@ -171,7 +185,7 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
     """``(launcher key, launch kwargs)`` for the shared Bot Desktop profile while its host screen is up: the
     agent's Chromium and the dock's Browser icon are THE SAME browser (binary + user-data-dir), and a dock
     instance a human already started is attached, never relaunched."""
-    from tools.bot_desktop import runtime as _bd_runtime
+    from bots.desktop import runtime as _bd_runtime
     if not _bd_runtime.published_env().get("DISPLAY"):
         return None
     from browser import desktop_profile as _bd_browser
@@ -180,25 +194,42 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
                               "extra_args": _bd_browser.SHARED_PROFILE_ARGS}
 
 
-def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
-    """``(launcher key, launch kwargs, shared)``. A persistent profile (Bot Desktop, ``browser.user_data_dir``)
-    is keyed by its dir so every cache key shares the one Chromium Chromium's singleton allows on it."""
+def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool, bool]:
+    """``(launcher key, launch kwargs, shared, bot_desktop)``. A persistent profile (Bot Desktop,
+    ``browser.user_data_dir``) is keyed by its dir so every cache key shares the one Chromium Chromium's
+    singleton allows on it. ``bot_desktop``: that Chromium can only be on the Bot Desktop screen. A pinned
+    ``browser.user_data_dir`` proves nothing: the launch may attach to one already open on the user's own."""
     bot_desktop = _bot_desktop_target()
-    if bot_desktop is not None:
-        return bot_desktop[0], bot_desktop[1], True
     from browser.session_cloud import user_data_dir
     udd = user_data_dir()
+    if bot_desktop is not None:
+        return bot_desktop[0], bot_desktop[1], True, not udd
     if udd:
-        return f"profile:{udd}", {"user_data_dir": udd, "ephemeral": False}, True
-    return cache_key, {}, False
+        return f"profile:{udd}", {"user_data_dir": udd, "ephemeral": False}, True, False
+    return cache_key, {}, False, False
 
 
-def _create_chromium_session(cache_key: str) -> dict[str, Any]:
-    from tools.bot_desktop import placement, runtime
+def keeps_sign_ins(cache_key: str) -> bool:
+    """Whether the local browser ``cache_key`` has or would get keeps a profile between sessions, so it may be signed
+    in as somebody: it can't stand in for a fresh one."""
+    with _cleanup_lock:
+        existing = _active_sessions.get(cache_key)
+    if existing is not None:
+        return bool(existing.get("shared_profile"))
+    if lightpanda.using_lightpanda_engine():
+        return False
+    if desktop_runtime.tool_placement() == placement.TERMINAL:
+        return True
+    ensure_screen_for_headed_chromium()  # as the launch does: an auto-started screen selects the Bot Desktop profile
+    return _launch_target(cache_key)[2]
+
+
+def _create_chromium_session(cache_key: str, *, fresh: bool = False) -> dict[str, Any]:
+    """``fresh``: a throwaway profile even where a persistent one is configured, which may be signed in."""
     try:
         # Policy first: a refused placement raises, a terminal placement starts its sandbox screen; neither
         # ever falls back to a host browser.
-        where = runtime.tool_placement()
+        where = desktop_runtime.tool_placement()
     except RuntimeError as exc:
         raise RuntimeError(f"The browser cannot run here: {exc}") from exc
     if where == placement.TERMINAL:
@@ -206,12 +237,12 @@ def _create_chromium_session(cache_key: str) -> dict[str, Any]:
         return create_sandbox_session(cache_key)
     from browser.launcher import launch_chromium
     ensure_screen_for_headed_chromium()  # first: an auto-started screen selects the Bot Desktop profile
-    launcher_key, kwargs, shared = _launch_target(cache_key)
+    launcher_key, kwargs, shared, bot_desktop = (cache_key, {}, False, False) if fresh else _launch_target(cache_key)
     browser, err = launch_chromium(launcher_key, **kwargs)
     if browser is None:
         raise RuntimeError(err or "the local browser could not be started")
     info = _session_record("h", browser.cdp_url, {"local": True})
-    info.update(launcher_key=launcher_key, shared_profile=shared)
+    info.update(launcher_key=launcher_key, shared_profile=shared, bot_desktop=bot_desktop)
     logger.info("Created local browser session %s for %s (Chromium pid %s)", info["session_name"], cache_key, browser.pid)
     return info
 
@@ -233,23 +264,31 @@ def _create_local_session(cache_key: str, allow_real_profile: bool = True) -> di
     can't load, the fresh browser carries ``real_profile_unavailable`` so the first result tells the model it
     is signed out. The hybrid sidecar passes ``allow_real_profile=False``: the user's cookie jar must not
     reach an arbitrary internal host the model chose."""
-    fallback_note = None
-    if allow_real_profile:
-        from browser.session_real_profile import real_profile_cdp, real_profile_fallback_note, real_profile_key
-        cdp_url, err = real_profile_cdp()
-        if err:
-            logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
-            fallback_note = real_profile_fallback_note(err)
-        elif cdp_url:
-            info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
-            info.update(launcher_key=real_profile_key(), shared_profile=True)
-            logger.info("Created real-profile local session %s for %s", info["session_name"], cache_key)
-            return info
-    from browser.lightpanda import using_lightpanda_engine
-    info = _create_lightpanda_session(cache_key) if using_lightpanda_engine() else _create_chromium_session(cache_key)
-    if fallback_note:
-        info["real_profile_unavailable"] = fallback_note
+    if not allow_real_profile:
+        return _create_engine_session(cache_key)
+    asked = _choice_or_unknown()
+    cdp_url, err = session_real_profile.real_profile_cdp()
+    if cdp_url and not err:
+        info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
+        info.update(launcher_key=real_profile_key(), shared_profile=True,
+                    real_profile_choice=served_choice(cdp_url) or UNKNOWN_CHOICE)
+        logger.info("Created real-profile local session %s for %s", info["session_name"], cache_key)
+        return info
+    if not err:  # consent is off; the record says so, and turning it on replaces this session
+        return {**_create_engine_session(cache_key), "real_profile_choice": None}
+    logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
+    info = _create_engine_session(cache_key, fresh=True)
+    note = sandbox_fallback_note if info["features"].get("sandbox") else session_real_profile.real_profile_fallback_note
+    # One saved during the launch may be the one that failed: then neither is on record as tried.
+    info.update(real_profile_unavailable=note(err),
+                real_profile_choice=asked if asked == _choice_or_unknown() else UNKNOWN_CHOICE)
     return info
+
+
+def _create_engine_session(cache_key: str, *, fresh: bool = False) -> dict[str, Any]:
+    if lightpanda.using_lightpanda_engine():
+        return _create_lightpanda_session(cache_key)
+    return _create_chromium_session(cache_key, fresh=True) if fresh else _create_chromium_session(cache_key)
 
 
 def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any]:
@@ -266,6 +305,8 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
                        provider_name, e, cache_key, exc_info=True)
         try:
             local = _create_local_session(cache_key)
+        except browser_connect.RealProfileSettingsUnreadable:
+            raise
         except Exception as local_error:  # health: allow BLE001 -- report both failures together
             raise RuntimeError(f"Cloud provider {provider_name} failed ({e}) and local "
                                f"fallback also failed ({local_error})") from e
@@ -314,15 +355,40 @@ def _backend_dead(session_info: dict[str, Any]) -> bool:
     return False
 
 
-def _reuse_or_evict(cache_key: str) -> Optional[dict[str, Any]]:
+def _real_profile_choice() -> Optional[tuple]:
+    """Whose browser the user chose for the agent; None with real-profile browsing off. Raises
+    ``RealProfileSettingsUnreadable``."""
+    return browser_connect.real_profile_choice() if real_profile_consented() else None
+
+
+def _choice_or_unknown() -> Any:
+    try:
+        return _real_profile_choice()
+    except browser_connect.RealProfileSettingsUnreadable:
+        return UNKNOWN_CHOICE
+
+
+def _choice_changed(session_info: dict[str, Any]) -> bool:
+    """True for a local session made for an earlier choice, on the real profile or not: however alive its browser is,
+    it is the wrong one now. Raises when the choice can't be read: neither reusing nor closing it would be right."""
+    if "real_profile_choice" not in session_info:
+        return False
+    made_for = session_info["real_profile_choice"]
+    return made_for == UNKNOWN_CHOICE or made_for != _real_profile_choice()
+
+
+def _reuse_or_evict(cache_key: str, *, choice_only: bool = False) -> Optional[dict[str, Any]]:
+    """The live session under ``cache_key``, else None once an unusable one is torn down. ``choice_only`` judges
+    just the choice it was made for."""
     from browser import session_lifecycle as _lifecycle
     with _cleanup_lock:
         existing = _active_sessions.get(cache_key)
     if existing is None:
         return None
-    if not _lifecycle.session_has_expired(existing) and not _backend_dead(existing):
+    if not (_choice_changed(existing) or not choice_only
+            and (_lifecycle.session_has_expired(existing) or _backend_dead(existing))):
         return existing
-    logger.info("Replacing expired or dead browser session for %s", cache_key)
+    logger.info("Replacing expired, dead or no longer chosen browser session for %s", cache_key)
     _lifecycle.cleanup_single_session(cache_key)
     _lifecycle.update_session_activity(cache_key)  # teardown dropped the entry; track the replacement
     with _cleanup_lock:
@@ -337,6 +403,21 @@ def _publish(cache_key: str, session_info: dict[str, Any], home_key: str) -> dic
     session_info.setdefault("home_key", home_key)  # the profile reaped on /browser connect
     _active_sessions[cache_key] = session_info
     return session_info
+
+
+def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any]:
+    """Publish the real-profile browser browser_exec reached directly under ``cache_key`` (the record
+    ``_create_local_session`` builds), so teardown and the janitor's tab sweep cover its tabs. Teardown of a
+    real-profile record only closes this session's tabs; the shared browser itself is never stopped here."""
+    _reuse_or_evict(cache_key, choice_only=True)
+    with _cleanup_lock:
+        existing = _active_sessions.get(cache_key)
+        if existing is not None and (existing.get("cdp_url") == cdp_url
+                                     or not (existing.get("features") or {}).get("real_profile")):
+            return existing
+        info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
+        info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=served_choice(cdp_url) or UNKNOWN_CHOICE)
+        return _publish(cache_key, info, hermes_home_key())
 
 
 def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
@@ -376,6 +457,7 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
 
     # Cloud / CDP-override sessions get the supervisor here (dialogs, frame tree, vault fill). Local
     # browsers are attached by browser_exec per call under the task id.
+    assert session_info is not None
     if not (session_info.get("features") or {}).get("local"):
         ensure_cdp_supervisor(key)
     return session_info

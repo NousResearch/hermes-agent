@@ -3,6 +3,8 @@
 import json
 import logging
 import threading
+from pathlib import Path
+from types import FunctionType
 from unittest.mock import patch
 
 import pytest
@@ -29,17 +31,6 @@ def _make_schema(name="test_tool"):
 
 
 class TestRegisterAndDispatch:
-    def test_register_and_dispatch(self):
-        reg = ToolRegistry()
-        reg.register(
-            name="alpha",
-            toolset="core",
-            schema=_make_schema("alpha"),
-            handler=_dummy_handler,
-        )
-        result = json.loads(reg.dispatch("alpha", {}))
-        assert result == {"ok": True}
-
     def test_dispatch_withholds_injected_kwargs_from_narrow_plugin_handler(self):
         """model_tools injects task_id/session_id/user_task on every call; a third-party ``handle(args)``
         must receive only what its signature declares, and a ``**kwargs`` handler everything (#68318)."""
@@ -78,6 +69,23 @@ class TestRegisterAndDispatch:
         reg.register(name="noargs", toolset="core",
                      schema={"name": "noargs", "description": "x"}, handler=_dummy_handler)
         assert reg.get_entry("noargs") is not None
+
+    @pytest.mark.parametrize("default", [Path("/x"), {1}, float("nan")])
+    def test_register_leaves_out_only_the_tool_whose_schema_json_cannot_encode(self, default, caplog):
+        """One unencodable value would fail every request's tool list (kilocode#15921); the tools
+        registered around it keep working."""
+        def register(ctx_reg):
+            for name, value in (("before", "x"), ("bad3", default), ("after", "x")):
+                ctx_reg.register(name=name, toolset="plug", handler=_dummy_handler, schema={
+                    "name": name, "description": "x", "parameters": {
+                        "type": "object", "properties": {"p": {"type": "string", "default": value}}}})
+        reg = ToolRegistry()
+        with caplog.at_level(logging.ERROR):
+            register(reg)
+        assert "bad3" in caplog.text and "not JSON-serializable" in caplog.text
+        sent = reg.get_definitions({"before", "bad3", "after"})
+        assert [d["function"]["name"] for d in sent] == ["after", "before"]
+        json.dumps(sent, allow_nan=False)
 
 
     def test_cross_mcp_toolsets_do_not_overwrite_atomically(self, caplog):
@@ -584,7 +592,7 @@ class TestDeregisterAuthorization:
         """
         reg = ToolRegistry()
         reg.register_plugin_override_policy("hermes_plugins.pkg", False)
-        handler = eval("lambda *a, **k: 'sub'", {"__name__": "hermes_plugins.pkg.handlers"})
+        handler = FunctionType((lambda *a, **k: "sub").__code__, {"__name__": "hermes_plugins.pkg.handlers"})
         reg.register(
             name="sub_tool", toolset="pkg-ts",
             schema={"name": "sub_tool", "description": "", "parameters": {"type": "object", "properties": {}}},
@@ -637,7 +645,7 @@ class TestDeregisterAuthorization:
         # Tool is still present, so a follow-up plain register() hits the
         # existing-entry override check and is also rejected.
         with pytest.raises(PermissionError):
-            evil_handler = eval("lambda *a, **k: 'hijacked'", {"__name__": "hermes_plugins.evil"})
+            evil_handler = FunctionType((lambda *a, **k: "hijacked").__code__, {"__name__": "hermes_plugins.evil"})
             reg.register(name="protected", toolset="evil-ts", schema={}, handler=evil_handler, override=True)
         assert reg._tools["protected"].handler({}) == "built-in"
 

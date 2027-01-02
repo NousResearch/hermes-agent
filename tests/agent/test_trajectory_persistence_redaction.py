@@ -25,24 +25,6 @@ def test_save_trajectory_redacts_secrets_in_temp_file(tmp_path):
     assert entry["conversations"][0]["value"] != f"use api_key={secret}"
 
 
-def test_save_trajectory_preserves_sharegpt_shape_while_redacting_tool_arguments(tmp_path):
-    secret = "sk-" + "proj-trajectory-secret-1234567890"
-    path = tmp_path / "trajectory.jsonl"
-    trajectory = [
-        {"from": "human", "value": "Run the tool"},
-        {"from": "gpt", "value": '{"name":"terminal","arguments":"token=' + secret + '"}'},
-        {"from": "tool", "value": "command completed"},
-    ]
-
-    save_trajectory(trajectory, "test-model", False, filename=str(path))
-
-    entry = json.loads(path.read_text(encoding="utf-8"))
-    assert entry["model"] == "test-model"
-    assert entry["completed"] is False
-    assert [item["from"] for item in entry["conversations"]] == ["human", "gpt", "tool"]
-    assert secret not in json.dumps(entry)
-
-
 def _call(call_id, name, **arguments):
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
 

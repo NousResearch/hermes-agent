@@ -16,6 +16,8 @@ failover legitimately move the session off the env credential, and config
 
 import os
 import sys
+import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -278,3 +280,85 @@ class TestNamedCustomProviders:
         env["LONGCAT_API_KEY"] = "lc-fresh"
 
         assert agent._try_refresh_env_client_credentials() is False
+
+
+class TestKeepAliveDuringAdoption:
+    @pytest.mark.parametrize("resend", [False, True])
+    def test_keep_alive_sends_one_consistent_client_and_key(self, env, resend):
+        """The prompt-cache keep-alive runs on its own thread: one that starts, or resends after a 401,
+        while a new ``.env`` key is being adopted must never pair that key with the client it replaces."""
+        from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer
+        agent = _make_agent()
+        agent.model, agent.client = "m", "client of sk-old"
+        env["OPENAI_API_KEY"] = "sk-old"
+        assert agent._try_refresh_env_client_credentials() is False
+        run = SimpleNamespace(client=agent.client, billing={
+            "provider": agent.provider, "base_url": agent.base_url, "model": "m", "api_key": "sk-old"})
+        warmer, sent, adopting, reading = PromptCacheWarmer(agent), [], threading.Event(), threading.Event()
+
+        def send(run, client):
+            sent.append((client, run.billing["api_key"]))
+            if resend and len(sent) == 1:
+                reading.set()
+                assert adopting.wait(10)
+                raise RuntimeError("401")
+
+        warmer._send_with, warmer._still_admitted = send, lambda run: True
+        warmer._renewed_after_401 = lambda exc, issued: True
+        keep_alive = threading.Thread(target=warmer._send, args=(run,))
+
+        def replace(**_):
+            adopting.set()  # the new key is published, the client is not replaced yet
+            if not resend:
+                keep_alive.start()
+            keep_alive.join(0.5)
+            agent.client = "client of sk-new"
+            return True
+
+        agent._replace_primary_openai_client = replace
+        if resend:
+            keep_alive.start()
+            assert reading.wait(10)
+        env["OPENAI_API_KEY"] = "sk-new"
+        assert agent._try_refresh_env_client_credentials() is True
+        keep_alive.join(10)
+        assert not keep_alive.is_alive()
+        assert sent[-1] == ("client of sk-new", "sk-new")
+
+
+class TestLaunchKeyIsNeverSwapped:
+    """#142362: ``hermes chat --api-key`` binds a launch-only key that the
+    route resolver prefers over .env every turn — .env is not this session's
+    credential source, so neither the first look nor a later edit may swap it."""
+
+    def test_named_custom_provider_keeps_launch_key(self, env, named_custom_provider):
+        agent = _make_agent(provider="custom", base_url=CUSTOM_BASE, api_key="sk-explicit")
+        agent.requested_provider = "longcat"
+        agent._launch_api_key = "sk-explicit"
+        env["LONGCAT_API_KEY"] = "lc-env"
+
+        assert agent._try_refresh_env_client_credentials() is False
+        env["LONGCAT_API_KEY"] = "lc-env-edited"
+        assert agent._try_refresh_env_client_credentials() is False
+        assert agent.api_key == "sk-explicit"
+        agent._replace_primary_openai_client.assert_not_called()
+
+    def test_registry_provider_at_default_base_keeps_launch_key(self, env):
+        agent = _make_agent(api_key="sk-explicit")
+        agent._launch_api_key = "sk-explicit"
+        env["OPENAI_API_KEY"] = "sk-env"
+
+        assert agent._try_refresh_env_client_credentials() is False
+        assert agent.api_key == "sk-explicit"
+
+    def test_pin_follows_the_key_not_the_session(self, env):
+        """Once the session runs a different key (fallback, /model move), the
+        launch key no longer matches and .env edits are adopted as before."""
+        agent = _make_agent(api_key="sk-old")
+        agent._launch_api_key = "sk-explicit"
+        env["OPENAI_API_KEY"] = "sk-old"
+        assert agent._try_refresh_env_client_credentials() is False
+
+        env["OPENAI_API_KEY"] = "sk-new"
+        assert agent._try_refresh_env_client_credentials() is True
+        assert agent.api_key == "sk-new"

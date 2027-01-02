@@ -8,6 +8,53 @@ from unittest.mock import Mock
 import pytest
 
 
+def test_worker_wait_covers_the_gateway_upload_budget(tmp_path, monkeypatch):
+    import cron.delivery_queue as queue
+    from cron.scheduler_delivery import _deliver_result
+    from cron.scheduler_script import _media_send_timeout_for
+
+    monkeypatch.setattr(queue, "DELIVERY_DB", tmp_path / "deliveries.db")
+    monkeypatch.setattr(queue, "_ACTIVE_DELIVERIES", set())
+    attachment = tmp_path / "report.pdf"
+    with attachment.open("wb") as stream:
+        stream.truncate(40 * 1024 * 1024)
+
+    monkeypatch.setenv("_HERMES_CRON_EXTERNAL_WORKER", "exec")
+    job = {"id": "job", "execution_id": "exec", "deliver": "telegram:123,telegram:456"}
+    upload_budget = 2 * _media_send_timeout_for(str(attachment))
+
+    def poll(check, timeout, interval):
+        if queue.claim_next() is not None:
+            # The gateway claims just as the normal pickup window closes.
+            assert timeout == queue.DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS
+        elif timeout >= upload_budget:
+            queue._finish("exec", error=None)
+        return check()
+
+    monkeypatch.setattr(queue, "poll_until", poll)
+    assert _deliver_result(job, f"MEDIA:{attachment}") is None
+    assert queue.get_status("exec")["status"] == "delivered"
+
+
+def test_active_gateway_delivery_refreshes_worker_progress(tmp_path, monkeypatch):
+    from cron import delivery_queue as queue, executions
+
+    monkeypatch.setattr(queue, "DELIVERY_DB", tmp_path / "deliveries.db")
+    monkeypatch.setattr(queue, "_ACTIVE_DELIVERIES", set())
+    execution_id = executions.create_execution("job", source="worker")["id"]
+
+    def poll(check, timeout, interval):
+        assert queue.claim_next() is not None
+        assert check() is None
+        execution = executions.get_execution(execution_id)
+        assert execution is not None and execution["progress_at"]
+        queue._finish(execution_id, error=None)
+        return check()
+
+    monkeypatch.setattr(queue, "poll_until", poll)
+    assert queue.enqueue_and_wait(execution_id, {"id": "job"}, "report", timeout=9000) is None
+
+
 def test_pending_delivery_is_claimed_and_sent_once(tmp_path, monkeypatch):
     import cron.delivery_queue as queue
 

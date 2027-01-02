@@ -14,7 +14,9 @@ import pytest
 from hermes_cli.urllib_security import (
     NoRedirectHandler,
     SafeCredentialRedirectHandler,
+    dials_loopback,
     open_credentialed_url,
+    open_tls_or_loopback_url,
     url_origin,
 )
 
@@ -232,6 +234,53 @@ def test_installed_request_processor_cannot_resurrect_cross_origin_secret(
     assert "authorization" not in headers
     assert "x-installed-secret" not in headers
     assert "x-opener-secret" not in headers
+
+
+@pytest.mark.parametrize(("original", "target", "kept"), [
+    # Same normalized origin, but the dotted name goes through a proxy where the literal goes direct.
+    ("http://127.0.0.1:8080/a", "http://127.0.0.1.:8080/b", False),
+    ("http://localhost:8080/a", "http://localhost:8080/other", True),
+    ("https://a.example.test/a", "https://a.example.test/other", True),
+])
+def test_redirect_keeps_credentials_only_when_the_hop_is_dialled_the_same_way(original, target, kept):
+    request = urllib.request.Request(original, headers=_credential_headers())
+    redirected = SafeCredentialRedirectHandler(original).redirect_request(request, None, 302, "Found", {}, target)
+    assert redirected is not None
+    assert redirected.has_header("Authorization") is kept
+
+
+def test_redirect_to_dotted_loopback_reaches_the_proxy_without_installed_or_request_secrets(monkeypatch):
+    source = _server()
+    proxy = _server()  # records the proxied GET (its absolute URL is not /redirect)
+    _RecordingHandler.requests = []
+    _RecordingHandler.redirect_status = 302
+    _RecordingHandler.redirect_to = f"http://127.0.0.1.:{source.server_port}/sink"
+
+    class SecretProcessor(urllib.request.BaseHandler):
+        handler_order = float("inf")  # type: ignore[assignment]
+
+        def http_request(self, request):
+            request.add_header("X-Installed-Secret", "first-hop-only")
+            return request
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy.server_port}"}), SecretProcessor()))
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{source.server_port}/redirect",
+                                         headers=_credential_headers())
+        with open_credentialed_url(request, timeout=3) as response:
+            response.read()
+    finally:
+        source.shutdown()
+        proxy.shutdown()
+
+    [(_method, headers)] = _RecordingHandler.requests
+    assert headers["user-agent"] == "hermes-test"
+    assert "authorization" not in headers
+    assert "x-installed-secret" not in headers
 
 
 def test_multihop_redirects_never_resurrect_credentials():
@@ -492,3 +541,76 @@ def test_installed_https_context_is_preserved(monkeypatch):
     ]
     assert len(https_handlers) == 1
     assert getattr(https_handlers[0], "_context", None) is context
+
+
+def test_tls_or_loopback_opener_refuses_a_plaintext_remote_url_before_opening_it(monkeypatch):
+    opened = []
+
+    class _Recorder(urllib.request.BaseHandler):
+        handler_order = 490
+
+        def http_open(self, req):
+            opened.append(req.full_url)
+            raise urllib.error.URLError("recorded, not sent")
+
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(_Recorder()))
+    request = urllib.request.Request("http://relay.example/relay/provision", headers={"Authorization": "Bearer x"})
+
+    with pytest.raises(urllib.error.URLError, match="https://"):
+        open_tls_or_loopback_url(request, timeout=3)
+    assert opened == []
+
+
+def test_a_remote_tls_request_keeps_its_credentials(monkeypatch):
+    # The loopback-hop rule only narrows a plaintext loopback start; a TLS start keeps its headers.
+    seen = []
+
+    class _Transport(urllib.request.BaseHandler):
+        handler_order = 490
+
+        def https_open(self, req):
+            seen.append(req.get_header("Authorization"))
+            raise urllib.error.URLError("recorded, not sent")
+
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({}), _Transport()))
+    request = urllib.request.Request("https://relay.example.test/relay/media/abc", headers={"Authorization": "Bearer x"})
+    with pytest.raises(urllib.error.URLError, match="recorded"):
+        open_credentialed_url(request, timeout=3)
+    assert seen == ["Bearer x"]
+
+
+def test_loopback_redirect_keeps_remote_https_proxy(monkeypatch):
+    class StopBeforeTLS(urllib.request.BaseHandler):
+        handler_order = 490
+
+        def https_open(self, req):
+            raise urllib.error.URLError(f"dial target: {req.host}")
+
+    source = _server()
+    monkeypatch.setattr(_RecordingHandler, "redirect_to", "https://relay.example.test/enroll")
+    monkeypatch.setattr(_RecordingHandler, "redirect_status", 302)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+    proxy = urllib.request.ProxyHandler({"https": "http://proxy.example.test:8080"})
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(proxy, StopBeforeTLS()))
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{source.server_port}/redirect")
+        with pytest.raises(urllib.error.URLError, match="dial target: proxy.example.test:8080"):
+            open_tls_or_loopback_url(request, timeout=3)
+    finally:
+        source.shutdown()
+        source.server_close()
+
+
+@pytest.mark.parametrize(("url", "direct"), [
+    ("http://localhost:9/relay", True),
+    ("http://LOCALHOST:9/relay", True),
+    ("http://localhost.:9/relay", True),
+    ("http://127.0.0.1:9/relay", True),
+    ("http://[::1]:9/relay", True),
+    ("http://localhost..:9/relay", False),
+    ("http://127.0.0.1.:9/relay", False),
+    ("http://relay.example.test/relay", False),
+])
+def test_dials_loopback_accepts_only_localhost_with_at_most_one_trailing_dot_or_an_exact_literal(url, direct):
+    # The resolver sees the name unchanged; only these spellings are dialled on this machine directly.
+    assert dials_loopback(url) is direct

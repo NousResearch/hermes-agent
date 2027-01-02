@@ -90,11 +90,23 @@ def run_completion(request: dict) -> dict:
         # The child joins the update tree's checkout lock: it inherits the locked fd (POSIX)
         # or dies with us (Windows job: created suspended, bound, then resumed, so nothing it
         # starts runs outside the job), so the lock is never free while it runs.
+        # Windows: CREATE_NO_WINDOW gives this child its own windowless console, and THAT
+        # console supplies the stdin it inherits -- isatty() reports a TTY while no keystroke
+        # can ever arrive (the user's console stays the parent's), so a tail prompt
+        # (memory-provider dependency consent, config migration) was displayed and never
+        # answerable, wedging the update with its lock held (#125437). A pipe closed before the
+        # child runs reads as an honest non-interactive stdin (not NUL: CPython reports Windows
+        # char devices as TTYs), so every prompt takes its documented non-interactive path.
+        # POSIX keeps stdin inherited for interactive prompts
+        # (test_interactive_configuration_keeps_terminal_input).
         proc = subprocess.Popen(
             command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.PIPE if os.name == "nt" else None,
             # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))
+        if os.name == "nt":
+            proc.stdin.close()  # immediate EOF, never a wait no writer can end
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             # A failure here unwinds through the cleanup below, never orphans the child.
@@ -118,7 +130,7 @@ def run_completion(request: dict) -> dict:
                         except ProcessLookupError:
                             pass
                     else:
-                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],  # windows-footgun: ok — runs inside older updaters, whose tree may lack the resolver
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, timeout=10, check=True,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
@@ -470,8 +482,9 @@ def _complete_selected(request: dict) -> bool:
         return complete
     # This is a fresh interpreter: the gateways the pause left running with their restart pending ride
     # the request's token, so the fleet restart does not wait the full drain on them a second time.
-    from hermes_cli.update_cmd_posix_pause import adopt_left_pending
+    from hermes_cli.update_cmd_posix_pause import adopt_kept_live_isolated, adopt_left_pending
     adopt_left_pending(request["windows_resume"])
+    adopt_kept_live_isolated(request["windows_resume"])
     restart = update_cmd._restart_gateway_fleet_after_update(plan, request["gateway_mode"])
     record_stage("restart", "failed" if getattr(restart, "incomplete", False) else "success")
     update_cmd._resume_windows_gateways_and_merge_outcome(restart, request["windows_resume"], request["gateway_mode"])
@@ -493,6 +506,13 @@ def _resume_paused_before_build(request: dict) -> None:
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
         return
     from hermes_cli.update_cmd import _m
+    try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
+        from hermes_cli.default_plugins import install_and_record
+        from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
+        _invalidate_live_plugin_catalog_caches()
+        install_and_record()
+    except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
+        print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")
     try:
         _m()._resume_windows_gateways_after_update(token)
     except Exception as exc:  # health: allow BLE001 -- retried (and recorded) after the build
@@ -575,8 +595,14 @@ def _finish(request: dict, result_path: Path) -> int:
 
 def main() -> int:
     request_path, result_path = map(Path, sys.argv[1:3])
-    request = json.loads(request_path.read_text(encoding="utf-8-sig"))
-    if request["schema"] != 1:
+    try:
+        request = json.loads(request_path.read_text(encoding="utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        # Truncated, binary or empty input is the same refusal as an unknown schema;
+        # the decoder's own error class must not decide what the parent sees.
+        raise ValueError("unsupported source completion request") from exc
+    if (not isinstance(request, dict) or request.get("schema") != 1
+            or not isinstance(request.get("source"), str)):
         raise ValueError("unsupported source completion request")
     # -I -S keeps the checkout off sys.path, so the install-root owner is run from its file.
     root = Path(runpy.run_path(str(Path(__file__).with_name("_startup_fast.py")))["project_root_str"]())

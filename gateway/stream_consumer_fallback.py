@@ -8,8 +8,9 @@ import contextlib
 import logging
 from typing import Any, Callable, Optional
 
+from gateway.dead_targets import refused_for_good
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
-from gateway.platforms.helpers import reply_file_off
+from gateway.platforms.helpers import reply_file_off, try_reply_file
 from gateway.platform_registry import registered_trait
 from gateway.stream_consumer_fences import ensure_closed_code_fences, open_code_fence_span
 
@@ -24,6 +25,11 @@ def _edit_skipped(result: Any) -> bool:
 class StreamFallbackMixin:
     """Non-streaming delivery paths used once progressive edits fail or the turn ends oddly."""
 
+    # Supplied by GatewayStreamConsumer.__init__.
+    adapter: Any
+    chat_id: str
+    _initial_reply_to_id: Optional[str]
+
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
         """Send a sealed head. ``__no_edit__`` means it may have landed without an id;
@@ -37,13 +43,13 @@ class StreamFallbackMixin:
                 metadata=self._metadata_for_send(final=final, expect_edits=not final))
         except Exception as e:
             logger.error("Stream send chunk error: %s", e, exc_info=True)
-            if await self._uncertain_send_fully_shown(e):
+            if await self._uncertain_send_fully_shown(e, final=final):
                 self._ceiling_note_unknown()
                 self._already_sent = True
                 self._last_sent_text = text
                 return "__no_edit__"
             return reply_to_id
-        if not result.success and await self._uncertain_send_fully_shown(result):
+        if not result.success and await self._uncertain_send_fully_shown(result, final=final):
             self._ceiling_note_unknown()
             # The head may be visible without a message id. Do not send it again
             # inside the whole answer; the split loop must send only its unseen tail.
@@ -63,7 +69,7 @@ class StreamFallbackMixin:
         return str(result.message_id)
 
     def _adopt_partial_head(self, result: Any, text: str) -> bool:
-        """A head send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
+        """A send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
         of *text*): keep them as the shown prefix and enter fallback mode, so got_done sends only the
         unseen tail. Without an exact prefix the caller resends it all (a repeated head beats a lost tail)."""
         raw = getattr(result, "raw_response", None)
@@ -378,12 +384,13 @@ class StreamFallbackMixin:
                 logger.debug("per-chat limit resolution failed: %s", e)
         return _len_fn, raw_limit
 
-    async def _uncertain_send_fully_shown(self, result: Any) -> bool:
+    async def _uncertain_send_fully_shown(self, result: Any, *, final: bool = True) -> bool:
         """True when a failed send (result or raised exception) may have landed in full, so sending
         it again would duplicate it. Telegram's legacy path re-splits content escaping grew past the
         cap and reports the messages after the timed-out one as ``unattempted_chunks``: only those
         are sent now (the one in flight may already show); when they cannot be, the send is NOT
-        fully shown and the caller treats it as undelivered (a repeated head beats a lost tail)."""
+        fully shown and the caller treats it as undelivered (a repeated head beats a lost tail).
+        ``final=False`` is a preview: its refusal does not settle the answer, which may still go out."""
         shown = False
         while self._send_failure_may_have_delivered(result):
             raw = getattr(result, "raw_response", None)
@@ -398,6 +405,8 @@ class StreamFallbackMixin:
         # Counted as shown on a guess: the gateway leaves the answer to the delivery ledger's marked
         # redelivery, so a send that never landed is not silence (``delivery_uncertain``).
         self._delivery_uncertain = self._delivery_uncertain or shown
+        if shown and final and refused_for_good(result):
+            self._delivery_refused = True  # a redelivery would only be refused again
         return shown
 
     async def _send_with_flood_retry(self, *, content: str, retry_log: str, reply_to=None):
@@ -463,12 +472,13 @@ class StreamFallbackMixin:
     @staticmethod
     def _send_failure_may_have_delivered(result_or_exc: Any) -> bool:
         """Return True for timeout failures where retrying may duplicate, or a result the adapter
-        marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write)."""
+        marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write);
+        ``False`` there says the adapter knows exactly what landed."""
         if getattr(result_or_exc, "retryable", None) is True:
             return False
         raw = getattr(result_or_exc, "raw_response", None)
-        if isinstance(raw, dict) and raw.get("delivery_uncertain"):
-            return True
+        if isinstance(raw, dict) and "delivery_uncertain" in raw:
+            return bool(raw["delivery_uncertain"])  # the adapter's own verdict beats its error text
         error = str(getattr(result_or_exc, "error", None) or result_or_exc).lower()
         name = result_or_exc.__class__.__name__.lower()
         return "timeout" in error or "timed out" in error or "timeout" in name
@@ -489,6 +499,9 @@ class StreamFallbackMixin:
 
     def _is_flood_error(self, result) -> bool:
         """Check if a SendResult failure is due to flood control / rate limiting."""
+        raw = getattr(result, "raw_response", None)
+        if isinstance(raw, dict) and raw.get("permanent"):
+            return False  # the adapter's own verdict beats its error text
         err_lower = (getattr(result, "error", "") or "").lower()
         return "flood" in err_lower or "retry after" in err_lower or "rate" in err_lower
 
@@ -550,10 +563,13 @@ class StreamFallbackMixin:
             _platform_name = str(_plat or getattr(self.adapter, "name", "")).lower()
             _needs_reply_anchor = _platform_name in ("buzz", "slack", "mattermost") or bool(
                 registered_trait(_platform_name, "thread_reply_anchor", False))
-            with reply_file_off(False):  # a complete message: past the cap it goes out as one file (#152012)
-                result = await self.adapter.send(
-                    chat_id=self.chat_id, content=text,
-                    reply_to=self._initial_reply_to_id if _needs_reply_anchor else None, metadata=_md)
+            reply_to = self._initial_reply_to_id if _needs_reply_anchor else None
+            with reply_file_off(False):  # Check the complete commentary before direct or rich sends.
+                tried, result = await try_reply_file(self.adapter, self.chat_id, text, reply_to=reply_to, metadata=_md)
+            if result is None:
+                # Allow a rich-to-plain recount, but never retry a refused upload.
+                with reply_file_off(tried):
+                    result = await self.adapter.send(chat_id=self.chat_id, content=text, reply_to=reply_to, metadata=_md)
             # Do NOT set _already_sent: commentary is interim, and the flag would
             # suppress the real final after multiple tool calls.
             if result.success:

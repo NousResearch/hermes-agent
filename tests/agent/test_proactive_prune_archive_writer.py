@@ -11,8 +11,8 @@ def test_failed_exclusive_write_removes_partial_archive(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     @contextmanager
-    def partial_write(path, mode):
-        with open(path, mode) as handle:
+    def partial_write(path, mode, **kwargs):
+        with open(path, mode, **kwargs) as handle:
             def fail_after_prefix(data):
                 handle.write(data[:3])
                 handle.flush()

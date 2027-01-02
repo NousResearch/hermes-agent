@@ -20,7 +20,7 @@ PEER, HUMAN, GUEST = "@peer:hs", "@human:hs", "@guest:hs"
 
 @pytest.fixture(autouse=True)
 def _clean_approvals():
-    from tools import approval
+    from approval import gate as approval
 
     approval._gateway_queues.clear()
     yield
@@ -94,3 +94,25 @@ def test_independent_mode_with_wildcard_fails_closed_for_approval():
     pending_from(PEER, "Peer bot", "sess-wild", platform="matrix")
     ids, refused = answerable_request_ids("sess-wild", PEER, choice="once")
     assert ids == [] and refused is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("extra", "answers"), [
+    pytest.param({}, True, id="not-known-as-a-bot"),
+    pytest.param({"bot_users": [PEER]}, False, id="bot-no-list"),
+    pytest.param({"bot_users": [PEER], "group_user_allowed_commands": ["approve"]}, True, id="bot-allowed-approve"),
+])
+async def test_a_listed_bots_reaction_needs_the_permission_of_the_typed_approve(extra, answers):
+    entry = pending_from(PEER, "Peer bot", "sess-m", platform="matrix")
+    entry.authority["chat_type"] = "group"
+    entry.card_deny_only = False
+    adapter = _make_adapter(allowed_user_ids={PEER, HUMAN})
+    adapter.config = PlatformConfig(enabled=True, extra=extra)
+    adapter.send = AsyncMock()
+    adapter._redact_bot_approval_reactions = AsyncMock()
+    adapter._approval_prompts_by_event["$p"] = _MatrixApprovalPrompt(
+        session_key="sess-m", chat_id="!room:hs", message_id="$p", request_id=entry.data["request_id"],
+        requester_user_id=PEER, offered=("once", "deny"))
+
+    assert await adapter._handle_approval_reaction("!room:hs", "$p", "✅", PEER)
+    assert entry.event.is_set() is answers

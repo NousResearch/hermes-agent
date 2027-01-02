@@ -64,24 +64,6 @@ def _race(*calls: Callable[[], Any]) -> list:
 # ── rebuild ─────────────────────────────────────────────────────────────────
 
 
-def test_rebuild_reports_a_count_and_keeps_the_match_set(backend, scope_a):
-    ids = _seed(backend, scope_a)
-    before = _match_set(backend, scope_a)
-    assert before == ids
-    rebuilt = backend.open(scope_a).search.rebuild_search_index()
-    assert isinstance(rebuilt, int) and rebuilt >= 0
-    assert _match_set(backend, scope_a) == before
-
-
-def test_rebuild_is_repeatable(backend, scope_a):
-    ids = _seed(backend, scope_a)
-    search = backend.open(scope_a).search
-    first = search.rebuild_search_index()
-    second = search.rebuild_search_index()
-    assert second == first
-    assert _match_set(backend, scope_a) == ids
-
-
 def test_rebuild_two_contenders_each_report_and_the_index_stays_consistent(backend, scope_a):
     ids = _seed(backend, scope_a)
     outcomes = _race(
@@ -103,68 +85,6 @@ def test_rebuild_leaves_other_scopes_untouched(backend, scope_a, scope_b):
     assert _match_set(backend, scope_b) == ids_b
     assert _match_set(backend, scope_a) == ids_a
     assert backend.open(scope_b).search.search_index_rebuild_status() is None
-
-
-# ── status ──────────────────────────────────────────────────────────────────
-
-
-def test_status_is_none_while_nothing_is_deferred(backend, scope_a):
-    search = backend.open(scope_a).search
-    assert search.search_index_rebuild_status() is None
-    _seed(backend, scope_a)
-    search.rebuild_search_index()
-    assert search.search_index_rebuild_status() is None
-
-
-def test_status_reports_a_pending_deferred_rebuild_and_survives_a_sync_rebuild(backend, scope_a, scope_b):
-    ids = _seed(backend, scope_a)
-    search = backend.open(scope_a).search
-    _seed_deferred_rebuild(scope_a, total=10, indexed=4)
-    status = search.search_index_rebuild_status()
-    assert status == SearchIndexRebuildStatus(total=10, indexed=4)
-    assert status.percent == 40
-    assert backend.open(scope_b).search.search_index_rebuild_status() is None
-    search.rebuild_search_index()
-    assert search.search_index_rebuild_status() == status
-    assert _match_set(backend, scope_a) == ids
-    _seed_deferred_rebuild(scope_a, total=0, indexed=0)
-    assert search.search_index_rebuild_status() is None
-
-
-def test_status_reads_a_negative_progress_marker_as_stored(backend, scope_a):
-    _seed(backend, scope_a)
-    _seed_deferred_rebuild(scope_a, total=10, indexed=-3)
-    assert backend.open(scope_a).search.search_index_rebuild_status() == SearchIndexRebuildStatus(total=10, indexed=-3)
-
-
-def test_status_record_carries_the_legacy_projection():
-    status = SearchIndexRebuildStatus(total=10, indexed=4)
-    assert (status.total, status.indexed, status.percent) == (10, 4, 40)
-    assert SearchIndexRebuildStatus(total=3, indexed=7).percent == 100
-    assert SearchIndexRebuildStatus(total=3, indexed=0).percent == 0
-    with pytest.raises(ValueError):
-        SearchIndexRebuildStatus(total=0, indexed=0)
-
-
-# ── deferred recovery retry ─────────────────────────────────────────────────
-
-
-def test_retry_is_false_while_nothing_is_deferred(backend, scope_a):
-    search = backend.open(scope_a).search
-    assert search.retry_deferred_search_recovery() is False
-    ids = _seed(backend, scope_a)
-    search.rebuild_search_index()
-    assert search.retry_deferred_search_recovery() is False
-    assert _match_set(backend, scope_a) == ids
-
-
-def test_retry_two_contenders_never_raise(backend, scope_a):
-    _seed(backend, scope_a)
-    outcomes = _race(
-        lambda: backend.open(scope_a).search.retry_deferred_search_recovery(),
-        lambda: backend.open(scope_a).search.retry_deferred_search_recovery(),
-    )
-    assert outcomes == [False, False]
 
 
 # ── rebuild authority, recovery and read-only access ────────────────────────

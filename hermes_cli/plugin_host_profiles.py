@@ -18,34 +18,49 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
-from hermes_cli.plugin_host_wire import PluginHostUnavailable, decode, signature_from
+from hermes_cli.plugin_host_wire import Opaque, PluginHostUnavailable, decode, signature_from
 from hermes_cli._startup_fast import project_root_str
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_manifest import PluginManifest
 
 logger = logging.getLogger(__name__)
 
 _EXTRACT_TIMEOUT_SECS = 60.0
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def load_hosted_profiles(plugin_dir: Path, module_name: str) -> tuple[list[Any], dict[str, str]]:
     """ProviderProfile proxies for a model-provider plugin whose code runs in the plugin host, plus
     ``{profile name: reason}`` for its profiles that cannot cross the host boundary (the caller
-    loads those in-process)."""
+    refuses those under ``plugins.isolation: host``)."""
     from providers.base import ProviderProfile
     # One address for the extraction and the proxies, taken first: a profile link repointed while the extraction
     # runs would otherwise pair one installation's profiles with another directory's copy of the path.
     address = _host_address(Path(plugin_dir))
+    manifest = _loaded_manifest(Path(address))  # read once, for the life of the proxies
     payload = _cached_extraction(Path(address), module_name)
     if payload.get("error"):
         raise PluginHostUnavailable(str(payload["error"]))
     entries = payload.get("profiles") or []
     in_process = {str(e["name"]): str(e["in_process"]) for e in entries if e.get("in_process")}
-    hosted = [_profile_proxy(ProviderProfile, address, module_name, e)
+    hosted = [_profile_proxy(ProviderProfile, address, module_name, e, manifest)
               for e in entries if not e.get("in_process")]
     return hosted, in_process
+
+
+def _loaded_manifest(plugin_dir: Path) -> PluginManifest | None:
+    """The package's manifest, or None: a plugin that only calls ``register_provider`` loads without a valid one."""
+    from hermes_cli.plugin_sdk.services import model_manifest
+    try:
+        return model_manifest(plugin_dir)
+    except ValueError:
+        return None
 
 
 def _host_address(plugin_dir: Path) -> str:
@@ -80,11 +95,21 @@ def _fingerprint(plugin_dir: Path) -> str:
     return digest.hexdigest()
 
 
-def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
-    from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+def _cache_file(plugin_dir: Path) -> Path:
+    from hermes_constants import get_hermes_home
     # Keyed by the full path too: a user and a project plugin may share a directory name.
     path_key = hashlib.sha256(str(plugin_dir.resolve()).encode("utf-8")).hexdigest()[:12]
-    cache = get_hermes_home() / "cache" / "plugin_host" / "model-providers" / f"{plugin_dir.name}-{path_key}.json"
+    return get_hermes_home() / "cache" / "plugin_host" / "model-providers" / f"{plugin_dir.name}-{path_key}.json"
+
+
+def forget_hosted_profiles(plugin_dir: Path) -> None:
+    """Drop the cached extraction of a plugin the bound home no longer loads: its next load imports it again."""
+    _cache_file(Path(_host_address(plugin_dir))).unlink(missing_ok=True)
+
+
+def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
+    from hermes_constants import mkdir_under_hermes_home
+    cache = _cache_file(plugin_dir)
     fingerprint = _fingerprint(plugin_dir)
     try:
         cached = json.loads(cache.read_text(encoding="utf-8-sig"))
@@ -138,32 +163,111 @@ def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
         return {"error": f"profile extraction exited {done.returncode}: {' | '.join(tail)}"}
 
 
-def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str) -> Callable[..., Any]:
+def wire_result(attr: str, value: Any) -> Any:
+    """*value*, returned by profile method *attr* in the host, as plain data :func:`native_result`
+    rebuilds: a price's Decimal amount and a usage snapshot's datetimes do not cross the wire."""
+    from agent.account_usage import AccountUsageSnapshot
+    from agent.usage_pricing import CostResult
+    from hermes_sdk.models import AccountUsage
+    from providers.model import cost_result, usage_snapshot
+    if attr == "get_usage_cost" and isinstance(value, Mapping):
+        value = cost_result(value)
+    elif attr == "fetch_account_usage" and isinstance(value, AccountUsage):
+        value = usage_snapshot("", value)  # native_result names the profile that was asked
+    if attr == "get_usage_cost" and isinstance(value, CostResult):
+        return {"amount_usd": None if value.amount_usd is None else str(value.amount_usd), "status": value.status,
+                "source": value.source, "label": value.label, "fetched_at": _stamp(value.fetched_at),
+                "pricing_version": value.pricing_version, "notes": list(value.notes),
+                "breakdown": [[kind, str(dollars)] for kind, dollars in value.breakdown]}
+    if attr == "fetch_account_usage" and isinstance(value, AccountUsageSnapshot):
+        windows = [{"label": w.label, "used_percent": w.used_percent, "reset_at": _stamp(w.reset_at),
+                    "detail": w.detail, "scope": w.scope} for w in value.windows]
+        return {"provider": value.provider, "source": value.source, "fetched_at": _stamp(value.fetched_at),
+                "title": value.title, "plan": value.plan, "windows": windows, "details": list(value.details),
+                "unavailable_reason": value.unavailable_reason, "identity": value.identity, "raw": value.raw,
+                "usage_window": value.usage_window, "model_shares": [list(share) for share in value.model_shares]}
+    return value
+
+
+def native_result(attr: str, value: Any, profile: str = "") -> Any:
+    """The price, usage snapshot or request-field pair *attr* of *profile* returned in the host, as the type
+    Hermes' callers read."""
+    from decimal import Decimal
+    from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+    from agent.usage_pricing import CostResult
+    if attr == "build_api_kwargs_extras" and isinstance(value, list) and len(value) == 2:
+        return tuple(value)
+    if type(value) is not dict:
+        return value
+    if attr == "get_usage_cost":
+        amount = value["amount_usd"]
+        return CostResult(amount_usd=None if amount is None else Decimal(amount), status=value["status"],
+                          source=value["source"], label=value["label"], fetched_at=_moment(value["fetched_at"]),
+                          pricing_version=value["pricing_version"], notes=tuple(value["notes"]),
+                          breakdown=tuple((kind, Decimal(dollars)) for kind, dollars in value["breakdown"]))
+    if attr == "fetch_account_usage":
+        windows = tuple(AccountUsageWindow(label=w["label"], used_percent=w["used_percent"],
+                                           reset_at=_moment(w["reset_at"]), detail=w["detail"], scope=w["scope"])
+                        for w in value["windows"])
+        named = value["provider"]
+        return AccountUsageSnapshot(
+            provider=named or profile, source=value["source"] if named else f"plugin:{profile}", fetched_at=_moment(value["fetched_at"]),
+            title=value["title"], plan=value["plan"], windows=windows, details=tuple(value["details"]),
+            unavailable_reason=value["unavailable_reason"], identity=value["identity"], raw=value["raw"],
+            usage_window=value["usage_window"], model_shares=tuple(tuple(share) for share in value["model_shares"]))
+    return value
+
+
+def _stamp(moment: datetime | None) -> float | None:
+    return None if moment is None else moment.timestamp()
+
+
+def _moment(stamp: Any) -> Any:
+    return None if stamp is None else datetime.fromtimestamp(stamp, UTC)
+
+
+def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
+               manifest: PluginManifest | None) -> Callable[..., Any]:
     def call(*args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import user_plugin_host
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        return host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs)
+        value = host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs, manifest)
+        return native_result(attr, value, profile)
     return call
 
 
-def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[str, Any]) -> Any:
+def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[str, Any],
+                   manifest: PluginManifest | None = None) -> Any:
     name = str(entry["name"])
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}
     fields = {key: decode(value) for key, value in (entry.get("fields") or {}).items()}
+    temperature = fields.get("fixed_temperature")
+    if isinstance(temperature, Opaque) and temperature.type_name == "object":
+        from providers.base import OMIT_TEMPERATURE
+
+        fields["fixed_temperature"] = OMIT_TEMPERATURE  # a bare ``object()``: callers compare it by identity
+    if fields.get("acp_options") is not None:
+        from hermes_cli.plugin_sdk.services import ProfileModelHost, model_manifest
+        from providers.model import AcpOptions
+
+        fields["acp_options"] = AcpOptions(**fields["acp_options"])
+        manifest = manifest or model_manifest(Path(plugin_dir))  # no valid manifest: raises why
+        fields["_acp_env"] = ProfileModelHost(manifest).process_env
     for attr, meta in (entry.get("calls") or {}).items():
-        call = _host_call(plugin_dir, module_name, name, attr)
+        call = _host_call(plugin_dir, module_name, name, attr, manifest)
         if meta.get("async"):
             sync_call = call
 
             async def call(*args: Any, _sync: Callable[..., Any] = sync_call, **kwargs: Any) -> Any:
                 return await asyncio.to_thread(_sync, *args, **kwargs)
+        fn_obj: Any = call
         signature = signature_from(meta.get("sig"))
         if signature is not None:
-            call.__signature__ = signature  # type: ignore[attr-defined]
-        call.__name__ = call.__qualname__ = attr
+            fn_obj.__signature__ = signature
+        fn_obj.__name__ = fn_obj.__qualname__ = attr
         if meta.get("field"):
             fields[attr] = call
         else:
@@ -186,6 +290,7 @@ def _as_method(call: Callable[..., Any]) -> Callable[..., Any]:
     signature = getattr(call, "__signature__", None)
     if signature is not None:  # callers introspect accepted kwargs; bound access drops ``self`` again
         self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        method.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        method_obj: Any = method
+        method_obj.__signature__ = signature.replace(
             parameters=[self_param, *signature.parameters.values()])
     return method

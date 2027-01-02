@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
-from hermes_agent.compat.paths import original_path
+from hermes_agent.compat.paths import current_path, original_path
 
 # Master switch, honoured everywhere the ratchet runs (CI, `scripts/check`, the git hooks). It is
 # read from main, never from the branch under test, so a PR cannot relax its own check: CI reads
@@ -28,6 +28,13 @@ TARGETS = {
     "FILE_LINES": 2000,
 }
 
+# Packages held to tighter targets than the rest of the tree: directory -> targets for every Python file
+# under it. The ratchet is unchanged: a unit already over its strict target keeps its base value as its cap,
+# and code moved in from elsewhere keeps the cap it had.
+STRICT_TARGETS: dict[str, dict[str, int]] = {
+    "agent/compaction": {"CC": 10, "FUNC_LINES": 80, "NESTING": 4, "FILE_LINES": 500},
+}
+
 METRIC_FIX = {
     "CC": "split it: extract phases into a topic module (in the `<stem>/` folder, see"
     " FILE_LINES), or replace a branch ladder with a dict/table -> handler",
@@ -43,7 +50,7 @@ METRIC_FIX = {
     " judged); fix the syntax, or report the measurer bug",
 }
 
-PY_EXCLUDE = ("website/*", "*/node_modules/*", "node_modules/*")
+PY_EXCLUDE = ("apps/docs/*", "*/node_modules/*", "node_modules/*")
 TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a
@@ -176,7 +183,8 @@ RULES: tuple[Rule, ...] = (
          " `# health: allow HX013 -- <why>`", "ast", include=TESTS, exclude=()),
     Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
          " on the aux path); add the phrasing to its pattern tables", "ast",
-         include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py")),
+         include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py",
+                  "agent/compaction/context_compressor*.py", "agent/compaction/turn_*.py")),
     # Logs reach `hermes debug share` and bug reports: user content and identities stay out of INFO+.
     Rule("HX017", "user content or identity logged at INFO+", "log the metadata, not the value:"
          " `len(text)`, an id or a short hash (`gateway.platforms.helpers.hash_for_log`), or a"
@@ -202,9 +210,32 @@ def _matches(path: str, globs: tuple[str, ...]) -> bool:
     return any(fnmatch(path, glob) for glob in globs)
 
 
+def strict_package(path: str) -> str | None:
+    """The ``STRICT_TARGETS`` package that holds ``path``, or None when the repo-wide targets apply.
+
+    Judged by where the file lives now, not by ``_matches``: most of ``agent/compaction/`` was moved there, and
+    ``original_path`` would name those files by the flat ``agent/`` path they had before."""
+    if in_scope(path) != "py":
+        return None
+    return next((package for package in STRICT_TARGETS if path.startswith(current_path(package) + "/")), None)
+
+
+def targets_for(path: str) -> dict[str, int]:
+    """The per-unit targets that judge ``path``."""
+    package = strict_package(path)
+    return TARGETS if package is None else STRICT_TARGETS[package]
+
+
 def rule_applies(rule: Rule, path: str) -> bool:
     if rule.include and not _matches(path, rule.include):
         return False
+    return not _matches(path, rule.exclude)
+
+
+def rule_applies_after_a_move(rule: Rule, path: str) -> bool:
+    """Whether a base file's hits of ``rule`` are counted: its ``include`` scope aside, because code that moves
+    from outside that scope into it keeps the violations it had. A hit counts only for the head unit the
+    comparison pairs it with, so a file that stays where it is is judged by ``rule_applies`` alone."""
     return not _matches(path, rule.exclude)
 
 

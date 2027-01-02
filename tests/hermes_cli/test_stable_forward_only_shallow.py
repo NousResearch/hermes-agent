@@ -35,8 +35,8 @@ def test_shallow_checkout_ahead_of_release_stays_put(history, tmp_path, monkeypa
         _git(origin, "tag", "v0.0.1", shas[0])
         _git(clone, "fetch", "-q", "--depth", "1", "origin", "tag", "v0.0.1")
     monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: compare)
-    # Shallow history hides the release commit: unknown (or proven ahead) keeps HEAD.
-    assert source_releases._head_containing(["git"], clone, shas[0], "o/r") == shas[2]
+    # Shallow history hides the release commit: unknown (or proven ahead) keeps HEAD; only proof says so.
+    assert source_releases._head_containing(["git"], clone, shas[0], "o/r") == (shas[2], compare is not None)
     # GitHub proving HEAD is behind the release is the only case that moves it.
     monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: {"status": "behind"})
     assert source_releases._head_containing(["git"], clone, shas[0], "o/r") is None
@@ -49,7 +49,7 @@ def test_full_history_behind_release_is_proof(history, tmp_path, monkeypatch):
     _git(clone, "checkout", "-q", shas[0])
     monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: pytest.fail("no network on proof"))
     assert source_releases._head_containing(["git"], clone, shas[2], "o/r") is None
-    assert source_releases._head_containing(["git"], clone, shas[0], "o/r") == shas[0]
+    assert source_releases._head_containing(["git"], clone, shas[0], "o/r") == (shas[0], True)
 
 
 def _timeout_git_probe(monkeypatch, subcommand: str):
@@ -77,5 +77,5 @@ def test_a_probe_that_never_answered_leaves_the_relation_unknown(history, monkey
     origin, shas = history
     timed_out = _timeout_git_probe(monkeypatch, "merge-base")
     monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: compare)
-    assert source_releases._head_containing(["git"], origin, shas[2], "o/r") == (shas[2] if keeps_head else None)
+    assert source_releases._head_containing(["git"], origin, shas[2], "o/r") == ((shas[2], True) if keeps_head else None)
     assert timed_out == [["git", "merge-base", "--is-ancestor", shas[2], shas[2]]]

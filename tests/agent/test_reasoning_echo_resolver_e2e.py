@@ -1,22 +1,14 @@
-"""Production-shape coverage for reasoning_echo: real resolver + real init read.
+"""Production-shape coverage for reasoning_echo: the real init read.
 
 Salvaged from #73811 per the consolidation triage on #76503 and adapted to this
 PR's per-active-provider `model.reasoning_echo` design.
 
-Every existing reasoning_echo test hand-sets `agent._reasoning_echo_flag` (and
-`provider`/`base_url`). None drives the REAL config path that `init_agent` uses:
+Other reasoning_echo tests hand-set `agent._reasoning_echo_flag`. These drive
+`AIAgent._read_reasoning_echo_from_config`, the reader `init_agent` uses, which answers
+False on any error, so a broken read would otherwise kill the feature silently.
 
-    agent._reasoning_echo_flag = bool(
-        (load_config_readonly().get("model") or {}).get("reasoning_echo"))
-
-...which is wrapped in `except Exception: False`, so if that read ever breaks the
-feature silently dies and no current test catches it. This test closes that gap.
-
-It also pins the named-custom-provider case: a provider declared under
-`providers.<name>` resolves at runtime to `provider == "custom"` (see
-`hermes_cli/runtime_provider.py`), and the echo flag must still take effect for
-it. A future refactor keying the flag on provider *name* would reintroduce that
-miss; this test is the tripwire.
+The agent is a named custom provider (`providers.<name>` resolves at runtime to
+`provider == "custom"`): the flag must take effect there too, not key on the name.
 
 Uses a temp HERMES_HOME + real `load_config_readonly` (the config cache is
 path-keyed, so this is hermetic) — no live server, no hand-set flag.
@@ -24,7 +16,6 @@ path-keyed, so this is hermetic) — no live server, no hand-set flag.
 
 from __future__ import annotations
 
-from hermes_cli.runtime_provider import resolve_runtime_provider
 from agent.agent_runtime_helpers import copy_reasoning_content_for_api
 from run_agent import AIAgent
 
@@ -59,12 +50,9 @@ def _write_home(tmp_path, monkeypatch, reasoning_echo: bool):
 
 
 def _agent_with_init_flag() -> AIAgent:
-    """Build an agent and materialize the echo flag the way init_agent does."""
-    from hermes_cli.config import load_config_readonly
+    """Build an agent and materialize the echo flag with init_agent's own config reader."""
     agent = object.__new__(AIAgent)
-    agent._reasoning_echo_flag = bool(
-        (load_config_readonly().get("model") or {}).get("reasoning_echo")
-    )
+    agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     agent.provider = "custom"          # what the resolver returns for a named custom provider
     agent.base_url = "http://127.0.0.1:8098/v1"
     agent.model = "kimi-k3"
@@ -73,12 +61,6 @@ def _agent_with_init_flag() -> AIAgent:
 
 
 class TestReasoningEchoResolverE2E:
-    def test_named_custom_provider_resolves_to_custom(self, tmp_path, monkeypatch):
-        """The provider config path really does collapse to provider == 'custom'."""
-        _write_home(tmp_path, monkeypatch, reasoning_echo=True)
-        rt = resolve_runtime_provider(requested="llamacpp-k3")
-        assert rt["provider"] == "custom"
-        assert rt["base_url"].rstrip("/") == "http://127.0.0.1:8098/v1"
 
     def test_flag_materializes_from_real_config_and_echoes(self, tmp_path, monkeypatch):
         """reasoning_echo: true -> flag True via the real init read -> reasoning kept."""

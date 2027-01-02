@@ -1,11 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import { en } from '@/i18n/en'
+import { resetGatewayAutostartOffer } from '@/store/gateway-autostart'
 import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
+import { $connection } from '@/store/session'
 import { makeOAuthProvider } from '@/test/oauth-provider'
 import type { OAuthProvider } from '@/types/hermes'
 
-import { ApiKeyForm, Picker } from '.'
+import { ApiKeyForm, FreeTierReadyPanel, Picker } from '.'
 
 function setProviders(providers: OAuthProvider[]) {
   $desktopOnboarding.set({
@@ -170,5 +174,80 @@ describe('ApiKeyForm manual local-model fallback', () => {
         'command-a-plus-05-2026'
       )
     })
+  })
+})
+
+describe('FreeTierReadyPanel gateway autostart', () => {
+  const originalDesktop = window.hermesDesktop
+  const baseStatus: GatewayServiceStatus = {
+    available: true,
+    backend: 'launchd',
+    installed: false,
+    enabled: false,
+    choice: null,
+    managed: false,
+    reason: null
+  }
+
+  afterEach(() => {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+    resetGatewayAutostartOffer()
+  })
+
+  it('installs nothing when Begin is clicked before the offer renders, even after the slow read resolves', async () => {
+    $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+    let settleRead!: (status: GatewayServiceStatus) => void
+    const api = {
+      get: vi.fn(() => new Promise<GatewayServiceStatus>(resolve => (settleRead = resolve))),
+      set: vi.fn(async (enabled: boolean) => ({
+        ...baseStatus,
+        installed: enabled,
+        enabled,
+        choice: 'install' as const
+      })),
+      onChanged: vi.fn(() => () => undefined)
+    }
+    window.hermesDesktop = { ...originalDesktop, gatewayService: api }
+
+    const onDismiss = vi.fn(async (after?: () => void) => {
+      after?.()
+    })
+
+    const view = render(<FreeTierReadyPanel connectionId="local" leaving={false} onDismiss={onDismiss} />)
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))
+    view.unmount()
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+
+    await act(async () => settleRead(baseStatus))
+    await act(async () => undefined)
+    expect(api.set).not.toHaveBeenCalled()
+  })
+
+  it('offers the pre-checked autostart checkbox on local gateways and applies it on Begin', async () => {
+    $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+    const api = {
+      get: vi.fn(async () => baseStatus),
+      set: vi.fn(async (enabled: boolean) => ({
+        ...baseStatus,
+        installed: enabled,
+        enabled,
+        choice: enabled ? ('install' as const) : ('decline' as const)
+      })),
+      onChanged: vi.fn(() => () => undefined)
+    }
+    window.hermesDesktop = { ...originalDesktop, gatewayService: api }
+
+    const onDismiss = vi.fn(async (after?: () => void) => {
+      after?.()
+    })
+
+    render(<FreeTierReadyPanel connectionId="local" leaving={false} onDismiss={onDismiss} />)
+    const box = await screen.findByRole('switch', { name: en.gatewayAutostart.title })
+    expect(box.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))
+    await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
   })
 })

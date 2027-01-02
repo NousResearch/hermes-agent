@@ -25,6 +25,14 @@ from plugins.platforms.slack.adapter_vault_code import OPEN_ACTION, _BLOCK_ID, _
 AUTHOR, OTHER, CODE = "U_AUTHOR", "U_OTHER", "954145"
 
 
+def _ask_code(prompt):
+    """The code the card returned, or None when nobody answered (the card has no decline)."""
+    try:
+        return prompt("login.example.com", "")
+    except unlock.VaultPromptUnavailable:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _no_callbacks():
     for setter in (unlock.set_unlock_prompt_callback, unlock.set_save_login_prompt_callback,
@@ -127,11 +135,11 @@ def test_a_late_submit_after_the_turn_ends_enters_nothing(loop):
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         wait_until(lambda: client.chat_postMessage.await_count, what="vault code card")
     worker.join(5)
-    assert out["code"] == ""
+    assert out["code"] is None
     token = client.chat_postMessage.call_args.kwargs["blocks"][1]["elements"][0]["value"]
     _run(loop, adapter._handle_vault_code_open(AsyncMock(), *_click(AUTHOR, token)))
     view = client.views_open.call_args.kwargs["view"]
@@ -148,7 +156,7 @@ def test_a_tool_worker_that_outlives_its_turn_cannot_post_a_new_card(loop, monke
     adapter, client = _adapter()
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         stale_prompt = unlock.get_code_prompt_callback()
-    assert stale_prompt("login.example.com", "") == ""
+    assert _ask_code(stale_prompt) is None
     client.chat_postMessage.assert_not_awaited()
 
 
@@ -160,14 +168,14 @@ def test_a_stop_that_races_the_submit_enters_nothing(loop, monkeypatch):
     agent, out = SimpleNamespace(_interrupt_requested=False), {}
     with vault_prompt_scope(_turn(loop, adapter), agent):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         wait_until(lambda: client.chat_postMessage.await_count, what="vault code card")
         token = client.chat_postMessage.call_args.kwargs["blocks"][1]["elements"][0]["value"]
         agent._interrupt_requested = True  # /stop lands, then the author submits in the same tick
         adapter._vault_code_cards()[token].submit(CODE)
         worker.join(5)
-    assert out["code"] == ""
+    assert out["code"] is None
 
 
 def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypatch):
@@ -189,12 +197,12 @@ def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypat
     out = {}
     with code_card_scope(turn, SimpleNamespace(_interrupt_requested=False)):
         prompt = unlock.get_code_prompt_callback()
-        worker = threading.Thread(target=lambda: out.update(code=prompt("login.example.com", "")), daemon=True)
+        worker = threading.Thread(target=lambda: out.update(code=_ask_code(prompt)), daemon=True)
         worker.start()
         assert submitted.wait(5)
     send_ack.set_result(SendResult(success=True))
     worker.join(5)
-    assert out["code"] == ""
+    assert out["code"] is None
 
 
 @pytest.mark.parametrize("logger_name, marker", [

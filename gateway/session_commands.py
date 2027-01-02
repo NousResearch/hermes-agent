@@ -4,12 +4,14 @@ Desktop and Ink both submit ``skill``/``send`` results with their own input ID.
 Executing those here would double-submit and bypass their retry identity.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import logging
 import os
 from pathlib import Path
 import shlex
+import time
 
+from agent.i18n_styles import capture_styles
 from gateway.session_cron_commands import cron_read
 from persistence.core.errors import AuthorityRefusal
 
@@ -17,11 +19,22 @@ logger = logging.getLogger(__name__)
 
 
 # Reviewed gateway handlers only: listing a command is not permission to run it. Each read was
-# run through its real handler against a local session (website/docs/developer-guide/
+# run through its real handler against a local session (apps/docs/content/en/developer-guide/
 # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
 _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
                             'suggestions', 'bundles', 'skills'})
+# Reads that need the session's own workspace, which only a local session binds.
+_NONLOCAL_UNREADABLE = frozenset({'diff'})
+# Session commands refused on a viewer (they run where the session's turns run): on a
+# messaging-owned session the refusal names the chat that can run them.
+# Write verbs of a reviewed read that its registry entry names only in ``args_hint``.
+_UNLISTED_WRITE_VERBS = {'usage': ('reset',)}
+# Reads a viewer runs on a messaging-owned session against the route's existing entry.
+_ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
+_OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
+                                   'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
+                                   'discard', 'save', 'agents'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
@@ -52,6 +65,8 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 _OWNER_COMMANDS = frozenset({'cron'})
 # Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
 _AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
+# Answers whose formatting a viewer draws: their styled runs go out beside the text (agent/i18n_styles.py).
+_STYLED_COMMANDS = frozenset({'usage', 'status', 'title', 'personality'})
 
 # Kanban verbs that only read the board. ``create`` would also subscribe the LOCAL chat to
 # messaging notifications, and every other verb mutates the board.
@@ -129,11 +144,79 @@ REFUSAL_HINTS = {
     'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
+    'suggestions': 'Accept, dismiss, or add suggestions from a messaging chat (Telegram, Discord, Slack, ...) '
+                   'or the classic CLI (`hermes --cli`): accepted jobs deliver to that chat.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
+    'new': 'Start a new conversation with `session.mutate` (operation `reset`).',
+    'branch': 'Branch the conversation with `session.mutate` (operation `branch`).',
 }
+
+# Commands that move a local conversation onto another session row. Typed as a turn
+# (``prompt.submit``) they run inside their own admission, and the move refuses a session with a
+# running admission (``require_not_executing``) only after the handler has already stopped the
+# agent and its background work.
+ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
+
+
+def _executing_admission():
+    from gateway.session_ingress import executing_admission
+    return executing_admission.get()
+
+
+def local_admission_refusal(canonical, source):
+    """What to use instead when *canonical* (as the turn resolved it) is a route-moving command
+    running inside a LOCAL session's own admission, else None."""
+    from gateway.config import Platform
+    if (canonical in ROUTE_MOVING_COMMANDS and _executing_admission()
+            and getattr(source, 'platform', None) == Platform.LOCAL):
+        return REFUSAL_HINTS[canonical]
+    return None
+
+
+def suggestions_prompt_reply(event) -> str:
+    """A gateway turn's ``/suggestions`` (``prompt.submit``): the shipped command with the event's
+    own origin, so an accepted schedule answers here. A local session offers only its bare read
+    whichever way the command arrives — ``command_verdict`` fences ``slash.exec`` and
+    ``command.dispatch`` before they reach it; the prompt path is fenced here."""
+    from gateway.config import Platform
+    from gateway.run import _command_origin_for_source
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+    args = (event.get_command_args() or "").strip()
+    if event.source.platform == Platform.LOCAL and args:
+        return REFUSAL_HINTS['suggestions']
+    return handle_suggestions_command(
+        args, origin=_command_origin_for_source(event.source),
+        surface="local" if event.source.platform == Platform.LOCAL else "gateway")
+
+
+def drop_local_confirm(session_key):
+    """Forget a local chat's slash-confirm once another turn runs in it (a background result included):
+    ``/undo`` acts on the newest exchange, which is no longer the one the prompt was about."""
+    from approval.slash_confirm import clear
+    if _executing_admission():
+        clear(session_key)
+
+
+async def local_confirm_reply(runner, event, session_key):
+    """A LOCAL turn's answer to the slash-confirm the turn before it raised, else None. Only the next
+    submit answers, and only one sent after the prompt went up: a later "yes" is meant for the agent, and
+    one already queued was typed before anybody saw the question. Any other turn drops the prompt."""
+    from agent.stream_diag import TURN_TRACE
+    from approval.slash_confirm import get_pending
+    pending = get_pending(session_key)
+    if not pending:
+        return None
+    trace, reply = TURN_TRACE.get(), None
+    # ``admitted``: the trace the submit itself started, not one begun when the row was claimed.
+    submitted = time.time() - (time.monotonic() - trace.t0) if trace and "admitted" in trace.marks else 0.0
+    if submitted > pending["created_at"] and event.allow_gateway_control and not getattr(event, "_fifo_only", False):
+        reply = await runner._hm_slash_confirm_reply(event, session_key)
+    if reply is None:
+        drop_local_confirm(session_key)
+    return reply
 
 
 def refusal_hint(canonical, definition):
@@ -161,9 +244,19 @@ def command_verdict(name, arg=''):
     return 'refused'
 
 
+# Commands whose handler runs an agent on the command's own text inside ``slash.exec`` (not a ``send``
+# the client submits): only these take ``attachments``, and their result always says whether that agent
+# took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
+# /review hands images to the reviewer natively; /refine's fork takes images, audio and video natively (it
+# has no tools to inspect them) and reads other files as path notes. /loop keeps them for its runs. A client that cannot see what a quick
+# alias resolves to sends its files anyway: any other command refuses them before anything runs.
+_ATTACHMENT_COMMANDS = frozenset({'review', 'refine', 'loop'})
+
+
 def _parse(params, dispatch):
-    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner'}
-    if (set(params) - allowed or any(not isinstance(v, str) for v in params.values())):
+    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner',
+                                                                       'attachments'}
+    if (set(params) - allowed or any(not isinstance(v, str) for k, v in params.items() if k != 'attachments')):
         raise AuthorityRefusal('invalid_params')
     text = params.get('name', '') if dispatch else params.get('command', '')
     parts = text.strip().lstrip('/').split(None, 1)
@@ -215,21 +308,47 @@ def _runner_command(name):
     return ('plugin', registered) if registered else None
 
 
-async def _run_runner_command(runner, live, name, arg, kind, shell):
+_UNKNOWN_FOLDER = ("Hermes does not know this chat's folder, or it is gone, so the command did not run: "
+                   "run it in a new chat started in the right folder.")
+
+
+async def _handed_off_folder(authority, ref, runner_command):
+    """The folder a viewer's ``type: exec`` quick command runs in on a chat started on this machine that a
+    messaging app continues (``/handoff``, ``/resume``), else None. The viewer typed it here, so it runs as in
+    any other chat of theirs: the app's admin list is for people writing in the app, whose commands still meet
+    it (``run_inbound_hooks``). Everything that acts on the conversation stays with the chat that owns it.
+
+    ``''`` when that folder is gone or not known. The take-over retired the policy that named it, and only the
+    Desktop and the TUI record the same folder on the row: the CLI's row names the folder it was launched from
+    (the repo root for ``-w``), or none after ``/new``."""
+    from gateway.session_persistence import authority_persistence
+    from session_rules.surfaces import HOME_SURFACES
+    if runner_command is None or runner_command[0] != 'exec':
+        return None
+    row = await authority_persistence(authority).aio.sessions.get(authority.physical_target(ref))
+    if row is None or row.created_source not in HOME_SURFACES:
+        return None
+    folder = row.cwd if row.created_source != 'cli' and row.cwd and os.path.isabs(row.cwd) else ''
+    return folder if folder and await asyncio.to_thread(os.path.isdir, folder) else ''
+
+
+async def _run_runner_command(runner, live, name, arg, kind, shell, handed_off=None):
     """The messaging gateway's own quick-command / plugin-command dispatch for this session
     (``run_inbound_hooks``): the operator's slash access policy, the 30 s sanitized-env exec with
-    redacted output, the plugin handler under this session's env scope."""
+    redacted output, the plugin handler under this session's env scope. *handed_off*: ``_handed_off_folder``."""
     from agent.i18n import t
     from gateway.platforms.base import MessageEvent
     if kind == 'exec':
         if not shell:
             return t('gateway.quick_command.no_command', command=name)
-        refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
-        if refused:
-            return refused
-        from gateway.session_policy import policy_for_source
-        policy = policy_for_source(runner, live.source)
-        cwd = getattr(policy, 'cwd', None) or None
+        cwd = handed_off
+        if cwd is None:
+            refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
+            if refused:
+                return refused
+            from gateway.session_policy import policy_for_source
+            policy = policy_for_source(runner, live.source)
+            cwd = getattr(policy, 'cwd', None) or None
         if cwd is None or not await asyncio.to_thread(os.path.isdir, cwd):
             # Never fall back to the gateway's own folder: a relative command would act there.
             raise AuthorityRefusal('cwd_unavailable')
@@ -259,17 +378,21 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, split_stacked_skill_commands,
+        get_interactive_skill_commands, resolve_slash_key, revoked_command_notice, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)
     if key is None:
+        if notice := revoked_command_notice(name):  # typed, or what a quick alias points at
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
     stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
     message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
     if not message:
+        if notice := revoked_command_notice(name):
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('command_unavailable')
     missing = stacked[2] if stacked else []
     return {'type': 'skill', 'name': ', '.join(stacked[1]) if stacked else skills[key]['name'], 'message': message,
@@ -424,9 +547,9 @@ def _session_workspace(runner, source):
     reads the caller's checkout instead of the gateway process's configured directory."""
     import json
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import policy_for_source, route_scope
     from agent.runtime_scope import bind_terminal_policy
-    from tools.terminal_scope import reset_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope
     policy = policy_for_source(runner, source)
     if policy is None:
         yield
@@ -436,7 +559,8 @@ def _session_workspace(runner, source):
     owner = getattr(active_authority(runner), 'profile_id', None)
     terminal_token = bind_terminal_policy(json.loads(policy.terminal_json), profile_home=owner)
     try:
-        yield
+        with route_scope(policy):
+            yield
     finally:
         reset_terminal_scope(terminal_token)
         reset_session_cwd(cwd_token)
@@ -450,10 +574,127 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 
 
+def _read_command_write_form(canonical, arg, verdict):
+    """A write subcommand of a command whose bare form is a reviewed read (``/usage reset``)."""
+    return verdict == 'refused' and canonical in _READ_COMMANDS and bool(arg.strip())
+
+
+def _interactive_skill(name):
+    """The interactive skill key for *name*, else None. Unknown names stay unknown."""
+    from agent.skill_commands import get_interactive_skill_commands, resolve_slash_key
+    return resolve_slash_key(name, get_interactive_skill_commands())
+
+
+def _owning_chat_skill(home, name):
+    """The owning chat's interactive skill key for *name*, else None: its profile's skills and the
+    trusted project skills of the workspace its turns run in (that profile's terminal.cwd), as the
+    chat itself resolves them. Filesystem work: run off the event loop, with the profile's scope
+    entered and left on the same worker thread."""
+    from gateway.run import _profile_runtime_scope
+    with _profile_runtime_scope(home):
+        return _interactive_skill(name)
+
+
+async def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command, handed_off):
+    """Authorize the session source, then refuse unsupported or nonlocal writes; True for this
+    runtime's local session, None for an admitted read on a nonlocal one.
+
+    Wrong-profile LOCAL fails closed first. History mounts stay read-only. Globally refused
+    and unknown commands keep their own hints. A real write or interactive skill on a
+    messaging-owned session names the owning chat; a write form names only its subcommand.
+    """
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
+    from gateway.session_history_mount import is_history_mount, read_only
+    from gateway.session_local import authorize_local_source, refuse_unless_local_command
+    local = authorize_local_source(connection.authority.runner, live.source)
+    if local is False:
+        raise AuthorityRefusal('permission_denied')
+    if is_history_mount(live):
+        raise read_only()  # no policy or agent to run even a read command against
+    if local is True:  # this runtime's own local session: main's admission, unchanged
+        _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+        return True
+    if live.source is None or live.source.platform == Platform.LOCAL:
+        raise AuthorityRefusal('permission_denied')
+    if handed_off == '':
+        raise AuthorityRefusal('unsupported_command', field='cwd', detail=_UNKNOWN_FOLDER)
+    if handed_off is not None:
+        return None
+    write_form = _read_command_write_form(canonical, arg, verdict)
+    chat_owned = (canonical in _OWNING_CHAT_COMMANDS
+                  and live.source.platform.value not in PLATFORMS_WITHOUT_MESSAGING_INGRESS)
+    if verdict == 'refused' and not write_form and not chat_owned:
+        _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+    if local is None and definition is None and runner_command is None:
+        skill = await asyncio.to_thread(_owning_chat_skill, Path(connection.authority.profile_id), canonical)
+        if skill is None:
+            raise AuthorityRefusal('unsupported_command')
+        refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
+    # /diff reads the session's checkout, and a nonlocal session binds none: the gateway's own
+    # TERMINAL_CWD would answer with another repository's diff.
+    if local is None and (verdict != 'read' or canonical in _NONLOCAL_UNREADABLE) and (
+            write_form or verdict == 'control' or definition is not None or runner_command is not None):
+        refuse_unless_local_command(
+            connection.authority.runner, live.source,
+            command=_nonlocal_command_label(canonical, arg, write_form, definition))
+    return None
+
+
+async def _viewer_route_entry(runner, live):
+    """The messaging route's existing entry for a viewer's read, never created, reset or touched."""
+    entry = await runner.async_session_store.lookup_by_session_key(live.route)
+    if entry is None:
+        raise AuthorityRefusal('not_found', field='session_id')
+    return entry
+
+
+def _nonlocal_command_label(canonical, arg, write_form, definition):
+    """Name a refused write by its command, plus its subcommand only when that is one of the
+    command's registered verbs: the user's own text (an email, a token) never reaches the
+    refusal detail or the log lines that carry it."""
+    if not write_form:
+        return canonical
+    word = _first_word(arg).lower()
+    verbs = {*(getattr(definition, 'subcommands', None) or ()), *_UNLISTED_WRITE_VERBS.get(canonical, ())}
+    return f'{canonical} {word}' if word in verbs else canonical
+
+
 def _notice_only(name):
     """The rename line for a retired name (no quick alias may claim it), else None."""
     from hermes_cli.commands import retired_command_notice
     return retired_command_notice(name)
+
+
+def _command_event(source, typed, files):
+    from gateway.platforms.base import MessageEvent
+    from gateway.platforms.event import MessageType
+    from gateway.session_identity import replace_source
+    if source.is_bot:
+        source = replace_source(source, is_bot=False)  # the viewer asks, not the bot that wrote last
+    if not files:
+        return MessageEvent(text=typed, source=source)
+    return MessageEvent(text=typed, source=source, message_type=MessageType.DOCUMENT,
+                        media_urls=[path for path, _mime in files], media_types=[mime for _path, mime in files])
+
+
+async def _command_files(authority, params, canonical, registered):
+    """``slash.exec attachments`` (``prompt.submit``'s ``[{path, mime}]``: image/audio/video staged
+    uploads) -> ``[(path, mime)]`` of immutable retained copies, captured under ``prompt.submit``'s
+    own validation (``session_ingress_media.admit_attachments``, as ``/steer`` does) so no later change to
+    a staging file reaches the agent. Only for a command in ``_ATTACHMENT_COMMANDS``; refused for any
+    other command, so a named file is never dropped silently. Never the session's staged queue.
+    Non-media files ride the command text as ``@file:`` refs; an empty list (a client whose files are all
+    such refs) asks the same question — does the resolved command take files — and carries none."""
+    if params.get('attachments') is None:
+        return []
+    if not registered or canonical not in _ATTACHMENT_COMMANDS:
+        raise AuthorityRefusal('invalid_params', field='attachments',
+                               detail=f'/{canonical} does not take attachments')
+    if params['attachments'] == []:
+        return []
+    from gateway.session_busy_controls import steer_attachments
+    paths, mimes = await steer_attachments(authority, params['attachments'])
+    return list(zip(paths, mimes))
 
 
 def _ask_owner(params):
@@ -502,15 +743,15 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
-    from gateway.session_history_mount import is_history_mount, read_only
-    if is_history_mount(live):
-        raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import authorize_local_source
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    with _profile_runtime_scope(home):
+        handed_off = await _handed_off_folder(authority, ref, runner_command)
+    local = await _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command, handed_off)
+    pinned = await _viewer_route_entry(authority.runner, live) if (
+        local is None and canonical in _ROUTE_ENTRY_READS) else None
     if capability != 'session:read':
         authority._require_admission_open()
+    # Checked before ``pre_command`` fires: a refused attachment runs nothing.
+    files = await _command_files(authority, params, canonical, definition is not None)
     if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)
@@ -518,7 +759,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.plugin_command_choice import viewer_choices
         with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
               viewer_choices(live, ref.session_id, _ask_owner(params))):
-            output = await _run_runner_command(authority.runner, live, name, arg, *runner_command)
+            output = await _run_runner_command(
+                authority.runner, live, name, arg, *runner_command, handed_off=None if local else handed_off)
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
@@ -533,15 +775,16 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
 
-    from gateway.platforms.base import MessageEvent
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')
-    event = MessageEvent(text=typed, source=live.source)
+    event = _command_event(live.source, typed, files)
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.
+    from gateway.session_info_reads import pinned_session_entry
     with (_profile_runtime_scope(home), _session_workspace(runner, live.source), capture() as sink,
-          _accepting(before)):
+          _accepting(before), pinned_session_entry(pinned),
+          capture_styles() if canonical in _STYLED_COMMANDS else nullcontext() as styles):
         if authority._handle(ref).execution_state != 'idle':
             output = await runner._dispatch_busy_slash_command(event, definition, live.route, live.source)
         elif canonical in _PROMPT_COMMANDS:
@@ -572,8 +815,14 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         # The client submits the turn with its own durable input id; the gateway never does.
         notice = '\n'.join(filter(None, [*sink.notices, str(output or '')]))
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
+                **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
-    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)]))}
+    asked = canonical in _ATTACHMENT_COMMANDS and (canonical != 'loop' or params.get('attachments') is not None)
+    used = {'attachments_used': sink.attachments_used} if asked else {}
+    text = '\n'.join(filter(None, [*sink.notices, _text(output)]))
+    if styles is None:
+        return {'type': 'exec', 'output': text, **used}
+    return {'type': 'exec', 'output': styles.plain(text), 'segments': styles.segments(text)}
 
 
 def _text(output):

@@ -42,7 +42,7 @@ def test_retired_platform_bundle_parent_still_grants_its_core_toolsets():
     from types import SimpleNamespace
 
     from agent.subagents.toolsets import _resolve_child_toolsets
-    from toolsets import get_toolset_names
+    from tools.toolsets import get_toolset_names
 
     parent = SimpleNamespace(enabled_toolsets=["hermes-qqbot"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web"], "leaf")

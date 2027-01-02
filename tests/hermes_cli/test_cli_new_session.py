@@ -94,29 +94,9 @@ def _make_cli(env_overrides=None, config_overrides=None, **kwargs):
     clean_env = {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""}
     if env_overrides:
         clean_env.update(env_overrides)
-    prompt_toolkit_stubs = {
-        "prompt_toolkit": MagicMock(),
-        "prompt_toolkit.history": MagicMock(),
-        "prompt_toolkit.styles": MagicMock(),
-        "prompt_toolkit.patch_stdout": MagicMock(),
-        "prompt_toolkit.application": MagicMock(),
-        "prompt_toolkit.layout": MagicMock(),
-        "prompt_toolkit.layout.processors": MagicMock(),
-        "prompt_toolkit.filters": MagicMock(),
-        "prompt_toolkit.layout.dimension": MagicMock(),
-        "prompt_toolkit.layout.menus": MagicMock(),
-        "prompt_toolkit.widgets": MagicMock(),
-        "prompt_toolkit.key_binding": MagicMock(),
-        "prompt_toolkit.completion": MagicMock(),
-        "prompt_toolkit.formatted_text": MagicMock(),
-        "prompt_toolkit.auto_suggest": MagicMock(),
-    }
-    with patch.dict(sys.modules, prompt_toolkit_stubs), patch.dict(
-        "os.environ", clean_env, clear=False
-    ):
+    with patch.dict("os.environ", clean_env, clear=False):
         import cli as _cli_mod
 
-        _cli_mod = importlib.reload(_cli_mod)
         with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), patch.dict(
             _cli_mod.__dict__, {"CLI_CONFIG": _clean_config}
         ):
@@ -549,7 +529,7 @@ def _offline_route(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
     monkeypatch.setattr(
-        "agent.native_compaction.resolve_native_compaction_capabilities",
+        "agent.compaction.modes.native.resolve_native_compaction_capabilities",
         lambda **k: {})
 
 
@@ -764,8 +744,10 @@ def test_new_session_restores_credential_only_switch(
                    "base_url": _OPENROUTER_URL},
         model="startuprelay" if alias_startup else "startup-model-x",
         **({} if alias_startup else {"provider": provider}))
-    startup = (cli.model, cli.provider, cli.base_url, cli.api_key)
-    assert startup == ("startup-model-x", provider, url, "startup-key")
+    startup = ("startup-model-x", provider, url, "startup-key")
+    # The constructor seeds no env key for a custom host: the alias key is the explicit one.
+    startup_key = cli._explicit_api_key if alias_startup else cli.api_key
+    assert (cli.model, cli.provider, cli.base_url, startup_key) == startup
     cli._handle_model_switch("/model sessionrelay --session")
     assert (cli.model, cli.provider, cli.base_url, cli.api_key) == (
         *startup[:3], "session-key")
@@ -892,6 +874,8 @@ def _make_mismatch_cli(monkeypatch, alias_url="http://127.0.0.1:9997/v1"):
         model_cfg={"default": "config-default-model", "provider": "openrouter",
                    "base_url": _OPENROUTER_URL},
         model="mismatchedrelay", provider="openrouter")
+    # A custom host gets no key from the constructor seed; the first turn resolves it.
+    assert cli._ensure_runtime_credentials()
     assert (cli.model, cli.provider, cli.requested_provider,
             cli.base_url, cli.api_key) == (
         "mismatch-model", "openrouter", "openrouter", alias_url, "sk-openrouter")
@@ -1166,6 +1150,37 @@ def test_gateway_new_session_without_launch_flags_stays_on_the_profile_default(
     cli = _roffild_cli(monkeypatch)
     cli._session_db, cli._gateway_session_open = store, True
 
+    cli._new_session_id(None)
+
+    assert not {"model", "provider", "base_url", "api_key"} & set(client.creates[-1])
+
+
+def test_gateway_new_session_follows_a_changed_default_alias(_offline_route, monkeypatch, _gateway_store):
+    """An unflagged launch on a URL-bearing ``model.default`` alias: that route is config, not a launch
+    choice, so /new leaves it to the gateway and follows a default that changed since the launch."""
+    import os
+    from pathlib import Path
+
+    from hermes_cli.cli_init_mixin import _gateway_launch
+
+    def config(default):
+        return (f"model:\n  default: {default}\n  provider: custom\n"
+                "model_aliases:\n"
+                "  oldrelay:\n    model: old-relay-model\n    provider: custom\n"
+                "    base_url: https://old-relay.example/v1\n"
+                "  newrelay:\n    model: new-relay-model\n    provider: custom\n"
+                "    base_url: https://new-relay.example/v1\n")
+
+    store, client = _gateway_store
+    cli = _make_startup_cli(monkeypatch, config_yaml=config("oldrelay"),
+                            model_cfg={"provider": "custom", "default": "oldrelay"})
+    # The first session still opens on the alias's whole route.
+    launch = _gateway_launch(cli)
+    assert (launch["model"], launch["base_url"]) == ("old-relay-model", "https://old-relay.example/v1")
+    assert cli._startup_launch_route == {}
+
+    cli._session_db, cli._gateway_session_open = store, True
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(config("newrelay"))
     cli._new_session_id(None)
 
     assert not {"model", "provider", "base_url", "api_key"} & set(client.creates[-1])

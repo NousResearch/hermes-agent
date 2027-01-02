@@ -4,6 +4,7 @@ and SessionAuthority over SQLite; the turn is a stand-in."""
 import pytest
 
 from gateway.session_results import execution_result
+from session_rules.turns import STEER_DISPLAY_KIND
 from tests.gateway import test_native_fifo_context_exhaustion as fifo
 
 _admit = fifo._admit
@@ -40,7 +41,11 @@ async def test_exhausted_request_is_not_rerun_behind_rehomed_follow_ups(native_f
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["tool", "function"], ids=["tool-result", "legacy-function"])
-async def test_compacted_tool_evidence_blocks_exhaustion_replay(native_fifo, monkeypatch, role):
+@pytest.mark.parametrize("offset,shape", [
+    (10, "plain"), (10, "anchored"), (2, "anchored"), (10, "rewritten"), (2, "rewritten"),
+    (3, "timeout"), (0, "followup"),
+])
+async def test_compacted_tool_evidence_blocks_exhaustion_replay(native_fifo, monkeypatch, role, offset, shape):
     """A stale pre-compression history_offset must not hide a completed tool from the replay guard.
 
     Compression can leave fewer messages than the original history_offset. A calendar tool may
@@ -54,14 +59,25 @@ async def test_compacted_tool_evidence_blocks_exhaustion_replay(native_fifo, mon
 
     async def turn(event, source, session_key, run_generation):
         entry = runner.session_store.lookup_by_session_key(session_key)
-        # The compressor replaced the old history. Its stale offset now exceeds the transcript.
+        # A stale offset can overshoot the transcript or land on a correction after the tool.
         result = {
-            "failed": True, "compression_exhausted": True, "history_offset": 10,
+            "failed": True, "compression_exhausted": True, "history_offset": offset,
             "messages": [
                 {"role": "user", "content": event.text},
                 {"role": role, "name": "calendar_create", "content": "appointment booked"},
             ],
         }
+        if shape == "followup":
+            result["messages"].append({"role": "user", "content": "next task"})
+            result["current_turn_user_idx"] = 2
+        elif shape != "plain":
+            result["messages"].append({"role": "user", "display_kind": STEER_DISPLAY_KIND, "content": "notify me"})
+            if shape == "anchored":
+                result["current_turn_user_idx"] = 0
+            else:
+                result["messages"][0]["content"] = "summary with rewritten request"
+            if shape == "timeout":
+                result.update(turn_exit_reason="context_compression_timeout", api_calls=1)
         execution_result.get()["result"] = result
         await runner._hmwa_compression_exhaustion_reset(
             result, "copy", entry, session_key, source, event=event,
@@ -107,11 +123,16 @@ async def test_compacted_assistant_tool_call_blocks_exhaustion_replay(native_fif
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live_waiter", [True, False], ids=["adapter-task-awaits", "relay-or-recovered"])
-async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(native_fifo, monkeypatch, live_waiter):
+@pytest.mark.parametrize("live_waiter,terminal", [
+    (True, {}), (False, {}), (True, {"queued_terminal_inbound_id": "next"}), (True, {"queued_terminal_inbound_id": None}),
+], ids=["adapter-task-awaits", "relay-or-recovered", "queued", "queued-without-id"])
+@pytest.mark.parametrize("preflight", [False, True])
+async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(
+    native_fifo, monkeypatch, live_waiter, terminal, preflight,
+):
     """The retry goes in the adapter's pending slot, which only the adapter task awaiting the native
     waiter drains after the turn. A relay or restart-recovered row has no such task: a retry parked
-    there would sit until some unrelated later turn, so it keeps the resend notice instead."""
+    there would sit until some unrelated later turn. A queued follow-up cannot use the opening event."""
     native = native_fifo
     runner, authority, adapter = native.runner, native.authority, native.adapter
     _event, admission = await _admit(native, "plan my week")
@@ -121,7 +142,11 @@ async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(
 
     async def turn(event, source, session_key, run_generation):
         entry = runner.session_store.lookup_by_session_key(session_key)
-        result = {"failed": True, "compression_exhausted": True, "messages": []}
+        result = {"failed": True, "compression_exhausted": True, "messages": [], **terminal}
+        if preflight:
+            # Compression failed before this request was appended. Only the prior turn acted.
+            result.update(turn_exit_reason="context_compression_timeout", api_calls=0, history_offset=2,
+                          messages=[{"role": "tool", "content": "old result"}, {"role": "assistant", "content": "done"}])
         execution_result.get()["result"] = result
         await runner._hmwa_compression_exhaustion_reset(result, "copy", entry, session_key, source, event=event)
         queued_after_reset.append(adapter._pending_messages.get(session_key))
@@ -130,4 +155,7 @@ async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
     await authority._drain(admission.ref)
     parked = queued_after_reset[0]
-    assert (parked is not None and parked.text == "plan my week") is live_waiter, parked
+    if live_waiter and not terminal:
+        assert parked is not None and parked.text == "plan my week"
+    else:
+        assert parked is None

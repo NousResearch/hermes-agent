@@ -9,6 +9,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
+from utils.text import sanitize_display_text
 
 _CANCELLED = -1
 
@@ -86,14 +87,19 @@ def prepare_memory_provider_dependencies(provider_name: str) -> tuple[dict, str 
     if not inputs:
         return meta, None
     pm.sync_venv(explicit=True, **inputs)
+    from hermes_cli.plugins_loader import adopt_published_dependencies
     from pm.environments import running_from_selected_environment
     from pm.paths import repo_root
+
+    # The sync may publish a new generation; move onto it now when nothing already imported changes,
+    # so the provider's SDK imports in this process (setup wizard, Desktop backend) without a restart.
+    adopt_published_dependencies()
 
     return meta, "installed" if running_from_selected_environment(repo_root()) else "restart_required"
 
 
-def _install_dependencies(provider_name: str) -> None:
-    """Render CLI preparation and external-sidecar guidance."""
+def _install_dependencies(provider_name: str) -> str | None:
+    """Render CLI preparation and external-sidecar guidance; return PM preparation status."""
     import subprocess
 
     meta, status = prepare_memory_provider_dependencies(provider_name)
@@ -113,22 +119,37 @@ def _install_dependencies(provider_name: str) -> None:
                 if install_cmd:
                     print(f"\n  ⚠ '{dep.get('name', '')}' not found. Install with:")
                     print(f"    {install_cmd}")
+    return status
 
 
 def _schema_of(provider) -> list:
     return provider.get_config_schema() if hasattr(provider, "get_config_schema") else []
 
 
+def _one_line(description: object) -> str:
+    """A manifest description as printable text on a single line."""
+    return " ".join(sanitize_display_text(str(description or "")).split())
+
+
 def _get_available_providers() -> list:
-    """Discover memory providers from plugins/memory/ as ``(name, setup_hint, provider)`` tuples."""
+    """Every provider the user can choose as ``(name, setup_hint, provider)`` tuples. One that is not
+    turned on yet is not loaded: its hint is its manifest description and its ``provider`` is None
+    (:func:`_load_chosen` loads it once chosen). One in ``plugins.disabled`` is left out."""
+    not_loaded: frozenset = frozenset()
     try:
-        from plugins.memory import discover_memory_providers, load_memory_provider
+        from plugins.memory import (
+            discover_memory_providers, load_memory_provider, memory_provider_turned_off, memory_providers_not_turned_on)
+        not_loaded = memory_providers_not_turned_on()
         raw = discover_memory_providers()
     except Exception:
         raw = []
 
     results = []
     for name, desc, available in raw:
+        if name in not_loaded:
+            if not memory_provider_turned_off(name):
+                results.append((name, _one_line(desc) or "installed plugin", None))
+            continue
         try:
             provider = load_memory_provider(name)
             if not provider:
@@ -150,8 +171,27 @@ def _get_available_providers() -> list:
     return results
 
 
+def _turned_off_providers() -> list[tuple[str, str]]:
+    """``(name, notice)`` of each installed provider ``plugins.disabled`` lists; the notice names the way back on."""
+    from plugins.memory import list_memory_provider_names, parked_provider_notice
+    return [(name, notice) for name in list_memory_provider_names() if (notice := parked_provider_notice(name))]
+
+
 def _find_provider(providers: list, provider_name: str):
     return next((p for p in providers if p[0] == provider_name), None)
+
+
+def _load_chosen(name: str, provider):
+    """The provider the user chose, loaded now if the list did not. None after saying why it cannot be
+    used, in which case the caller stops with the config unchanged."""
+    if provider is not None:
+        return provider
+    from plugins.memory import load_memory_provider
+    provider = load_memory_provider(name)
+    if provider is None:
+        print(f"\n  Memory provider '{name}' is installed but could not be loaded; `hermes logs` shows the error.")
+        print("  No changes saved.\n")
+    return provider
 
 
 def _catalog_install_hint(provider_name: str):
@@ -174,12 +214,30 @@ def _post_setup_hook(provider, config: dict) -> bool:
     return False
 
 
+def _finish_post_setup(name: str, provider, config: dict, dep_status: str | None) -> bool:
+    """Run ``post_setup`` when the provider defines one. True when the caller must stop: the wizard
+    ran, or its dependencies landed in a generation this process could not adopt, where the wizard
+    would only find its SDK missing (the next process boots into that generation)."""
+    if dep_status == "restart_required" and hasattr(provider, "post_setup"):
+        print(f"  Re-run `hermes memory setup {name}` to finish configuring {name}.\n")
+        return True
+    return _post_setup_hook(provider, config)
+
+
 def cmd_setup_provider(provider_name: str) -> None:
     """Run memory setup for a specific provider, skipping the picker."""
     from hermes_cli.config import load_config, save_config
+    from plugins.memory import parked_provider_notice
 
+    if notice := parked_provider_notice(provider_name):
+        print(f"\n  {notice}\n")
+        return
     match = _find_provider(_get_available_providers(), provider_name)
     if not match:
+        from plugins.memory import list_memory_provider_names
+        if provider_name in list_memory_provider_names():  # turned on, but the list could not load it
+            _load_chosen(provider_name, None)
+            return
         print(f"\n  Memory provider '{provider_name}' not found.")
         install = _catalog_install_hint(provider_name)
         if install:
@@ -188,11 +246,14 @@ def cmd_setup_provider(provider_name: str) -> None:
             print("  Run 'hermes memory setup' to see available providers.\n")
         return
     name, _, provider = match
+    provider = _load_chosen(name, provider)
+    if provider is None:
+        return
 
     _clear_interactive_transition()
-    _install_dependencies(name)
+    dep_status = _install_dependencies(name)
     config = load_config()
-    if _post_setup_hook(provider, config):
+    if _finish_post_setup(name, provider, config, dep_status):
         return
     # Fallback: generic schema-based setup (same as cmd_setup)
     config["memory"]["provider"] = name
@@ -255,11 +316,33 @@ def _prompt_schema_fields(name: str, schema: list, provider_config: dict, env_wr
     return True
 
 
-def cmd_setup(args) -> None:
-    """Interactive memory provider setup wizard."""
+def _save_active_provider(name: str) -> None:
+    """Persist ``memory.provider`` onto a fresh read of config.yaml.
+
+    The wizard blocks on the picker and the schema prompts; saving the snapshot read before
+    them would revert anything another writer saved meanwhile.
+    """
     from hermes_cli.config import load_config, save_config
 
+    config = load_config()
+    if not isinstance(config.get("memory"), dict):
+        config["memory"] = {}
+    config["memory"]["provider"] = name
+    save_config(config)
+
+
+def cmd_setup(args) -> None:
+    """Interactive memory provider setup wizard."""
+    from hermes_cli.config import load_config
+
     providers = _get_available_providers()
+    turned_off = [] if providers else _turned_off_providers()
+    if turned_off:
+        print("\n  No installed memory provider is turned on.")
+        for _, notice in turned_off:
+            print(f"  {notice}")
+        print()
+        return
     if not providers:
         print("\n  No memory provider plugins detected.")
         print("  Install one from the plugin catalog (e.g. `hermes plugins install honcho`; "
@@ -268,26 +351,30 @@ def cmd_setup(args) -> None:
 
     items = [(name, f"— {desc}") for name, desc, _ in providers]
     items.append(("Built-in only", "— MEMORY.md / USER.md (default)"))
-    builtin_idx = len(items) - 1
-    selected = _curses_select("Memory provider setup", items, default=builtin_idx, cancel_returns=_CANCELLED)
+    # Start on the active provider so Enter keeps it; "Built-in only" when none is set.
+    memory_cfg = load_config().get("memory")
+    current_provider = (memory_cfg.get("provider") if isinstance(memory_cfg, dict) else "") or ""
+    default_idx = next((i for i, (pname, _, _) in enumerate(providers) if pname == current_provider),
+                       len(items) - 1)
+    selected = _curses_select("Memory provider setup", items, default=default_idx, cancel_returns=_CANCELLED)
     if selected == _CANCELLED:
         _print_cancelled_setup()
         return
 
-    config = load_config()
-    if not isinstance(config.get("memory"), dict):
-        config["memory"] = {}
     if selected >= len(providers):
-        config["memory"]["provider"] = ""
-        save_config(config)
+        _save_active_provider("")
         print("\n  ✓ Memory provider: built-in only")
         print("  Saved to config.yaml\n")
         return
 
     name, _, provider = providers[selected]
+    provider = _load_chosen(name, provider)
+    if provider is None:
+        return
     _clear_interactive_transition()
-    _install_dependencies(name)
-    if _post_setup_hook(provider, config):
+    dep_status = _install_dependencies(name)
+    config = load_config()
+    if _finish_post_setup(name, provider, config, dep_status):
         return
 
     provider_config = config["memory"].get(name, {})
@@ -298,9 +385,7 @@ def cmd_setup(args) -> None:
     if schema and not _prompt_schema_fields(name, schema, provider_config, env_writes):
         return
 
-    # Write activation key to config.yaml
-    config["memory"]["provider"] = name
-    save_config(config)
+    _save_active_provider(name)
 
     if provider_config and hasattr(provider, "save_config"):
         try:
@@ -363,6 +448,20 @@ def _mark(enabled) -> str:
     return "enabled ✓" if enabled else "disabled ✗"
 
 
+def _print_installed_providers(providers: list, selected: str) -> None:
+    """The ``Installed plugins`` list. A turned-off one shows its notice, unless it is the selected one,
+    whose notice the status already printed."""
+    turned_off = _turned_off_providers()
+    if providers or turned_off:
+        print("\n  Installed plugins:")
+    for name, desc, _ in providers:
+        print(f"    • {name}  ({desc}){' ← active' if name == selected else ''}")
+    for name, notice in turned_off:
+        print(f"    • {name}  (turned off)")
+        if name != selected:
+            print(f"      {notice}")
+
+
 def cmd_status(args) -> None:
     """Show current memory provider config."""
     from hermes_cli.config import load_config
@@ -373,7 +472,7 @@ def cmd_status(args) -> None:
 
     # Memory tool enablement for the CLI platform via the canonical resolver, respecting the
     # check_fn gate when both stores are disabled.
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
     from tools.memory_tool import check_memory_requirements
     cli_tools = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
     memory_tool_enabled = ("memory" in cli_tools) and check_memory_requirements()
@@ -439,11 +538,7 @@ def cmd_status(args) -> None:
             else:
                 print(f"  Install the '{provider_name}' memory plugin to ~/.hermes/plugins/")
 
-    if providers:
-        print("\n  Installed plugins:")
-        for pname, desc, _ in providers:
-            active = " ← active" if pname == provider_name else ""
-            print(f"    • {pname}  ({desc}){active}")
+    _print_installed_providers(providers, provider_name)
     print()
 
 

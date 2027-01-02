@@ -109,4 +109,21 @@ describe('createKeepAwakeController: the offer after a sleep mid-turn', () => {
     ctl.setMode('while-working')
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ mode: 'while-working', offered: true })
   })
+
+  it('writes nothing when a window that loads reports the saved mode again', () => {
+    const { configPath, ctl } = controller({ mode: 'off', offered: true })
+    ctl.setMode('while-working')
+
+    const write = vi.spyOn(fs, 'writeFileSync')
+
+    for (let windows = 0; windows < 3; windows += 1) {
+      ctl.setMode('while-working')
+    }
+
+    expect(write).toHaveBeenCalledTimes(0)
+    ctl.setMode('off')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).mode).toBe('off')
+    write.mockRestore()
+  })
 })

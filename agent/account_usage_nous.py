@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent.i18n_styles import styled
 from agent.usage_gauges import BP_FULL
 
 if TYPE_CHECKING:
@@ -198,7 +199,7 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False):
     import contextvars
     from functools import partial
     from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
 
     context = contextvars.copy_context()
     pool = DaemonThreadPoolExecutor(max_workers=1)
@@ -291,9 +292,15 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
     if not _nous_logged_in():
         return [], False, None
     try:
+        from hermes_cli.nous_account import nous_portal_topup_url
         account = _fetch_portal_account(timeout, stored_token_only=not nous_route)
         snapshot = apply_header_gauge(build_nous_credits_snapshot(account, cta=nous_route), credits_state)
-        return render_account_usage_lines(snapshot, markdown=markdown), bool(snapshot and snapshot.usage_window), account
+        lines = render_account_usage_lines(snapshot, markdown=markdown)
+        if markdown:
+            # Styled here, not in the snapshot, which others keep.
+            url = nous_portal_topup_url(account)
+            lines = [f"Top up: {styled(url, 'link')}" if line == f"Top up: {url}" else line for line in lines]
+        return lines, bool(snapshot and snapshot.usage_window), account
     except Exception:
         # Fail-open; breadcrumb so a dead /usage credits block is diagnosable.
         logger.debug("credits ▸ /usage portal fetch/render failed (fail-open)", exc_info=True)
@@ -326,7 +333,7 @@ def nous_usage_lines(*, nous_route: bool, markdown: bool = False, credits_state:
     lines = nous_credits_lines(markdown=markdown, credits_state=credits_state, nous_route=nous_route)
     if nous_route or not lines:
         return lines
-    return [f"**{NOUS_OTHER_ROUTE_HEADING}**" if markdown else NOUS_OTHER_ROUTE_HEADING, *lines]
+    return [styled(NOUS_OTHER_ROUTE_HEADING, "strong") if markdown else NOUS_OTHER_ROUTE_HEADING, *lines]
 
 
 def nous_usage_view(*, nous_route: bool, credits_state: Any = None) -> tuple[list[str], Any]:

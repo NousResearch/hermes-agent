@@ -1,0 +1,26 @@
+name: en-ja-relay
+repo: https://github.com/Taro-Hayashi/hermes-en-ja-relay
+sha: dd1fb9491594cae2001eed38dc1f78ec570d4f45
+title: EN-JA Relay
+description: "Keep main model reasoning, tool calling, and assistant conversation history in English while translating only finished final replies into Japanese (or another configured target language) via a user-configured OpenAI-compatible endpoint, preserving fenced code blocks. Includes split prompts for the main model and translator, plus Desktop and Web Dashboard settings pages with a translation test and activity log viewer. Disclosure — rewrites every outgoing main-model request: by default replaces your profile's SOUL.md text in the system prompt with the plugin's main prompt (or a default Hermes identity) and adds an English-only output rule, and swaps earlier assistant replies in the same session back to their stored English originals; holds streaming output and sends each finished reply (fenced code blocks masked, or the full reply if placeholders are lost) to the translator_url/chat/completions endpoint you configure (http or https), delivering the original English reply unchanged when no translator is set and with a one-line failure note when translation fails or times out; stores English originals and translated-text hashes per session in <HERMES_HOME>/plugin-data/en-ja-relay/history_map.sqlite3 (capped at 5,000 rows), prompt override files under plugin-data/en-ja-relay/, and redacted previews in <HERMES_HOME>/logs/en-ja-relay.jsonl; the settings page saves the optional translator API key to the profile's .env through Hermes and the translation test sends it to the URL you enter; no telemetry, no third-party calls unless you configure one, and no self-update."
+maintainer: Taro-Hayashi
+tier: community
+category: general
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/Taro-Hayashi/hermes-en-ja-relay/blob/dd1fb9491594cae2001eed38dc1f78ec570d4f45/README.md
+version: "0.3.2"
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Taro-Hayashi/hermes-en-ja-relay/dd1fb9491594cae2001eed38dc1f78ec570d4f45/img/before-after.png
+  - https://raw.githubusercontent.com/Taro-Hayashi/hermes-en-ja-relay/dd1fb9491594cae2001eed38dc1f78ec570d4f45/img/ui-agent-plugins.jpg
+  - https://raw.githubusercontent.com/Taro-Hayashi/hermes-en-ja-relay/dd1fb9491594cae2001eed38dc1f78ec570d4f45/img/ui-plugin-settings-entry.jpg
+  - https://raw.githubusercontent.com/Taro-Hayashi/hermes-en-ja-relay/dd1fb9491594cae2001eed38dc1f78ec570d4f45/img/settings-ui.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - transform_llm_output
+  provides_middleware:
+    - llm_request
+  requires_env: []

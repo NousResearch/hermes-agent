@@ -299,3 +299,118 @@ class TestRekeyProfileState:
         assert db.get_meta(LEGACY_PREFIX + "local-a") is None
         assert local_receipt(db, "local-b") == bystander
         assert counts["local_policy_receipts"] == 1
+
+    def test_rebinds_local_credential_reference_to_the_moved_home(self, db, store):
+        """#143333: in the renamed profile's own store, a frozen credential reference naming the departed
+        home follows the move (a retry rewrites nothing); one naming another home stays as stored."""
+        from gateway.session_policy_credentials import PREFIX
+
+        home, new = store.scope.profile_dir, store.scope.name
+        old_home = str(home.with_name("oldname"))
+        ref = {"home": old_home, "profile": old_home, "session": "local-a", "bound": [], "entries": []}
+        for sid, owner in (("local-a", old_home), ("local-b", "/elsewhere")):
+            receipt = _session_receipt("oldname", sid, "local")
+            receipt["policy"] = {"config_secret_ref": PREFIX + json.dumps(dict(ref, home=owner, profile=owner))}
+            db.set_meta(POLICY_PREFIX + sid, json.dumps(receipt))
+
+        assert _rekey(store, "oldname", new)["local_policy_receipts"] == 2
+        refs = {sid: json.loads(json.loads(db.get_meta(POLICY_PREFIX + sid))["policy"]["config_secret_ref"][len(PREFIX):])
+                for sid in ("local-a", "local-b")}
+        assert refs["local-a"] == dict(ref, home=str(home), profile=str(home))
+        assert refs["local-b"]["home"] == refs["local-b"]["profile"] == "/elsewhere"
+        assert _rekey(store, "oldname", new)["local_policy_receipts"] == 0
+
+    def test_live_migrate_refreshes_loaded_local_policies(self, tmp_path, monkeypatch):
+        """Repairing an already-served profile updates LocalSessionAdapter.policies in memory."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from gateway.config import Platform
+        from gateway.run_profile_reconcile import migrate_profile_identity_verb
+        from gateway.session_policy import restore_policy
+        from gateway.session_policy_credentials import PREFIX
+        from persistence.sqlite import SQLiteBackend
+        from persistence_assembly import profile_scope
+
+        root = tmp_path / "hermes"
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        new_name = "newname"
+        new_home = root / "profiles" / new_name
+        new_home.mkdir(parents=True)
+        old_home = str(root / "profiles" / "oldname")
+        scope = profile_scope(home=new_home)
+        be = SQLiteBackend({scope.hermes_home_key: new_home / "state.db"})
+        try:
+            pstore = be.open(scope)
+            old_ref = PREFIX + json.dumps(
+                {"home": old_home, "profile": old_home, "session": "local-a", "bound": [], "entries": []}
+            )
+            receipt = _session_receipt("oldname", "local-a", "local", principal_id="human", request_id="r1")
+            receipt["policy"] = {
+                "source": "cli", "platform": "cli", "cwd": str(new_home), "model": "m",
+                "toolsets": [], "config_json": "{}", "request_json": "{}",
+                "terminal_json": json.dumps({"TERMINAL_CWD": str(new_home)}),
+                "config_secret_ref": old_ref,
+            }
+            pstore.holder().set_meta(POLICY_PREFIX + "local-a", json.dumps(receipt))
+            stale = restore_policy(receipt["policy"])
+            adapter = SimpleNamespace(policies={"local-a": stale})
+            runner = SimpleNamespace(
+                session_store=SimpleNamespace(_routing_persistence=None, _routing_home=root,
+                                              rekey_profile_routing=lambda o, n: 0),
+                _profile_adapters={new_name: {Platform.LOCAL: adapter}},
+                adapters={},
+            )
+            authority = SimpleNamespace(runner=runner)
+            runner.session_authorities = SimpleNamespace(
+                for_home=lambda d: authority if Path(d) == new_home else None,
+                profile_name=lambda a: new_name if a is authority else None,
+            )
+            res = migrate_profile_identity_verb(runner)({"old": "oldname", "new": new_name})
+            assert res["ok"] is True
+            refreshed = adapter.policies["local-a"]
+            assert refreshed != stale
+            assert json.loads(refreshed.config_secret_ref[len(PREFIX):])["home"] == str(new_home)
+
+            # Concurrent settings edit holding mutation_lock on the live loop must not be overwritten.
+            import asyncio, threading
+            from gateway.run_profile_reconcile import _refresh_live_local_policies
+            loop = asyncio.new_event_loop()
+            loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+            loop_thread.start()
+            try:
+                waiting = threading.Event()
+
+                class _SignalingLock(asyncio.Lock):
+                    async def acquire(self):
+                        if self.locked():
+                            waiting.set()
+                        return await super().acquire()
+
+                lock = asyncio.run_coroutine_threadsafe(asyncio.sleep(0, result=_SignalingLock()), loop).result(timeout=2)
+                asyncio.run_coroutine_threadsafe(lock.acquire(), loop).result(timeout=2)
+                authority.sessions = {"local-a": SimpleNamespace(mutation_lock=lock)}
+                runner._loop = loop
+
+                done = threading.Event()
+                worker = threading.Thread(
+                    target=lambda: (_refresh_live_local_policies(runner, new_home, pstore), done.set()),
+                    daemon=True,
+                )
+                worker.start()
+                assert waiting.wait(5.0)  # worker deterministically reached live.mutation_lock
+                assert not done.is_set()
+                raw_meta = pstore.holder().get_meta(POLICY_PREFIX + "local-a")
+                assert raw_meta is not None
+                edited = json.loads(raw_meta)
+                edited["policy"]["model"] = "newer-model"
+                pstore.holder().set_meta(POLICY_PREFIX + "local-a", json.dumps(edited))
+                adapter.policies["local-a"] = restore_policy(edited["policy"])
+                loop.call_soon_threadsafe(lock.release)
+                assert done.wait(5.0)
+                assert adapter.policies["local-a"].model == "newer-model"
+            finally:
+                loop.call_soon_threadsafe(loop.stop)
+                loop_thread.join(timeout=5.0)
+                loop.close()
+        finally:
+            be.close()

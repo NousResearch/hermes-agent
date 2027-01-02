@@ -4,8 +4,8 @@ agent assuming background processes and unsynced files survived."""
 
 import json
 
-from tools.environments import docker as docker_env
-from tools.environments.local import LocalEnvironment
+from terminal_backends import docker as docker_env
+from terminal_backends.local import LocalEnvironment
 from tools.terminal_tool_result import finalize_foreground_result
 
 

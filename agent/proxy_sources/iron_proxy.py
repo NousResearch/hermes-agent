@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from hermes_cli._subprocess_compat import pid_exists_stdlib
 from utils import atomic_json_write, atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -616,19 +617,8 @@ def _pid_alive(pid: int) -> bool:
     """True iff ``pid`` is alive AND an iron-proxy process.  PID-reuse defense, in priority order: nonce in
     /proc/<pid>/environ, argv[0] basename in /proc/<pid>/cmdline, ``ps -o comm=`` basename (a loose
     ``"iron-proxy" in cmdline`` would hit ``tail iron-proxy.log``)."""
-    if pid <= 0:
+    if pid <= 0 or not pid_exists_stdlib(pid):
         return False
-    try:
-        # psutil when available: os.kill(pid, 0) on Windows is a HARD kill (bpo-14484).
-        import psutil  # type: ignore
-        if not psutil.pid_exists(pid):
-            return False
-    except ImportError:
-        if platform.system() != "Windows":
-            try:
-                os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch
-            except (ProcessLookupError, PermissionError, OSError):
-                return False
     # Strong proof: nonce from this process's start_proxy and/or the on-disk sibling file.
     nonce_candidates = [n for n in dict.fromkeys((_proxy_nonce, _read_persisted_nonce())) if n]
     if nonce_candidates:

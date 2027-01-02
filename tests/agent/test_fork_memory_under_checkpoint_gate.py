@@ -98,7 +98,7 @@ def test_fork_stays_provider_less_when_gate_is_off(site):
 
 
 def test_checkpoint_required_from_config_reads_the_armed_key():
-    from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+    from agent.compaction.persistence.store import checkpoint_required_from_config
 
     def _with(cfg):
         with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
@@ -150,8 +150,8 @@ def _build_agent_with_recording_provider(seen, builtin_memory=False, **extra):
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.memory.load_memory_provider", return_value=_RecordingProvider(seen)),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent

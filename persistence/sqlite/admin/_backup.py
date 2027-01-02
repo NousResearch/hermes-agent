@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import sqlite3
-import sys
 import tempfile
 import threading
 import time
@@ -16,10 +15,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from persistence.sqlite._state.holders import read_only_db_uri
+from persistence.sqlite._state.holders import foreign_state_db_holders, read_only_db_uri
 from hermes_cli.sqlite_safe_read import connect_tracked, read_header_bytes_preopen
 
-from .._backend import translated
+from .._backend import _store_error, translated
+from ..authority.state_compat import read_state_compat_facts
 
 from . import _recovery
 from ._base import AdminFile
@@ -219,7 +219,8 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
             # One step: SQLite restarts a multi-step backup whenever another connection writes the
             # source, and a WAL reader never blocks a writer however long the copy takes.
             # Run off the main thread so a SIGTERM is serviced during the copy (_OffThreadCopy).
-            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, backup_conn, _check_backup_progress))
+            wal_dst = backup_conn
+            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, wal_dst, _check_backup_progress))
             copier.run()
         else:
             _stepped_rollback_journal_copy(conn, backup_conn, _check_backup_progress)
@@ -265,6 +266,25 @@ def _query_ro_sqlite(path: Path, fn):
         return None, exc
     finally:
         _close_quietly(conn)
+
+
+@contextmanager
+def _file_read_errors():
+    """The contract's errors for a read of any file; unlike ``translated()``, a disk-full error here says nothing about
+    the current root's disk, so its emergency reserve stays."""
+    try:
+        yield
+    except sqlite3.Error as exc:
+        raise _store_error(exc) from exc
+
+
+def _read_only_file(path: Path, timeout_s: float) -> closing[sqlite3.Connection]:
+    """One tracked ``mode=ro`` connection to *path* that waits at most ``timeout_s`` for a lock, closed on exit."""
+    try:
+        uri = read_only_db_uri(path)
+    except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; later versions fail the open instead
+        raise sqlite3.OperationalError(f"unable to open database file: {exc}") from exc
+    return closing(connect_tracked(uri, uri=True, timeout=timeout_s, tracking_path=path, connect_fn=sqlite3.connect))
 
 
 def _probe_verdict(exc: BaseException) -> Optional[bool]:
@@ -369,52 +389,6 @@ def verify_sqlite_integrity(
     return _done("header check passed", valid=True, size=size)
 
 
-def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:
-    """PIDs of OTHER processes holding *db_path* or its WAL/SHM open.
-
-    Linux-only ``/proc/<pid>/fd`` scan (no psutil dependency), preserving the
-    kernel's ``(deleted)`` suffix so an already-unlinked sidecar generation
-    (the split-brain fingerprint) still counts as held. Returns
-    ``None`` when the scan is unavailable (non-Linux, or /proc unreadable);
-    callers must treat ``None`` as "unknown", not as "no holders".
-    """
-    if not sys.platform.startswith("linux"):
-        return None
-
-    def _canonical(path: str) -> str:
-        return os.path.normcase(
-            os.path.abspath(path.removesuffix(" (deleted)"))
-        )
-
-    canonical_db = _canonical(os.fspath(db_path))
-    watched = {canonical_db, canonical_db + "-wal", canonical_db + "-shm"}
-    pids: list[int] = []
-    try:
-        own_pid = os.getpid()
-        for pid_str in os.listdir("/proc"):
-            if not pid_str.isdigit():
-                continue
-            pid = int(pid_str)
-            if pid == own_pid:
-                continue
-            fd_dir = f"/proc/{pid}/fd"
-            try:
-                fds = os.listdir(fd_dir)
-            except OSError:
-                continue
-            for fd in fds:
-                try:
-                    target = os.readlink(f"{fd_dir}/{fd}")
-                except OSError:
-                    continue
-                if _canonical(target) in watched:
-                    pids.append(pid)
-                    break
-    except OSError:
-        return None
-    return pids
-
-
 def _restore_epoch(path: Path) -> int:
     if not path.exists():
         return 0
@@ -500,7 +474,14 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
+    widest_mode = 0o700  # of the restored file: a new one is owner-only, an existing one keeps its group bits
     try:
+        if dst.exists():
+            widest_mode = dst.stat().st_mode & 0o770
+        else:
+            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
+            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         if before_publish is None:
             try:
@@ -519,9 +500,10 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
         finally:
             src_conn.close()
         dst_conn.close()
-        # Restore original file permissions from the snapshot
+        # Restore original file permissions from the snapshot, never wider than the live file's: snapshots
+        # written by older releases are 0644 and would open up a live 0600 database.
         try:
-            mode = src.stat().st_mode
+            mode = src.stat().st_mode & widest_mode
             dst.chmod(mode)
         except OSError as exc:
             # The data is restored; only the snapshot's file mode could not be carried over.
@@ -541,7 +523,7 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
                 dst_conn.close()
             except sqlite3.Error as close_exc:
                 logger.debug("Closing %s before the fallback restore failed: %s", dst, close_exc)
-        return _replace_db_file(src, dst, before_publish)
+        return _replace_db_file(src, dst, before_publish, widest_mode)
 
 
 class _PrePublishFailed(Exception):
@@ -575,7 +557,7 @@ def _backup_with_writers_held_off(src_conn: sqlite3.Connection, dst_conn: sqlite
     src_conn.backup(dst_conn, pages=1, progress=_progress)
 
 
-def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]]) -> bool:
+def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]], widest_mode: int) -> bool:
     """The unlink+move fallback of ``_restore_db_pages``; ``False`` (logged) when refused or failed."""
     from hermes_cli.sqlite_safe_read import (
         LiveConnectionError,
@@ -587,7 +569,9 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
     target = Path(os.path.realpath(dst))
     tmp = target.parent / f".{target.name}.snap_restore"
     try:
-        holders = _foreign_db_holder_pids(target)
+        # A scan that cannot finish reports a (-1, reason) holder, so an
+        # unknown answer refuses here the same as a live holder does.
+        holders = foreign_state_db_holders(target)
         if holders:
             # Replacing the inode under a live holder is the split-brain
             # corruption class: the holder keeps writing through a
@@ -596,8 +580,9 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
             # backup-API path above is the live-safe route; if it failed,
             # fail closed rather than corrupt.
             logger.error(
-                "Refusing unlink+move restore of %s: process(es) %s still "
-                "hold the database or its WAL open. Stop them and retry.",
+                "Refusing unlink+move restore of %s: other processes hold "
+                "the database or its WAL open, or the holder scan could not "
+                "rule them out (%s). Stop them and retry.",
                 dst, holders,
             )
             return False
@@ -625,7 +610,7 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
                 logger.error("Refusing unlink+move restore of %s: the staged copy did not verify (%s)",
                              dst, staged["message"])
                 return False
-            tmp.chmod(src.stat().st_mode)
+            tmp.chmod(src.stat().st_mode & widest_mode)
             if before_publish is not None:
                 try:
                     before_publish()
@@ -683,19 +668,26 @@ class BackupAdmin(AdminFile):
         try:
             if not _safe_copy_db(source, staged):
                 raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
-            connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
-            try:
-                result = connection.execute("PRAGMA quick_check").fetchall()
-                if result != [("ok",)]:
-                    raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
-            finally:
-                connection.close()
             size = staged.stat().st_size
+            if size > DEFAULT_INTEGRITY_CHECK_MAX_BYTES:
+                verdict = verify_sqlite_integrity(staged, run_pragma=False, max_bytes=DEFAULT_INTEGRITY_CHECK_MAX_BYTES)
+                if verdict["valid"] is not True:
+                    raise RuntimeError(f"SQLite snapshot integrity check failed: {verdict['message']}")
+            else:
+                connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
+                try:
+                    result = connection.execute("PRAGMA quick_check").fetchall()
+                    if result != [("ok",)]:
+                        raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
+                finally:
+                    connection.close()
             os.replace(staged, destination)
         finally:
             staged.unlink(missing_ok=True)
-            # A copy stopped mid-write leaves the staging copy's rollback journal behind too.
-            Path(f"{staged}-journal").unlink(missing_ok=True)
+            # A copy stopped mid-write leaves the staging copy's rollback journal behind too, and the
+            # read-only probe of a WAL-mode copy leaves its -wal/-shm.
+            for sidecar in ("-journal", "-wal", "-shm"):
+                Path(f"{staged}{sidecar}").unlink(missing_ok=True)
         for old in sorted(home.glob(f"{prefix}*.bak"), reverse=True)[2:]:
             try:
                 old.unlink()
@@ -788,6 +780,33 @@ class BackupAdmin(AdminFile):
         unreadable file raises the store error."""
         with translated(), closing(sqlite3.connect(read_only_db_uri(path), uri=True)) as conn:  # health: allow HX015 -- quick-snapshot copy, never the live store
             return conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_admissions'").fetchone() is not None
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The first ``schema_version`` row of the file at ``path`` on one ``mode=ro`` connection waiting at most
+        ``timeout_s`` for a lock; None for no row or a value that is not an integer, the store error otherwise."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        return row[0] if row and isinstance(row[0], int) else None
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The ``type='table'`` names in the ``sqlite_master`` of the file at ``path`` on one ``mode=ro`` connection
+        waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Read ``declared``, ``schema_version``, ``writer_raw`` and ``runtime_epoch`` from ``path`` on one
+        ``mode=ro`` snapshot transaction waiting at most ``timeout_s`` for a lock; never creates or migrates it."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return read_state_compat_facts(conn)
+            finally:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
 
     @staticmethod
     def recover_transcripts(

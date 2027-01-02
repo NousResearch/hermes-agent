@@ -1,3 +1,13 @@
+import { PROFILE_ID_ARG_RE } from '@hermes/shared/profile-id'
+
+import {
+  clearAgentStarters,
+  hydrateAgentStarters,
+  moveAgentStarters,
+  startersWriteRevision
+} from '@/store/agent-starters'
+import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
+import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
   ProfileDesktopOverlay,
@@ -6,13 +16,21 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { locateSupportFor } from './locate-sessions'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
+  const target = scope === undefined ? {} : capabilityScoped(scope)
+  const noteLocateSupport = locateSupportFor(target.connectionId)
+
   return hermesApi<ProfilesResponse>({
-    ...(scope === undefined ? {} : capabilityScoped(scope)),
+    ...target,
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  }).then(response => {
+    noteLocateSupport(response?.locate_sessions === true)
+
+    return response
   })
 }
 
@@ -32,8 +50,320 @@ export function getConnectionServedProfiles(connectionId: string): Promise<{ gat
 // seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
 export const PROFILE_CREATE_TIMEOUT_MS = 300_000
 
-export function createProfile(body: ProfileCreatePayload): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
+export interface AgentStarter {
+  label: string
+  prompt: string
+}
+
+export interface CatalogProfile {
+  display_name?: string
+  id: string
+  name: string
+  /** Why the catalog removed this agent. Its listing is gone, so the copy describes itself. */
+  recalled?: string
+  /** Whether a routine is still paused because of that. */
+  recalled_paused?: boolean
+  description?: string
+  starters?: AgentStarter[]
+  tier?: AgentCatalogRow['tier']
+  version?: string
+}
+
+export interface AgentConnectorDecl {
+  slug: string
+  name?: string
+  description?: string
+  required?: boolean
+}
+
+export interface AgentPluginDecl {
+  name: string
+  ref?: string
+  description?: string
+  required?: boolean
+}
+
+export interface AgentMcpServerDecl {
+  name: string
+  description?: string
+  required?: boolean
+  url?: string | null
+  command?: string | null
+  args?: string[]
+  /** Whether the copy has it on, or a new copy would. Absent or null when the backend does not say. */
+  enabled?: boolean | null
+  /** Names, with a `${NAME}` reference or, for an installed copy, a masked value. */
+  headers?: Record<string, string>
+  env?: Record<string, string>
+}
+
+export interface AgentEnvDecl {
+  name: string
+  description?: string
+  required?: boolean
+}
+
+export interface AgentPlaybookDecl {
+  name: string
+  title?: string
+  description?: string
+}
+
+export interface AgentRoutineDecl {
+  id: string
+  name: string
+  schedule: string
+  description?: string
+  deliver?: string
+}
+
+/** The same discovery rows are published in the docs feed and returned by newer backends. */
+export interface AgentCatalogRow {
+  name: string
+  title: string
+  description: string
+  instructions?: string
+  job?: string
+  notMyJob?: string
+  connectors?: AgentConnectorDecl[]
+  plugins?: AgentPluginDecl[]
+  skills?: AgentPlaybookDecl[]
+  mcpServers?: AgentMcpServerDecl[]
+  envRequires?: AgentEnvDecl[]
+  playbooks?: AgentPlaybookDecl[]
+  routines?: AgentRoutineDecl[]
+  tier: 'official' | 'verified' | 'community'
+  category: string
+  maintainer: string
+  repo?: string
+  sha?: string
+  shaShort?: string
+  subdir?: string
+  bundled?: boolean
+  version?: string
+  /** Format of the listing, when it is not 1. The hosted feed spells it `manifestVersion`. */
+  manifestVersion?: number
+  manifest_version?: number
+  requiresHermes?: string
+  docsUrl?: string
+  image?: string
+  avatarPath?: string
+  toolsets: string[]
+  starters?: AgentStarter[]
+  tags?: string[]
+  featured?: number
+}
+
+/** The selected model's key, when a new agent does not get it by itself and it can be copied. `name` is its
+ *  variable, or null for a key written in the config. Never the key. */
+export interface CatalogModelKey {
+  name: string | null
+}
+
+export function getCatalogProfiles(scope: ProfileScope, options?: { includeEntries?: boolean }) {
+  const scoped = capabilityScoped(scope)
+  const connectionId = scoped.connectionId ?? $apiRequestScope.get().connectionId
+  const sinceRevision = startersWriteRevision()
+  const path =
+    options?.includeEntries === false ? '/api/profiles/catalog?include_entries=false' : '/api/profiles/catalog'
+  return hermesApi<{ installed: CatalogProfile[]; entries?: AgentCatalogRow[]; model_key?: CatalogModelKey | null }>({
+    ...scoped,
+    path,
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  }).then(response => {
+    hydrateAgentStarters(connectionId, response?.installed, { sinceRevision })
+    return response
+  })
+}
+
+export interface CatalogRelease {
+  expected_version?: string
+  expected_sha?: string
+}
+
+export interface CatalogAddOptions extends CatalogRelease {
+  /** Only on the user's choice for this one Add. Older gateways refuse the field. */
+  use_model_key?: true
+}
+
+export function installCatalogProfile(body: CatalogProfile & CatalogAddOptions, scope: ProfileScope) {
+  return hermesApi<{ name: string; warnings: string[] }>({
+    ...capabilityScoped(scope),
+    path: '/api/profiles/catalog',
+    method: 'POST',
+    body,
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
+  })
+}
+
+export type CatalogAttempt = 'done' | 'declined' | 'failed' | 'uncertain' | 'restart_required'
+
+/** A backend assessment, never an installation instruction from the listing. */
+export interface CatalogPluginReport {
+  profile: string
+  name: string
+  ref: string
+  required: boolean
+  status: string
+  action?: string | null
+  attempt?: CatalogAttempt | null
+  catalog_ref: string
+  identifier: string
+  title?: string
+  description?: string
+  known_issues?: string[]
+  requires_env?: string[]
+  missing_env?: string[]
+  pending_capabilities?: string[]
+  pending_capability_descriptions?: Record<string, string>
+  installed_ref?: string
+  plugin_key?: string
+  has_desktop?: boolean | null
+  installed: boolean
+  enabled: boolean
+  ready: boolean
+  removed_reason?: string
+}
+
+/** An MCP row also says what its server runs, connects to and is sent. Older backends leave that out. */
+export interface CatalogRequirement extends AgentMcpServerDecl {
+  kind: 'env' | 'connector' | 'mcp'
+  name: string
+  title: string
+  description: string
+  required: boolean
+  status: 'ready' | 'needs_setup' | 'unknown'
+  missing_env: string[]
+}
+
+type RoutineText = Partial<Record<'prompt' | 'schedule' | 'delivery' | 'skills', string>>
+
+/** A routine the update changes or pauses. before and after hold only what differs; files are the changed
+ *  files it uses. */
+export interface CatalogRoutineChange {
+  id: string
+  name: string
+  active: boolean
+  pauses: boolean
+  can_keep: boolean
+  before: RoutineText
+  after: RoutineText
+  files: string[]
+}
+
+export interface CatalogUpdate {
+  installed_version: string
+  version: string
+  token: string
+  changes: string[]
+  preserved: string[]
+  conflicts: string[]
+  retired: string[]
+  removed_dependencies: string[]
+  active_routines: string[]
+  /** Older backends send none of these three. */
+  required_env?: string[]
+  routines?: CatalogRoutineChange[]
+  source_change?: { old: string; new: string } | null
+  can_apply: boolean
+  plugins: CatalogPluginReport[]
+}
+
+export interface CatalogSetup {
+  id: string
+  name: string | null
+  version: string
+  plugins: CatalogPluginReport[]
+  requirements: CatalogRequirement[]
+  /** The toolsets this copy, or a new copy on this machine, really gets. Older backends omit it. */
+  toolsets?: string[]
+  update: CatalogUpdate | null
+  /** Why the next release is held back: only a newer Hermes can apply it. */
+  update_error?: string
+}
+
+interface CatalogRoute {
+  connectionId: string
+  profile: string
+}
+
+function catalogScope({ connectionId, profile }: CatalogRoute, installed = true) {
+  if (
+    !connectionId.trim() ||
+    connectionId.trim() !== connectionId ||
+    !PROFILE_ID_ARG_RE.test(profile) ||
+    (installed && profile === 'default')
+  ) {
+    throw new Error('Invalid agent route')
+  }
+  return capabilityScoped({ connectionId, profile })
+}
+
+/** The profile routing tag and the body/query copy name must never disagree. */
+/** A first check can take well over ten seconds: it may have to download the package. */
+const SETUP_CHECK_TIMEOUT_MS = 60_000
+
+export function getCatalogSetup(id: string, route: CatalogRoute, installed: boolean) {
+  const params = new URLSearchParams({ id })
+  if (installed) {
+    params.set('name', route.profile)
+  }
+  return hermesApi<CatalogSetup>({
+    ...catalogScope(route, installed),
+    path: `/api/profiles/catalog/setup?${params}`,
+    timeoutMs: SETUP_CHECK_TIMEOUT_MS
+  })
+}
+
+export function checkCatalogPlugin(
+  route: CatalogRoute,
+  check: { id: string; plugin: string; ref: string; expected_token?: string } & (
+    | { phase: 'prepare' }
+    | { phase: 'verify'; outcome: CatalogAttempt }
+    | { phase: 'approve'; capabilities: string[]; installed_ref: string }
+  )
+) {
+  return hermesApi<{ plugin: CatalogPluginReport }>({
+    ...catalogScope(route),
+    path: '/api/profiles/catalog/setup',
+    method: 'POST',
+    body: { ...check, name: route.profile },
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
+  })
+}
+
+export interface CatalogUpdateChoices {
+  /** Ids of changed routines to leave running. The others are paused. */
+  keepRunning: readonly string[]
+  acceptSource: boolean
+}
+
+export function updateCatalogProfile(
+  route: CatalogRoute,
+  id: string,
+  expectedToken: string,
+  { keepRunning, acceptSource }: CatalogUpdateChoices
+) {
+  // Older backends refuse fields they do not know, so send a choice only when there is one.
+  const choices = {
+    ...(keepRunning.length ? { keep_running: keepRunning } : {}),
+    ...(acceptSource ? { accept_source: true } : {})
+  }
+  return hermesApi<{ name: string; version: string; warnings: string[] }>({
+    ...catalogScope(route),
+    path: '/api/profiles/catalog/update',
+    method: 'POST',
+    body: { id, name: route.profile, expected_token: expectedToken, ...choices },
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
+  })
+}
+
+export function createProfile(
+  body: ProfileCreatePayload,
+  scope?: ProfileScope
+): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
   return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
+    ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     method: 'POST',
     body,
@@ -50,36 +380,69 @@ function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; prof
   return capabilityScoped(scope)
 }
 
-export function renameProfile(
+/** The agent *name* on the machine *scope* reaches, as "Execution on this computer" keys it. */
+function deviceAgent(name: string, scope?: ProfileScope) {
+  return {
+    connectionId: profileOwnerScoped(scope).connectionId ?? $apiRequestScope.get().connectionId,
+    profile: name
+  }
+}
+
+const PROFILE_RENAME_TIMEOUT_MS = 90_000
+
+export async function renameProfile(
   name: string,
   newName: string,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
-  return hermesApi<{ name: string; ok: boolean; path: string }>({
+  const owner = deviceAgent(name, scope)
+  const transfer = transferOwner(owner)
+  const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
-    body: { new_name: newName }
+    body: { new_name: newName },
+    // The gateway may wait a minute for the agent to come to rest; giving up earlier would bring the old name back.
+    timeoutMs: PROFILE_RENAME_TIMEOUT_MS
   })
+
+  if (renamed.ok) {
+    const nextName = renamed.name || newName
+    moveAgentStarters(owner.connectionId, name, nextName)
+    updateTransferOwner(transfer, nextName)
+    await forgetUserDeviceAgent(owner, nextName)
+  }
+
+  return renamed
 }
 
-export function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
+export async function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
   const normalized = name.trim()
   const scopedProfile = scope && typeof scope === 'object' ? scope.profile?.trim() : undefined
 
   if (!normalized) {
-    return Promise.reject(new Error('Profile name required'))
+    throw new Error('Profile name required')
   }
 
   if (normalized.toLowerCase() === 'default' || scopedProfile?.toLowerCase() === 'default') {
-    return Promise.reject(new Error('The default profile cannot be deleted.'))
+    throw new Error('The default profile cannot be deleted.')
   }
 
-  return hermesApi<{ ok: boolean; path: string }>({
+  const owner = deviceAgent(normalized, scope)
+  const transfer = transferOwner(owner)
+  const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
     method: 'DELETE'
   })
+
+  if (deleted.ok) {
+    clearAgentStarters(owner.connectionId, normalized)
+    updateTransferOwner(transfer)
+    await forgetUserDeviceAgent(owner)
+  }
+
+  return deleted
 }
 
 export function getProfileSoul(name: string, scope?: ProfileScope): Promise<ProfileSoul> {
@@ -104,19 +467,13 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
-/** Export a profile to a shareable .tar.gz on the backend's filesystem.
- *  `extraFiles` stages extra root-level files (desktop.json — the appearance/
- *  interface overlay) into the archive alongside the profile's own artifacts. */
-export function exportProfileArchive(
-  name: string,
-  opts: { extraFiles?: Record<string, string>; output?: string } = {}
-): Promise<{ archive: string; ok: boolean }> {
-  return hermesApi<{ archive: string; ok: boolean }>({
-    path: `/api/profiles/${encodeURIComponent(name)}/export`,
-    method: 'POST',
-    body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
-  })
+export interface ProfileImportResult {
+  desktop: null | ProfileDesktopOverlay
+  /** config.yaml settings the import did not keep; absent on an older backend. */
+  left_out?: string[]
+  name: string
+  ok: boolean
+  path: string
 }
 
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
@@ -125,11 +482,11 @@ export function exportProfileArchive(
 export function importProfileArchive(
   archive: string,
   name?: string
-): Promise<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }> {
-  return hermesApi<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }>({
+): Promise<ProfileImportResult> {
+  return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
 }

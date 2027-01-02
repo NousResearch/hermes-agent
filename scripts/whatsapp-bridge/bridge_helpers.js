@@ -23,20 +23,54 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
-function unwrapMessageEnvelopes(content) {
-  let cur = content;
-  // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel
-  // until an inner message is reached so nested quotes resolve too.
-  for (let i = 0; i < 8 && cur; i++) {
-    const next =
-      cur.ephemeralMessage?.message ??
-      cur.viewOnceMessage?.message ??
-      cur.viewOnceMessageV2?.message ??
-      cur.documentWithCaptionMessage?.message;
-    if (next === undefined) break;
-    cur = next;
+// Wrappers around an ordinary message, outermost first when one message carries several.
+// View-once voice notes (viewOnceMessageV2Extension) are left out on purpose: peeling one saves
+// a recording meant to disappear.
+const MESSAGE_WRAPPERS = [
+  'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage',
+  'associatedChildMessage', 'groupMentionedMessage', 'botInvokeMessage', 'questionMessage',
+  'lottieStickerMessage', 'pollCreationMessageV4',
+];
+
+// messageAssociation types whose child someone sent: album items, HD and HEVC copies, motion photos.
+// The others (an event's cover, a poll's picture, a sticker's note) only belong to another message.
+const SENT_CHILD_ASSOCIATIONS = new Set([1, 5, 10, 12, 19]);
+
+const associationType = (layer) => layer?.messageContextInfo?.messageAssociation?.associationType;
+
+// The message and every layer inside its wrappers, outermost first. They nest; a decoded
+// wrapper with nothing inside holds null and stays as it came.
+function messageLayers(content) {
+  const layers = [content];
+  for (let i = 0; i < 8; i++) {
+    const outer = layers.at(-1);
+    const wrapper = MESSAGE_WRAPPERS.find((key) => outer?.[key]?.message);
+    if (!wrapper) break;
+    const inner = outer[wrapper].message;
+    if (wrapper === 'associatedChildMessage') {
+      const type = [...layers, inner].map(associationType).find(Boolean);
+      if (type && !SENT_CHILD_ASSOCIATIONS.has(type)) break;
+    }
+    layers.push(inner);
   }
-  return cur;
+  return layers;
+}
+
+function unwrapMessageEnvelopes(content) {
+  return messageLayers(content).at(-1);
+}
+
+// messageAssociation types whose child is a better copy of the parent's own photo or video:
+// HD_VIDEO_DUAL_UPLOAD, HD_IMAGE_DUAL_UPLOAD, HEVC_VIDEO_DUAL_UPLOAD.
+const SAME_MEDIA_ASSOCIATIONS = new Set([5, 10, 19]);
+
+/** Id of the message this one is only a higher-quality copy of, or null. */
+export function duplicateMediaParentId(msg) {
+  for (const layer of messageLayers(msg?.message)) {
+    const association = layer?.messageContextInfo?.messageAssociation;
+    if (SAME_MEDIA_ASSOCIATIONS.has(association?.associationType)) return association.parentMessageKey?.id || null;
+  }
+  return null;
 }
 
 export function getMessageContent(msg) {
@@ -267,7 +301,8 @@ function textFromQuotedMessage(quotedMessage) {
   if (content.documentMessage?.fileName) return `[Document: ${content.documentMessage.fileName}]`;
   if (content.locationMessage) return formatLocationText(content.locationMessage, false);
   if (content.contactMessage) return formatContactText(content.contactMessage);
-  if (content.pollCreationMessage) return formatPollText(content.pollCreationMessage);
+  const pollKey = pollCreationKey(content);
+  if (pollKey) return formatPollText(content[pollKey]);
   return '';
 }
 
@@ -278,6 +313,7 @@ function mediaExtForMime(mime, fallback) {
     'image/png': '.png',
     'image/webp': '.webp',
     'image/gif': '.gif',
+    'application/was': '.was', // animated (Lottie) sticker: a zip, not a picture
     'video/mp4': '.mp4',
     'video/quicktime': '.mov',
     'video/x-matroska': '.mkv',
@@ -336,6 +372,10 @@ function formatReactionText(reaction) {
   return `[Reaction: ${emoji}${target ? ` to ${target}` : ''}]`;
 }
 
+function pollCreationKey(content) {
+  return Object.keys(content).find(key => /^pollCreationMessage(V\d+)?$/.test(key) && content[key]);
+}
+
 function pollOptions(poll) {
   return (poll.options || [])
     .map(option => option.optionName || option.name)
@@ -378,6 +418,7 @@ export async function extractBridgeEvent({
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
+  const pollKey = pollCreationKey(messageContent);
   const mentionedIds = Array.from(new Set((contextInfo?.mentionedJid || []).map(normalizeWhatsAppId).filter(Boolean)));
   const quotedMessageId = contextInfo?.stanzaId || null;
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
@@ -430,7 +471,9 @@ export async function extractBridgeEvent({
   const saveMedia = async ({ mediaMessage, dir, prefix, fallbackExt, fileName: name, type }) => {
     if (!downloadMedia) return;
     try {
-      const buf = await downloadMedia(msg);
+      // Only the media the event describes: Baileys peels fewer wrappers than we do and finds
+      // no media in the rest.
+      const buf = await downloadMedia({ key: msg.key, message: { [nativeType]: mediaMessage } });
       const ext = mediaExtForMime(mediaMessage?.mimetype, fallbackExt);
       const writer = writeMediaFile || defaultWriteMediaFile;
       const saved = await writer({ buffer: buf, dir, prefix, ext, fileName: name });
@@ -463,8 +506,9 @@ export async function extractBridgeEvent({
     nativeType = 'imageMessage';
     mime = item.mimetype || 'image/jpeg';
     await saveMedia({ mediaMessage: item, dir: cacheDirs.image, prefix: 'img', fallbackExt: '.jpg', type: 'image' });
-  } else if (messageContent.videoMessage) {
-    const item = messageContent.videoMessage;
+  } else if (messageContent.videoMessage || messageContent.ptvMessage) {
+    // ptvMessage: a round video note, the same VideoMessage under another key.
+    const item = messageContent.videoMessage || messageContent.ptvMessage;
     body = item.caption || '';
     hasMedia = true;
     mediaType = item.gifPlayback ? 'gif' : 'video';
@@ -534,10 +578,10 @@ export async function extractBridgeEvent({
       remoteJid: normalizeWhatsAppId(messageContent.reactionMessage.key?.remoteJid || ''),
       participant: normalizeWhatsAppId(messageContent.reactionMessage.key?.participant || ''),
     };
-  } else if (messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3) {
-    const item = messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3;
+  } else if (pollKey) {
+    const item = messageContent[pollKey];
     mediaType = 'poll';
-    nativeType = messageContent.pollCreationMessage ? 'pollCreationMessage' : messageContent.pollCreationMessageV2 ? 'pollCreationMessageV2' : 'pollCreationMessageV3';
+    nativeType = pollKey;
     body = formatPollText(item);
     nativeMetadata.poll = {
       question: item.name || item.title || '',
@@ -584,6 +628,7 @@ export async function extractBridgeEvent({
     quotedMediaUrls,
     quotedMediaType,
     hasQuotedMessage,
+    isForwarded: !!contextInfo?.isForwarded,
     botIds,
     readReceiptKey: {
       remoteJid: msg.key.remoteJid || chatId,
@@ -647,6 +692,15 @@ export function deliveryStatusEvent({ key, update, receipt, isOwnSend }) {
   const error = status === 'error' ? update?.messageStubParameters?.[0] : undefined;
   if (error) event.error = String(error);
   return event;
+}
+
+// True only for Ogg whose first page carries the Opus identification header: an Ogg
+// container (or a .ogg/.opus name) can hold Vorbis or FLAC, which WhatsApp cannot play as
+// a voice note even when labelled codecs=opus.
+export function isOggOpus(buffer) {
+  if (!buffer || buffer.length < 28 || buffer.toString('latin1', 0, 4) !== 'OggS') return false;
+  const payloadStart = 27 + buffer[26];
+  return buffer.toString('latin1', payloadStart, payloadStart + 8) === 'OpusHead';
 }
 
 export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, fileName }) {
@@ -746,6 +800,79 @@ export function compareWaVersions(a, b) {
   return 0;
 }
 
+// Pair-only closes a reconnect can fix: QR expired (408), network drop (428),
+// restart after the scan (515), upstream briefly down (502, 503, 504). Any other
+// close (405 refused build, 403, 411, 500 ...) repeats on every retry, so pairing
+// must stop with the code instead of looping with no QR.
+const PAIR_RETRYABLE_CLOSES = new Set([408, 428, 502, 503, 504, 515]);
+
+/** Error text for a pair-only close no reconnect can fix, or null when a reconnect may. */
+export function pairCloseFailure(reason, message = '') {
+  if (PAIR_RETRYABLE_CLOSES.has(reason)) return null;
+  const detail = `${reason ?? 'no status'} ${message || ''}`.replace(/\s+/g, ' ').trim();
+  return `WhatsApp closed the connection before linking (${detail}). `
+    + 'Run pairing again; if it repeats, run `hermes update` (WhatsApp may have refused this WhatsApp Web version).';
+}
+
+const WA_VERSION_KEY = 'whatsapp.web_version';
+// The login encoder writes each part as uint32: a larger number wraps on the wire.
+const WA_VERSION_PART_MAX = 2 ** 32 - 1;
+
+/**
+ * The operator's WhatsApp Web version pin (config.yaml `whatsapp.web_version`, handed over as
+ * WHATSAPP_WEB_VERSION): `[major, minor, revision]`, or null when unset. A malformed value throws
+ * with the fix in its text: connecting with a guessed version would only loop on 405.
+ */
+export function parseWaVersionOverride(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(text) || text.split('.').some(part => Number(part) > WA_VERSION_PART_MAX)) {
+    throw new Error(`${WA_VERSION_KEY} must be three dot-separated numbers such as 2.3000.1023456789; `
+      + `got "${text}". Fix it, or remove it to use automatic version resolution.`);
+  }
+  return text.split('.').map(Number);
+}
+
+/**
+ * `{ version, source }` for the next connect: the pin when one is set (it skips the lookups, so it
+ * keeps working while every version host is down), else the lookup's answer, else `fallback` (the
+ * build bundled with Baileys, the one WhatsApp is most likely to refuse). `source` says which, and
+ * whether a lookup answer is fresh or the last one seen while every source is failing.
+ */
+export function createVersionSelector({ override = null, fetchers = [], fallback = null, ...resolverOptions }) {
+  let lookup = 'none';
+  const resolve = createVersionResolver(fetchers, { ...resolverOptions, onResult: kind => { lookup = kind; } });
+  return async function selectVersion() {
+    if (override) return { version: override, source: `${WA_VERSION_KEY} in config.yaml` };
+    const version = await resolve();
+    if (version) {
+      return { version, source: lookup === 'cached' ? 'last automatic lookup; version sources unreachable' : 'automatic lookup' };
+    }
+    return { version: fallback, source: 'Baileys built-in default; version sources unreachable' };
+  };
+}
+
+/**
+ * Reconnect delay after a close, plus whether to name the remedy. A 405 (WhatsApp refused the
+ * WhatsApp Web build) repeats on every immediate retry, so consecutive 405s back off exponentially
+ * up to `maxMs` instead of reconnecting every 3s forever; any other close or an open connection
+ * resets the streak. A 405 is never a logout: the session stays on disk.
+ */
+export function createCloseBackoff({ baseMs = 3000, maxMs = 300000, hintAfter = 3 } = {}) {
+  let refused = 0;
+  return {
+    onOpen() { refused = 0; },
+    onClose(reason) {
+      if (reason !== 405) {
+        refused = 0;
+        return { delayMs: reason === 515 ? 1000 : baseMs, refused, hint: false };
+      }
+      refused += 1;
+      return { delayMs: Math.min(baseMs * 2 ** (refused - 1), maxMs), refused, hint: refused >= hintAfter };
+    },
+  };
+}
+
 /**
  * Version resolution guard. Asks every source at once and connects with the
  * newest build any of them reports.
@@ -768,6 +895,7 @@ export function compareWaVersions(a, b) {
 export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
+  onResult = () => {}, // 'fresh' | 'cached' | 'none': where this call's answer came from
 } = {}) {
   const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
@@ -802,6 +930,7 @@ export function createVersionResolver(fetchVersionFns, {
 
     if (answers.length === 0) {
       log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      onResult(cachedVersion ? 'cached' : 'none');
       return cachedVersion;
     }
 
@@ -812,6 +941,7 @@ export function createVersionResolver(fetchVersionFns, {
       }
       cachedVersion = newest;
     }
+    onResult('fresh');
     return cachedVersion;
   };
 }

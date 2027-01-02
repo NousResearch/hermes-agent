@@ -6,7 +6,7 @@ session (top page + auto-attached OOPIF / worker targets), pending dialogs + fra
 tree exposed via a thread-safe snapshot. Not in the tool schema — output reaches the
 agent via ``browser_dialog``. Dialog capture and frame tracking
 are mixins (``browser_supervisor_dialogs`` / ``browser_supervisor_frames``).
-Design spec: ``website/docs/developer-guide/browser-supervisor.md``.
+Design spec: ``apps/docs/content/en/developer-guide/browser-supervisor.md``.
 """
 
 from __future__ import annotations
@@ -17,14 +17,17 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from browser import session_cdp
+from browser.session_cdp import _LoopUnavailable, _redact_cdp_error_text, _schedule
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
-from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from browser.supervisor_frames import FrameAttacher, FrameInfo, FrameTrackingMixin
+from hermes_constants import hermes_home_key
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -41,31 +44,17 @@ logger = logging.getLogger(__name__)
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
 
 
-def _redact_cdp_error_text(exc: object) -> str:
-    """Redact CDP endpoint credentials from an exception's (or URL's) string form.
-    ``websockets`` bakes the raw URL (``?token=`` / ``user:pass@``) into its exception
-    messages, so every egress point turning one into log/re-raise text MUST route through
-    here; falls back to a fixed sentinel if redaction itself raises (err toward masking)."""
+def _touch_activity(task_id: str) -> None:
+    """Refresh the idle reaper's clock while a browser TOOL holds ``task_id``'s supervisor. A standalone
+    ``browser.cdp_url`` supervisor has no session record, so this is the only activity mark keeping the
+    reaper from stopping it mid-turn. Never call it from a background sweep: those read the registry
+    every 30 s and would reset the clock of a session nobody uses."""
     try:
-        from agent.redact import redact_cdp_url
-
-        return redact_cdp_url(str(exc))
-    except Exception:
-        return "<error redacted>"
-
-
-class _LoopUnavailable(RuntimeError):
-    """The supervisor loop refused new work (closed / shutting down)."""
-
-
-def _schedule(coro, loop, *, timeout: float):
-    """Run ``coro`` on the supervisor loop from a sync caller and wait for its result."""
-    from agent.async_utils import safe_schedule_threadsafe
-
-    fut = safe_schedule_threadsafe(coro, loop)
-    if fut is None:
-        raise _LoopUnavailable("Browser supervisor loop unavailable")
-    return fut.result(timeout=timeout)
+        # health: allow PLC0415 -- browser.session_lifecycle imports this module; the mark is call-time only
+        from browser import session_lifecycle
+        session_lifecycle.update_session_activity(task_id)
+    except Exception:  # health: allow BLE001 -- an activity mark must never break a browser call
+        logger.debug("CDP supervisor: activity mark for %s failed", task_id)
 
 
 def _fail(error: str, *, code: str = "") -> dict[str, Any]:
@@ -130,12 +119,25 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
+        # Page session id → the page target it was attached on: an event names the session it came
+        # from, so a frame (and its children) is attributed to its own page, never to the initial tab.
+        self._page_sessions: dict[str, str] = {}
+        # Targets an owner probe is temporarily attached to: their attach/detach events must not
+        # rewrite the frames we already track (``attach_frame``'s nested-OOPIF walk).
+        self._probing_targets: dict[str, int] = {}  # ref-counted: concurrent probes share one target
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
         self._documents: dict[str, int] = {}
         # The tab the task's browser_exec daemon last drove (``set_driven_target``); ``focus_page`` prefers it.
         self._driven_target_id: Optional[str] = None
+        # The same tab as recorded by browser_exec only: a targeted ``browser_cdp`` may widen
+        # ``_driven_target_id`` to an unrelated page it inspected, but ``focus_page`` keeps returning to
+        # the tab browser_exec drives whenever it is one of the candidate pages.
+        self._exec_target_id: Optional[str] = None
+        # True once browser_exec (or a targeted ``browser_cdp``) recorded the tab this task drives; an
+        # on-demand attach for a dialog/frame probe alone must not count as a page of this task's own.
+        self._has_driven_page = False
         # Dialog auto-dismiss watchdog handles (per dialog id) + id generator.
         self._dialog_watchdogs: dict[str, asyncio.TimerHandle] = {}
         self._dialog_seq = 0
@@ -354,21 +356,42 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             return _fail(f"Input.insertText failed: {response['error']}")
         return {"ok": True}
 
-    def set_driven_target(self, target_id: Optional[str]) -> None:
-        """Record the CDP target the task's browser_exec session drives (None: unknown)."""
+    @property
+    def has_driven_page(self) -> bool:
+        """Whether this task recorded the tab it drives (``set_driven_target``): a supervisor attached on
+        demand only for a dialog/frame probe never did, so it must not count as the task's own page."""
         with self._state_lock:
-            self._driven_target_id = target_id
+            return self._has_driven_page
 
-    def focus_page(self, origin: str, *, accept: Optional[str] = None, timeout: float = 10.0) -> dict[str, Any]:
+    def set_driven_target(self, target_id: Optional[str], *, by_exec: bool = True) -> None:
+        """Record the CDP target the task's browser_exec session drives (None: unknown), mark the task as
+        owning a driven page, and mark it active: this is browser_exec COMPLETING, so its idle clock
+        restarts here, not at launch. A targeted ``browser_cdp`` call records what it inspected with
+        ``by_exec=False``: that page is still the task's, but it must never displace the tab browser_exec
+        keeps returning to."""
+        with self._state_lock:
+            if by_exec:
+                self._driven_target_id = target_id
+                self._exec_target_id = target_id
+            else:
+                self._driven_target_id = target_id
+            self._has_driven_page = True
+        _touch_activity(self.task_id)
+
+    def focus_page(self, origin: str | tuple[str, ...], *, accept: Optional[str] = None,
+                   timeout: float = 10.0) -> dict[str, Any]:
         """Re-attach the supervisor's page session to an open page target on ``origin``
-        (``scheme://host[:port]``). The initial attach picks the FIRST page target, but tools
-        that open their own tabs (browser_exec) put the login form somewhere else. With
-        ``accept`` (a JS expression) the first same-origin tab where it evaluates truthy wins,
-        so a login and a checkout tab on one site resolve to the right one. When the tab browser_exec
-        drives (``set_driven_target``) is on ``origin`` it is the only candidate, probe or not: on a shared
-        CDP browser the first same-origin tab can be another session's or a stale one. Returns
+        (``scheme://host[:port]``, or a tuple of them for an item saved for several sites). The
+        initial attach picks the FIRST page target, but tools that open their own tabs (browser_exec)
+        put the login form somewhere else. With ``accept`` (a JS expression) the first matching tab
+        where it evaluates truthy wins, so a login and a checkout tab on one site resolve to the right
+        one. When the tab browser_exec drives (``set_driven_target``) is on one of the origins it is the
+        only candidate, probe or not: on a shared CDP browser another matching tab can be another
+        session's or a stale one, and that holds across all the origins at once (a tab on the first
+        saved site never outranks the driven tab on the second). Returns
         ``{"ok": True, "url", "session_id"}`` (the session it attached, for the caller to pin) or
         ``{"ok": False, "error"}``; on failure the previous session stays."""
+        wanted = (origin,) if isinstance(origin, str) else tuple(origin)
         loop = self._loop
         if loop is None or not loop.is_running():
             return _fail("supervisor loop is not running")
@@ -376,8 +399,15 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         async def _attach(target_id: str) -> str:
             attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
             sid = attach["result"]["sessionId"]
-            await self._enable_page_domains(sid, timeout=timeout)
-            await self._install_dialog_bridge(sid)
+            # Record the page BEFORE enabling domains: setAutoAttach then reports the tab's
+            # pre-existing OOPIFs on this session, and their events must find their page.
+            self._page_sessions[sid] = target_id
+            try:
+                await self._enable_page_domains(sid, timeout=timeout)
+                await self._install_dialog_bridge(sid)
+            except BaseException:
+                self._page_sessions.pop(sid, None)
+                raise
             return sid
 
         async def _focus() -> dict[str, Any]:
@@ -389,12 +419,16 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 try:
                     # origin="" = any http(s) page (used to FIND the login tab before its origin is known)
                     if t.get("type") == "page" and url.startswith(("http://", "https://")) \
-                            and (not origin or normalize_origin(url) == origin):
+                            and ("" in wanted or normalize_origin(url) in wanted):
                         candidates.append((t["targetId"], url))
                 except Exception:
                     continue
             with self._state_lock:
                 driven = self._driven_target_id
+                # browser_cdp inspecting an unrelated page widened ``driven``; the tab browser_exec
+                # drives still wins whenever it is one of the candidate pages.
+                if any(tid == self._exec_target_id for tid, _ in candidates):
+                    driven = self._exec_target_id
             probe = accept
             if own := [c for c in candidates if c[0] == driven]:
                 # Focus our own tab even before its form renders (the fill then finds no field) rather
@@ -406,17 +440,44 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
                                              session_id=sid, timeout=timeout)
                     if not probed.get("result", {}).get("result", {}).get("value"):
+                        self._page_sessions.pop(sid, None)
                         await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
                         continue
                 with self._state_lock:
                     self._page_session_id = sid
                 return {"ok": True, "url": url, "session_id": sid}
-            return _fail(f"no open page on {origin or 'any site'}" + (" with the expected form" if accept and candidates else ""))
+            return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
         try:
             return _schedule(_focus(), loop, timeout=timeout + 1)
         except Exception as exc:
             return _err(exc)
+
+    def _reset_page_session(self) -> None:
+        """Forget the per-connection page session and invalidate every cached frame's session id: the
+        socket they were attached on is gone. Frame metadata (parent, origin, url, name) stays, so
+        ``frame_tree.children`` survives the reconnect and routing re-attaches on demand."""
+        self._page_session_id = None
+        self._page_sessions.clear()
+        self._probing_targets.clear()
+        with self._state_lock:
+            for fid, info in self._frames.items():
+                self._frames[fid] = replace(info, cdp_session_id=None)
+
+    def _hold_probe(self, target_id: str) -> None:
+        """Ref-count a probe attach: concurrent probes on one target must never clear each other's
+        guard early (``_on_target_attached`` skips targets held here)."""
+        self._probing_targets[target_id] = self._probing_targets.get(target_id, 0) + 1
+
+    def _release_probe(self, target_id: str) -> None:
+        if (count := self._probing_targets.get(target_id, 0) - 1) > 0:
+            self._probing_targets[target_id] = count
+        else:
+            self._probing_targets.pop(target_id, None)
+
+    def attach_frame(self, frame_id: str, *, timeout: float = 10.0) -> Optional[dict[str, Any]]:
+        """Attach the target holding ``frame_id``: any open tab, incl. a nested OOPIF (``FrameAttacher``)."""
+        return FrameAttacher(self).attach_frame(frame_id, timeout=timeout)
 
     # ── Supervisor loop internals ────────────────────────────────────────────
 
@@ -498,10 +559,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
             reader_task = asyncio.create_task(self._read_loop(), name="cdp-reader")
             try:
-                # Reset the per-connection page session id; ``_pending_dialogs`` / ``_frames``
-                # are deliberately kept — they reconcile as fresh events arrive (worst case a
-                # stale dialog entry is rejected with "no dialog is showing", logged only).
-                self._page_session_id = None
+                # Reset the per-connection state. ``_pending_dialogs`` are deliberately kept — they
+                # reconcile as fresh events arrive (worst case a stale dialog entry is rejected with
+                # "no dialog is showing", logged only). Cached frames keep their metadata but lose the
+                # dead socket's session id, so their routing re-attaches on demand.
+                self._reset_page_session()
                 await self._attach_initial_page()
                 self._set_active(True)
                 last_success_at = time.time()
@@ -549,6 +611,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
+        self._page_sessions[sid] = page_target["targetId"]
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 
@@ -609,15 +672,96 @@ class _SupervisorRegistry:
         self._lock = threading.Lock()
         self._by_task: dict[str, CDPSupervisor] = {}
         self._home_by_task: dict[str, str] = {}  # profile home that started it (``stop_home``)
+        # Tasks whose socket was closed on idle while KEEPING the tab they drove:
+        # task_id → (home, cdp_url, driven_target_id, exec_target_id). Bounded: a stale selection is not
+        # worth an unbounded map (a later ``get_or_start`` on the same endpoint restores it, others drop it).
+        self._idle_tabs: dict[str, tuple[str, str, Optional[str], Optional[str]]] = {}
 
-    def get(self, task_id: str) -> Optional[CDPSupervisor]:
+    def get(self, task_id: str, *, touch: bool = False) -> Optional[CDPSupervisor]:
+        """The running supervisor for ``task_id``, read-only by default: the janitor's sweeps
+        (``cleanup_inactive_sessions`` → ``_sweep_shared_browser_tabs`` → ``_supervisor_driven_target``),
+        ``defer_browser_cleanup`` and shutdown all read it every 30 s, so refreshing the idle clock here
+        would keep an unused session alive forever. Only a browser tool actually using it passes
+        ``touch=True``."""
         with self._lock:
-            return self._by_task.get(task_id)
+            supervisor = self._by_task.get(task_id)
+        if supervisor is not None and touch:
+            _touch_activity(task_id)
+        return supervisor
 
     def _pop(self, task_id: str) -> Optional[CDPSupervisor]:
         with self._lock:
             self._home_by_task.pop(task_id, None)
             return self._by_task.pop(task_id, None)
+
+    def has_idle_tab(self, task_id: str) -> bool:
+        """Fast, no-I/O answer to "did this task keep a tab across an idle close?": the per-turn
+        ``defer_browser_cleanup`` may not block. It says nothing about that browser still being alive —
+        ``has_live_idle_tab`` is the verified answer a page-choosing call wants."""
+        with self._lock:
+            saved = self._idle_tabs.get(task_id)
+        return saved is not None and saved[0] == hermes_home_key()
+
+    def has_live_idle_tab(self, task_id: str) -> bool:
+        """Whether a saved idle selection still names a LIVE page of the CURRENT CDP override: the external
+        browser may have closed, the override may have changed or been removed, and the tab itself may be
+        gone. None of those can become valid again, so a stale selection is discarded and reported as no
+        page. Does I/O: only page-choosing callers (browser_vault's preview default), never the per-turn
+        deferral."""
+        with self._lock:
+            saved = self._idle_tabs.get(task_id)
+        if saved is None or saved[0] != hermes_home_key():
+            return False
+        raw = session_cdp.get_cdp_override_raw()
+        if not raw:
+            return self._drop_idle_tab(task_id, saved)
+        try:
+            # A slow /json/version probe is not a changed endpoint: raise instead of falling back to the raw
+            # value below, which would read as another browser and drop the tab the user is looking at.
+            if session_cdp.resolve_cdp_override(raw, raise_on_timeout=True) != saved[1]:
+                return self._drop_idle_tab(task_id, saved)
+            infos = session_cdp._run_async(session_cdp._cdp_call(
+                saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
+        except TimeoutError:  # incl. asyncio.TimeoutError, and BEFORE OSError: TimeoutError subclasses it
+            # A slow browser is not a closed one: dropping the selection would erase the user's tab AND
+            # silently send the next fill to the Desktop preview. Keep it; the retry finds the tab.
+            logger.debug("idle-tab probe timed out for task=%s", task_id)
+            return True
+        except Exception as exc:  # health: allow BLE001 -- a closed browser means no page; never raise into a tool call
+            logger.debug("idle-tab probe failed for task=%s: %s", task_id, type(exc).__name__)
+            return self._drop_idle_tab(task_id, saved)
+        pages = {t.get("targetId") for t in infos if t.get("type") == "page"}
+        wanted = {tid for tid in saved[2:4] if tid}
+        if not pages or (wanted and not wanted & pages):
+            return self._drop_idle_tab(task_id, saved)
+        return True
+
+    def _drop_idle_tab(self, task_id: str, saved: tuple[str, str, Optional[str], Optional[str]]) -> bool:
+        """Forget a selection that can never become valid again, unless it was replaced meanwhile."""
+        with self._lock:
+            if self._idle_tabs.get(task_id) == saved:
+                del self._idle_tabs[task_id]
+        return False
+
+    def retire_idle_tab(self, task_id: str) -> bool:
+        """Stop ``task_id``'s supervisor on idle WITHOUT losing the tab it drove: its selection is kept in
+        ``_idle_tabs`` (``get_or_start`` restores it on the same endpoint) and the socket closes. Returns
+        ``False`` when the supervisor drove no page (nothing worth keeping) or is not ours to retire, so
+        the janitor falls back to a full session cleanup."""
+        with self._lock:
+            supervisor = self._by_task.get(task_id)
+            if not isinstance(supervisor, CDPSupervisor) or not supervisor.has_driven_page:
+                return False
+            home = self._home_by_task.pop(task_id, None)
+            if not home:
+                return False
+            self._idle_tabs[task_id] = (home, supervisor.cdp_url,
+                                        supervisor._driven_target_id, supervisor._exec_target_id)
+            while len(self._idle_tabs) > 128:  # FIFO: drop the oldest selection
+                self._idle_tabs.pop(next(iter(self._idle_tabs)), None)
+            del self._by_task[task_id]
+        supervisor.stop()
+        return True
 
     def capture(self, task_id: str, *, timeout: float = 10.0) -> CapturedCDP:
         """Public CDP seam for trusted in-process plugins: a handle pinned to this task's
@@ -630,7 +774,7 @@ class _SupervisorRegistry:
                      dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0) -> CDPSupervisor:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
         different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
-        from hermes_constants import hermes_home_key
+        _touch_activity(task_id)  # a browser tool just attached/used it: keep the reaper off it
         home = hermes_home_key()
         with self._lock:
             existing = self._by_task.get(task_id)
@@ -652,12 +796,18 @@ class _SupervisorRegistry:
             if already is not None and already.cdp_url == cdp_url:
                 supervisor.stop()
                 return already
+            saved = self._idle_tabs.pop(task_id, None)  # its idle selection, if this is the same browser
+            if saved is not None and saved[:2] == (home, cdp_url):
+                supervisor._driven_target_id, supervisor._exec_target_id = saved[2], saved[3]
+                supervisor._has_driven_page = True
             self._by_task[task_id] = supervisor
             self._home_by_task[task_id] = home
         return supervisor
 
     def stop(self, task_id: str) -> None:
         supervisor = self._pop(task_id)
+        with self._lock:
+            self._idle_tabs.pop(task_id, None)  # an explicit stop drops the kept selection too
         if supervisor is not None:
             supervisor.stop()
 
@@ -665,15 +815,17 @@ class _SupervisorRegistry:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""
         with self._lock:
             tasks = [task for task, home in self._home_by_task.items() if home == home_key]
+            self._idle_tabs = {task: saved for task, saved in self._idle_tabs.items() if saved[0] != home_key}
         for task_id in tasks:
             self.stop(task_id)
 
     def stop_all(self) -> None:
-        """Stop every running supervisor. For shutdown / test teardown."""
+        """Stop every supervisor and drop every kept selection. For shutdown / test teardown."""
         with self._lock:
             items = list(self._by_task.values())
             self._by_task.clear()
             self._home_by_task.clear()
+            self._idle_tabs.clear()
         for supervisor in items:
             supervisor.stop()
 

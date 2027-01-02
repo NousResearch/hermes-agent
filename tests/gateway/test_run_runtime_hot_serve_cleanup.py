@@ -11,7 +11,7 @@ import pytest
 
 from gateway import run_runtime
 from gateway.session_authority import LiveSession
-from tools.bot_live_delivery import _locked, _write
+from bots.live_delivery import _locked, _write
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -58,6 +58,7 @@ async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypat
         sessions={"s": live},
         waiters={},
         native_waiters=set(),
+        admission_raw={},
         hosted_room_service=None,
     )
 

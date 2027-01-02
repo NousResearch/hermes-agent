@@ -1,8 +1,9 @@
 """Home-channel warning before a served profile's Nous Portal sign-in runs out (#135518).
 
-The Portal's device-code grant dies a fixed time after a human approved it, whatever the hourly
-token refreshes do, so a headless gateway reports itself healthy right up to the refused refresh
-that takes it down. ``hermes auth status nous`` now knows the deadline
+A Portal whose device-code grant dies a fixed time after a human approved it, whatever the hourly
+token refreshes do, lets a headless gateway report itself healthy right up to the refused refresh
+that takes it down. A Portal that reports a sliding horizon keeps a refreshing gateway out of the
+window, so this only fires for a sign-in that really is about to die. ``hermes auth status nous`` now knows the deadline
 (``hermes_cli.auth_nous._apply_nous_grant_expiry``); this module tells the operator through the
 profile's home channels, once a day inside the warning window, while ``/login`` still works.
 """
@@ -98,7 +99,9 @@ def due_notices(runner: Any) -> list[GrantNotice]:
                 status = _expiring_status()
                 if status is None:
                     continue
-                grant = status["grant_obtained_at"]
+                # The grant's identity for the once-a-day marker: its approval time, else (a sign-in
+                # from before that was recorded) the deadline's day, which a re-login moves.
+                grant = status.get("grant_obtained_at") or f"expires:{status['grant_expires_at'][:10]}"
                 notices.append(GrantNotice(None if name == primary else name, home, grant, day, _message(status),
                                            _delivered_today(home, grant, day)))
         except Exception:  # health: allow BLE001 -- one profile's unreadable auth store must not stop the others

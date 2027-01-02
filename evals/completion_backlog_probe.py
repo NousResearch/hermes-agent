@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 def probe(surface, scenario, directory):
     from cli import HermesCLI
     from persistence_assembly import open_persistence_reader
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
     from agent.completion_notices.rendering import format_process_notification
     from tui_gateway import server
 
@@ -58,7 +58,7 @@ def probe(surface, scenario, directory):
     cli._print_user_message_preview = lambda _text: None
     cli._turn_summary_begin = lambda: None
     cli._app = SimpleNamespace(invalidate=lambda: None)
-    cli._tui_after_turn = lambda: None
+    cli._tui_after_turn = lambda **kwargs: None
 
     def submit(text):
         request = Request(f'http://127.0.0.1:{wire.server_port}/turn',

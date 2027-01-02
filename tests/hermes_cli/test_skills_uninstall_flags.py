@@ -3,7 +3,7 @@ Tests for --yes / -y flag in `hermes skills uninstall` CLI subcommand.
 
 Verifies the parser registers the flag and the value reaches
 ``do_uninstall(skip_confirm=True)`` through the real ``skills_command``
-dispatch path (mirrors ``test_skills_install_flags.py``).
+dispatch path.
 """
 
 import sys

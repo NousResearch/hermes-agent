@@ -89,7 +89,7 @@ def test_sudo_from_the_account_default_home_still_operates_the_unit(host, monkey
     assert gateway_service_owner.foreign_systemd_unit_home(True) is None
     gateway_cli.systemd_stop(system=True)
     assert host["calls"] == [["stop", gateway_cli.get_service_name()]]
-    assert Path(os.environ["HERMES_HOME"]) == host["prod"]                       # adopted, as before
+    assert Path(os.environ["HERMES_HOME"]) == host["account"]                    # adopted for the stop only
 
 
 @pytest.mark.platforms("linux")

@@ -99,7 +99,7 @@ export const hubsEn = {
         replayLocked: 'replay mode — controls disabled',
         killing: (id: string) => `killing ${id}`,
         notFound: (id: string) => `not found: ${id}`,
-        killFailed: (id: string) => `kill failed: ${id}`,
+        killFailed: (id: string) => `stop unconfirmed: ${id}`,
         killingSubtreeOne: (count: number) => `killing subtree · ${count} node`,
         killingSubtreeOther: (count: number) => `killing subtree · ${count} nodes`,
         spawningPaused: 'spawning paused',

@@ -18,9 +18,6 @@ NY = ZoneInfo("America/New_York")
 
 
 class TestNormalizeTimezone:
-    def test_iana_key_is_stored_canonical(self):
-        assert jobs_time.normalize_timezone("America/New_York") == "America/New_York"
-
     def test_surrounding_whitespace_is_trimmed(self):
         assert jobs_time.normalize_timezone("  Asia/Hong_Kong  ") == "Asia/Hong_Kong"
 

@@ -390,4 +390,28 @@ describe('SidebarSessionRow drag and the rename dialog (portal press)', () => {
 
     fireEvent.pointerUp(doc, { clientX: 20, clientY: 160, isPrimary: true, pointerId: 3 })
   })
+
+  it('leaves a finger swipe to the list, while a mouse drag still lifts the row', async () => {
+    const { container } = render(<Host session={makeSession({ title: 'Swiped' })} />)
+    const row = rowShell(container)
+    const doc = container.ownerDocument
+
+    const swipe = async (pointerType: string) => {
+      fireEvent.pointerDown(row, { button: 0, clientX: 20, clientY: 20, isPrimary: true, pointerId: 1, pointerType })
+      await act(async () => {
+        fireEvent.pointerMove(doc, { clientX: 32, clientY: 22, isPrimary: true, pointerId: 1, pointerType })
+        await nextFrame()
+      })
+      const cursor = doc.body.style.cursor
+      await act(async () => {
+        fireEvent.pointerCancel(doc, { isPrimary: true, pointerId: 1, pointerType })
+        await nextFrame()
+      })
+
+      return cursor
+    }
+
+    expect(await swipe('touch')).toBe('')
+    expect(await swipe('mouse')).not.toBe('')
+  })
 })

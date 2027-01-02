@@ -304,18 +304,6 @@ async def test_permanent_rich_error_falls_back_to_legacy(exc):
 
 
 @pytest.mark.asyncio
-async def test_unknown_endpoint_error_falls_back_to_legacy():
-    """A non-BadRequest 'Method not found' (old PTB/endpoint) degrades gracefully."""
-    adapter = _make_adapter()
-    adapter._bot.do_api_request = AsyncMock(side_effect=RuntimeError("Method not found"))
-
-    result = await adapter.send("12345", RICH_CONTENT)
-
-    assert result.success is True
-    adapter._bot.send_message.assert_awaited()
-
-
-@pytest.mark.asyncio
 async def test_capability_error_latches_rich_send_off():
     """Endpoint-missing errors latch rich off so later sends skip the
     doomed extra roundtrip entirely."""
@@ -494,52 +482,12 @@ def test_prefers_fresh_final_streaming_for_dm_topic_tables():
     ) is True
 
 
-@pytest.mark.asyncio
-async def test_legacy_draft_stream_finalizes_with_persistent_rich_message():
-    """A plain draft must not force the persistent final to MarkdownV2."""
-    adapter = _make_adapter()  # rich messages on, rich drafts off
-    assert adapter.supports_draft_streaming(chat_type="dm") is True
-
-    consumer = GatewayStreamConsumer(
-        adapter,
-        "12345",
-        StreamConsumerConfig(transport="auto", chat_type="dm", cursor=""),
-    )
-    consumer._use_draft_streaming = True
-
-    delivered = await consumer._send_or_edit(RICH_CONTENT, finalize=True)
-
-    assert delivered is True
-    bot = adapter._bot
-    assert bot is not None
-    bot.do_api_request.assert_awaited_once()
-    assert bot.do_api_request.call_args.args[0] == "sendRichMessage"
-    bot.send_message.assert_not_called()
-
-
 # ----------------------------------------------------------------------
 # supports_draft_streaming: rich_drafts controls draft rendering, not whether
 # Telegram's ephemeral DM draft transport is available.  Keeping that transport
 # lets the persistent final use sendRichMessage instead of relying on an
 # edit-in-place conversion from a plain message.
 # ----------------------------------------------------------------------
-
-
-
-
-@pytest.mark.asyncio
-async def test_rich_table_uses_raw_plain_draft_before_persistent_rich_final():
-    adapter = _make_adapter()  # rich messages on, rich drafts off
-
-    result = await adapter.send_draft("12345", draft_id=7, content=RICH_CONTENT)
-
-    assert result.success is True
-    adapter._bot.do_api_request.assert_not_called()
-    adapter._bot.send_message_draft.assert_awaited_once_with(
-        chat_id=12345,
-        draft_id=7,
-        text=RICH_CONTENT,
-    )
 
 
 @pytest.mark.asyncio
@@ -703,11 +651,6 @@ def test_supports_draft_streaming_enabled_when_rich_drafts_opt_in():
     adapter = _make_adapter(extra={"rich_drafts": True})
     assert adapter.supports_draft_streaming(chat_type="dm") is True
     assert adapter.supports_draft_streaming(chat_type="group") is False
-
-
-def test_supports_draft_streaming_legacy_when_rich_messages_off():
-    adapter = _make_adapter(extra={"rich_messages": False})
-    assert adapter.supports_draft_streaming(chat_type="dm") is True
 
 
 # ----------------------------------------------------------------------

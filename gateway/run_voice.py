@@ -33,6 +33,10 @@ logger = logging.getLogger("gateway.run")  # log-record parity with the origin m
 # Adapter-side per-chat auto-TTS override sets (``/voice off`` vs explicit ``/voice on``/``tts``).
 _OFF_SET, _ON_SET = "_auto_tts_disabled_chats", "_auto_tts_enabled_chats"
 _VOICE_MODES = {"off", "voice_only", "all"}
+# Platforms whose replies always stay text: HTTP API clients consume JSON and agent peers consume
+# text, and neither adapter can deliver native audio, so global voice.auto_tts ("Read replies
+# aloud") and /voice modes must not synthesize an audio side-call for them (#90103, #166573).
+_TEXT_ONLY_PLATFORMS = frozenset({"a2a", "api_server"})
 
 
 def _is_platform_name(segment: str) -> bool:
@@ -182,12 +186,12 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             auto_tts_default = False
             auto_tts_mode = "all"
         if hasattr(adapter, "_auto_tts_default"):
-            # A2A never inherits the global speak default. The flag is written by
-            # Desktop "Read replies aloud" / voice.auto_tts and is meant for human
-            # chat surfaces; an agent peer's replies must stay text (its adapter has
-            # no native send_voice, so auto-TTS would synthesize an MP3 and then
-            # fail delivery) — /voice scoped modes never applied to A2A anyway.
-            if platform.value == "a2a":
+            # A2A and api_server never inherit the global speak default. The flag is written by
+            # Desktop "Read replies aloud" / voice.auto_tts and is meant for human chat surfaces;
+            # an agent peer or HTTP API client's replies must stay text (their adapters have no
+            # native send_voice, so auto-TTS would synthesize audio, waste a provider call, and
+            # for A2A fail delivery) — /voice scoped modes never applied to them anyway.
+            if platform.value in _TEXT_ONLY_PLATFORMS:
                 adapter._auto_tts_default = False
             else:
                 adapter._auto_tts_default = auto_tts_default
@@ -561,12 +565,12 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
     def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
         """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
         also read at turn start so the model is told its reply will be heard)."""
-        # A2A is agent-to-agent text. The adapter has no native send_voice, so
-        # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
-        # an MP3 and then fail delivery with "Couldn't deliver the audio
-        # attachment." — the peer sees the failure instead of the text reply the
-        # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(source.platform, "value", None) == "a2a":
+        # A2A is agent-to-agent text and api_server is the HTTP JSON API. Neither adapter has a
+        # native send_voice: global voice.auto_tts (Desktop "Read replies aloud") would waste a
+        # synthesis call and, for A2A, fail delivery with "Couldn't deliver the audio
+        # attachment." — the peer sees the failure instead of the text reply the agent already
+        # produced (#90103, #166573). Keep /voice scoped to human platforms.
+        if getattr(source.platform, "value", None) in _TEXT_ONLY_PLATFORMS:
             return False
         # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
         # so an owner-side synthesis would be a paid provider call nobody hears.

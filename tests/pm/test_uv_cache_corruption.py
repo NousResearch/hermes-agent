@@ -65,6 +65,31 @@ def project(tmp_path):
     return source, Path(uv), env, wheels
 
 
+def test_sync_restores_missing_uvicorn_supervisors_from_the_locked_wheel(tmp_path):
+    from pm.environments import site_packages
+
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not installed")
+    source, wheels = tmp_path / "project", tmp_path / "wheels"
+    source.mkdir()
+    wheels.mkdir()
+    _wheel(wheels, "uvicorn", extra={"uvicorn/supervisors/__init__.py": "class ChangeReload: pass\n"})
+    (source / "pyproject.toml").write_text(
+        '[project]\nname="cache-root"\nversion="1"\nrequires-python=">=3.11"\n'
+        'dependencies=["uvicorn==1.0"]\n[tool.uv]\npackage=false\nno-index=true\n'
+        f'find-links=[{json.dumps(wheels.as_posix())}]\n', encoding="utf-8")
+    first = _environment(Path(uv), tmp_path, "seed", {})
+    first.lock(source)
+    first.create()
+    first.sync(source)
+    (_cached(first.cache, "uvicorn").parent / "uvicorn" / "supervisors").rename(tmp_path / "lost")
+    second = _environment(Path(uv), tmp_path, "repair", {})
+    second.create()
+    second.sync(source)
+    assert (site_packages(second.destination) / "uvicorn/supervisors/__init__.py").is_file()
+
+
 def _environment(uv: Path, root: Path, name: str, env, output=None) -> PythonEnvironment:
     return PythonEnvironment(uv=uv, python=Path(sys.executable), destination=root / name / "venv",
                              cache=root / "cache", env=env, offline=True, output=output)

@@ -700,6 +700,20 @@ class PythonEnvironment:
         if result.returncode:
             raise classify_uv_failure("sync", result.returncode, result.stderr or result.stdout)
 
+        # uv accepts an unpacked cache entry whose metadata is intact but whose
+        # supervisors package is missing. Repair the locked wheel before publication.
+        from pm.environments import site_packages
+
+        site = site_packages(self.destination)
+        supervisors = site / "uvicorn/supervisors/__init__.py"
+        if (site / "uvicorn/__init__.py").is_file() and not supervisors.is_file():
+            repaired = active._run([*command, "--reinstall-package", "uvicorn", "--no-cache"],
+                                   cwd=source, timeout=timeout)
+            if repaired.returncode:
+                raise classify_uv_failure("sync", repaired.returncode, repaired.stderr or repaired.stdout)
+            if not supervisors.is_file():
+                raise InstallError("venv", "uvicorn.supervisors is missing after reinstalling the locked wheel")
+
     def _retry_with_full_seed(self, command: list[str], original: subprocess.CompletedProcess,
                               *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
         """Promote a selective sdist-only seed to the full payload cache and retry offline once."""

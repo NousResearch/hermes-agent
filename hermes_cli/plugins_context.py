@@ -28,6 +28,7 @@ from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
+    from cron.scoped_pause import ScopedPauseResult, ScopedPauseTargetSnapshot
     from gateway.platform_adapter import ButtonPress, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse
     from gateway.platforms.plugin import ApiRoute, TelegramButtons
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
@@ -502,6 +503,66 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except PluginHomeMoved:  # no profile name leads to this manager's home any more
             return False
         return agent_scheduling_allowed(home=home)
+
+    def _scoped_pause_owner_home(self) -> Path:
+        from cron.scoped_pause import ScopedPauseDeniedError
+        from hermes_cli.plugins_loader import PluginHomeMoved
+        from hermes_constants import hermes_home_key
+
+        if getattr(self, "_load_abandoned", False):
+            raise ScopedPauseDeniedError("Plugin load was abandoned.", reason="profile_mismatch")
+        try:
+            home = self._manager.owner_home
+        except PluginHomeMoved as exc:
+            raise ScopedPauseDeniedError(
+                "Plugin profile home is no longer valid.", reason="profile_mismatch"
+            ) from exc
+        if self._manager.scope_key != hermes_home_key() or hermes_home_key(home) != hermes_home_key():
+            raise ScopedPauseDeniedError(
+                "Plugin profile does not match the firing cron execution's profile.",
+                reason="profile_mismatch",
+            )
+        return Path(home)
+
+    def cron_scoped_pause_targets(self) -> tuple[str, ...]:
+        """Exact target job IDs the firing cron execution may pause in this plugin's profile,
+        or ``()`` outside an authorized cron run."""
+        from cron.scoped_pause import ScopedPauseDeniedError, _scoped_pause_targets_for_scope
+
+        try:
+            owner_home = self._scoped_pause_owner_home()
+        except ScopedPauseDeniedError:
+            return ()
+        return _scoped_pause_targets_for_scope(expected_home=owner_home)
+
+    def inspect_scoped_cron_pause_target(
+        self, target_job_id: str,
+    ) -> Optional[ScopedPauseTargetSnapshot]:
+        """Return a minimal, secret-free snapshot (with ``revision``) of an authorized pause target
+        in this plugin's profile for the currently executing cron job."""
+        from cron.scoped_pause import _inspect_scoped_pause_target_for_scope
+
+        owner_home = self._scoped_pause_owner_home()
+        return _inspect_scoped_pause_target_for_scope(target_job_id, expected_home=owner_home)
+
+    def pause_scoped_cron_target(
+        self,
+        target_job_id: str,
+        *,
+        expected_revision: str,
+        reason: Optional[str] = None,
+    ) -> ScopedPauseResult:
+        """Atomically pause an explicitly authorized target cron job in this plugin's profile iff
+        its stored revision still matches ``expected_revision`` and it is not running or claimed."""
+        from cron.scoped_pause import _pause_scoped_cron_target_for_scope
+
+        owner_home = self._scoped_pause_owner_home()
+        return _pause_scoped_cron_target_for_scope(
+            target_job_id,
+            expected_revision=expected_revision,
+            reason=reason,
+            expected_home=owner_home,
+        )
 
     def on_unload(self, callback: Callable[[], None]) -> PluginRegistration:
         """Register a cleanup callback for unload: runs in reverse acquisition order interleaved

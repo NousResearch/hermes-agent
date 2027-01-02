@@ -13,6 +13,15 @@ from pathlib import Path as _Path
 from typing import TYPE_CHECKING as _TYPE_CHECKING, Any as _Any, Optional as _Optional
 
 from cron.jobs import AmbiguousJobReference
+from cron.scoped_pause import (
+    ScopedPauseConflictError,
+    ScopedPauseDeniedError,
+    ScopedPauseResult,
+    ScopedPauseTargetSnapshot,
+    inspect_scoped_pause_target,
+    pause_scoped_cron_target,
+    scoped_pause_targets,
+)
 
 if _TYPE_CHECKING:
     from cron.scheduler import CronSchedulerRegistrationError
@@ -22,9 +31,16 @@ _logger = _logging.getLogger(__name__)
 __all__ = [
     "AmbiguousJobReference",
     "CronSchedulerRegistrationError",
+    "ScopedPauseConflictError",
+    "ScopedPauseDeniedError",
+    "ScopedPauseResult",
+    "ScopedPauseTargetSnapshot",
     "agent_scheduling_allowed",
     "delivery_platforms",
     "ensure_named_job",
+    "inspect_scoped_pause_target",
+    "pause_scoped_cron_target",
+    "scoped_pause_targets",
 ]
 
 

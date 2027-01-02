@@ -78,7 +78,9 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 # ``(message, reason=...)``. A plugin's own class of the same name is not one of these.
 _REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
                         "OAuthError": ("hermes_sdk.services", "OAuthError"),
-                        "HttpError": ("hermes_sdk.services", "HttpError")}
+                        "HttpError": ("hermes_sdk.services", "HttpError"),
+                        "ScopedPauseDeniedError": ("cron.scoped_pause", "ScopedPauseDeniedError"),
+                        "ScopedPauseConflictError": ("cron.scoped_pause", "ScopedPauseConflictError")}
 
 # ``terminal_tool`` turns this one into a degraded result, subclasses included. Takes ``(reason, *, retry_hint)``.
 _CONNECTION_ERROR = ("terminal_backends.environment", "EnvironmentConnectionError")

@@ -1,8 +1,10 @@
-"""Migrate a new profile's copied config document (``hermes_cli.profiles`` creation helper)."""
+"""``hermes_cli.profiles`` creation helpers split out for line headroom: migrate a new
+profile's copied config document, and the wrapper-dir PATH hint."""
 
 from __future__ import annotations
 
 import contextlib
+import sys
 from pathlib import Path
 from hermes_cli.config_backend import config_exists, supports_file_tooling
 
@@ -44,3 +46,19 @@ def _migrate_profile_config_if_outdated(profile_dir: Path) -> None:
         finally:
             reset_hermes_home_override(token)
 
+
+def _wrapper_dir_path_hint(platform: str | None = None) -> list[str]:
+    """How to put the wrapper dir on PATH, in the user's own shell's terms:
+    the user ``Path`` variable on Windows, bash/zsh config elsewhere."""
+    if (platform or sys.platform) == "win32":
+        from hermes_cli.profiles import _get_wrapper_dir  # profiles imports this module
+        wrapper_dir = _get_wrapper_dir()
+        return [
+            "  Add it to your user Path environment variable, e.g. in PowerShell:",
+            f'    [Environment]::SetEnvironmentVariable("Path", "$env:Path;{wrapper_dir}", "User")',
+            "  Then open a new terminal.",
+        ]
+    return [
+        "  Add to your shell config (~/.bashrc or ~/.zshrc):",
+        '    export PATH="$HOME/.local/bin:$PATH"',
+    ]

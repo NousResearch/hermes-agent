@@ -117,3 +117,78 @@ def test_toolsets_is_the_gateway_sessions_report_printed_as_is(monkeypatch, caps
     assert gateway_setting_commands.run(SimpleNamespace(session_id="local-s"), "toolsets", "/toolsets") is True
     assert conn.calls == [("slash.exec", {"session_id": "local-s", "command": "toolsets"})]
     assert "\n  (*) mcp-zeta           [11 tools]" in capsys.readouterr().out
+
+
+def test_gateway_reply_markdown_is_stripped_before_printing(monkeypatch, capsys):
+    """Gateway replies are Markdown (messaging surfaces render it); the classic
+    CLI prints plain text, so markers must not leak through (#175996 item 4)."""
+    class _Reply(_Conn):
+        def call(self, method, **params):
+            self.calls.append((method, params))
+            return {"type": "exec", "output": "**Busy** input mode: `queue`"}
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: _Reply())
+    cli = SimpleNamespace(session_id="local-s", busy_input_mode="interrupt")
+    assert gateway_setting_commands.run(cli, "busy", "/busy queue") is True
+    out = capsys.readouterr().out
+    assert "Busy input mode: queue" in out
+    assert "**" not in out and "`" not in out
+
+
+class _ReplyConn(_Conn):
+    def __init__(self, output):
+        super().__init__()
+        self.output = output
+
+    def call(self, method, **params):
+        self.calls.append((method, params))
+        return {"type": "exec", "output": self.output}
+
+
+def test_cron_list_plain_text_reply_is_printed_unchanged(monkeypatch, capsys):
+    """/cron replies are plain text by construction (cli_cron_lines), so the
+    Markdown strip must not eat the dashed rule, ``*.log`` or ``__init__``
+    from a job prompt, or drop a link's URL (#176200 review)."""
+    from hermes_cli.cli_cron_lines import cron_list_lines
+    prompt = ("Delete /tmp/*.log and /var/tmp/*.bak; edit src/__init__.py; "
+              "see [docs](https://example.com)")
+    job = {"job_id": "abc123", "name": "cleanup", "state": "scheduled",
+           "schedule": "every 1d", "repeat": "forever", "prompt_preview": prompt}
+    monkeypatch.setattr("hermes_cli.cli_commands_mixin._cron_api",
+                        lambda **_k: {"success": True, "jobs": [job]})
+    reply = "\n".join(cron_list_lines())
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for",
+                        lambda cli: _ReplyConn(reply))
+    cli = SimpleNamespace(session_id="local-s")
+    assert gateway_setting_commands.run(cli, "cron", "/cron list") is True
+    out = capsys.readouterr().out
+    assert "-" * 80 in out  # the dashed rule under the header survives
+    assert prompt in out
+
+
+def test_bare_busy_status_shows_no_markdown_markers(monkeypatch, capsys):
+    """The real gateway.busy.status string through run: bare /busy must not
+    print a literal ** (#176200 review)."""
+    from agent.i18n import t
+    status = t("gateway.busy.status", mode="queue",
+               behavior=t("gateway.busy.behavior_queue_short"))
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for",
+                        lambda cli: _ReplyConn(status))
+    cli = SimpleNamespace(session_id="local-s", busy_input_mode="queue")
+    assert gateway_setting_commands.run(cli, "busy", "/busy") is True
+    out = capsys.readouterr().out
+    assert "**" not in out and "`" not in out
+    assert "queue" in out
+
+
+def test_refine_plain_text_focus_is_printed_unchanged(monkeypatch, capsys):
+    """/refine (like /review, /approvals) replies are plain text carrying the
+    user's own focus text; stripping would mangle filenames in it."""
+    from agent.i18n import t
+    focus = "fix src/__init__.py and *.log handling"
+    reply = t("gateway.refine.started",
+              focus_suffix=t("gateway.refine.focus_suffix", focus=focus))
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for",
+                        lambda cli: _ReplyConn(reply))
+    cli = SimpleNamespace(session_id="local-s")
+    assert gateway_setting_commands.run(cli, "refine", f"/refine {focus}") is True
+    assert focus in capsys.readouterr().out

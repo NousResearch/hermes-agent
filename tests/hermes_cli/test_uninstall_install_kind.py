@@ -47,14 +47,15 @@ def test_steward_desktop_message_is_per_platform():
 
 
 def test_all_refusals_point_at_the_data_mode():
-    # Every refusal must leave the user a working next step for their data.
-    # CLI stewards point at the CLI flag; desktop refusals deliberately
-    # point at the app's own data path.
+    # Every refusal must leave the user a working next step for their data:
+    # the CLI flag, desktop included — the desktop app has no delete-data
+    # entry to point at (#175996 item 3).
     for steward in (STEWARD_NIX, STEWARD_DOCKER, "somepkg"):
         assert "hermes uninstall --data" in steward_uninstall_message(steward)
     for platform in ("win32", "darwin", "linux"):
         message = steward_uninstall_message(STEWARD_DESKTOP, platform=platform)
-        assert "Settings -> About" in message
+        assert "hermes uninstall --data" in message
+        assert "Settings -> About" not in message
 
 
 # ---------------------------------------------------------------------------

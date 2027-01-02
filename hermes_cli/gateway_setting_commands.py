@@ -35,6 +35,11 @@ def _watch_reviewer(cli, _arg):
 
 # Reports the owner already lays out (main's own line builders): printed as is.
 _VERBATIM = frozenset({"toolsets"})
+# Replies written as Markdown for messaging surfaces (their locale strings carry
+# **bold**, `code`, _italic_): the terminal prints plain text, so strip markers.
+# The rest (cron, refine, review, approvals) are plain text by construction and
+# may carry the user's own filenames/prompts -- stripping mangles those.
+_MARKDOWN_REPLIES = frozenset({"personality", "busy", "footer", "fast"})
 GATEWAY_SETTINGS = {"personality": None, "busy": _mirror_busy, "approvals": None, "footer": None, "fast": None,
                     "refine": None, "review": _watch_reviewer, "cron": None,
                     "toolsets": None}
@@ -82,7 +87,11 @@ def run(cli, canonical, cmd):
         return True
     if reply is STOPPED:
         return True
-    for line in str((reply or {}).get("output") or "").splitlines():
+    output = str((reply or {}).get("output") or "")
+    if canonical in _MARKDOWN_REPLIES:
+        from hermes_cli.cli_render import _strip_markdown_syntax
+        output = _strip_markdown_syntax(output)
+    for line in output.splitlines():
         _cprint(f"  {line}" if line and canonical not in _VERBATIM else line)
     mirror = GATEWAY_SETTINGS[canonical]
     if mirror is not None:

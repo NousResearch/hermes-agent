@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Optional
@@ -93,6 +94,28 @@ def open_worker_log(log_path: Path):
     return os.fdopen(fd, "ab")
 
 
+def _close_log_folder(log_dir: Path) -> None:
+    """Take world access off the logs an earlier release wrote world-readable. Those of finished cards and
+    older rotated ones are never opened again, so the folder has to cover them."""
+    from hermes_cli.config_backend import drop_other_access
+    if log_dir.is_symlink():  # the user's own folder
+        return
+    folder = log_dir.stat()
+    # chmod by an account outside the folder's group silently clears setgid. New logs would then get this
+    # account's own group and the shared group could not read them: close the old logs one by one instead.
+    loses_setgid = (
+        folder.st_mode & stat.S_ISGID and os.geteuid() != 0  # windows-footgun: ok -- folders have no setgid there
+        and folder.st_gid not in (os.getegid(), *os.getgroups()))  # windows-footgun: ok -- see above
+    if not loses_setgid:
+        drop_other_access(log_dir)
+        if not log_dir.stat().st_mode & 0o007:
+            return
+        # Only its owner can close the folder. Another account of a shared home still closes the logs it wrote.
+    for log in log_dir.glob("*.log*"):
+        if not log.is_symlink() and log.is_file():
+            drop_other_access(log)
+
+
 def open_task_worker_log(task, board: Optional[str]):
     """Append-mode per-task log (a re-run on unblock appends, never overwrites),
     rotated first. Anchored at the board root (not the shared kanban root) so
@@ -101,6 +124,7 @@ def open_task_worker_log(task, board: Optional[str]):
     from hermes_cli import kanban_db as _kb
     log_path = _kb.worker_log_path(task.id, board=board)
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    _close_log_folder(log_path.parent)
     return open_worker_log(log_path)
 
 

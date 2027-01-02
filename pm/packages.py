@@ -1796,6 +1796,28 @@ class LlamaCpp(BinaryPackage):
             shutil.copyfile(libs[0], staged / "libgomp.so.1")
             shutil.rmtree(staged / "usr")
 
+    def repair_staged_verification(self, entry: Path, target: str, reason: str) -> tuple[str, str]:
+        """Upstream's Linux Vulkan build also links the host's OpenSSL 3 (any backend that does
+        takes this path), which a host on OpenSSL 4 (Fedora 45 onward) only has from a separate
+        compat package. A retry downloads the same bytes, so the remedy names the install. dnf
+        and yum resolve the soname capability, which picks the providing package on every
+        Fedora release (openssl3-libs on 45, openssl-libs before it)."""
+        if target != current_target() or not target.startswith("linux") or not any(
+            soname in reason for soname in ("libssl.so.3", "libcrypto.so.3")
+        ):
+            return super().repair_staged_verification(entry, target, reason)
+        sudo = "" if hasattr(os, "geteuid") and os.geteuid() == 0 else "sudo "
+        manager = next((m for m in ("dnf", "zypper", "yum") if shutil.which(m)), None)
+        install = (
+            f"`{sudo}{manager} install 'libssl.so.3()(64bit)'`"
+            if manager
+            else "your distribution's OpenSSL 3 runtime package (the one that provides libssl.so.3)"
+        )
+        return reason, (
+            f"llama.cpp needs OpenSSL 3, which this system does not have; install {install} "
+            "(it sits beside a newer OpenSSL and replaces nothing), then retry"
+        )
+
 
 def _github_release_digests(repo: str, tag: str) -> dict[str, str]:
     from pm.update import _get_json

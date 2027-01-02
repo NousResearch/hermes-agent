@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from plugins.platforms.telegram.telegram_media_group import caption_text
+from plugins.platforms.telegram.telegram_media_group import album_of, caption_text
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -110,7 +110,7 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
 async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     """Attach the media of the message this turn replies to. An attachment that cannot be cached
     leaves a note (as the observed-media path does), so the agent never answers from the caption
-    alone. A person's replied voice note keeps the reply's own type: retyped AUDIO it skipped STT."""
+    alone. A reply to one item of an album attaches the whole album."""
     reply_msg = getattr(msg, "reply_to_message", None)
     if reply_msg is None:
         return
@@ -118,7 +118,16 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     # only this, so another reply's attachment note never joins the clarify answer.
     if event.typed_text is None:
         event.typed_text = (event.text or "").strip()
-    status, cached = await adapter._download_observed_media(reply_msg, "replied-to media")
+    # One at a time: each download holds the whole file in memory and one of the bot's pooled connections, and
+    # an item that waits too long for a connection is lost, the replied-to one included.
+    for item in album_of(adapter, reply_msg):
+        status, cached = await adapter._download_observed_media(item, "replied-to media")
+        _attach_replied_item(adapter, item, event, status, cached)
+
+
+def _attach_replied_item(adapter: Any, reply_msg: Any, event: Any, status: str, cached: Any) -> None:
+    """One replied-to attachment, or the note saying why it is missing. A person's replied voice
+    note keeps the reply's own type: retyped AUDIO it skipped STT."""
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
             getattr(reply_msg, "from_user", None), "is_bot", False)

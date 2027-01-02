@@ -11,6 +11,7 @@ siblings, bounded by ``MEDIA_GROUP_MAX_WAIT_SECONDS`` so one stuck download cann
 import asyncio
 import contextlib
 import functools
+from collections import OrderedDict
 from typing import Any, Iterator, Optional
 
 from agent.context_references import inert_references
@@ -80,6 +81,32 @@ def _in_flight(adapter: Any) -> dict[str, int]:
     return adapter.__dict__.setdefault("_media_group_in_flight", {})
 
 
+# Albums kept for a later reply: Telegram hands the bot only the one item the user replied to.
+MAX_REMEMBERED_ALBUMS = 256
+
+
+def remember_album_item(adapter: Any, msg: Any) -> None:
+    """Keep an album item's message (its file ids, not its bytes), received or sent by the bot."""
+    group = getattr(msg, "media_group_id", None)
+    if group is None:
+        return
+    albums = adapter.__dict__.setdefault("_remembered_albums", OrderedDict())
+    key = (msg.chat.id, str(group))
+    albums.setdefault(key, {})[msg.message_id] = msg
+    albums.move_to_end(key)
+    while len(albums) > MAX_REMEMBERED_ALBUMS:
+        albums.popitem(last=False)
+
+
+def album_of(adapter: Any, msg: Any) -> list[Any]:
+    """Every remembered item of ``msg``'s album in the order sent, ``msg`` included; just ``msg`` otherwise."""
+    group = getattr(msg, "media_group_id", None)
+    if group is None:
+        return [msg]
+    items = adapter.__dict__.get("_remembered_albums", {}).get((msg.chat.id, str(group)), {})
+    return [item for _, item in sorted({**items, msg.message_id: msg}.items())]
+
+
 @contextlib.contextmanager
 def tracking_album_item(adapter: Any, msg: Any) -> Iterator[None]:
     """Count ``msg`` as an in-flight album item while its handler runs (download, cache, merge)."""
@@ -87,6 +114,7 @@ def tracking_album_item(adapter: Any, msg: Any) -> Iterator[None]:
     if group is None:
         yield
         return
+    remember_album_item(adapter, msg)
     key, counts = str(group), _in_flight(adapter)
     counts[key] = counts.get(key, 0) + 1
     try:

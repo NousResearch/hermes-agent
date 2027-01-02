@@ -886,10 +886,10 @@ def record_answer_text(agent: Any, result: dict[str, Any], written: str) -> dict
 def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
     """Epoch seconds when the provider says its limit lifts (Retry-After header, ``resets_at`` /
     ``retry_after`` body fields, "try again in N" text) — the same datum the backoff honours."""
-    from agent.credential_pool import _parse_absolute_timestamp
+    from agent.credential_pool_timestamps import reset_epoch_from_context
 
     try:
-        return _parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at"))
+        return reset_epoch_from_context(agent._extract_api_error_context(api_error))
     except Exception:  # advisory only — never break the error path
         return None
 

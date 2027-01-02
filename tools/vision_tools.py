@@ -1028,23 +1028,17 @@ async def vision_analyze_tool(
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 
-def check_video_requirements() -> bool:
-    """True when ``call_llm(task="vision")`` could resolve a client.
-
-    Mirrors its fallback chain: explicit ``auxiliary.vision.provider``, then auto (main
-    provider → openrouter → nous) — without the auto step the tool would vanish whenever
-    the explicit name was unresolvable. Probe mode skips real SDK client construction.
-
-    See #31179.
-    """
-    from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client
+def _check_media_requirements(*, video: bool) -> bool:
+    """Probe the handler's actual model, including the OpenRouter free-only gate."""
+    from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client  # health: allow PLC0415 -- defer the same ~50 ms cold import as the handlers until a probe runs
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
     with aux_probe_mode():
-        return (
-            resolve_vision_provider_client()[1] is not None
-            or resolve_vision_provider_client(provider="auto")[1] is not None
-        )
+        return resolve_vision_provider_client(model=_configured_aux_model(video=video))[1] is not None
+
+
+def check_video_requirements() -> bool:
+    return _check_media_requirements(video=True)
 
 
 def check_vision_requirements() -> bool:
@@ -1053,7 +1047,7 @@ def check_vision_requirements() -> bool:
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
     ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
-    return _should_use_native_vision_fast_path() or check_video_requirements()
+    return _should_use_native_vision_fast_path() or _check_media_requirements(video=False)
 
 
 from tools.registry import registry, tool_error
@@ -1101,9 +1095,10 @@ VISION_ANALYZE_SCHEMA = {
 }
 
 
-def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
-    """First non-empty ``auxiliary.<section>.model`` from config.yaml, else the first non-empty
-    env var (legacy override), else None."""
+def _configured_aux_model(*, video: bool) -> Optional[str]:
+    """Use configured models before legacy environment overrides; video inherits vision."""
+    sections = ("video", "vision") if video else ("vision",)
+    env_vars = ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL") if video else ("AUXILIARY_VISION_MODEL",)
     for section in sections:
         _vmodel = _cfg_auxiliary(section, "model")
         if _vmodel:
@@ -1126,7 +1121,7 @@ async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
     full_prompt = (
         "Fully describe and explain everything about this image, then answer the "
         f"following question:\n\n{question}")
-    model = _configured_aux_model(("vision",), ("AUXILIARY_VISION_MODEL",))
+    model = _configured_aux_model(video=False)
     return await vision_analyze_tool(image_url, full_prompt, model, task_id=task_id, region=region)
 
 
@@ -1297,7 +1292,7 @@ def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
         "Fully describe and explain everything happening in this video, "
         "including visual content, motion, audio cues, text overlays, and scene "
         f"transitions. Then answer the following question:\n\n{question}")
-    model = _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
+    model = _configured_aux_model(video=True)
     return video_analyze_tool(video_url, full_prompt, model, task_id=kw.get("task_id"))
 
 

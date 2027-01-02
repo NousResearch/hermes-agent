@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Optional
+from urllib.parse import urlencode
 
 from hermes_cli.route_identity import normalize_route_base_url
 
@@ -191,8 +193,26 @@ def should_skip_candidate(
     return _SCOPE_PREDICATES.get(scope, same_deployment)(candidate, failed)
 
 
-def _fallback_lane(client: Any, model: Optional[str], label: str) -> tuple[str, Optional[str], str, str]:
-    return label, model, str(getattr(client, "base_url", "") or ""), client_credential(client)  # one candidate's identity within a walk
+def client_default_query(client: Any) -> dict[str, Any]:
+    """Copy the SDK's deployment selectors for async requests and route comparisons. Never log them."""
+    wire = getattr(client, "_real_client", client)
+    query = getattr(wire, "default_query", None)
+    return dict(query) if isinstance(query, Mapping) else {}
+
+
+def client_route_url(client: Any, default: str = "") -> str:
+    """Comparison only, never log: the SDK moves deployment selectors into request defaults."""
+    url = str(getattr(client, "base_url", "") or default)
+    query = client_default_query(client)
+    if url and query and "?" not in url:
+        return f"{url.rstrip('/')}?{urlencode(query, doseq=True)}"
+    return url
+
+
+def _fallback_lane(client: Any, model: Optional[str], label: str) -> tuple[str, Optional[str], str, str, str]:
+    """One attempt within a walk: the same account can expose multiple wire APIs at one URL."""
+    return (label, model, client_route_url(client), client_credential(client),
+            getattr(client, "_hermes_aux_wire_api", "chat_completions"))
 
 
 def _failed_backend_skip(

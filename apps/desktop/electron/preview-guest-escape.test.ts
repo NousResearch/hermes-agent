@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
 
-import { hasClosePreviewFlag, previewGuestInputAction } from './preview-guest-escape'
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+  guestHoldsScreen,
+  handBackScreen,
+  hasClosePreviewFlag,
+  previewGuestInputAction,
+  trackGuestFullscreen
+} from './preview-guest-escape'
 import { FOCUS_GRACE_MS } from './window-accelerator'
 
 const MAC = true
@@ -153,6 +161,163 @@ describe('previewGuestInputAction', () => {
   it('ignores key releases and auto-repeats', () => {
     expect(previewGuestInputAction({ key: 'Escape', type: 'keyUp' }, true, NOT_MAC)).toBeNull()
     expect(previewGuestInputAction({ isAutoRepeat: true, key: 'Escape', type: 'keyDown' }, true, NOT_MAC)).toBeNull()
+  })
+
+  // Plain F11 is the Windows/Linux fullscreen convention; a guest that holds
+  // the screen must still be able to hand it back to the host window.
+  it('toggles fullscreen on plain F11 off macOS', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBe('toggle-fullscreen')
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, true, NOT_MAC)).toBe('toggle-fullscreen')
+  })
+
+  it('swallows an auto-repeating F11 and leaves its release alone', () => {
+    expect(previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBe('swallow')
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyUp' }, false, NOT_MAC)).toBeNull()
+  })
+
+  it('leaves modified F11 and every F11 on macOS for the page', () => {
+    expect(previewGuestInputAction({ control: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ alt: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ shift: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ meta: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, MAC)).toBeNull()
+  })
+
+  // The host renderer can own F11 too (a saved keybind, keybind recording, or
+  // the focused integrated terminal). The guest holds focus, so the keydown
+  // must be forwarded to that owner; its auto-repeats are swallowed so a held
+  // key cannot run the action twice — but a fullscreen window still exits on
+  // plain F11, because the escape hatch outranks every binding.
+  it('forwards a host-claimed F11 to the owner and swallows its repeats', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe('forward-f11')
+    expect(previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe(
+      'swallow'
+    )
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyUp' }, false, NOT_MAC, 0, true)).toBeNull()
+  })
+
+  it('keeps plain F11 as the fullscreen exit while the window is fullscreen', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, true, NOT_MAC, 0, true)).toBe('toggle-fullscreen')
+  })
+})
+
+describe('a guest and its window in fullscreen', () => {
+  const turn = () => new Promise(resolve => setImmediate(resolve))
+
+  /** A window and one page in it, with Electron's own order of events. */
+  const rig = (fullscreen: boolean) => {
+    let on = fullscreen
+
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      isFullScreen: () => on,
+      setFullScreen(next: boolean) {
+        if (on !== next) {
+          on = next
+          win.emit(next ? 'enter-full-screen' : 'leave-full-screen')
+        }
+      }
+    })
+
+    const scripts: string[] = []
+
+    const guest = Object.assign(new EventEmitter(), {
+      executeJavaScript: async (code: string) => void scripts.push(code),
+      isDestroyed: () => false
+    })
+
+    trackGuestFullscreen(guest, win)
+
+    return {
+      enterVideo: () => (win.setFullScreen(true), guest.emit('enter-html-full-screen'), turn()),
+      guest,
+      /** With another page open, Electron takes the window along. */
+      leaveVideo: () => (win.setFullScreen(false), guest.emit('leave-html-full-screen'), turn().then(turn)),
+      scripts,
+      win
+    }
+  }
+
+  it('leaves the window in the fullscreen the user had set before the video (#170453)', async () => {
+    const { enterVideo, leaveVideo, win } = rig(true)
+
+    await enterVideo()
+    await leaveVideo()
+
+    expect(win.isFullScreen()).toBe(true)
+  })
+
+  it('takes back only the video on Escape in such a window, and passes Escape on without one', async () => {
+    const { enterVideo, leaveVideo, scripts, win } = rig(true)
+
+    expect(guestHoldsScreen(win)).toBe(false)
+    await enterVideo()
+    expect(guestHoldsScreen(win)).toBe(true)
+
+    handBackScreen(win)
+    expect(scripts).toHaveLength(1)
+    expect(win.isFullScreen()).toBe(true)
+
+    await leaveVideo()
+    expect(guestHoldsScreen(win)).toBe(false)
+    expect(win.isFullScreen()).toBe(true)
+  })
+
+  it('takes the window back too when the guest had put it there (#97213)', async () => {
+    const { enterVideo, leaveVideo, win } = rig(false)
+
+    await enterVideo()
+    handBackScreen(win)
+    expect(win.isFullScreen()).toBe(false)
+
+    await leaveVideo()
+    expect(win.isFullScreen()).toBe(false)
+  })
+
+  it('takes the window back from a page that will not let go', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+
+    try {
+      const { enterVideo, win } = rig(true)
+
+      await enterVideo()
+      handBackScreen(win)
+      vi.runAllTimers()
+
+      expect(win.isFullScreen()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not end a second video for the one that Escape ended before', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+
+    try {
+      const { enterVideo, leaveVideo, win } = rig(true)
+
+      await enterVideo()
+      handBackScreen(win)
+      await leaveVideo()
+      await enterVideo()
+      vi.runAllTimers()
+
+      expect(win.isFullScreen()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not undo the user leaving fullscreen during a video', async () => {
+    const { enterVideo, leaveVideo, win } = rig(true)
+
+    await enterVideo()
+    win.emit('will-leave-full-screen')
+    win.setFullScreen(false)
+    await turn()
+    await leaveVideo()
+
+    expect(win.isFullScreen()).toBe(false)
   })
 })
 

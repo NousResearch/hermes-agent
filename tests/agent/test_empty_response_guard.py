@@ -13,7 +13,6 @@ Fail-open contract under test:
   everything falls back to defaults.
 """
 
-from decimal import Decimal
 from types import SimpleNamespace
 
 from agent import empty_response_guard as guard
@@ -179,90 +178,29 @@ class TestDeterministicEmpty:
 
 
 class TestEmptyRetryBudget:
-    def test_default_budget_when_cost_unknown(self, monkeypatch):
-        monkeypatch.setattr(guard, "_estimate_attempt_cost", lambda a, r: None)
-        assert (
-            guard.empty_retry_budget(_agent(), _response())
-            == guard.DEFAULT_EMPTY_RETRY_BUDGET
-        )
+    def test_a_large_prompt_gets_one_retry_on_any_route(self):
+        """Prompt size decides, so an unpriced or subscription route is guarded like a priced one."""
+        for provider in ("nous", "custom", "openai-codex"):
+            agent = _agent(provider=provider, model="unpriced-model")
+            assert guard.empty_retry_budget(agent, _response(prompt_tokens=guard.LARGE_PROMPT_TOKENS)) == 1
+            assert guard.empty_retry_budget(agent, _response(prompt_tokens=guard.LARGE_PROMPT_TOKENS - 1)) == 3
 
-    def test_reduced_budget_above_threshold(self, monkeypatch):
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: Decimal("0.80")
-        )
-        assert (
-            guard.empty_retry_budget(_agent(), _response())
-            == guard.REDUCED_EMPTY_RETRY_BUDGET
-        )
+    def test_unknown_usage_keeps_the_normal_budget(self):
+        for response in (_response(usage_present=False), SimpleNamespace(usage=object())):
+            assert guard.empty_retry_budget(_agent(), response) == guard.DEFAULT_EMPTY_RETRY_BUDGET
 
-    def test_default_budget_below_threshold(self, monkeypatch):
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: Decimal("0.01")
-        )
-        assert (
-            guard.empty_retry_budget(_agent(), _response())
-            == guard.DEFAULT_EMPTY_RETRY_BUDGET
-        )
-
-    def test_custom_threshold_config(self, monkeypatch):
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: Decimal("0.80")
-        )
-        assert (
-            guard.empty_retry_budget(
-                _agent(_empty_guard_cost_threshold_usd=Decimal("5.00")),
-                _response(),
-            )
-            == guard.DEFAULT_EMPTY_RETRY_BUDGET
-        )
+    def test_guard_disabled_keeps_default_budget(self):
+        agent = _agent(_empty_guard_enabled=False)
+        assert guard.empty_retry_budget(agent, _response(prompt_tokens=900_000)) == guard.DEFAULT_EMPTY_RETRY_BUDGET
 
 
-    def test_guard_disabled_keeps_default_budget(self, monkeypatch):
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: Decimal("9.99")
-        )
-        assert (
-            guard.empty_retry_budget(_agent(_empty_guard_enabled=False), _response())
-            == guard.DEFAULT_EMPTY_RETRY_BUDGET
-        )
-
-    def test_pricing_exception_fails_open(self):
-        # Garbage usage at the normalize layer must not tighten the budget;
-        # _estimate_attempt_cost catches internally and returns None.
-        agent = _agent(model=None, provider=None)
-        resp = SimpleNamespace(usage=object())
-        assert (
-            guard.empty_retry_budget(agent, resp)
-            == guard.DEFAULT_EMPTY_RETRY_BUDGET
-        )
-
-
-class TestStreakCost:
-    def test_streak_cost_accumulates(self, monkeypatch):
-        costs = iter([Decimal("1.10"), Decimal("1.23")])
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: next(costs)
-        )
-        agent = _agent()
-        _record_streak(agent, [_response(), _response()])
-        assert guard.streak_cost_usd(agent) == Decimal("2.33")
-
-    def test_streak_cost_none_when_unknown(self, monkeypatch):
-        monkeypatch.setattr(guard, "_estimate_attempt_cost", lambda a, r: None)
-        agent = _agent()
-        _record_streak(agent, [_response(), _response()])
-        assert guard.streak_cost_usd(agent) is None
-
-    def test_streak_cost_resets_on_new_streak(self, monkeypatch):
-        monkeypatch.setattr(
-            guard, "_estimate_attempt_cost", lambda a, r: Decimal("1.00")
-        )
-        agent = _agent()
-        _record_streak(agent, [_response(), _response()])
-        assert guard.streak_cost_usd(agent) == Decimal("2.00")
-        agent._empty_content_retries = 0
-        guard.record_empty_attempt(agent, finish_reason="stop", response=_response())
-        assert guard.streak_cost_usd(agent) == Decimal("1.00")
+def test_streak_input_tokens_add_up_and_reset_on_a_new_streak():
+    agent = _agent()
+    _record_streak(agent, [_response(prompt_tokens=100), _response(usage_present=False), _response(prompt_tokens=20)])
+    assert guard.streak_input_tokens(agent) == 120
+    agent._empty_content_retries = 0
+    guard.record_empty_attempt(agent, finish_reason="stop", response=_response(prompt_tokens=7))
+    assert guard.streak_input_tokens(agent) == 7
 
 
 class TestZeroOutputExtraction:
@@ -291,49 +229,22 @@ class TestZeroOutputExtraction:
         assert zero is False
 
 
-class TestResolveGuardSettings:
-    """resolve_guard_settings maps the additive agent.empty_response_guard
-    config.yaml section into (enabled, threshold), tolerating malformed
-    input by falling back to schema defaults."""
+class TestResolveGuardEnabled:
+    """resolve_guard_enabled reads the agent.empty_response_guard config.yaml section; malformed input → on."""
 
-    def test_missing_section_uses_defaults(self):
-        assert guard.resolve_guard_settings(None) == (
-            guard.DEFAULT_GUARD_ENABLED,
-            guard.DEFAULT_COST_THRESHOLD_USD,
-        )
-
-
-    def test_disabled(self):
-        enabled, _ = guard.resolve_guard_settings({"enabled": False})
-        assert enabled is False
+    def test_missing_or_malformed_section_uses_the_default(self):
+        for section in (None, [], {}, {"enabled": 7}):
+            assert guard.resolve_guard_enabled(section) is guard.DEFAULT_GUARD_ENABLED
 
     def test_yaml_string_bool(self):
-        enabled, _ = guard.resolve_guard_settings({"enabled": "false"})
-        assert enabled is False
-        enabled, _ = guard.resolve_guard_settings({"enabled": "true"})
-        assert enabled is True
+        assert guard.resolve_guard_enabled({"enabled": "false"}) is False
+        assert guard.resolve_guard_enabled({"enabled": "true"}) is True
 
-    def test_custom_threshold(self):
-        _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": 5})
-        assert threshold == Decimal(5)
-        _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": "1.50"})
-        assert threshold == Decimal("1.50")
-
-    def test_bad_threshold_falls_back(self):
-        _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": "banana"})
-        assert threshold == guard.DEFAULT_COST_THRESHOLD_USD
-        _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": -1})
-        assert threshold == guard.DEFAULT_COST_THRESHOLD_USD
-        _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": True})
-        assert threshold == guard.DEFAULT_COST_THRESHOLD_USD
+    def test_an_older_config_with_the_retired_dollar_threshold_still_loads(self):
+        assert guard.resolve_guard_enabled({"enabled": False, "cost_threshold_usd": 5}) is False
 
     def test_default_config_schema_matches(self):
-        """The shipped DEFAULT_CONFIG section resolves to the module
-        defaults — keeps config_defaults.py and this module in sync."""
         from hermes_cli.config_defaults import DEFAULT_CONFIG
 
         section = DEFAULT_CONFIG["agent"]["empty_response_guard"]
-        assert guard.resolve_guard_settings(section) == (
-            guard.DEFAULT_GUARD_ENABLED,
-            guard.DEFAULT_COST_THRESHOLD_USD,
-        )
+        assert guard.resolve_guard_enabled(section) is guard.DEFAULT_GUARD_ENABLED

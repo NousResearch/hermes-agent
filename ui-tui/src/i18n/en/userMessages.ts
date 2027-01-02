@@ -107,6 +107,14 @@ export const userMessagesEn = {
           hint: 'Try /retry; if it persists, switch with /model.',
           hintNoRetry: 'Pick another model with /model; if it persists, switch with /model.'
         },
+        localModelNotFound: {
+          title: 'The local model was not found on this computer',
+          hint: 'Pick another model with /model.'
+        },
+        localPickPending: {
+          title: 'The switch to the local model is not finished',
+          hint: 'Confirm it or pick another model with /model, then send your message again.'
+        },
         localRuntimeUnavailable: {
           title: 'The local model server is not running',
           hint: 'Try /retry once it is up, or switch with /model.',

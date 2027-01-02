@@ -25,12 +25,13 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
-from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
+from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
     from tools.computer_use.backend import InputTarget
@@ -670,7 +671,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    return json.dumps({"error": result.get("message") or "denied by user", "action": action,
+                       **{key: result[key] for key in ("user_summary", "policy_stop") if result.get(key)}})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
@@ -710,7 +712,19 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
-def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
+def _windows_before_frame(backend, target) -> Optional[list[dict]]:
+    """The window list a frame's title check rests on. Read first: a later read could vouch for a page the model never
+    saw. None when unreadable."""
+    if not isinstance(getattr(backend, "notebook", None), Notebook):
+        return None
+    try:
+        return observation.inventory(backend, target)
+    except Exception as exc:  # health: allow BLE001 -- an exact capture must still work where listing does not
+        logger.warning("window list before capture failed: %s", type(exc).__name__)
+        return None
+
+
+def _do_capture(backend, action, args, fence=lambda: None, session_id=None, windows=None, **_):
     app = args.get("app")
     if isinstance(getattr(backend, "notebook", None), Notebook):
         previous = backend._last_target
@@ -720,10 +734,14 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
         backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
+    exact = {k: _positive_int(args.get(k)) for k in ("pid", "window_id")}
+    if windows is None and all(exact.values()):  # any other capture lists the windows itself
+        windows = _windows_before_frame(backend, exact)
+        fence()
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
-    _remember_capture(backend, cap)
+    _remember_capture(backend, cap, windows)
     return _capture_response(cap, session_id=session_id)
 
 def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str, Any]:
@@ -748,14 +766,35 @@ def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str,
 _NOTEBOOK_ROWS = 2000
 
 
-def _remember_capture(backend, cap: CaptureResult) -> None:
-    """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
+def _match_frame_title(backend, target, cap: CaptureResult, windows: list[dict]) -> Optional[dict]:
+    """Give the bound window's row the title its frame shows, since a page can load between the list and the frame.
+    Returns the row of a window the list lacks. Drivers may format the two titles differently, so the frame's
+    title counts only once a list carries it too."""
+    row, title = lookup(windows, target), (cap.window_title or "")[:160]
+    if row and title in ("", row["title"]):
+        return None
+    now = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+    if row and now and now["title"] == title:
+        row["title"] = title
+    return None if row else now
+
+
+def _remember_capture(backend, cap: CaptureResult, windows: Optional[list[dict]] = None) -> None:
+    """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes. ``windows``
+    was read before the frame, by default by the capture itself. The next sequence compares the window's title with it."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
     book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
+    book.page = getattr(backend, "capture_page", None)
+    listed = getattr(backend, "capture_listing", None)
+    if windows is None and isinstance(listed, list) and listed:
+        windows = observation.inventory(backend, target, listed)
+    if windows is not None:  # after an unreadable list, asking again could hang: leave nothing to compare
+        book.hidden = _match_frame_title(backend, target, cap, windows)
+        book.windows = windows
 
 
 def _sequence_target_error(backend, args, target):
@@ -838,7 +877,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
     fence()
     try:
         if windows is None:
-            windows = observation.inventory(backend)
+            windows = observation.inventory(backend, target)
             fence()
         # Only a fresh observation can switch windows. Explicit bind always stays exact.
         original, dialog = target, None
@@ -851,20 +890,20 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         options = {**(target or {}), "mode": _capture_after_mode()}
         if window:
             options["app"] = window.get("app")
-        response = _do_capture(backend, "capture", options, fence, session_id)
+        response = _do_capture(backend, "capture", options, fence, session_id, windows=windows)
         fence()
         if not book.target or (target and target != book.target):
             return _observation_failure(backend, report, "No matching window capture" + (
                 f": {MAC_EMPTY_CAPTURE_HINT}" if MAC_EMPTY_CAPTURE_HINT in str(response) else ""))
         if target != original:
-            windows = observation.inventory(backend)
+            windows = observation.inventory(backend, target)
             fence()
             if _observation_target(backend, windows, original, prior) != (target, dialog):
                 return _observation_failure(backend, report, "Dialog or parent changed during capture")
             event = "dialog_followed" if dialog else "dialog_returned"
             report = {**report, event: {"from": original, "to": target}}
         book.dialog = dialog
-        book.windows = windows
+        book.windows, book.observed = windows, True
         receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
         if bind_state is not None and not receipt["raised"]:
             receipt["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
@@ -896,7 +935,7 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     if refusal := _preflight("focus_app", focus):
         return refusal
     fence()
-    windows = observation.inventory(backend)
+    windows = observation.inventory(backend, target)
     fresh = lookup(windows, target)
     fence()
     if not _still_bound(backend, old) or fresh != window:
@@ -917,7 +956,7 @@ _WINDOW_IDENTITY = ("pid", "window_id", "app")
 
 def _run_bound_press(backend, args, target, step, fence, session_id):
     """Resolve only after approval. Never redirect a saved binding to another window."""
-    anchor = lookup(backend.notebook.windows, target)
+    anchor = established(backend.notebook, target)
     label, role = step.get("label"), step.get("role")
     result = {"ok": False, "completed": 0, "binding": "live_ax"}
     # bindApp() froze its observed window. Titles drift (unsaved markers, page titles), so compare only the
@@ -933,6 +972,7 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     fence()
     if not _still_bound(backend, target):
         return {**result, "error": "Bound window changed before press."}
+    page = backend.notebook.page  # the fresh read below must not vouch for a page the model has not seen
     try:
         cap = backend.capture_for_press(app=anchor["app"], label=label, **target)
     except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
@@ -953,7 +993,7 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if index is None:
         return {**result, "matches": matches, "error": "Need one exact control with a fresh AX token."}
     batch = {**click, "steps": [{"action": "click", "element": index}]}
-    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor)
+    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor, page=page)
     return {**json.loads(receipt), "binding": "live_ax", "resolved_index": index}
 
 
@@ -978,7 +1018,8 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
     elif steps:
         batch["capture_after"] = False  # one observation below, including after partial delivery
         report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
-                                          anchor=lookup(book.windows, target)))
+                                          anchor=lookup(book.windows, target),
+                                          first_only=not book.observed))
     fence()
     if report.get("completed") == len(steps) and report.get("ok", True):
         book.state = state
@@ -1019,7 +1060,7 @@ def _wait_projection(backend, target, anchor, label, fence):
     backend.wait_for_label(**target, label=label)
     while True:
         fence()
-        windows = observation.inventory(backend)
+        windows = observation.inventory(backend, target)
         fence()
         current = lookup(windows, target)
         if backend._last_target != target or current != anchor:
@@ -1045,7 +1086,7 @@ def _live_ax(backend, target, anchor, fence):
     """Read only this window. No screenshot, renderer or model crosses into JS."""
     book = backend.notebook
     fence()
-    windows = observation.inventory(backend)
+    windows = observation.inventory(backend, target)
     fence()
     current = lookup(windows, target)
     if not anchor or current != anchor or backend._last_target != target:
@@ -1061,15 +1102,16 @@ def _live_ax(backend, target, anchor, fence):
         if backend._last_target != target or not cap.elements:
             backend._clear_active_target()
             raise ValueError("No fresh AX rows on the original window")
-    _remember_capture(backend, cap)
-    book.windows = windows
+    _remember_capture(backend, cap, windows)
+    book.observed = True
     return book.target
 
 
 def _execute_live(backend, args, target, plan, fence, session_id):
     """Only the suspended generator resumes. Each segment needs fresh admission."""
     book = backend.notebook
-    anchor = lookup(book.windows, target)
+    anchor = established(book, target)
+    page = book.page  # what the model saw; until this program sends input, every read must still show it
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
@@ -1107,6 +1149,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
+            if any(s["action"] != "wait" for s in steps):
+                page = None
             # Output is cumulative. A wait-only or empty segment did not check the window.
             confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
             if confirmed_prefix:
@@ -1116,6 +1160,10 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 report.update(ok=True, output=output)
                 break
             target = _live_ax(backend, target, anchor, fence)
+            # Compared after the read, which can wait for a label: a change before or during it counts.
+            if page and _page_changed(backend, target, page, fence):
+                book.page = page  # that read must not vouch for the next input either
+                raise ValueError(_PAGE_CHANGED)
             report["live_ax_reads"] += 1
             plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
@@ -1164,6 +1212,13 @@ def _do_program(backend, action, args, fence, session_id):
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_host_call(backend, action, args, fence, session_id):
+    """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
+    arguments cannot carry a callable, so for a model this is an unknown action."""
+    if not callable(run := args.get("run")):
+        return json.dumps({"error": f"unknown action {action!r}"})
+    return run(backend, fence, session_id)
+
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
@@ -1190,7 +1245,7 @@ def _send_step(backend, step, fence, session_id, capture_after):
                else backend.drag_path(step["path"], gesture_fence))
         return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
     return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
-                     fence=fence, session_id=session_id)
+                     fence=fence, session_id=session_id, page_checked=True)
 
 
 def _step_receipt(payload):
@@ -1201,10 +1256,35 @@ def _step_receipt(payload):
     return {key: payload[key] for key in keys if key in payload}
 
 
-def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None):
+def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, Optional[dict]]:
+    """``(stop, current row)``: the window no longer carries its title from the capture. Equal titles do not prove the
+    page is the same. ``hidden`` is the row of a window the capture's list lacked."""
+    current = lookup(observation.inventory(backend, target), target)
+    if current is None and first_only:  # minimized since: still a valid background target, so read its title too
+        current = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+    if current is None:  # no title to compare; a batch leaves a closed window to the driver
+        return bool(anchor) and not first_only, None
+    return current != (anchor or hidden), current
+
+
+_PAGE_CHANGED = "The page changed since the capture, or someone was using it meanwhile. No input was sent. Capture again."
+
+
+def _page_changed(backend, target, page, fence) -> bool:
+    """The last check before an input meant for a captured page, so little time is left for another change. One check
+    per capture: what the input itself loads is the agent's own doing, and more input may follow it unseen."""
+    same = backend.still_shows(target, page)
+    fence()
+    return not same
+
+
+def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None, first_only=False, page=None):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
-    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``."""
+    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``.
+    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose. It does
+    not where the page is known, which may retitle itself.
+    ``page``, by default the capture's, is compared before the first input of every sequence for the same reason."""
     # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
     from bots.desktop.lease import HumanHasControl as _HumanHasControl
     steps, done = _batch_steps(args), []
@@ -1213,19 +1293,24 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
     def stopped_at(i: int, **fields: Any) -> str:
         return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
                            "steps": done, **fields})
+    hidden = getattr(getattr(backend, "notebook", None), "hidden", None)  # the first input clears it
+    page = page or getattr(getattr(backend, "notebook", None), "page", None)
+    compare = bool(expected_target and (anchor or hidden)) and not (first_only and page)
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
         fence()
         if expected_target is not None and expected_target != getattr(backend, "_last_target", None):
             return stopped_at(i, error="Target changed. Capture again before continuing.")
         try:
-            if anchor and step["action"] != "wait":
-                current = lookup(observation.inventory(backend), expected_target)
+            if compare and step["action"] != "wait":
+                compare = bool(anchor) and not first_only
+                stop, current = _retitled(backend, expected_target, anchor, hidden, first_only)
                 fence()
                 if expected_target != backend._last_target:
                     return stopped_at(i, error="Target changed. Capture again before continuing.")
-                if current != anchor:
-                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.",
+                if stop:
+                    return stopped_at(i, error="Window title changed since the capture. No input was sent. Capture again."
+                                      if first_only else "Window changed; inspect the new capture before continuing.",
                                       **({"title_changed": True} if _title_only_change(anchor, current) else {}))
             blocked = getattr(backend, "sequence_blocked", None)
             if expected_target and step["action"] != "wait" and callable(blocked):
@@ -1233,6 +1318,10 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
                 fence()
                 if stop:
                     return stopped_at(i, error="Window focus changed or uncertain; inspect before sending new input.")
+            if page and step["action"] != "wait":
+                if _page_changed(backend, expected_target, page, fence):
+                    return stopped_at(i, error=_PAGE_CHANGED)
+                page = None
             res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise
@@ -1254,12 +1343,26 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         done.append(_step_receipt(payload))
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
 
+def _do_batch(backend, action, args, fence=lambda: None, session_id=None):
+    book = getattr(backend, "notebook", None)
+    target = getattr(book, "target", None)
+    return _do_run_steps(backend, args, fence, session_id, expected_target=target, first_only=True,
+                         anchor=lookup(book.windows, target) if isinstance(book, Notebook) else None)
+
+
+def _summarize_gesture(action: str, args: dict[str, Any]) -> str:
+    """The button and held keys, when they are more than the action's name already says ("" for a plain left one)."""
+    button = "left" if action in ("right_click", "middle_click") else str(args.get("button") or "left").lower()
+    held = args.get("modifiers")
+    return ((f" with the {button} button" if button != "left" else "")
+            + (f" holding {'+'.join(map(str, held))!r}" if held else ""))
+
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
     if not where and args.get("bound_label"):
         where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
-    return f"{action}{where}{fg}"
+    return f"{action}{where}{_summarize_gesture(action, args)}{fg}"
 
 # One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
 # guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
@@ -1277,7 +1380,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
         (args["from_element"], args["to_element"])
         if args.get("from_element") is not None and args.get("to_element") is not None
-        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), _summarize_gesture(a, args) + fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
@@ -1290,9 +1393,9 @@ _ACTIONS: dict[str, _ActionSpec] = {
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
         else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
-    "run_steps": _ActionSpec(lambda backend, action, args, fence=lambda: None, session_id=None: _do_run_steps(
-        backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
+    "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
+    "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
@@ -1309,7 +1412,7 @@ _ACTION_SUGGESTIONS = {
 }
 
 def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fence: Callable[[], None] = lambda: None,
-              session_id: Optional[str] = None) -> Any:
+              session_id: Optional[str] = None, page_checked: bool = False) -> Any:
     """``fence`` raises when the screen lease moved since admission; capture paths call it as soon as the
     frame is in hand, before anything derived from it leaves the process (including the screenshot dedup
     cache keyed by ``session_id``)."""
@@ -1328,7 +1431,14 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
     if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
         return refusal
-    if spec.input and isinstance(book := getattr(backend, "notebook", None), Notebook):
+    book = getattr(backend, "notebook", None)
+    page = target = None
+    if isinstance(book, Notebook) and (spec.input or action == "focus_app"):
+        page, target = book.page, getattr(backend, "_last_target", None)
+    if spec.input and isinstance(book, Notebook):
+        if page and target and not page_checked and _page_changed(backend, target, page, fence):
+            return json.dumps({"ok": False, "action": action, "code": "stale_page", "error": _PAGE_CHANGED,
+                               "verdict": {"decision": "verify_fresh_state", "hint": "Do not retry on the old capture."}})
         book.invalidate()
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
@@ -1343,6 +1453,10 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     finally:
         if spec.input:
             backend.input_fence = None
+    # Nothing landed, or the same window was only focused: the next input still relies on that capture's page.
+    if isinstance(book, Notebook) and page and target == getattr(backend, "_last_target", None) and (
+            action == "focus_app" or isinstance(res, str) or _step_stops(_action_payload(res))):
+        book.page = page
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
                                                                          session_id=session_id, bound=bound)
 
@@ -1495,12 +1609,8 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
     has_image = bool(cap.png_b64) and cap.mode != "ax" and not too_small
-    # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
-    # NOT the full tree, and the hint must not promise one.
-    ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
     return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
-                           ax_capped=cap.ax_max_elements if ax_capped else 0,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
@@ -1513,10 +1623,10 @@ def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = Fal
                                            f"{v.bounds_scale} ≈ native coordinate)" if v.bounds_scale else ""),
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
-        v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "
+        v.elements_file and (f"{'partial ' if v.cap.walk_note else 'full '}element tree with untruncated labels "
                              f"saved to {v.elements_file} — read_file/search_files it if you need dropped label "
                              "text or elements beyond the cap"),
-        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
+        v.cap.walk_note,  # a walk that stopped early: neither the list nor the file is the full tree
     )
     # A single control doubles as a useful inline preview for summary-only clients.
     if has_elements_field and len(v.visible) > 1:
@@ -1542,7 +1652,7 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
         **(extra or {}),
         **_present(truncated_elements=v.truncated, elements_file=v.elements_file, screenshot_path=v.screenshot_path,
-                   bounds_scale=v.bounds_scale),
+                   bounds_scale=v.bounds_scale, walk_truncated=bool(v.cap.walk_note)),
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
@@ -1603,7 +1713,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      f"omitted.{advice})")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
+        hint = (f"{'all captured elements are' if v.cap.walk_note else 'the full tree is'} in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
@@ -1627,6 +1737,10 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
+    bound = bound or _input_target(backend)  # a failed listing clears the live target too
+    exact = bound["pid"] is not None and bound["window_id"] is not None
+    windows = _windows_before_frame(backend, bound) if exact else None
+    fence()
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
@@ -1643,7 +1757,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         logger.warning("follow-up capture failed: %s", e)
         return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    _remember_capture(backend, cap)
+    _remember_capture(backend, cap, windows)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
@@ -1719,14 +1833,15 @@ def _write_private_bytes(path, data: bytes) -> None:
 
 def _cache_file(subdir: str, legacy: str, name: str, pattern: str = "", cap: int = 0):
     """Path for a new file under ``$HERMES_HOME/<subdir>`` (dir created owner-only, per #77579).
-    With ``pattern``/``cap``, first unlinks the oldest matching files so at most ``cap - 1`` remain
-    (best-effort)."""
+    With ``pattern``/``cap``, first unlinks matching files past the media-cache age (a CLI-only session has no
+    gateway sweep) and the oldest others so at most ``cap - 1`` remain (best-effort)."""
     from hermes_constants import get_hermes_dir  # lazy so tests can patch get_hermes_dir
     cache_dir = get_hermes_dir(subdir, legacy)
     _secure_dir_policy(cache_dir)
     with contextlib.suppress(Exception):
+        cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
         files = sorted(cache_dir.glob(pattern), key=lambda p: p.stat().st_mtime) if pattern else []
-        for stale in files[: max(0, len(files) - (cap - 1))]:
+        for stale in files[: max(0, len(files) - (cap - 1), sum(p.stat().st_mtime < cutoff for p in files))]:
             stale.unlink(missing_ok=True)
     return cache_dir / name
 
@@ -1753,8 +1868,9 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
-    """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
+    """Every captured element (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
+               **_present(walk_truncated=bool(cap.walk_note)),
                "elements": [{"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label,
                              "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
@@ -1799,12 +1915,12 @@ def _should_route_through_aux_vision() -> bool:
     try:
         from agent.auxiliary_client import _read_main_model, _read_main_provider
         from hermes_cli.config import load_config_readonly
-        from tools.vision_tools import _native_tool_result_images
+        from tools.vision_tools import _native_tool_result_images, _tool_images_refused  # health: allow PLC0415 -- already lazy, as this whole gate is: only a capture needs it
         stage = "decision"
         provider, model = _read_main_provider() or "", _read_main_model() or ""
         # The shared native-tool-result gate (vision_analyze, browser screenshots, MCP images use it too), so a
         # screenshot takes the same lane whichever tool produced it; anything it cannot vouch for goes to aux.
-        return not _native_tool_result_images(provider, model, load_config_readonly())
+        return _tool_images_refused() or not _native_tool_result_images(provider, model, load_config_readonly())
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("computer_use: aux-vision routing %s failed: %s", stage, exc)
         return False

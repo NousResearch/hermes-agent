@@ -12,6 +12,9 @@ Commands:
   setup.py --revoke                         # Revoke and delete stored token
   setup.py --install-deps                   # Install Python dependencies only
 
+  --services email,calendar   with --auth-url: ask for these only; with --check: require them
+  --format json               one JSON document on stdout, whatever the outcome
+
 Agent workflow:
   1. Run --check. If exit 0, auth is good — skip setup.
   2. Ask user for client_secret.json path. Run --client-secret PATH.
@@ -24,6 +27,8 @@ Agent workflow:
 from __future__ import annotations  # allow PEP 604 `X | None` on Python 3.9+
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -47,17 +52,23 @@ HERMES_HOME = get_hermes_home()
 TOKEN_PATH = HERMES_HOME / "google_token.json"
 CLIENT_SECRET_PATH = HERMES_HOME / "google_client_secret.json"
 PENDING_AUTH_PATH = HERMES_HOME / "google_oauth_pending.json"
+LAST_AUTH_URL_PATH = HERMES_HOME / "google_oauth_last_url.txt"
 
-SCOPES = [
-    "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/gmail.send",
-    "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/contacts.readonly",
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/documents",
-]
+_SCOPE = "https://www.googleapis.com/auth/"
+SERVICE_SCOPES = {
+    "gmail": [_SCOPE + "gmail.readonly", _SCOPE + "gmail.send", _SCOPE + "gmail.modify"],
+    "calendar": [_SCOPE + "calendar"],
+    "drive": [_SCOPE + "drive"],
+    "contacts": [_SCOPE + "contacts.readonly"],
+    "sheets": [_SCOPE + "spreadsheets"],
+    "docs": [_SCOPE + "documents"],
+}
+SERVICE_SCOPES["email"] = SERVICE_SCOPES["gmail"]
+SCOPES = list(dict.fromkeys(scope for scopes in SERVICE_SCOPES.values() for scope in scopes))
+SERVICE_SCOPES["all"] = SCOPES
+
+# Fields --format json adds to its status and message.
+_JSON_FIELDS: dict = {}
 
 # OAuth redirect for "out of band" manual code copy flow.
 # Google deprecated OOB, so we use a localhost redirect and tell the user to
@@ -79,12 +90,26 @@ def _load_token_payload(path: Path = TOKEN_PATH) -> dict:
         return {}
 
 
-def _missing_scopes_from_payload(payload: dict) -> list[str]:
-    raw = payload.get("scopes") or payload.get("scope")
-    if not raw:
+def _service_scopes(services: str) -> list[str]:
+    """Scopes of a comma-separated ``--services`` list."""
+    names = [name.strip().lower() for name in services.split(",") if name.strip()]
+    if not names or any(name not in SERVICE_SCOPES for name in names):
+        print(f"ERROR: --services {services!r}: choose from {', '.join(SERVICE_SCOPES)}")
+        sys.exit(2)
+    return list(dict.fromkeys(scope for name in names for scope in SERVICE_SCOPES[name]))
+
+
+def _payload_scopes(payload: dict) -> list[str]:
+    raw = payload.get("scopes") or payload.get("scope") or []
+    return [s.strip() for s in (raw.split() if isinstance(raw, str) else raw) if s.strip()]
+
+
+def _missing_scopes_from_payload(payload: dict, required: list[str] | None = None) -> list[str]:
+    """Scopes the token lacks. One that records none has nothing to compare, unless some are *required*."""
+    granted = _payload_scopes(payload)
+    if not granted and not required:
         return []
-    granted = {s.strip() for s in (raw.split() if isinstance(raw, str) else raw) if s.strip()}
-    return sorted(scope for scope in SCOPES if scope not in granted)
+    return sorted(scope for scope in required or SCOPES if scope not in granted)
 
 
 def _format_missing_scopes(missing_scopes: list[str]) -> str:
@@ -128,6 +153,10 @@ def check_auth_live():
     # final status line reflects the live-call outcome (OK or FAILED).
     if not check_auth(quiet=True):
         return False
+    granted = _payload_scopes(_load_token_payload(TOKEN_PATH))
+    if granted and _SCOPE + "calendar" not in granted:
+        print("LIVE_CHECK_FAILED: this check reads Calendar, which this login does not include. Use --check.")
+        return False
     try:
         from googleapiclient.discovery import build
         from google.oauth2.credentials import Credentials
@@ -148,8 +177,15 @@ def check_auth_live():
         return False
 
 
-def check_auth(quiet: bool = False):
-    """Check if stored credentials are valid. Prints status, exits 0 or 1."""
+def _report_ungranted(missing_scopes: list[str]) -> bool:
+    print("NOT_GRANTED: signed in, but this login does not include:")
+    for s in missing_scopes:
+        print(f"  - {s}")
+    return False
+
+
+def check_auth(quiet: bool = False, required: list[str] | None = None):
+    """Check if stored credentials are valid, and hold every *required* scope. Prints status, exits 0 or 1."""
     if not TOKEN_PATH.exists():
         print(f"NOT_AUTHENTICATED: No token at {TOKEN_PATH}")
         return False
@@ -170,7 +206,9 @@ def check_auth(quiet: bool = False):
 
     payload = _load_token_payload(TOKEN_PATH)
     if creds.valid:
-        missing_scopes = _missing_scopes_from_payload(payload)
+        missing_scopes = _missing_scopes_from_payload(payload, required)
+        if required and missing_scopes:
+            return _report_ungranted(missing_scopes)
         if missing_scopes:
             print(f"AUTHENTICATED (partial): Token valid but missing {len(missing_scopes)} scopes:")
             for s in missing_scopes:
@@ -186,7 +224,9 @@ def check_auth(quiet: bool = False):
                 TOKEN_PATH,
                 _normalize_authorized_user_payload(json.loads(creds.to_json())),
             )
-            missing_scopes = _missing_scopes_from_payload(_load_token_payload(TOKEN_PATH))
+            missing_scopes = _missing_scopes_from_payload(_load_token_payload(TOKEN_PATH), required)
+            if required and missing_scopes:
+                return _report_ungranted(missing_scopes)
             if missing_scopes:
                 print(f"AUTHENTICATED (partial): Token refreshed but missing {len(missing_scopes)} scopes:")
                 for s in missing_scopes:
@@ -238,7 +278,7 @@ def store_client_secret(path: str):
     print(f"OK: Client secret saved to {CLIENT_SECRET_PATH}")
 
 
-def _save_pending_auth(*, state: str, code_verifier: str):
+def _save_pending_auth(*, state: str, code_verifier: str, scopes: list[str] | None = None):
     """Persist the OAuth session bits needed for a later token exchange."""
     write_private_json(
         PENDING_AUTH_PATH,
@@ -246,6 +286,7 @@ def _save_pending_auth(*, state: str, code_verifier: str):
             "state": state,
             "code_verifier": code_verifier,
             "redirect_uri": REDIRECT_URI,
+            "scopes": scopes,
         },
     )
 
@@ -281,15 +322,24 @@ def _extract_code_and_state(code_or_url: str) -> tuple[str, str | None]:
     parsed = urlparse(code_or_url)
     params = parse_qs(parsed.query)
     if "code" not in params:
-        print("ERROR: No 'code' parameter found in URL.")
+        reason = f" Google answered: {params['error'][0]}." if "error" in params else ""
+        print(f"ERROR: No 'code' parameter found in URL.{reason}")
         sys.exit(1)
 
     state = params.get("state", [None])[0]
     return params["code"][0], state
 
 
-def get_auth_url():
-    """Print the OAuth authorization URL. User visits this in a browser."""
+def _saved_scopes() -> list[str]:
+    """Scopes of the saved login: every one when it records none (it was asked for them all)."""
+    payload = _load_token_payload(TOKEN_PATH)
+    return (_payload_scopes(payload) or SCOPES) if payload else []
+
+
+def get_auth_url(scopes: list[str] | None = None):
+    """Print the OAuth authorization URL. User visits this in a browser.
+
+    The new login replaces the saved one, so it also asks for everything that one already holds."""
     if not CLIENT_SECRET_PATH.exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
         sys.exit(1)
@@ -297,9 +347,10 @@ def get_auth_url():
     _ensure_deps()
     from google_auth_oauthlib.flow import Flow
 
+    scopes = list(dict.fromkeys([*(scopes or SCOPES), *_saved_scopes()]))
     flow = Flow.from_client_secrets_file(
         str(CLIENT_SECRET_PATH),
-        scopes=SCOPES,
+        scopes=scopes,
         redirect_uri=REDIRECT_URI,
         autogenerate_code_verifier=True,
     )
@@ -307,9 +358,19 @@ def get_auth_url():
         access_type="offline",
         prompt="consent",
     )
-    _save_pending_auth(state=state, code_verifier=flow.code_verifier)
+    _save_pending_auth(state=state, code_verifier=flow.code_verifier, scopes=scopes)
+    LAST_AUTH_URL_PATH.write_text(auth_url + "\n", encoding="utf-8")
+    _JSON_FIELDS["auth_url"] = auth_url
     # Print just the URL so the agent can extract it cleanly
     print(auth_url)
+
+
+def _refuse_with_fresh_url(pending_auth: dict, reason: str):
+    """This code can never work: offer a new link for the same request, so one retry is enough."""
+    print(f"ERROR: {reason} Send the user this new link:")
+    get_auth_url(pending_auth.get("scopes"))
+    _JSON_FIELDS["fresh_auth_url"] = _JSON_FIELDS.pop("auth_url")
+    sys.exit(1)
 
 
 def exchange_auth_code(code: str):
@@ -322,15 +383,15 @@ def exchange_auth_code(code: str):
     raw_callback = code
     code, returned_state = _extract_code_and_state(code)
     if returned_state and returned_state != pending_auth["state"]:
-        print("ERROR: OAuth state mismatch. Run --auth-url again to start a fresh session.")
-        sys.exit(1)
+        _refuse_with_fresh_url(pending_auth, "OAuth state mismatch: that redirect came from an older link.")
 
     _ensure_deps()
     from google_auth_oauthlib.flow import Flow
     from urllib.parse import parse_qs, urlparse
 
     # Extract granted scopes from the callback URL if the user pasted the full redirect URL.
-    granted_scopes = list(SCOPES)
+    requested = pending_auth.get("scopes") or SCOPES
+    granted_scopes = list(requested)
     if isinstance(raw_callback, str) and raw_callback.startswith("http"):
         params = parse_qs(urlparse(raw_callback).query)
         scope_val = (params.get("scope") or [""])[0].strip()
@@ -350,8 +411,12 @@ def exchange_auth_code(code: str):
         os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
         flow.fetch_token(code=code)
     except Exception as e:
+        from oauthlib.oauth2 import InvalidClientError, InvalidGrantError
+        if isinstance(e, InvalidGrantError):
+            _refuse_with_fresh_url(pending_auth, f"Token exchange failed: {e}. The code expired or was already used.")
         print(f"ERROR: Token exchange failed: {e}")
-        print("The code may have expired. Run --auth-url to get a fresh URL.")
+        print("Google rejected the stored client secret. Store a valid one with --client-secret, then try the same "
+              "code again." if isinstance(e, InvalidClientError) else "Try the same code again in a moment.")
         sys.exit(1)
 
     creds = flow.credentials
@@ -363,11 +428,11 @@ def exchange_auth_code(code: str):
     actually_granted = list(creds.granted_scopes or []) if hasattr(creds, "granted_scopes") and creds.granted_scopes else []
     if actually_granted:
         token_payload["scopes"] = actually_granted
-    elif granted_scopes != SCOPES:
+    elif granted_scopes != requested:
         # granted_scopes was extracted from the callback URL
         token_payload["scopes"] = granted_scopes
 
-    missing_scopes = _missing_scopes_from_payload(token_payload)
+    missing_scopes = _missing_scopes_from_payload(token_payload, requested)
     if missing_scopes:
         print(f"WARNING: Token missing some Google Workspace scopes: {', '.join(missing_scopes)}")
         print("Some services may not be available.")
@@ -421,16 +486,35 @@ def main():
     group.add_argument("--auth-code", metavar="CODE", help="Exchange auth code for token")
     group.add_argument("--revoke", action="store_true", help="Revoke and delete stored token")
     group.add_argument("--install-deps", action="store_true", help="Install Python dependencies")
+    parser.add_argument("--services", metavar="LIST",
+                        help=f"With --auth-url or --check: comma-separated from {', '.join(SERVICE_SCOPES)}")
+    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
     args = parser.parse_args()
+    if args.services is not None and not (args.auth_url or args.check):
+        parser.error("--services works with --auth-url and --check only")
+    if args.format == "text":
+        return _run(args)
 
+    out, code = io.StringIO(), 0
+    with contextlib.redirect_stdout(out):
+        try:
+            _run(args)
+        except SystemExit as e:
+            code = e.code or 0
+    print(json.dumps({"status": "error" if code else "ok", "message": out.getvalue().strip(), **_JSON_FIELDS}))
+    sys.exit(code)
+
+
+def _run(args):
+    scopes = _service_scopes(args.services) if args.services is not None else None
     if args.check:
-        sys.exit(0 if check_auth() else 1)
+        sys.exit(0 if check_auth(required=scopes) else 1)
     if getattr(args, "check_live", False):
         sys.exit(0 if check_auth_live() else 1)
     elif args.client_secret:
         store_client_secret(args.client_secret)
     elif args.auth_url:
-        get_auth_url()
+        get_auth_url(scopes)
     elif args.auth_code:
         exchange_auth_code(args.auth_code)
     elif args.revoke:

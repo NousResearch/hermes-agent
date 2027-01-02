@@ -141,8 +141,8 @@ class TestSummaryPrefixParity:
         assert next(m for m in out if m["role"] == "user")["content"] == "clip \ufffd paste"
         assistant = next(m for m in out if m["role"] == "assistant")
         assert assistant["content"] == "ok \ufffd"
-        # Canonicalization runs first, so argument surrogates are already ASCII \udXXX escapes.
-        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\\ud800"}'
+        # Canonicalization runs first and leaves the lone half literal, so the same pass repairs it.
+        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\ufffd"}'
         assert out[-1]["content"][0]["text"] == "part \ufffd"
         json.dumps(out, ensure_ascii=False).encode("utf-8")
         # The sanitizer is in-place and list-content parts are shared nested dicts:
@@ -235,7 +235,7 @@ class TestAnthropicSummaryThinkingBinding:
         from agent.turn_api_request import build_request_payload
 
         kw, history = self._summary_request(anthropic_agent, monkeypatch)
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         history.append({"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
         anthropic_agent._empty_content_retries = 0
         loop = build_request_payload(
@@ -272,10 +272,9 @@ class TestAnthropicSummaryThinkingBinding:
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}
 
     def test_summary_retry_keeps_ephemeral_max_tokens_and_applies_cached_image_shrinks(self, anthropic_agent, monkeypatch):
-        from agent.compaction import conversation_compression_image_shrink as img_shrink
-
-        shrink_calls = []
-        monkeypatch.setattr(img_shrink, "apply_cached_image_shrinks", lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)
+        shrink_calls = []  # the shared closing pass (project_wire_messages) owns the shrink
+        monkeypatch.setattr("agent.turn_request_assembly.apply_cached_image_shrinks",
+                            lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)
         anthropic_agent._ephemeral_max_output_tokens = 1234
         seen = []
 
@@ -351,7 +350,9 @@ class TestSummaryDuplicateToolCallIds:
         ]
         before = copy.deepcopy(history)
 
-        summary = [m for m in _iteration_summary_api_messages(agent, history) if m.get("role") != "system"]
+        # tool_name/name leave on the wire at the transport, as in the loop (one projection).
+        summary = [m for m in _build_api_kwargs_for_mode(agent, _iteration_summary_api_messages(agent, history))["messages"]
+                   if m.get("role") != "system"]
         call_ids = [tc["id"] for tc in summary[1]["tool_calls"]]
         tool_rows = [m for m in summary if m.get("role") == "tool"]
         assert len(call_ids) == 2 and len(set(call_ids)) == 2

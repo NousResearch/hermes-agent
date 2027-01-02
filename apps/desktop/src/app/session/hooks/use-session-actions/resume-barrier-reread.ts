@@ -158,6 +158,31 @@ async function readReplayGapPage(
   return { page: null, owner: owner && { ...owner, replyUnread: true } }
 }
 
+/** The paged history a resume without a prefetched page still needs, if any. */
+async function readPageForBareResume(
+  resumed: Pick<SessionResumeResult, 'messages'>,
+  storedSessionId: string,
+  scope: ProfileScope,
+  gap: ReplayGapRereadOptions,
+  owner: OwnerPendingTurns | undefined
+): Promise<ResumeBarrierReread> {
+  // Replay-gap recovery omits the WS transcript so huge sessions never serialize a full
+  // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
+  // barrier so every pre-attach durable row is included while live events stream in.
+  if (gap.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
+    return readReplayGapPage(storedSessionId, scope, gap, owner)
+  }
+
+  // A watch window takes its transcript from the resume, which leaves out the oldest compacted rows
+  // past its byte budget. Show the paged history instead, so scrolling up reaches the first message;
+  // if that read fails, the cut snapshot still shows.
+  if (resumed.messages?.[0]?.archived_truncated) {
+    return { page: (await readReplayGapPage(storedSessionId, scope, gap, owner)).page, owner }
+  }
+
+  return { page: null, owner }
+}
+
 export async function rereadPageAfterResumeBarrier(
   resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued'> & { running?: boolean },
   early: GraftedTranscriptPage | null,
@@ -167,12 +192,10 @@ export async function rereadPageAfterResumeBarrier(
 ): Promise<ResumeBarrierReread> {
   const owner = ownerPendingTurns(resumed.pending)
 
-  // Replay-gap recovery omits the WS transcript so huge sessions never serialize a full
-  // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
-  // barrier so every pre-attach durable row is included while live events stream in.
-  if (!early && gap?.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
-    return readReplayGapPage(storedSessionId, scope, gap, owner)
+  if (!early && gap) {
+    return readPageForBareResume(resumed, storedSessionId, scope, gap, owner)
   }
+
   const tail = early?.snapshot.at(-1)
 
   if (!early || !tail || resumed.messages?.length) {
@@ -225,6 +248,23 @@ export function recoveredTurnFields(
         }
       : { turnStartedAt: running && resumedTurnStartedAt !== null ? resumedTurnStartedAt : null })
   }
+}
+
+/** When the running turn a resume or activation attached to began: the owner's stamp, else (an older gateway sends
+ *  none) the clock this window already runs for it. That clock is another turn's when the owner names a different
+ *  execution than the one it was running for, and a finished turn's when the session was idle: count from now. */
+export function attachedTurnStartedAt(
+  attached: Pick<SessionResumeResult, 'pending' | 'turn_started_at'>,
+  state: Pick<ClientSessionState, 'busy' | 'turnAdmissionId' | 'turnStartedAt'>
+): number {
+  if (typeof attached.turn_started_at === 'number' && attached.turn_started_at > 0) {
+    return attached.turn_started_at * 1000
+  }
+
+  const running = runningAdmission(attached.pending)
+  const otherTurn = running && state.turnAdmissionId && running !== state.turnAdmissionId
+
+  return (state.busy && !otherTurn && state.turnStartedAt) || Date.now()
 }
 
 /** The execution a warm activation leaves the session naming. A frame that named one while `session.activate` was

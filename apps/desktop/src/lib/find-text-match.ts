@@ -310,7 +310,7 @@ export function highlightMatches(root: Element, query: string): MatchGroup[] {
 export function markGroups(root: Element): HTMLElement[][] {
   const groups: HTMLElement[][] = []
 
-  for (const mark of root.querySelectorAll<HTMLElement>(MARK_SELECTOR)) {
+  for (const mark of markPieces(root)) {
     const last = groups.at(-1)
 
     if (last && mark.hasAttribute(CONTINUATION_ATTR)) {
@@ -360,14 +360,17 @@ export function hasUnmarkedMatch(root: Element, query: string): boolean {
   return false
 }
 
-/** Remove every find-hit mark under `root`, restoring the original text. */
-export function clearHighlights(root: Element): void {
+/** Every mark piece under `root`, in document order. */
+export const markPieces = (root: Element): HTMLElement[] => [...root.querySelectorAll<HTMLElement>(MARK_SELECTOR)]
+
+/** Remove the find-hit marks under `root` (all but `keep`), restoring the original text. */
+export function clearHighlights(root: Element, keep?: ReadonlySet<Element>): void {
   const parents = new Set<Node>()
 
-  for (const mark of root.querySelectorAll<HTMLElement>(MARK_SELECTOR)) {
+  for (const mark of markPieces(root)) {
     const parent = mark.parentNode
 
-    if (!parent) {
+    if (!parent || keep?.has(mark)) {
       continue
     }
 

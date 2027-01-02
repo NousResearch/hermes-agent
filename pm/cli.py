@@ -284,12 +284,12 @@ def _install_flag_error(args, *, extras: list[str], cross_target, tools_only: bo
 def _split_without(names) -> tuple[list[str], list[str], list[str]]:
     """Sort ``--without`` names into (default packages, droppable extras, unknown)."""
     from pm.defaults import canonical_default_name, default_package_names
-    from pm.extras import droppable_extras
+    from pm.extras import current_name, droppable_extras
 
     packages, extras = set(default_package_names()), set(droppable_extras(repo_root()))
     split: tuple[list[str], list[str], list[str]] = ([], [], [])
     for name in names:
-        package = canonical_default_name(name)
+        package, name = canonical_default_name(name), current_name(name)
         bucket = 0 if package in packages else 1 if name in extras else 2
         split[bucket].append(package if bucket == 0 else name)
     return split
@@ -976,6 +976,8 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     import re
     import tomllib
 
+    from pm.extras import current_name
+
     declared = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
     name = declared["project"]["name"]
     table = declared["project"].get("optional-dependencies", {})
@@ -983,6 +985,7 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     pending, seen = list(extras), set()
     while pending:
         extra = pending.pop()
+        extra = extra if extra in table else current_name(extra)
         if extra in seen:
             continue
         if extra not in table:

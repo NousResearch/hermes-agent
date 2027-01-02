@@ -29,6 +29,8 @@ _PEER_GONE_ERRNOS = frozenset({
 
 logger = logging.getLogger(__name__)
 
+LINE_SEPARATOR_ESCAPES = str.maketrans({"\u2028": "\\u2028", "\u2029": "\\u2029"})
+
 # When true, StdioTransport skips ``stream.flush`` after writing: on a half-closed pipe (TUI Node parent quit
 # while the gateway still emits) flush can block long enough to starve the worker pool. Python text stdout is
 # fully buffered on a pipe, so this ONLY makes sense with ``-u``/``PYTHONUNBUFFERED=1``; otherwise the TUI hangs.
@@ -85,14 +87,14 @@ def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
     the original id. Shared by every transport: without it the TypeError escaped from a pool
     worker (the executor swallows it), so the client waited forever with no log line (#92506)."""
     try:
-        return json.dumps(obj, ensure_ascii=False)
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).translate(LINE_SEPARATOR_ESCAPES)
     except (TypeError, ValueError) as exc:
         rid = obj.get("id") if isinstance(obj, dict) else None
         log.error("frame serialization failed peer=%s id=%s error_type=%s error=%s",
                   peer, rid, type(exc).__name__, exc)
         fallback = {"jsonrpc": "2.0", "id": rid,
                     "error": {"code": -32603, "message": f"response serialization error: {exc}"}}
-        return json.dumps(fallback, ensure_ascii=False)
+        return json.dumps(fallback, ensure_ascii=False, separators=(",", ":")).translate(LINE_SEPARATOR_ESCAPES)
 
 
 def accepts_encoded(write):
@@ -108,19 +110,36 @@ def write_stamped(transport: Transport, obj: dict, line: str | None) -> bool:
     return write(obj)
 
 
+def post_frame(transport: Transport, obj: dict) -> bool:
+    """Send a frame that goes to every client without waiting for this one's socket, when it can queue."""
+    post = getattr(type(transport), "post", None)
+    return post(transport, obj) if post is not None else transport.write(obj)
+
+
+# How far one client may fall behind before it is cut off to reconnect and resync.
+MAX_PENDING_BYTES = 4 * 1024 * 1024
+
+
 class StdioTransport:
     """Writes JSON frames to a stream (usually ``sys.stdout``) resolved via a callable, so runtime
-    monkey-patches of the stream keep working."""
+    monkey-patches of the stream keep working. ``has_client`` says whether a client reads the stream.
+    In ``hermes serve`` and the dashboard nobody does: stdout is the service log. Events and server requests
+    hold the chat or the whole system prompt, so they are dropped there."""
 
-    __slots__ = ("_lock", "_stream_getter")
+    __slots__ = ("_has_client", "_lock", "_stream_getter")
 
-    def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock) -> None:
+    def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock,
+                 has_client: Callable[[], bool] = lambda: True) -> None:
         self._stream_getter = stream_getter
         self._lock = lock
+        self._has_client = has_client
 
     @accepts_encoded
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:
-        """Return ``True`` on success, ``False`` ONLY when the peer is gone (see :func:`_raise_unless_peer_gone`)."""
+        """Return ``True`` on success, ``False`` ONLY when the peer is gone (see :func:`_raise_unless_peer_gone`)
+        or was never there (an event or server request without a client)."""
+        if "method" in obj and not self._has_client():
+            return False
         # Serialization is OUTSIDE the lock so a large payload can't block other threads' frames.
         line = (encoded or serialize_frame(obj, "stdio", logger)) + "\n"
         with self._lock:
@@ -180,7 +199,7 @@ class FanoutTransport:
     # that fell ~95 KB behind on a loaded host (a `chat -q` turn then ended `session_replay_gap`)
     # while the 4 MB budget was 2% used.
     _MAX_PENDING_FRAMES = 16384
-    _MAX_PENDING_BYTES = 4 * 1024 * 1024
+    _MAX_PENDING_BYTES = MAX_PENDING_BYTES
 
     def __init__(self, *transports: Transport) -> None:
         self._lock = threading.Lock()

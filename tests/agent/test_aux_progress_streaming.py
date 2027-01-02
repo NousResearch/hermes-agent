@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
     aux_progress_hook,
 )
 from agent.codex_runtime import _codex_event_has_content
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.conversation_compression import CompressionCommitFence
 
 
 # ---------------------------------------------------------------------------
@@ -673,7 +673,7 @@ class TestContentBearingProgress:
         through _ChatStreamAccumulator ticked the fence, so a stalled
         summary stream never hit the inactivity timeout."""
         now = [10.0]
-        monkeypatch.setattr("agent.conversation_compression.time.monotonic", lambda: now[0])
+        monkeypatch.setattr("agent.compaction.conversation_compression.time.monotonic", lambda: now[0])
         fence = CompressionCommitFence()
         now[0] = 20.0
         accumulator = _ChatStreamAccumulator()

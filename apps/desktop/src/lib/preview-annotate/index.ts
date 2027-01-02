@@ -33,6 +33,7 @@ export {
   emptyAnnotateStack,
   endAnnotateMode,
   removeAnnotatePin,
+  saveAnnotateDraft,
   updateAnnotatePinNote
 } from './stack'
 export {

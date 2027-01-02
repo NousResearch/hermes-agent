@@ -12,16 +12,21 @@ import sys
 import inspect
 import threading
 import time
+import weakref
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from terminal_backends.backends import (
     _container_config_from_config,
     _local_config_from_config,
     _ssh_config_from_config,
+    is_retired_env,
 )
 from terminal_backends.config import _quiet
 from terminal_backends.environment_foreground import kill_live_foreground_processes
 from terminal_backends.teardown_scope import owner_scope, wait_for_finalizers
+
+if TYPE_CHECKING:
+    from terminal_backends.plugin import SharedClose
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -110,11 +115,11 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
     _settle_env_processes(env)
 
 
-def _clear_file_ops_cache(task_id: str) -> None:
+def _clear_file_ops_cache(task_id: str, *, keep_write_baselines: bool = False) -> None:
     """Invalidate the file_ops cache entry so ShellFileOperations can't reference a dead sandbox."""
     try:
         from tools.builtin.files.tool import clear_file_ops_cache
-        clear_file_ops_cache(task_id)
+        clear_file_ops_cache(task_id, keep_write_baselines=keep_write_baselines)
     except ImportError:
         pass
 
@@ -353,6 +358,8 @@ def cleanup_all_environments():
     # ...and one that already exited may have left a daemonized descendant in its scope.
     from terminal_backends.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
     stop_foreground_scopes()
+    for env in list(_retired_envs):
+        _teardown_env(env, "of a replaced plugin")
     cleaned = 0
     for task_id in list(_active_environments.keys()):
         try:
@@ -366,7 +373,7 @@ def cleanup_all_environments():
     return cleaned
 
 
-def cleanup_vm(task_id: str, *, force_remove: bool = False):
+def cleanup_vm(task_id: str, *, force_remove: bool = False, keep_write_baselines: bool = False):
     """Manually clean up a specific environment by task_id.
 
     *force_remove* is forwarded to backends that accept it (currently only
@@ -377,7 +384,7 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
     container shared across sessions" contract. Pass ``force_remove=True``
     only for user-initiated teardown. The idle reaper calls ``env.cleanup()``
     directly, so persist-mode idle envs are likewise no-op'd; only the orphan
-    reaper at next startup reclaims them.
+    reaper at next startup reclaims them. *keep_write_baselines*: see ``clear_file_ops_cache``.
     """
     from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
@@ -388,13 +395,38 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
             return
         task_id = sandbox
     env = _unregister_env(task_id)
-    _clear_file_ops_cache(task_id)
+    _clear_file_ops_cache(task_id, keep_write_baselines=keep_write_baselines)
     if env is None:
         return
     _teardown_env(
         env, task_id, force_remove=force_remove,
         done_msg="Manually cleaned up environment for task: %s",
     )
+
+
+# Retired envs (``is_retired_env``) out of the cache that a call, a background job or a Python cell still holds.
+_retired_envs: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def retire_env(key: str) -> "SharedClose | None":
+    """Drop the env cached under *key* when its hosted sandbox is retired (``is_retired_env``). Nobody closes it
+    under whoever holds it: it cleans itself up when the last of them lets go (``BaseEnvironment.__del__``). While
+    one does, returns a share of its ``close()`` for the env opened next, which may resume the same container."""
+    from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
+        _active_environments, _env_lock)
+    with _env_lock:
+        env = _active_environments.get(key)
+        if env is None or not is_retired_env(env):
+            return None
+        del _active_environments[key]
+        _retired_envs.add(env)
+    logger.info("The plugin behind the sandbox for task %s was reloaded or stopped; not reusing it", key[:16])
+    from tools.code_kernel_remote import stop_idle_kernels_in  # health: allow PLC0415 -- it imports the backends
+    _clear_file_ops_cache(key)
+    stop_idle_kernels_in(env)
+    share = env._closing.join() if env._closing is not None else None
+    del env
+    return share.leave_if_last() if share is not None else None
 
 
 def _evict_environment_for_task(task_id: Optional[str]) -> None:

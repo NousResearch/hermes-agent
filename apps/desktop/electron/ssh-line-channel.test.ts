@@ -274,6 +274,19 @@ describe('createSshLineChannel', () => {
 })
 
 describe('SshConnection.openLines', () => {
+  test('a command that ends on a browser check does not pass on its one-time link', async () => {
+    const child = fakeChild()
+    const conn: any = new SshConnection({ host: 'box', user: 'me' }, { spawnFn: () => child, mux: false })
+    const pending = createSshLineChannel({ open: () => conn.openLines('hermes gateway tickets --serve --json') }).request({ purpose: 'native-http' })
+    await tick()
+    child.stderr.write('To authenticate, visit: https://login.tailscale.com/a/example-one-time-check\n')
+    await tick()
+    child.exit(255)
+    const error: Error = await pending.then(() => new Error('answered'), reason => reason)
+    expect(error.message).toContain('To authenticate, visit')
+    expect(error.message).not.toContain('example-one-time-check')
+  })
+
   test('spawns one exec over the control path, login-shell wrapped on a POSIX remote, and close() ends it', async () => {
     const child = fakeChild()
     child.stdin.on('finish', () => child.exit(0))

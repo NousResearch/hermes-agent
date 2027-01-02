@@ -280,6 +280,7 @@ test('filenameFromContentDisposition prefers filename* and reduces to a basename
     filenameFromContentDisposition("attachment; filename*=UTF-8''report%20with%20spaces.pdf"),
     'report with spaces.pdf'
   )
+  assert.equal(filenameFromContentDisposition("attachment; filename*=UTF-8'en'%C3%A9tat.pdf"), 'état.pdf')
   assert.equal(filenameFromContentDisposition('attachment; filename="report.md"'), 'report.md')
   // A traversal attempt in the header cannot escape the chosen directory.
   assert.equal(filenameFromContentDisposition('attachment; filename="../../etc/passwd"'), 'passwd')

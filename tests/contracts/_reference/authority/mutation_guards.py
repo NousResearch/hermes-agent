@@ -17,7 +17,9 @@ from .._lease_fence import refuse_live_leases
 from ..conversation.lineage import _CHAIN_CAP, _non_continuation
 from . import admissions_rows as rows
 from .bindings import _owner_user, _routed, binding_text, history_row
-from .bindings_lineage import HISTORY_PREFIX, RECEIPT_PREFIX, decode, local_lineage_owner, validate_local_lineage
+from .bindings_lineage import (
+    HISTORY_PREFIX, RECEIPT_PREFIX, decode, delete_lineage_owner, recovered_local_lineage, validate_local_lineage,
+)
 
 
 def _states(authority: Mapping[str, Any], session_id: str, admission_statuses: tuple[str, ...]) -> set[str]:
@@ -105,13 +107,19 @@ def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str
     """The id, its local owner and the owner's validated receipt lineage (``storage_unavailable`` when it does not validate), then compression relatives of the same history owner and delegate subtrees to a fixed point; the id first, the rest sorted."""
     meta, sessions = authority["meta"], tables.get("sessions", {})
     targets = {session_id}
-    owner = local_lineage_owner(meta, sessions, session_id)
+    owner = delete_lineage_owner(store, store.scope, meta, sessions, session_id)
     targets.add(owner)
     saved = meta.get(RECEIPT_PREFIX + owner)
+    lineage: Any = None
     if saved is not None:
         receipt = decode(saved)
         validate_local_lineage(store, store.scope, meta, sessions, receipt)
-        targets.update(receipt.get("lineage", [session_id]))
+        lineage = receipt.get("lineage", [session_id])
+        targets.update(lineage)
+    else:
+        lineage = recovered_local_lineage(store, store.scope, sessions, owner)
+        targets.update(lineage or ())
+    local_chat = saved is not None or lineage is not None
     anchor = dict.fromkeys(targets, session_id)
     frontier = list(targets)
     for _ in range(_CHAIN_CAP):
@@ -128,7 +136,20 @@ def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str
         anchor.update(found)
         targets.update(found)
         frontier = list(found)
+    if local_chat and any(sid not in targets for sid in _earlier_segments(store, sessions, owner)):
+        raise AuthorityRefusal("permission_denied", field="session_id", detail="an earlier segment of this chat is not provably yours")
     return [session_id, *sorted(targets - {session_id})]
+
+
+def _earlier_segments(store: Any, sessions: Mapping[str, Any], owner: str) -> list[str]:
+    """The compression ancestors of a local chat's root, nearest first: rows an older version split off before the receipt."""
+    found, current = [], owner
+    while True:
+        parent = (sessions.get(current) or {}).get("parent_session_id")
+        if not parent or parent in found or parent == owner or store.lineage._chain_step(store.scope, sessions, parent) != current:
+            return found
+        found.append(parent)
+        current = parent
 
 
 def local_snapshot(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str, *, require_advanceable: bool = True) -> LocalSnapshot:

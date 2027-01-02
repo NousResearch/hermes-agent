@@ -49,13 +49,14 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from agent import deadline
-from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.delegation_context import is_delegated_child_context
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook
 from agent.skill_commands import skills_loaded_by_scaffold, slugify_skill_name
 from gateway.message_timestamps import strip_leading_message_timestamps
 from gateway.session_context import async_delivery_supported, get_session_env
+from gateway.session_private_reply import private_asker
 from hermes_cli import _subprocess_compat
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 from hermes_cli.heartbeat import HEARTBEAT_PROMPT_TEMPLATE
@@ -226,6 +227,7 @@ def _wake_event(spec: Any, session_id: str, session_key: str, get_session_env) -
         "command": spec.command, "hook_event": spec.event, "started_at": time.time(),
         "platform": platform,
         **{name: (get_session_env(var, "") if platform else "") for name, var in _ROUTE_ENV},
+        "private_to": private_asker() if platform else "",
     }
 
 

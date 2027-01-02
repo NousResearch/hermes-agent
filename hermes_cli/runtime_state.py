@@ -406,6 +406,14 @@ def leases_held(generation: Path) -> bool:
     return any([_prune_unlocked_leases(leases) for leases in lease_dirs(generation)])
 
 
+def leased_by_others(generation: Path) -> bool:
+    """``leases_held``, not counting the leases this process took itself."""
+    if not leases_held(generation):
+        return False
+    live = sum(1 for leases in lease_dirs(generation) for _ in leases.glob("*"))
+    return live > _HELD.get(generation, 0)
+
+
 def collect_lease_dirs(leases: Path, generations: Path) -> None:
     """Remove the lease directories under *leases* whose generation is gone and nothing holds."""
     if not leases.is_dir():

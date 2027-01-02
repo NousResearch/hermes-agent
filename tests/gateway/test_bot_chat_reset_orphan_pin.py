@@ -94,6 +94,23 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
 
 
 @pytest.mark.asyncio
+async def test_both_rosters_name_every_id_the_chat_was_stored_under(headless):
+    from gateway.session_group_controls import _bot_sessions
+    from tui_gateway.server import _canonical_session_row
+    db = headless.authority.persistence
+    root, child = await _reset_bot_chat(headless)
+    db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id=child,
+                             entry=dict(db.bindings.receipt(root).entry, session_id='second'))
+    # An older version compacted the chat into a new session before it had a receipt.
+    seed_session(db, 'before-receipt', 'desktop', end_reason='compression')
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        'UPDATE sessions SET parent_session_id=? WHERE id=?', ('before-receipt', root)))
+    for row in (_bot_sessions(headless.authority, _local_owner(headless.authority).actor)['canonical_session'],
+                _canonical_session_row(db, _home(headless.authority))):
+        assert (row['id'], row['resolved_id'], list(row['earlier_ids'])) == (root, 'second', ['before-receipt', child])
+
+
+@pytest.mark.asyncio
 async def test_registry_movement_never_changes_the_turn_owner(headless, monkeypatch):
     import asyncio
     from bots.live_delivery import _bot_chat_tip

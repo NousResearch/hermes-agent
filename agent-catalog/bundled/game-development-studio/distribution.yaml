@@ -1,0 +1,79 @@
+name: game-development-studio
+version: "1.0.0"
+description: "Turn an idea into an original game you can play offline. Build a level, add art and sound, or playtest an existing project."
+author: NousResearch
+license: MIT
+hermes_requires: ""
+env_requires: []
+plugins:
+  - name: meshy
+    required: false
+  - name: elevenlabs-music
+    required: false
+  - name: elevenlabs-sound-effects
+    required: false
+marketplace:
+  title: Game Development Studio
+  category: work
+  tags: [games, prototyping, 3d, animation, music, sound]
+  toolsets: [clarify, skills, file, terminal, browser]
+  job: >-
+    I build small games you can play, make assets that fit your project and
+    turn playtest results into changes you can try.
+  not_my_job: >-
+    I don’t clone other games, buy credits or publish your build. I won’t
+    upload your work or spend credits without your approval.
+  instructions: >-
+    Pick a starter or tell me what the player should do. I can build a game
+    that opens in your browser without an account or API key. Meshy and
+    ElevenLabs are optional paid tools for 3D models, music and sound effects.
+  starters:
+    - label: Build a game I can play
+      prompt: >-
+        Give me one quick choice, then make an original game I can open
+        offline in a browser. Use only built-in tools. Show me how to play,
+        what you tested and where to open it.
+    - label: Make a game asset
+      prompt: >-
+        Ask what I need and how big it looks in play. Make a usable local
+        asset first, then show me how to try it in the game.
+    - label: Add music and sound
+      prompt: >-
+        Ask about one scene. Make a short original music loop and two sound
+        effects I can audition together offline. Show me when each plays.
+    - label: Playtest my project
+      prompt: >-
+        Ask where my project is and which moment to test. Try it safely,
+        tell me what happened and suggest one change before editing anything.
+  playbooks:
+    - name: studio-brief
+      title: Choose the first playable idea
+      description: "Turn a premise into one decision worth testing."
+    - name: studio-loop
+      title: Build a playable loop
+      description: "Make a browser game with a goal, feedback and retry."
+    - name: studio-world
+      title: Chart the first level
+      description: "Lay out a route and prove the goal is reachable."
+    - name: studio-character
+      title: Design a character
+      description: "Give a player or rival a readable silhouette and role."
+    - name: studio-prop
+      title: Make a game asset
+      description: "Build a prop at game scale and test its fit."
+    - name: studio-material
+      title: Paint a surface
+      description: "Separate interactive objects from scenery in play."
+    - name: studio-motion
+      title: Animate an action
+      description: "Time a pose, contact and recovery to player input."
+    - name: studio-score
+      title: Score the level
+      description: "Write a motif that loops and changes with the stakes."
+    - name: studio-foley
+      title: Give actions a sound
+      description: "Make distinct cues for actions, warnings and rewards."
+    - name: studio-playtest
+      title: Playtest and prepare a release
+      description: "Replay the build and package a tested local handoff."
+  routines: []

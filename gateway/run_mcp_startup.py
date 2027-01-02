@@ -2,7 +2,7 @@
 
 Discovery never holds up platforms or READY: a dead server takes its whole connect timeout. The
 profiles connect side by side, a few at a time, and an agent built before its own profile is done
-waits for that profile alone, however long it takes (``hermes_cli.mcp_startup.wait_for_boot_mcp_discovery``).
+waits for that profile alone, a few seconds at most (``hermes_cli.mcp_startup.wait_for_boot_mcp_discovery``).
 """
 
 from __future__ import annotations
@@ -34,6 +34,9 @@ def _discover(name: str, home: Optional[Path]) -> None:
     logger.info("MCP tool discovery starting for profile '%s'", name)
     try:
         with _profile_runtime_scope(home) if home is not None else contextlib.nullcontext():
+            if home is not None:
+                from gateway.run_catalog_recovery import refresh_recalls_before_load
+                refresh_recalls_before_load(home)  # reading the servers loads the profile's plugins
             mcp_startup._discover_mcp_tools_without_interactive_oauth()
     except (CancelledError, InterruptedError):  # shutdown, or the profile's removal, ended it
         logger.info("MCP tool discovery stopped for profile '%s'", name)

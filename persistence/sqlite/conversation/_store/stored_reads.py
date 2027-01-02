@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Optional
 
-from session_rules.turns import flatten_message_text, project_compaction_message_for_display
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.turns import flatten_message_text, project_compaction_message_for_display, refused_turn_notice
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
@@ -19,14 +20,14 @@ from persistence.sqlite.conversation._store.compression import _compression_tip_
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.core import row_dict
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
-    _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
+    _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_rows_from_conn,
+    _encode_content, _fetch_conversation_rows, _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
 )
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL
 from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.sessions import _workspace_key_clause, get_session
 from persistence.sqlite.conversation._store.sql_common import (
-    _in_one_read, _placeholders, _sql_preview_raw, _sql_session_last_active,
+    _CONTINUATION_EDGE_SQL, _in_one_read, _placeholders, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
 )
 
 # The rows that can hold a compaction handoff (``ContextCompressor.classify_summary_content``'s prefixes,
@@ -84,6 +85,22 @@ _LAST_REPLIES_SQL = (
     " WHERE session_id = ? AND role = 'assistant'"
     " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
     " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
+
+# How each session's newest turns ended, newest first, in one statement: finished replies (an assistant row that
+# calls tools is a turn still at work), plus the rows a failed turn leaves (its ``failed_turn`` notice, or the user
+# row a safety refusal keeps for display). Its own segment first, then its compression ancestors, 100 at most.
+_LATEST_OUTCOMES_SQL = (
+    "WITH RECURSIVE segment(wanted, id, depth) AS (SELECT value, value, 1 FROM json_each(?) UNION"
+    " SELECT segment.wanted, p.id, depth + 1 FROM segment JOIN sessions c ON c.id = segment.id"
+    f" JOIN sessions p ON p.id = c.parent_session_id WHERE depth < 100 AND {_CONTINUATION_EDGE_SQL})"
+    " SELECT segment.wanted, m.role, m.content, m._compressed_summary, m.display_metadata"
+    " FROM segment CROSS JOIN messages m ON m.id IN ("
+    "SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = segment.id"
+    " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
+    " AND (role = 'assistant' AND COALESCE(tool_calls, '') IN ('', '[]')"
+    " AND COALESCE(display_kind, '') <> 'hidden'{visible}"
+    f" OR role = 'user' AND display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}')"
+    " ORDER BY id DESC LIMIT 8) ORDER BY depth, m.id DESC")
 
 
 def _ids(values: Iterable[str]) -> str:
@@ -331,7 +348,8 @@ def _last_reply(candidates) -> Optional[str]:
 def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_ids: Iterable[str],
                          segment_ids: Iterable[str]) -> tuple[dict, dict, dict]:
     """``(roots, unlisted, last replies)`` in one store checkout. *roots*: ``{id: {id, cwd, git_repo_root}}``.
-    *unlisted*: ``{id: {id, git_branch, pinned, _preview_raw, last_active}}``. *last replies*: ``{segment: the
+    *unlisted*: ``{id: {id, git_branch, pinned, last_read_at, _preview_raw, _last_message_at,
+    last_active}}``. *last replies*: ``{segment: the
     last reply text or None}`` from each segment's newest assistant rows with text (at most 8)."""
     unlisted_ids = list(unlisted_ids)
     with holder._read_ctx() as conn:
@@ -339,14 +357,33 @@ def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_
             "SELECT id, cwd, git_repo_root FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
             (_ids(root_ids),)).fetchall()}
         unlisted = {row["id"]: dict(row) for row in conn.execute(
-            f"SELECT s.id, s.git_branch, s.pinned, {_sql_preview_raw('s.id')}, {_sql_session_last_active('s')} "
-            "AS last_active FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
+            f"SELECT s.id, s.git_branch, s.pinned, s.last_read_at, {_sql_preview_raw('s.id')}, "
+            f"{_sql_last_message_at()} AS _last_message_at, {_sql_session_last_active('s')} AS last_active FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
             (_ids(unlisted_ids),)).fetchall()} if unlisted_ids else {}
         sql = _LAST_REPLIES_SQL.format(visible=DISPLAY_VISIBLE_SQL)
         replies = {segment: [(_decode_content(content), bool(summary), tool_calls)
                              for content, summary, tool_calls in conn.execute(sql, (segment,))]
                    for segment in set(segment_ids)}
     return roots, unlisted, {segment: _last_reply(candidates) for segment, candidates in replies.items()}
+
+
+def latest_outcomes(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, str]:
+    """``{session id: how its newest settled turn reads}`` in one statement: the finished reply, or the notice
+    the transcript shows for a turn that failed (never the error detail kept in its metadata). Until the session's
+    own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
+    with holder._read_ctx() as conn:
+        rows = conn.execute(_LATEST_OUTCOMES_SQL.format(visible=DISPLAY_VISIBLE_SQL), (_ids(session_ids),)).fetchall()
+    found: dict[str, str] = {}
+    for session_id, role, content, summary, metadata in rows:
+        if session_id in found:
+            continue
+        if role == "user":
+            text = _shape_preview(refused_turn_notice(_decode_display_metadata(metadata)))
+        else:
+            text = _last_reply([(_decode_content(content), bool(summary), None)])
+        if text:
+            found[session_id] = text
+    return found
 
 
 def session_current_segments(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, str]:

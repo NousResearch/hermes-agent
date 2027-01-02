@@ -1,0 +1,24 @@
+name: scribase
+repo: https://github.com/caelum0x/scribase-hermes-plugin
+sha: 9183480919e971fcd142eb2214538951746a27cd
+description: "Provision a hosted Postgres backend project on Scribase (api.scribase.com), lint a SQL migration against real migration-safety rules before running it, run read-only queries against the project's database, create/promote/discard a real copy-on-write Postgres branch for one agent task, and give the agent real persistent memory (store/recall/search/forget) backed by a Postgres table in its own project. Disclosure — creates billable projects and database branches in your Scribase account. Hermes asks before creating a project or branch, deleting a branch, or merging a branch's schema; unattended runs can't do these unless you've already allowed them. New API keys and the database address are saved unencrypted in a private file in the plugin's data folder, not shown in the chat. Without asking, it can run read-only queries, whose results go to your model provider, and save memories to a table it creates in your project, in production by default. Your Scribase API key, SQL and memories go only to api.scribase.com or the address you set."
+maintainer: caelum0x
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: "https://docs.scribase.com"
+version: "1.5.0"
+capabilities:
+  provides_tools:
+    - scribase_create_project
+    - scribase_lint_migration
+    - scribase_query
+    - scribase_branch_task
+    - scribase_memory_task
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - SCRIBASE_API_KEY
+known_issues:
+  - Deleting a saved memory (forget) may fail in 1.5.0; delete the row in the Scribase SQL editor instead.

@@ -1,3 +1,5 @@
+import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
+
 /**
  * Liveness-probe force-close policy for the primary gateway socket (#95327).
  *
@@ -30,6 +32,10 @@
  * one re-probe interval to genuine-dead detection; it removes the mid-turn
  * teardown entirely for busy-but-healthy backends.
  *
+ * That budget only ever judges a SOCKET: `probeGatewayLiveness` reports a failure only when the gateway
+ * answers elsewhere and this socket does not. A gateway that answers nobody (a long stall, a busy host)
+ * keeps its socket and its pending requests for as long as it takes.
+ *
  * Pure and Electron-free so the streak boundaries are assertable directly
  * (mirroring gateway-liveness usage in use-gateway-boot).
  *
@@ -52,11 +58,135 @@ export const LIVENESS_PROBE_TIMEOUT_MS = 5_000
  */
 const LIVENESS_PROBE_METHOD = 'gateway.ping'
 
-/** Send one liveness probe on `gateway`; resolves when the backend answers within the budget. */
-export function probeGatewayLiveness(gateway: {
+/** One fresh request to the gateway behind a socket; a gateway that says nothing for this long is silent. */
+export const FRESH_ANSWER_TIMEOUT_MS = 10_000
+
+/** The ping's head start: a healthy socket answers in it, and nothing else is asked. */
+const PING_HEAD_START_MS = 500
+
+/** How long the old socket may stay silent after the gateway answered a fresh request, and again after
+ *  it answered a second one. With the head start this stays under LIVENESS_PROBE_TIMEOUT_MS, so proving
+ *  a dead socket is not slower than the bare ping was. */
+export const SILENCE_AFTER_ANSWER_MS = 3_000
+export const SILENCE_AFTER_SECOND_ANSWER_MS = 1_000
+
+/**
+ * Ask the gateway behind a socket something on a NEW connection. Resolves true for any answer (a refusal,
+ * a proxy's error page and "nothing listens there" included: a redial then does no harm), false when
+ * nothing came back. `reachable` is a bare request; `session` opens what a redial would open, which also
+ * goes through a relay to the gateway behind it.
+ */
+export type FreshAnswer = (step: 'reachable' | 'session', signal: AbortSignal) => Promise<boolean>
+
+export interface LivenessTarget {
   request: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<unknown>
-}): Promise<unknown> {
-  return gateway.request(LIVENESS_PROBE_METHOD, {}, LIVENESS_PROBE_TIMEOUT_MS)
+  /** Absent: a bare ping timeout is the verdict (a client that cannot ask twice). */
+  freshAnswer?: FreshAnswer
+  /** The gateway itself stopped answering (true), or the check that said so ended (false). */
+  onSilence?: (silent: boolean) => void
+  /** Ms since the last inbound frame of any kind. */
+  readonly silenceMs?: number
+}
+
+const runningProbes = new WeakMap<object, Promise<unknown>>()
+
+/**
+ * Probe `gateway`'s socket. Resolves when the backend answers on it, rejects when the SOCKET is dead.
+ *
+ * Silence alone does not say which of the two is stuck, and hanging up on a stuck gateway only loses the
+ * requests it was about to answer. So a socket is dead only when the gateway answers a fresh request and
+ * the old socket still says nothing. While the gateway answers nobody the probe stays pending, asking
+ * again; it ends with an answer, a verdict, or the socket's own close. Callers share one probe per socket.
+ */
+export function probeGatewayLiveness(gateway: LivenessTarget): Promise<unknown> {
+  if (!gateway.freshAnswer) {
+    return gateway.request(LIVENESS_PROBE_METHOD, {}, LIVENESS_PROBE_TIMEOUT_MS)
+  }
+
+  const running = runningProbes.get(gateway)
+
+  if (running) {
+    return running
+  }
+
+  const probe = proveSocketDead(gateway, gateway.freshAnswer.bind(gateway)).finally(() => runningProbes.delete(gateway))
+  runningProbes.set(gateway, probe)
+
+  return probe
+}
+
+async function proveSocketDead(gateway: LivenessTarget, freshAnswer: FreshAnswer): Promise<unknown> {
+  // No timeout of its own: a stuck gateway answers this very ping when it resumes, and the socket's
+  // close rejects it.
+  const ping = gateway.request(LIVENESS_PROBE_METHOD, {}, 0)
+  const ended = new AbortController()
+
+  const pause = (ms: number) =>
+    new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, ms)
+      ended.signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+    })
+
+  const answers = async (step: 'reachable' | 'session') => {
+    const attempt = new AbortController()
+    const stop = () => attempt.abort()
+    ended.signal.addEventListener('abort', stop, { once: true })
+
+    try {
+      return await Promise.race([freshAnswer(step, attempt.signal), pause(FRESH_ANSWER_TIMEOUT_MS).then(() => false)])
+    } finally {
+      ended.signal.removeEventListener('abort', stop)
+      stop()
+    }
+  }
+
+  const socketIsDead = async (): Promise<unknown> => {
+    let silent = false
+    await pause(PING_HEAD_START_MS)
+
+    while (!ended.signal.aborted) {
+      const startedAt = Date.now()
+
+      if (await answers('reachable')) {
+        const answeredAt = Date.now()
+        await pause(SILENCE_AFTER_ANSWER_MS)
+
+        // The gateway may have got stuck again right after that answer: only a second one says it was
+        // free to read this socket all along.
+        if (!ended.signal.aborted && (await answers('session'))) {
+          await pause(SILENCE_AFTER_SECOND_ANSWER_MS)
+
+          // Any frame counts: a reader parked behind this client's own requests cannot answer a ping,
+          // while the replies it is working through still arrive.
+          if ((gateway.silenceMs ?? Infinity) < Date.now() - answeredAt) {
+            return undefined
+          }
+
+          throw new GatewayTransportError('no_reply', requestTimedOutText(5, LIVENESS_PROBE_METHOD))
+        }
+      }
+
+      if (!ended.signal.aborted) {
+        if (!silent) {
+          silent = true
+          gateway.onSilence?.(true)
+        }
+
+        // Bounds the rate when an attempt ends early without an answer (a relay's "gateway unavailable").
+        await pause(FRESH_ANSWER_TIMEOUT_MS - (Date.now() - startedAt))
+      }
+    }
+
+    return undefined
+  }
+
+  try {
+    return await Promise.race([ping, socketIsDead()])
+  } finally {
+    ended.abort()
+    ping.catch(() => undefined)
+    gateway.onSilence?.(false)
+  }
 }
 
 /** Consecutive unanswered probes tolerated while work is in flight. */

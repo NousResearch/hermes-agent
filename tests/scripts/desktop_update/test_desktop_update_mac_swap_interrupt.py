@@ -34,6 +34,7 @@ CELLS = (
     "installed",
     "mid-cleanup",
     "complete",
+    "staged-name",
 )
 
 

@@ -1,0 +1,16 @@
+name: prime-importer
+repo: https://github.com/Kayyleb/hermes-prime-importer
+sha: 8189ac63b54e755cca09e72d12bef41f226e2863
+description: "`hermes import-prime`: local, read-only, preview-first migration and incremental digest-based sync of Markdown skills, Continual Harness state, and historical session memories from Prime Agent (~/.prime/agent and project folders) into the active Hermes profile. Disclosure — Reads Prime Agent sessions, settings and skills, plus project and parent-folder skills, and two memory limits from the profile's config. Imported skills and memories become instructions future agents see, so import only sources you trust. Skills are copied as written, including any secrets inside them; redaction of memories is best effort. `--yes` applies without a prompt. Sync reuses the saved overwrite and skill choices; review its preview before confirming."
+maintainer: Kayyleb
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+version: "0.2.0"
+docs_url: https://github.com/Kayyleb/hermes-prime-importer#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from agent.i18n import t
 from approval import preapproved
 from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
@@ -106,6 +107,7 @@ class _McpBackend:
         env: Optional[dict[str, str]] = None,
         on_commit: Optional[Callable[[], None]] = None,
         client_redirect_uri: Optional[str] = None,
+        public_base: Optional[str] = None,
     ) -> Any:
         from tools.connectors import mcp_oauth
 
@@ -115,6 +117,7 @@ class _McpBackend:
             cfg=cfg,
             env=env,
             on_commit=on_commit,
+            public_base=public_base,
         )
 
     def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
@@ -167,6 +170,9 @@ class _Runner:
         self.submitted_env: dict[str, dict[str, str]] = {}
         self.op_id: Optional[str] = None
         self.work: dict[str, _Work] = {}
+        # One re-mint at a time (``sign_in``), and the rows a user skipped while one was under way.
+        self.sign_in_lock = threading.Lock()
+        self.skipped: set[str] = set()
 
     def run(self, table: Mapping[str, Callable[..., Any]], operation: ConnectionOperation, target: Target) -> None:
         table[self.action](self, operation, target)
@@ -277,6 +283,22 @@ def _detail(exc: Any, runner: _Runner, target: Target) -> str:
     return redact_sensitive_text(text, force=True) or "error"
 
 
+def _sign_in_failure(exc: Any, runner: _Runner, target: Target) -> str:
+    """``_detail`` of a failed sign-in, plus what became of an earlier one. The card tried that one before it
+    asked for a new sign-in, so it is still saved but may not work; the card has no sign-out of its own."""
+    from hermes_cli.mcp_config import sign_out_command, stored_sign_in  # health: allow PLC0415 -- only a failed sign-in needs it
+    detail = _detail(exc, runner, target)
+    try:
+        if not stored_sign_in(target.name):
+            return detail
+        return " ".join((detail if detail.endswith((".", "!", "?")) else f"{detail}.",
+                         t("cli.mcp_sign_in.still_saved", name=target.name),
+                         t("cli.mcp_sign_in.how_to_sign_out", command=sign_out_command(target.name))))
+    except Exception:  # health: allow BLE001 -- the failure itself must still reach the card
+        logger.debug("Could not look up the stored sign-in of %s", target.name, exc_info=True)
+        return detail
+
+
 def _move(operation: ConnectionOperation, target: Target, to: TargetState, actor: Actor, **fields: Any) -> bool:
     try:
         operation.transition(target.name, to, actor, **fields)
@@ -371,6 +393,8 @@ def _call_start_oauth(
     cfg: Optional[dict[str, Any]] = None,
     env: Optional[dict[str, str]] = None,
     on_commit: Optional[Callable[[], None]] = None,
+    client_redirect_uri: Optional[str] = None,
+    public_base: Optional[str] = None,
 ) -> Any:
     kwargs: dict[str, Any] = {}
     if cfg is not None:
@@ -379,8 +403,10 @@ def _call_start_oauth(
         kwargs["env"] = env
     if on_commit is not None:
         kwargs["on_commit"] = on_commit
-    if runner.client_redirect_uri is not None:
-        kwargs["client_redirect_uri"] = runner.client_redirect_uri
+    if client_redirect_uri := client_redirect_uri or runner.client_redirect_uri:
+        kwargs["client_redirect_uri"] = client_redirect_uri
+    if public_base:
+        kwargs["public_base"] = public_base
     if kwargs:
         return runner.backend.start_oauth(name, **kwargs)
     return runner.backend.start_oauth(name)
@@ -397,8 +423,10 @@ def _begin_oauth_attempt(
     extra: Optional[dict[str, Any]] = None,
 ) -> None:
     auth_url = getattr(attempt, "auth_url", "") or ""
-    if not _move(operation, target, TargetState.initiated, actor, connect_url=auth_url,
-                 detail=getattr(attempt, "detail", "")):
+    detail = getattr(attempt, "detail", "")
+    if target.state == TargetState.initiated:  # a re-mint for the client that clicked: the row is already open
+        operation.refresh(target.name, connect_url=auth_url, detail=detail)
+    elif not _move(operation, target, TargetState.initiated, actor, connect_url=auth_url, detail=detail):
         return
     if not auth_url:
         snapshot = attempt.poll()
@@ -414,9 +442,55 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
     try:
         attempt = _call_start_oauth(runner, target.name)
     except Exception as exc:
-        _fail(operation, target, _detail(exc, runner, target))
+        _fail(operation, target, _sign_in_failure(exc, runner, target))
         return
     _begin_oauth_attempt(runner, operation, target, attempt, actor)
+
+
+class SignInRefused(ValueError):
+    """The card's row has no sign-in to hand to this client."""
+
+
+def sign_in(operation: ConnectionOperation, name: str, *, client_redirect_uri: Optional[str] = None,
+            public_base: Optional[str] = None) -> Any:
+    """Re-mint the open row's sign-in link so its redirect reaches the client that clicked: that client's own
+    loopback listener, or the address its browser reaches this server at. The earlier link stops working.
+
+    Returns the attempt, or None when the row moved on without one (a saved sign-in still worked, or the
+    start failed and the row says why)."""
+    from tools.connectors.mcp_oauth import _validate_client_redirect_uri, cancel_attempt  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
+    if client_redirect_uri is not None:
+        client_redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
+    runner, target = _RUNNERS.get(operation.op_id), operation.target(name)
+    if runner is None or target is None:
+        raise SignInRefused("no such sign-in on this card")
+    with runner.sign_in_lock:
+        # Out of the watcher's sight first: the new start cancels the old attempt, which is no failure of the row.
+        if operation.settled or target.state != TargetState.initiated or runner.work.pop(name, None) is None:
+            raise SignInRefused("this row is not waiting for a sign-in")
+        plan = runner.plans.get(name)
+        env = _submitted_env(runner, name) if plan is not None else {}
+        try:
+            attempt = _call_start_oauth(
+                runner, name, cfg=plan.cfg if plan is not None else None, env=env or None,
+                on_commit=(lambda: commit_env_secrets(env)) if env else None,
+                client_redirect_uri=client_redirect_uri, public_base=public_base)
+        except Exception as exc:  # health: allow BLE001 -- every start failure is the row's reason
+            logger.debug("MCP sign-in re-mint failed for %s", name, exc_info=True)
+            _fail(operation, target, _sign_in_failure(exc, runner, target))
+            return None
+        if not operation.settled and name not in runner.skipped:
+            _begin_oauth_attempt(runner, operation, target, attempt, Actor.backend_watcher, reconcile=plan is not None,
+                                 extra={"update": True} if plan is not None and plan.is_update else {})
+        if operation.settled or name in runner.skipped:  # ended while the link was being made
+            runner.work.pop(name, None)
+            cancel_attempt(attempt.flow)
+            raise SignInRefused("this card has ended")
+    return attempt if attempt.auth_url else None
+
+
+def _submitted_env(runner: _Runner, name: str) -> dict[str, str]:
+    return {k: v for k, v in (runner.submitted_env.get(name) or {}).items() if isinstance(v, str) and v.strip()}
 
 
 def _record_agent_install(cfg: dict[str, Any], error: Optional[BaseException]) -> None:
@@ -433,8 +507,7 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
     if plan is None:
         _fail(operation, target, f"missing install plan for '{target.name}'")
         return
-    raw_submitted = runner.submitted_env.get(target.name) or {}
-    submitted = {k: v for k, v in raw_submitted.items() if isinstance(v, str) and v.strip()}
+    submitted = _submitted_env(runner, target.name)
     missing = [f["name"] for f in plan.required_env if f.get("required") and f["name"] not in submitted]
     if missing:
         _fail(operation, target, f"Missing required credential(s): {', '.join(missing)}")
@@ -542,7 +615,7 @@ def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Targ
             _connect(operation, target, tools, registration_error, **extra)
         return
     error = snapshot.get("error") or "the authorization flow failed"
-    _fail(operation, target, _detail(error, runner, target))
+    _fail(operation, target, _sign_in_failure(error, runner, target))
 
 
 def _nothing(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
@@ -633,6 +706,8 @@ AUTHORIZATION_KEPT = ("the authorization had already completed when this was can
 
 
 def _cancel_attempt(runner: Optional[_Runner], target: Target) -> str:
+    if runner is not None:
+        runner.skipped.add(target.name)
     work = runner.work.pop(target.name, None) if runner is not None else None
     flow = getattr(getattr(work, "attempt", None), "flow", None)
     if flow is None:

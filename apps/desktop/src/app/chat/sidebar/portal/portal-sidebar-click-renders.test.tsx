@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,7 +19,7 @@ import {
   $sessions,
   setSelectedStoredSessionId
 } from '@/store/session'
-import { recordSessionEventScope } from '@/store/session-states'
+import { $sessionTiles, recordSessionEventScope } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as RowIndicator from './portal-row-indicator'
@@ -143,10 +143,12 @@ describe('PortalSidebar session click', () => {
     $sessions.set(SESSIONS)
     $selectedStoredSessionId.set(null)
     $activeSessionId.set(null)
+    $sessionTiles.set([])
   })
 
   afterEach(() => {
     cleanup()
+    $sessionTiles.set([])
     $fleetRoster.set(null)
     $sessions.set([])
     $selectedStoredSessionId.set(null)
@@ -200,6 +202,73 @@ describe('PortalSidebar session click', () => {
     // Two agent cards and their two chat lists, whatever the fleet's size.
     expect(renders.cards).toBeLessThanOrEqual(2)
     expect(renders.rows).toBeLessThanOrEqual(2 * CHATS_PER_AGENT)
+  })
+
+  it('keeps the pinned copy its open tab uses, as that tab opens, moves and closes', () => {
+    const connections = ['m0', 'm1']
+    $fleetRoster.set({
+      agents: [],
+      sources: connections.map(connectionId => ({
+        connectionId,
+        installId: 'gw-lan',
+        kind: 'remote',
+        label: connectionId,
+        reachable: true
+      }))
+    } as never)
+    $sessions.set(
+      connections.map(connection_id => ({ ...SESSIONS[0], connection_id, id: 'shared', pinned: true, title: `Via ${connection_id}` }))
+    )
+    const tile = (storedSessionId: string, connectionId: string) => ({
+      ownerRoute: { connectionId, profile: 'default' },
+      storedSessionId
+    })
+    mount()
+    const pinned = () => within(screen.getByRole('region', { name: 'Pinned' })).getByText(/^Via/).textContent
+    const [first] = connections.map(id => `Via ${id}`).filter(title => title === pinned())
+    const other = first === 'Via m0' ? 'm1' : 'm0'
+
+    act(() => $sessionTiles.set([tile('elsewhere', other)]))
+    expect(pinned()).toBe(first)
+    act(() => $sessionTiles.set([tile('elsewhere', other), tile('shared', other)]))
+    expect(pinned()).toBe(`Via ${other}`)
+    act(() => $sessionTiles.set([tile('shared', first.slice(4))]))
+    expect(pinned()).toBe(first)
+    act(() => $sessionTiles.set([tile('shared', other)]))
+    act(() => $sessionTiles.set([]))
+    expect(pinned()).toBe(first)
+  })
+
+  it('renders nothing for tabs that open, bind, move or close', () => {
+    mount()
+    renders.rows = 0
+    renders.cards = 0
+
+    for (const tiles of [
+      [{ storedSessionId: SESSIONS[4].id }],
+      [{ runtimeId: 'r4', storedSessionId: SESSIONS[4].id }],
+      [{ storedSessionId: 'elsewhere' }, { runtimeId: 'r4', storedSessionId: SESSIONS[4].id }],
+      []
+    ]) {
+      act(() => $sessionTiles.set(tiles))
+    }
+
+    expect(renders).toEqual({ cards: 0, rows: 0 })
+  })
+
+  it("moves the agent highlight when the focused chat's tile changes owner", () => {
+    const { container } = mount()
+    const chat = SESSIONS[0].id
+    const lit = () => [...container.querySelectorAll('[data-active-agent]')]
+    act(() => $selectedStoredSessionId.set(chat))
+    const [home] = lit()
+    expect(lit()).toHaveLength(1)
+
+    act(() => $sessionTiles.set([{ ownerRoute: { connectionId: 'm1', profile: 'ops' }, storedSessionId: chat }]))
+    expect(lit()).toHaveLength(1)
+    expect(lit()[0]).not.toBe(home)
+    act(() => $sessionTiles.set([]))
+    expect(lit()).toEqual([home])
   })
 
   it('keeps a click inside search results to the lists it leaves and lands on', () => {

@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from cli import HermesCLI
+from hermes_cli import cli_commands_handoff
+from tests.module_clock import install_module_clock
 
 
 class _Conn:
@@ -117,7 +119,10 @@ def handoff_cli(monkeypatch):
         conn = _HandoffConn(states, **{"handoff.request": {"queued": True, "session_key": "local-s",
                                                           "platform": "telegram", "home_name": "Phone"}, **replies})
         monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: conn)
-        monkeypatch.setattr("time.sleep", lambda _s: None)
+        # Bound to the module that waits: a leftover thread (the lease watcher sleeps in a loop for the
+        # life of the process) would otherwise spend this clock's readings and sleeps.
+        conn.clock = install_module_clock(monkeypatch, cli_commands_handoff)
+        conn.clock.sleep = lambda _s: None
         cli = HermesCLI.__new__(HermesCLI)
         cli.session_id, cli._agent_running, cli._should_exit = "local-s", False, False
         cli._pending_agent_seed = None
@@ -221,42 +226,42 @@ def test_save_on_an_older_gateway_falls_back_only_for_a_plain_json_save(tmp_path
     assert not any((tmp_path / "work").iterdir())
 
 
-def test_an_unclaimed_handoff_is_failed_on_the_gateway_so_it_can_be_retried(handoff_cli, monkeypatch, capsys):
+def test_an_unclaimed_handoff_is_failed_on_the_gateway_so_it_can_be_retried(handoff_cli, capsys):
     cli, conn = handoff_cli(["pending"] * 3, **{"handoff.fail": {"failed": True, "state": "failed"}})
     clock = iter([0.0, 0.0, 100.0, 100.0, 100.0])
-    monkeypatch.setattr("time.time", lambda: next(clock, 100.0))
+    conn.clock.time = lambda: next(clock, 100.0)
     assert cli.process_command("/handoff telegram") is True
     assert ("handoff.fail", {"session_id": "local-s", "error": "timed out waiting for gateway"}) in conn.calls
     assert "Timed out waiting for the gateway" in capsys.readouterr().out
 
 
-def test_a_handoff_claimed_as_the_pending_timeout_fires_still_completes(handoff_cli, monkeypatch):
+def test_a_handoff_claimed_as_the_pending_timeout_fires_still_completes(handoff_cli):
     """The CAS-fail loses to a claim that finishes first: the CLI reports what the row says, not a timeout."""
     from cli import _handed_off_session_ids
     cli, conn = handoff_cli(["pending", "completed", "completed"],
                             **{"handoff.fail": {"failed": False, "state": "completed"}})
     clock = iter([0.0, 100.0])
-    monkeypatch.setattr("time.time", lambda: next(clock, 100.0))
+    conn.clock.time = lambda: next(clock, 100.0)
     assert cli.process_command("/handoff telegram") is False  # the session ended, as /quit
     assert ("handoff.fail", {"session_id": "local-s", "error": "timed out waiting for gateway"}) in conn.calls
     assert cli._should_exit is True and "local-s" in _handed_off_session_ids
     _handed_off_session_ids.discard("local-s")
 
 
-def test_a_handoff_claimed_at_the_timeout_then_unreadable_still_ends(handoff_cli, monkeypatch, capsys):
+def test_a_handoff_claimed_at_the_timeout_then_unreadable_still_ends(handoff_cli, capsys):
     """The read after the pending timeout's CAS-fail sees ``running``, then the gateway goes away: the
     wait still ends (an unreadable row is the timeout), never polls forever."""
     from hermes_cli.gateway_client import GatewayClientError
     cli, conn = handoff_cli(["pending", "running"], **{"handoff.fail": {"failed": False, "state": "running"}})
     clock = iter([0.0, 100.0])
-    monkeypatch.setattr("time.time", lambda: next(clock, 100.0))
+    conn.clock.time = lambda: next(clock, 100.0)
     sleeps = []
 
     def sleep(_s):
         sleeps.append(_s)
         if len(sleeps) > 50:
             pytest.fail("the handoff wait never ended")
-    monkeypatch.setattr("time.sleep", sleep)
+    conn.clock.sleep = sleep
     scripted = conn.call
 
     def flaky(method, **params):

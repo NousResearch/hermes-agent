@@ -8,7 +8,8 @@
  *
  * Deliberately NOT here (they stay in this browser/window):
  * - credentials, grants and connection config: gateway registry, custom model
- *   endpoints, plugin decisions and preview-script grants, embed permissions;
+ *   endpoints, INSTALLED-plugin decisions (disk/runtime code is a grant) and
+ *   preview-script grants, embed permissions;
  * - per-window or per-device runtime state: layout tree, open tiles and tabs,
  *   last route/session, scroll, zoom, pet and popout geometry, keep-awake;
  * - drafts, queues, journals and caches: composer queue, in-flight turns,
@@ -25,6 +26,10 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes-desktop-profile-modes-v1',
   'hermes-desktop-user-themes-v1',
   'hermes.desktop.backdrop.v1',
+  // BUNDLED plugin switches: app code shipped in both renderers, so the desktop app and every
+  // browser opening this machine's Webapp render the same plugin pages/rail (#166985). Installed
+  // plugins stay per-origin — see the exclusion note above.
+  'hermes.desktop.bundledPluginDecisions.v1',
   'hermes.desktop.chat-text-scale.v1',
   'hermes.desktop.edgeHoverReveal.v1',
   'hermes.desktop.interfaceMode.v1',
@@ -39,6 +44,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Sessions sidebar and profile rail.
   'hermes.desktop.agentShell.v1',
   'hermes.desktop.agentsGroupedByWorkspace',
+  // Agents hidden from the chat list; each entry names its connection and profile.
+  'hermes.desktop.hiddenSidebarAgents.v1',
   'hermes.desktop.profileColors',
   'hermes.desktop.profileOrder',
   'hermes.desktop.profileRailVisible',
@@ -64,6 +71,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.reasoning.collapsedByDefault',
   'hermes.desktop.toolView.hideCodeDiffs',
   'hermes.desktop.toolView.technical',
+  'hermes.desktop.turnWorkFold.v1',
   // Shell, panes and behaviour.
   'hermes.desktop.alwaysExternalLinks.v1',
   'hermes.desktop.capabilities.catalogCardView',
@@ -86,6 +94,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.tips.rotation.v1',
   'hermes.desktop.tips.shownAt.v1',
   'hermes.desktop.tours.v1',
+  // Failed routine runs the user dismissed (machine, agent and run are in each entry).
+  'hermes.desktop.routines.dismissedRuns.v1',
   // Sound and media.
   'hermes.desktop.autoSpeakReplies',
   'hermes.desktop.completionSoundVariantId',
@@ -98,11 +108,17 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // visible-models is a diff against known-models: they only make sense together.
   'hermes.desktop.known-models',
   'hermes.desktop.model-presets',
+  'hermes.desktop.modelPicker.filters.v1',
+  'hermes.desktop.modelPicker.sort.v1',
   'hermes.desktop.visible-models'
 ])
 
 /** Families whose scope rides in the key suffix (gateway aliases/order/collapsed). */
 const SHARED_PREFIXES: readonly string[] = ['hermes.desktop.sidebar.gatewayGroups.v1.']
+
+/** Became shared after browsers had joined the store with values of their own, so a store that lacks
+ *  one never received it. Its atom must store its empty value: removing the key would bring a value back. */
+export const LATE_SHARED_KEYS: readonly string[] = ['hermes.desktop.hiddenSidebarAgents.v1']
 
 export function isSharedPreferenceKey(key: string): boolean {
   return SHARED_KEYS.has(key) || SHARED_PREFIXES.some(prefix => key.startsWith(prefix))

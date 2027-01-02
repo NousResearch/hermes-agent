@@ -18,6 +18,7 @@ from gateway.hosted_rooms_common import bounded_int, canonical_json, compact_jso
 from persistence.gateway.hosted_rooms import (
     SHOWN_TASK_STATUSES, TASK_STATUSES, DriverLease, DriverValidationError, HostedPlacement, HostedTaskIdentity,
     RoomChangeRows, TaskAttempt, TaskStatus, TerminalStatus)
+from session_rules import hosted_tasks
 
 Clock = Callable[[], float]
 
@@ -27,6 +28,8 @@ MAX_RESULT_JSON_BYTES = 256 * 1024
 TERMINAL_TASK_RETENTION_SECONDS = 30 * 24 * 60 * 60
 MAX_RETAINED_TERMINAL_TASKS = 2048
 MAX_TASK_PRUNE_BATCH = 1000
+
+NOT_REACHED_REASON = hosted_tasks.NOT_REACHED_REASON
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
 _TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing"})
@@ -389,6 +392,21 @@ def list_tasks(
     return list(store.hosted_room_driver.list_tasks(placement=placement, room_id=room_id, status=status))
 
 
+def task_by_id(store, *, placement: HostedPlacement, room_id: Any, task_id: Any) -> dict[str, Any] | None:
+    """The room's task with this id, or None. One row, so asking about an attempt costs the same in a long room."""
+    if not isinstance(task_id, str):
+        return None
+    room_id = _identifier(room_id, label="room_id")
+    task = store.hosted_room_driver.task_by_id(placement=placement, room_id=room_id, task_id=task_id)
+    return dict(task) if task is not None else None
+
+
+def unpublished_tasks(store, *, placement: HostedPlacement, room_id: Any) -> list[dict[str, Any]]:
+    """Return only room tasks still due for publication, in admission order."""
+    room_id = _identifier(room_id, label="room_id")
+    return list(store.hosted_room_driver.unpublished_tasks(placement=placement, room_id=room_id))
+
+
 def room_task_summary(
     store, *, placement: HostedPlacement, room_id: Any, statuses: Iterable[str],
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
@@ -404,13 +422,13 @@ def room_task_summary(
 
 def room_change_rows(
     store, *, placement: HostedPlacement, statuses: tuple[str, ...] = SHOWN_TASK_STATUSES,
-) -> dict[str, RoomChangeRows]:
-    """Per live room in one store, what its log and ``groups.state`` read from the store, for a change
+    room_id: str | None = None) -> dict[str, RoomChangeRows]:
+    """Per live room in one store (or only ``room_id``), what its log and ``groups.state`` read from the store, for a change
     signature: ``RoomChangeRows(next_seq, revision, ((task_id, status, execution_generation, cancel_generation), ...))``
     over the tasks in ``statuses``. ``next_seq`` moves on every append and ``revision`` on a rename,
     membership or authority edit; the generations move a Retry that keeps its status. A disbanded room is
     left out (its key going away is the change)."""
-    return dict(store.hosted_room_driver.room_change_rows(placement=placement, statuses=statuses))
+    return dict(store.hosted_room_driver.room_change_rows(placement=placement, statuses=statuses, room_id=room_id))
 
 
 def prune_published_terminal_tasks(

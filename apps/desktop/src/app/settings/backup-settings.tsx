@@ -95,7 +95,7 @@ function BackupCard({
     try {
       setResult(await backup(owner, setLastLine))
     } catch (error) {
-      notifyError(error, copy.backupFailed)
+      notifyError(error, copy.backupFailed, { durationMs: 0 })
     } finally {
       setBusy(false)
       setLastLine('')

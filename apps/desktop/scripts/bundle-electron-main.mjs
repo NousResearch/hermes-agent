@@ -32,6 +32,7 @@ export const electronOutputs = Object.freeze({
   main: 'electron-main.mjs',
   preload: 'electron-preload.js',
   previewGuestPreload: 'preview-guest-preload.js',
+  previewPopupPreload: 'preview-popup-preload.js',
 })
 
 /** Prefix for code-split main chunks emitted alongside electron-main.mjs at dist/ depth. */
@@ -124,6 +125,13 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     entryPoints: [join(source, 'apps/desktop/electron/preview-guest-preload-entry.ts')],
     format: 'cjs',
     outfile: join(out, electronOutputs.previewGuestPreload),
+  })
+  // The same page's sign-in popups; preview-user-agent.ts registers it.
+  await build({
+    ...common,
+    entryPoints: [join(source, 'apps/desktop/electron/preview-popup-preload-entry.ts')],
+    format: 'cjs',
+    outfile: join(out, electronOutputs.previewPopupPreload),
   })
   return { stampClock: bakedStamp }
 }

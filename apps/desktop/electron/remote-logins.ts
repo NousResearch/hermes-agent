@@ -16,6 +16,15 @@ export class RemoteLogins {
     return slot
   }
 
+  /** Take up a sign-in confirmed in another window, for a window whose own login stopped working. */
+  adopt(url: string) {
+    const slot = this.slots.get(normalizeRemoteBaseUrl(url))
+    // The window that signed in already holds it; a new slot would drop the ticket it is minting.
+    if (!slot || slot.ended || nativeLoginKey(slot.tokens) !== nativeLoginKey(this.cache.load(url))) {
+      this.signIn(url)
+    }
+  }
+
   capture(url: string) {
     return this.slots.get(normalizeRemoteBaseUrl(url)) ?? this.signIn(url)
   }

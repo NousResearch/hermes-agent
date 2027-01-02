@@ -155,7 +155,8 @@ function confirmPlainGatewayRestart(target: RestartTarget): Promise<boolean> {
     details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(target) }],
     confirmLabel: translateNow('commandCenter.restartGateway'),
     cancelLabel: translateNow('common.cancel'),
-    destructive: true
+    destructive: true,
+    safeDefault: true
   })
 }
 
@@ -189,7 +190,8 @@ export async function confirmSharedGatewayRestart(
     details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(target) }],
     confirmLabel: translateNow('commandCenter.sharedGatewayRestartConfirm'),
     cancelLabel: translateNow('common.cancel'),
-    destructive: true
+    destructive: true,
+    safeDefault: true
   })
 
   return ok ? shared : false

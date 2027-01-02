@@ -6,13 +6,18 @@ import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import { getGlobalModelInfo } from '@/hermes'
 import { modelOptionsQueryKey } from '@/lib/model-options'
+import { getComposerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  getComposerModelSelection,
   getCurrentModelSource,
+  getNewChatModelSelection,
+  rotateFreshDraftKey,
   setComposerSelectionOwner,
   setConnection,
   setCurrentModel,
@@ -323,6 +328,29 @@ describe('useModelControls', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'grok-4.5 applies from your next message' }))
   })
 
+  it('offers sign-in for the agent of the main chat, not the one the window is on', async () => {
+    $activeSessionId.set('session-1')
+    const known = vi
+      .spyOn(SessionStates, 'knownOwnerForSession')
+      .mockReturnValue({ connectionId: 'studio', profile: 'research' })
+    const reason = 'provider_reauth_required'
+    const error = Object.assign(new Error(reason), { data: { field: 'nous', reason } })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        cacheOwnerConnectionId: 'local',
+        cacheProfile: 'default',
+        queryClient: new QueryClient(),
+        requestGateway: vi.fn().mockRejectedValue(error)
+      })
+    )
+
+    await expect(result.current.selectModel({ model: 'hermes', provider: 'nous' })).resolves.toBe(false)
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'studio', profile: 'research' })
+    known.mockRestore()
+  })
+
   it('offers sign-in on the original owner after a refused switch', async () => {
     $activeSessionId.set('session-1')
     const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
@@ -509,6 +537,87 @@ describe('useModelControls', () => {
     })
   })
 
+  describe('draft model confirmation', () => {
+    const pick = { model: 'training-tier', provider: 'relay' }
+    const previous = { model: 'standard', provider: 'relay' }
+    const warning = 'Training on your data.'
+
+    function draft(warnings?: Record<string, string>) {
+      setCurrentModel(previous.model)
+      setCurrentProvider(previous.provider)
+      setCurrentModelSource('manual')
+      const queryClient = new QueryClient()
+      const key = modelOptionsQueryKey('default')
+      queryClient.setQueryData(key, {
+        ...previous,
+        providers: [{ slug: 'relay', models: [pick.model, previous.model, 'newer'], selection_warnings: warnings }]
+      })
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway: vi.fn() }))
+
+      return { select: result.current.selectModel, cached: () => queryClient.getQueryData(key) }
+    }
+
+    it.each([false, true])('keeps the previous draft until answered (accept: %s)', async accepted => {
+      const { select, cached } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+
+      expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ description: warning }))
+      expect(getNewChatModelSelection()).toMatchObject(previous)
+      expect(getComposerModelSelection()).toMatchObject(previous)
+      answer.resolve(accepted)
+      await expect(pending).resolves.toBe(accepted)
+      const expected = accepted ? pick : previous
+      expect($currentModel.get()).toBe(expected.model)
+      expect(getComposerModelSelection()).toMatchObject(expected)
+      expect(getNewChatModelSelection()).toMatchObject(expected)
+      expect(cached()).toMatchObject(expected)
+    })
+
+    it('does not replace a newer unguarded draft pick with a late confirmation', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+      await expect(select({ ...pick, model: 'newer' })).resolves.toBe(true)
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      answer.resolve(true)
+      await expect(pending).resolves.toBe(false)
+      expect(getNewChatModelSelection().model).toBe('newer')
+      expect($currentModel.get()).toBe('newer')
+    })
+
+    it('drops a late confirmation once another new chat was started', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+      rotateFreshDraftKey()
+      answer.resolve(true)
+      await expect(pending).resolves.toBe(false)
+      expect(getNewChatModelSelection()).toMatchObject(previous)
+      expect($currentModel.get()).toBe(previous.model)
+    })
+
+    it('stores a listed pick immediately on an older backend without policy hints', async () => {
+      const { select } = draft()
+      notifyError.mockClear()
+      const pending = select(pick)
+      expect($currentModel.get()).toBe(pick.model)
+      await expect(pending).resolves.toBe(true)
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(notifyError).not.toHaveBeenCalled()
+    })
+
+    it('stores a pick the list does not flag without asking', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      await expect(select({ ...pick, model: 'newer' })).resolves.toBe(true)
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(getNewChatModelSelection().model).toBe('newer')
+    })
+  })
+
   it('stores a no-session pick as UI state with no gateway or global write', async () => {
     const requestGateway = vi.fn()
     let controls!: Controls
@@ -596,14 +705,20 @@ describe('useModelControls', () => {
   })
 
   it('drops a sticky manual pick back to the Settings default on request (#107410)', async () => {
+    // Picks are kept per owner; without one, setting them does nothing.
+    setComposerSelectionOwner('local', 'default')
     vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'deepseek-v4-flash', provider: 'custom:relay' })
     setCurrentModel('claude-sonnet-4-6')
     setCurrentProvider('anthropic')
     setCurrentModelSource('manual')
+    setComposerReasoningEffort('high')
+    composerSpeed.set('ultrafast')
+    expect([getComposerReasoningEffort(), composerSpeed.get()]).toEqual(['high', 'ultrafast'])
 
     const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
 
     result.current.followDefaultModel()
+    expect([getComposerReasoningEffort(), composerSpeed.get()]).toEqual(['', ''])
 
     await waitFor(() => expect($currentModel.get()).toBe('deepseek-v4-flash'))
     expect($currentProvider.get()).toBe('custom:relay')

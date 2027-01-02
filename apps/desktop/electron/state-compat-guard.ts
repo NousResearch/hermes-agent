@@ -13,12 +13,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
-import { bundledPayload, type PayloadInfo, payloadPycacheEnv, payloadPythonPath } from './payload-backend'
+import { bundledPayload, type PayloadInfo, payloadPythonPath } from './payload-backend'
 import { mountFreeEnv } from './relaunch-target'
 import { explainUpdateStop, type UpdateStopExplanation } from './update-stop-remedy'
 
 export const STATE_COMPAT_BLOCKED_EXIT = 4
 export const DEFAULT_STATE_COMPAT_TIMEOUT_MS = 15_000
+// A new build does not open until this answers, so a slow computer must not read as a refusal.
+const ACTIVATION_STATE_COMPAT_TIMEOUT_MS = 5 * 60_000
 const DEFAULT_MAX_STDOUT_BYTES = 1024 * 1024
 const MAX_STDERR_BYTES = 8 * 1024
 const MAX_SNIPPET_CHARS = 240
@@ -38,6 +40,9 @@ const OPENAI_KEY_PREFIX = /\bsk-[A-Za-z0-9_-]{8,}/g
 
 const INCOMPATIBLE_STATUSES = new Set(['incompatible_downgrade', 'incompatible_upgrade'])
 const VALID_COMPAT_TARGET_STATES = new Set(['ok', 'pre_state_compat'])
+
+const RUNNING_COMPAT_PYTHON =
+  'from hermes_cli.update_state_compat import run_check_state_compat; run_check_state_compat()'
 
 const TREE_COMPAT_PYTHON = [
   'import json, sys',
@@ -229,7 +234,6 @@ export interface CheckArchiveStateCompatOptions {
   hermesHome: string
   baseEnv?: NodeJS.ProcessEnv
   timeoutMs?: number
-  platform?: NodeJS.Platform
   run?: StateCompatRunner
 }
 
@@ -824,18 +828,46 @@ export async function checkBundledPayloadStateCompat(
     return unverifiedStateCompat('bundled payload CLI launcher is unavailable for compatibility check')
   }
 
+  return checkPayloadStateCompat(payload, options)
+}
+
+/** Ask the build in `payload` whether it can read every agent's saved state. */
+export async function checkPayloadStateCompat(
+  payload: PayloadInfo,
+  options: Omit<CheckBundledPayloadStateCompatOptions, 'resourcesPath' | 'payloadRoot' | 'installStamp'>
+): Promise<StateCompatCheckResult> {
   const baseEnv = options.baseEnv ?? process.env
-  const platform = options.platform ?? process.platform
+  const windows = (options.platform ?? process.platform) === 'win32'
+
+  // A passing check lets CLI links switch to this launcher, which the POSIX probe below does not run.
+  if (!windows) {
+    try {
+      fs.accessSync(payload.shim, fs.constants.X_OK)
+    } catch (error) {
+      return unverifiedStateCompat(
+        `bundled payload CLI launcher cannot run: ${errorSummary(error instanceof Error ? error : new Error(String(error)))}`
+      )
+    }
+  }
+
+  // The Windows launcher reads the shipped bytecode by itself; the POSIX one hides it behind a cache folder.
+  const probe: Pick<CheckStateCompatOptions, 'command' | 'args' | 'baseEnv' | 'extraEnv'> =
+    windows
+      ? {
+          command: payload.shim,
+          baseEnv: mountFreeEnv(baseEnv, payload.shim),
+          extraEnv: { HERMES_RUNTIME_DIR: payload.toolsDir }
+        }
+      : {
+          command: payload.storePython,
+          args: ['-P', '-c', RUNNING_COMPAT_PYTHON],
+          ...payloadProbeEnv(payload, baseEnv)
+        }
 
   return checkStateCompat({
-    command: payload.shim,
+    ...probe,
     hermesHome: options.hermesHome,
-    baseEnv: mountFreeEnv(baseEnv, payload.shim),
-    extraEnv: {
-      HERMES_RUNTIME_DIR: payload.toolsDir,
-      ...payloadPycacheEnv(baseEnv, platform)
-    },
-    timeoutMs: options.timeoutMs,
+    timeoutMs: options.timeoutMs ?? ACTIVATION_STATE_COMPAT_TIMEOUT_MS,
     run: options.run
   })
 }
@@ -879,13 +911,21 @@ function assertNoSymlinkChain(root: string, segments: readonly string[], expectF
   return true
 }
 
-function payloadProbeEnv(payload: TreeProbePayload, baseEnv: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+/**
+ * Bundles ship compiled Python beside its sources. A bytecode cache folder hides those files, and an AppImage
+ * mounts at a new path on every launch, so with one each check compiled everything again and timed out (#176269).
+ */
+function payloadProbeEnv(payload: TreeProbePayload, baseEnv: NodeJS.ProcessEnv) {
+  const cleanEnv: NodeJS.ProcessEnv = { ...mountFreeEnv(baseEnv, payload.storePython) }
+  delete cleanEnv.PYTHONHOME
+  delete cleanEnv.PYTHONPYCACHEPREFIX
+
   return {
-    baseEnv: mountFreeEnv(baseEnv, payload.storePython),
+    baseEnv: cleanEnv,
     extraEnv: {
       PYTHONPATH: payloadPythonPath(payload),
-      HERMES_RUNTIME_DIR: payload.toolsDir,
-      ...payloadPycacheEnv(baseEnv, platform)
+      PYTHONDONTWRITEBYTECODE: '1',
+      HERMES_RUNTIME_DIR: payload.toolsDir
     }
   }
 }
@@ -896,12 +936,9 @@ export function checkTargetTreeStateCompat(options: {
   hermesHome: string
   baseEnv?: NodeJS.ProcessEnv
   timeoutMs?: number
-  platform?: NodeJS.Platform
   run?: StateCompatRunner
 }): Promise<StateCompatCheckResult> {
-  const baseEnv = options.baseEnv ?? process.env
-  const platform = options.platform ?? process.platform
-  const { baseEnv: cleanEnv, extraEnv } = payloadProbeEnv(options.payload, baseEnv, platform)
+  const { baseEnv: cleanEnv, extraEnv } = payloadProbeEnv(options.payload, options.baseEnv ?? process.env)
 
   return checkStateCompat({
     command: options.payload.storePython,
@@ -1102,7 +1139,6 @@ export async function checkAppImageArchiveStateCompat(
       hermesHome: options.hermesHome,
       baseEnv,
       timeoutMs,
-      platform: options.platform,
       run
     })
   } catch (error) {
@@ -1136,9 +1172,7 @@ export async function checkMacZipArchiveStateCompat(
   }
 
   const zipPath = path.resolve(options.archivePath)
-  const baseEnv = options.baseEnv ?? process.env
-  const platform = options.platform ?? process.platform
-  const { baseEnv: cleanEnv, extraEnv } = payloadProbeEnv(options.payload, baseEnv, platform)
+  const { baseEnv: cleanEnv, extraEnv } = payloadProbeEnv(options.payload, options.baseEnv ?? process.env)
 
   return checkStateCompat({
     command: options.payload.storePython,

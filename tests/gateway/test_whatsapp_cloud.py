@@ -80,9 +80,6 @@ def _make_adapter(**overrides):
     # Webhook dispatch state (Phase 3)
     from collections import OrderedDict
     adapter._seen_wamids = OrderedDict()
-    adapter._duplicate_count = 0
-    adapter._accepted_count = 0
-    adapter._rejected_signature_count = 0
 
     # Phase 4 state — one-shot warnings.
     adapter._warned_no_ffmpeg = False
@@ -375,7 +372,6 @@ class TestWebhookSignature:
 
         assert response.status == 401
         adapter._dispatch_payload.assert_not_called()
-        assert adapter._rejected_signature_count == 1
 
 
     @pytest.mark.asyncio
@@ -461,8 +457,6 @@ class TestWebhookDispatch:
 
         assert response.status == 200
         adapter.handle_message.assert_not_called()
-        # Gated messages don't increment the accepted counter
-        assert adapter._accepted_count == 0
 
 
     @pytest.mark.asyncio
@@ -566,6 +560,23 @@ class TestHealth:
         body = json.loads(response.text)
         assert body["verify_token_configured"] is False
         assert body["app_secret_configured"] is False
+
+    @pytest.mark.asyncio
+    async def test_health_reports_presence_only(self):
+        """The endpoint is unauthenticated: whatsapp-cloud.md promises booleans, not the values."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
+
+        adapter = WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={
+            "phone_number_id": "7794189252778687", "access_token": "tok-TEST", "app_secret": "sec-TEST",
+            "verify_token": "ver-TEST", "webhook_path": "/wa/custom-path"}))
+        body = json.loads((await adapter._handle_health(MagicMock())).text)
+
+        assert body.pop("status") == "ok"
+        assert body.pop("platform") == "whatsapp_cloud"
+        assert body["verify_token_configured"] is True
+        assert body["app_secret_configured"] is True
+        assert all(isinstance(value, bool) for value in body.values()), body
 
 
 # ---------------------------------------------------------------------------
@@ -915,6 +926,31 @@ class TestInboundMediaDispatch:
         assert ("[Content of" in (event.text or "")) is inlined
         assert event.media_text_inlined == [inlined]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("context, live", [
+        ({"forwarded": True}, 0), ({"frequently_forwarded": True}, 0), ({"id": "wamid.earlier"}, 2)])
+    async def test_forwarded_caption_and_file_carry_no_live_reference(self, tmp_path, context, live):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        adapter = _make_adapter(app_secret="key")
+        adapter._http_client = MagicMock()
+        adapter._http_client.get = AsyncMock(side_effect=[
+            MagicMock(status_code=200, json=MagicMock(return_value={
+                "url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"})),
+            MagicMock(status_code=200, content=b"read @file:notes.txt now"),
+        ])
+        raw_message = {
+            "from": "1555", "id": "wamid.doc3", "timestamp": "0", "type": "document", "context": context,
+            "document": {"id": "media_doc_abc", "mime_type": "text/plain", "filename": "todo.txt", "caption": "see @diff too"},
+        }
+        with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path):
+            event = await adapter._build_message_event_from_cloud(raw_message, {"1555": "U"}, {"phone_number_id": "1"})
+
+        assert len(parse_context_references(event.text)) == live
+        assert "notes.txt now" in event.text
+
 
 # ---------------------------------------------------------------------------
 # Group-shaped message guard
@@ -1040,6 +1076,27 @@ class TestSendClarifyButtons:
         body_text = payload["interactive"]["body"]["text"]
         assert "Alpha" in body_text and "Bravo" in body_text and "Charlie" in body_text
         assert adapter._clarify_state["abc123"] == "sess-1"
+
+    @pytest.mark.asyncio
+    async def test_prompt_over_the_card_limit_still_shows_every_choice(self):
+        """A card body caps at 1024 chars, and its buttons only say "1", "2", "3"."""
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(
+            return_value=_mock_httpx_response(200, {"messages": [{"id": "wamid.q2"}]})
+        )
+
+        result = await adapter.send_clarify(
+            chat_id="15551234567", question="The plan: " + "x" * 1020, choices=["Alpha", "Bravo", "Charlie"],
+            clarify_id="long1", session_key="sess-1",
+        )
+
+        assert result.success
+        sent = [call.kwargs["json"] for call in adapter._http_client.post.call_args_list]
+        assert sent[-1]["type"] == "interactive"
+        assert len(sent[-1]["interactive"]["body"]["text"]) <= 1024
+        texts = "".join(p["text"]["body"] for p in sent if p["type"] == "text")
+        assert all(choice in texts for choice in ("Alpha", "Bravo", "Charlie"))
 
 
 class TestSendExecApprovalButtons:
@@ -1353,7 +1410,7 @@ class TestSendTypingReadReceiptOptOut:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("raw", "enabled"),
-        [("false", False), ("0", False), ("no", False), ("off", False), ("true", True)],
+        [("false", False), ("0", False), ("no", False), ("off", False), ("true", True), (" On ", True), (None, True)],
     )
     async def test_string_values_parse(self, raw, enabled):
         adapter = _make_config_adapter(send_read_receipts=raw)

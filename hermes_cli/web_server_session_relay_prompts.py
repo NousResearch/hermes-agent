@@ -97,7 +97,8 @@ class OldPromptWire:
             return _dump({"jsonrpc": "2.0", "method": "event", "params": {
                 "type": "request.cancel", "session_id": params.get("session_id"),
                 "payload": {"id": _REQUEST_ID + prompt_id, "method": (prompt or {}).get("kind") or
-                            params["type"].split(".", 1)[0], "reason": "resolved"}}})
+                            params["type"].split(".", 1)[0],
+                            "reason": "timeout" if payload.get("reason") == "timeout" else "resolved"}}})
         return text
 
     @staticmethod

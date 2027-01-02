@@ -10,7 +10,9 @@ the last Enter of a burst that already held one (the tail of a multi-line paste:
 quiet for ``BURST_END_QUIET_S`` since that earlier Enter, however long the paste ran). The lone Enter
 that ends a burst inserts a provisional newline and submits once input has stayed quiet for
 ``BURST_END_QUIET_S``; any input in that window (the next chunk of a paste split across reads)
-keeps the newline.
+keeps the newline. A paste can also be split right before a line break, so the Enter opens the next
+read some time after the text: with more keys of its read queued behind it, or in a burst that already
+held a newline, an Enter within ``BURST_END_QUIET_S`` of the text is handled the same way.
 """
 
 from __future__ import annotations
@@ -45,16 +47,21 @@ def handle_burst_enter(cli, event, buf) -> bool:
     burst.
     """
     now = monotonic()
-    if now - getattr(cli, "_tui_last_text_change", 0.0) >= RAPID_INPUT_ENTER_WINDOW_S:
-        return False
-    pasted_newline_before = now - getattr(cli, "_tui_paste_burst_at", float("-inf")) < BURST_END_QUIET_S
-    cli._tui_paste_burst_at = now
-    before = buf.document  # the newline lands at the cursor, not necessarily at the end
-    buf.insert_text("\n")
     app = event.app
     key_processor = getattr(app, "key_processor", None)
     loop = getattr(app, "loop", None)
-    if key_processor is None or loop is None or key_processor.input_queue or pasted_newline_before:
+    can_wait = key_processor is not None and loop is not None
+    since_text = now - getattr(cli, "_tui_last_text_change", 0.0)
+    rapid = since_text < RAPID_INPUT_ENTER_WINDOW_S
+    pasted_newline_before = now - getattr(cli, "_tui_paste_burst_at", float("-inf")) < BURST_END_QUIET_S
+    split_paste = (can_wait and since_text < BURST_END_QUIET_S
+                   and (bool(key_processor.input_queue) or pasted_newline_before))
+    if not rapid and not split_paste:
+        return False
+    cli._tui_paste_burst_at = now
+    before = buf.document  # the newline lands at the cursor, not necessarily at the end
+    buf.insert_text("\n")
+    if not can_wait or key_processor.input_queue or (rapid and pasted_newline_before):
         return True  # inside (or the tail of) a multi-line paste
     with_newline = buf.document
     changed_at = getattr(cli, "_tui_last_text_change", 0.0)

@@ -5,7 +5,8 @@ by ``stt.provider`` services :func:`speech.transcription.transcriber.transcribe_
 name is not a built-in** (built-ins always win; ``HERMES_LOCAL_STT_COMMAND`` stays on the
 built-in ``local_command`` path). :meth:`TranscriptionProvider.transcribe` envelope:
 ``success`` bool, ``transcript`` str (empty on failure), ``provider`` str, ``error`` str
-(only when success=False).
+(only when success=False). Optional: ``language`` (code of the language spoken) and
+``language_probability`` (0..1, only when the backend detected that language itself).
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ class TranscriptionProvider(CatalogProviderBase):
         Must NOT raise — convert exceptions to the error envelope. ``model`` None →
         :meth:`default_model`; ``language`` is an optional BCP-47 hint; ``extra`` may carry
         ``prompt`` (from ``stt.prompt`` or a ``pre_transcription`` hook) as a vocabulary hint;
-        unknown keys must be ignored.
+        unknown keys must be ignored. Add ``language`` (a code such as ``en``) and
+        ``language_probability`` (0 to 1, only when the backend detected it) when the backend
+        reports them; both are optional.
         """
 
     @property

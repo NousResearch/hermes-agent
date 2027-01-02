@@ -335,6 +335,25 @@ async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, 
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_the_stall_warning_names_the_change_that_hangs_and_its_chat(rig, monkeypatch, caplog):
+    """``head_method=session.mutate`` alone does not say which of a dozen operations hung (#177204)."""
+    sock, gates, started, _log = rig
+    monkeypatch.setattr(ws_mod, "_WS_DISPATCH_QUEUE_MAX", 2)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.1)
+    gates["session.mutate"] = asyncio.Event()
+    started["session.mutate"] = hangs = asyncio.Event()
+    caplog.set_level(logging.WARNING, logger=ws_mod.__name__)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(_frame("stuck", "session.mutate", "chat-A", operation="branch"))
+    await asyncio.wait_for(hangs.wait(), timeout=10)
+    for idx in range(6):
+        sock.inbound.put_nowait(rpc(f"poll-{idx}", "session.info"))
+    await asyncio.wait_for(task, timeout=10)
+    assert any("head_method=session.mutate operation=branch session_id=chat-A head_id=stuck" in r.getMessage()
+               for r in caplog.records), caplog.text
+
+
 def _frame(req_id: str, method: str, session_id: str, **params) -> dict:
     return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {"session_id": session_id, **params}}
 

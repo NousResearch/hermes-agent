@@ -16,11 +16,13 @@ const FN_KEY_RE =
   // eslint-disable-next-line no-control-regex
   /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+))?([~^$])|(?:1;)?(\d+)?([a-zA-Z]))/
 
-// CSI u (kitty keyboard protocol): ESC [ codepoint [; modifier] u
-// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers)
-// Modifier is optional - when absent, defaults to 1 (no modifiers)
+// CSI u (kitty keyboard protocol): ESC [ codepoint [:shifted[:base]] [; modifier[:event]] u
+// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers),
+// ESC[1089::99;5u = Ctrl+С on a Russian layout whose base-layout key is c.
+// Modifier is optional - when absent, defaults to 1 (no modifiers). The
+// shifted/base alternates come from the "report alternate keys" flag.
 // eslint-disable-next-line no-control-regex
-const CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?u/
+const CSI_U_RE = /^\x1b\[(\d+)(?::(\d*)(?::(\d+))?)?(?:;(\d+)(?::\d+)?)?u/
 
 // xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
 // Example: ESC[27;2;13~ = Shift+Enter. Emitted by Ghostty/tmux/xterm when
@@ -44,6 +46,10 @@ const DA2_RE = /^\x1b\[>([\d;]*)c$/
 // (private ? marker distinguishes from CSI u key events)
 // eslint-disable-next-line no-control-regex
 const KITTY_FLAGS_RE = /^\x1b\[\?(\d+)u$/
+// Color-scheme update notice: CSI ? 997 ; 1 (dark) | 2 (light) n — sent
+// unprompted while DEC mode 2031 is set, and as the answer to CSI ? 996 n.
+// eslint-disable-next-line no-control-regex
+const COLOR_SCHEME_RE = /^\x1b\[\?997;(\d+)n$/
 // Cursor position report: CSI [?] row ; col R
 // DECXCPR (CSI ? row;col R) is unambiguous and always matched.
 // Standard DSR (CSI row;col R, no ?) is also matched, but only when
@@ -105,6 +111,8 @@ export type TerminalResponse =
   | { type: 'da2'; params: number[] }
   /** Kitty keyboard protocol: current flags (answer to CSI ? u) */
   | { type: 'kittyKeyboard'; flags: number }
+  /** Color-scheme notice (DEC mode 2031): the terminal theme is now dark/light */
+  | { type: 'colorScheme'; dark: boolean }
   /** DSR: cursor position report (answer to CSI 6 n) */
   | { type: 'cursorPosition'; row: number; col: number }
   /** OSC response: generic operating-system-command reply (e.g. OSC 11 bg color) */
@@ -145,6 +153,10 @@ function parseTerminalResponse(s: string): TerminalResponse | null {
 
     if ((m = KITTY_FLAGS_RE.exec(s))) {
       return { type: 'kittyKeyboard', flags: parseInt(m[1]!, 10) }
+    }
+
+    if ((m = COLOR_SCHEME_RE.exec(s))) {
+      return { type: 'colorScheme', dark: m[1] === '1' }
     }
 
     if ((m = CURSOR_POSITION_RE.exec(s))) {
@@ -278,7 +290,8 @@ export const INITIAL_STATE: KeyParseState = {
 // any read inside the window makes it paste content. Once a read carried a
 // pasted line break, a read ending in CR is the tail of that paste and stays
 // content until input has been quiet for this long, however many reads the
-// paste spans. Mirrors hermes_cli/cli_enter_burst.py.
+// paste spans; a read that is only a CR is held there too, since a paste can be
+// split on either side of a line break. Mirrors hermes_cli/cli_enter_burst.py.
 export const BURST_END_QUIET_MS = 250
 
 interface TextBurst {
@@ -312,6 +325,12 @@ function parseTextToken(text: string, burst: TextBurst, tailOfRead: boolean, now
     burst.pendingReturn = true
 
     return parseTextKeypresses(body)
+  }
+
+  if (tailOfRead && text === '\r' && now - burst.pasteBurstAt < BURST_END_QUIET_MS) {
+    burst.pendingReturn = true
+
+    return []
   }
 
   if (text.length > 1 && /[\r\n]/.test(text)) {
@@ -592,6 +611,19 @@ function decodeModifier(modifier: number): {
  * Numpad codepoints are from Unicode Private Use Area, defined at:
  * https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional-key-definitions
  */
+/**
+ * The codepoint a CSI u key is named by. A Ctrl/Alt/Super chord whose active
+ * layout produced a non-ASCII character (Ctrl+С on Russian) is named by its
+ * base-layout key when the terminal reported one, so shortcuts keep working on
+ * non-Latin layouts; every other key keeps the character it typed.
+ */
+function csiUChordCodepoint(match: RegExpExecArray, mods: { ctrl: boolean; meta: boolean; super: boolean }) {
+  const codepoint = parseInt(match[1]!, 10)
+  const base = match[3] ? parseInt(match[3], 10) : undefined
+
+  return base !== undefined && codepoint > 127 && (mods.ctrl || mods.meta || mods.super) ? base : codepoint
+}
+
 function keycodeToName(keycode: number): string | undefined {
   switch (keycode) {
     // Kitty keyboard protocol functional keys (F13 through F24) are the
@@ -775,11 +807,10 @@ function parseKeypress(s: string = ''): ParsedKey {
   let match: RegExpExecArray | null
 
   if ((match = CSI_U_RE.exec(s))) {
-    const codepoint = parseInt(match[1]!, 10)
     // Modifier defaults to 1 (no modifiers) when not present
-    const modifier = match[2] ? parseInt(match[2], 10) : 1
+    const modifier = match[4] ? parseInt(match[4], 10) : 1
     const mods = decodeModifier(modifier)
-    const name = keycodeToName(codepoint)
+    const name = keycodeToName(csiUChordCodepoint(match, mods))
 
     return {
       kind: 'key',

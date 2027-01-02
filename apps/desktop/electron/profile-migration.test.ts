@@ -19,6 +19,7 @@ import type { Dirent } from 'node:fs'
 
 import { test } from 'vitest'
 
+import { PrimaryProfilePin } from './primary-profile-pin'
 import {
   decideMigration,
   findRunningGatewayProfiles,
@@ -659,4 +660,71 @@ test('migrateActiveProfileIfMissing leaves a still-correct heuristic pin alone',
 
   assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
+})
+
+test('migrateActiveProfileIfMissing migrates a legacy choice before the first profile read and window creation', () => {
+  const files: Record<string, FileFixture> = {
+    '/home/u/.hermes/active_profile': { content: 'work\n' },
+    '/home/u/.hermes/profiles/work': { dir: true }
+  }
+  const events: string[] = []
+  const deps = baseDeps({
+    ...makeFs(files),
+    writeJson: (target, payload) => {
+      files[target] = { content: JSON.stringify(payload) }
+      events.push(`write:${payload.profile}`)
+    }
+  })
+
+  const migrated = migrateActiveProfileIfMissing('/cfg/active-profile.json', deps)
+  const firstProfile = new PrimaryProfilePin().resolve(() => {
+    const raw = files['/cfg/active-profile.json']?.content
+
+    return raw ? (JSON.parse(raw) as { profile: string | null }).profile : null
+  })
+  events.push(`first:${firstProfile}`)
+  events.push('window')
+
+  assert.equal(migrated, true)
+  assert.deepEqual(events, ['write:work', 'first:work', 'window'])
+})
+
+test('migrateActiveProfileIfMissing logs a throwing write and lets startup reach window creation', () => {
+  const cases: Array<[string, Record<string, FileFixture>]> = [
+    ['legacy seed', { '/home/u/.hermes/active_profile': { content: 'work\n' } }],
+    [
+      'heuristic repair',
+      {
+        '/cfg/active-profile.json': { content: '{"profile":"work","_migrated":true}' },
+        '/home/u/.hermes/state.db': { size: 200 * 1024 * 1024, mtime: NOW },
+        '/home/u/.hermes/profiles/work/state.db': { size: 1024, mtime: NOW - 86_400_000 }
+      }
+    ]
+  ]
+
+  for (const [label, extra] of cases) {
+    const fs = makeFs({
+      '/home/u/.hermes/profiles/work': { dir: true },
+      ...extra
+    })
+    const logged: string[] = []
+    let windowOpened = false
+    const deps = baseDeps({
+      ...fs,
+      log: message => {
+        logged.push(message)
+      },
+      writeJson: () => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      }
+    })
+
+    const migrated = migrateActiveProfileIfMissing('/cfg/active-profile.json', deps)
+    windowOpened = true
+
+    assert.equal(migrated, false, label)
+    assert.equal(windowOpened, true, label)
+    assert.equal(logged.length, 1, label)
+    assert.match(logged[0], /EACCES/, label)
+  }
 })

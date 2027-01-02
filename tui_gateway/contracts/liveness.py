@@ -40,6 +40,18 @@ method("gateway.capabilities", params=PingParams, result=GatewayCapabilitiesResu
 _DeviceText = Annotated[str, Field(max_length=512)]
 
 
+class UserDeviceHardware(Params):
+    """What the user's computer can take on, so the agent can pick a machine for a job. A value the app
+    could not read is left out."""
+
+    cpu: _DeviceText = ""
+    #: Logical cores.
+    cores: Annotated[int, Field(ge=0, le=65536)] = 0
+    memory_gb: Annotated[int, Field(ge=0, le=1048576)] = 0
+    #: Each GPU with its memory: "NVIDIA GeForce RTX 4090 (24 GB)", "Apple M4 GPU (shared memory)".
+    gpus: Annotated[list[_DeviceText], Field(max_length=16)] = []
+
+
 class UserDeviceDescriptor(Params):
     """The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when
     its "Execution on this computer" setting is on and the connection reaches a backend on ANOTHER
@@ -74,6 +86,8 @@ class UserDeviceDescriptor(Params):
     #: cua-driver is installed on this computer, so ``computer_use`` can drive its apps.
     computer_use: bool = False
     app_version: Annotated[str, Field(max_length=64)] = ""
+    #: Sent only to a backend whose answer said ``device_bridge_hardware``: an older one refuses the key.
+    hardware: UserDeviceHardware | None = None
     #: The agents (profile names) on this backend whose setting the user turned Off in their agent
     #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
     #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
@@ -120,6 +134,12 @@ class ClientCapabilitiesParams(Params):
     #: it (the setting went Off). Sent as its own call, and only to a backend whose answer said
     #: ``device_bridge``: an older one refuses the unknown key.
     device: UserDeviceDescriptor | UserDeviceOff | None = None
+    #: This client does not adopt the ``execution_generation`` a refused turn control names. A Desktop
+    #: built before its ``session.mutate``-only adoption (``canonical-protocol.failure``) adopted it
+    #: from ANY refusal, moving the cache ahead of the turn's own ``message.start``; an unpatched build
+    #: never declares this, so it is refused without the generation. Declared only to an owner whose
+    #: answer said ``control_refusal_generation``.
+    control_refusal_generation: bool = False
 
 
 class ClientCapabilitiesResult(Result):
@@ -158,6 +178,12 @@ class ClientCapabilitiesResult(Result):
     device_bridge_connections: bool = False
     #: Accepts ``on_profiles`` and connection-scoped Off. Clients must never downgrade an allowlist.
     device_bridge_allowlist: bool = False
+    #: This backend reads a device declaration's ``hardware``.
+    device_bridge_hardware: bool = False
+    #: This backend withholds the ``execution_generation`` of a refused turn control from a
+    #: Desktop/Webapp peer that has not declared ``control_refusal_generation`` (older builds adopt it
+    #: from any refusal). Clients that never adopt it (CLI, TUI, API, mobile) keep receiving it.
+    control_refusal_generation: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

@@ -98,7 +98,7 @@ def run_approval_mode_command(requested_mode: Optional[str], session_key: str = 
 def _persist_mode(requested: str, current: str) -> ApprovalModeResult:
     """Write a profile mode through ``set_config_value`` and confirm it took effect."""
     # set_config_value is the canonical managed-scope/write-safety chokepoint. It reports managed
-    # policy through stderr + SystemExit, and the fail-closed write guard raises RuntimeError on an
+    # policy through stderr + SystemExit (a package-managed install: stderr alone), and the fail-closed write guard raises RuntimeError on an
     # unparseable config.yaml; capture both for slash-command output instead of terminating the
     # interactive worker.
     from hermes_cli.config import set_config_value
@@ -114,6 +114,9 @@ def _persist_mode(requested: str, current: str) -> ApprovalModeResult:
 
     effective = _effective_mode()
     if effective != requested:
+        from hermes_cli.config import is_managed
+        if is_managed():  # refused without raising: the note it printed is the reason
+            return ApprovalModeResult(False, effective, False, output.getvalue().strip())
         return ApprovalModeResult(
             False, effective, False,
             f"Approval mode remains {effective}; the requested value did not become effective.",

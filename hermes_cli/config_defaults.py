@@ -2170,8 +2170,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # edit is sent as a fresh message so the timestamp reflects completion.
         "fresh_final_after_seconds": 0.0,
     },
-    # Automatic cleanup of ~/.hermes/state.db, which otherwise grows without bound and slows FTS5
-    # inserts, /resume listing, and insights queries.
+    "cost": {"cache_hit_ratio": 0.10},  # Cache-read / cold input price, for the `sessions cost` display only.
+    # Automatic cleanup of ~/.hermes/state.db, which otherwise grows and slows search, /resume and insights.
     "sessions": {
         # Prune ENDED sessions inactive for retention_days (activity = freshest of live activity /
         # latest message / creation) about once per min_interval_hours at CLI/gateway/cron startup.

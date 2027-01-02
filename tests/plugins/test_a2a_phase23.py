@@ -22,17 +22,18 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from io import BytesIO
+from unittest.mock import Mock
 
 import pytest
 
+from gateway.config import PlatformConfig
 from plugins.platforms.a2a import protocol, security, tools
+from plugins.platforms.a2a.adapter import A2AAdapter
 from tests.loopback_ports import listen_port as _free_port
 
 
 def _make_live_adapter(monkeypatch, reply_fn=None):
-    from plugins.platforms.a2a.adapter import A2AAdapter
-    from gateway.config import PlatformConfig
-
     port = _free_port()
     monkeypatch.setenv("A2A_PORT", str(port))
     adapter = A2AAdapter(PlatformConfig(enabled=True))
@@ -42,8 +43,8 @@ def _make_live_adapter(monkeypatch, reply_fn=None):
         if reply is not None:
             await adapter.send(event.source.chat_id, reply, metadata={"notify": True})
 
-    adapter.handle_message = fake_handle_message  # type: ignore
-    adapter._message_handler = object()
+    adapter.handle_message = fake_handle_message
+    adapter.set_message_handler(fake_handle_message)
     return adapter, f"http://127.0.0.1:{port}"
 
 
@@ -402,6 +403,9 @@ class TestMetrics:
 
 class TestTaskStore:
 
+    @pytest.fixture
+    def adapter(self):
+        return A2AAdapter(PlatformConfig(enabled=True))
 
     def test_complete_is_idempotent(self):
         store = protocol.TaskStore()
@@ -409,14 +413,15 @@ class TestTaskStore:
         assert store.complete("t1", protocol.STATE_COMPLETED, "first") is not None
         # Second terminal transition is refused (prevents double-counting).
         assert store.complete("t1", protocol.STATE_FAILED, "second") is None
-        assert store.get("t1")["state"] == protocol.STATE_COMPLETED
+        rec = store.get("t1")
+        assert rec is not None and rec["state"] == protocol.STATE_COMPLETED
         assert store.complete("ghost", protocol.STATE_FAILED) is None
 
     def test_watch_resolves_on_complete(self):
         store = protocol.TaskStore()
         store.create("t1", "c1", "p")
         fut = store.watch("t1")
-        assert not fut.done()
+        assert fut is not None and not fut.done()
         store.complete("t1", protocol.STATE_COMPLETED, "answer")
         assert fut.result(timeout=0) == (protocol.STATE_COMPLETED, "answer")
 
@@ -425,24 +430,116 @@ class TestTaskStore:
         store.create("t1", "c1", "p")
         store.complete("t1", protocol.STATE_FAILED, "err")
         fut = store.watch("t1")
+        assert fut is not None
         assert fut.result(timeout=0) == (protocol.STATE_FAILED, "err")
         assert store.watch("ghost") is None
 
-    def test_fail_orphans(self):
+    @pytest.mark.parametrize("state", [protocol.STATE_SUBMITTED, protocol.STATE_WORKING])
+    def test_fail_orphans(self, state):
         store = protocol.TaskStore()
-        store.create("t-old", "c1", "p")
+        for tid in ("t-old", "t-active"):
+            store.create(tid, "c1", "p")
+            store.set_state(tid, state)
+            store._tasks[tid]["created_at"] = time.time() - 600
         store.create("t-new", "c1", "p")
-        store._tasks["t-old"]["created_at"] = time.time() - 600
-        failed = store.fail_orphans(timeout_seconds=300)
-        assert failed == ["t-old"]
-        assert store.get("t-old")["state"] == protocol.STATE_FAILED
-        assert store.get("t-new")["state"] == protocol.STATE_SUBMITTED
-        # Second sweep does nothing (already terminal).
-        assert store.fail_orphans(timeout_seconds=300) == []
+        assert store.fail_orphans(exclude={"t-active"}) == ["t-old"]
+        assert store.fail_orphans(exclude={"t-active"}) == []
+        recs, _ = store.list()
+        assert {rec["task_id"]: rec["state"] for rec in recs} == {
+            "t-old": protocol.STATE_FAILED, "t-active": state, "t-new": protocol.STATE_SUBMITTED,
+        }
+        assert store.fail_orphans() == ["t-active"]
 
-    def test_watchdog_preserves_active_requests_and_reply_window(self, monkeypatch):
+    def test_input_required_survives_repeated_sweeps(self, adapter, monkeypatch):
+        monkeypatch.setenv("A2A_REPLY_TIMEOUT", "300")
+        monkeypatch.setattr(protocol, "metrics", protocol.Metrics())
+        pending = adapter.tasks.create("t1", "c1", "peer")
+        pending["started"] = time.time()
+        adapter.tasks.set_state("t1", protocol.STATE_WORKING)
+        question = "Which format?"
+        adapter._finalize_task(pending, protocol.STATE_COMPLETED, f"[INPUT_REQUIRED] {question}")
+        adapter.tasks._tasks["t1"]["created_at"] = time.time() - 600
+
+        for _ in range(2):
+            assert adapter._fail_orphans_once() == []
+            assert adapter.tasks.fail_orphans() == []
+            rec = adapter.tasks.get("t1")
+            assert rec is not None
+            assert (rec["state"], rec["reply"]) == (protocol.STATE_INPUT_REQUIRED, question)
+            metrics = protocol.metrics.snapshot()
+            assert (metrics["tasks_completed"], metrics["tasks_failed"]) == (1, 0)
+
+    def test_input_required_can_be_canceled_once(self, adapter):
+        adapter.tasks.create("t1", "c1", "peer")
+        adapter.tasks.complete("t1", protocol.STATE_INPUT_REQUIRED, "Which format?")
+        params = {"taskId": "t1"}
+        canceled = adapter._rpc_tasks_cancel(1, params)
+        assert canceled["result"]["status"]["state"] == protocol.STATE_CANCELED
+        assert adapter._rpc_tasks_cancel(2, params)["error"]["code"] == -32002
+
+    @pytest.mark.parametrize("late", [False, True], ids=["early", "late"])
+    def test_input_required_subscription(self, adapter, monkeypatch, late):
+        store = adapter.tasks
+        store.create("t1", "c1", "peer")
+        question = "Which format?"
+        if late:
+            store.complete("t1", protocol.STATE_INPUT_REQUIRED, question)
+
+        def await_subscription(fut, *_args):
+            if not late:
+                assert not fut.done()
+                store.complete("t1", protocol.STATE_INPUT_REQUIRED, question)
+            # A timeout fallback could emit the right status even if watch never resolved.
+            result = fut.result(timeout=0)
+            assert result == (protocol.STATE_INPUT_REQUIRED, question)
+            return result
+
+        monkeypatch.setattr(adapter, "_await_future", await_subscription)
+        handler = Mock(wfile=BytesIO())
+        adapter._rpc_tasks_subscribe(handler, 1, {"taskId": "t1"})
+        frames = handler.wfile.getvalue().decode().splitlines()
+        [event] = [json.loads(line[6:])["result"] for line in frames if line.startswith("data: ")]
+        assert set(event) == {"statusUpdate"}
+        status = event["statusUpdate"]["status"]
+        assert status["state"] == protocol.STATE_INPUT_REQUIRED
+        assert protocol.extract_text(status["message"]) == question
+
+    def test_input_required_shares_retention_limit_with_completed(self):
+        store = protocol.TaskStore()
+        store.create("live", "c1", "peer")
+        store.set_state("live", protocol.STATE_WORKING)
+        for i in range(store._MAX_TERMINAL + 1):
+            store.create(str(i), "c1", "peer")
+            state = protocol.STATE_COMPLETED if i % 2 else protocol.STATE_INPUT_REQUIRED
+            store.complete(str(i), state)
+
+        assert store.get("0") is None
+        live = store.get("live")
+        assert live is not None and live["state"] == protocol.STATE_WORKING
+        _, _, total = store.list(with_total=True)
+        assert total == store._MAX_TERMINAL + 1
+
+    def test_fail_orphans_rechecks_state_after_scan(self, monkeypatch):
+        store = protocol.TaskStore()
+        store.create("t1", "c1", "peer")
+        store.set_state("t1", protocol.STATE_WORKING)
+        store._tasks["t1"]["created_at"] = time.time() - 600
+        complete = store.complete
+        question = "Which format?"
+
+        def complete_after_reply(task_id, *args, **kwargs):
+            # The reply wins the lock after the watchdog has selected this task.
+            complete(task_id, protocol.STATE_INPUT_REQUIRED, question)
+            return complete(task_id, *args, **kwargs)
+
+        monkeypatch.setattr(store, "complete", complete_after_reply)
+        assert store.fail_orphans() == []
+        rec = store.get("t1")
+        assert rec is not None
+        assert (rec["state"], rec["reply"]) == (protocol.STATE_INPUT_REQUIRED, question)
+
+    def test_watchdog_preserves_active_requests_and_reply_window(self, adapter, monkeypatch):
         monkeypatch.setenv("A2A_REPLY_TIMEOUT", "600")
-        adapter, _base = _make_live_adapter(monkeypatch)
         now = time.time()
         for task_id, age in (("t-live", 700), ("t-orphan", 700), ("t-within-reply-window", 400)):
             adapter.tasks.create(task_id, "c1", "p")
@@ -474,18 +571,16 @@ class TestTaskStore:
         adapter._pop_pending("t-live")
         assert adapter._fail_orphans_once() == ["t-live"]
 
-    def test_orphan_timeout_is_bounded_and_disconnect_clears_active_tasks(self, monkeypatch):
+    def test_orphan_timeout_is_bounded_and_disconnect_clears_active_tasks(self, adapter, monkeypatch):
         from plugins.platforms.a2a import adapter as mod
         monkeypatch.setenv("A2A_REPLY_TIMEOUT", "1e18")
         assert mod._orphan_timeout() == mod._MAX_ORPHAN_TIMEOUT
 
-        adapter, _base = _make_live_adapter(monkeypatch)
         adapter._add_pending("t-live", "c1")
         asyncio.run(adapter.disconnect())
         assert adapter._active_tasks == set()
 
-    def test_watchdog_cannot_race_local_finalization(self, monkeypatch):
-        adapter, _base = _make_live_adapter(monkeypatch)
+    def test_watchdog_cannot_race_local_finalization(self, adapter, monkeypatch):
         rec = adapter.tasks.create("t-live", "c1", "peer")
         adapter.tasks.set_state("t-live", protocol.STATE_WORKING)
         adapter.tasks._tasks["t-live"]["created_at"] = time.time() - 700
@@ -522,8 +617,7 @@ class TestTaskStore:
         assert result == [(protocol.STATE_COMPLETED, "reply")]
         assert adapter.tasks.get("t-live")["state"] == protocol.STATE_COMPLETED
 
-    def test_stream_disconnect_releases_active_request(self, monkeypatch):
-        adapter, _base = _make_live_adapter(monkeypatch)
+    def test_stream_disconnect_releases_active_request(self, adapter, monkeypatch):
         rec = adapter.tasks.create("t-live", "c1", "peer")
         adapter.tasks.set_state("t-live", protocol.STATE_WORKING)
         pending = {
@@ -572,6 +666,7 @@ class TestTaskStore:
         store = protocol.TaskStore()
         store.create("t1", "c1", "p")
         cfg = store.set_push_config("t1", "https://example.com/hook")
+        assert cfg is not None
         assert cfg["configId"].startswith("cfg-")
         assert cfg["createdAt"]
         assert store.pop_push_url("t1") == "https://example.com/hook"
@@ -588,8 +683,6 @@ class TestDynamicAgentCards:
     def test_skills_reflect_live_tool_registry(self, monkeypatch):
         """The Agent Card is built from the real tool registry at serve time."""
         from tools.registry import registry
-        from gateway.config import PlatformConfig
-        from plugins.platforms.a2a.adapter import A2AAdapter
 
         monkeypatch.setattr(registry, "get_registered_toolset_names",
                             lambda: ["webz", "termz"])
@@ -604,8 +697,6 @@ class TestDynamicAgentCards:
 
     def test_advertised_toolsets_restrict_card(self, monkeypatch):
         from tools.registry import registry
-        from gateway.config import PlatformConfig
-        from plugins.platforms.a2a.adapter import A2AAdapter
 
         monkeypatch.setattr(registry, "get_registered_toolset_names",
                             lambda: ["webz", "termz", "secretz"])
@@ -740,6 +831,6 @@ class TestSSRFProtection:
         assert security.is_safe_callback_url("file:///etc/passwd") is False
         assert security.is_safe_callback_url("ftp://example.com/file") is False
 
-    def test_empty_url_blocked(self):
-        assert security.is_safe_callback_url("") is False
-        assert security.is_safe_callback_url(None) is False
+    @pytest.mark.parametrize("url", ["", None])
+    def test_empty_url_blocked(self, url):
+        assert security.is_safe_callback_url(url) is False

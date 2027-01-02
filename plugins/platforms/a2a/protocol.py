@@ -27,6 +27,9 @@ STATE_SUBMITTED, STATE_WORKING, STATE_INPUT_REQUIRED = "TASK_STATE_SUBMITTED", "
 STATE_COMPLETED, STATE_FAILED = "TASK_STATE_COMPLETED", "TASK_STATE_FAILED"
 STATE_CANCELED, STATE_REJECTED = "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"
 TERMINAL_STATES = frozenset({STATE_COMPLETED, STATE_FAILED, STATE_CANCELED, STATE_REJECTED})
+# A clarification settles the current reply but the task can still be canceled.
+_IN_FLIGHT_STATES = frozenset({STATE_SUBMITTED, STATE_WORKING})
+_SETTLED_STATES = TERMINAL_STATES | {STATE_INPUT_REQUIRED}
 ROLE_USER, ROLE_AGENT = "ROLE_USER", "ROLE_AGENT"
 
 # A reply starting with this marker is a clarification request -> TASK_STATE_INPUT_REQUIRED (marker stripped).
@@ -386,11 +389,14 @@ class TaskStore:
         with self._lock:
             return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant, owner)) else None
 
-    def complete(self, task_id: str, state: str, reply: str = "") -> Optional[dict]:
-        """Transition a task to a terminal state. Idempotent."""
+    def complete(self, task_id: str, state: str, reply: str = "", *,
+                 expected_states: frozenset[str] | None = None) -> Optional[dict]:
+        """Record an outcome only if the task still matches the caller's expected states."""
         with self._lock:
             rec = self._tasks.get(task_id)
             if not rec or rec["state"] in TERMINAL_STATES:
+                return None
+            if expected_states is not None and rec["state"] not in expected_states:
                 return None
             rec.update(state=state, reply=reply, completed_at=time.time())
             watchers = self._watchers.pop(task_id, [])
@@ -406,7 +412,7 @@ class TaskStore:
             if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
                 return None
             fut: Future = Future()
-            if rec["state"] in TERMINAL_STATES:
+            if rec["state"] in _SETTLED_STATES:
                 fut.set_result((rec["state"], rec.get("reply", "")))
             else:
                 self._watchers.setdefault(task_id, []).append(fut)
@@ -430,13 +436,14 @@ class TaskStore:
         excluded = exclude or set()
         with self._lock:
             stale = [tid for tid, rec in self._tasks.items()
-                     if tid not in excluded and rec["state"] not in TERMINAL_STATES
+                     if tid not in excluded and rec["state"] in _IN_FLIGHT_STATES
                      and time.time() - rec["created_at"] > timeout_seconds]
-        return [tid for tid in stale if self.complete(tid, STATE_FAILED, "[task orphaned — no reply produced]")]
+        return [tid for tid in stale if self.complete(
+            tid, STATE_FAILED, "[task orphaned — no reply produced]", expected_states=_IN_FLIGHT_STATES)]
 
     def _trim_locked(self) -> None:
-        terminal = [tid for tid, rec in self._tasks.items() if rec["state"] in TERMINAL_STATES]
-        for tid in terminal[:max(0, len(terminal) - self._MAX_TERMINAL)]:
+        settled = [tid for tid, rec in self._tasks.items() if rec["state"] in _SETTLED_STATES]
+        for tid in settled[:max(0, len(settled) - self._MAX_TERMINAL)]:
             self._tasks.pop(tid, None)
 
     @staticmethod

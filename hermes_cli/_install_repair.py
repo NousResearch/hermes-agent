@@ -143,24 +143,31 @@ def ensure_windows_bin_launchers(
 
     venv_dir = project_venv_dir(root)
 
+    def _boots_a_gone_interpreter(launcher: Path) -> bool:
+        """The launcher names an interpreter that does not exist — one minted
+        against a venv a later install deleted, which the venv-needle scan
+        cannot identify. ``None`` (an unreadable layout) fails open: keep it."""
+        python = _launcher_python(launcher)
+        return python is not None and not python.is_file()
+
     def _needs_attention(target: Path, name: str) -> bool:
         """Missing, a placeholder .cmd, or a launcher that boots an interpreter
         this install no longer uses — anything the store-python launcher should
         replace.
 
-        Venv-bound covers the pre-pm trampoline. A launcher whose embedded
-        interpreter is gone covers one minted against a venv a later install
-        deleted, which the venv-needle scan cannot name. A launcher bound to a
-        live interpreter outside this root's store is deliberately NOT flagged:
-        shared checkouts keep that one (``_kept_shared_launcher``, #123238)."""
+        Venv-bound covers the pre-pm trampoline; a gone interpreter covers one
+        minted against a venv a later install deleted, for either form Windows
+        runs. A launcher bound to a live interpreter outside this root's store
+        is deliberately NOT flagged: shared checkouts keep that one
+        (``_kept_shared_launcher``, #123238)."""
         exe = target / f"{name}.exe"
         if not exe.exists():
-            return not ((target / f"{name}.cmd").is_file()
-                        and _launcher_present(root / ".hermes" / "bin", name))
-        if exe_is_venv_bound(exe, venv_dir):
-            return True
-        python = _launcher_python(exe)  # None for an unreadable layout: keep it
-        return python is not None and not python.is_file()
+            cmd = target / f"{name}.cmd"
+            if not (cmd.is_file()
+                    and _launcher_present(root / ".hermes" / "bin", name)):
+                return True
+            return _boots_a_gone_interpreter(cmd)
+        return exe_is_venv_bound(exe, venv_dir) or _boots_a_gone_interpreter(exe)
 
     targets: list[Path] = []
     restored: list[str] = []
@@ -222,13 +229,10 @@ def ensure_windows_bin_launchers(
                 continue
             final = stage_launcher(name, root, target)
             if final is not None:
-                # Windows resolves .exe before .cmd, so the exe this heal just
-                # judged stale — venv-bound, or booting a deleted interpreter —
-                # would shadow the staged fallback.
-                obsolete = target / f"{name}.exe"
-                if final.suffix == ".cmd" and obsolete.is_file():
-                    with contextlib.suppress(OSError):
-                        obsolete.unlink()
+                # A .cmd fallback already retired the stale .exe it would
+                # otherwise shadow (stage_launcher -> _retire_exe, which only
+                # renames a mapped image aside); unlinking it again here would
+                # race a concurrently staged healthy .exe.
                 restored.append(str(final))
     if restored:
         # Guarded like everything else in this never-raises helper: a

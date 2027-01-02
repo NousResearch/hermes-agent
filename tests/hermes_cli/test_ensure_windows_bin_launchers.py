@@ -232,6 +232,33 @@ def test_local_launcher_booting_a_deleted_interpreter_is_replaced(tmp_path, monk
         )
 
 
+def test_local_cmd_fallback_booting_a_deleted_interpreter_is_replaced(
+    tmp_path, monkeypatch
+):
+    """The ``.cmd`` form counts too: one naming a deleted interpreter boots
+    nothing, so the heal has to read it rather than trust the filename."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    store, _entry = _make_store(tmp_path, monkeypatch)
+    (home / "bin").mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (home / "bin" / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        (local / f"{name}.cmd").write_text(
+            _launchers._cmd_launcher_body(tmp_path / "rescue" / "python.exe", ""),
+            encoding="utf-8",
+        )
+
+    restored = ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
+
+    assert restored
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        exe = local / f"{name}.exe"
+        _assert_boot_is_store_not_venv(
+            exe if exe.exists() else local / f"{name}.cmd", root, store
+        )
+
+
 def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
     home, root = managed_install
     legacy = root / "bin"

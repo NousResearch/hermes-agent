@@ -402,8 +402,10 @@ def _rate_limit_route_changed(
     return False
 
 
-def _unblocked_since_limit(conn: sqlite3.Connection, task_id: str, run_id: int) -> bool:
-    """True when someone unblocked the card after ``run_id`` was booked as rate-limited.
+def _unblocked_since_limit(
+    conn: sqlite3.Connection, task_id: str, run_id: int, kind: str = "rate_limited",
+) -> bool:
+    """True when someone unblocked the card after ``run_id`` was booked with a ``kind`` event.
 
     That is the "I topped up, retry now" action: provider, model and agent all stay the same, so
     no other signal lifts the hold. Ordered by event id (timestamps tie within a second); a
@@ -413,17 +415,17 @@ def _unblocked_since_limit(conn: sqlite3.Connection, task_id: str, run_id: int) 
 
     rows = conn.execute(
         "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'unblocked' AND id > ("
-        "SELECT MAX(id) FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'rate_limited')",
-        (task_id, task_id, run_id),
+        "SELECT MAX(id) FROM task_events WHERE task_id = ? AND run_id = ? AND kind = ?)",
+        (task_id, task_id, run_id, kind),
     )
     return any(_kb._json_dict(row["payload"]).get("reason") != SCHEDULED_WAKE_REASON for row in rows)
 
 
 def _rate_limit_streak(
     conn: sqlite3.Connection, task_id: str, *, route: Optional[tuple[Any, Any, Any]] = None,
-    limit: int = 12,
+    limit: int = 12, outcome: str = "rate_limited",
 ) -> int:
-    """Consecutive quota/billing ``rate_limited`` runs at the newest closed run on the same route."""
+    """Consecutive ``outcome`` runs (quota/billing only) at the newest closed run on the same route."""
     rows = conn.execute(
         "SELECT id, profile, outcome, metadata FROM task_runs "
         "WHERE task_id = ? AND ended_at IS NOT NULL "
@@ -432,7 +434,7 @@ def _rate_limit_streak(
     ).fetchall()
     streak = 0
     for row in rows:
-        if row["outcome"] != "rate_limited":
+        if row["outcome"] != outcome:
             break
         meta = _kb._json_dict(row["metadata"])
         reason = meta.get("failure_reason")
@@ -483,13 +485,35 @@ def rate_limit_hold(
             return "rate_limit_cooldown" if streak > 1 and (now - ended_at) < base_cooldown else None
         if 0 < resets_at - now <= horizon:
             return "rate_limit_cooldown"
+    return "rate_limit_cooldown" if (now - ended_at) < _doubled_hold(base_cooldown, streak) else None
+
+
+def _doubled_hold(base_cooldown: int, streak: int) -> int:
+    """``base_cooldown`` doubled per run after the first of ``streak``, up to the ceiling."""
     hold = base_cooldown
     ceiling = _resolve_rate_limit_max_cooldown_seconds()
     for _ in range(max(0, streak - 1)):
         if hold >= ceiling:
             break
         hold = min(hold * 2, ceiling)
-    return "rate_limit_cooldown" if (now - ended_at) < hold else None
+    return hold
+
+
+def compression_hold(
+    conn: sqlite3.Connection, task_id: str, latest_run, now: int, base_cooldown: int,
+) -> Optional[str]:
+    """``"compression_cooldown"`` while a compression-deferred run's next attempt is held, else None.
+
+    The next worker starts the card over in a new session, and a chat that cannot be summarized (its
+    summary model is down) defers again. Such a run never counts as a failure, so only the widening
+    wait keeps the card from repeating the whole job on every tick.
+    """
+    ended_at = _kb._to_epoch(latest_run["ended_at"])
+    if (ended_at is None or _rate_limit_route_changed(conn, task_id, latest_run)
+            or _unblocked_since_limit(conn, task_id, int(latest_run["id"]), "compression_deferred")):
+        return None
+    streak = _rate_limit_streak(conn, task_id, outcome="compression_deferred")
+    return "compression_cooldown" if (now - ended_at) < _doubled_hold(base_cooldown, streak) else None
 
 
 def check_respawn_guard(
@@ -505,7 +529,8 @@ def check_respawn_guard(
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
-    increments ``consecutive_failures``), ``"blocker_auth"`` (the evidence
+    increments ``consecutive_failures``), ``"compression_cooldown"`` (latest run
+    ``compression_deferred``; same spacing), ``"blocker_auth"`` (the evidence
     picked by ``_blocker_evidence`` matches a quota/auth pattern while the
     task's ``last_failure_error`` stamp still stands — ``unblock_task``,
     ``complete_task`` or ``assign_task`` to a different profile NULLs the stamp, and a cleared
@@ -553,6 +578,10 @@ def check_respawn_guard(
         # Hold elapsed returns None here (not a fall-through): the stamped quota text would
         # otherwise re-trap the task in ``blocker_auth``.
         return rate_limit_hold(conn, task_id, latest_run, now, rl_cooldown, board=board)
+    if latest_run is not None and latest_run["outcome"] == "compression_deferred" and rl_cooldown > 0:
+        # Hold elapsed falls through: a PR this worker opened before it stopped still guards the card.
+        if (held := compression_hold(conn, task_id, latest_run, now, rl_cooldown)) is not None:
+            return held
 
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
@@ -570,7 +599,8 @@ def check_respawn_guard(
     #    as ``claude auth status`` (#117097).
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
-    if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
+    # A deferred run's text is the worker's last words too, never a diagnosis.
+    if err and latest_outcome not in ("crashed", "compression_deferred") and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL

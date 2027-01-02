@@ -42,6 +42,11 @@ def turn_exit_code(
         if reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        if result.get("compression_deferred"):
+            # "Send your message again in a moment": a worker has no next message, so the
+            # dispatcher retries the card later without counting a failure.
+            from hermes_cli.kanban_db import KANBAN_COMPRESSION_DEFERRED_EXIT_CODE
+            return KANBAN_COMPRESSION_DEFERRED_EXIT_CODE
     return 1
 
 

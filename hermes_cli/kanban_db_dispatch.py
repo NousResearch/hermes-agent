@@ -209,6 +209,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("rate_limited", code)
     if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
         return ("terminal_provider", code)
+    if code == _kb.KANBAN_COMPRESSION_DEFERRED_EXIT_CODE:
+        return ("compression_deferred", code)
     return ("nonzero_exit", code)
 
 
@@ -901,8 +903,8 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     """Count the task's trailing run of clean-exit protocol violations.
 
     Walks closed runs newest-first (including the one ``detect_crashed_workers``
-    just closed). ``rate_limited`` and ``infrastructure`` crashed runs are neutral and skipped (a quota
-    wall or a stalled gateway says nothing about the task); any other closed run breaks the streak, so
+    just closed). ``rate_limited``, ``compression_deferred`` and ``infrastructure`` crashed runs are neutral and
+    skipped (none says anything about the task); any other closed run breaks the streak, so
     the budget counts ONLY protocol violations. Violations are recognized by the
     ``protocol_violation`` run-metadata marker, with the error text as fallback
     for runs recorded before the marker existed.
@@ -916,7 +918,7 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     ).fetchall()
     for row in rows:
         outcome, meta = row["outcome"] or "", _kb._json_dict(row["metadata"])
-        if outcome == "rate_limited" or (outcome == "crashed" and meta.get("infrastructure")):
+        if outcome in ("rate_limited", "compression_deferred") or (outcome == "crashed" and meta.get("infrastructure")):
             continue
         head = (row["error"] or "").partition(WORKER_OUTPUT_SEP)[0]  # never the worker's own words
         if outcome == "crashed" and (meta.get("protocol_violation") or "protocol violation" in head):
@@ -1009,9 +1011,8 @@ class _DeadWorker:
 
     @property
     def run_outcome(self) -> str:
-        # A rate-limited requeue is recorded as ``rate_limited`` so board history
-        # doesn't show a phantom crash for a quota wall.
-        return "rate_limited" if self.rate_limited else "crashed"
+        # A requeue that counts no failure keeps its own name, so board history shows no phantom crash.
+        return self.kind if self.kind in ("rate_limited", "compression_deferred") else "crashed"
 
 
 def _classify_dead_worker(
@@ -1072,15 +1073,14 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_code": code, "protocol_violation": True},
             protocol_violation=True,
         )
-    if kind == "rate_limited":
-        # Quota wall — NOT a task failure. Release to the source phase and do
-        # NOT count a failure so a long quota window can't trip the breaker.
+    if kind in ("rate_limited", "compression_deferred"):
+        # A quota wall, or a chat that was still being summarized: NOT a task failure. Release to the
+        # source phase uncounted; the respawn guard spaces the next attempt.
+        ended = ("exited rate-limited (quota wall)" if kind == "rate_limited"
+                 else "stopped while its chat was being summarized")
         return _DeadWorker(
-            kind, code,
-            f"pid {pid} exited rate-limited (quota wall) — requeued without counting a failure",
-            "rate_limited",
-            {"pid": pid, "claimer": claimer, "exit_code": code},
-            rate_limited=True,
+            kind, code, f"pid {pid} {ended} — requeued without counting a failure", kind,
+            {"pid": pid, "claimer": claimer, "exit_code": code}, rate_limited=kind == "rate_limited",
         )
     if kind == "terminal_provider":
         # The worker classified its own provider failure as unhealable (credential
@@ -1181,7 +1181,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "outcome": dead.run_outcome,
                 "retry_status": retry_status,
             })
-            if dead.rate_limited or dead.protocol_violation:
+            if dead.run_outcome != "crashed" or dead.protocol_violation:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``
                 # for the board UI and the retry worker (``check_respawn_guard``
                 # judges a rate-limited run by its outcome, not this text); a
@@ -1193,7 +1193,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 )
             if dead.rate_limited:
                 sweep.rate_limited.append(row["id"])
-            else:
+            elif dead.run_outcome == "crashed":
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
     return sweep

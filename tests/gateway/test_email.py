@@ -1301,6 +1301,232 @@ class TestSenderAuthentication(unittest.TestCase):
                 ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
                 self.assertEqual(ok, expected, reason)
 
+    def test_authserv_id_wildcard_and_multiple_headers(self):
+        """Fastmail stamps one Authentication-Results header per check, names the per-MX host, and puts the
+        dmarc/dkim verdict in a lower header: a ``*.domain`` pin reads that same-id block; an exact pin keeps
+        the original topmost-header-only rule."""
+        import email as email_lib
+        from plugins.platforms.email.adapter import _MISSING_AUTHSERV_REASON, _verify_sender_authentication
+
+        fastmail_block = [
+            "stl-mx-03.messagingengine.com; x-csa=none; x-me-sender=pass",
+            "stl-mx-03.messagingengine.com; bimi=skipped (DMARC did not pass)",
+            "stl-mx-03.messagingengine.com; arc=none (no signatures found)",
+            "stl-mx-03.messagingengine.com; dkim=pass header.d=example.com header.i=@example.com; dmarc=none",
+        ]
+        ok, reason = self._verify("jason@example.com", fastmail_block, authserv_id="*.messagingengine.com")
+        self.assertTrue(ok, reason)
+        # The block is anchored to the first header's exact id text: another host under the same wildcard is a boundary.
+        for mixed in (["stl-mx-03.messagingengine.com; x-csa=none",
+                       "phl-mx-06.messagingengine.com; dkim=pass header.d=example.com"],
+                      ["stl-mx-03.messagingengine.com; x-csa=none",
+                       '\"stl-mx-03.messagingengine.com\"; dkim=pass header.d=example.com']):
+            ok, reason = self._verify("jason@example.com", mixed, authserv_id="*.messagingengine.com")
+            self.assertFalse(ok, reason)
+        # An exact pin reads only the topmost header (base behaviour): a second header cannot add a verdict.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["mx.ourserver.com; x-csa=none", "mx.ourserver.com; dkim=pass header.d=example.com"],
+        )
+        self.assertFalse(ok, reason)
+        self.assertIn("authserv-id mx.ourserver.com", reason)
+        # A sender-written header under the receiver's block is never consulted...
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; x-csa=none",
+             "forged.evil.test; dmarc=pass header.from=example.com",
+             "stl-mx-03.messagingengine.com; dmarc=pass header.from=example.com"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertFalse(ok, reason)
+        # ...and a Received header separates the receiver's prepended block from anything below it.
+        msg = email_lib.message_from_string(
+            "From: jason@example.com\r\n"
+            "Authentication-Results: stl-mx-03.messagingengine.com; x-csa=none\r\n"
+            "Received: from relay.example by mx.example; Wed, 30 Dec 2026 23:00:00 -0500\r\n"
+            "Authentication-Results: stl-mx-03.messagingengine.com; dkim=pass header.d=example.com\r\n"
+            "Subject: hi\r\n\r\nbody")
+        ok, reason = _verify_sender_authentication(msg, "jason@example.com", authserv_id="*.messagingengine.com")
+        self.assertFalse(ok, reason)
+        # ...and a malformed foreign header at the boundary stops the run instead of failing a valid sender.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; dmarc=pass header.from=example.com",
+             "forged.evil.test; dkim=pass (unterminated"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertTrue(ok, reason)
+        # A lower same-id header with a result cannot extend a block that already carried a verdict.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; dmarc=fail header.from=example.com",
+             "stl-mx-03.messagingengine.com; dkim=pass header.d=example.com"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertFalse(ok, reason)
+        # A malformed header that belongs to the anchor's own open block fails closed.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; x-csa=none",
+             "stl-mx-03.messagingengine.com; dkim=pass (unterminated header.d=example.com"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertEqual((ok, reason), (False, "unbalanced quote or comment in Authentication-Results"))
+        # ...but once a header carried a result the block is closed, so a malformed header below is not read.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; spf=pass smtp.mailfrom=example.com",
+             "stl-mx-03.messagingengine.com; dkim=pass (unterminated header.d=example.com"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertEqual((ok, reason), (True, "spf=pass aligned"))
+        # First header malformed still fails closed.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; dmarc=pass (unterminated"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertEqual((ok, reason), (False, "unbalanced quote or comment in Authentication-Results"))
+        # The id clause must be a bare token: a smuggled verdict or extra word is a boundary, never a verdict.
+        for smuggled in ("dmarc=pass x.messagingengine.com; dmarc=pass header.from=example.com",
+                         '\"not-fastmail\" stl-mx-03.messagingengine.com; dkim=pass header.d=example.com',
+                         "stl-mx-03.messagingengine.com dmarc=pass; dkim=pass header.d=example.com",
+                         "stl-mx-03.messagingengine.com \u00b2; dmarc=pass header.from=example.com"):
+            ok, reason = self._verify("jason@example.com", [smuggled], authserv_id="*.messagingengine.com")
+            self.assertFalse(ok, (smuggled, reason))
+        # An ASCII authres-version suffix still parses for a wildcard pin; a trailing dot and a quoted id do not
+        # (no folding: an MTA's strip rule would not match them). An exact pin stays raw-compare only.
+        ok, reason = self._verify(
+            "jason@example.com", ["stl-mx-03.messagingengine.com 1; dmarc=pass header.from=example.com"],
+            authserv_id="*.messagingengine.com")
+        self.assertTrue(ok, reason)
+        for not_shaped in ("stl-mx-03.messagingengine.com.; dmarc=pass header.from=example.com",
+                           '"stl-mx-03.messagingengine.com"; dmarc=pass header.from=example.com'):
+            ok, reason = self._verify("jason@example.com", [not_shaped], authserv_id="*.messagingengine.com")
+            self.assertFalse(ok, (not_shaped, reason))
+        # An exact pin configured as the literal version-suffixed or quoted form matches that form verbatim.
+        ok, reason = self._verify(
+            "jason@example.com", ["mx.ourserver.com 1; dmarc=pass header.from=example.com"],
+            authserv_id="mx.ourserver.com 1")
+        self.assertTrue(ok, reason)
+        ok, reason = self._verify(
+            "jason@example.com", ['"mx.ourserver.com"; dmarc=pass header.from=example.com'],
+            authserv_id='"mx.ourserver.com"')
+        self.assertTrue(ok, reason)
+        # Case-insensitive block continuation: the same id differing in case stays one block.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["STL-MX-03.messagingengine.com; x-csa=none",
+             "stl-mx-03.messagingengine.com; dkim=pass header.d=example.com"],
+            authserv_id="*.messagingengine.com")
+        self.assertTrue(ok, reason)
+        ok, reason = self._verify("jason@example.com", ["mx.ourserver.com 1; dmarc=pass header.from=example.com"])
+        self.assertFalse(ok, reason)
+        ok, reason = self._verify("jason@example.com", ['"mx.ourserver.com"; dmarc=pass header.from=example.com'])
+        self.assertFalse(ok, reason)
+        # A header whose id is the literal pattern text (or anything with '*') is never an authserv-id.
+        for pin in ("*.messagingengine.com", "stl-mx-03.messagingengine.com, *.messagingengine.com"):
+            ok, reason = self._verify(
+                "jason@example.com",
+                ["*.messagingengine.com; dmarc=pass header.from=example.com"],
+                authserv_id=pin,
+            )
+            self.assertFalse(ok, (pin, reason))
+        # An exact pin never reads a lower header: a malformed same-id header below it cannot fail the mail.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["mx.ourserver.com; dmarc=pass header.from=example.com",
+             "mx.ourserver.com; dkim=pass (unterminated header.d=example.com"],
+        )
+        self.assertTrue(ok, reason)
+        # An exact entry takes precedence over a wildcard for that host, so that host stays single-header.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; x-csa=none",
+             "stl-mx-03.messagingengine.com; dkim=pass header.d=example.com"],
+            authserv_id="stl-mx-03.messagingengine.com, *.messagingengine.com",
+        )
+        self.assertFalse(ok, reason)
+        self.assertIn("*.domain pin", reason)
+        # A malformed same-id header is recognised even when the anchor carries an authres-version suffix.
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com 1; x-csa=none",
+             "stl-mx-03.messagingengine.com 1; dkim=pass (unterminated header.d=example.com"],
+            authserv_id="*.messagingengine.com",
+        )
+        self.assertEqual((ok, reason), (False, "unbalanced quote or comment in Authentication-Results"))
+        # Comma-separated exact ids and patterns, or a YAML list; non-string list items are ignored.
+        for good in ("*.messagingengine.com, mx.ourserver.com", "mx.ourserver.com,*.messagingengine.com",
+                     ["*.messagingengine.com", "mx.ourserver.com", None, True]):
+            ok, reason = self._verify(
+                "jason@example.com",
+                ["mx.ourserver.com; dmarc=pass header.from=example.com"],
+                authserv_id=good,
+            )
+            self.assertTrue(ok, (good, reason))
+            ok, reason = self._verify(
+                "jason@example.com",
+                ["STL-MX-03.MESSAGINGENGINE.COM (mx); dmarc=pass header.from=example.com"],
+                authserv_id=good,
+            )
+            self.assertTrue(ok, (good, reason))
+        # Exact pins accept non-hostname ids a receiver may stamp (single label, job-id, unusual token punctuation).
+        for token in ("mail_gw", "mx.example.com/1234", "mx@10:filter"):
+            ok, reason = self._verify(
+                "jason@example.com",
+                [f"{token}; dmarc=pass header.from=example.com"],
+                authserv_id=token,
+            )
+            self.assertTrue(ok, (token, reason))
+        for bad_id in ("messagingengine.com", "evilmessagingengine.com", "messagingengine.com.evil.test"):
+            ok, reason = self._verify(
+                "jason@example.com",
+                [f"{bad_id}; dmarc=pass header.from=example.com"],
+                authserv_id="*.messagingengine.com",
+            )
+            self.assertFalse(ok, (bad_id, reason))
+        # Malformed or over-broad pins fail closed as "not configured"; an invalid entry does not disable a good one.
+        for bad_pin in ("", ",", " , ", "*.", "*.com", "*", "*foo.com", "mx*.google.com", "pass", ["mx.ourserver.com", 7]):
+            ok, reason = self._verify(
+                "jason@example.com",
+                ["stl-mx-03.messagingengine.com; dmarc=pass header.from=example.com"],
+                authserv_id=bad_pin,
+            )
+            if bad_pin == ["mx.ourserver.com", 7]:
+                self.assertFalse(ok, (bad_pin, reason))  # 7 dropped, mx.ourserver.com kept -> id mismatch
+            else:
+                self.assertEqual((ok, reason), (False, _MISSING_AUTHSERV_REASON), bad_pin)
+        ok, reason = self._verify(
+            "jason@example.com",
+            ["stl-mx-03.messagingengine.com; dmarc=pass header.from=example.com"],
+            authserv_id="*.messagingengine.com, *.com",
+        )
+        self.assertTrue(ok, reason)
+
+    @patch.dict(os.environ, {"EMAIL_ADDRESS": "hermes@example.com", "EMAIL_PASSWORD": "pw",
+                             "EMAIL_IMAP_HOST": "imap.example.com", "EMAIL_SMTP_HOST": "smtp.example.com",
+                             "EMAIL_AUTHSERV_ID": "env.good.test"}, clear=False)
+    def test_authserv_id_config_normalisation(self):
+        """EmailAdapter normalises the pin through the same parser: YAML lists work, invalid entries are
+        dropped with a warning, and an invalid YAML value falls back to EMAIL_AUTHSERV_ID."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import EmailAdapter
+        adapter = EmailAdapter(PlatformConfig(enabled=True, extra={"authserv_id": ["MX.Example.com", "*.corp.test"]}))
+        self.assertEqual(adapter._authserv_id, "mx.example.com,*.corp.test")
+        # an explicitly set but invalid YAML pin fails closed (no silent switch to the env var)
+        with self.assertLogs(level="WARNING") as logs:
+            adapter = EmailAdapter(PlatformConfig(enabled=True, extra={"authserv_id": "*.com, mx*.bad"}))
+        self.assertEqual(adapter._authserv_id, "")
+        self.assertTrue(any("Ignoring invalid" in line and "fallback" not in line for line in logs.output), logs.output)
+        # a trailing-dot exact pin is kept verbatim; an absent YAML pin falls back to EMAIL_AUTHSERV_ID
+        adapter = EmailAdapter(PlatformConfig(enabled=True, extra={"authserv_id": "MX.Example.com."}))
+        self.assertEqual(adapter._authserv_id, "mx.example.com.")
+        adapter = EmailAdapter(PlatformConfig(enabled=True))
+        self.assertEqual(adapter._authserv_id, "env.good.test")
+        from plugins.platforms.email.adapter import _PREAUTH_FETCH
+        self.assertIn("RECEIVED", _PREAUTH_FETCH)
+
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():
     """No 4000-char truncation footer pointing at a file on the gateway host: the router hands

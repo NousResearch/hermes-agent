@@ -150,6 +150,17 @@ def _hydrate(holder, scope: _Scope, keys: list[Key], compact: bool) -> list[tupl
 def list_page(holder, query: SessionQuery, limit: Optional[int], after: Optional[SessionListKey], count: bool,
               compact: bool, inclusive: bool = False):
     """``(rows, pins, has_more, total)``, rows and pins as ``(key, row)`` pairs."""
+    page, pinned, more, total, last = _ranked_page(holder, query, limit, after, count, compact, inclusive)
+    while limit is not None and more and len(page) < limit:
+        # Chats deleted since the ranking left gaps, and a page without rows would read as the last: fill it from below.
+        rest, _, more, _, last = _ranked_page(holder, query, limit - len(page), last, False, compact)
+        page += rest
+    return page, pinned, more, total
+
+
+def _ranked_page(holder, query: SessionQuery, limit: Optional[int], after: Optional[SessionListKey], count: bool,
+                 compact: bool, inclusive: bool = False):
+    """:func:`list_page` of the rows ranked once, without those deleted meanwhile, and the last ranked key."""
     holder.flush_for_read()
     scope = _scope(holder, query)
     where, cut, params = scope.where, "", list(scope.params)
@@ -181,11 +192,7 @@ def list_page(holder, query: SessionQuery, limit: Optional[int], after: Optional
     seen = {k[2] for k in keys}
     rows = _hydrate(holder, scope, keys + [k for k in pins if k[2] not in seen], compact)
     page, pinned = [r for r in rows if r[0][2] in seen], [r for r in rows if r[0][2] not in seen]
-    if limit is not None and more and len(page) < limit:
-        # Chats deleted since the ranking left gaps, and a page without rows would read as the last: fill it from below.
-        rest, _, more, _ = list_page(holder, query, limit - len(page), SessionListKey(*keys[-1]), False, compact)
-        page += rest
-    return page, pinned, more, total
+    return page, pinned, more, total, SessionListKey(*keys[-1]) if keys else None
 
 
 # ── changes ──

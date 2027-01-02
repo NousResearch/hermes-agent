@@ -21,7 +21,7 @@ from .sessions_listing import SessionListingMixin
 
 _MARKERS = ("_branched_from", "_delegate_from", "_reset_from", "_chat_adopted", "_voice_chat", "_fork_after_row_id")
 
-_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id")
+_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id", "transport_profile")
 
 
 def _digest(*parts: Any) -> str:

@@ -217,7 +217,23 @@ def _edited_prompt(store):
     return "c", lambda: store.messages.set_user_message_content("c", row, "edited")
 
 
-@pytest.mark.parametrize("prepare", [_returned_claim, _late_marker, _edited_prompt])
+def _late_transport(store):
+    peer = dict(source="telegram", session_key="agent:main:telegram:dm:7", chat_id="7", chat_type="dm")
+    _chat(store, "t", 1, **peer)
+    return "t", lambda: store.routing.record_session_peer("t", transport_profile="worker", **peer)
+
+
+def _restamped_root(store):
+    peer = dict(source="telegram", session_key="agent:main:telegram:group:7", chat_id="7", chat_type="group")
+    _chat(store, "root", 1, user_id="first", **peer)
+    store.lineage.publish_compression_child(
+        "root", NewSession(session_id=SessionId("tip"), source="telegram", parent_session_id="root"),
+        [NewMessage(role="user", content="summary", timestamp=T + 2)], require_compression_lease=False)
+    store.routing.record_session_peer("tip", user_id="next", **peer)
+    return "tip", lambda: store.routing.record_session_peer("tip", user_id="next", include_compression_ancestors=True, **peer)
+
+
+@pytest.mark.parametrize("prepare", [_returned_claim, _late_marker, _edited_prompt, _late_transport, _restamped_root])
 def test_changes_see_a_write_beside_the_listed_cells(backend, scope_a, prepare):
     store = backend.open(scope_a)
     query = SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_oneshot_runs=True)

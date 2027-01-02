@@ -7,6 +7,7 @@ from contextlib import closing, suppress
 import pytest
 
 from persistence import CompressionClosed
+from persistence.core.errors import PermanentStoreError
 from persistence.conversation.messages import NewMessage, ReplaceMode, RewindTargetUnavailable
 from persistence.conversation.sessions import (
     NewSession, ReplaceSessionConfig, SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleSource,
@@ -205,9 +206,16 @@ class Writers:
             session_id=sid, source="cli", user_id="u1", chat_id="9", model_config={"_branched_from": "c110"}))
 
     def peer(self):
-        self.store.routing.record_session_peer(
-            self._any(), source="telegram", user_id="7", session_key=f"agent:main:telegram:dm:{self._tick()}", chat_id="7",
-            chat_type="dm", include_compression_ancestors=self.rng.random() < 0.5)
+        """A refresh of the same few values, so some change one field only, and some only an earlier segment."""
+        pick = self.rng.choice
+        sid = self._any("parent_session_id IN (SELECT id FROM sessions WHERE end_reason = 'compression')") or self._any()
+        for _ in range(3):
+            self.store.routing.record_session_peer(
+                sid, source="telegram", session_key="agent:main:telegram:group:7", user_id=pick(["7", "8"]),
+                chat_id=pick(["7", "9"]), chat_type=pick(["dm", "group"]), thread_id=pick([None, "3"]),
+                display_name=pick([None, "Room"]), transport_profile=pick([None, "worker", "other"]),
+                include_compression_ancestors=pick([True, False]))
+            yield
 
     def compress(self):
         parent = self._any("end_reason IS NULL AND source != 'subagent'")
@@ -382,3 +390,75 @@ def test_a_rare_writer_then_changes_equals_a_fresh_list(home, prepare):
             _catch_up(store, query, rows, mark, 50)
             assert _differences(rows, _listed(store, query)) == {}
         assert held != before, "the case changes no listing"
+
+
+_PEER = {"source": "telegram", "session_key": "agent:main:telegram:group:7", "user_id": "7", "chat_id": "7",
+         "chat_type": "group", "thread_id": "1", "display_name": "Room", "transport_profile": "default"}
+
+
+@pytest.mark.parametrize("field", [None, *_PEER])
+@pytest.mark.parametrize("chain", [False, True])
+def test_a_peer_refresh_of_one_field_is_recorded(home, field, chain):
+    with open_persistence(profile_scope(home=home)) as store:
+        w = Writers(store, home, random.Random(0))
+        store.routing.record_session_peer("c110", **_PEER)
+        sid, peer = "c110", {**_PEER, **({field: "new"} if field else {})}
+        if chain:  # the last segment has the peer already, and the chat lists with the first one's
+            _compressed(w, "c110", "next")
+            sid = "next"
+            store.routing.record_session_peer(sid, **peer)
+        held, mark = [_listed(store, q) for q in QUERIES], store.sessions.session_change_mark()
+        store.routing.record_session_peer(sid, include_compression_ancestors=chain, **peer)
+        for query, rows in zip(QUERIES, held, strict=True):
+            _catch_up(store, query, rows, mark, 50)
+            assert _differences(rows, _listed(store, query)) == {}
+        assert (store.sessions.session_change_mark() == mark) is (field is None), "the same values wake nobody"
+
+
+_BAD_TEXT = "UPDATE messages SET content = CAST(X'ff68656c6c6f' AS TEXT) WHERE id = ?"
+_BAD_BYTES = "UPDATE messages SET content = X'ff68656c6c6f' WHERE id = ?"
+
+
+@pytest.mark.parametrize("damage", [_BAD_TEXT, _BAD_BYTES, "start"], ids=["text", "bytes", "start"])
+@pytest.mark.parametrize("write", ["edit", "hide", "replace", "compact", "clear"])
+def test_a_damaged_chat_can_be_written_and_is_recorded(home, damage, write):
+    """The write may be the one that repairs it."""
+    with open_persistence(profile_scope(home=home)) as store:
+        Writers(store, home, random.Random(0))
+        row = store.messages.read_transcript("c110")[0].id
+        if damage == "start":
+            _raw(home, ("UPDATE sessions SET started_at = 'unknown', model_config = ? WHERE id = 'c110'", '{"_branched_from": "x"}'))
+        else:
+            _raw(home, (damage, row))
+        mark = store.sessions.session_change_mark()
+        rows = [_user("repaired", 1)]
+        calls = {
+            "edit": lambda: store.messages.set_user_message_content("c110", row, "repaired"),
+            "hide": lambda: store.messages.merge_message_display_metadata("c110", row, display_kind="hidden"),
+            "replace": lambda: store.messages.replace_transcript("c110", rows, ReplaceMode.DESTRUCTIVE),
+            "compact": lambda: store.messages.compact("c110", rows),
+            "clear": lambda: store.messages.clear_transcript("c110"),
+        }
+        if write == "compact" and damage == _BAD_TEXT:  # the compaction itself reads that text
+            with pytest.raises(PermanentStoreError, match="UTF-8"):
+                calls[write]()
+            return
+        calls[write]()
+        with closing(sqlite3.connect(home / "state.db")) as conn:
+            found = {r[0] for r in conn.execute("SELECT session_id FROM sessions_change_journal WHERE revision > ?", (mark.revision,))}
+        assert found == {"c110"}
+
+
+def test_only_damaged_text_is_forgiven(home):
+    """Any other error of the read around a write fails that write."""
+    from persistence.sqlite.conversation._store.list_journal import journaled_message
+    with open_persistence(profile_scope(home=home)) as store:
+        Writers(store, home, random.Random(0))
+        holder = store.sessions._store.holder()
+
+        def write(conn):
+            conn.execute("ALTER TABLE messages RENAME COLUMN display_kind TO gone")
+            with journaled_message(conn, "c110", 1):
+                pass
+        with pytest.raises(sqlite3.OperationalError, match="display_kind"):
+            holder._execute_write(write)

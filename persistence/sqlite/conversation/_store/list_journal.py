@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sqlite3
 from contextlib import contextmanager
 from typing import Any, Generator, Iterable, Mapping, Optional
 
@@ -24,7 +25,7 @@ from persistence.sqlite.conversation._store.sql_common import (
 LISTING_MARKERS = frozenset({"_branched_from", "_delegate_from", "_reset_from", "_chat_adopted", "_voice_chat",
                              "_fork_after_row_id"})
 #: Identity cells of a listed row outside ``SESSION_PROJECTION_FIELDS``, each filled in once.
-_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id")
+_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id", "transport_profile")
 _ROW_STATE_SQL = f"SELECT model_config, {', '.join(_IDENTITY)} FROM sessions WHERE id = ?"
 _SHOWN = f"m.role = 'user' AND m.content IS NOT NULL AND {_PREVIEW_ELIGIBLE_SQL}"
 #: What one message gives a listing: its preview text, its text as a branch's first message, and a refused prompt
@@ -89,13 +90,26 @@ def journal_marker_patch(conn, session_id: str, before: Mapping[str, Any], patch
         _journal_moved(conn, session_id)
 
 
-def row_state(conn, session_id: str) -> Optional[tuple]:
+def _read_row(conn, sql: str, params: tuple) -> Any:
+    """The row, None without one, or a value equal to no other when its text is damaged: the write around this read
+    must go through, as it may be the one that repairs it. Every other error is the caller's."""
+    try:
+        return conn.execute(sql, params).fetchone()
+    except UnicodeDecodeError:
+        return object()
+    except sqlite3.OperationalError as exc:
+        if "could not decode to utf-8" not in str(exc).lower():
+            raise
+        return object()
+
+
+def row_state(conn, session_id: str) -> Any:
     """What a listing reads of the row itself that no trigger watches; None without a row."""
-    row = conn.execute(_ROW_STATE_SQL, (session_id,)).fetchone()
-    return None if row is None else (_markers(row[0]), *row[1:])
+    row = _read_row(conn, _ROW_STATE_SQL, (session_id,))
+    return (_markers(row[0]), *row[1:]) if isinstance(row, (tuple, sqlite3.Row)) else row
 
 
-def journal_row_difference(conn, session_id: str, before: Optional[tuple]) -> None:
+def journal_row_difference(conn, session_id: str, before: Any) -> None:
     """Journal *session_id* when :func:`row_state` no longer reads *before*. A new or deleted row is the triggers' own."""
     if before is not None and (after := row_state(conn, session_id)) is not None and after != before:
         _journal_moved(conn, session_id)
@@ -108,9 +122,9 @@ def journaled_row(conn, session_id: str) -> Generator[None, None, None]:
     journal_row_difference(conn, session_id, before)
 
 
-def _message_state(conn, session_id: str, row_id: int) -> Optional[tuple]:
-    row = conn.execute(_MESSAGE_STATE_SQL, (row_id, session_id)).fetchone()
-    return None if row is None else (_shape_preview(row[0] or ""), _shape_preview(row[1] or ""), bool(row[2]))
+def _message_state(conn, session_id: str, row_id: int) -> Any:
+    row = _read_row(conn, _MESSAGE_STATE_SQL, (row_id, session_id))
+    return (_shape_preview(row[0]), _shape_preview(row[1]), bool(row[2])) if isinstance(row, (tuple, sqlite3.Row)) else row
 
 
 @contextmanager
@@ -122,9 +136,9 @@ def journaled_message(conn, session_id: str, row_id: int) -> Generator[None, Non
     after = _message_state(conn, session_id, row_id)
     if after == before:
         return
-    if before is not None and after is not None and before[2] == after[2]:
-        config = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        branch = config is not None and _markers(config[0]).get("_branched_from")
+    if isinstance(before, tuple) and isinstance(after, tuple) and before[2] == after[2]:
+        state = row_state(conn, session_id)
+        branch = not isinstance(state, tuple) or state[0].get("_branched_from")
         if not branch and conn.execute(_EARLIER_SHOWN_SQL, (session_id, row_id)).fetchone() is not None:
             return
     journal_listing_change(conn, session_id)

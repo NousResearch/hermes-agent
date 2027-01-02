@@ -50,6 +50,18 @@ _DESTRUCTIVE = (
     "ls; mv {h}/sessions /tmp/s",
     "echo x | tee -a {h}/state.db",
     'sqlite3 {h}/state.db "vacuum"',
+    'sqlite3 /tmp/empty.db ".backup {h}/state.db"',
+    'sqlite3 /tmp/empty.db ".save \'{h}/state.db\'"',
+    'sqlite3 /tmp/empty.db ".backup --async \'main\' {h}/state.db"',
+    'sqlite3 /tmp/empty.db ".sav {h}/state.db"',
+    'sqlite3 /tmp/empty.db ".backup \\"{h}/state.db\\""',
+    'sqlite3 /tmp/empty.db ".backup \\"$HERMES_HOME/state.db\\""',
+    'sqlite3 /tmp/empty.db ".backup file:{h}/state.db"',
+    'sqlite3 /tmp/empty.db ".backup file://{h}/state.db"',
+    'sqlite3 /tmp/empty.db ".backup \'file:{h}/state.db?mode=rwc\'"',
+    "sqlite3 /tmp/empty.db $'.backup '\"{h}/state.db\"",
+    "sqlite3 /tmp/empty.db <<'EOF'\n.backup {h}/state.db\nEOF",
+    "sqlite3 /tmp/empty.db <<-EOF\n\t.timeout 100\n\t.save main '{h}/state.db'\n\tEOF",
     'sqlite3 {h}/state.db "update or replace messages set content=0"',
     'sqlite3 {h}/state.db "update messages as m set content=0"',
     "sqlite3 {h}/state.db <<'EOF'\ndelete from messages where 1=1;\nEOF",
@@ -90,7 +102,20 @@ _BENIGN = (
     "mv /tmp/skill ~/.hermes",
     'sqlite3 {h}/state.db "VACUUM INTO \'/tmp/b.db\'"',
     'sqlite3 {h}/state.db "vacuum main into \'/tmp/b.db\'"',
+    'sqlite3 {h}/state.db ".backup /tmp/copy.db"',
+    'sqlite3 {h}/state.db ".backup main {h}/state.db.bak"',
+    'sqlite3 {h}/state.db ".backup /tmp/state.db.backup" && ls -l /tmp/state.db.backup {h}/state.db',
+    'sqlite3 {h}/state.db ".backup /tmp/s-$(date +%F).backup" && ls -l /tmp/s-$(date +%F).backup {h}/state.db',
+    'sqlite3 {h}/state.db ".backup \'$dst.backup\'" && cmp "$dst".backup {h}/state.db',
+    'sqlite3 {h}/state.db "pragma integrity_check" && ls -l /tmp/*.backup {h}/state.db',
+    'sqlite3 /tmp/state.db.bac "attach \'{h}/state.db\' as live; select 1"',
+    'sqlite3 {h}/state.db ".backup copy" "attach \'{h}/state.db\' as b"',
     'sqlite3 {h}/state.db <<< "select count(*) from messages"',
+    'sqlite3 {h}/state.db ".backup \\"/tmp/copy.db\\""',
+    'sqlite3 {h}/state.db ".backup file:/tmp/copy.db?mode=rwc"',
+    'sqlite3 /tmp/a.db ".backup file:{h}/state.db.bak?mode=rwc"',
+    "sqlite3 /tmp/a.db <<'EOF'\n.backup /tmp/copy.db\nEOF\nls -l {h}/state.db",
+    "sqlite3 /tmp/a.db <<'EOF'\nselect 1;\nEOF\ncat > /tmp/notes.md <<DOC\nTo restore:\n.backup {h}/state.db\nDOC\n",
 )
 
 
@@ -123,6 +148,14 @@ def test_repeated_heredoc_lines_stay_linear(home):
     started = time.monotonic()
     assert detect_dangerous_command(command)[0] is True
     assert time.monotonic() - started < 6
+
+
+def test_repeated_heredocs_of_another_database_stay_linear(home):
+    # The copy rule reads a heredoc once per opener, not again for every shorter spelling of the delimiter.
+    command = ("sqlite3 a.db <<" + "E" * 200 + "\n") * 300
+    started = time.process_time()
+    detect_dangerous_command(command)
+    assert time.process_time() - started < 6
 
 
 @pytest.mark.parametrize("template", (

@@ -29,8 +29,9 @@ from approval.detection.fetch_exec import (
 )
 from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
-from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.hermes_store import (
+    _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT, _SQLITE3_COPY_ONTO_STORE)
+from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, unquoted_home_variables
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
@@ -855,6 +856,7 @@ DANGEROUS_PATTERNS = [
      r'|update\s+(?:or\s+\w+\s+)?\S+\s+(?:as\s+\S+\s+)?set|insert\s+(?:or\s+\w+\s+)?into|replace\s+into'
      r'|alter\s+table|vacuum(?!\s+(?:\w+\s+)?into))\b|\.restore\b|(?<!<)<<(?!<)))',
      "modify Hermes session store via sqlite3"),
+    (_CMDPOS + _SQLITE3_COPY_ONTO_STORE, "modify Hermes session store via sqlite3"),
     # In-place edits mutate the file directly, bypassing redirection/tee/cp coverage; gate the same
     # startup/credential files.
     (rf'\bsed\s+-[^\s]*i.*(?:{_USER_SENSITIVE_WRITE_TARGET})[^\s"\']*', "in-place edit of sensitive credential/SSH/shell-rc path"),
@@ -1877,6 +1879,35 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
+def _rule_matches(pattern_re, description: str, command_lower: str) -> bool:
+    """Whether the rule matches; an upload flag also has to belong to a curl/wget command."""
+    if description != _CREDENTIAL_UPLOAD_DESCRIPTION:
+        return bool(pattern_re.search(command_lower))
+    matches = list(pattern_re.finditer(command_lower))
+    owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
+    return any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches)
+
+
+def _is_home_path_rule(pattern_re) -> bool:
+    """Whether the rule names a path below a home variable. Every such rule is built from the shared path
+    fragments, so a new one is found here without being listed."""
+    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET))
+
+
+def _unquoted_home_uploads(texts, patterns):
+    """The upload rule over *texts* whose ``"$HOME"/x`` is read as ``$HOME/x``. It is the one path rule that
+    spends the step budget (to find the owner of the flag), so it comes after every other text, and an upload
+    whose owner the budget no longer finds counts as one instead of ending the scan."""
+    uploads = [pattern_re for pattern_re, description in patterns if description == _CREDENTIAL_UPLOAD_DESCRIPTION]
+    for text in texts:
+        try:
+            found = any(_rule_matches(pattern_re, _CREDENTIAL_UPLOAD_DESCRIPTION, text) for pattern_re in uploads)
+        except _parser_budget.ParserBudgetExceeded:
+            found = True
+        if found:
+            yield _CREDENTIAL_UPLOAD_DESCRIPTION
+
+
 def _output_option_write_findings(command: str):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
@@ -1919,9 +1950,16 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
+    unquoted_homes: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
+        # Path rules read `"$HOME"/x` as `$HOME/x` in the same step: only the first match counts, so a later one
+        # would be covered by a remembered answer to another rule. Reading it with every rule doubled the scan.
+        unquoted = unquoted_home_variables(command_variant)
+        if unquoted is not None:
+            unquoted = _lower_preserving_flags(unquoted)
+            unquoted_homes.append(unquoted)
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
                 if masked_lower is None:
@@ -1933,15 +1971,14 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     and _quoted_text_is_executed(command_variant, pattern_re)  # ty: ignore[invalid-argument-type]  # a regex row
                 ):
                     yield description
-            elif description == _CREDENTIAL_UPLOAD_DESCRIPTION:
-                matches = list(pattern_re.finditer(command_lower))  # ty: ignore[missing-union-attribute]  # a regex row
-                owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
-                if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
-                    yield description
-            elif pattern_re.search(command_lower):
+            elif _rule_matches(pattern_re, description, command_lower) or (
+                unquoted is not None and description != _CREDENTIAL_UPLOAD_DESCRIPTION
+                and _is_home_path_rule(pattern_re) and pattern_re.search(unquoted)
+            ):
                 yield description
         if only is None:
             yield from _output_option_write_findings(command_variant)
+    yield from _unquoted_home_uploads(unquoted_homes, patterns)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:

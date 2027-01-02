@@ -58,6 +58,17 @@ def test_session_approved_rule_does_not_hide_an_unapproved_one(guard, monkeypatc
     assert UPLOAD in cb.call_args[0][1]
 
 
+@pytest.mark.parametrize("home", ['"$HOME"', "$HOME"])
+def test_session_approved_rule_does_not_hide_a_write_below_a_quoted_home(home, monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    approve_session("all-findings", detect_dangerous_command("git reset --hard")[1])
+    cb = MagicMock(return_value="deny")
+    result = check_all_command_guards(
+        f"git reset --hard; echo k >> {home}/.ssh/authorized_keys", "local", approval_callback=cb)
+    assert result["approved"] is False
+    cb.assert_called_once()
+
+
 def test_cron_deny_blocks_when_only_one_rule_is_permanently_allowed(monkeypatch):
     monkeypatch.setenv("HERMES_CRON_SESSION", "1")
     monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")

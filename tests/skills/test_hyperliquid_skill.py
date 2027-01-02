@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[2]
@@ -144,5 +146,113 @@ def test_user_dotenv_overrides_project_dotenv(tmp_path, monkeypatch):
     assert mod._env_lookup("HYPERLIQUID_USER_ADDRESS") == "0xuserhome"
 
 
+def test_main_delegations_json_surfaces_staked_hype(monkeypatch, capsys):
+    mod = load_module()
+    monkeypatch.setenv("HYPERLIQUID_USER_ADDRESS", "0xstaker")
+
+    summary = {
+        "delegated": "423.32",
+        "undelegated": "1.5",
+        "totalPendingWithdrawal": "10",
+        "nPendingWithdrawals": 2,
+    }
+
+    with patch.object(mod, "_post_info", return_value=summary) as mock_post:
+        exit_code = mod.main(["delegations", "--json"])
+
+    stdout = capsys.readouterr().out
+    rendered = json.loads(stdout)
+
+    assert exit_code == 0
+    assert mock_post.call_args[0][0] == {"type": "delegatorSummary", "user": "0xstaker"}
+    assert rendered == {
+        "user": "0xstaker",
+        "delegated": "423.32",
+        "undelegated": "1.5",
+        "total_pending_withdrawal": "10",
+        "n_pending_withdrawals": 2,
+    }
 
 
+def test_main_delegations_default_render_includes_staked(monkeypatch, capsys):
+    monkeypatch.setenv("HYPERLIQUID_USER_ADDRESS", "0xdefault")
+    mod = load_module()
+
+    summary = {
+        "delegated": "423.32",
+        "undelegated": "0",
+        "totalPendingWithdrawal": "0",
+        "nPendingWithdrawals": 0,
+    }
+
+    with patch.object(mod, "_post_info", return_value=summary):
+        exit_code = mod.main(["delegations", "0xabc"])
+
+    stdout = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "User: 0xabc" in stdout
+    assert "Delegated (staked):" in stdout
+    assert "423.32" in stdout
+    assert "Undelegated (available):" in stdout
+    assert "Pending withdrawal:" in stdout
+    assert "Pending withdrawals count:" in stdout
+
+
+_ZERO_SUMMARY = {
+    "delegated": "0.0",
+    "undelegated": "0.0",
+    "totalPendingWithdrawal": "0.0",
+    "nPendingWithdrawals": 0,
+}
+
+
+@pytest.mark.parametrize(("pending", "count"), [("0.0", 0), ("0.00000005", 5)])
+def test_main_delegations_zero_stake_keeps_withdrawal_status(pending, count, capsys):
+    mod = load_module()
+    summary = {**_ZERO_SUMMARY, "totalPendingWithdrawal": pending, "nPendingWithdrawals": count}
+
+    with patch.object(mod, "_post_info", return_value=summary):
+        assert mod.main(["delegations", "0xabc", "--json"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "user": "0xabc",
+        "delegated": "0.0",
+        "undelegated": "0.0",
+        "total_pending_withdrawal": pending,
+        "n_pending_withdrawals": count,
+    }
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+@pytest.mark.parametrize(
+    "summary",
+    [
+        None,
+        [],
+        {},
+        {"error": "unavailable"},
+        {"delegated": "0", "undelegated": "0", "nPendingWithdrawals": 0},
+        {**_ZERO_SUMMARY, "delegated": None},
+        {**_ZERO_SUMMARY, "delegated": ""},
+        {**_ZERO_SUMMARY, "delegated": "NaN"},
+        {**_ZERO_SUMMARY, "undelegated": "-1"},
+        {**_ZERO_SUMMARY, "undelegated": True},
+        {**_ZERO_SUMMARY, "totalPendingWithdrawal": "not a balance"},
+        {**_ZERO_SUMMARY, "totalPendingWithdrawal": "9" * 309},
+        {**_ZERO_SUMMARY, "nPendingWithdrawals": False},
+        {**_ZERO_SUMMARY, "nPendingWithdrawals": "0"},
+        {**_ZERO_SUMMARY, "nPendingWithdrawals": -1},
+        {**_ZERO_SUMMARY, "nPendingWithdrawals": 6},
+    ],
+)
+def test_main_delegations_rejects_invalid_summary(summary, flags, capsys):
+    mod = load_module()
+    with patch.object(mod, "_post_info", return_value=summary):
+        with pytest.raises(SystemExit, match="Invalid Hyperliquid delegatorSummary") as error:
+            mod.main(["delegations", "0xabc", *flags])
+
+    assert "0xabc" not in str(error.value)
+    assert capsys.readouterr().out == ""

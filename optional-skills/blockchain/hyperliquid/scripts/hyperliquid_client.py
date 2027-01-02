@@ -14,6 +14,7 @@ Usage:
   python3 hyperliquid_client.py l2 <coin> [--levels 10]
   python3 hyperliquid_client.py state [address] [--dex DEX]
   python3 hyperliquid_client.py spot-balances [address]
+  python3 hyperliquid_client.py delegations [address]
   python3 hyperliquid_client.py fills [address] [--hours N] [--limit N]
   python3 hyperliquid_client.py orders [address] [--limit N]
   python3 hyperliquid_client.py review [address] [--coin COIN] [--hours N]
@@ -22,7 +23,7 @@ Usage:
 Environment:
   HYPERLIQUID_API_URL  Override API base URL
                        (default: https://api.hyperliquid.xyz)
-  HYPERLIQUID_USER_ADDRESS  Default address for state/fills/orders/review commands
+  HYPERLIQUID_USER_ADDRESS  Default address for state/spot-balances/delegations/fills/orders/review commands
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -526,6 +529,31 @@ def _normalize_spot_balances(payload: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _normalize_delegator_summary(payload: Any) -> dict[str, Any]:
+    error = "Invalid Hyperliquid delegatorSummary response"
+    if not isinstance(payload, dict):
+        sys.exit(f"{error}: expected an object")
+
+    for field in ("delegated", "undelegated", "totalPendingWithdrawal"):
+        amount = payload.get(field)
+        if not isinstance(amount, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", amount):
+            sys.exit(f"{error}: expected a nonnegative decimal string for {field}")
+        if not math.isfinite(float(amount)):
+            sys.exit(f"{error}: {field} is out of range")
+
+    # Hyperliquid allows at most five pending staking withdrawals per address.
+    count = payload.get("nPendingWithdrawals")
+    if type(count) is not int or not 0 <= count <= 5:
+        sys.exit(f"{error}: expected an integer from 0 to 5 for nPendingWithdrawals")
+
+    return {
+        "delegated": payload["delegated"],
+        "undelegated": payload["undelegated"],
+        "total_pending_withdrawal": payload["totalPendingWithdrawal"],
+        "n_pending_withdrawals": count,
+    }
+
+
 def _normalize_fills(payload: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if not isinstance(payload, list):
@@ -953,6 +981,13 @@ def run_spot_balances(args: argparse.Namespace) -> dict[str, Any]:
     return {"user": user, "count": len(rows), "balances": _limit_items(rows, args.limit)}
 
 
+def run_delegations(args: argparse.Namespace) -> dict[str, Any]:
+    user = _resolve_user(args.user)
+    payload = {"type": "delegatorSummary", "user": user}
+    data = _normalize_delegator_summary(_post_info(payload))
+    return {"user": user, **data}
+
+
 def run_fills(args: argparse.Namespace) -> dict[str, Any]:
     user = _resolve_user(args.user)
     payload: dict[str, Any] = {"user": user}
@@ -1357,6 +1392,19 @@ def render_spot_balances(data: dict[str, Any]) -> str:
     )
 
 
+def render_delegations(data: dict[str, Any]) -> str:
+    return "\n".join(
+        [
+            f"User: {data['user']}",
+            "",
+            f"Delegated (staked):           {_compact_number(data['delegated'])} HYPE",
+            f"Undelegated (available):      {_compact_number(data['undelegated'])} HYPE",
+            f"Pending withdrawal:           {_compact_number(data['total_pending_withdrawal'])} HYPE",
+            f"Pending withdrawals count:    {data['n_pending_withdrawals']}",
+        ]
+    )
+
+
 def render_fills(data: dict[str, Any]) -> str:
     rows = [
         {
@@ -1599,6 +1647,11 @@ def build_parser() -> argparse.ArgumentParser:
     spot_balances.add_argument("--limit", type=int, default=20, help="Rows to display; 0 means all")
     _add_json_flag(spot_balances)
     spot_balances.set_defaults(func=run_spot_balances, renderer=render_spot_balances)
+
+    delegations = subparsers.add_parser("delegations", help="Inspect staked/delegated HYPE positions")
+    delegations.add_argument("user", nargs="?", default="", help=f"Optional address; falls back to ${DEFAULT_USER_ENV}")
+    _add_json_flag(delegations)
+    delegations.set_defaults(func=run_delegations, renderer=render_delegations)
 
     fills = subparsers.add_parser("fills", help="Inspect a user's recent fills")
     fills.add_argument("user", nargs="?", default="", help=f"Optional address; falls back to ${DEFAULT_USER_ENV}")

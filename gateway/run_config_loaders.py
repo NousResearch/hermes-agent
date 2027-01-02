@@ -563,8 +563,10 @@ class GatewayConfigLoadersMixin:
         return modes.get(profile_name, fallback) if isinstance(modes, dict) else fallback
 
     def _effective_busy_input_mode(self, source: SessionSource) -> str:
-        """Resolve busy input mode from the routed profile startup snapshot."""
-        return self._effective_busy_mode(source, "_busy_input_mode")
+        """Resolve busy input mode from the routed profile startup snapshot. A bot's message never
+        interrupts: it waits for the running turn (#155764)."""
+        mode = self._effective_busy_mode(source, "_busy_input_mode")
+        return "queue" if mode == "interrupt" and getattr(source, "is_bot", False) is True else mode
 
     def _effective_busy_text_mode(self, source: SessionSource) -> str:
         """Resolve legacy busy text mode from the routed profile snapshot."""

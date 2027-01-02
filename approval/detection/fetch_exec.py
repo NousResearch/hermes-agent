@@ -21,7 +21,7 @@ _TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _TERMINATOR = r"(?=[\s;&|)`'\"]|$)"
-_SCRIPT_INTERPRETERS_RE = r"python[0-9.]*+|perl|ruby|node|php|pwsh|powershell|cmd"
+_SCRIPT_INTERPRETERS_RE = r"python[0-9.]*+|(?:perl|ruby|php)(?:\d[0-9.]*+)?+|node|pwsh|powershell|cmd"
 
 
 def _launcher_wrappers_re(ws: str) -> str:
@@ -65,6 +65,11 @@ _PS_READ_RUN_RE = re.compile(
 )
 
 
+def _family(tool: str) -> str:
+    """``php8.2`` -> ``php``: the option tables name a program without its version."""
+    return re.sub(r"^(perl|ruby|php)\d[0-9.]*$", r"\1", tool.lower())
+
+
 def _base(path: str) -> str:
     # Basename on both sides: a `cd` between write and run (`> /tmp/j; cd /tmp; sh j`) still matches.
     return path.rstrip("/").rsplit("/", 1)[-1]
@@ -103,7 +108,7 @@ class DownloadThenRunMatcher:
         )
 
     def _syntax_check_only(self, run: re.Match) -> bool:
-        flag = self._check_flags.get((run.group("tool") or "").lower())
+        flag = self._check_flags.get(_family(run.group("tool") or ""))
         flags = run.group("flags").split() if flag and run.group("flags") else ()
         return bool(flags) and all(re.fullmatch(flag, f) for f in flags)
 
@@ -124,7 +129,7 @@ class DownloadThenRunMatcher:
 
     def _operand_ran(self, run: re.Match, text: str, targets: dict[str, int]) -> bool:
         """`bash -o pipefail job.sh`, `powershell -ExecutionPolicy Bypass -File .\\j.ps1`: the real operand."""
-        tool = run.group("tool").lower()
+        tool = _family(run.group("tool"))
         args = _ARGS_RE.match(text, run.end("prog")).group()
         flags, rest = self._split_args(tool, _REDIRECT_RE.sub(" ", args).split())
         operand = rest[0] if rest else (stdin.group(1) if (stdin := _STDIN_RE.search(args)) else None)
@@ -134,7 +139,7 @@ class DownloadThenRunMatcher:
 
     def _runs_content(self, read: re.Match) -> bool:
         """`bash -n <(cat f)`, `cat f | bash -n` and `cat f | python3 -m json.tool` don't run f."""
-        tool = (read.group("rtool") or read.group("ptool") or "").lower()
+        tool = _family(read.group("rtool") or read.group("ptool") or "")
         # redirections (`> run.log`, `2>&1`) are not operands
         flags, rest = self._split_args(tool, _REDIRECT_RE.sub(" ", read.group("rflags") or read.group("pargs") or "").split())
         if self._check_only(tool, flags):

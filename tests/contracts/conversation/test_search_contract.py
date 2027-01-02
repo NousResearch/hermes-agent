@@ -190,6 +190,22 @@ def test_short_cjk_text_matches_any_word_as_a_substring_newest_first(backend, sc
     assert hit.snippet == "广西漓江的风景"
 
 
+@pytest.mark.parametrize("query, expected", [
+    ('"회의" OR "미팅"', [0, 1]),
+    ('"회의" OR 미팅', [0, 1]),
+    ('"인테리어" OR "리모델링"', [2, 3, 4]),
+    ('"인테리어" AND "리모델링"', [4]),
+    ('"인테리어" NOT "리모델링"', [2]),
+])
+def test_cjk_quoted_words_match_without_literal_delimiters(backend, scope_a, query, expected):
+    rows = seed_rows(backend, scope_a, "cjk-quotes", [
+        ("user", "내일 회의 자료"), ("user", "거래처 미팅 일정"), ("user", "인테리어 견적"),
+        ("user", "리모델링 업체"), ("user", "인테리어 및 리모델링"),
+    ])
+    # CONTRACT: quoting individual CJK words leaves both the scan and the substring index searchable.
+    assert set(ids(backend, scope_a, query)) == {rows[i] for i in expected}
+
+
 def test_long_cjk_text_matches_substrings_of_indexed_rows(backend, scope_a):
     store_a = backend.open(scope_a)
     rows = seed_rows(backend, scope_a, "cjk", CJK)

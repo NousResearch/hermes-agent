@@ -180,6 +180,16 @@ def _phrase_pieces(raw_query: str) -> tuple[list[list[str]], list[str]]:
     return groups, list(dict.fromkeys(words))[:_MAX_PHRASE_PIECES]
 
 
+def _cjk_search_text(query: str) -> str:
+    """LIKE needs bare words and the trigram query supplies its own quotes.
+
+    Strip delimiters per word: trimming only the ends of ``"회의" OR "미팅"``
+    leaves a literal quote on each operand. Keep the original query for
+    deciding whether a miss may be retried with character pairs.
+    """
+    return " ".join(word.strip('"') for word in _strip_cjk_wildcards(query).split())
+
+
 def _strip_cjk_wildcards(raw_query: str) -> str:
     """Drop the trailing prefix wildcard callers append for ASCII ("nimb" -> "nimb*").
 
@@ -526,7 +536,7 @@ def _describe_search_path(holder: StoreHolder, query: str) -> str:
             return "empty"
         if not _contains_cjk(sanitized):
             return "fts5"
-        raw = sanitized.strip('"').strip()
+        raw = _cjk_search_text(sanitized)
         return "trigram" if _trigram_route_ok(holder, raw) else "like_scan"
     except Exception:  # health: allow BLE001 -- the route is diagnostic; a failure reads unknown
         return "unknown"
@@ -934,7 +944,7 @@ def _left_live_attempts(holder: StoreHolder, query: str, filters: Mapping[str, A
     if holder._fts_stale or not holder._fts_enabled:
         return None
     if _contains_cjk(query):
-        raw = _strip_cjk_wildcards(query).strip('"').strip()
+        raw = _cjk_search_text(query)
         unindexed = any(src in FTS_TRIGRAM_EXCLUDED_SOURCES for src in filters["source_filter"] or ())
         return [("messages_fts_trigram", _quote_fts_tokens(raw))] if _trigram_route_ok(holder, raw) and not unindexed else None
     attempts = [("messages_fts", query)]
@@ -1059,7 +1069,7 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term.
     Nearly every recent row holds one of several common two-character words, so the default sort
     puts rows with more of the words first (#161060)."""
-    raw_query = _strip_cjk_wildcards(query).strip('"').strip()
+    raw_query = _cjk_search_text(query)
     match_query = _quote_fts_tokens(raw_query)
     if _trigram_route_ok(holder, raw_query) and not wants_unindexed_rows:
         matches = _match_rows(holder, "messages_fts_trigram", match_query, fail_open="Trigram", **route)

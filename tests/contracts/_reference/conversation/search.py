@@ -699,7 +699,7 @@ def _pieces_retry(pool: list[_Row], text: str, sort: SearchSort, limit: int, off
 def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int, *, retry: bool) -> list[tuple[_Row, Optional[str]]]:
     """CJK text: the substring index when every CJK word has three or more CJK characters (on a miss retried by character pairs, not for ``compacted_in_session``), else any
     word by LIKE: for RELEVANCE rows with more of the words first, then (and for a date sort only) newest first."""
-    raw = _strip_cjk_wildcards(text).strip('"').strip()
+    raw = " ".join(word.strip('"') for word in _strip_cjk_wildcards(text).split())
     tokens = _non_operator_tokens(raw)
     short = any(_count_cjk(token) < 3 for token in tokens if any(_is_cjk(char) for char in token))
     if _count_cjk(raw) >= 3 and not short and not unindexed:

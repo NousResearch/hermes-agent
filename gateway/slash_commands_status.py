@@ -364,7 +364,8 @@ class GatewayStatusCommandsMixin:
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for
         # model/context display, but it still occupies the session slot.
         agent = self._running_agents.get(session_key)
-        is_running = agent is not None and agent is not _AGENT_PENDING_SENTINEL
+        is_pending = agent is _AGENT_PENDING_SENTINEL
+        is_running = agent is not None and not is_pending
         # Pending /queue follow-ups (slot + overflow) live on the adapter answering this source.
         adapter = self._delivery_adapter_for(source) if source else None
         queue_depth = self._queue_depth(session_key, adapter=adapter)
@@ -423,7 +424,33 @@ class GatewayStatusCommandsMixin:
                            pct=f"{mark}{pct}") + suffix)
         elif context_used:
             lines.append(t("gateway.status.context_used", used=mark + _fmt(context_used)))
-        state = t("gateway.status.state_yes") if fields["agent_running"] else t("gateway.status.state_no")
+        # Agent state: pending (starting) sentinel is distinct from a live agent;
+        # a running agent may include iteration progress/idle detail when available.
+        if is_pending:
+            state = t("gateway.status.state_pending")
+        elif is_running and hasattr(agent, "get_activity_summary"):
+            try:
+                summary = agent.get_activity_summary()
+                iterations = f"{summary.get('api_call_count', '?')}/{summary.get('max_iterations', '?')}"
+                try:
+                    idle_seconds = float(summary.get("seconds_since_activity", 0) or 0)
+                except (TypeError, ValueError):
+                    idle_seconds = 0.0
+                idle = f"{max(0.0, idle_seconds):.0f}s"
+                desc = summary.get("last_activity_desc", "")
+                detail_parts = [
+                    t("gateway.status.iteration_detail", iterations=iterations),
+                    t("gateway.status.idle_detail", idle=idle),
+                ]
+                if desc:
+                    detail_parts.append(str(desc))
+                state = t("gateway.status.state_running_detail", detail=", ".join(detail_parts))
+            except Exception:
+                state = t("gateway.status.state_yes")
+        elif is_running:
+            state = t("gateway.status.state_yes")
+        else:
+            state = t("gateway.status.state_no")
         lines += [t("gateway.status.tokens", tokens=fields["tokens"]),
                   t("gateway.status.agent_running", state=state)]
         if queue_depth:

@@ -976,3 +976,123 @@ async def test_surfaces_show_no_pre_compaction_figure_while_awaiting_the_first_r
     status = await runner._handle_message(_make_event("/status"))
     assert "**Context:** 61,000 / 200,000 (30%)" in status
     assert any("61,000 / 200,000 (30%)" in line for line in _usage_agent_stats_lines(agent, include_rate_limits=False))
+
+
+# ---------------------------------------------------------------------------
+# Running agent detail in /status
+# ---------------------------------------------------------------------------
+
+
+def _status_session_entry() -> SessionEntry:
+    return SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+        total_tokens=0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_shows_iteration_progress_when_agent_running():
+    """/status includes iteration count and idle time when agent is active."""
+    runner = _make_runner(_status_session_entry())
+
+    running_agent = SimpleNamespace(
+        get_activity_summary=lambda: {
+            "api_call_count": 3,
+            "max_iterations": 50,
+            "seconds_since_activity": 2.5,
+            "last_activity_desc": "calling web_search",
+        }
+    )
+    runner._running_agents[build_session_key(_make_source())] = running_agent
+
+    result = await runner._handle_message(_make_event("/status"))
+
+    assert "iter 3/50" in result
+    assert "idle 2s" in result or "idle 3s" in result
+    assert "web_search" in result
+
+
+@pytest.mark.asyncio
+async def test_status_shows_startup_when_agent_pending():
+    """/status shows 'Starting up' when agent is the pending sentinel."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    runner = _make_runner(_status_session_entry())
+    runner._running_agents[build_session_key(_make_source())] = _AGENT_PENDING_SENTINEL
+
+    result = await runner._handle_message(_make_event("/status"))
+
+    # Should show the pending state, not "Yes" or "No"
+    assert "**Agent Running:** Starting up" in result
+    assert "**Agent Running:** Yes" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_no_detail_when_no_activity_summary():
+    """/status gracefully omits detail when agent lacks get_activity_summary."""
+    runner = _make_runner(_status_session_entry())
+
+    running_agent = SimpleNamespace()  # no get_activity_summary
+    runner._running_agents[build_session_key(_make_source())] = running_agent
+
+    result = await runner._handle_message(_make_event("/status"))
+
+    assert "**Agent Running:** Yes" in result
+    assert "iter" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_sentinel_not_treated_as_running():
+    """Pending sentinel must not be treated as a live running agent."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    runner = _make_runner(_status_session_entry())
+    runner._running_agents[build_session_key(_make_source())] = _AGENT_PENDING_SENTINEL
+
+    result = await runner._handle_message(_make_event("/status"))
+
+    # Must NOT show "Yes" — sentinel is pending, not running
+    assert "Yes" not in result
+    assert "Starting up" in result
+
+
+@pytest.mark.asyncio
+async def test_status_localizes_pending_and_running_detail(monkeypatch):
+    """The pending state, running-detail template, and iter/idle labels all render in the active locale."""
+    from agent import i18n
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    monkeypatch.setenv("HERMES_LANGUAGE", "de")
+    i18n.reset_language_cache()
+    try:
+        pending_runner = _make_runner(_status_session_entry())
+        pending_runner._running_agents[build_session_key(_make_source())] = _AGENT_PENDING_SENTINEL
+        pending = await pending_runner._handle_message(_make_event("/status"))
+        assert "**Agent läuft:** Startet ⏳" in pending
+        pending_line = next(line for line in pending.splitlines() if "**Agent läuft:**" in line)
+        for english in ("Starting up", "Yes", "iter", "idle"):
+            assert english not in pending_line, pending_line
+
+        running_runner = _make_runner(_status_session_entry())
+        running_agent = SimpleNamespace(
+            get_activity_summary=lambda: {
+                "api_call_count": 3,
+                "max_iterations": 50,
+                "seconds_since_activity": 2.5,
+                "last_activity_desc": "calling web_search",
+            }
+        )
+        running_runner._running_agents[build_session_key(_make_source())] = running_agent
+        running = await running_runner._handle_message(_make_event("/status"))
+        expected = "**Agent läuft:** Ja ⚡ (Durchlauf 3/50, Leerlauf 2s, calling web_search)"
+        assert expected in running
+        running_line = next(line for line in running.splitlines() if "**Agent läuft:**" in line)
+        for english in ("Starting up", "Yes", "iter", "idle"):
+            assert english not in running_line, running_line
+    finally:
+        i18n.reset_language_cache()

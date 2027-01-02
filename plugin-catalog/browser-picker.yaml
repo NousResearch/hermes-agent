@@ -1,0 +1,27 @@
+name: browser-picker
+title: Browser Picker
+repo: https://github.com/tedcarnahan/hermes-browser-picker
+sha: 5d88a274c298df440a8d99682a60e7d107594a72
+description: >-
+  Adds an "Open in <browser>" row to the link right-click menu in Hermes Desktop, one row per browser you register.
+  The rows appear in the chat transcript and in the in-app browser, and a Settings page under Settings -> Plugins ->
+  Browser Picker detects installed browsers and lets you add, rename, hide or remove entries. Desktop-only
+  (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks, middleware or env vars.
+  Disclosure: reads the installed-browser list through hermes:listBrowsers and launches a URL through
+  hermes:openExternal with an app target, both desktop bridge calls exposed as ctx.os methods; stores its browser list
+  in plugin storage. No network requests, telemetry, credentials, or self-updater.
+maintainer: tedcarnahan
+tier: community
+category: desktop
+version: "1.0.0"
+docs_url: https://github.com/tedcarnahan/hermes-browser-picker#readme
+readme: true
+platforms: []
+known_issues:
+  - Requires a Hermes Desktop build that includes NousResearch/hermes-agent#181028 (the contextMenu.link contribution area and the per-app openExternal / listBrowsers bridge). On an older build the plugin loads but adds no menu rows.
+  - Requires Hermes Desktop; the Settings page appears under Settings -> Plugins after the desktop half is enabled.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

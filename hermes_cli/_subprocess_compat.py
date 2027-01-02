@@ -18,7 +18,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Mapping, NamedTuple, NoReturn, Sequence
+from typing import Callable, Mapping, NamedTuple, NoReturn, Sequence
 
 __all__ = [
     "FILTER_DISCOVERY_FAILED",
@@ -1185,6 +1185,15 @@ def win32_pid_exists(pid: int) -> bool:
         return False
 
 
+def win32_pid_exists_in_range(pid: int, probe: Callable[[int], bool]) -> bool:
+    """Answer False for a PID outside the Windows DWORD domain without calling *probe*.
+
+    ctypes raises ArgumentError for an int wider than the native type (e.g. from a corrupted
+    lock file), which ``win32_pid_exists`` does not catch. *probe* is the native adapter.
+    """
+    return 0 <= pid <= 0xFFFFFFFF and probe(pid)
+
+
 def pid_exists_stdlib(pid: int) -> bool:
     """Stdlib-only "is this PID alive" check that never signals the target (zombies report dead).
 
@@ -1195,7 +1204,7 @@ def pid_exists_stdlib(pid: int) -> bool:
     """
     pid = int(pid)
     if IS_WINDOWS:
-        return win32_pid_exists(pid)
+        return win32_pid_exists_in_range(pid, win32_pid_exists)
     try:
         os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch (Windows returned above)
     except PermissionError:

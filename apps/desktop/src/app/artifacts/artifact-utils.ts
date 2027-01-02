@@ -118,8 +118,15 @@ function isPythonPackageDownload(value: string): boolean {
   )
 }
 
+function isBootstrapInstaller(value: string): boolean {
+  return (
+    /^https?:\/\/hermes-assets\.nousresearch\.com\//i.test(value) &&
+    artifactPathForFiltering(value).endsWith('/hermes-setup.dmg')
+  )
+}
+
 function looksLikeArtifact(value: string, explicit = false): boolean {
-  if (!explicit && isPythonPackageDownload(value)) {
+  if (!explicit && (isPythonPackageDownload(value) || isBootstrapInstaller(value))) {
     return false
   }
 

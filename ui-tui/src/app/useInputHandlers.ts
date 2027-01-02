@@ -392,13 +392,19 @@ export function dismissSensitivePrompt(
   for (const key of SENSITIVE_PROMPTS) {
     const req = overlay[key]
 
-    if (req) {
+    if (!req) {
+      continue
+    }
+
+    // `overlay` is the last render's and only its first card was drawn: if that one has been replaced since,
+    // decline neither its replacement nor a card waiting behind it.
+    if (capturePromptResponseGuard(key, req)()) {
       patchOverlayState({ [key]: null })
       sys(dismissedNotice(key, req))
       respondToServerRequest(req.requestId, { value: '' })
-
-      return
     }
+
+    return
   }
 }
 

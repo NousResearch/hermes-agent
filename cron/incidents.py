@@ -32,8 +32,23 @@ EXECUTIONS_FILE: Optional[Path] = None
 INCIDENT_STATES = ("detected", "alerted", "resolved", "closed")
 _FAILURE_TYPE_ORDER = (
     ("rate_limit", (r"\b429\b", "rate limit", "usage limit", "quota")),
-    ("timeout", ("timeout", "timed out")),
-    ("auth", (r"\b401\b", "unauthorized", "authentication", "auth")),
+    # Leading word boundary so identifiers that merely end in the keyword (``snapshot_timeouts=0``,
+    # ``resource_authority``) don't misclassify an unrelated script failure, while an optional
+    # ``_suffix`` keeps the field spellings providers actually emit (``auth_token``, ``timeout_ms``).
+    ("timeout", (
+        r"\btimeouts?(?:_\w+)?\b", "timed out",
+        r"\b[a-z]+timeout\b", r"\b[a-z]*timeouterror\b",  # ``ReadTimeout:``, ``TimeoutError:``
+    )),
+    ("auth", (
+        r"\b401\b", "unauthorized", "not authorized", "authenticat", "authorization failed",
+        # Not a path or name part such as ``skills/vertex-ai-auth``.
+        r"\b(?<![-/\\.])auth(?:_\w+)?(?![/\\])\b",
+        # Exception class names in the crash text (``AuthError:``, ``OAuthNonInteractiveError:``).
+        r"\b\w*autherror\b", r"\boauth\w*error\b",
+        # Wrapped provider failures (``RuntimeError: Qwen OAuth refresh failed``).
+        # The gap is bounded: script output is classified untruncated.
+        r"\b(?<![-/\\.])oauth\b.{0,80}?(?:token|refresh|credential|login|expir|authoriz)\w*\b",
+    )),
     ("delivery", ("delivery", "deliver", "delivering")),
     ("config", ("config", "configuration", "validation")),
     ("script", ("script", "no_agent")),

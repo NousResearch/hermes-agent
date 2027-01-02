@@ -176,6 +176,41 @@ def test_failure_type_classification(monkeypatch, tmp_path):
         ("script exited with code 1", "script"),
         ("agent crashed mid-conversation", "agent"),
         ("something completely unexpected happened", "unknown"),
+        ("request timeout after 30s", "timeout"),
+        ("auth token expired", "auth"),
+        # provider/SDK field spellings keep their class
+        ("upstream auth_token invalid", "auth"),
+        ("llm request timeout_ms exceeded", "timeout"),
+        ("read timeout_secs=30 reached", "timeout"),
+        ("authority check blocked the run", "unknown"),
+        # exception class names and wrapped provider errors, as the cron crash text spells them
+        ("AuthError: Nous refresh token expired", "auth"),
+        ("GatewayAuthError: portal authorization required", "auth"),
+        ("OAuthNonInteractiveError: user_skipped", "auth"),
+        ("RuntimeError: Qwen OAuth refresh failed: 400", "auth"),
+        ("RuntimeError: xAI OAuth is missing refresh_token. Run `hermes model` to re-authenticate.", "auth"),
+        ("RuntimeError: MiniMax OAuth state has no access_token after refresh.", "auth"),
+        ("RuntimeError: Vertex AI OAuth token could not be minted (invalid_grant)", "auth"),
+        ("RuntimeError: Device authorization failed: access_denied", "auth"),
+        # an IAM denial names a ``foundation-model/`` resource, which must not read as an agent failure
+        ("AccessDeniedException: User is not authorized to perform: bedrock:InvokeModel on resource: "
+         "arn:aws:bedrock:us-east-1::foundation-model/example", "auth"),
+        # a path or skill name is not a credential failure
+        ("script exited with code 2: skills/vertex-ai-auth: reference file over 100 lines", "script"),
+        ("script exited with code 1: vertex-oauth/token.json: No such file", "script"),
+        ("script exited with code 1: .ssh/authorized_keys: No such file", "script"),
+        ("skill authoring-skills rejected the edit", "unknown"),
+        ("script exited with code 1: skills\\auth\\guide.md missing", "script"),
+        # timeout exception class names
+        ("ReadTimeout: ", "timeout"),
+        ("TimeoutError: ", "timeout"),
+        ("ConnectTimeout: SSL handshake failed", "timeout"),
+        ("APITimeoutError: no response", "timeout"),
+        ("script exited with code 1: see the OAuth PR thread", "script"),
+        ("script exited with code 1: checked the OAuth docs, final state ok", "script"),
+        # identifiers/counters that merely contain the keyword are not that failure class
+        ("script exited with code 3: degraded snapshot_timeouts=0", "script"),
+        ("script exited with code 2: resource_authority_check failed", "script"),
     ]
     for error, expected in cases:
         assert inc._classify_failure_type(error) == expected, (error, expected)

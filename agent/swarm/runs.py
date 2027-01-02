@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 LIVE = frozenset({"starting", "running"})
 START_TIMEOUT_S = 60.0
@@ -84,19 +84,25 @@ def _should_hold_lock(recorded: dict[str, Any]) -> bool:
         recorded["state"] == "starting" and time.time() - recorded["at"] > START_TIMEOUT_S)
 
 
+def command(*words: str) -> str:
+    """A ``hermes swarm`` command to show the user. It names this profile when a bare one could reach another."""
+    return " ".join([f"hermes {profile_cli_selector()}swarm", *words])
+
+
 def _root() -> Path:
     return get_hermes_home() / "swarm"
 
 
 def create(script: Path, args: list[str], cwd: str) -> Run:
-    from agent.swarm.host import starting_platform
+    from agent.swarm.host import approval_limits, starting_platform
     name = re.sub(r"[^\w-]+", "-", script.stem).strip("-")[:30] or "swarm"
     folder = _root() / f"{name}-{secrets.token_hex(3)}"
     folder.mkdir(parents=True, mode=0o700)
     run = Run(folder)
     run.results.mkdir()
     run._write("run.json", {"script": str(script), "args": args, "cwd": cwd, "created": time.time(),
-                            "platform": starting_platform(os.environ)})
+                            "platform": starting_platform(os.environ),
+                            "approval_limits": approval_limits(os.environ)})
     run.set_state("starting")
     return run
 

@@ -151,6 +151,7 @@ def run_agent(
     """
     from agent.estop import is_engaged
     from agent.subagents.output_schema import coerce_output_schema
+    from hermes_constants import profile_cli_selector
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt must be a non-empty string")
     schema, error = coerce_output_schema(schema)
@@ -161,9 +162,9 @@ def run_agent(
         raise ValueError(f"cwd is not a folder: {folder}")
     with agent_slot():
         if _stopped.is_set():
-            return AgentRun("", None, "interrupted", None, "", "Stopped before it started.")
+            return _not_started()
         if is_engaged():
-            raise HermesPaused("Hermes is paused (`hermes resume` lifts it)")
+            raise HermesPaused(f"Hermes is paused (`hermes {profile_cli_selector()}resume` lifts it)")
         batch = _build(prompt, schema, folder, toolsets)
         if isinstance(batch, AgentRun):
             return batch
@@ -193,7 +194,6 @@ def _subagent_approvals() -> Iterator[None]:
         context.reset_hermes_interactive_context(token)
 
 
-
 def _build(prompt: str, schema: Optional[dict[str, Any]], folder: str,
            toolsets: Optional[list[str]]) -> _FullTextBatch | AgentRun:
     """The built subagent in a batch of one, or the refusal of a call no subagent could be built for."""
@@ -207,7 +207,9 @@ def _build(prompt: str, schema: Optional[dict[str, Any]], folder: str,
         return AgentRun("", None, "error", None, "", refusal)
     task = {"goal": prompt}
     with _BUILD_LOCK:
-        host = _host(folder)
+        host = None if _stopped.is_set() else _host(folder)
+        if host is None or _stopped.is_set():  # a stop that came while the host was built did not reach it
+            return _not_started()
         if toolsets and (problem := plugin_list_error(host, list(toolsets))):
             raise ValueError(problem)
         routes, error = _routes_for([task], cfg, None, host, {})
@@ -226,6 +228,10 @@ def _build(prompt: str, schema: Optional[dict[str, Any]], folder: str,
         return AgentRun("", None, "error", None, "", error)
     return _FullTextBatch([task], children, host, creds, None, "leaf", 1, live_id, writers, paths, *origin,
                           time.monotonic(), live_home=home)
+
+
+def _not_started() -> AgentRun:
+    return AgentRun("", None, "interrupted", None, "", "Stopped before it started.")
 
 
 def _agent_run(entry: dict[str, Any], text: str, schema: Optional[dict[str, Any]]) -> AgentRun:

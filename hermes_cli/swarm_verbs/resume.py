@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from agent.i18n import t
@@ -21,15 +22,33 @@ def register(subparsers) -> None:
 
 @with_run
 def resume(args, run) -> int:
-    from agent.swarm.runs import LIVE
+    from pm.filesystem import lock_path
     if why := refusal():
         return fail(why)
+    # Two resumes at once would both find the run idle, and the slower one would report the other's as crashed.
+    lock = lock_path(run.folder / "resume.lock", timeout=0)
+    if lock is None:
+        return fail(t("swarm.already_running", id=run.id))
+    try:
+        if refused := _start(args, run):
+            return refused
+    finally:
+        os.close(lock)
+    return started(run, wait=args.wait)
+
+
+def _start(args, run) -> int:
+    """Start the run's process again: 0, or the exit code of a refusal."""
+    from agent.swarm.runs import LIVE
     if run.state()["state"] in LIVE:
         return fail(t("swarm.already_running", id=run.id))
     if not Path(run.request["script"]).is_file():
         return fail(t("swarm.no_script", path=run.request["script"]))
+    if not Path(run.request["cwd"]).is_dir():
+        return fail(t("swarm.no_folder", path=run.request["cwd"]))
+    run.stop_file.unlink(missing_ok=True)  # of the stop that ended the last attempt
     if args.wait:
         announce(run)
     if not launch(run, skip_pilot=args.skip_pilot):
         return fail(t("swarm.start_failed", log=run.folder / "worker.log"))
-    return started(run, wait=args.wait)
+    return 0

@@ -17,7 +17,7 @@ from typing import Any, Optional
 from agent.i18n import t
 from agent.swarm import runtime, script
 from agent.swarm.journal import Journal
-from agent.swarm.runs import Run, clear_results
+from agent.swarm.runs import Run, clear_results, command
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,8 @@ def work(run: Run, *, skip_pilot: bool = False) -> int:
     _watch_for_stop(run)
     with open(run.folder / "output.txt", "w", encoding="utf-8", buffering=1) as output:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            state, reason = _execute(source, request, execution)
+            # A stop may have come while this process was starting.
+            state, reason = ("stopped", "") if run.stop_file.exists() else _execute(source, request, execution)
     if state == "done":
         journal.forget_unreached()
     facts.update(reason=reason, replayed=execution.replayed, difference=journal.difference,
@@ -84,7 +85,7 @@ def _watch_for_stop(run: Run) -> None:
     asked = threading.Event()
 
     def watch() -> None:
-        while not asked.wait(0.5) and not run.stop_file.exists():
+        while not run.stop_file.exists() and not asked.wait(0.5):
             pass
         runtime.stop_agents("The swarm run was stopped.")
 
@@ -107,7 +108,7 @@ def summary(run: Run, state: str, facts: dict[str, Any], journal: Journal) -> st
         lines.append(t("swarm.more_failures", count=len(problems) - _FAILURES_SHOWN))
     lines.append(t("swarm.results_in", folder=run.results))
     if state != "done" or problems:
-        lines.append(t("swarm.resume_hint", command=f"hermes swarm resume {run.id}"))
+        lines.append(t("swarm.resume_hint", command=command("resume", run.id)))
     if printed := _tail(run.folder / "output.txt"):
         lines += ["", t("swarm.script_printed"), printed]
     return "\n".join(lines) + "\n"

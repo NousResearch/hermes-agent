@@ -51,12 +51,12 @@ def _one(args, run) -> int:
 
 
 def _list(args) -> int:
-    from agent.swarm.runs import newest
+    from agent.swarm.runs import command, newest
     rows = [_facts(run) for run in newest()]
     if args.json:
         print(json.dumps(rows, ensure_ascii=False))
     elif not rows:
-        print(t("swarm.none"))
+        print(t("swarm.none", swarm=command()))
     for facts in rows if not args.json else ():
         print(_line(facts))
     return 0

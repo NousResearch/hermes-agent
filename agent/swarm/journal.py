@@ -139,6 +139,11 @@ class Journal:
             if self.difference is None:
                 self.difference = {"label": label, "why": "removed"}
 
+    def branch_failed(self, prefix: str) -> None:
+        """The branch at *prefix* ended in an exception: what it did not get to is not gone from the script."""
+        with self._lock:
+            self._reached.update(pos for pos in self.records if pos.startswith(prefix))
+
     def forget_unreached(self) -> None:
         """The script ended: steps of an earlier version that it no longer takes leave the record."""
         with self._lock:

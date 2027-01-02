@@ -86,6 +86,7 @@ that failed, were cut off, or never started run now.
 
 - **If you changed the script or its input**, the first step that differs runs again, and so does everything after it.
   The report names that step.
+- **If a function in a `parallel` raised an error**, the agents it had already finished keep their results.
 - **If you removed a step** inside a `parallel`, everything after that `parallel` runs again.
 - **If you changed a list** given to `map_items`, the items that are still in it keep their results. Only new or
   changed items run, then everything after the list.
@@ -116,8 +117,14 @@ Your [delegation settings](delegation.md) apply, because every agent in a run is
   channel with fewer tools than its platform's setting is not recognized: its run gets the platform's tools.
 - `delegation.subagent_auto_approve` decides about dangerous commands. By default they are denied. Nobody is asked,
   because a run has no chat to ask in.
+- A run started where nobody can approve (a cron job, `hermes chat -q`, a webhook or the API server) keeps the
+  [approval rules](../security.md) of that place, whatever `subagent_auto_approve` says. A person who resumes it from a
+  terminal does not change that.
 - `delegation.model` and `delegation.provider` choose the model, if you set them.
 - A subagent cannot start a swarm, and `hermes pause` keeps new agents from starting.
+
+Python files beside the script can be imported. One named like a part of Hermes (`utils.py`, `tools.py`, `cron.py`)
+is not found, because Hermes's own module of that name comes first. Give it another name.
 
 ## Files
 
@@ -129,6 +136,9 @@ Each run has a folder, `~/.hermes/swarm/ID/` (inside the agent's own home when y
 | `summary.md` | The short report. |
 | `output.txt` | What the script printed. |
 | `journal.jsonl` | The record that resume reads. |
+
+If you use several profiles, a run belongs to the one it was started in. The commands that Hermes prints name that
+profile when they need to, for example `hermes -p default swarm resume ID`.
 
 Hermes does not delete these folders. Remove one when you no longer need it.
 

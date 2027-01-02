@@ -15,7 +15,7 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 # Chat identity a swarm process must not inherit from the chat whose terminal started it: with it, results and
-# approval cards would be addressed to that chat. ``HERMES_CRON_SESSION`` stays: its stricter approval rules apply.
+# approval cards would be addressed to that chat.
 _CHAT_ENV_PREFIXES = ("HERMES_SESSION_", "HERMES_UI_SESSION_")
 # What is kept of it: whose ``platform_toolsets`` the agents get.
 PLATFORM_ENV = "HERMES_SWARM_PLATFORM"
@@ -34,21 +34,46 @@ def starting_platform(env: Mapping[str, str]) -> str:
     return platform
 
 
+# A ``-q`` turn that the gateway runs marks its commands with a name of its own.
+_LIMIT_MARKERS = {"HERMES_CRON_SESSION": "HERMES_CRON_SESSION",
+                  "HERMES_SINGLE_QUERY_SESSION": "HERMES_SINGLE_QUERY_SESSION",
+                  "HERMES_SESSION_SINGLE_QUERY": "HERMES_SINGLE_QUERY_SESSION"}
+
+
+def approval_limits(env: Mapping[str, str]) -> dict[str, str]:
+    """The markers in *env* that say nobody is there to approve (cron, ``-q``, webhook and API sessions).
+
+    The approval rules for such places are stricter than for a person's terminal, so a swarm started there keeps
+    them for as long as it exists. Empty for a person's own start.
+    """
+    from agent.turn_lineage import TURN_LINEAGE_ENV
+    from approval.context import _UNATTENDED_APPROVAL_PLATFORMS
+    from utils import is_truthy_value
+    limits = {limit: "1" for name, limit in _LIMIT_MARKERS.items() if is_truthy_value(env.get(name, ""))}
+    if "HERMES_SINGLE_QUERY_SESSION" in limits and TURN_LINEAGE_ENV in env:
+        limits[TURN_LINEAGE_ENV] = env[TURN_LINEAGE_ENV]  # a turn, not a person, asked: stricter still
+    if (platform := env.get("HERMES_SESSION_PLATFORM", "").strip().lower()) in _UNATTENDED_APPROVAL_PLATFORMS:
+        limits["HERMES_SESSION_PLATFORM"] = platform
+    return limits
+
+
 def process_env(base: Mapping[str, str]) -> dict[str, str]:
     """The environment of a process that will run swarm agents, from the starting shell's *base*.
 
-    The chat identity is dropped; :func:`starting_platform` is read from it first and carried along.
+    The chat identity is dropped; :func:`starting_platform` and :func:`approval_limits` are read from it first and
+    carried along.
 
     ``HERMES_INTERACTIVE`` makes a dangerous command reach the subagent approval callback
-    (``delegation.subagent_auto_approve``, deny by default). Without it a headless process approves the command.
+    (``delegation.subagent_auto_approve``, deny by default). Without it a headless process approves the command,
+    unless the approval limits decide: there it must stay off, or a webhook's run would pass as a person's.
     """
     from hermes_cli.gateway_runtime_start import DAEMON_STRIPPED_ENV
     from hermes_constants import get_hermes_home
 
     dropped = {*DAEMON_STRIPPED_ENV, "HERMES_EXEC_ASK"}
     env = {k: v for k, v in base.items() if k not in dropped and not k.startswith(_CHAT_ENV_PREFIXES)}
-    env.update(HERMES_HOME=str(get_hermes_home()), HERMES_INTERACTIVE="1")
-    env[PLATFORM_ENV] = starting_platform(base)
+    env.update(HERMES_HOME=str(get_hermes_home()), **{PLATFORM_ENV: starting_platform(base)})
+    env.update(approval_limits(base) or {"HERMES_INTERACTIVE": "1"})
     return env
 
 

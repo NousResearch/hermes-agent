@@ -178,6 +178,93 @@ def test_a_plain_python_program_gets_the_default_deny_too(model, tmp_path):
     assert not {**os.environ}.keys() - before.keys() - {"HERMES_SESSION_ID"} and not _is_interactive_cli()
 
 
+def _launched(monkeypatch, run):
+    """What ``launch`` starts for *run*: ``(arguments after the program, environment)``."""
+    from hermes_cli import _subprocess_compat
+    from hermes_cli.swarm_verbs import _shared
+    started = []
+
+    def popen(argv, *, env, **_):
+        started.append((argv[argv.index("--profile"):] if "--profile" in argv else argv[argv.index("swarm"):], env))
+        run.set_state("done")
+
+    monkeypatch.setattr(_subprocess_compat, "popen_detached", popen)
+    assert _shared.launch(run)
+    return started[-1]
+
+
+@pytest.mark.parametrize("place, allowed", [
+    ({}, True), ({"HERMES_CRON_SESSION": "1"}, False), ({"HERMES_SINGLE_QUERY_SESSION": "1"}, False),
+    ({"HERMES_SESSION_PLATFORM": "webhook"}, False), ({"HERMES_SESSION_PLATFORM": "api_server"}, False)],
+    ids=["person", "cron", "single-query", "webhook", "api"])
+@pytest.mark.parametrize("resumed_by_a_person", [False, True], ids=["start", "resume"])
+def test_a_run_keeps_the_approval_limits_of_the_place_that_started_it(
+        model, tmp_path, monkeypatch, place, allowed, resumed_by_a_person):
+    from agent.swarm.runs import create
+    from hermes_constants import get_hermes_home
+    config = get_hermes_home() / "config.yaml"
+    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8")), "delegation": {
+        "subagent_auto_approve": True}, "platform_toolsets": {"webhook": ["terminal"]}}), encoding="utf-8")
+    for name, value in place.items():
+        monkeypatch.setenv(name, value)
+    run = create(tmp_path / "audit.py", [], str(tmp_path))
+    if resumed_by_a_person:
+        for name in place:
+            monkeypatch.delenv(name)
+    _, env = _launched(monkeypatch, run)
+    for name in place:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    answers = _ask_to_delete(model, tmp_path / "keep")
+    runtime.run_agent("clean up", cwd=tmp_path, toolsets=["terminal"])
+    assert (answers[0].get("status") != "blocked") is allowed, answers
+    assert (tmp_path / "keep").is_dir() is not allowed
+
+
+def test_a_command_of_a_single_query_turn_in_the_gateway_says_so():
+    from gateway.session_finite import finite_turn_scope
+    from terminal_backends.local import _inject_session_context_env
+    env = {"HERMES_SESSION_SINGLE_QUERY": "1"}  # an earlier turn's, on the same shell
+    _inject_session_context_env(env)
+    assert host.approval_limits(env) == {}
+    with finite_turn_scope(True):
+        _inject_session_context_env(env)
+    assert host.approval_limits(env) == {"HERMES_SINGLE_QUERY_SESSION": "1"}
+
+
+def test_a_run_of_the_default_profile_stays_there_while_another_one_is_active(tmp_path, monkeypatch, capsys):
+    import sys
+    from agent.swarm.runs import create
+    from hermes_cli.main import _apply_profile_override
+    from hermes_cli.swarm_verbs import _shared
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    (home / "profiles" / "work").mkdir(parents=True)
+    (home / "active_profile").write_text("work", encoding="utf-8")
+    run = create(tmp_path / "audit.py", [], str(tmp_path))
+    argv, env = _launched(monkeypatch, run)
+    monkeypatch.setenv("HERMES_HOME", env["HERMES_HOME"])
+    monkeypatch.setattr(sys, "argv", ["hermes", *argv])
+    _apply_profile_override()
+    assert os.environ["HERMES_HOME"] == str(home)
+    _shared.announce(run)
+    assert f"hermes -p default swarm resume {run.id}" in capsys.readouterr().out
+
+
+def test_a_stop_while_the_first_agent_is_prepared_reaches_it(model, tmp_path, monkeypatch):
+    build, asked = host.build_host, []
+
+    def stopped_meanwhile(cwd):
+        runtime.stop_agents("stop")
+        return build(cwd)
+
+    monkeypatch.setattr(host, "build_host", stopped_meanwhile)
+    model.reply = lambda messages: asked.append(messages) or {"role": "assistant", "content": "done"}
+    assert runtime.run_agent("look", cwd=tmp_path).status == "interrupted"
+    assert asked == []
+
+
 @pytest.fixture
 def in_this_process(tmp_path, monkeypatch):
     """Lets ``worker.work`` run here: it changes the folder, ``sys.argv``, ``sys.path`` and a signal handler."""
@@ -203,6 +290,29 @@ def test_a_file_beside_the_script_does_not_replace_a_hermes_module(tmp_path, in_
     worker.work(run)
     assert run.state()["state"] == "done", run.state()
     assert "mine" in (run.folder / "output.txt").read_text(encoding="utf-8")
+
+
+def test_a_stop_during_the_start_survives_it_and_the_script_never_runs(tmp_path, in_this_process, monkeypatch):
+    from agent.swarm import worker
+    from agent.swarm.runs import create
+    source = tmp_path / "audit.py"
+    source.write_text("open('ran', 'w').close()", encoding="utf-8")
+    run = create(source, [], str(tmp_path))
+    run.stop_file.touch()
+    _launched(monkeypatch, run)
+    worker.work(run)
+    assert run.state()["state"] == "stopped"
+    assert not (tmp_path / "ran").exists()
+
+
+def test_stop_reports_a_run_that_is_still_starting(tmp_path, monkeypatch, capsys):
+    from agent.swarm.runs import create
+    from hermes_cli.swarm_verbs import stop as verb
+    monkeypatch.setattr(verb, "_GRACE_S", 0.3)
+    run = create(tmp_path / "audit.py", [], str(tmp_path))
+    assert verb.stop(type("Args", (), {"id": run.id})) == 1
+    assert f"hermes swarm status {run.id}" in capsys.readouterr().err
+    assert run.stop_file.exists()
 
 
 @pytest.fixture
@@ -234,6 +344,21 @@ def stopped_run(tmp_path, monkeypatch):
 
     resume.run, resume.folder, resume.launches = run, folder, launches
     return resume
+
+
+def test_a_second_resume_at_the_same_moment_is_refused(stopped_run):
+    second = []
+    assert stopped_run(during=lambda: second.append(stopped_run()) if not second else None) == 0
+    assert second == [1]
+    assert stopped_run.launches == [False]  # started once, and without the stop of the last attempt
+    assert stopped_run() == 0  # free again afterwards
+
+
+def test_a_resume_without_its_folder_says_so_and_changes_nothing(stopped_run, capsys):
+    stopped_run.folder.rmdir()
+    assert stopped_run() == 1
+    assert str(stopped_run.folder) in capsys.readouterr().err
+    assert stopped_run.launches == [] and stopped_run.run.state()["state"] == "stopped"
 
 
 def test_the_runs_own_process_cannot_be_started_by_a_subagent(stopped_run, monkeypatch):

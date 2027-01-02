@@ -18,16 +18,18 @@ def register(subparsers) -> None:
 
 @with_run
 def stop(args, run) -> int:
-    from agent.swarm.runs import LIVE
+    from agent.swarm.runs import LIVE, command
     if run.state()["state"] not in LIVE:
         return fail(t("swarm.not_running", id=run.id))
     run.stop_file.touch()
     deadline = time.monotonic() + _GRACE_S
     while (state := run.state())["state"] in LIVE and time.monotonic() < deadline:
         time.sleep(0.2)
+    if state["state"] == "starting":  # its process is not up yet; it finds the stop file first thing
+        return fail(t("swarm.stop_pending", id=run.id, command=command("status", run.id)))
     if state["state"] in LIVE:  # it holds the run's lock, so the recorded pid is this run's and not a reused one
         from agent.deadline import kill_process_tree
         kill_process_tree(state["pid"])
         run.set_state("stopped", **{k: v for k, v in state.items() if k not in ("state", "at")})
-    print(t("swarm.stopped", id=run.id, command=f"hermes swarm resume {run.id}"))
+    print(t("swarm.stopped", id=run.id, command=command("resume", run.id)))
     return 0

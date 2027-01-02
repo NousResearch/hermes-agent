@@ -206,6 +206,9 @@ def _fan_out(execution: Execution, branches: list[tuple[str, Callable[[], Any]]]
     def run(prefix: str, call: Callable[[], Any]) -> Any:
         if halted.is_set():
             return None
+        if stop_requested():
+            halted.set()
+            raise SwarmStopped
         scope = _Scope(prefix)
         _scope.set(scope)
         try:
@@ -217,7 +220,8 @@ def _fan_out(execution: Execution, branches: list[tuple[str, Callable[[], Any]]]
             traceback.print_exc()
             with execution.lock:
                 execution.branch_errors.append(f"{prefix.rstrip('.')}: {type(exc).__name__}: {exc}")
-            result = AgentRun("", None, "error", None, "", f"{type(exc).__name__}: {exc}")
+            execution.journal.branch_failed(prefix)
+            return AgentRun("", None, "error", None, "", f"{type(exc).__name__}: {exc}")
         execution.journal.branch_ended(prefix, scope.taken)
         return result
 

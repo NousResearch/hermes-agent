@@ -189,3 +189,36 @@ def test_a_step_belongs_to_the_folder_it_really_works_in(swarm, monkeypatch):
     assert swarm(body("two"))[0] == ["dot", "here", "item x"]
     os.symlink(swarm.folder / "two", swarm.folder / "link")
     assert swarm(body("link"))[0] == []  # the same folder under another name
+
+
+def test_an_error_between_two_agents_of_a_branch_keeps_the_finished_ones(swarm):
+    down = []
+
+    def branch():
+        script.agent("first")
+        if down:
+            raise ConnectionError("for a moment")
+        script.agent("second")
+
+    def body():
+        script.parallel([branch])
+        script.agent("final")
+
+    swarm(body)
+    down.append(True)
+    assert swarm(body)[0] == []
+    down.clear()
+    asked, journal = swarm(body)
+    assert asked == [] and journal.difference is None
+
+
+def test_a_stop_keeps_the_waiting_functions_of_a_parallel_from_starting(swarm):
+    ran = []
+
+    def call(name):
+        ran.append(name)
+        runtime._stopped.set()
+
+    with pytest.raises(script.SwarmStopped):
+        swarm(lambda: script.parallel([lambda: call("a"), lambda: call("b")], limit=1))
+    assert ran == ["a"]

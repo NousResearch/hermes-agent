@@ -886,10 +886,10 @@ class ShellFileOperations(FileOperations):
             'mkdir -p "$d"; '
             'tmp="$(mktemp -p "$d" ' + tmpl + ' 2>/dev/null '
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '
-            '|| { tmp="$d/.hermes-tmp.$$"; : > "$tmp" && echo "$tmp"; })"; '
-            '[ -n "$tmp" ] || { echo "atomic write: could not create temp file" >&2; exit 1; }; '
+            '|| { tmp="$d/.hermes-tmp.$$"; : > "$tmp" && echo "$tmp"; } 2>/dev/null)" || tmp=; '
+            f"{_native_io.STAGE_ELSEWHERE_SHELL}{_native_io.NO_TEMP_SHELL_ERROR}"
             "trap 'rm -f \"$tmp\"' EXIT; "
-            'if [ -e "$t" ]; then '
+            'if [ -e "$t" ] && n="${tmp##*/}" && [ "${n#.hermes-copy.}" = "$n" ]; then '  # a copy staged elsewhere stays 0600
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "
@@ -901,7 +901,7 @@ class ShellFileOperations(FileOperations):
             # new file: umask-default perms instead of mktemp's 0600 (#70856). Runs AFTER cat so a
             # write-masking umask can't EACCES the stream; quoted "=rw" so zsh doesn't =word-expand it.
             'if [ ! -e "$t" ]; then chmod "=rw" "$tmp" 2>/dev/null || true; fi; '
-            'mv -f "$tmp" "$t"; '
+            f"{_native_io.SWAP_SHELL}"
             "trap - EXIT")
         return self._exec(script, stdin_data=content)
 

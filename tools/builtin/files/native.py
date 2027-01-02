@@ -14,6 +14,7 @@ import os
 import secrets
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -29,6 +30,30 @@ READ_ONLY_TARGET_ERROR = ("is marked read-only and was not changed. If the user 
 # temp, not the file.
 READ_ONLY_SHELL_CHECK = ("[ -O \"$t\" ] && [ ! -w \"$tmp\" ] && { printf 'Permission denied: %s %s' \"$t\" "
                          f"'{READ_ONLY_TARGET_ERROR}'; exit 1; }}; ")
+# What both write lanes say when the target's folder takes no new file: the writer's temp is not the caller's path.
+FOLDER_TARGET_ERROR = "no file can be created in its folder"
+NO_TEMP_SHELL_ERROR = ("[ -n \"$tmp\" ] || { [ -w \"$d\" ] || printf 'Permission denied: '; "
+                       f"printf '%s (%s %s)' \"$t\" '{FOLDER_TARGET_ERROR}' \"$d\"; exit 1; }}; ")
+# A file this user may write can sit where nothing may replace it: a folder that takes no new file, or a file mounted on
+# its own (`docker run -v f:/work/f`). The shell writer then stages the content in the temp folder and copies it over.
+STAGE_ELSEWHERE_SHELL = ("[ -n \"$tmp\" ] || [ -w \"$d\" ] || [ ! -f \"$t\" ] || [ ! -w \"$t\" ] || "
+                         "tmp=\"$(mktemp \"${TMPDIR:-/tmp}/.hermes-copy.XXXXXX\" 2>/dev/null || true)\"; ")
+# In place only for a staged copy or a swap refused for these reasons (``_REFUSED``, in the C locale; the message also
+# names files, so only its end is compared). The original is saved first: a copy that stops half-way must not lose it.
+SWAP_SHELL = (
+    'r=copy; case "${tmp##*/}" in .hermes-copy.*) ;; '
+    '*) r="$(LC_ALL=C mv -f "$tmp" "$t" 2>&1)" && r= || r="${r:-$t could not be replaced}";; esac; '
+    'case "$r" in "") ;; '
+    'copy|*": Permission denied"|*": Operation not permitted"|*": Device or resource busy"|*": Resource busy"'
+    '|*": Read-only file system") '
+    '{ [ -f "$t" ] && [ -w "$t" ]; } || { printf "%s" "$r"; exit 1; }; '
+    'old="$(mktemp "${TMPDIR:-/tmp}/.hermes-old.XXXXXX")"; '
+    """trap 'rm -f "$tmp" "$old"' EXIT; """
+    'cat "$t" > "$old"; '
+    'if ! cat "$tmp" > "$t"; then if cat "$old" > "$t"; then printf "%s: write failed, original restored" "$t"; '
+    """else trap 'rm -f "$tmp"' EXIT; printf "%s may be damaged, original saved at %s" "$t" "$old"; fi; exit 1; fi; """
+    'rm -f "$tmp" "$old";; '
+    '*) printf "%s" "$r"; exit 1;; esac; ')
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -146,6 +171,34 @@ def uses_changed_link(path: str, links: Mapping[str, bool]) -> bool:
     return False
 
 
+_REFUSED = (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS)  # the file cannot be replaced; it may still be writable
+
+
+def _overwrite(target: str, data: bytes) -> None:
+    with open(target, "r+b") as fh:
+        fh.write(data)
+        fh.truncate()
+
+
+def _write_in_place(target: str, data: bytes, refused: OSError) -> None:
+    """Write into ``target`` itself when it cannot be replaced (``refused``) but this user may write it. Not atomic,
+    so the old content is put back if the new one does not fit."""
+    if refused.errno not in _REFUSED or not os.path.isfile(target) or not os.access(target, os.W_OK):
+        raise refused
+    old = Path(target).read_bytes()
+    try:
+        _overwrite(target, data)
+    except OSError as e:
+        try:
+            _overwrite(target, old)
+        except OSError:
+            fd, saved = tempfile.mkstemp(prefix=".hermes-old.")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(old)
+            raise OSError(e.errno, f"{e.strerror or e}; the file may be damaged, original saved at {saved}") from e
+        raise
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -159,7 +212,7 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee).
 
     A rename needs only the directory's permission, so a file its owner made read-only is refused first
-    (``write_refusal``)."""
+    (``write_refusal``). The reverse, a writable file that cannot be replaced, is written in place."""
     target = os.path.realpath(path) if os.path.islink(path) else path
     if os.path.isdir(target):
         return f"{target} {DIRECTORY_TARGET_ERROR}"
@@ -175,11 +228,17 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
             mode = None
         if refusal := write_refusal(target):
             return refusal
-        tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
+    except OSError as e:
+        return f"{e.strerror or e}: {e.filename or target}"
+    tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
+    try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)
     except OSError as e:
-        return f"{e.strerror or e}: {e.filename or target}"
+        try:
+            return _write_in_place(target, data, e)
+        except OSError as failed:
+            return f"{failed.strerror or failed}: {target}" + (f" ({FOLDER_TARGET_ERROR} {parent})" if failed is e else "")
     try:
         if mode is not None:
             try:
@@ -188,7 +247,11 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
                 pass  # best effort, as in the shell script (the temp then stays 0o600)
         with open(fd, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except OSError as e:
+            _write_in_place(target, data, e)
+            os.unlink(tmp)
     except OSError as e:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

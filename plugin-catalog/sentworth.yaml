@@ -1,0 +1,19 @@
+name: sentworth
+title: Sentworth
+repo: https://github.com/sentworth/sentworth
+sha: 7612e27e421a2708ab88c15ba977843f2be1c650
+subdir: hermes
+version: "1.0.0"
+description: "Schedule, publish, change and cancel posts on your own X, Instagram, TikTok, YouTube, LinkedIn, Facebook, Threads, Bluesky, Telegram and Discord accounts, plan a content calendar and see how posts did, through Sentworth's hosted MCP server (https://sentworth.com/mcp, OAuth sign-in, no keys in config). Bundles six skills; configuration only, no code. Needs a Sentworth account, which is a paid service. Disclosure: every tool call goes to sentworth.com and acts on the Sentworth account the user signs in with; the tool set is served by that server at runtime and is not covered by the pinned sha. Posts go out publicly to the user's connected social accounts, at once or at a set time. The tools can change or cancel any post that has not started sending, including posts the user wrote in Sentworth, and can make an upload page where, for 24 hours, anyone with its link can see, add and remove files. They cannot delete a published post, connect social accounts or make payments. Sign-in is Hermes's own MCP OAuth (hermes mcp login sentworth), so Hermes stores the token. The package marks the server untrusted, so Hermes asks before each tool call and refuses calls in unattended runs, unless the user has already allowed them or turned Hermes's approvals off."
+maintainer: Sentworth
+tier: community
+category: tools
+docs_url: https://github.com/sentworth/sentworth/tree/7612e27e421a2708ab88c15ba977843f2be1c650/hermes#readme
+readme: true
+requires_hermes: ">=1.1.2"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

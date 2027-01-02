@@ -46,6 +46,7 @@ import {
   $inboxMarkingAll,
   $inboxUnreadCount,
   $inboxUnsupported,
+  $inboxWaiting,
   _resetInboxForTests,
   findInboxResult,
   INBOX_TICK_MIN_GAP_MS,
@@ -505,6 +506,34 @@ describe('inbox store', () => {
       expect($inboxLoadError.get()).toBe(false)
     } finally {
       stop()
+    }
+  })
+
+  it('finds what starts to wait without the Inbox page, and never polls a gateway that lists none', async () => {
+    vi.useFakeTimers()
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    const question = { blocks: 'turn', choices: [], id: 'q1', kind: 'question', session_id: 'chat-1', since: 1, text: 'Where?' }
+    let waiting: unknown[] = []
+    requestGatewayForAgent.mockImplementation(async () => ({ items: [], unread_count: 0, waiting }))
+    const stop = watchInbox()
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect($inboxWaiting.get()).toEqual([])
+      waiting = [question]
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect($inboxWaiting.get().map(row => row.text)).toEqual(['Where?'])
+
+      requestGatewayForAgent.mockResolvedValue({ items: [], unread_count: 0 })
+      await refreshInbox()
+      requestGatewayForAgent.mockClear()
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      resetLiveSync()
+      vi.useRealTimers()
     }
   })
 

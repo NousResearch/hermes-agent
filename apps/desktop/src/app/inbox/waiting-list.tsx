@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
@@ -8,17 +8,13 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { $inboxWaiting, answerWaiting, refreshInbox, type WaitingReply, type WaitingRow } from '@/store/inbox'
+import { $inboxWaiting, answerWaiting, type WaitingReply, type WaitingRow } from '@/store/inbox'
 import { notify, notifyError } from '@/store/notifications'
 import { requestSessionResume } from '@/store/session'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 
 import { openSession } from '../open-session'
-
-// A question asked in a chat this window already knows is no reason to read the Inbox again
-// (`noticeMayAffectInbox`), so the open page asks for itself.
-const POLL_MS = 10_000
 
 interface WaitingCardProps {
   agentLabel?: string
@@ -185,17 +181,4 @@ export function WaitingList({ agentLabel, now }: WaitingListProps) {
       </ul>
     </section>
   )
-}
-
-/** Keeps the waiting list current while the Inbox is open and in view. */
-export function useWaitingPoll(): void {
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      if (window.document.visibilityState !== 'hidden') {
-        void refreshInbox()
-      }
-    }, POLL_MS)
-
-    return () => window.clearInterval(id)
-  }, [])
 }

@@ -45,7 +45,7 @@ import { InboxScroller } from './inbox-scroller'
 import { MarkAllReadButton } from './mark-all-read-button'
 import { inboxRun, openInboxItem, useInboxAlertTarget } from './open-inbox-item'
 import { useInboxFilter } from './use-inbox-filter'
-import { useWaitingPoll, WaitingList } from './waiting-list'
+import { WaitingList } from './waiting-list'
 
 type InboxViewProps = React.ComponentProps<'section'>
 
@@ -84,7 +84,6 @@ export function InboxView(props: InboxViewProps) {
 
   useRefreshHotkey(() => void refresh())
   useInboxAlertTarget(navigate)
-  useWaitingPoll()
 
   useEffect(() => {
     void refreshInbox()

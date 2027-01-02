@@ -21,7 +21,8 @@ comes first. Rows whose chat went on with other work come last.
 
 ## Open it
 
-- **Desktop:** the **Inbox** page, section **Waiting for you**.
+- **Desktop:** the **Inbox** page, section **Waiting for you**. The number on **Inbox** in the sidebar counts what waits
+  plus unread results. It follows within about 15 seconds.
 - **Terminal:** `hermes inbox`, then `hermes inbox answer <id> <text or option number>`. `--json` prints the list for scripts.
 - **Any chat, the CLI and the TUI:** `/inbox`, then `/inbox answer <id> <text or option number>`.
 

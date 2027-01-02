@@ -24,12 +24,23 @@ export const inboxNavShown =
   (item: SidebarNavItem): boolean =>
     available || item.id !== INBOX_NAV_ITEM.id
 
-/** What waits for an answer plus the unread results, on the Inbox nav row; nothing at zero. */
-export function InboxNavBadge() {
+/** The count on the Inbox row, and what it is made of. */
+export function useInboxCount(): { count: number; description: string } {
   const { t } = useI18n()
   const unread = useStore($inboxUnreadCount)
   const waiting = useStore($inboxWaiting).length
-  const count = unread + waiting
+
+  return {
+    count: unread + waiting,
+    description: [waiting > 0 && t.inbox.waiting.count(waiting), unread > 0 && t.inbox.unreadCount(unread)]
+      .filter(Boolean)
+      .join(', ')
+  }
+}
+
+/** What waits for an answer plus the unread results, on the Inbox nav row; nothing at zero. */
+export function InboxNavBadge() {
+  const { count, description } = useInboxCount()
 
   if (count <= 0) {
     return null
@@ -37,9 +48,7 @@ export function InboxNavBadge() {
 
   return (
     <span
-      aria-label={[waiting > 0 && t.inbox.waiting.count(waiting), unread > 0 && t.inbox.unreadCount(unread)]
-        .filter(Boolean)
-        .join(', ')}
+      aria-label={description}
       className="ml-auto min-w-4 shrink-0 rounded-full bg-(--ui-control-active-background) px-1.5 text-center text-[0.625rem] font-semibold leading-4 text-foreground tabular-nums"
       data-slot="inbox-nav-badge"
       role="status"

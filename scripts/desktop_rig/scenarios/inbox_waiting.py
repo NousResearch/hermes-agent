@@ -1,11 +1,13 @@
 """The Inbox lists what waits for the user: a question nobody answered in time and a pending approval.
 
-One chat asks a question and stops waiting after 15 s (``agent.clarify_waits`` keeps it), a second chat stops
-on a command approval. Shoots the Inbox, then answers the question there and shoots the chat that asked:
+One chat asks a question and stops waiting after 15 s (``agent.clarify_waits`` keeps it), a second chat stops on
+a command approval. Shoots the second chat (the sidebar's Inbox count, before the Inbox was ever opened), the
+Inbox, and the chat that asked after its question was answered in the Inbox. On a tree without the list the last
+shot is the same chat, which nothing continued:
 
     just desktop-rig up --leg main=origin/main --leg head=.
     just desktop-rig shoot --run <run> scripts/desktop_rig/scenarios/inbox_waiting.py \\
-        --expect "main.waiting=0" --expect "head.waiting=2" --expect "head.chat_got_answer=True"
+        --expect "main.waiting=0" --expect "head.waiting=2" --expect "head.count=2" --expect "head.chat_got_answer=True"
 """
 
 import json
@@ -14,11 +16,23 @@ import time
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 ITEMS = "[...document.querySelectorAll('[data-slot=\"inbox-waiting-item\"]')]"
+COUNT = "document.querySelector('[data-nav-spot=\"inbox\"] .portal-nav-row-count')?.innerText ?? null"
+SERVER, FOLDER = "Set up a server for the photo archive", "Share the release folder with the team"
+ANSWER = "(Reply to your question: Which region should the new server run in?)\nFrankfurt"
 QUESTION = {"questions": [{"question": "Which region should the new server run in?",
                            "choices": ["Frankfurt", "Virginia", "Singapore"]}]}
+# What the model does, by the exact message it answers (``fake_provider._step_script``).
+STEPS = {
+    SERVER: "rig-tool-call: " + json.dumps({"name": "clarify", "arguments": QUESTION})
+    + " | I need the region before I can set the server up.",
+    FOLDER: "rig-tool-call: " + json.dumps({"name": "terminal", "arguments": {"command": "chmod 777 release"}})
+    + " | The team can use the release folder now.",
+    ANSWER: "Frankfurt it is. I will set the server up there and move the photo archive over.",
+}
 
 
 def _config(leg):
+    (leg.out_dir.parent / "steps.json").write_text(json.dumps(STEPS), encoding="utf-8")
     config = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "config.yaml"
     text = config.read_text(encoding="utf-8-sig")
     if "clarify_waits" not in text:
@@ -40,27 +54,31 @@ def _send(leg, text):
                 **({"text": "\r"} if kind == "keyDown" else {}))
 
 
-def run(leg):
-    _config(leg)
-    _send(leg, "Set up the new server\nrig-tool-call: " + json.dumps({"name": "clarify", "arguments": QUESTION}))
-    time.sleep(30)  # past the 15 s wait
-    call = {"name": "terminal", "arguments": {"command": "chmod 777 deploy-out"}}
-    _send(leg, "Open the deploy folder\nrig-tool-call: " + json.dumps(call))
-    leg.wait_for("!!document.querySelector('[data-approval-deny]')", 90, "the approval card")
-    leg.goto("/inbox")
-    time.sleep(13)  # one poll of the open page
-    leg.record("waiting", leg.eval(f"{ITEMS}.length"))
-    leg.record("rows", leg.eval(f"{ITEMS}.map(e => e.innerText)"))
-    leg.shot("inbox")
-    if not leg.eval(f"{ITEMS}.length"):
-        return
-    leg.click("Frankfurt (Recommended)")
-    leg.wait_for(f"{ITEMS}.length === 1", 30, "the answered question to leave the list")
-    leg.shot("inbox-answered")
+def _open_first_chat(leg):
     leg.eval("[...document.querySelectorAll('a,button')].find(e => e.innerText.trim() === 'Chats').click()")
     time.sleep(3)
-    leg.eval("[...document.querySelectorAll('a,button')].filter(e => e.innerText.trim().startsWith('Set up the new server')).pop().click()")
-    time.sleep(4)
-    leg.record("chat_got_answer", leg.eval(
-        "document.body.innerText.includes('Reply to your question: Which region')"))
-    leg.shot("chat")
+    leg.eval("[...document.querySelectorAll('a,button')]"
+             f".filter(e => e.innerText.trim().startsWith({json.dumps(SERVER)})).pop().click()")
+    time.sleep(5)
+
+
+def run(leg):
+    _config(leg)
+    _send(leg, SERVER)
+    time.sleep(30)  # past the 15 s wait
+    _send(leg, FOLDER)
+    leg.wait_for("!!document.querySelector('[data-approval-deny]')", 90, "the approval card")
+    time.sleep(18)  # one poll of the waiting list
+    leg.record("count", leg.eval(COUNT))
+    leg.shot("1-count-from-a-chat")
+    leg.goto("/inbox")
+    time.sleep(3)
+    leg.record("waiting", leg.eval(f"{ITEMS}.length"))
+    leg.record("rows", leg.eval(f"{ITEMS}.map(e => e.innerText)"))
+    leg.shot("2-inbox")
+    if leg.records["waiting"]:
+        leg.click("Frankfurt (Recommended)")
+        leg.wait_for(f"{ITEMS}.length === 1", 30, "the answered question to leave the list")
+    _open_first_chat(leg)
+    leg.record("chat_got_answer", leg.eval("document.body.innerText.includes('Frankfurt it is.')"))
+    leg.shot("3-chat-after")

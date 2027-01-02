@@ -130,6 +130,9 @@ const INBOX_FOCUS_MIN_GAP_MS = 5_000
 // Older backends broadcast no change events, and a gateway may not watch every
 // agent it serves: poll slowly instead (`syncPoll`).
 const BACKSTOP_POLL_MS = 60_000
+// A question or an approval that starts to wait changes nothing a tick reports for a chat this window knows
+// (`noticeMayAffectInbox`), and may wait in another app's chat: a window in view asks for it.
+const WAITING_POLL_MS = 15_000
 
 export const $inboxItems = atom<InboxRow[]>([])
 export const $inboxUnreadCount = atom(0)
@@ -154,7 +157,8 @@ export const $inboxUnsupported = atom(false)
 
 interface OwnerPage {
   items: InboxRow[]
-  waiting: WaitingRow[]
+  /** Null: this gateway lists nothing that waits (an older one). */
+  waiting: null | WaitingRow[]
   unreadCount: number
   settled: Set<string>
   pendingWrites: Map<string, { unread: boolean }>
@@ -295,7 +299,7 @@ function publish(): void {
     }
 
     const waiting = [...pages.values()]
-      .flatMap(page => page.waiting)
+      .flatMap(page => page.waiting ?? [])
       .sort((a, b) => Number(a.blocks === 'nothing') - Number(b.blocks === 'nothing') || a.since - b.since)
 
     if (!sameList($inboxWaiting.get(), waiting)) {
@@ -435,13 +439,13 @@ function announce(fresh: InboxRow[]): void {
 
 /** The listed rows, each one as it was when nothing in it changed. */
 function keepRows(
-  before: undefined | WaitingRow[],
-  items: undefined | WaitingItem[],
+  before: null | undefined | WaitingRow[],
+  items: WaitingItem[],
   toRow: (item: WaitingItem) => WaitingRow
 ): WaitingRow[] {
   const known = new Map(before?.map(row => [row.key, row]))
 
-  return (items ?? []).map(item => {
+  return items.map(item => {
     const next = toRow(item)
     const old = known.get(next.key)
 
@@ -502,12 +506,15 @@ function commit(
     removals,
     settled,
     unreadCount: Math.max(0, unreadCount),
-    waiting: keepRows(previous?.waiting, response.waiting, item => ({
-      ...item,
-      connectionId,
-      key: JSON.stringify([connectionId, profile, item.id]),
-      profile
-    }))
+    waiting:
+      response.waiting === undefined
+        ? null
+        : keepRows(previous?.waiting, response.waiting, item => ({
+            ...item,
+            connectionId,
+            key: JSON.stringify([connectionId, profile, item.id]),
+            profile
+          }))
   })
 
   return fresh
@@ -866,6 +873,18 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
+  const waitingTimer = setInterval(() => {
+    if (!open() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return
+    }
+
+    const due = [...pages].filter(([profile, page]) => page.waiting && !reads.has(profile)).map(([profile]) => profile)
+
+    if (due.length) {
+      void refreshInbox(new Set(due))
+    }
+  }, WAITING_POLL_MS)
+
   const changed = new Set<string>()
   const onTick = (tick: number) => {
     const { connectionId, profiles } = currentScope()
@@ -957,6 +976,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
   onScopeOrState()
 
   return () => {
+    clearInterval(waitingTimer)
     unsubscribers.forEach(unsubscribe => unsubscribe())
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {

@@ -2,6 +2,7 @@
 environment as ``session.create``'s ``client_env``, and only to a gateway that lists the field."""
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -148,3 +149,59 @@ def test_tui_bootstrap_keeps_the_client_env_out_of_a_daemon_it_starts(monkeypatc
         bootstrap.bootstrap(True)
     assert len(started) == 1
     assert 'HERMES_TUI_CLIENT_ENV' not in started[0] and 'HERMES_INFERENCE_PROVIDER' not in started[0]
+
+
+def test_append_system_prompt_flags_reach_this_launchs_client_env(monkeypatch, tmp_path):
+    """Text then file, joined, exported for this launch's ``session.create`` (and stripped from any
+    gateway this launch auto-starts, so it never becomes every session's prompt)."""
+    from hermes_cli.gateway_chat import shell_client_env
+    from hermes_cli.gateway_runtime_start import DAEMON_STRIPPED_ENV
+    from hermes_cli.main_launch_env import _apply_append_system_prompt
+    monkeypatch.delenv('HERMES_APPEND_SYSTEM_PROMPT', raising=False)
+    monkeypatch.setenv('HERMES_SAFE_MODE', '1')  # shell_client_env: no profile read
+    extra = tmp_path / 'ci.md'
+    extra.write_text('Never push.\n', encoding='utf-8')
+    from hermes_cli._parser import build_top_level_parser
+    parser, _, _ = build_top_level_parser()
+    args = parser.parse_args(['--append-system-prompt', 'Be terse.', 'chat',
+                              '--append-system-prompt-file', str(extra)])
+    _apply_append_system_prompt(args)
+    assert shell_client_env()['HERMES_APPEND_SYSTEM_PROMPT'] == 'Be terse.\n\nNever push.'
+    assert 'HERMES_APPEND_SYSTEM_PROMPT' in DAEMON_STRIPPED_ENV
+    for content in (None, 'bad\x00text', 'x' * 204800, ' ' * 204800):
+        if content is None:
+            extra.unlink()
+        else:
+            extra.write_text(content, encoding='utf-8')
+        with pytest.raises(SystemExit) as error:
+            _apply_append_system_prompt(parser.parse_args([
+                'chat', '-c', 'new', '--create-if-missing', '--append-system-prompt-file', str(extra)]))
+        assert error.value.code == 2
+
+
+def test_append_prompt_requires_gateway_support_only_on_launch(monkeypatch):
+    from hermes_cli.gateway_chat import GatewayClientError, client_env_policy
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV
+
+    monkeypatch.setenv(APPEND_PROMPT_ENV, 'launch only')
+    monkeypatch.setenv('HERMES_SAFE_MODE', '1')
+    for parameters in ([], ['client_env']):
+        with pytest.raises(GatewayClientError, match='--append-system-prompt'):
+            client_env_policy(parameters)
+    policy = client_env_policy(['client_env'], capabilities=['append-system-prompt-v1'])
+    assert policy['client_env'][APPEND_PROMPT_ENV] == 'launch only'
+    assert APPEND_PROMPT_ENV not in client_env_policy(['client_env'], initial=False)['client_env']
+
+
+def test_resuming_does_not_read_unneeded_append_prompt_file(monkeypatch, tmp_path, capsys):
+    """A resumed session keeps its frozen prompt even after the launch's prompt file is removed."""
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV, _apply_append_system_prompt
+
+    monkeypatch.delenv(APPEND_PROMPT_ENV, raising=False)
+    missing = str(tmp_path / 'deleted-instructions.md')
+    for resume, continue_last in (('existing-id', None), (None, 'existing-title')):
+        _apply_append_system_prompt(SimpleNamespace(
+            append_system_prompt='new sessions only', append_system_prompt_file=missing,
+            resume=resume, continue_last=continue_last))
+        assert APPEND_PROMPT_ENV not in os.environ
+    assert capsys.readouterr().err.count('resumed session keeps') == 2

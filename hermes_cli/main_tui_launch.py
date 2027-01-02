@@ -483,7 +483,12 @@ def _launch_tui(
     # the shell before the launcher's own edits (NODE_OPTIONS heap, TUI pins) so the session gets the
     # PATH / venv / HERMES_* values the user exported.
     from hermes_cli.gateway_chat import shell_client_env
-    env["HERMES_TUI_CLIENT_ENV"] = json.dumps(shell_client_env())
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV, check_prompt_env_size
+    client_env = shell_client_env()
+    env["HERMES_TUI_CLIENT_ENV"] = json.dumps(client_env)
+    if APPEND_PROMPT_ENV in client_env:
+        check_prompt_env_size("HERMES_TUI_CLIENT_ENV", env["HERMES_TUI_CLIENT_ENV"])
+        env.pop(APPEND_PROMPT_ENV, None)  # already in the serialized client environment
 
     skills_value = ""
     if skills:

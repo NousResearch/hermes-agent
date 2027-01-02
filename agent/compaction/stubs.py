@@ -1101,8 +1101,10 @@ def _summarize_tool_result(
 
 def _sum_terminal(name, args, content, content_len, line_count):
     """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
-    literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
-    under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
+    literal newlines), a background command keeps its ``session_id``, the only way to poll, wait on or kill it,
+    and a failed command keeps its last non-empty output line. The whole stub stays under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
+    if content.startswith("[terminal] ran `"):  # the fallback summary re-reads a stub: a result itself is JSON
+        return content
     cmd = _clipped(" ".join(_str_arg(args, "command").splitlines()), 80)
     body = _json_dict(content)
 
@@ -1117,6 +1119,8 @@ def _sum_terminal(name, args, content, content_len, line_count):
     lines = output.splitlines() if isinstance(output, str) else []
     count = len(lines) if isinstance(output, str) else line_count
     stub = f"[terminal] ran `{cmd}` -> exit {exit_code}, {count} {'line' if count == 1 else 'lines'} output"
+    if session := body.get("session_id"):
+        stub += f"; background session_id={session}"
     if exit_code in ("?", "0"):
         return stub
     return with_tail(stub, " | last: ", next((line.strip() for line in reversed(lines) if line.strip()), ""), 120)

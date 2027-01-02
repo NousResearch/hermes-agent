@@ -61,6 +61,19 @@ async def test_complete_path_lists_nothing_for_a_remote_backend_or_without_a_ses
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('terminal_json', ['{bad', '[]', '"local"', 'null'])
+async def test_complete_path_lists_nothing_for_a_corrupt_frozen_policy(rpc, monkeypatch, tmp_path, terminal_json):
+    """#181488: completion is advisory, so a corrupt frozen terminal policy lists nothing
+    instead of leaking a JSONDecodeError (or AttributeError for non-object JSON)."""
+    call, _ = rpc
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: SimpleNamespace(
+        cwd=str(tmp_path / 'project'), terminal_json=terminal_json))
+    reply = await call({'word': '@file:', 'session_id': 's'})
+    assert 'error' not in reply, reply
+    assert reply['result'] == {'items': []}
+
+
+@pytest.mark.asyncio
 async def test_complete_path_refuses_a_session_it_does_not_serve(rpc):
     call, _ = rpc
     reply = await call({'word': '@file:', 'session_id': 'other'})

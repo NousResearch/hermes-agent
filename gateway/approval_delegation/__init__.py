@@ -44,90 +44,69 @@ logger = logging.getLogger(__name__)
 
 # ── Config ──────────────────────────────────────────────────────────────
 
-_delegation_config: Optional[dict[str, dict]] = None
-_delegation_config_lock = threading.Lock()
-
-
-def _delegation_config_key() -> str:
-    """Scope key of the config that owns this delegation policy.
-
-    A multiplexed gateway serves several profiles from one process; each profile has
-    its own ``HERMES_HOME``/``config.yaml`` (the turn runs under a context-local
-    override), so a process-wide cached policy would hand one profile another
-    profile's admins — or the primary's 'disabled'.  Key the cache by the resolved
-    config path instead.
-    """
-    try:
-        from hermes_cli.config import get_config_path
-        return str(get_config_path())
-    except Exception:
-        return ""
+# Backward-compatible reset target for older tests; reads below are NOT cached —
+# the config layer is mtime-cached, so re-reading follows live edits (a removed
+# admin or delegation turned off stops applying to the very next approval).
+_delegation_config: Optional[dict] = None
+_delegation_logged: Optional[tuple] = None
 
 
 def get_delegation_config() -> dict:
-    """Load ``approvals.delegation`` from this profile's config.yaml (lazy, thread-safe).
+    """Load ``approvals.delegation`` from this profile's config.yaml.
 
-    Returns a dict with ``enabled`` (bool) and ``admins`` (list of dicts
+    Re-read on every call: the config layer is mtime-keyed and profile-scoped, so
+    each turn/profile sees its own policy and a config edit takes effect without a
+    restart.  Returns a dict with ``enabled`` (bool) and ``admins`` (list of dicts
     with ``platform``, ``user_id``, and optional ``chat_id``).
     """
-    global _delegation_config
-    cache_key = _delegation_config_key()
-    cache = _delegation_config
-    if cache is not None and cache_key in cache:
-        return cache[cache_key]
+    global _delegation_logged
+    cfg: dict = {"enabled": False, "admins": []}
+    try:
+        from hermes_cli.config import load_config
+        config = load_config()
+        approvals = config.get("approvals", {}) or {}
+        raw = approvals.get("delegation", {})
+        if isinstance(raw, dict):
+            cfg["enabled"] = bool(raw.get("enabled", False))
+            raw_admins = raw.get("admins", [])
+            if isinstance(raw_admins, list):
+                admins: list[dict] = []
+                for entry in raw_admins:
+                    if not isinstance(entry, dict):
+                        logger.warning(
+                            "[approval-delegation] Ignoring admin entry of type %s "
+                            "(expected a mapping with platform/user_id)",
+                            type(entry).__name__,
+                        )
+                        continue
+                    _plat = str(entry.get("platform", "") or "").strip().lower()
+                    _uid = str(entry.get("user_id", "") or "").strip()
+                    if not _plat or not _uid:
+                        # A card sent to such an entry would carry an empty
+                        # admin_user_id: the platform click gates fall back to
+                        # the chat check alone, which any other member of that
+                        # chat would satisfy.  Drop it loudly instead.
+                        logger.warning(
+                            "[approval-delegation] Ignoring incomplete admin entry "
+                            "(platform=%r, user_id=%r): an approval routed to it "
+                            "would be guarded by chat membership only",
+                            _plat, _uid,
+                        )
+                        continue
+                    admins.append({
+                        "platform": _plat,
+                        "user_id": _uid,
+                        "chat_id": str(
+                            entry.get("chat_id", _uid) or _uid
+                        ).strip(),
+                    })
+                cfg["admins"] = admins
+    except Exception as e:
+        logger.warning("[approval-delegation] Failed to load config: %s", e)
 
-    with _delegation_config_lock:
-        cache = _delegation_config
-        if cache is not None and cache_key in cache:
-            return cache[cache_key]
-
-        cfg: dict = {"enabled": False, "admins": []}
-        try:
-            from hermes_cli.config import load_config
-            config = load_config()
-            approvals = config.get("approvals", {}) or {}
-            raw = approvals.get("delegation", {})
-            if isinstance(raw, dict):
-                cfg["enabled"] = bool(raw.get("enabled", False))
-                raw_admins = raw.get("admins", [])
-                if isinstance(raw_admins, list):
-                    admins: list[dict] = []
-                    for entry in raw_admins:
-                        if not isinstance(entry, dict):
-                            logger.warning(
-                                "[approval-delegation] Ignoring admin entry of type %s "
-                                "(expected a mapping with platform/user_id)",
-                                type(entry).__name__,
-                            )
-                            continue
-                        _plat = str(entry.get("platform", "") or "").strip().lower()
-                        _uid = str(entry.get("user_id", "") or "").strip()
-                        if not _plat or not _uid:
-                            # A card sent to such an entry would carry an empty
-                            # admin_user_id: the platform click gates fall back to
-                            # the chat check alone, which any other member of that
-                            # chat would satisfy.  Drop it loudly instead.
-                            logger.warning(
-                                "[approval-delegation] Ignoring incomplete admin entry "
-                                "(platform=%r, user_id=%r): an approval routed to it "
-                                "would be guarded by chat membership only",
-                                _plat, _uid,
-                            )
-                            continue
-                        admins.append({
-                            "platform": _plat,
-                            "user_id": _uid,
-                            "chat_id": str(
-                                entry.get("chat_id", _uid) or _uid
-                            ).strip(),
-                        })
-                    cfg["admins"] = admins
-        except Exception as e:
-            logger.warning("[approval-delegation] Failed to load config: %s", e)
-
-        if _delegation_config is None:
-            _delegation_config = {}
-        _delegation_config[cache_key] = cfg
+    signature = (cfg["enabled"], tuple((a["platform"], a["user_id"]) for a in cfg["admins"]))
+    if signature != _delegation_logged:
+        _delegation_logged = signature
         if cfg["enabled"]:
             if cfg["admins"]:
                 logger.info(
@@ -141,14 +120,13 @@ def get_delegation_config() -> dict:
                     "usable admin is configured — every approval stays on the "
                     "requesting user's own chat instead of being delegated",
                 )
-        return cfg
+    return cfg
 
 
 def reload_delegation_config() -> None:
-    """Force reload of delegation config (e.g. after config edit)."""
-    global _delegation_config
-    with _delegation_config_lock:
-        _delegation_config = None
+    """Backward-compatible reload hook (policy is read fresh on every call)."""
+    global _delegation_logged
+    _delegation_logged = None
     get_delegation_config()
 
 
@@ -172,13 +150,43 @@ def is_admin_user(platform: str, user_id: str) -> bool:
     )
 
 
-def delivery_adapter_for_platform(runner: Any, platform: Any, profile: Optional[str] = None) -> Any:
+def delegation_bypass_refusal(source: Any) -> Optional[str]:
+    """Refusal for a non-admin trying to switch approvals off while delegation is on.
+
+    ``approvals.delegation.enabled`` hands the requester's dangerous-command prompts to
+    a configured admin; ``/yolo`` or ``/approvals off`` would skip that path for the
+    requester's own session.  A configured delegation admin keeps the command.
+    Returns None when the source may proceed (or delegation is off).
+    """
+    if not is_delegation_enabled():
+        return None
+    platform = getattr(getattr(source, "platform", None), "value", None) or str(
+        getattr(source, "platform", "") or "")
+    if is_admin_user(platform, str(getattr(source, "user_id", "") or "")):
+        return None
+    try:
+        from agent.i18n import t
+        msg = t("gateway.approval_delegation.bypass_admin_only")
+        if msg and not msg.startswith("gateway."):
+            return msg
+    except Exception:
+        pass
+    return ("Approval delegation is enabled for this profile — only a configured "
+            "delegation admin can turn approvals off.")
+
+
+def delivery_adapter_for_platform(runner: Any, platform: Any, profile: Optional[str] = None,
+                                  *, chat_id: Any = None, thread_id: Any = None) -> Any:
     """The adapter *profile* delivers *platform* through (native first, else a fronting Relay).
 
     A multiplexed gateway keeps one adapter map per profile and can front a platform
     through a Relay registered under ``Platform.RELAY``.  ``runner.adapters[platform]``
     names the primary bot only — the wrong bot (or None) for a secondary profile — so
     resolve through the profile-aware lookup, never the flat map, when it exists.
+    A shared-bot satellite's map borrows the primary profile's bots unscoped, so a
+    target it picks itself (the admin chat from config, the requester's chat) must
+    pass the runner's shared-route target check — a platform-only lookup would let it
+    write to a chat no route hands to that profile.
     Runners without the lookup (bare test doubles) fall back to the flat map.
     """
     lookup = getattr(runner, "_adapters_for_profile", None)
@@ -189,10 +197,18 @@ def delivery_adapter_for_platform(runner: Any, platform: Any, profile: Optional[
         adapter = (lookup(profile) or {}).get(platform)
     except Exception:
         adapter = None
-    if adapter is None:
-        fronting = getattr(runner, "_fronting_relay", None)
-        if callable(fronting):
-            adapter = fronting(platform, profile)
+    if adapter is not None:
+        allowed = getattr(runner, "_shared_bot_target_allowed", None)
+        if callable(allowed):
+            try:
+                if not allowed(platform, profile, chat_id, thread_id):
+                    return None
+            except Exception:
+                return None
+        return adapter
+    fronting = getattr(runner, "_fronting_relay", None)
+    if callable(fronting):
+        adapter = fronting(platform, profile)
     return adapter
 
 
@@ -221,16 +237,22 @@ def source_profile(source: Any) -> Optional[str]:
 # original session's pending approval.  Multiple concurrent delegations
 # to the same admin are supported (each session_key gets its own entry).
 #
-# The admin_chat_key format is "platform:chat_id".
+# The delegation map is keyed by owning profile + admin chat:
+#   "profile:platform:chat_id" (or "platform:chat_id" when no profile is known).
+# Profile-scoping matters on a multiplexed gateway: the same admin chat id can
+# appear under different bots/profiles (Telegram DM id == user id; a shared group
+# chat id), and an admin of profile A must not reach profile B's entries.
 
 _delegation_map: dict[str, dict[str, dict[str, Any]]] = {}
 _delegation_lock = threading.Lock()
 _DELEGATION_TTL = 600  # 10 minutes
 
 
-def _admin_chat_key(platform: str, chat_id: str) -> str:
-    """Build the lookup key for the delegation map."""
-    return f"{str(platform).strip().lower()}:{str(chat_id).strip()}"
+def _admin_chat_key(platform: str, chat_id: str, profile: Optional[str] = None) -> str:
+    """Build the lookup key for the delegation map (owning profile + admin chat)."""
+    base = f"{str(platform).strip().lower()}:{str(chat_id).strip()}"
+    prof = str(profile or "").strip()
+    return f"{prof}:{base}" if prof else base
 
 
 def register_delegation(
@@ -244,16 +266,19 @@ def register_delegation(
     command: str = "",
     description: str = "",
     request_id: Optional[str] = None,
+    profile: Optional[str] = None,
 ) -> None:
     """Register a pending delegation: admin_chat → original session.
 
     Called when an approval is redirected to an admin.  Supports multiple
     concurrent delegations to the same admin (keyed by session_key).
+    ``profile`` binds the entry to the profile whose turn it belongs to (multiplexed
+    gateways can have the same admin chat id under several profiles).
     ``request_id`` binds the entry to the exact approval it routes, so
     :func:`is_session_delegated_away` can keep the self-approve gate closed for
     as long as that approval is still pending even after ``_DELEGATION_TTL``.
     """
-    key = _admin_chat_key(admin_platform, admin_chat_id)
+    key = _admin_chat_key(admin_platform, admin_chat_id, profile)
     rid = str(request_id or "")
     entry = {
         "session_key": session_key,
@@ -311,13 +336,13 @@ def _bound_pending(entry: dict[str, Any], session_key: str) -> bool:
     return bool(bound & pending)
 
 
-def resolve_delegation(platform: str, chat_id: str) -> Optional[dict[str, Any]]:
+def resolve_delegation(platform: str, chat_id: str, profile: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Look up a pending delegation for the given admin chat.
 
     Returns the most recent delegation entry dict, or None if no pending
     delegation.  Automatically prunes stale entries.
     """
-    key = _admin_chat_key(platform, chat_id)
+    key = _admin_chat_key(platform, chat_id, profile)
     now = time.monotonic()
     with _delegation_lock:
         sessions = _delegation_map.get(key)
@@ -336,9 +361,10 @@ def resolve_delegation(platform: str, chat_id: str) -> Optional[dict[str, Any]]:
         return max(sessions.values(), key=lambda e: e["created_at"])
 
 
-def resolve_delegation_for_session(platform: str, chat_id: str, session_key: str) -> Optional[dict[str, Any]]:
+def resolve_delegation_for_session(platform: str, chat_id: str, session_key: str,
+                                   profile: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Look up a specific delegation entry by admin chat + session_key."""
-    key = _admin_chat_key(platform, chat_id)
+    key = _admin_chat_key(platform, chat_id, profile)
     with _delegation_lock:
         sessions = _delegation_map.get(key)
         if not sessions:
@@ -407,13 +433,14 @@ def is_session_delegated_away(session_key: str) -> bool:
     return any(rid in pending_ids for bound in candidates for rid in bound)
 
 
-def clear_delegation(platform: str, chat_id: str, session_key: Optional[str] = None) -> None:
+def clear_delegation(platform: str, chat_id: str, session_key: Optional[str] = None,
+                     profile: Optional[str] = None) -> None:
     """Remove a delegation entry after it's been resolved.
 
     If session_key is given, only that entry is removed.  Otherwise all
     entries for the admin chat are removed.
     """
-    key = _admin_chat_key(platform, chat_id)
+    key = _admin_chat_key(platform, chat_id, profile)
     with _delegation_lock:
         if session_key:
             sessions = _delegation_map.get(key)
@@ -441,7 +468,7 @@ def _pending_ids_in_order(session_key: str) -> list[str]:
 
 
 def pending_delegations_for_admin(
-    platform: str, chat_id: str,
+    platform: str, chat_id: str, profile: Optional[str] = None,
 ) -> list[tuple[str, dict[str, Any], list[str]]]:
     """Live delegated approvals routed to this admin chat.
 
@@ -456,7 +483,7 @@ def pending_delegations_for_admin(
     never runs the typed path), and legacy entries with no bound id are kept
     for the TTL like :func:`resolve_delegation` does.
     """
-    key = _admin_chat_key(platform, chat_id)
+    key = _admin_chat_key(platform, chat_id, profile)
     now = time.monotonic()
     out: list[tuple[str, dict[str, Any], list[str]]] = []
     with _delegation_lock:
@@ -485,6 +512,7 @@ def pending_delegations_for_admin(
 
 def release_delegation_request(
     platform: str, chat_id: str, session_key: str, request_id: Optional[str] = None,
+    profile: Optional[str] = None,
 ) -> None:
     """Drop one settled request from a delegation entry (entry removed once empty).
 
@@ -493,7 +521,7 @@ def release_delegation_request(
     another bound approval is still pending — that would open the self-approve
     gate and lose the admin's typed resolution for the rest.
     """
-    key = _admin_chat_key(platform, chat_id)
+    key = _admin_chat_key(platform, chat_id, profile)
     rid = str(request_id or "")
     with _delegation_lock:
         sessions = _delegation_map.get(key)
@@ -527,6 +555,7 @@ def register_delegation_settle(
     command: str = "",
     description: str = "",
     timeout_s: Optional[int] = None,
+    profile: Optional[str] = None,
 ) -> None:
     """Tie a delegation entry to its approval's lifecycle.
 
@@ -535,14 +564,21 @@ def register_delegation_settle(
     ``is_session_delegated_away`` stops gating the session and typed resolution
     stops seeing it.  On a timeout the admin's chat gets the same "did not run"
     notice the in-session prompt path sends (``register_timeout_notice``).
+
+    Registers as an *observer* rather than replacing ``entry.settle``: that single
+    slot is the surface's own hook (TUI/local viewer, timeout notice) and
+    overwriting it would break that path.  If the request already settled while
+    the admin prompt was in flight, the stale entry is released here at once so
+    the self-approve gate does not stay shut for the whole TTL.
     """
     if not session_key or not request_id:
         return
     try:
-        from approval.gate import observe_gateway_settle, register_gateway_settle
+        from approval.gate import observe_gateway_settle
 
         def _release(_reason: str = "") -> None:
-            release_delegation_request(admin_platform, admin_chat_id, session_key, request_id)
+            release_delegation_request(admin_platform, admin_chat_id, session_key, request_id,
+                                       profile=profile)
 
         def _settle(reason: str) -> None:
             _release(reason)
@@ -555,8 +591,8 @@ def register_delegation_settle(
             except Exception:
                 logger.debug("[approval-delegation] timeout notice failed", exc_info=True)
 
-        register_gateway_settle(session_key, request_id, _settle)
-        observe_gateway_settle(session_key, request_id, _release)
+        if not observe_gateway_settle(session_key, request_id, _settle):
+            _release("gone")
     except Exception:
         logger.debug("[approval-delegation] settle registration failed", exc_info=True)
 

@@ -1065,7 +1065,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                             continue
 
                         _admin_adapter = delivery_adapter_for_platform(
-                            self._runner, _admin_plat_enum, _deleg_profile)
+                            self._runner, _admin_plat_enum, _deleg_profile,
+                            chat_id=_admin["chat_id"])
                         if not _admin_adapter:
                             continue
 
@@ -1206,6 +1207,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                     command=cmd,
                                     description=desc,
                                     request_id=approval_data.get("request_id"),
+                                    profile=_deleg_profile,
                                 )
                             except Exception as _reg_err:
                                 logger.error(
@@ -1232,6 +1234,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                     command=cmd,
                                     description=desc,
                                     timeout_s=approval_data.get("timeout_s"),
+                                    profile=_deleg_profile,
                                 )
                             except Exception as _lc_err:
                                 logger.debug("[approval-delegation] lifecycle hook failed: %s", _lc_err)

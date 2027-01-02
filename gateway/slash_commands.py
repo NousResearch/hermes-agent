@@ -1348,6 +1348,14 @@ class GatewaySlashCommandsMixin(
         from gateway.slash_access import policy_for_runner_source
         from hermes_cli.approval_mode import run_approval_mode_command
         requested = event.get_command_args().strip() or None
+        # Under approval delegation a requester must not weaken the profile's
+        # approval policy: profile-wide mode changes (manual|smart|off) are
+        # limited to configured delegation admins. /approvals (status) and
+        # preapproved-only (per-chat, stricter) stay available.
+        if requested and requested.strip().lower() != "preapproved":
+            from gateway.approval_delegation import delegation_bypass_refusal
+            if (refusal := delegation_bypass_refusal(event.source)) is not None:
+                return refusal
         # This mutates profile-wide security policy. The central slash gate can allow selected
         # commands to non-admin users, so enforce admin again at this side-effect boundary.
         # Unconfigured policies remain unrestricted.
@@ -1396,6 +1404,11 @@ class GatewaySlashCommandsMixin(
         # would strand a bypass already on in a now-refused chat.
         enable = not (persisted or is_session_yolo_enabled(session_key)) if choice is None else choice
         if enable:
+            # Under approval delegation the requester must not enable the bypass for
+            # their own session: that would skip the admin-routed approval path.
+            from gateway.approval_delegation import delegation_bypass_refusal
+            if (refusal := delegation_bypass_refusal(event.source)) is not None:
+                return EphemeralReply(refusal)
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.
             if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
@@ -1713,8 +1726,9 @@ class GatewaySlashCommandsMixin(
         _src_plat = source.platform.value if hasattr(source.platform, "value") else str(source.platform)
         _src_chat_id = str(source.chat_id or "")
         _src_uid = str(source.user_id or "")
+        _deleg_profile = source_profile(source)
 
-        if resolve_delegation(_src_plat, _src_chat_id) is None:
+        if resolve_delegation(_src_plat, _src_chat_id, _deleg_profile) is None:
             return None  # Not a delegated admin chat
 
         # Verify the user is a configured admin — typed /approve or /deny must
@@ -1738,7 +1752,7 @@ class GatewaySlashCommandsMixin(
         # Only requests the delegation entry actually BINDS are resolvable here —
         # never another pending approval in the user's session (e.g. one whose
         # redirect fell back to the user's own chat, or an older entry).
-        candidates = pending_delegations_for_admin(_src_plat, _src_chat_id)
+        candidates = pending_delegations_for_admin(_src_plat, _src_chat_id, _deleg_profile)
         if not candidates:
             return None  # Nothing delegated is pending — normal handler answers
 
@@ -1835,7 +1849,8 @@ class GatewaySlashCommandsMixin(
             if count:
                 choice = next((c for c in ("always", "session", "once") if c in settled), choice)
         for rid in target_ids:
-            release_delegation_request(_src_plat, _src_chat_id, target_sk, rid)
+            release_delegation_request(_src_plat, _src_chat_id, target_sk, rid,
+                                       profile=_deleg_profile)
 
         if not count:
             return _reply("gateway.approval_delegation.expired",
@@ -1853,7 +1868,11 @@ class GatewaySlashCommandsMixin(
                 _user_plat_enum = _Plat(user_platform)
             except (ValueError, KeyError):
                 pass
-            _user_adapter = delivery_adapter_for_platform(self, _user_plat_enum, source_profile(source)) if _user_plat_enum else None
+            _user_thread = (user_chat_meta.get("thread_id") if isinstance(user_chat_meta, dict) else None)
+            _user_adapter = (
+                delivery_adapter_for_platform(self, _user_plat_enum, _deleg_profile,
+                                              chat_id=user_chat_id, thread_id=_user_thread)
+                if _user_plat_enum else None)
             if _user_adapter:
                 try:
                     from agent.async_utils import safe_schedule_threadsafe
@@ -1906,11 +1925,13 @@ class GatewaySlashCommandsMixin(
         # (/deny intentionally stays available: refusing is always safe; an admin
         # who IS a participant of this chat can still approve; and a session whose
         # redirect FAILED has no live entry, so the normal self-approve UX holds.)
+        _deleg_gate_on = False
         try:
             from gateway.approval_delegation import (
                 is_delegation_enabled, is_admin_user, is_session_delegated_away,
             )
-            if is_delegation_enabled():
+            _deleg_gate_on = is_delegation_enabled()
+            if _deleg_gate_on:
                 _src = event.source
                 _sk = self._session_key_for_source(_src)
                 if (_sk and is_session_delegated_away(_sk)
@@ -1927,6 +1948,17 @@ class GatewaySlashCommandsMixin(
                     except Exception:
                         return "⛔ This approval was delegated to an admin. Only the admin can approve it."
         except Exception as _deleg_gate_err:
+            if _deleg_gate_on:
+                # Delegation is enabled: a gate that cannot be evaluated must not fail
+                # open — that would let the requester answer the routed-away approval.
+                logger.warning(
+                    "[approval-delegation] Self-approve gate check failed — failing closed: %s",
+                    _deleg_gate_err)
+                try:
+                    from agent.i18n import t as _t
+                    return _t("gateway.approval_delegation.admin_only")
+                except Exception:
+                    return "⛔ This approval was delegated to an admin. Only the admin can approve it."
             logger.debug("[approval-delegation] Self-approve gate check failed: %s", _deleg_gate_err)
 
         from approval.gate import approve_gateway_text_requests

@@ -125,8 +125,8 @@ class TestDelegationConfig:
             assert admins[0]["platform"] == "feishu"
             assert admins[1]["platform"] == "weixin"
 
-    def test_config_cache_is_scoped_to_profile_config_path(self):
-        """Multiplexed gateways: two profiles' policies must not overwrite each other."""
+    def test_config_follows_profile_path_and_live_edits(self):
+        """Multiplexed gateways: each profile's policy is read from its own config, live."""
         import gateway.approval_delegation as mod
         mod._delegation_config = None
         path = {"v": "/profiles/a/config.yaml"}
@@ -135,14 +135,16 @@ class TestDelegationConfig:
         cfg_b = {"approvals": {"delegation": {"enabled": True, "admins": [
             {"platform": "slack", "user_id": "admin-b"}]}}}
         configs = {path["v"]: cfg_a, "/profiles/b/config.yaml": cfg_b}
-        with patch("hermes_cli.config.load_config", side_effect=lambda: configs[path["v"]]), \
-             patch("hermes_cli.config.get_config_path", side_effect=lambda: path["v"]):
+        with patch("hermes_cli.config.load_config", side_effect=lambda: configs[path["v"]]):
             from gateway.approval_delegation import get_admins
             assert [a["user_id"] for a in get_admins()] == ["admin-a"]
             path["v"] = "/profiles/b/config.yaml"
             assert [a["user_id"] for a in get_admins()] == ["admin-b"]
             path["v"] = "/profiles/a/config.yaml"
             assert [a["user_id"] for a in get_admins()] == ["admin-a"]
+            # A live config edit (admin removed) takes effect on the next read — no restart.
+            configs[path["v"]] = {"approvals": {"delegation": {"enabled": True, "admins": []}}}
+            assert get_admins() == []
         mod._delegation_config = None
 
     def test_delivery_adapter_is_resolved_per_profile_and_relay(self):
@@ -169,6 +171,17 @@ class TestDelegationConfig:
         assert delivery_adapter_for_platform(r, Platform.SLACK, "secondary") is None
         bare = SimpleNamespace(adapters={Platform.TELEGRAM: primary_bot})
         assert delivery_adapter_for_platform(bare, Platform.TELEGRAM, "any") is primary_bot
+
+        class Gated(Runner):
+            def _shared_bot_target_allowed(self, platform, profile, chat_id, thread_id=None):
+                return chat_id == "allowed-chat"
+
+        g = Gated()
+        assert delivery_adapter_for_platform(
+            g, Platform.TELEGRAM, "secondary", chat_id="allowed-chat") is secondary_bot
+        # A borrowed shared-bot adapter may not write to a chat no route hands to the profile.
+        assert delivery_adapter_for_platform(
+            g, Platform.TELEGRAM, "secondary", chat_id="other-chat") is None
 
 
 # ── Delegation state tests ──────────────────────────────────────────────
@@ -696,6 +709,20 @@ class TestDelegatedAwaySelfApproveGate:
                 asyncio.run(runner._handle_deny_command(event))
             assert entry.result == "deny"
 
+    def test_self_approve_gate_fails_closed_when_check_errors(self, tmp_path, monkeypatch):
+        """If the delegation state check raises while delegation is on, /approve is refused."""
+        self._reset()
+        self._isolated_home(tmp_path, monkeypatch)
+        unlock, entry = self._queue()
+        runner, event = self._runner_for("o9user")
+        with patch("hermes_cli.config.load_config", return_value=self.CFG), \
+             patch.object(runner, "_session_key_for_source", return_value=self.SK), \
+             patch("gateway.approval_delegation.is_session_delegated_away",
+                   side_effect=RuntimeError("state read failed")):
+            reply = asyncio.run(runner._handle_approve_command(event))
+        assert reply and ("admin" in reply.lower() or "管理员" in reply)
+        assert entry.result is None and not entry.event.is_set()  # type: ignore
+
 
 class TestDelegatedTypedResolution:
     """Adversarial-review fixes for typed admin answers:
@@ -896,11 +923,59 @@ class TestDelegatedTypedResolution:
                 runner=R(), admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
                 session_key="sk_u", request_id="r1", admin_adapter=MagicMock(),
                 card_message_id="card-1", command="rm -rf /tmp/x", description="danger")
-            assert callable(e1.settle)
-            e1.settle("timeout")
+            assert e1.settle is None  # the surface's own settle slot is left untouched
+            assert e1.observers and callable(e1.observers[-1])
+            e1.observers[-1]("timeout")
         assert len(scheduled) == 1 and "timeout notice" in scheduled[0]
         assert ad.is_session_delegated_away("sk_u") is False
         assert not ad._delegation_map.get(f"telegram:{self.ADMIN_CHAT}")
+
+    def test_settle_registration_preserves_existing_hook_and_releases_stale_entry(self, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+        import gateway.approval_delegation as ad
+        from approval import gate as gate_mod
+        self._isolated_home(tmp_path, monkeypatch)
+        e1, = self._queue("sk_u", "r1")
+        seen = []
+        e1.settle = lambda reason: seen.append(reason)  # type: ignore  # a surface's own settle hook
+        with patch("hermes_cli.config.load_config", return_value=self.CFG):
+            ad.register_delegation(admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                                   session_key="sk_u", user_platform="telegram",
+                                   user_chat_id="u_chat", request_id="r1")
+            assert ad.is_session_delegated_away("sk_u") is True
+
+            class R:
+                def _schedule(self, coro, msg):
+                    coro.close()
+
+            ad.register_delegation_settle(
+                runner=R(), admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                session_key="sk_u", request_id="r1", admin_adapter=MagicMock())
+            assert callable(e1.settle) and not seen  # not replaced, not called yet
+            # If the approval already settled while the admin prompt was in flight, the
+            # stale entry is released at once instead of holding the gate shut for the TTL.
+            gate_mod._gateway_queues.pop("sk_u", None)
+            ad.register_delegation_settle(
+                runner=R(), admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                session_key="sk_u", request_id="r1", admin_adapter=MagicMock())
+            assert ad.is_session_delegated_away("sk_u") is False
+
+    def test_entries_are_scoped_to_the_owning_profile(self):
+        import gateway.approval_delegation as ad
+        self._queue("sk_u", "r1")
+        ad.register_delegation(admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                               session_key="sk_u", user_platform="telegram",
+                               user_chat_id="u_chat", request_id="r1", profile="alpha")
+        assert ad.pending_delegations_for_admin("telegram", self.ADMIN_CHAT, "beta") == []
+        assert ad.resolve_delegation("telegram", self.ADMIN_CHAT, "beta") is None
+        assert ad.resolve_delegation("telegram", self.ADMIN_CHAT, "alpha") is not None
+        found = ad.pending_delegations_for_admin("telegram", self.ADMIN_CHAT, "alpha")
+        assert len(found) == 1 and found[0][2] == ["r1"]
+        # Releasing under the wrong profile must not touch the alpha entry.
+        ad.release_delegation_request("telegram", self.ADMIN_CHAT, "sk_u", "r1", profile="beta")
+        assert ad.resolve_delegation("telegram", self.ADMIN_CHAT, "alpha") is not None
+        ad.release_delegation_request("telegram", self.ADMIN_CHAT, "sk_u", "r1", profile="alpha")
+        assert ad.resolve_delegation("telegram", self.ADMIN_CHAT, "alpha") is None
 
     def test_release_keeps_entry_while_another_bound_request_is_pending(self):
         import gateway.approval_delegation as ad
@@ -1007,3 +1082,45 @@ class TestDelegatedTextPrompt:
         assert kwargs.get("metadata", {}).get("is_approval_prompt") is True
         ad._delegation_config = None
         ad._delegation_map.clear()
+
+class TestDelegationSelfBypass:
+    """Delegation must not be vacated by the requester switching approvals off."""
+
+    CFG = {"approvals": {"delegation": {"enabled": True, "admins": [
+        {"platform": "telegram", "user_id": "admin1", "chat_id": "admin-chat"}]}}}
+
+    def test_non_admin_cannot_disable_approvals_or_enable_yolo(self, tmp_path, monkeypatch):
+        import asyncio
+        import gateway.run as gateway_run
+        from gateway.config import Platform
+        from gateway.platforms.event import MessageEvent
+        from gateway.session import SessionSource
+        from approval.gate import is_session_yolo_enabled
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "runtime"))
+        from agent import i18n
+        i18n.reset_language_cache()
+
+        runner = object.__new__(gateway_run.GatewayRunner)
+        runner.session_store = None
+        runner.config = None
+
+        def ev(text, uid):
+            src = SessionSource(platform=Platform.TELEGRAM, user_id=uid,
+                                chat_id="chat-" + uid, user_name="n", chat_type="dm")
+            return MessageEvent(text=text, source=src)
+
+        with patch("hermes_cli.config.load_config", return_value=self.CFG):
+            from gateway.approval_delegation import delegation_bypass_refusal
+            # Non-admin requester refused; configured delegation admin allowed.
+            assert delegation_bypass_refusal(ev("/yolo", "regular").source) is not None
+            assert delegation_bypass_refusal(ev("/yolo", "admin1").source) is None
+
+            out = asyncio.run(runner._handle_approvals_command(ev("/approvals off", "regular")))
+            assert out and ("delegation" in out.lower() or "委托" in out)
+            out = asyncio.run(runner._handle_approvals_command(ev("/approvals smart", "regular")))
+            assert out and ("delegation" in out.lower() or "委托" in out)
+
+            out = asyncio.run(runner._handle_yolo_command(ev("/yolo", "regular")))
+            assert out and ("delegation" in str(out).lower() or "委托" in str(out))
+            assert is_session_yolo_enabled(runner._session_key_for_source(ev("/yolo", "regular").source)) is False

@@ -76,6 +76,7 @@ approvals:
 - Delegated prompts use the destination adapter's native buttons only when that adapter enforces the delegated admin's identity on clicks; other adapters get a plain-text prompt the admin answers with `/approve` / `/deny`.
 - The admin's `/approve` / `/deny` resolves only requests bound to that delegation. When several are waiting, add a request-id prefix (`/approve <id-prefix>`) — the text prompt includes the request id.
 - Administrators are never delegated; their own approvals stay in their chat. When no administrator is reachable, the prompt falls back to the requesting user's chat.
+- While delegation is enabled, a non-admin requester cannot weaken the approval policy for themselves: `/yolo` (enable) and profile approval-mode changes (`/approvals manual|smart|off`) are limited to configured delegation admins (`/approvals preapproved` stays available — it is stricter). Configure the gateway's own `allow_admin_from` lists as well so requester-side admin surfaces match this boundary.
 
 | Mode | Behavior |
 |------|----------|

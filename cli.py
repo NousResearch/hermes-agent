@@ -1256,7 +1256,6 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if qtype != "exec":
             self._console_print(f"[bold red]{_t('cli.quick.unsupported_type', command=base_cmd)}[/]")
             return True
-        import subprocess
         exec_cmd = qcmd.get("command", "")
         if not exec_cmd:
             self._console_print(f"[bold red]{_t('cli.quick.no_command', command=base_cmd)}[/]")
@@ -1265,28 +1264,23 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if refused := run_elsewhere_refusal():  # asked per command: this chat may predate the marker
             self._console_print(f"[bold red]{refused}[/]")
             return True
-        try:
-            # shell=True is intentional (user-authored config snippets, never LLM controlled);
-            # the env is sanitized because this process holds every API key.
-            from terminal_backends.local import build_subprocess_env
-            from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
-                exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=30, env=build_subprocess_env(),
-                creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
-                check=False,
-            )
-            # See #56747.
-            output = result.stdout.strip() or result.stderr.strip()
-            if output:
-                from agent.redact import redact_sensitive_text
-                self._console_print(_rich_text_from_ansi(redact_sensitive_text(output)))
-            else:
-                self._console_print(f"[dim]{_t('cli.quick.no_output')}[/]")
-        except subprocess.TimeoutExpired:
+        from rich.markup import escape
+        from hermes_cli.quick_command_runner import run_quick_command
+        from hermes_cli.terminal_env import local_backend_active
+
+        # A remote terminal's directory need not exist on the host running the shortcut.
+        cwd = os.environ.get("TERMINAL_CWD") if local_backend_active() else None
+        result = run_quick_command(
+            exec_cmd, cwd=cwd or None, in_slash_worker=getattr(self, "is_slash_worker", False),
+        )
+        if result.timed_out:
             self._console_print(f"[bold red]{_t('cli.quick.timed_out')}[/]")
-        except Exception as e:
-            self._console_print(f"[bold red]{_t('cli.quick.error', error=str(e))}[/]")
+        elif result.error:
+            self._console_print(f"[bold red]{_t('cli.quick.error', error=escape(result.error))}[/]")
+        elif result.output:
+            self._console_print(_rich_text_from_ansi(result.output))
+        else:
+            self._console_print(f"[dim]{_t('cli.quick.no_output')}[/]")
         return True
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):

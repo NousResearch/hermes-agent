@@ -47,8 +47,7 @@ def test_shell_exec_survives_non_utf8_child_output(bad_bytes_cmd):
 
 
 def test_quick_command_exec_survives_non_utf8_child_output(monkeypatch, bad_bytes_cmd):
-    """A ``type: exec`` quick command runs subprocess.run outside any try block, so a
-    strict decode would raise straight out of command.dispatch."""
+    """The quick-command runner replaces invalid bytes and preserves the rest of the output."""
     monkeypatch.setattr(
         server,
         "_load_cfg",
@@ -62,3 +61,4 @@ def test_quick_command_exec_survives_non_utf8_child_output(monkeypatch, bad_byte
     assert "error" not in resp, resp
     assert resp["result"]["type"] == "exec"
     assert "tail-ok" in resp["result"]["output"]
+    assert "\ufffd" in resp["result"]["output"]

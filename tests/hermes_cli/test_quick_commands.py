@@ -1,6 +1,6 @@
 """Tests for user-defined quick commands that bypass the agent loop."""
 import os
-import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 from rich.text import Text
 import pytest
@@ -57,12 +57,59 @@ class TestCLIQuickCommands:
         assert cli.process_command(typed) is True
         assert [self._printed_plain(c[0][0]) for c in cli.console.print.call_args_list] == [expected]
 
+    def _run_script(self, tmp_path, code):
+        script = tmp_path / "quick.py"
+        script.write_text(code, encoding="utf-8")
+        cli = self._make_cli({"probe": {"type": "exec", "command": f'"{sys.executable}" "{script}"'}})
+        assert cli.process_command("/probe") is True
+        cli.console.print.assert_called_once()
+        return cli.console.print.call_args.args[0]
 
+    @pytest.mark.parametrize("backend", ["local", "ssh"])
+    def test_exec_only_uses_local_terminal_cwd(self, tmp_path, monkeypatch, backend):
+        host = tmp_path / "host"
+        host.mkdir()
+        monkeypatch.chdir(host)
+        terminal = tmp_path / "terminal"
+        if backend == "local":
+            terminal.mkdir()
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CWD", str(terminal))
 
+        output = self._run_script(tmp_path, "import os; print(os.path.basename(os.getcwd()))")
+        assert self._printed_plain(output) == ("terminal" if backend == "local" else "host")
 
+    def test_exec_displays_both_streams(self, tmp_path):
+        output = self._run_script(tmp_path, "import sys; print('out'); print('err', file=sys.stderr)")
+        assert self._printed_plain(output).splitlines() == ["out", "err"]
 
+    def test_exec_failure_uses_translated_error_and_literal_markup(self, tmp_path, monkeypatch):
+        from agent.i18n import t
 
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        output = self._run_script(tmp_path, "print('[bold]failed[/bold]'); raise SystemExit(7)")
+        rendered = output if isinstance(output, Text) else Text.from_markup(output)
+        assert rendered.plain == t("cli.quick.error", lang="de", error="[bold]failed[/bold]")
 
+    def test_exec_reports_nonzero_status_without_output(self, tmp_path):
+        output = self._run_script(tmp_path, "raise SystemExit(7)")
+        assert "7" in self._printed_plain(output)
+
+    def test_exec_timeout_uses_translated_message(self, tmp_path, monkeypatch):
+        from functools import partial
+        from agent.i18n import t
+        from hermes_cli import quick_command_runner as runner
+
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        monkeypatch.setattr(runner, "run_quick_command", partial(runner.run_quick_command, timeout=0.1))
+        output = self._run_script(tmp_path, "import threading; threading.Event().wait(30)")
+        assert Text.from_markup(output).plain == t("cli.quick.timed_out", lang="de")
+
+    def test_exec_preserves_operator_shell_syntax(self):
+        cli = self._make_cli({"probe": {"type": "exec", "command": "echo first && echo second"}})
+        assert cli.process_command("/probe") is True
+        output = self._printed_plain(cli.console.print.call_args.args[0])
+        assert [line.strip() for line in output.splitlines()] == ["first", "second"]
 
     def test_quick_command_takes_priority_over_skill_commands(self):
         """Quick commands must be checked before skill slash commands."""

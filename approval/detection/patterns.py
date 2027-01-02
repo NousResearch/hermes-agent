@@ -31,6 +31,7 @@ from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.mongodb import MONGODB_DROP_DESCRIPTION, MONGODB_DROP_PATTERN, split_mongodb_drop
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
@@ -682,6 +683,7 @@ DANGEROUS_PATTERNS = [
     (r'\bDELETE\s+FROM\b(?!(?:(?!--|/\*)(?:[^\n;&|#<>\'"`$]|\$(?![A-Za-z_0-9\x80-\U0010ffff]*\$)))*\bWHERE\b)',
      "SQL DELETE without WHERE"),
     (r'\bTRUNCATE\s+(TABLE)?\s*\w', "SQL TRUNCATE"),
+    (MONGODB_DROP_PATTERN, MONGODB_DROP_DESCRIPTION),
     (rf'>\s*{_SYSTEM_CONFIG_PATH}', "overwrite system config"),
     (r'\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b', "stop/restart system service"),
     (r'\bkill\s+-9\s+-1\b', "kill all processes"),
@@ -976,6 +978,7 @@ _CONTENT_RULE_DESCRIPTIONS = frozenset({
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
+    MONGODB_DROP_DESCRIPTION,  # sits in a script or a query, whatever else the command runs
 })
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
@@ -1966,7 +1969,8 @@ def detect_dangerous_command(command: str) -> tuple:
         return (True, key, f"{key}: {disks}")
     try:
         with _parser_budget.parser_budget(command):
-            description = with_git_discard(command, next(_iter_dangerous_descriptions(command), None))
+            other, mongodb_drop = split_mongodb_drop(_iter_dangerous_descriptions(command))
+            description = with_git_discard(command, other) or mongodb_drop
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:

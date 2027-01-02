@@ -298,6 +298,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `DROP TABLE/DATABASE` | SQL DROP |
 | `DELETE FROM` (without WHERE) | SQL DELETE without WHERE |
 | `TRUNCATE TABLE` | SQL TRUNCATE |
+| `mongosh --eval 'db.dropDatabase()'`, `.drop()`, `.deleteMany({})` | MongoDB drop / delete all documents (also from `pymongo` code) |
 | `> /etc/` | Overwrite system config |
 | `systemctl stop/restart/disable/mask` | Stop/restart/disable system services |
 | `kill -9 -1` | Kill all processes |

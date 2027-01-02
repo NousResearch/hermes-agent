@@ -12,7 +12,7 @@ import logging
 from typing import Any, Callable, Optional
 
 from approval import gate as approval
-from approval import preapproved
+from approval import launch_yolo, preapproved
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ def toggle_session_yolo(session_key: str, enabled: Optional[bool] = None, *, per
         enabled = not (persisted or approval.is_session_yolo_enabled(session_key))
     _persist(persist, enabled, session_key)
     (approval.enable_session_yolo if enabled else approval.disable_session_yolo)(session_key)
+    if not enabled:
+        launch_yolo.sessions.discard(session_key)  # a later ON is the chat's own, not the launch's
     return enabled
 
 
@@ -112,6 +114,8 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
         if seed is None:
             return
         approval._launch_yolo_applied.add(session_key)
+        if persisted is None:
+            launch_yolo.sessions.add(session_key)  # seeded by the launch, not by a stored toggle
         (approval._session_yolo.add if seed else approval._session_yolo.discard)(session_key)
 
 

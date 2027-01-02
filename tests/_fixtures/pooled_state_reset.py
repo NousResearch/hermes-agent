@@ -498,6 +498,7 @@ def _reset_approval_state() -> None:
             if isinstance(obj, (dict, set)):
                 obj.clear()
     for mod_name, attrs in (
+        ("approval.launch_yolo", ("sessions",)),
         ("approval.clarify_gateway", ("_entries", "_session_index")),
         ("approval.slash_confirm", ("_pending",)),
         ("approval.human_wait", ("_human_wait_states",)),

@@ -6108,6 +6108,9 @@ def _define_discord_view_classes() -> None:
             super().__init__(allowed_user_ids, allowed_role_ids, timeout=_read_discord_prompt_timeout())
             self.choices = list(choices)[:24]
             self.clarify_id = clarify_id
+            # A finite timeout already keeps this view off the persistent path.
+            # discord.py 2.7.1 registers either an explicit or a generated button
+            # id on the sending client, so omitting custom_id is not a click fix.
             for index, choice in enumerate(self.choices):
                 button = discord.ui.Button(
                     label=self._button_label(index, choice), style=discord.ButtonStyle.primary,

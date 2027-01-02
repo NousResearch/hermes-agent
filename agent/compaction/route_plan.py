@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, assert_never
 
 if TYPE_CHECKING:
     from agent.compaction.policy import CompactionPolicy
@@ -33,6 +33,17 @@ CODEX_APP_SERVER_MODES = ("native", "hermes", "off")
 _DEFAULT_RATIO = 0.5  # the ratio a clamp assumes when the parsed window had no input budget
 
 logger = logging.getLogger(__name__)
+
+
+def _runs_local_compressor(strategy: Strategy) -> bool:
+    """Hermes' own compressor may run: the whole job (``local``) or the safety net (``native_api``)."""
+    match strategy:
+        case "local" | "native_api":
+            return True
+        case "native_codex" | "disabled":
+            return False
+        case _:
+            assert_never(strategy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +66,7 @@ class RouteCompactionPlan:
 
     @property
     def compacts_locally(self) -> bool:
-        """Hermes' own compressor may run: the whole job (``local``) or the safety net (``native_api``)."""
-        return self.strategy in ("local", "native_api")
+        return _runs_local_compressor(self.strategy)
 
     @property
     def threshold_cap_applied(self) -> bool:
@@ -96,6 +106,7 @@ def resolve_route_compaction_plan(
     codex_app_server_auto: Any = "native",
     native_requested: bool = False,
     checkpoint_required: bool = False,
+    checkpoint_on_request: bool = False,
     summary_model: str | None = None,
     threshold_percent: float = 0.0,
     threshold_cap: int | None = None,
@@ -109,9 +120,10 @@ def resolve_route_compaction_plan(
       checkpoint-aware local compressor authoritative; the local compressor stays the safety net.
     * ``local``: Hermes summarises.
 
-    A prepared pass runs only where Hermes owns compaction outright: never on a Codex app-server route
-    (whatever its mode) or where server-side compaction was asked for, even when the checkpoint gate
-    suppresses it.
+    A prepared pass runs only where Hermes decides when to compact: never on a Codex app-server route
+    (whatever its mode), nor where the server compacts by its own threshold, even when the checkpoint gate
+    suppresses it. *checkpoint_on_request* names the one server-side route where Hermes asks for the
+    checkpoint itself (``native.asks_for_checkpoint``); there the pass prepares that checkpoint.
 
     *threshold_cap* is the engine's effective token cap; the plan keeps it only when it equals the
     trigger (the cap, not the ratio, decided it), so the banner never names a cap that did not apply.
@@ -140,12 +152,13 @@ def resolve_route_compaction_plan(
         target_tokens=_target(threshold, int(policy.tail_budget), int(policy.max_summary_tokens)),
         protect_first_n=max(0, int(policy.protect_first_n)),
         protect_last_n=max(0, int(policy.protect_last_n)),
-        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and not native,
-        fallback_allowed=strategy in ("local", "native_api") and not policy.abort_on_failure,
+        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and (
+            not native or (checkpoint_on_request and strategy == "native_api" and 0 < threshold < window)),
+        fallback_allowed=_runs_local_compressor(strategy) and not policy.abort_on_failure,
         summary_model=summary_model or None,
         input_window=input_window,
         native_requested=native,
-        threshold_percent=float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0,
+        threshold_percent=_ratio(threshold_percent),
         threshold_cap=threshold_cap if isinstance(threshold_cap, int) and 0 < threshold_cap == threshold else None,
     )
 
@@ -166,7 +179,7 @@ def hypothetical_route_plan(
     from agent.compaction.policy import CompactionPolicy, compute_tail_budget
 
     window = max(0, _count(context_window))
-    ratio = float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0
+    ratio = _ratio(threshold_percent)
     trigger = _count(threshold_tokens, -1) if threshold_tokens is not None else int(window * ratio)
     trigger = max(0, trigger)
     left = window - max(0, _count(output_reservation))
@@ -193,13 +206,15 @@ def confirmed_window_budget(*, context_window: int, input_window: int, threshold
 
 def _count(value: Any, default: int = 0) -> int:
     """A token or row count an engine reports; anything that is not a finite number is *default*."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return default
-    return int(value)
+    return int(value) if _finite(value) else default
 
 
 def _finite(value: Any) -> TypeGuard[float]:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _ratio(value: Any) -> float:
+    return float(value) if _finite(value) and value > 0 else 0.0
 
 
 def summary_floor_tokens(engine: Any) -> int:
@@ -293,6 +308,7 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
         codex_app_server_auto=config.codex_app_server_auto_compaction,
         native_requested=native.native_compaction_enabled(agent),
         checkpoint_required=config.compression_checkpoint_required,
+        checkpoint_on_request=native.asks_for_checkpoint(agent),
         summary_model=host_views.summary_model(engine),
         threshold_percent=host_views.engine_threshold_percent(engine),
         threshold_cap=host_views.effective_threshold_cap(engine, int(policy.context_length)),

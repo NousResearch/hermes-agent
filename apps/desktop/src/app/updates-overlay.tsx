@@ -198,7 +198,7 @@ function OverlayBody({
       behind={behind}
       checking={checking}
       commits={status?.commits ?? []}
-      onForceInstall={isBackend ? onForceInstall : undefined}
+      onForceInstall={onForceInstall}
       onInstall={onInstall}
       onLater={onClose}
       onRetryCheck={onCheck}
@@ -276,7 +276,13 @@ export function UpdatesOverlay() {
     }
   }
 
-  const handleInstall = () => {
+  const handleInstall = (event?: { detail?: number }) => {
+    // The pinned button stays under the pointer when the running work appears, so the second click
+    // of a double-click would confirm work nobody has read about yet.
+    if (!isBackend && runningWork.length > 0 && (event?.detail ?? 0) > 1) {
+      return
+    }
+
     if (isBackend) {
       void applyBackendUpdate({
         owner: backendWait.preflightOwner ?? undefined,
@@ -290,6 +296,12 @@ export function UpdatesOverlay() {
   }
 
   const handleForceInstall = () => {
+    if (!isBackend) {
+      void applyUpdates({ confirmActiveWork: true, stopActiveWork: true })
+
+      return
+    }
+
     void forceBackendUpdate()
   }
 
@@ -302,13 +314,10 @@ export function UpdatesOverlay() {
       {/* This dialog has no inputs, so Radix's default autofocus would land on
           the close button and trigger its tooltip immediately on open. */}
       <DialogContent
-        // The error box grows (output, inline report notice), and so does a
-        // failed check's message: let the body scroll there so short windows
-        // still reach Upload and the end of the error. The running-work notice grows too.
-        bodyClassName={cn(
-          'p-0 gap-0',
-          phase !== 'error' && !isBackend && !status?.error && runningWork.length === 0 && 'overflow-hidden'
-        )}
+        // Never `overflow-hidden`: every view can outgrow a short or zoomed window, and the
+        // body's own scroll is then the only way to its end. The scroll padding is the height of
+        // the pitch's pinned actions, so what focus or a script scrolls to stops above them.
+        bodyClassName="gap-0 p-0 scroll-pb-28"
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}

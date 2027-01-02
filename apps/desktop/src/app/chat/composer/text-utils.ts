@@ -177,6 +177,16 @@ export function textBeforeCaret(editor: HTMLDivElement): string | null {
   return serializeTextBefore(editor, range.startContainer, range.startOffset)
 }
 
+/** The same text before the selection's start: what stays in front of a paste that replaces it. */
+export function textBeforeSelection(editor: HTMLDivElement): string | null {
+  const sel = window.getSelection()
+  const range = sel?.rangeCount ? sel.getRangeAt(0) : null
+
+  return range && editor.contains(range.commonAncestorContainer)
+    ? serializeTextBefore(editor, range.startContainer, range.startOffset)
+    : null
+}
+
 /** How many characters of directive scope the caret is sitting inside (`@url:`
  *  with nothing typed after it), or 0. A paste lands INTO that scope: the scope
  *  text is consumed rather than left in front of the chip as leftover syntax. */

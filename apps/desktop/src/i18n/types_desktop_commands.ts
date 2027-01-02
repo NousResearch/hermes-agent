@@ -40,4 +40,11 @@ export interface DesktopCommandNotices {
   timestampsUsage: string
   timestampsOn: string
   timestampsOff: string
+  /** Where a voice chat starts: the button's own label, and the Settings page with the shortcut. */
+  voiceChat: (button: string, shortcuts: string) => string
+  /** `/restart` that was not typed as the whole message. */
+  restartNotTyped: string
+  restartOtherMachine: (machine: string) => string
+  /** Takes the menu entry's own label. */
+  restartUnknownMachine: (entry: string) => string
 }

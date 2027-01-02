@@ -10,7 +10,7 @@ export const esNotices = {
   },
   previewDraft: {
     discardTitle: '¿Descartar los cambios sin guardar?',
-    discardBody: label => `${label} tiene cambios sin guardar. Si cierras la pestaña, se perderán.`,
+    discardBody: label => `${label} tiene cambios sin guardar. Si los descartas, no podrás recuperarlos.`,
     discardConfirm: 'Descartar cambios'
   },
   butterbar: {

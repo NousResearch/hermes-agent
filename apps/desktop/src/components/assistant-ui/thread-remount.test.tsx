@@ -1,12 +1,13 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { createdAt, stubThreadEnvironment, stubThreadViewportSize } from './test-utils'
 import { Thread } from './thread'
 
 stubThreadEnvironment()
 stubThreadViewportSize()
+afterEach(cleanup)
 
 const MESSAGES: ThreadMessage[] = [
   {
@@ -79,5 +80,38 @@ describe('thread message mount stability', () => {
 
     expect(screen.getByText('stable assistant reply')).toBe(assistantBefore)
     expect(screen.getByText('hello from the user')).toBe(userBefore)
+  })
+})
+
+describe('an open image', () => {
+  const picture = {
+    ...MESSAGES[1],
+    content: [{ type: 'text', text: '![wiring diagram](https://example.com/wiring.png)' }]
+  } as ThreadMessage
+
+  function Chat({ runtimeId, storedId }: { runtimeId: string; storedId: string }) {
+    const runtime = useExternalStoreRuntime<ThreadMessage>({
+      messages: [MESSAGES[0], picture],
+      isRunning: false,
+      onNew: async () => {}
+    })
+
+    return (
+      <AssistantRuntimeProvider runtime={runtime}>
+        <Thread sessionId={runtimeId} sessionKey={storedId} />
+      </AssistantRuntimeProvider>
+    )
+  }
+
+  it('stays open when a reconnect rebinds the chat, and closes when the chat changes', async () => {
+    const { rerender } = render(<Chat runtimeId="runtime-1" storedId="chat-1" />)
+    fireEvent.click((await screen.findByAltText('wiring diagram')).closest('button')!)
+    const dialog = await screen.findByRole('dialog')
+
+    await act(async () => rerender(<Chat runtimeId="runtime-2" storedId="chat-1" />))
+    expect(screen.getByRole('dialog')).toBe(dialog)
+
+    await act(async () => rerender(<Chat runtimeId="runtime-3" storedId="chat-2" />))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

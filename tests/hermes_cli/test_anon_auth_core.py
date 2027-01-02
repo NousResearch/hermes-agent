@@ -271,6 +271,90 @@ class TestLogout:
         assert _shared_store(tmp_path) == {}
         assert "nous" not in _load_auth_store().get("providers", {})
 
+    def test_logout_names_a_shared_login_it_could_not_remove(self, portal, tmp_path, monkeypatch, capsys):
+        """The next start signs in from that file again, so the command must not report a finished logout."""
+        from types import SimpleNamespace
+        from hermes_cli import auth_nous
+        from hermes_cli.auth import logout_command
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _locked_by_another_process(*_args, **_kwargs):
+            raise TimeoutError("lock busy")
+
+        monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+        with pytest.raises(SystemExit) as stopped:
+            logout_command(SimpleNamespace(provider="nous"))
+        assert str(tmp_path / "shared-store" / "nous_auth.json") in str(stopped.value)
+        assert "Logged out" not in capsys.readouterr().out
+        assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
+        assert "nous" not in _load_auth_store().get("providers", {})  # this profile is signed out all the same
+
+    def test_logout_removes_the_shared_login_before_it_touches_the_config(self, portal, tmp_path, monkeypatch):
+        """A config.yaml that cannot be written must not leave the shared login behind."""
+        from types import SimpleNamespace
+        from hermes_cli import auth, auth_nous
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _read_only():
+            raise PermissionError("config.yaml")
+
+        monkeypatch.setattr(auth, "_should_reset_config_provider_on_logout", lambda _target: True)
+        monkeypatch.setattr(auth, "_reset_config_provider", _read_only)
+        with pytest.raises(PermissionError):
+            auth.logout_command(SimpleNamespace(provider="nous"))
+        assert _shared_store(tmp_path) == {}
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize(("folder_mode", "file_mode"), [(0o000, 0o600), (0o500, 0o000)],
+                             ids=["folder-cannot-be-entered", "file-cannot-be-read"])
+    def test_logout_does_not_take_an_unreadable_shared_login_for_a_removed_one(
+            self, portal, tmp_path, capsys, folder_mode, file_mode):
+        from types import SimpleNamespace
+        from hermes_cli import auth_nous
+        from hermes_cli.auth import logout_command
+        if os.geteuid() == 0:
+            pytest.skip("root is not held back by file modes")
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+        shared = tmp_path / "shared-store" / "nous_auth.json"
+        shared.chmod(file_mode)
+        shared.parent.chmod(folder_mode)
+        try:
+            with pytest.raises(SystemExit) as stopped:
+                logout_command(SimpleNamespace(provider="nous"))
+        finally:
+            shared.parent.chmod(0o700)
+            shared.chmod(0o600)
+        assert str(shared) in str(stopped.value)
+        assert "Logged out" not in capsys.readouterr().out
+        assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
+
+    def test_logout_names_the_shared_login_even_when_the_config_reset_fails(
+            self, portal, tmp_path, monkeypatch, capsys):
+        from types import SimpleNamespace
+        from hermes_cli import auth, auth_nous
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _locked_by_another_process(*_args, **_kwargs):
+            raise TimeoutError("lock busy")
+
+        def _read_only():
+            raise PermissionError("config.yaml")
+
+        monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+        monkeypatch.setattr(auth, "_should_reset_config_provider_on_logout", lambda _target: True)
+        monkeypatch.setattr(auth, "_reset_config_provider", _read_only)
+        with pytest.raises(PermissionError, match="config.yaml"):
+            auth.logout_command(SimpleNamespace(provider="nous"))
+        assert str(tmp_path / "shared-store" / "nous_auth.json") in capsys.readouterr().err
+
 
 class TestModelSwitchCopy:
     def test_switching_away_from_welcome_names_the_account_path_not_another_provider(self, portal, monkeypatch):

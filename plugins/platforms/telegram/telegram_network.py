@@ -18,6 +18,7 @@ from typing import Iterable, Optional
 import httpx
 
 from agent.ssl_verify import platform_ssl_context
+from plugins.platforms.telegram.telegram_chat_migration import migrating_request_cls
 from plugins.platforms.telegram.telegram_pool import MAX_FALLBACK_IPS, PoolGeneration, fd_bounded_limits
 
 logger = logging.getLogger(__name__)
@@ -130,7 +131,10 @@ def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optio
     tuning is injected while keeping PTB's pool size, capped so every Telegram pool fits the process
     descriptor budget (#82678). getUpdates keeps ``getupdates_keepalive_connections()`` sockets (see
     there for the per-OS reason). httpx ignores client ``limits`` when a custom ``transport`` is
-    supplied (#58790), so they go to the transport too."""
+    supplied (#58790), so they go to the transport too.
+
+    The general client also follows a group that became a supergroup, see
+    ``telegram_chat_migration``."""
     from gateway.platforms._http_client_limits import platform_httpx_limits
     verify = platform_ssl_context() if verify is None else verify
     kwargs = ptb_request_kwargs()
@@ -148,7 +152,7 @@ def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optio
                         "connect_budget": _WALK_CONNECT_BUDGET_S, "proxy": classic_proxy(proxy_url, verify)}
     extra = {"proxy": proxy_url} if proxy_url else {}
 
-    def request(limits) -> object:
+    def request(cls, limits) -> object:
         limited = {"limits": limits} if limits is not None else {}
         transport = TelegramFallbackTransport(ips, **transport_kwargs, **limited)
         # A proxied or direct client keeps PTB's own ``proxy=`` shape; the transport serves it as
@@ -156,9 +160,9 @@ def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optio
         # ``trust_env=False``: the proxy was already resolved above (env, NO_PROXY,
         # ``gateway.trust_env``), so httpx must not add its own env-proxy mounts in front.
         route = {"transport": transport} if ips else {"mounts": {"all://": transport}, "trust_env": False}
-        return request_cls(**kwargs, **extra, httpx_kwargs={"verify": verify, **route, **limited})
+        return cls(**kwargs, **extra, httpx_kwargs={"verify": verify, **route, **limited})
 
-    return request(pool), request(updates)
+    return request(migrating_request_cls(request_cls), pool), request(request_cls, updates)
 
 
 def proxy_target_hosts(base_url: Optional[str], fallback_ips: Iterable[str] = ()) -> list[str]:

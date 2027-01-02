@@ -12,11 +12,15 @@ on:
       - 'website/**'
       - 'skills/**'
       - 'optional-skills/**'
-      # Catalog entry/removal merges must republish /docs/api/plugin-catalog.json —
-      # installed clients fetch it for live catalog refresh.
+      # Catalog entry/removal merges must republish /docs/api/{plugin,agent}-catalog.json —
+      # installed clients fetch them for live catalog refresh.
       - 'plugin-catalog/**'
       # Same for the revoked skills list (/docs/api/revoked-skills.json).
       - 'hermes_cli/data/revoked-skills.json'
+      - 'agent-catalog/**'
+      - 'scripts/validate_agent_catalog.py'
+      - 'scripts/agent_catalog_manifest.py'
+      - 'apps/shared/src/catalog-curation.json'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
     inputs:
@@ -32,9 +36,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -129,6 +130,11 @@ jobs:
     needs: superseded
     # A failed check deploys as usual. Releases and dispatches always deploy.
     if: ${{ !cancelled() && github.repository == 'NousResearch/hermes-agent' && needs.superseded.outputs.newer == '' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     environment:
@@ -145,6 +151,8 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
 
       - name: Set up the locked site toolchain
         uses: ./.github/actions/setup-pm
@@ -249,7 +257,8 @@ jobs:
         with:
           command: just docs-install
 
-      - name: Prepare and validate catalog feeds
+      # Use this checkout for agent admission (including plugin pins and removals), not the renderer.
+      - name: Admit agents and prepare validated catalog feeds
         working-directory: apps/docs
         run: node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
 
@@ -261,7 +270,8 @@ jobs:
           pages="$RUNNER_TEMP/pages/apps/docs"
           mkdir -p "$RUNNER_TEMP/pages"
           git archive "$renderer" apps/docs | tar -x -C "$RUNNER_TEMP/pages"
-          cp apps/docs/.cache/catalogs/*.json "$pages/public/api/"
+          # Include the validated agent-art/ directory alongside the catalog JSON.
+          cp -R apps/docs/.cache/catalogs/. "$pages/public/api/"
           cp apps/docs/public/oauth/client-metadata.json "$pages/public/oauth/"
           (
             cd "$pages"

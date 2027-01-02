@@ -78,17 +78,47 @@ def _schema_for_local_validation(node: Any) -> Any:
     return {"anyOf": [normalized, {"type": "null"}]}
 
 
-def _schema_has_external_ref(node: Any) -> bool:
-    """True when *node* contains a non-local ``$ref`` — local validation must never turn a
-    tool call into an implicit network/file fetch (fail open)."""
+def _non_fragment_refs(node: Any, bases: tuple[Any, ...] = ()) -> Iterable[tuple[tuple[Any, ...], str]]:
+    """Every ``$ref``/``$dynamicRef`` below *node* that does not start with ``#``, with the enclosing
+    subschemas whose ``$id`` it is relative to, outermost first."""
     if isinstance(node, list):
-        return any(_schema_has_external_ref(item) for item in node)
+        for item in node:
+            yield from _non_fragment_refs(item, bases)
     if not isinstance(node, dict):
+        return
+    if isinstance(node.get("$id", node.get("id")), str):
+        bases = (*bases, node)
+    for ref in (node.get("$ref"), node.get("$dynamicRef")):
+        if isinstance(ref, str) and not ref.startswith("#"):
+            yield bases, ref
+    for key, value in node.items():
+        if key not in _SCHEMA_LITERAL_KEYS:
+            yield from _non_fragment_refs(value, bases)
+
+
+def _schema_has_external_ref(schema: dict[str, Any]) -> bool:
+    """True when *schema* has a reference that only a network/file fetch could resolve: neither inside
+    it (embedded ``$id``s included) nor one of the bundled JSON Schema meta-schemas. tool_call then
+    skips local validation (fail open); delegate_task rejects the output_schema."""
+    refs = list(_non_fragment_refs(schema))
+    if not refs:
         return False
-    ref = node.get("$ref")
-    return (isinstance(ref, str) and not ref.startswith("#")) or any(
-        _schema_has_external_ref(value) for key, value in node.items()
-        if key not in _SCHEMA_LITERAL_KEYS)
+    try:
+        from jsonschema_specifications import REGISTRY  # health: allow PLC0415 -- comes with jsonschema, an optional dep
+        from referencing.jsonschema import DRAFT202012, specification_with  # health: allow PLC0415 -- same
+        specification = specification_with(schema.get("$schema", ""), default=DRAFT202012)
+        root = specification.create_resource(schema)
+        root_uri = root.id() or ""
+        root_resolver = REGISTRY.with_resource(root_uri, root).crawl().resolver(root_uri)
+        for bases, ref in refs:
+            resolver = root_resolver
+            for base in bases:
+                if base is not schema:
+                    resolver = resolver.in_subresource(specification.create_resource(base))
+            resolver.lookup(ref)
+    except Exception:  # health: allow BLE001 -- whatever the lookup trips over, the reference is not usable offline
+        return True
+    return False
 
 
 _UPPER_NUMBER_LIMITS = frozenset({"maximum", "exclusiveMaximum"})
@@ -187,12 +217,14 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
                                      path="arguments", constraint="type", parameters=params)
         try:
             from jsonschema.exceptions import best_match
+            from referencing import Registry  # health: allow PLC0415 -- comes with jsonschema, imported on use like it
             validator_cls = schema_validator_class(validation_schema)
         except ImportError:
             logger.debug("jsonschema unavailable; keeping required-only validation for %s", name)
             return None
         validator_cls.check_schema(validation_schema)
-        errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        # The empty registry keeps jsonschema from fetching a reference the check above did not see.
+        errors = validator_cls(validation_schema, registry=Registry()).iter_errors(candidate_args)
         entry = _registry.get_entry(name)
         if entry is not None and _registry.is_builtin(entry):
             own_parameters = entry.schema.get("parameters")
@@ -1027,13 +1059,14 @@ def _resolve_active_context_length() -> int:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
                 rt = resolve_runtime_provider(requested=provider, target_model=model_id) or {}
                 base_url = str(rt.get("base_url") or base_url or "").strip()
-                api_key = str(rt.get("api_key") or "").strip()
+                key = rt.get("api_key") or ""
+                api_key = key.strip() if isinstance(key, str) else key  # a key_cmd source stays a source
             except Exception as rt_exc:
                 logger.debug("Runtime credential resolution failed for tool-search "
                              "context gate (provider=%s): %s — using config values only", provider, rt_exc)
         if config_ctx is None and base_url:
             try:
-                cached_ctx = get_cached_context_length(model_id, base_url)
+                cached_ctx = get_cached_context_length(model_id, base_url, api_key=api_key)
                 if isinstance(cached_ctx, int) and cached_ctx > 0:
                     return cached_ctx
             except Exception:

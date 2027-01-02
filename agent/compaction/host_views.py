@@ -19,7 +19,9 @@ Importing this module loads only the standard library and the stdlib-only ``agen
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Protocol, runtime_checkable
+import math
+from collections.abc import Callable
+from typing import Any, Optional, Protocol, runtime_checkable
 
 from agent.compaction.config import CompactionConfig
 
@@ -62,6 +64,11 @@ class ProviderBound(Protocol):
 
 
 @runtime_checkable
+class RequestedProviderBound(Protocol):
+    requested_provider: Optional[str]
+
+
+@runtime_checkable
 class BaseUrlBound(Protocol):
     base_url: Optional[str]
 
@@ -90,14 +97,17 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _text_or_none(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
 def agent_engine(agent: Any) -> Any:
     """The agent's context engine, or ``None``."""
     return agent.context_compressor if isinstance(agent, EngineHolder) else None
 
 
 def agent_session_id(agent: Any) -> Optional[str]:
-    value = agent.session_id if isinstance(agent, SessionIdBound) else None
-    return value if isinstance(value, str) and value else None
+    return _text_or_none(agent.session_id) if isinstance(agent, SessionIdBound) else None
 
 
 def agent_session_db(agent: Any) -> Any:
@@ -231,49 +241,32 @@ class DelegateDepthBound(Protocol):
     _delegate_depth: int
 
 
-def _legacy_flags(agent: Any) -> dict[str, Any]:
-    """Every ``CompactionConfig`` field the agent carries, keyed by field name (``agent_init`` installs each on
-    the attribute its protocol names)."""
-    flags: dict[str, Any] = {}
-    if isinstance(agent, CompressionEnabledFlag):
-        flags["compression_enabled"] = agent.compression_enabled
-    if isinstance(agent, InPlaceFlag):
-        flags["compression_in_place"] = agent.compression_in_place
-    if isinstance(agent, CheckpointRequiredFlag):
-        flags["compression_checkpoint_required"] = agent.compression_checkpoint_required
-    if isinstance(agent, MaxAttemptsFlag):
-        flags["max_compression_attempts"] = agent.max_compression_attempts
-    if isinstance(agent, IdleCompactFlag):
-        flags["compression_idle_compact_after_seconds"] = agent.compression_idle_compact_after_seconds
-    if isinstance(agent, NativeCompactionFlag):
-        flags["codex_responses_native_compaction"] = agent.codex_responses_native_compaction
-    if isinstance(agent, NativeThresholdFlag):
-        flags["codex_responses_compact_threshold"] = agent.codex_responses_compact_threshold
-    if isinstance(agent, AppServerAutoFlag):
-        flags["codex_app_server_auto_compaction"] = agent.codex_app_server_auto_compaction
-    if isinstance(agent, LockRefreshFlag):
-        flags["compression_lock_refresh_interval"] = agent._compression_lock_refresh_interval
-    if isinstance(agent, HeartbeatFlag):
-        flags["compression_activity_heartbeat_interval"] = agent._compression_activity_heartbeat_interval
-    if isinstance(agent, AuxContextFlag):
-        flags["aux_compression_context_length_config"] = agent._aux_compression_context_length_config
-    if isinstance(agent, PersistDisabledFlag):
-        flags["persist_disabled"] = agent._persist_disabled
-    if isinstance(agent, MemoryEnabledFlag):
-        flags["memory_enabled"] = agent._memory_enabled
-    if isinstance(agent, UserProfileEnabledFlag):
-        flags["user_profile_enabled"] = agent._user_profile_enabled
-    if isinstance(agent, ContextPinBound):
-        flags["config_context_length"] = agent._config_context_length
-    if isinstance(agent, DelegateDepthBound):
-        flags["delegate_depth"] = agent._delegate_depth
-    return flags
+# Each ``CompactionConfig`` field: the protocol an agent must satisfy to carry it, and the read of the attribute
+# ``agent_init`` installs it on.
+_FLAG_READS: dict[str, tuple[type, Callable[[Any], Any]]] = {
+    "compression_enabled": (CompressionEnabledFlag, lambda agent: agent.compression_enabled),
+    "compression_in_place": (InPlaceFlag, lambda agent: agent.compression_in_place),
+    "compression_checkpoint_required": (CheckpointRequiredFlag, lambda agent: agent.compression_checkpoint_required),
+    "max_compression_attempts": (MaxAttemptsFlag, lambda agent: agent.max_compression_attempts),
+    "compression_idle_compact_after_seconds": (IdleCompactFlag, lambda agent: agent.compression_idle_compact_after_seconds),
+    "codex_responses_native_compaction": (NativeCompactionFlag, lambda agent: agent.codex_responses_native_compaction),
+    "codex_responses_compact_threshold": (NativeThresholdFlag, lambda agent: agent.codex_responses_compact_threshold),
+    "codex_app_server_auto_compaction": (AppServerAutoFlag, lambda agent: agent.codex_app_server_auto_compaction),
+    "compression_lock_refresh_interval": (LockRefreshFlag, lambda agent: agent._compression_lock_refresh_interval),
+    "compression_activity_heartbeat_interval": (HeartbeatFlag, lambda agent: agent._compression_activity_heartbeat_interval),
+    "aux_compression_context_length_config": (AuxContextFlag, lambda agent: agent._aux_compression_context_length_config),
+    "persist_disabled": (PersistDisabledFlag, lambda agent: agent._persist_disabled),
+    "memory_enabled": (MemoryEnabledFlag, lambda agent: agent._memory_enabled),
+    "user_profile_enabled": (UserProfileEnabledFlag, lambda agent: agent._user_profile_enabled),
+    "config_context_length": (ContextPinBound, lambda agent: agent._config_context_length),
+    "delegate_depth": (DelegateDepthBound, lambda agent: agent._delegate_depth),
+}
 
 
 def assemble_compaction_config(agent: Any) -> CompactionConfig:
     """A ``CompactionConfig`` built from the flag attributes ``agent`` carries right now. A flag the agent lacks,
     or holds a value the config refuses, keeps the config's default; the other flags still apply."""
-    flags = _legacy_flags(agent)
+    flags = {name: read(agent) for name, (role, read) in _FLAG_READS.items() if isinstance(agent, role)}
     try:
         return CompactionConfig(**flags)
     except (TypeError, ValueError):
@@ -290,11 +283,8 @@ def assemble_compaction_config(agent: Any) -> CompactionConfig:
 def compaction_config_of(agent: Any) -> CompactionConfig:
     """The agent's ``CompactionConfig``: the one it carries (``AIAgent.compaction_config``), else one assembled
     from whatever flag attributes the host has."""
-    if isinstance(agent, ConfigHolder):
-        held = agent.compaction_config
-        if isinstance(held, CompactionConfig):
-            return held
-    return assemble_compaction_config(agent)
+    held = agent.compaction_config if isinstance(agent, ConfigHolder) else None
+    return held if isinstance(held, CompactionConfig) else assemble_compaction_config(agent)
 
 
 # --- turn state -------------------------------------------------------------------------------------------
@@ -326,8 +316,7 @@ class AttemptIdBound(Protocol):
 
 def inflight_turn_session_id(agent: Any) -> Optional[str]:
     """The session the agent's current turn started in; ``None`` outside a turn."""
-    value = agent._inflight_turn_session_id if isinstance(agent, InflightTurnBound) else None
-    return value if isinstance(value, str) and value else None
+    return _text_or_none(agent._inflight_turn_session_id) if isinstance(agent, InflightTurnBound) else None
 
 
 def usage_anchor(agent: Any) -> Any:
@@ -343,8 +332,7 @@ def current_response_anchor(agent: Any) -> Any:
 
 
 def compaction_attempt_id(agent: Any) -> Optional[str]:
-    value = agent._compression_attempt_id if isinstance(agent, AttemptIdBound) else None
-    return value if isinstance(value, str) and value else None
+    return _text_or_none(agent._compression_attempt_id) if isinstance(agent, AttemptIdBound) else None
 
 
 # --- engine knobs beyond the ContextEngine base -------------------------------------------------------------
@@ -403,8 +391,7 @@ def context_default(engine: Any) -> Any:
 
 
 def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (
-            float("inf"), float("-inf")):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return float(value)
 
@@ -438,8 +425,7 @@ def summary_target_ratio(engine: Any) -> Optional[float]:
 
 
 def summary_model(engine: Any) -> Optional[str]:
-    value = _public_knob(engine, SummaryModelKnob, lambda e: e.summary_model)
-    return value if isinstance(value, str) and value else None
+    return _text_or_none(_public_knob(engine, SummaryModelKnob, lambda e: e.summary_model))
 
 
 def abort_on_summary_failure(engine: Any) -> bool:

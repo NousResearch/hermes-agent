@@ -354,6 +354,13 @@ def _in_one_read(holder, read):
 _CONTINUATION_EDGE_SQL = "p.end_reason = 'compression'\n" + _non_continuation_child_sql("c.", "p.id")
 
 
+# The compression chain of the seed (``UNION`` ends a damaged cycle). ``{seed}`` is the row whose chain is
+# walked; the reply clock also probes this exact set of segments for a removed copy, never another child.
+_ANCESTORS_CTE = (
+    "WITH RECURSIVE segment(id) AS (SELECT {seed} UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    f"JOIN sessions p ON p.id = c.parent_session_id WHERE {_CONTINUATION_EDGE_SQL})")
+
+
 # A pin covers the whole conversation, but a store can hold a pinned segment whose later
 # continuations were published unpinned; those still belong to the pinned chat.
 _PINNED_TAIL_SQL = ("WITH RECURSIVE tail(id) AS ("

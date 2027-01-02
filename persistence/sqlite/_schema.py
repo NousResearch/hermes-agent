@@ -103,6 +103,9 @@ _MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
 _MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
+# Reply-clock backfill: set once a store's `sessions.last_completed_at` is derived, so an upgrade interrupted
+# part-way resumes on the next writable open instead of leaving rows a reader cannot derive.
+LAST_COMPLETED_BACKFILL_KEY = "schema.backfill.last_completed_at"
 
 
 def _holder_cmdline(pid: int) -> str:
@@ -1068,6 +1071,14 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
     create_state_meta_value_indexes(cursor)
+    if _meta_row(cursor, LAST_COMPLETED_BACKFILL_KEY) is None:
+        # The reply clock is derived, never written by the previous release: every session that predates the
+        # column reads NULL, which a listing reports as "no finished reply yet". Fill it from each session's
+        # own compression chain, then record that the store is filled: an upgrade interrupted part-way resumes
+        # on the next writable open rather than leaving rows for a reader to walk a chain for.
+        from persistence.sqlite.conversation._store.reply_clock import backfill_last_completed
+        backfill_last_completed(cursor)
+        holder.set_meta(LAST_COMPLETED_BACKFILL_KEY, "1", cursor=cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so

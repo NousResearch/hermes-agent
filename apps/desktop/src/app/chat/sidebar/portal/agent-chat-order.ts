@@ -1,16 +1,17 @@
 import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
-import { sessionPinId } from '@/store/session'
+import { activityMs, replyActivity, sessionPinId } from '@/store/session'
 
 /** The activity a live chat is ranked by, where it differs from the row's own clock. */
 export type TurnActivity = ReadonlyMap<SessionInfo, number>
 
-/** When a chat was last active, in seconds. A chat with no date is the oldest: a missing time must
+/** The row's reply clock in gateway units. A chat with no date is the oldest: a missing time must
  *  not reach a comparison as NaN, where it would shuffle the chats around it. */
-export const chatActivity = (row: SessionInfo): number => row.last_active || row.started_at || 0
+export const chatActivity = (row: SessionInfo): number => replyActivity(row) || 0
+const chatActivityMs = (row: SessionInfo) => activityMs(chatActivity(row))
 
-function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
-  return turns?.get(row) ?? chatActivity(row)
+export function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
+  return activityMs(turns?.get(row) ?? chatActivity(row))
 }
 
 /** Break Updated ties by creation and durable id. A stable sort alone
@@ -18,7 +19,7 @@ function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
 export function byChatActivity(turns?: TurnActivity) {
   return (a: SessionInfo, b: SessionInfo) =>
     orderingActivity(b, turns) - orderingActivity(a, turns) ||
-    (turns ? (b.started_at || 0) - (a.started_at || 0) || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
+    (turns ? activityMs(b.started_at || 0) - activityMs(a.started_at || 0) || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
 }
 
 /** A project's chats, most recent first. They come from the main list and from the project's own
@@ -46,7 +47,7 @@ export function orderAgentChats(
   const rest: SessionInfo[] = []
 
   for (const row of rows) {
-    if (orderingActivity(row, turnActivity) * 1000 > order.at) {
+    if (orderingActivity(row, turnActivity) > order.at) {
       fresh.push(row)
     } else {
       ;(rank.has(sessionPinId(row)) ? arranged : rest).push(row)
@@ -65,5 +66,5 @@ export function orderAgentChats(
 export function arrangeAgentChats(rows: readonly SessionInfo[], now = Date.now()): AgentChatOrder {
   const chats = rows.filter(row => !row.provisional)
 
-  return { at: Math.max(now, ...chats.map(row => chatActivity(row) * 1000)), ids: chats.map(row => sessionPinId(row)) }
+  return { at: Math.max(now, ...chats.map(chatActivityMs)), ids: chats.map(row => sessionPinId(row)) }
 }

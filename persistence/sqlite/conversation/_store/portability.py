@@ -10,6 +10,7 @@ from persistence.sqlite._state.keys import (
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import StoreHolder
+from persistence.conversation.sessions import COMPACT_EXCLUDED_COLUMNS
 from persistence.sqlite._schema_ddl import declared_columns
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
@@ -69,17 +70,24 @@ _CRON_EXECUTION_SQL = (
     f" WHERE target_session_id = s.id AND {_CRON_ADMISSION_SQL} LIMIT 1)")
 
 
-def _compact_session_cols(holder) -> str:
-    """``s.``-prefixed SELECT list of every SCHEMA_SQL ``sessions`` column except
-    prompt storage internals (the compact_rows projection). An optional column the
-    store of a read-only ``holder`` lacks is selected as NULL."""
-    from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
+def _last_completed_cell(absent: bool) -> str:
+    """``last_completed_at`` reads the column: the reply clock is materialized on every transcript write
+    (``reply_clock.py``), so a listing never walks a compression chain. A store of a reader older than the
+    column answers NULL — no reply recency, and no chain walk either."""
+    return ", NULL AS last_completed_at" if absent else ""
+
+
+def _listing_session_cols(holder: StoreHolder, compact: bool) -> str:
+    """Shared list and hydration projection."""
     global _session_compact_col_names
     if _session_compact_col_names is None:
         _session_compact_col_names = tuple(
-            name for name in declared_columns()["sessions"] if name not in _SESSION_COMPACT_EXCLUDED)
+            name for name in declared_columns()["sessions"] if name not in COMPACT_EXCLUDED_COLUMNS)
     missing = absent_optional_columns(holder, "sessions")
-    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
+    if compact:  # every column is named, so a missing one is already projected as NULL
+        return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}"
+                         for name in _session_compact_col_names)
+    return "s.*" + _last_completed_cell("last_completed_at" in missing)
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -154,7 +162,8 @@ def list_cron_job_runs(holder: StoreHolder, job_id: str, limit: int = 20, offset
     prefix, prefix_hi = prefix_range(f"cron_{job_id}_")
     request_lo, request_hi = cron_request_range(job_id)
     query = _rich_select(
-        f"s.*, {_CRON_EXECUTION_SQL} AS cron_execution_id", f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
+        f"{_listing_session_cols(holder, compact=False)}, {_CRON_EXECUTION_SQL} AS cron_execution_id",
+        f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
         "\n            ORDER BY s.started_at DESC, s.id DESC\n            LIMIT :limit OFFSET :offset",
         prompt_select=f",\n                {_PROMPT_RESOLVED_SQL}",
     )
@@ -222,7 +231,7 @@ def _get_session_rich_rows_batch(
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _listing_session_cols(holder, compact_rows), f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )

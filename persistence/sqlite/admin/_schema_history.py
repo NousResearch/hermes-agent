@@ -223,6 +223,8 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
         # Durable compressor compaction count (#146153), restored when a compressor binds to a resumed session.
         ('36 2026-12-28T12:00Z fix/compression-count-durable', (('+', 'compression_count', 'compression_overload_streak'),)),
+        # Newest finished reply (conversation/_store/reply_core.py), derived on write so listings never walk a chain.
+        ('37 2027-01-02T12:00Z salvage/reply-recency-clock', (('+', 'last_completed_at', 'turn_started_at'),)),
         ),
     ),
     "messages": _TableHistory(

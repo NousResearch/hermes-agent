@@ -31,9 +31,21 @@ import { sshAgentKey, sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
 import { clearClosedErrors } from '@/store/closed-errors'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
-import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
+import {
+  $connection,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  listedTurnRunning,
+  preTurnActivity,
+  replyActivity,
+  sessionPinId,
+  setSessions,
+  setSessionsLoading
+} from '@/store/session'
 import { primaryConnectionId } from '@/store/session-copy'
+import { $ownedSessionStatus, $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 import { $sessionTiles } from '@/store/session-states'
+import { ownerUnreadId } from '@/store/session-unread'
 import { rowsToSave } from '@/store/sidebar-draft-rows'
 import { launchesOnThisMachine } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
@@ -197,6 +209,7 @@ const SNAPSHOT_ROW_FIELDS = [
   'is_default_profile',
   'started_at',
   'last_active',
+  'last_completed_at',
   'ended_at',
   'message_count',
   'cwd',
@@ -250,6 +263,10 @@ function recency(row: SessionInfo): number {
   return Math.max(row.last_active || 0, row.started_at || 0)
 }
 
+function snapshotIdentity(row: SessionInfo, id = row.id) {
+  return JSON.stringify([row.connection_id?.trim() || 'local', normalizeProfileKey(row.profile), id])
+}
+
 /** Most-recent rows first, capped. Duplicate rows (one session re-listed under
  *  a lineage tip) keep the newest occurrence. Identity is composite: two
  *  gateways (or profiles) can serve the same bare session id, and dropping one
@@ -257,15 +274,13 @@ function recency(row: SessionInfo): number {
 function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const unique: SessionInfo[] = []
-  const identity = (row: SessionInfo): string =>
-    JSON.stringify([row.connection_id?.trim() || 'local', normalizeProfileKey(row.profile), row.id])
 
   for (const row of [...rows].sort((a, b) => recency(b) - recency(a))) {
-    if (!row.id || seen.has(identity(row))) {
+    if (!row.id || seen.has(snapshotIdentity(row))) {
       continue
     }
 
-    seen.add(identity(row))
+    seen.add(snapshotIdentity(row))
     unique.push(row)
 
     if (unique.length >= SIDEBAR_SNAPSHOT_MAX_ROWS) {
@@ -312,6 +327,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     is_default_profile: typeof row.is_default_profile === 'boolean' ? row.is_default_profile : undefined,
     started_at: number(row.started_at),
     last_active: number(row.last_active),
+    last_completed_at: row.last_completed_at === undefined ? undefined : optionalNumber(row.last_completed_at),
     ended_at: optionalNumber(row.ended_at),
     message_count: number(row.message_count),
     cwd: optionalString(row.cwd),
@@ -527,6 +543,34 @@ export function readSidebarSnapshot(scopeKey: string): null | SessionInfo[] {
   return rows
 }
 
+/** A legacy gateway cannot reconstruct a finished time on cold open. Keep the
+ *  pre-turn position in the existing scoped snapshot, never the live status. */
+function snapshotRows(scope: string, rows: SessionInfo[]) {
+  const owned = $ownedSessionStatus.get()
+  const dots = $sessionDotStateById.get()
+  const legacyTurn = (row: SessionInfo) => {
+    if (row.last_completed_at !== undefined) {
+      return false
+    }
+    const status = owned[ownerUnreadId(row.id, normalizeProfileKey(row.profile), row.connection_id || 'local')]
+    const live = status ?? (owned[row.id] === undefined ? dots[row.id] : 'idle')
+    return listedTurnRunning(row) || hasLiveTurn(live)
+  }
+  if (!rows.some(legacyTurn)) {
+    return rows.map(snapshotRow)
+  }
+
+  const key = (row: SessionInfo) => snapshotIdentity(row, sessionPinId(row))
+  const previous = new Map(readSidebarSnapshot(scope)?.map(row => [key(row), replyActivity(row)]))
+  return rows.map(row => {
+    const saved = snapshotRow(row)
+    if (legacyTurn(row)) {
+      saved.last_active = preTurnActivity(row, previous.get(key(row)) ?? row.started_at)
+    }
+    return saved
+  })
+}
+
 /** Persist the last painted page for `scopeKey`. An empty list is an explicit
  *  "this scope has no sessions" and REMOVES the cached page, so a deleted or
  *  archived-to-nothing sidebar cannot resurrect from localStorage. */
@@ -544,7 +588,7 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   let rowsJson: string
 
   try {
-    rowsJson = JSON.stringify(bounded.map(snapshotRow))
+    rowsJson = JSON.stringify(snapshotRows(scopeKey, bounded))
   } catch {
     return
   }

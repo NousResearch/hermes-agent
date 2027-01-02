@@ -241,11 +241,7 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (
-      Boolean(a.unread) !== Boolean(b.unread) ||
-      Boolean(a.is_active) !== Boolean(b.is_active) ||
-      Boolean(a.is_running) !== Boolean(b.is_running)
-    ) {
+    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
       return false
     }
   }

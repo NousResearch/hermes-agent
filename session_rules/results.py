@@ -8,8 +8,40 @@ from __future__ import annotations
 from typing import Any
 
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, MERGED_TURN_SPANS, STEER_DISPLAY_KIND, TURN_TOKEN,
+    ABSORBED_MESSAGE_UIDS, MERGED_TURN_SPANS, PARTIAL_FAILED_TURN_NOTICE, STEER_DISPLAY_KIND, TURN_TOKEN,
     message_uid_or_none, turn_row_index, uid_list, user_originated_turn_view,
+)
+
+
+# The agent and gateway write these transcript boundaries, never provider error details.
+# Display and listing reads must agree on exact bodies stored before the writers typed them.
+FAILED_TURN_NOTICE = (
+    "Your request was not processed. Send it again if you still want me to carry it out."
+)
+# A turn no person sent (a cron run, a process completion, a webhook delivery) lost across a gateway
+# restart, or fenced inside the running owner (a lost managed worker): it settles interrupted and is
+# never re-run, so nobody is asked to resend it (#134889 GW-10). Neutral: not every path restarted.
+AUTOMATION_INTERRUPTED_NOTICE = (
+    "An automated delivery was interrupted and was not run again. Some "
+    "actions may already have run; verify their effects."
+)
+# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost, across an unclean restart
+# or inside the running owner (a lost managed worker): it settles interrupted, is never re-run, and the
+# chat is told so and keeps going (#164405). Names no cause: the settlement does not know which it was.
+LOST_CHAT_TURN_NOTICE = (
+    "An earlier request in this chat was interrupted before Hermes finished it. It will not be run "
+    "again. It may have partly run: check what it did before you send it again. The conversation is "
+    "not paused, so your next message runs normally."
+)
+# The wording stored before the notice stopped blaming a restart; matched on read, never written.
+_STORED_LOST_CHAT_TURN_NOTICE = (
+    "Hermes restarted before it finished your last message, so that request was stopped and will "
+    "not be run again. It may have partly run: check what it did before you send it again. The "
+    "conversation is not paused, so your next message runs normally."
+)
+UNTYPED_FAILED_TURN_NOTICES = (
+    FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE,
+    _STORED_LOST_CHAT_TURN_NOTICE,
 )
 
 

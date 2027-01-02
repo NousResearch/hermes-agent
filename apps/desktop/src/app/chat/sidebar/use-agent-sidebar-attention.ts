@@ -42,8 +42,6 @@ interface RuntimeSignal {
   needsInput: boolean
   running: boolean
   turnStartedAt: number | null
-  admissionId: string | null
-  sendActivity: number | null
   failed: boolean
   failedSince: number | undefined
 }
@@ -166,18 +164,6 @@ function failedTurnAttention(state: ClientSessionState): AgentSidebarAttention |
   return { kind: 'failed', ...(since === undefined ? {} : { since: since * 1000 }) }
 }
 
-function sendActivity(state: ClientSessionState) {
-  // Messaging and project-only rows don't get the optimistic recents touch.
-  // A restored elapsed clock alone is not evidence of a new send.
-  if (typeof state.submittedTurnAt === 'number' && state.submittedTurnAt === state.turnStartedAt) {
-    return state.submittedTurnAt / 1000
-  }
-
-  const start = state.serverTurnStart
-
-  return state.turnLive && start && start.admissionId === state.turnAdmissionId ? start.at : null
-}
-
 function runtimeSignal(state: ClientSessionState): RuntimeSignal {
   const failed = failedTurnAttention(state)
 
@@ -186,8 +172,6 @@ function runtimeSignal(state: ClientSessionState): RuntimeSignal {
     needsInput: state.needsInput,
     running: state.busy || state.turnLive,
     turnStartedAt: state.turnStartedAt,
-    admissionId: state.turnAdmissionId ?? null,
-    sendActivity: sendActivity(state),
     failed: Boolean(failed),
     failedSince: failed?.since
   }

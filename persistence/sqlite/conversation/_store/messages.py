@@ -30,6 +30,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
+from persistence.sqlite.conversation._store.reply_clock import deactivate_rows, recompute as _recompute_reply_clock
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
@@ -357,6 +358,8 @@ def append_message(
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, params).lastrowid
         _new_occurrence_slot(conn, msg_id)
         _bump_session_counters(conn, session_id, 1, _tool_calls_count(tool_calls), unit=True)
+        if role == "assistant":
+            _recompute_reply_clock(conn, session_id)
         return msg_id
     # THE critical write (failure aborts the turn): long patience so a sibling legitimately
     # holding the lock for seconds (VACUUM, checkpoint) can't kill it.
@@ -457,6 +460,8 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
         else:
             conn.execute("UPDATE messages SET display_metadata = ? WHERE id = ?",
                 (_encode_display_metadata(display_metadata), row[0]))
+        if role == "assistant":  # presentation decides whether a reply counts as finished and visible
+            _recompute_reply_clock(conn, session_id)
         return True
     return holder._execute_write(_do)
 
@@ -629,6 +634,7 @@ def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: l
     # legacy one. One batched SELECT; hash the STORED rows (column affinity rewrites bind values).
     from persistence.sqlite.conversation._store.transcript_repair import stamp_inserted_row_snapshots
     stamp_inserted_row_snapshots(conn, session_id, messages)
+    _recompute_reply_clock(conn, session_id)  # flush, compaction clone, replace, rotation handoff, import
     return inserted, tool_calls_total
 
 
@@ -688,6 +694,7 @@ def clear_messages(holder: StoreHolder, session_id: str) -> None:
     def _do(conn):
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         conn.execute(_RESET_COUNTERS_SQL, (session_id,))
+        _recompute_reply_clock(conn, session_id)  # no reply is left to order the chat by
     holder._execute_write(_do)
 
 
@@ -730,6 +737,7 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     link_legacy_display_copies(conn, session_id, (links, []))
     conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?",
                  (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id))
+    _recompute_reply_clock(conn, session_id)  # the rewrite replaced the transcript the chat was ordered by
 
 
 def _row_identity(role: str, content: Any, tool_call_id: Any, tool_calls: Any) -> tuple:
@@ -842,6 +850,7 @@ def _archive_named_rows(
     conn.execute(
         f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
+    _recompute_reply_clock(conn, session_id)  # a compaction can drop the reply that ordered the chat
     return inserted
 
 
@@ -987,6 +996,7 @@ def _archive_and_compact_on_conn(
     link_legacy_display_copies(conn, session_id, legacy)
     conn.execute(f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
+    _recompute_reply_clock(conn, session_id)  # a compaction can drop the reply that ordered the chat
     return inserted
 
 
@@ -1026,8 +1036,8 @@ def deactivate_message(holder: StoreHolder, session_id: str, row_id: int) -> int
     glue the two turns into one. The durable row is preserved (inactive), never deleted."""
     if not session_id or isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
         return 0
-    return holder._write_rowcount(
-        "UPDATE messages SET active = 0 WHERE id = ? AND session_id = ?",
+    return deactivate_rows(
+        holder, session_id, "UPDATE messages SET active = 0 WHERE id = ? AND session_id = ?",
         (row_id, session_id))
 
 
@@ -1061,8 +1071,8 @@ def deactivate_messages_by_display_kind(holder: StoreHolder, session_id: str, di
     """
     if not session_id or not display_kind:
         return 0
-    return holder._write_rowcount(
-        "UPDATE messages SET active = 0 WHERE session_id = ? AND display_kind = ? AND active = 1",
+    return deactivate_rows(
+        holder, session_id, "UPDATE messages SET active = 0 WHERE session_id = ? AND display_kind = ? AND active = 1",
         (session_id, _scrub_surrogates(display_kind)))
 
 
@@ -1849,6 +1859,8 @@ def rewind_to_message(holder: StoreHolder, session_id: str, target_message_id: i
             holder, conn, session_id, target_message_id,
             preserve_compaction_handoff=preserve_compaction_handoff,
             expected_active_ids=expected_active_ids, expected_target_content=expected_target_content)
+        if ids:  # the rewind removed replies: re-derive the clock in this same transaction
+            _recompute_reply_clock(conn, session_id)
         # The scaffold insert stamped a ``message_uid``; read it back in the same txn so the
         # caller can address the new head by its durable identity.
         replacement_uid = replacement_id and conn.execute(

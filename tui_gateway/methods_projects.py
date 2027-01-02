@@ -8,6 +8,10 @@ import concurrent.futures
 import json
 import os
 import threading
+import time
+
+# Aliased: bind_module rebinds plain top-level function imports, and this one is used by body code only.
+from session_rules.activity import session_is_active as _session_is_active
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -398,6 +402,7 @@ def _project_tree_row(entry) -> dict:
     """Project a session listing entry to the minimal shape the sidebar renders (grouping fields +
     what ``SidebarSessionRow`` reads), minus the heavy columns."""
     s = entry.session
+    last_active = entry.last_active or s.started_at or 0
     return {
         "id": s.session_id, "_lineage_root_id": entry.lineage_root_id,
         "_lineage_ids": list(entry.lineage_ids) or None,
@@ -405,7 +410,10 @@ def _project_tree_row(entry) -> dict:
         **({"fork_after_row_id": s.fork_after_row_id} if s.fork_after_row_id is not None else {}),
         **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
-        "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
+        "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": last_active,
+        "last_completed_at": entry.last_completed_at,
+        # A row that is not active runs no turn: whatever clock a killed process left behind is not reported.
+        "turn_started_at": s.turn_started_at if _session_is_active(s.ended_at, last_active, time.time()) else None,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,

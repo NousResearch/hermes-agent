@@ -3154,6 +3154,8 @@ export interface ProjectTreeSession {
   continuation_kind?: string | null
   profile?: string | null
   is_running?: boolean | null
+  last_completed_at?: number | null
+  turn_started_at?: number | null
   [key: string]: unknown
 }
 export interface ProjectsProjectSessionsParams {

@@ -24,6 +24,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
     _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
+from persistence.sqlite.conversation._store.reply_clock import recompute
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
@@ -531,6 +532,9 @@ def _publish_compression_child_on_conn(holder: StoreHolder, conn, child: ChildPu
         # A live continuation under an idle-sweep archive re-activates the chat; after the
         # closure above the child is linked into the lineage walk (#117713).
         _unarchive_auto_archived_lineage(conn, child_id)
+    # After the handoff rows, the cloned tail and the parent's closure: the child continues the chain,
+    # so it starts from the newest reply the chain has finished (``reply_clock.py``).
+    recompute(conn, child_id)
 
 
 def _hold_publication_lease(conn, child: ChildPublication) -> None:

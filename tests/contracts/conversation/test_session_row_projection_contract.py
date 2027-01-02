@@ -83,7 +83,8 @@ def test_listing_rows_carry_the_listing_keys(backend, scope_a):
     [entry] = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10))
     row = entry.as_list_row()
     # CONTRACT: a listing read leaves the pin as its content hash; last_active, preview and unread follow the cells.
-    expected = {**_seeded_cells(record, tool_names=_sha(json.dumps(PIN))), "last_active": entry.last_active, "preview": "", "unread": False}
+    expected = {**_seeded_cells(record, tool_names=_sha(json.dumps(PIN))), "last_completed_at": None,
+                "last_active": entry.last_active, "preview": "", "unread": False}
     assert row == expected and list(row) == list(expected)
     [compact] = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10), compact_rows=True)
     compact_row = compact.as_list_row()
@@ -122,6 +123,100 @@ def test_projected_root_names_its_chain_last(backend, scope_a):
     assert (row["_lineage_root_id"], row["_lineage_ids"], row["continuation_kind"]) == ("proj-root", ["proj-root", "proj-tip"], "compression")
 
 
+def test_completion_uses_the_live_clock_across_compression(backend, scope_a):
+    store = backend.open(scope_a)
+    root, tip = SessionId("prior"), SessionId("tip")
+    t = 1_800_000_000.25
+    store.sessions.create(NewSession(session_id=root, source="cli"))
+    store.messages.append(root, NewMessage(role="assistant", content="done", timestamp=t))
+    store.messages.append(root, NewMessage(role="assistant", content="progress", timestamp=t + 2))
+    store.sessions.end(root, "compression")
+    store.sessions.create(NewSession(session_id=tip, source="cli", parent_session_id=root))
+    store.sessions.touch_activity(tip, at=t + 4, turn_started_at=t + 1)
+    [entry] = store.sessions.list_sessions(SessionQuery(), compact_rows=True)
+    assert entry.session.session_id == tip and entry.as_list_row()["last_completed_at"] == t
+    assert store.sessions.summary(tip).as_list_row()["last_completed_at"] == t
+    store.messages.append(tip, NewMessage(role="assistant", content="finished", timestamp=t + 5))
+    store.sessions.clear_activity_labels(tip)
+    [entry] = store.sessions.list_sessions(SessionQuery())
+    assert entry.as_list_row()["last_completed_at"] == t + 5
+    store.sessions.end(tip, "compression")
+    for name, origin, expected in (("branch", tip, None), ("continued", root, t + 5)):
+        sid = SessionId(name)
+        store.sessions.create(NewSession(session_id=sid, source="cli", parent_session_id=tip,
+                                         model_config={"_branched_from": origin}))
+        assert store.sessions.summary(sid).as_list_row()["last_completed_at"] == expected
+
+
+def test_completion_ignores_internal_and_interrupted_rows(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=SID, source="cli"))
+    for extra in (
+        {"display_kind": "internal_notification"}, {"display_metadata": {"interrupted": True}},
+        {"display_metadata": {"presentation": "notice"}}, {"content": "[CONTEXT SUMMARY]: old handoff"},
+        {"tool_call_id": "call"}, {"tool_name": "terminal"},
+    ):
+        store.messages.append(SID, NewMessage(**{"role": "assistant", "content": "work", **extra}))
+    assert store.sessions.summary(SID).as_list_row()["last_completed_at"] is None
+
+
+def test_completion_does_not_restore_a_rewound_compression_copy(backend, scope_a):
+    store = backend.open(scope_a)
+    root, child, sibling = SessionId("root"), SessionId("child"), SessionId("sibling")
+    t = 1_800_000_000.25
+    store.sessions.create(NewSession(root, "cli"))
+    store.messages.append(root, NewMessage("assistant", "keep", timestamp=t))
+    answer = NewMessage("assistant", "undo", timestamp=t + 1, message_uid="reply")
+    store.messages.append(root, answer)
+    store.sessions.end(root, "compression")
+    store.sessions.create(NewSession(child, "cli", parent_session_id=root))
+    copy = store.messages.append(child, answer)
+    assert store.sessions.summary(child).last_completed_at == t + 1
+    assert store.messages.deactivate_message(child, copy)
+    [entry] = store.sessions.list_sessions(SessionQuery(), compact_rows=True)
+    assert entry.session.session_id == child and entry.last_completed_at == t
+    store.sessions.create(NewSession(sibling, "cli", parent_session_id=root))
+    rows = store.sessions.summaries_by_ids([root, child, sibling], compact_rows=True)
+    assert {sid: row.last_completed_at for sid, row in rows.items()} == {root: t + 1, child: t, sibling: t + 1}
+    # An older writer copied the display key but minted a new uid in the child.
+    legacy = store.messages.append(sibling, NewMessage("assistant", "undo", timestamp=t + 1))
+    assert store.messages.deactivate_message(sibling, legacy)
+    assert store.sessions.summary(sibling).last_completed_at == t
+    store.messages.append(child, answer)
+    assert store.sessions.summary(child).last_completed_at == t + 1
+
+
+def test_completion_respects_in_place_rewind(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "cli"))
+    t = 1_800_000_000.25
+    store.messages.append(SID, NewMessage("assistant", "keep", timestamp=t))
+    answer = NewMessage("assistant", "undo", timestamp=t + 1, message_uid="reply")
+    store.messages.append(SID, answer)
+    [copy] = store.messages.compact(SID, [answer]).row_ids
+    assert store.sessions.summary(SID).last_completed_at == t + 1
+    assert store.messages.deactivate_message(SID, copy)
+    assert store.sessions.summary(SID).last_completed_at == t
+    [entry] = store.sessions.list_sessions(SessionQuery(), compact_rows=True)
+    assert entry.last_completed_at == t
+    store.messages.append(SID, answer)
+    assert store.sessions.summary(SID).last_completed_at == t + 1
+
+
+def test_completion_skips_exact_untyped_failure_notices_not_quotes(backend, scope_a):
+    from session_rules.results import FAILED_TURN_NOTICE, UNTYPED_FAILED_TURN_NOTICES
+
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "cli"))
+    t = 1_800_000_000.25
+    store.messages.append(SID, NewMessage("assistant", f"Quoting Hermes: {FAILED_TURN_NOTICE}", timestamp=t))
+    for i, notice in enumerate(UNTYPED_FAILED_TURN_NOTICES, start=1):
+        store.messages.append(SID, NewMessage("assistant", f" \n{notice}\t", timestamp=t + i))
+    assert store.sessions.summary(SID).last_completed_at == t
+    [entry] = store.sessions.list_sessions(SessionQuery(), compact_rows=True)
+    assert entry.as_list_row()["last_completed_at"] == t
+
+
 def test_cron_row_carries_the_job_keys(backend, scope_a):
     store = backend.open(scope_a)
     sid = SessionId("cron_pj_20260923_120000")
@@ -131,5 +226,11 @@ def test_cron_row_carries_the_job_keys(backend, scope_a):
     row = run.as_cron_row()
     # CONTRACT: the job-runs row has the execution id before last_active and the job id last, and no unread.
     expected = {**_cells(record, source="cron", created_source="cron"), "cron_execution_id": None,
-                "last_active": run.entry.last_active, "preview": "", "cron_job_id": "pj"}
+                "last_completed_at": None, "last_active": run.entry.last_active, "preview": "",
+                "cron_job_id": "pj"}
     assert row == expected and list(row) == list(expected)
+
+    reply = NewMessage(role="assistant", content="report ready", timestamp=record.started_at + 1)
+    store.messages.append(sid, reply)
+    [completed] = store.sessions.list_cron_job_runs("pj", SessionWindow(limit=5))
+    assert completed.entry.last_completed_at == reply.timestamp

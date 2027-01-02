@@ -9,6 +9,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
 import * as hermesApi from '@/hermes'
 import { en } from '@/i18n/en'
+import { $portalPinnedByActivity } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
@@ -22,6 +23,7 @@ import {
   setSidebarAgentsGrouped,
   setSidebarGrouping,
   setSidebarHideMessaging,
+  setSidebarOrdering,
   setSidebarSessionOrderIds,
   setSidebarSessionOrderManual
 } from '@/store/layout'
@@ -245,6 +247,8 @@ describe('ChatSidebar cold-start load failure', () => {
 })
 
 // #146510: see SidebarPinnedEmptyState.
+afterEach(() => $portalPinnedByActivity.set(false))
+
 describe('ChatSidebar pinned empty state under filters', () => {
   beforeEach(() => {
     $sessions.set(sessionRows)
@@ -259,6 +263,59 @@ describe('ChatSidebar pinned empty state under filters', () => {
     $pinnedSessionIds.set([])
     $sessions.set([])
     $sessionsLoading.set(true)
+  })
+
+  it('keeps tied Classic replies stable when the gateway reverses the list', () => {
+    setSidebarOrdering('updated')
+    setSidebarAgentsGrouped(false)
+    const rows = sessionRows.map(row => ({ ...row, last_completed_at: 2, message_count: 2 }))
+    $sessions.set(rows)
+    renderSidebar('/', 'chat')
+    const titles = () => screen.getAllByText(/^Tile (one|two)$/).map(el => el.textContent)
+    expect(titles()).toEqual(['Tile one', 'Tile two'])
+    act(() => $sessions.set([...rows].reverse()))
+    expect(titles()).toEqual(['Tile one', 'Tile two'])
+  })
+
+  it.each([true, false])('compares mixed epoch units in Classic (pinned: %s)', pinned => {
+    $portalPinnedByActivity.set(true)
+    setSidebarOrdering('updated')
+    setSidebarAgentsGrouped(false)
+    const [one, two] = sessionRows.map(row => ({ ...row, pinned, message_count: 2 }))
+    $pinnedSessionIds.set(pinned ? [two.id, one.id] : [])
+    $sessions.set([
+      { ...two, last_active: 1800000001000, last_completed_at: 1800000001000 },
+      { ...one, last_active: 1800000002, last_completed_at: 1800000002 }
+    ])
+    renderSidebar('/', 'chat')
+    expect(screen.getAllByText(/^Tile (one|two)$/).map(el => el.textContent)).toEqual([one.title, two.title])
+  })
+
+  it.each([true, false])('ignores a cold-start heartbeat in Classic (pinned: %s)', pinned => {
+    $portalPinnedByActivity.set(true)
+    setSidebarOrdering('updated')
+    setSidebarAgentsGrouped(false)
+    const [one, two] = sessionRows.map(row => ({ ...row, pinned, message_count: 2 }))
+    $pinnedSessionIds.set(pinned ? [one.id, two.id] : [])
+    $sessions.set([{ ...two, last_active: 4, last_completed_at: 1, is_running: true }, one])
+    renderSidebar('/', 'chat')
+    expect(screen.getAllByText(/^Tile (one|two)$/).map(el => el.textContent)).toEqual([one.title, two.title])
+  })
+
+  it.each([true, false])('holds live activity until completion in Classic (pinned: %s)', pinned => {
+    $portalPinnedByActivity.set(true)
+    setSidebarOrdering('updated')
+    setSidebarAgentsGrouped(false)
+    const [one, two] = sessionRows.map(row => ({ ...row, pinned, message_count: 2 }))
+    $pinnedSessionIds.set(pinned ? [one.id, two.id] : [])
+    $sessions.set([one, { ...two, last_active: 1 }])
+    renderSidebar('/', 'chat')
+    const titles = () => screen.getAllByText(/^Tile (one|two)$/).map(el => el.textContent)
+    expect(titles()).toEqual([one.title, two.title])
+    act(() => $sessions.set([{ ...two, is_running: true, last_active: 3 }, one]))
+    expect(titles()).toEqual([one.title, two.title])
+    act(() => $sessions.set([{ ...two, is_running: false, last_active: 4 }, one]))
+    expect(titles()).toEqual([two.title, one.title])
   })
 
   it('names the filter when it hides every pin', () => {
@@ -573,9 +630,26 @@ describe('ChatSidebar empty-profile sections', () => {
 
   afterEach(() => {
     cleanup()
+    $pinnedSessionIds.set([])
     $messagingSessions.set([])
     $sidebarMessagingOpenIds.set([])
     $sessions.set([])
+  })
+
+  it.each([true, false])('holds running messaging chats until completion (pinned: %s)', pinned => {
+    $portalPinnedByActivity.set(true)
+    setSidebarOrdering('updated')
+    const [one, two] = $messagingSessions.get().map(row => ({ ...row, pinned }))
+    $pinnedSessionIds.set(pinned ? [one.id, two.id] : [])
+    $sessions.set([makeSessionInfo({ id: 'desk', title: 'Desktop', profile: 'default' })])
+    $messagingSessions.set([one, two])
+    renderSidebar('/', 'chat')
+    const titles = () => screen.getAllByText(/^tg-(one|two)$/).map(el => el.textContent)
+    expect(titles()).toEqual([one.title, two.title])
+    act(() => $messagingSessions.set([{ ...two, is_running: true, last_active: 90 }, one]))
+    expect.soft(titles()).toEqual([one.title, two.title])
+    act(() => $messagingSessions.set([{ ...two, is_running: false, last_active: 120 }, one]))
+    expect(titles()).toEqual([two.title, one.title])
   })
 
   it('shows the messaging section for a profile with no normal sessions', () => {

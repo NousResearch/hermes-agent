@@ -611,7 +611,7 @@ class SessionWindow:
 class SessionListEntry:
     """One listing row: the row (a projected compression root carries its tip's surfaced fields), its first-user-turn ``preview`` (``""`` when none), ``unread``, ``last_active`` (``None`` when no stamp is trusted, as for :class:`SessionRecencyEntry`), and for a projected root ``lineage_root_id``, the chain ``lineage_ids`` and ``continuation_kind="compression"``. ``compact`` marks a ``compact_rows`` row, whose ``system_prompt``, ``system_prompt_hash`` and ``git_metadata_generation`` are not read.
 
-    ``as_list_row()`` emits the listing's row dict: the row's cells (a compact row without :data:`COMPACT_EXCLUDED_COLUMNS`), ``last_active``, the config markers, ``preview``, then for a projected root ``_lineage_root_id``, ``_lineage_ids`` and ``continuation_kind``, else a local lineage's ``_lineage_ids``, and ``unread`` last.
+    ``as_list_row()`` emits the listing's row dict: the row's cells (a compact row without :data:`COMPACT_EXCLUDED_COLUMNS`), ``last_completed_at``, ``last_active``, the config markers, ``preview``, then for a projected root ``_lineage_root_id``, ``_lineage_ids`` and ``continuation_kind``, else a local lineage's ``_lineage_ids``, and ``unread`` last.
     """
 
     session: SessionRecord
@@ -623,6 +623,8 @@ class SessionListEntry:
     continuation_kind: Optional[str] = None
     compact: bool = False
     first_branch_message: Optional[str] = None
+    # Latest visible terminal reply before any live turn; ``None`` when none is.
+    last_completed_at: Optional[float] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -636,9 +638,10 @@ class SessionListEntry:
         return row
 
     def _head_cells(self, *extra: tuple[str, JsonValue]) -> dict[str, JsonValue]:
-        """The cells, any ``extra`` cells, ``last_active``, the markers and ``preview``: the shape every listing read shares."""
+        """The cells, any ``extra`` cells, ``last_completed_at``, ``last_active``, the markers and ``preview``: the shape every listing read shares."""
         row = {
-            **self.session._row_cells(compact=self.compact), **dict(extra), "last_active": self.last_active,
+            **self.session._row_cells(compact=self.compact), **dict(extra),
+            "last_completed_at": self.last_completed_at, "last_active": self.last_active,
             **self.session._marker_cells(), "preview": self.preview,
         }
         if self.first_branch_message:

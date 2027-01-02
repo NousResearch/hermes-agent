@@ -49,6 +49,7 @@ from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_pa
 from session_rules.session_ids import new_session_id
 
 from .._authority import authority_state, session_runtime
+from ..conversation.sessions_listing import last_completed_at
 from .._lease_fence import _lease_rows, lease_guarded
 from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
@@ -692,10 +693,16 @@ class InMemoryMaintenance:
         rows = sorted(self._rows())
         digest = hashlib.blake2b(digest_size=16)
         for sid in rows:
-            values = _export_row(self._record(self._rows()[sid])).as_dict()
-            digest.update(repr(tuple(values[field] for field in SESSION_PROJECTION_FIELDS)).encode("utf-8", "backslashreplace"))
+            digest.update(repr(self._projection(sid, self._rows()[sid])).encode("utf-8", "backslashreplace"))
             digest.update(b"\0")
         return SESSION_PROJECTION_FIELDS, digest.digest()
+
+    def _projection(self, session_id: str, row: Mapping[str, Any]) -> tuple[Any, ...]:
+        """One row's ``SESSION_PROJECTION_FIELDS`` values: the reply clock is derived, never a stored column."""
+        record = self._record(row)
+        values = _export_row(record).as_dict()
+        values["last_completed_at"] = last_completed_at(self._backend, self._scope, record)
+        return tuple(values[field] for field in SESSION_PROJECTION_FIELDS)
 
     def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
         return None  # no list revision kept: callers use session_projection_digest
@@ -705,7 +712,7 @@ class InMemoryMaintenance:
             raise ValueError("max_rows and max_outside must be non-negative")
         # No list revision or change journal is kept, so ``revision`` and ``touched`` stay None.
         exported = {sid: _export_row(self._record(row)).as_dict() for sid, row in self._rows().items()}
-        values = {sid: tuple(row[field] for field in SESSION_PROJECTION_FIELDS) for sid, row in exported.items()}
+        values = {sid: self._projection(sid, row) for sid, row in self._rows().items()}
         if len(values) <= max_rows:
             return SessionChangeWindow(session_fingerprints(values.values(), SESSION_PROJECTION_FIELDS), {}, False)
 

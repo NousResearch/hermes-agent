@@ -261,7 +261,9 @@ def _carrier_live_view(holder, conn, session_id, message_id):
 
 def _import(holder, conn, session_id, payload, *, owner, memberships):
     from ..conversation._store.core import _IMPORT_MAX_SESSIONS
-    from ..housekeeping._portability import _attach_import_parents, _import_session_row, _validate_import_payload
+    from ..housekeeping._portability import (
+        _attach_import_parents, _import_session_row, _recompute_imported_clock, _validate_import_payload,
+    )
     rows = payload['sessions']
     if len(rows) > _IMPORT_MAX_SESSIONS:
         raise AuthorityRefusal('invalid_params')
@@ -296,6 +298,7 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
         or not bindings_agree(history_binding(conn, parent), history_binding(conn, sid), owner))]
     parents = [link for link in parents if link not in foreign]
     detached = _attach_import_parents(conn, parents) + len(foreign)
+    _recompute_imported_clock(conn, imported)  # a summary-only continuation inherits its chain's reply clock
     return set(imported), {'ok': True, 'imported': len(imported), 'skipped': len(skipped),
         'imported_ids': imported, 'skipped_ids': skipped, 'detached': detached, 'errors': []}
 

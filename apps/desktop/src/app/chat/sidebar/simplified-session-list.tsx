@@ -52,14 +52,31 @@ import { useListedChats } from '@/store/mark-all-read'
 import { $portalRunningChats } from '@/store/portal-running-chats'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import {
+  $activeSessionId,
+  $messages,
+  activityMs,
+  knownSessionOwner,
+  listedTurnRunning,
+  ownerLookupSessionRows,
+  replyActivity,
+  sessionMatchesStoredId,
+  sessionPinId
+} from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import {
+  $listedSessionStatusById,
+  $ownedSessionStatus,
+  $sessionDotStateById,
+  hasLiveTurn,
+  type SessionDotState
+} from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
+import { $runtimeStatus, $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { ownerUnreadId } from '@/store/session-unread'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
@@ -529,11 +546,37 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
+/** A listed turn speaks until this window has a status (including idle) for that owner. */
+function useRowStatus(row: SessionInfo, ambiguous: boolean, unread: boolean): SessionDotState {
+  const status = useStoresSelector(ambiguous ? [$ownedSessionStatus] : [$listedSessionStatusById], () => {
+    if (!ambiguous) {
+      return $listedSessionStatusById.get()[row.id]
+    }
+
+    const owner = sessionOwnerRouteFromRow(row)
+
+    return owner && $ownedSessionStatus.get()[ownerUnreadId(row.id, owner.profile, owner.connectionId)]
+  })
+
+  // 'unread' is only this window's answer when a local runtime holds the row: the backend's read watermark
+  // marks a turn another device ran unread too. Every other live state ('needs-input', 'stalled', 'delegating',
+  // 'background', 'working') is kept as it is, and 'draft' or no state at all never outvotes a running flag.
+  const localRuntime = useStoreSelector($runtimeStatus, states =>
+    Object.entries(states).some(([id, state]) => id === row.id || state?.storedSessionId === row.id)
+  )
+  const answersTheTurn = Boolean(status) && status !== 'draft' && (status !== 'unread' || localRuntime)
+  if (listedTurnRunning(row) && !answersTheTurn) {
+    return 'working'
+  }
+
+  return status && status !== 'idle' ? status : unread ? 'unread' : 'idle'
+}
+
 /** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
 function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute?: string; age: string; iso?: string } {
-  const timestamp = new Date((row.last_active || row.started_at) * 1000)
+  const timestamp = new Date(activityMs(replyActivity(row)))
 
-  if (Number.isNaN(timestamp.getTime())) {
+  if (!(timestamp.getTime() > 0)) {
     return { age: '' }
   }
 
@@ -875,8 +918,9 @@ function StoredSessionRow({
     : sessionTitle(row)
   // Search and project rows may not be in the loaded slices that feed the global dots.
   const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
-  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
-  const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
+  const ambiguous = props.ambiguousIds.has(row.id)
+  const dotState = useRowStatus(row, ambiguous, unread)
+  const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => ambiguous ? 0 : map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
   const { onTransitionStart, revealing, titleRef, titleStyle } = useTitleRevealMask()
@@ -907,7 +951,6 @@ function StoredSessionRow({
 
   // The Pinned section never lists an archived chat, so only its own flag tells it is pinned.
   const pinned = props.pinnedIds.has(sessionRowKey(row)) || Boolean(row.archived && row.pinned)
-  const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
   // and its menus stand down (see the twin guard below). A provisional new-chat row renders

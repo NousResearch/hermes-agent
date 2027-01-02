@@ -1,3 +1,4 @@
+import type { MessageStartPayload } from '@hermes/shared/gateway-events'
 import type { SessionInfo } from '@hermes/shared/gateway-types'
 
 import { storedClarifyRows } from '../app/clarifyTranscript.js'
@@ -70,6 +71,19 @@ const noticeRows = (row: TranscriptRow, text: string): Msg[] | null => {
 
   return [...(title ? [{ kind: 'event', role: 'system', text: title } as Msg] : []), { role: 'system', text }]
 }
+
+/** The rows for the card a turn's live `message.start` carries, drawn as the stored row is on resume; [] without
+ * one. The gateway sends `display_kind` there only for a turn a producer started, never for a typed prompt. */
+export const startNoticeRows = (start?: MessageStartPayload): Msg[] =>
+  start?.display_kind
+    ? (noticeRows(
+        {
+          display_kind: start.display_kind,
+          display_metadata: { display_text: start.display_text, presentation: 'notice' }
+        },
+        start.text ?? ''
+      ) ?? [])
+    : []
 
 /** A resumed user row's durable message row (backtrack browsing finds its prompt by it). */
 const storedRowId = (role: string, rowId: unknown): Pick<Msg, 'rowId'> =>

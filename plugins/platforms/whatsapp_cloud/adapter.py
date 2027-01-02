@@ -211,6 +211,9 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_CLOUD_GROUP_ALLOW_FROM",), _get_wsecret)
         self._group_allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(raw_groups))
         self._mention_patterns = self._compile_mention_patterns()
+        rr = extra.get("send_read_receipts")
+        self._send_read_receipts: bool = (
+            rr if isinstance(rr, bool) else rr is None or str(rr).strip().lower() in {"1", "true", "yes", "on"})
         # Webhook dedup state (in-memory, FIFO-evicted).
         self._seen_wamids: OrderedDict[str, bool] = OrderedDict()
         self._warned_no_ffmpeg: bool = False
@@ -411,9 +414,14 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     # ------------------------------------------------------------------ typing indicator + read receipts
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-        """Mark the latest inbound message read AND show a typing indicator. Meta couples
-        both into one POST; the indicator auto-dismisses on reply or after 25s. Best-effort:
-        every error is swallowed so the main reply path is never blocked."""
+        """Send the combined read-receipt + typing-indicator request for the latest
+        inbound message. No-op when read receipts are disabled. Meta couples both
+        into one POST; the indicator auto-dismisses on reply or after 25s.
+        Best-effort: every error is swallowed so the main reply path is never blocked."""
+        if not self._send_read_receipts:
+            # Meta exposes the typing indicator only as part of the mark-as-read
+            # request, so opting out of read receipts also disables the indicator.
+            return
         wamid = self._last_inbound_wamid_by_chat.get(chat_id)
         if self._http_client is None or not wamid:
             return  # not connected, or no inbound yet for this chat (cache cleared on restart)

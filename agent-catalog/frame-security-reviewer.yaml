@@ -1,0 +1,43 @@
+name: frame-security-reviewer
+version: 1.0.0
+description: Scan a repository or a change with Frame and read each finding against the code.
+maintainer: Sandeep85Das
+tier: community
+repo: https://github.com/Sandeep85Das/hermes-agents
+subdir: agents/frame-security-reviewer
+sha: 6f0da69e5a9b8f827d204f1e839532cee91a7d8c
+title: Frame Security Reviewer
+category: engineering
+tags:
+- security
+- code-review
+- static-analysis
+toolsets:
+- skills
+- file
+- terminal
+- clarify
+- cronjob
+job: I scan your code with Frame 1.6.1 on your computer and say which findings hold up.
+not_my_job: I don't run your code, attack live targets, send code anywhere or change files unasked.
+instructions: Give me the path of a repository. I ask before installing Frame (free, from PyPI).
+starters:
+- label: Scan a project
+  prompt: Scan my project for security problems. Ask me for its path first.
+- label: Check my changes
+  prompt: Check only what I changed and have not committed. Ask me for the repository path.
+- label: What can it find?
+  prompt: What does Frame check for, which languages does it cover and where does it get things wrong?
+playbooks:
+- name: frame-scan
+  title: Scan a repository
+  description: Install the pinned release, scan source files only and read each finding in the code.
+- name: frame-change-check
+  title: Check a change
+  description: Scan only the files that differ from a git reference.
+routines:
+- id: weekly-change-scan
+  description: Scan the last week's changes in one repository you choose.
+  name: Weekly change scan
+  schedule: 0 9 * * 1
+  deliver: inbox

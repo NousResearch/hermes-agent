@@ -43,6 +43,73 @@ it('tags Japanese prose independently of UI language, but does not guess from Ha
   expect(host.firstElementChild?.closest('[lang]')?.getAttribute('lang')).toBe('ja')
 })
 
+it('preserves multiline inline code as one code span without hard line breaks', async () => {
+  for (const content of ['中文 `alpha\nbeta`', '中文 `かな\nカナ`']) {
+    await act(async () => root.render(<Markdown content={content} streaming />))
+    expect(host.querySelectorAll('code'), content).toHaveLength(1)
+    expect(host.querySelectorAll('br'), content).toHaveLength(0)
+    expect(host.querySelector('code')?.textContent).toBe(content.slice(content.indexOf('`') + 1, -1))
+    expect(host.querySelectorAll('[lang]'), content).toHaveLength(0)
+    expect(host.querySelectorAll('[aria-hidden]')).toHaveLength(1)
+  }
+})
+
+it('preserves a multiline link label as one accessible link', async () => {
+  await act(async () => root.render(<Markdown content={'中文 [alpha\nbeta](https://example.com)'} />))
+  expect(host.querySelectorAll('a')).toHaveLength(1)
+  expect(host.querySelector('a')?.textContent).toBe('alpha\nbeta')
+  expect(host.querySelector('a')?.getAttribute('href')).toBe('https://example.com')
+  expect(host.querySelector('a')?.getAttribute('target')).toBe('_blank')
+  expect(host.querySelector('a')?.getAttribute('rel')).toBe('noreferrer')
+  expect(host.querySelectorAll('br')).toHaveLength(0)
+  expect(host.querySelectorAll('[lang]')).toHaveLength(0)
+})
+
+it('uses prose rather than embedded URLs as the Japanese signal in formatted text', async () => {
+  for (const content of [
+    '**中文 https://example.com/かな**',
+    '*中文 https://example.com/かな*',
+    '# **中文 https://example.com/かな**',
+    '- *中文 https://example.com/かな*',
+    '1. **中文 mailto:かな@example.com**',
+    '[中文 https://example.com/かな](https://example.com)',
+    '**中文 HTTPS://example.com/かな**'
+  ]) {
+    await act(async () => root.render(<Markdown content={content} />))
+    expect(host.querySelectorAll('[lang]'), content).toHaveLength(0)
+  }
+  for (const content of [
+    '**https://example.com/かな 日本語です**',
+    '*mailto:かな@example.com 日本語です*',
+    '[https://example.com/かな 日本語です](https://example.com)'
+  ]) {
+    await act(async () => root.render(<Markdown content={content} />))
+    expect(host.querySelector('p')?.getAttribute('lang'), content).toBe('ja')
+  }
+})
+
+it('preserves inherited language for Han-only lines in a mixed paragraph', async () => {
+  for (const lang of ['en', 'zh-CN', 'zh-Hant', 'ja']) {
+    document.documentElement.lang = lang
+    for (const content of ['中文直骨次令\n日本語です', '**中文直骨次令\n日本語です**', '*中文直骨次令\n日本語です*']) {
+      await act(async () => root.render(<Markdown content={content} streaming />))
+      expect(host.querySelectorAll('p')).toHaveLength(1)
+      expect(host.querySelector('p')?.hasAttribute('lang')).toBe(false)
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+      const languages = new Map<string, string | undefined>()
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        languages.set(node.textContent ?? '', node.parentElement?.closest('[lang]')?.getAttribute('lang') ?? undefined)
+      }
+      expect(languages.get('中文直骨次令'), content).toBe(lang)
+      expect(languages.get('日本語です'), content).toBe('ja')
+      expect(host.querySelectorAll('br')).toHaveLength(1)
+      expect(host.querySelectorAll('[aria-hidden]')).toHaveLength(1)
+      expect(host.textContent).toBe('中文直骨次令日本語です')
+    }
+  }
+})
+
 it('keeps Han-only blocks and list items in their inherited language within mixed messages', async () => {
   for (const lang of ['en', 'zh-CN', 'zh-Hant', 'ja']) {
     document.documentElement.lang = lang

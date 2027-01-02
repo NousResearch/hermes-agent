@@ -21,8 +21,12 @@ from typing import Optional
 # and a failed exit here spends the card's failure budget and lets the owner end the turn. Asking
 # again is safe: ``kanban.run`` is idempotent per attempt and ``prompt.receipt`` is a read.
 # ``OWNER_WAIT_S`` is the longest the owner may stay silent between answers before the worker
-# gives up (the first ``kanban.run`` answer has its own wait, ``admission_answer_budget``).
-OWNER_WAIT_S = 180.0
+# gives up. The first ``kanban.run`` answer has its own wait, ``admission_answer_budget``.
+# It must outlast an owner restart, not just a stalled loop: measured on a self-hosted instance,
+# 53 dispatcher exits named an owner silent for 183-439 s while the gateway's unclean exits had a
+# median 206 s from last heartbeat to restart (11 of 27 over 300 s). Still under the 900 s
+# ``DEFAULT_CLAIM_TTL_SECONDS``: past that the lease itself is gone and the card is reclaimed.
+OWNER_WAIT_S = 600.0
 # Past the board lock wait: the owner's session setup and receipt before and after the write.
 ADMISSION_ANSWER_MARGIN_S = 60.0
 

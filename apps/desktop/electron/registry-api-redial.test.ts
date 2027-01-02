@@ -3,6 +3,8 @@ import { expect, test, vi } from 'vitest'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import { withCloudSignInSentinel } from './cloud-auth-errors'
+import { apiRequestRegistryConnectionId, pathForRegistryBackendRequest } from './connection-config'
+import { tagRegistrySessionResponse } from './profile-session-routing'
 import { sendRegistryApiRequest } from './registry-api-redial'
 import { sshTransferSource } from './transfer-destination'
 
@@ -105,6 +107,41 @@ test('a remote registry request is sent once and never forgets a local descripto
   expect(forget).not.toHaveBeenCalled()
   expect(ensure).toHaveBeenCalledTimes(1)
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test.each([200, 404])('keeps a by-id read on the saved SSH connection (HTTP %s)', async status => {
+  const request = { connectionId: 'fixture-ssh', path: '/api/sessions/saved', profile: 'default' }
+  const pinned = apiRequestRegistryConnectionId(request)
+  expect(pinned).toBe('fixture-ssh')
+  const secondary = { baseUrl: 'http://127.0.0.1:1', mode: 'remote', sharedRemote: true }
+  const ensure = vi.fn(async () => secondary)
+  const forget = vi.fn()
+  const fetch = vi.fn(async (_connection: typeof secondary, _path: string) => {
+    if (status === 404) {
+      throw Object.assign(new Error('404 session not found'), { statusCode: 404 })
+    }
+    return { connection_id: 'incoming-value', id: 'saved', profile: 'default' }
+  })
+  const result = sendRegistryApiRequest({
+    ensure,
+    fetch,
+    forget,
+    pathFor: connection => pathForRegistryBackendRequest(request.path, request.profile, connection, 'GET')
+  })
+
+  if (status === 404) {
+    await expect(result).rejects.toThrow('404 session not found')
+  } else {
+    const { requestPath, response } = await result
+    expect(tagRegistrySessionResponse(requestPath, response, pinned!)).toEqual({
+      connection_id: 'fixture-ssh',
+      id: 'saved',
+      profile: 'default'
+    })
+  }
+  expect(fetch.mock.calls).toEqual([[secondary, '/api/sessions/saved?profile=default']])
+  expect(ensure).toHaveBeenCalledTimes(1)
+  expect(forget).not.toHaveBeenCalled()
 })
 
 test('the redial forgets exactly the descriptor that failed', async () => {

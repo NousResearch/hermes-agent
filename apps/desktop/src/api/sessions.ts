@@ -33,6 +33,7 @@ import {
   getApiRequestConnection,
   getApiRequestProfile,
   hermesApi,
+  hermesApiFresh,
   type ProfileScope,
   profileScoped,
   sessionMutationOwnerPin,
@@ -741,14 +742,14 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export async function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export async function getSession(id: string, profile?: ProfileScope, { fresh = false } = {}): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
-  const row = await hermesApi<SessionInfo>({
+  const row = await (fresh ? hermesApiFresh : hermesApi)<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
   }).catch(error => {

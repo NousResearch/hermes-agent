@@ -1729,6 +1729,37 @@ describe('sealOpenToolParts', () => {
     expect(newQuestion).toBeDefined()
   })
 
+  // An MCP approval has no provider tool call, so its row is made for one request and carries that
+  // request's id. Nothing completes it, so it stays result-less above every later approval.
+  it.each([
+    { sealed: true, second: 'Approve?', state: 'sealed, same wording' },
+    { sealed: false, second: 'Approve?', state: 'open, same wording' },
+    { sealed: false, second: 'Approve something else?', state: 'open, other wording' }
+  ])('a new approval gets its own row at the bottom, not an earlier approval row ($state)', ({ sealed, second }) => {
+    const ask = (requestId: string, question: string) => ({
+      args: { questions: [{ choices: ['Decline', 'Approve'], question }] },
+      tool_id: requestId
+    })
+
+    const user = (id: string) => ({ id, role: 'user', parts: [{ type: 'text', text: id }] }) as ChatMessage
+    const reply = (id: string) => assistantWithParts([{ type: 'text', text: id } as ChatMessagePart], { id })
+
+    const first = restorePendingClarifyToolCall([user('u1'), reply('a1')], ask('req-1', 'Approve?'), 1).messages
+    const earlier = sealed ? sealOpenToolParts(first.map(message => ({ ...message, pending: false }))) : first
+    const restored = restorePendingClarifyToolCall([...earlier, user('u2'), reply('a2')], ask('req-2', second), 2)
+
+    expect(restored.streamId).toBe('a2')
+    expect(restored.messages.at(-1)?.parts.at(-1)).toMatchObject({ clarifyRequestId: 'req-2', toolCallId: 'req-2' })
+    expect(restored.messages[1].parts.at(-1)).toMatchObject({ clarifyRequestId: 'req-1', toolCallId: 'req-1' })
+
+    // A reconnect delivers the same request again: same row, no second card.
+    const again = restorePendingClarifyToolCall(restored.messages, ask('req-2', second), 3)
+    expect(again.messages.flatMap(message => message.parts)).toHaveLength(
+      restored.messages.flatMap(message => message.parts).length
+    )
+    expect(again.streamId).toBe('a2')
+  })
+
   it('a sealed clarify is still re-armed when the resume request genuinely correlates to it', () => {
     const stopped = sealOpenToolParts([
       assistantWithParts(

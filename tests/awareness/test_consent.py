@@ -1,6 +1,7 @@
 """Turning watching on and off: one job, the stored id, and who may do it."""
 
 import threading
+from contextlib import closing
 
 import pytest
 
@@ -8,6 +9,7 @@ from awareness import consent, store
 from awareness.status import status
 from cron import jobs
 from hermes_cli.config import load_config_readonly, save_config
+from hermes_constants import get_hermes_home
 from tools.connectors.gateway.errors import GatewayAuthError
 
 
@@ -99,6 +101,22 @@ def test_removing_an_mcp_server_stops_watching_it(apps, fire, monkeypatch):
     assert store.known_accounts() == {"mcp:mail"}
     fire()
     assert store.known_accounts() == set() and _jobs() == []
+
+
+def test_turning_off_leaves_no_mail_text_in_the_files(apps, verdicts, fire):
+    def text_left():
+        folder = get_hermes_home() / "cron"
+        return [name for name in ("awareness.db", "awareness.db-wal")
+                if (folder / name).exists() and b"Quarterly numbers" in (folder / name).read_bytes()]
+
+    consent.set_watching("mcp:mail", True)
+    fire()
+    with closing(store._open()):  # another process has the file open, so its write-ahead log stays
+        apps.add("Quarterly numbers", messageText="Quarterly numbers " * 80)
+        fire.start()
+        assert text_left()
+        consent.set_watching("mcp:mail", False)
+        assert text_left() == []
 
 
 def test_a_named_profile_cannot_watch(apps, tmp_path, monkeypatch):

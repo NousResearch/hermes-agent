@@ -12,12 +12,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from cron import executions
 from cron.jobs import _ensure_cron_dir
-from hermes_cli.sqlite_util import open_db, transaction
+from hermes_cli.sqlite_util import open_db, transaction, write_txn
 from hermes_constants import get_hermes_home
 
 KEEP_SECONDS = 7 * 86400
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS runs (
 
 def _create(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
+    conn.execute("PRAGMA secure_delete=ON")
 
 
 def _open() -> sqlite3.Connection:
@@ -51,6 +52,16 @@ def _open() -> sqlite3.Connection:
 def _write() -> Iterator[sqlite3.Connection]:
     with transaction(_open(), immediate=True) as conn:
         yield conn
+
+
+@contextmanager
+def _erase() -> Iterator[sqlite3.Connection]:
+    """A write that removes text of the user's mail: afterwards it is in neither the file (``secure_delete``) nor the
+    write-ahead log, which stays while another process has the file open."""
+    with closing(_open()) as conn:
+        with write_txn(conn):
+            yield conn
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
 
 def _rows(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -126,7 +137,7 @@ def count(state: str) -> int:
 
 def set_verdicts(verdicts: Iterable[tuple[Mapping[str, Any], str, str]]) -> None:
     """``(item, state, reason)`` for each sorted item; an ignored one keeps no text."""
-    with _write() as conn:
+    with _erase() as conn:
         conn.executemany("UPDATE items SET state=?, reason=?, summary=CASE ? WHEN 'done' THEN '{}' ELSE summary END"
                          " WHERE account=? AND item_id=? AND state='new'",
                          [(state, reason, state, item["account"], item["item_id"]) for item, state, reason in verdicts])
@@ -154,7 +165,7 @@ def settle_runs() -> None:
         status = ledger["status"] if ledger else "unknown"
         if status in ("claimed", "running"):
             continue
-        with _write() as conn:
+        with _erase() as conn:
             ok = status == "completed"
             conn.execute("UPDATE runs SET state=? WHERE id=?", ("ok" if ok else "failed", run["id"]))
             if ok:
@@ -179,13 +190,13 @@ def prune() -> None:
     """Drop what is a week old. An item counts from its account's last good read, not from today: an app may list
     it again after Hermes was off for long, and only its row says it was told."""
     before = time.time() - KEEP_SECONDS
-    with _write() as conn:
+    with _erase() as conn:
         conn.execute("DELETE FROM items WHERE state='done' AND seen_at <"
                      " (SELECT last_ok_at FROM accounts WHERE accounts.account = items.account) - ?", (KEEP_SECONDS,))
         conn.execute("DELETE FROM runs WHERE state != 'open' AND at < ?", (before,))
 
 
 def forget(account: str) -> None:
-    with _write() as conn:
+    with _erase() as conn:
         conn.execute("DELETE FROM items WHERE account=?", (account,))
         conn.execute("DELETE FROM accounts WHERE account=?", (account,))

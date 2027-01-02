@@ -3077,14 +3077,14 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
                             python=python_path, home=hermes_home)
     cleanup = installation_command(project_root, module="gateway.cgroup_cleanup",
                               python=python_path, home=hermes_home)
-    stop_mark = installation_command(project_root, module="gateway.systemd_stop_mark",
+    stop_mark = installation_command(project_root, module="hermes_systemd_planned_stop",
                                 python=python_path, home=hermes_home)
     from hermes_cli.gateway_bundled_env import systemd_bundled_env_block
     bundled_env_block = systemd_bundled_env_block(get_systemd_unit_path(system=system))  # #85357
     return render_systemd_unit(UnitText(
         SERVICE_DESCRIPTION, identity, watchdog_seconds, _systemd_command(start), working_dir, extra_env, sane_path,
         hermes_home, bundled_env_block, GATEWAY_SERVICE_RESTART_EXIT_CODE, GATEWAY_FATAL_CONFIG_EXIT_CODE,
-        _systemd_command(stop_mark), _systemd_command(cleanup), restart_timeout))
+        _systemd_command(stop_mark) + " $MAINPID", _systemd_command(cleanup), restart_timeout))
 
 
 def _normalize_service_definition(text: str) -> str:

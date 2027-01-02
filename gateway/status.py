@@ -1913,8 +1913,8 @@ def planned_stop_marker_targets_self(*, restart: bool = False) -> bool:
     asks for a restart, the CLI's stop + start). Never unlinks a matching marker (the shutdown handler
     does the authoritative consume); malformed/expired ones are still cleaned up; others are left alone."""
     parsed = _read_live_pid_marker(_get_planned_stop_marker_path(), _PLANNED_STOP_MARKER_TTL_S)
-    wanted = not restart or parsed is not None and parsed[0].get("restart") is True
-    return parsed is not None and wanted and _pid_marker_names_self(parsed[1], parsed[2])
+    return bool(parsed and parsed[0].get("trigger_watcher") is not False and (not restart or
+                parsed[0].get("restart") is True) and _pid_marker_names_self(parsed[1], parsed[2]))
 
 
 def get_running_pid(

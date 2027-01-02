@@ -14,10 +14,18 @@ vi.mock('@/hermes', () => ({
   setSessionUnreadRemote: (id: string, unread: boolean, profile?: Owner) => patch(id, unread, profile)
 }))
 
+import { setApiRequestConnection } from '@/api/client'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { $messagingSessions, $sessions } from '@/store/session'
 
-import { $listedRows, $unreadWriteGuard, clearUnreadOnOpen, confirmUnreadWrites, markSessionUnread } from './session-unread-remote'
+import {
+  $listedRows,
+  $unreadWriteGuard,
+  clearUnreadOnOpen,
+  confirmUnreadWrites,
+  guardedUnread,
+  markSessionUnread
+} from './session-unread-remote'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -67,6 +75,55 @@ describe('markSessionUnread', () => {
     expect($sessions.get()[0].unread).toBe(false)
     expect((await Promise.allSettled([first, second])).map(r => r.status)).toEqual(['rejected', 'rejected'])
     expect($sessions.get()[0].unread).toBe(false)
+  })
+
+  it('shows a read mark another window saved, without saving it again', async () => {
+    $sessions.set([row('a', { profile: 'work', unread: true }), row('b', { profile: 'home', unread: true })])
+    const peer = new BroadcastChannel('hermes:peer-windows')
+
+    peer.postMessage({ connectionId: null, id: 'b', kind: 'read', profile: 'work', unread: false })
+    peer.postMessage({ connectionId: null, id: 'a', kind: 'read', profile: 'work', unread: false })
+
+    await vi.waitFor(() => expect($sessions.get().find(s => s.id === 'a')?.unread).toBe(false))
+    // The same id on another agent is another chat.
+    expect($sessions.get().find(s => s.id === 'b')?.unread).toBe(true)
+    expect(patch).not.toHaveBeenCalled()
+    peer.close()
+  })
+
+  it('shows a reply that landed after the read mark of another window', async () => {
+    $sessions.set([row('a', { profile: 'work', unread: true })])
+    const before = nextDeltaFenceTick()
+    const peer = new BroadcastChannel('hermes:peer-windows')
+    peer.postMessage({ connectionId: null, id: 'a', kind: 'read', profile: 'work', unread: false })
+    await vi.waitFor(() => expect($sessions.get()[0].unread).toBe(false))
+
+    const shown = (startedAt: number) => {
+      const page = [row('a', { message_count: 3, profile: 'work', unread: true })]
+      confirmUnreadWrites(page, startedAt)
+
+      return guardedUnread(page[0], $unreadWriteGuard.get().get('a'))
+    }
+
+    expect(shown(before)).toBe(false)
+    expect(shown(nextDeltaFenceTick())).toBe(true)
+    peer.close()
+  })
+
+  it('tells the other windows the machine the chat was on when the save started', async () => {
+    setApiRequestConnection('machine-a')
+    $sessions.set([row('a', { unread: true })])
+    const heard = vi.fn()
+    const peer = new BroadcastChannel('hermes:peer-windows')
+    peer.addEventListener('message', ({ data }) => heard(data))
+
+    const saved = markSessionUnread('a', false)
+    setApiRequestConnection('machine-b')
+    await saved
+
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'machine-a', id: 'a' })))
+    setApiRequestConnection(null)
+    peer.close()
   })
 
   it('no-ops for a runtime-only session with no persisted row', async () => {

@@ -815,6 +815,18 @@ describe('active transcript refresh', () => {
     await waitFor(() => expect(refreshProjectTree).toHaveBeenCalled())
   })
 
+  it('refreshes projects when another window changed one on this agent, and only then', async () => {
+    renderSync(vi.fn(async () => undefined))
+    const peer = new BroadcastChannel('hermes:peer-windows')
+
+    peer.postMessage({ connectionId: 'local', kind: 'projects', profile: 'research' })
+    peer.postMessage({ connectionId: 'local', kind: 'projects', profile: 'default' })
+
+    await waitFor(() => expect(refreshProjects).toHaveBeenCalled())
+    expect(refreshProjects).toHaveBeenCalledTimes(1)
+    peer.close()
+  })
+
   it('does not refresh projects on a bare sessions.changed tick', async () => {
     // The two stores are independent: a sessions.changed refresh pulls the tree
     // (grouping of the same rows) but must not also fire a projects.list read.

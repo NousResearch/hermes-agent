@@ -247,6 +247,23 @@ describe('useLiveWorkRoster', () => {
     expect($sessionDotStateById.get().job).not.toBe('background')
   })
 
+  it('tells the other windows that work ended after this window lost the focus', async () => {
+    withRows({ job: 'default' })
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    reconcileBackgroundProcesses('job', [{ command: 'sleep', session_id: 'p1', status: 'running' }])
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    window.dispatchEvent(new Event('blur'))
+    const heard = vi.fn()
+    const peer = new BroadcastChannel('hermes:peer-windows')
+    peer.addEventListener('message', ({ data }) => heard(data))
+    reconcileBackgroundProcesses('job', [{ command: 'sleep', exit_code: 0, session_id: 'p1', status: 'exited' }])
+
+    await vi.waitFor(() => expect(heard).toHaveBeenLastCalledWith({ ids: ['job'], kind: 'live-work' }))
+    expect($sessionDotStateById.get().job).not.toBe('background')
+    peer.close()
+  })
+
   it('a retained read never relights a process the event feed has since seen finish', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     withRows({ job: 'default' })

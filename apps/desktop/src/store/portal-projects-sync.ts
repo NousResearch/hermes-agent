@@ -29,6 +29,7 @@ import {
 } from '@/store/gateway'
 import { backgroundReadProfile } from '@/store/gateway-ssh-home'
 import { notifyError } from '@/store/notifications'
+import { tellPeers } from '@/store/peer-windows'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
@@ -215,7 +216,10 @@ function isActiveOwner(owner: AgentSidebarOwner): boolean {
   return (owner.connectionId ?? null) === (activeConn ?? null) && ownerProfile === activeProfile
 }
 
+/** After a project write landed: the other windows, and this one's stores when it is on that agent. */
 function refreshActiveProjectStores(owner: AgentSidebarOwner): void {
+  tellPeers({ connectionId: owner.connectionId ?? activeGatewayConnectionId(), kind: 'projects', profile: owner.profile })
+
   if (!isActiveOwner(owner)) {
     return
   }
@@ -275,6 +279,8 @@ function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly s
   for (const affected of portalOwnersOnConnection(owner, agents)) {
     if (agentSidebarKey(affected) === agentSidebarKey(owner)) {
       refreshActiveProjectStores(owner)
+    } else {
+      tellPeers({ connectionId: affected.connectionId, kind: 'projects', profile: affected.profile })
     }
 
     void syncPortalAgentProjects(affected)
@@ -1169,6 +1175,12 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   inFlightSync.set(key, { epoch: syncEpoch, promise: job })
 
   return job
+}
+
+/** After a change notice: a pull already running may have read before the change, so let it finish and pull again. */
+export async function syncChangedPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
+  await inFlightSync.get(agentSidebarKey(owner))?.promise.catch(() => undefined)
+  await syncPortalAgentProjects(owner)
 }
 
 export interface CreateSyncedProjectOptions {

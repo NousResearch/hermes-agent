@@ -64,6 +64,7 @@ import {
   moveSessionToPortalProjectSynced,
   restorePortalSessionMembershipSynced,
   setPortalProjectAppearanceSynced,
+  syncChangedPortalAgentProjects,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
@@ -325,6 +326,23 @@ describe('portal-projects store', () => {
     })
     await syncPortalAgentProjects(owner)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects.map(p => p.id)).toEqual(['p_notes'])
+  })
+
+  it('reads again when a project changes while an older read is still running', async () => {
+    const older = Promise.withResolvers<unknown>()
+    const list = (name: string) => ({ projects: [{ created_at: 1, folders: [], id: 'p_trip', name, primary_path: null }] })
+    let reads = 0
+    requestGatewayForAgent.mockImplementation((_conn, _profile, method) =>
+      method !== 'projects.list' ? Promise.resolve({ projects: [] }) : ++reads === 1 ? older.promise : Promise.resolve(list('Summer trip'))
+    )
+
+    void syncPortalAgentProjects(owner)
+    const changed = [syncChangedPortalAgentProjects(owner), syncChangedPortalAgentProjects(owner)]
+    older.resolve(list('Trip'))
+    await Promise.all(changed)
+
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects.map(p => p.name)).toEqual(['Summer trip'])
+    expect(reads).toBe(2)
   })
 
   it('HADESK-230: syncs authoritative projects.tree counts per owner without touching unscoped $projectTree', async () => {

@@ -184,8 +184,9 @@ def _inspect(identifier: str, catalog_name: Optional[str], revision: Optional[st
     warnings = ["This URL uses an insecure or local scheme. Prefer https:// or git@ for production installs."] \
         if insecure else []
     try:
-        from hermes_cli.plugins_cmd_catalog import raise_if_removed
+        from hermes_cli.plugins_cmd_catalog import raise_if_origin_refused, raise_if_removed
         raise_if_removed(identifier, git_url, *names)
+        raise_if_origin_refused(git_url, subdir, catalog_pin=bool(catalog_name))
         with tempfile.TemporaryDirectory(prefix="hermes-plugin-inspect-") as tmp:
             clone = Path(tmp) / "plugin"
             sha = pc._clone_plugin_repo(clone, git_url, revision, subdir)

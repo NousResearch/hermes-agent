@@ -83,8 +83,9 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple[str, 
         git_url, subdir = pc._resolve_git_url(identifier)
     except ValueError as exc:
         raise pc.PluginOperationError(str(exc)) from exc
-    from hermes_cli.plugins_cmd_catalog import raise_if_removed
+    from hermes_cli.plugins_cmd_catalog import raise_if_origin_refused, raise_if_removed
     raise_if_removed(identifier, git_url, *((catalog_name,) if catalog_name else ()))
+    raise_if_origin_refused(git_url, subdir, catalog_pin=bool(catalog_name))
     return git_url, subdir, revision
 
 

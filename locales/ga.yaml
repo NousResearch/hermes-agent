@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ Brainseáilte go **{title}** i snáithe nua ({count} teachtaireacht cóipeáilte)\nSnáithe: {thread}\nBunleagan: `{parent}` — fanann an comhrá seo air\nBrainse: `{new}`\nÚsáid `/branch --here` le brainseáil sa chomhrá seo."
     branched_thread_many: "⑂ Brainseáilte go **{title}** i snáithe nua ({count} teachtaireacht cóipeáilte)\nSnáithe: {thread}\nBunleagan: `{parent}` — fanann an comhrá seo air\nBrainse: `{new}`\nÚsáid `/branch --here` le brainseáil sa chomhrá seo."
     thread_fallback: "Níorbh fhéidir snáithe a chruthú anseo, mar sin ghlac an brainse ionad sheisiún an chomhrá seo."
+    stayed: "⑂ Cóipeáladh an comhrá seo go **{title}**. Tá tú fós sa bhunchomhrá.\nOscail an chóip: `/resume {new}`"
   commands:
     usage: "Úsáid: `/help [page]`"
     skill_header: "⚡ **Orduithe Scileanna**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ Brainseáladh seisiún \"{title}\" ({count} teachtaireacht úsáideora)"
       original_session: "Seisiún bunaidh: {session_id}"
       branch_session: "Seisiún brainse: {session_id}"
+      stayed: "Tá tú fós sa bhunchomhrá. Oscail an chóip: /resume {session_id}"
     worktree:
       active: "Worktree gníomhach: {path}"
       branch: "Brainse: {branch}"

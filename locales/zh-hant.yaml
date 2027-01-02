@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ 已在新討論串中分支到 **{title}**（已複製 {count} 則訊息）\n討論串：{thread}\n原始：`{parent}` — 本聊天保持在原會話\n分支：`{new}`\n使用 `/branch --here` 可在本聊天中分支。"
     branched_thread_many: "⑂ 已在新討論串中分支到 **{title}**（已複製 {count} 則訊息）\n討論串：{thread}\n原始：`{parent}` — 本聊天保持在原會話\n分支：`{new}`\n使用 `/branch --here` 可在本聊天中分支。"
     thread_fallback: "此處無法建立討論串，因此分支取代了本聊天的會話。"
+    stayed: "⑂ 已將此聊天複製到 **{title}**。 你仍在原會話中。\n開啟副本: `/resume {new}`"
   commands:
     usage: "用法：`/help [page]`"
     skill_header: "⚡ **技能指令**："
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ 已分支工作階段「{title}」（{count} 則使用者訊息）"
       original_session: "原始工作階段：{session_id}"
       branch_session: "分支工作階段：{session_id}"
+      stayed: "你仍在原會話中。 開啟副本: /resume {session_id}"
     worktree:
       active: "使用中的工作樹：{path}"
       branch: "分支：{branch}"

@@ -30,7 +30,7 @@ from gateway.session_transcript import TranscriptReadError
 from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
-    BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
+    BRANCH_STAY_FLAG, BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
 )
 from gateway.slash_commands_status import history_unreadable
 
@@ -1521,11 +1521,12 @@ class GatewaySessionCommandsMixin:
     # ----------------------------------------------------------------------- /branch
 
     async def _handle_branch_command(self, event: MessageEvent) -> str:
-        """Handle /branch [--here] [name] — fork the current session into an independent copy.
+        """Handle /branch [--here|--stay] [name] — fork the current session into an independent copy.
 
         Thread-capable platforms (Discord/Telegram/Slack/Matrix) open a NEW sibling thread bound
         to the clone and leave this chat on the original session; ``--here`` (and every platform
-        without threads) switches the current chat onto the clone instead (#66023).
+        without threads) switches the current chat onto the clone instead (#66023). ``--stay`` moves
+        nothing on any platform: the clone waits for ``/resume``.
         """
         import json as _json
         import uuid as _uuid
@@ -1545,14 +1546,14 @@ class GatewaySessionCommandsMixin:
         if not history:
             return t("gateway.branch.no_conversation")
         new_session_id = f"{_dt.now().strftime('%Y%m%d_%H%M%S')}_{_uuid.uuid4().hex[:6]}"
-        stay_here, branch_title = parse_branch_args(event.get_command_args())
+        flag, branch_title = parse_branch_args(event.get_command_args())
         if not branch_title:
             current_title = await store.aio.sessions.get_title(current_entry.session_id)
             branch_title = await store.aio.sessions.next_title_in_lineage(current_title or "branch")
         parent_session_id = current_entry.session_id
         # The thread is created BEFORE the clone so a failed create never orphans a branch row;
-        # ``None`` = branch in place (--here, no threads here, or the adapter could not open one).
-        dest_source = None if stay_here else await self._branch_open_thread(source, branch_title)
+        # ``None`` = no thread (a flag, no threads here, or the adapter could not open one).
+        dest_source = None if flag else await self._branch_open_thread(source, branch_title)
         in_place = dest_source is None
         if in_place:
             dest_source = source
@@ -1594,6 +1595,11 @@ class GatewaySessionCommandsMixin:
                 new_session_id, [_branch_message(msg) for msg in without_projected_orphans(history)], chunk_rows=500)
         with contextlib.suppress(Exception):
             await store.aio.sessions.set_title(new_session_id, branch_title)
+        if flag == BRANCH_STAY_FLAG:
+            # Ended like any conversation a chat moved off (/resume reopens it): an open row on this chat's
+            # key is what a lost routing entry would be rebuilt from, in place of the original.
+            await store.aio.sessions.end(new_session_id, "branched")
+            return t("gateway.branch.stayed", title=branch_title, new=new_session_id)
         if not in_place:
             # Materialize the thread's own entry, then point IT at the clone; ``session_key`` (this
             # chat) is never touched, so the original conversation stays live here.
@@ -1622,7 +1628,7 @@ class GatewaySessionCommandsMixin:
         if in_place:
             key = "gateway.branch.branched_one" if msg_count == 1 else "gateway.branch.branched_many"
             reply = t(key, title=branch_title, count=msg_count, parent=parent_session_id, new=new_session_id)
-            if not stay_here and source.platform in BRANCH_THREAD_PLATFORMS:
+            if not flag and source.platform in BRANCH_THREAD_PLATFORMS:
                 reply += "\n" + t("gateway.branch.thread_fallback")
             return reply
         key = "gateway.branch.branched_thread_one" if msg_count == 1 else "gateway.branch.branched_thread_many"

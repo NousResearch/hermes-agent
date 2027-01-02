@@ -1141,6 +1141,7 @@ slashCmd.ops.tools.usage: "использование: /tools {0} <имя> [им
 slashCmd.session.bg.started: "bg {0} запущен"
 slashCmd.session.bg.usage: "/bg <запрос>"
 slashCmd.session.branch.branched: "ветка создана → {0}"
+slashCmd.session.branch.stayed: "скопировано в {0}. Вы по-прежнему в исходном чате. Открыть копию: /resume {1}"
 slashCmd.session.btw.answering: "btw {0} — отвечаю по снимку беседы"
 slashCmd.session.btw.usage: "/btw <вопрос>"
 slashCmd.session.busy.mode: "режим ввода при занятости: {0}"

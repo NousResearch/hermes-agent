@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ 新しいスレッドで **{title}** に分岐しました（{count} 件のメッセージをコピー）\nスレッド: {thread}\n元: `{parent}` — このチャットは元のまま\n分岐: `{new}`\nこのチャット内で分岐するには `/branch --here` を使用してください。"
     branched_thread_many: "⑂ 新しいスレッドで **{title}** に分岐しました（{count} 件のメッセージをコピー）\nスレッド: {thread}\n元: `{parent}` — このチャットは元のまま\n分岐: `{new}`\nこのチャット内で分岐するには `/branch --here` を使用してください。"
     thread_fallback: "ここではスレッドを作成できなかったため、分岐がこのチャットのセッションを置き換えました。"
+    stayed: "⑂ このチャットを **{title}** にコピーしました。 元のチャットのままです。\nコピーを開く: `/resume {new}`"
   commands:
     usage: "使い方: `/help [page]`"
     skill_header: "⚡ **スキルコマンド**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ セッション \"{title}\" を分岐しました（ユーザーメッセージ {count} 件）"
       original_session: "元のセッション: {session_id}"
       branch_session: "分岐セッション: {session_id}"
+      stayed: "元のチャットのままです。 コピーを開く: /resume {session_id}"
     worktree:
       active: "アクティブなワークツリー: {path}"
       branch: "ブランチ: {branch}"

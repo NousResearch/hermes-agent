@@ -1141,6 +1141,7 @@ slashCmd.ops.tools.usage: "الاستخدام: /tools {0} <الاسم> [الاس
 slashCmd.session.bg.started: "بدأت المهمة الخلفية bg {0}"
 slashCmd.session.bg.usage: "/bg <prompt>"
 slashCmd.session.branch.branched: "تم التفريع → {0}"
+slashCmd.session.branch.stayed: "نُسخت إلى {0}. ما زلت في المحادثة الأصلية. افتح النسخة: /resume {1}"
 slashCmd.session.btw.answering: "btw {0} — الإجابة من لقطة للمحادثة"
 slashCmd.session.btw.usage: "/btw <سؤال>"
 slashCmd.session.busy.mode: "وضع الإدخال أثناء الانشغال: {0}"

@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ Ramificato in **{title}** in un nuovo thread ({count} messaggio copiato)\nThread: {thread}\nOriginale: `{parent}` — questa chat resta su di esso\nRamo: `{new}`\nUsa `/branch --here` per ramificare in questa chat."
     branched_thread_many: "⑂ Ramificato in **{title}** in un nuovo thread ({count} messaggi copiati)\nThread: {thread}\nOriginale: `{parent}` — questa chat resta su di esso\nRamo: `{new}`\nUsa `/branch --here` per ramificare in questa chat."
     thread_fallback: "Non è stato possibile creare un thread qui, quindi il ramo ha sostituito la sessione di questa chat."
+    stayed: "⑂ Questa chat è stata copiata in **{title}**. Sei ancora nell'originale.\nApri la copia: `/resume {new}`"
   commands:
     usage: "Uso: `/help [page]`"
     skill_header: "⚡ **Comandi skill**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ Sessione ramificata \"{title}\" ({count} messaggi utente)"
       original_session: "Sessione originale: {session_id}"
       branch_session: "Sessione ramo:      {session_id}"
+      stayed: "Sei ancora nell'originale. Apri la copia: /resume {session_id}"
     worktree:
       active: "Worktree attivo: {path}"
       branch: "Branch: {branch}"

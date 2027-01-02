@@ -3,7 +3,7 @@
 On Discord, Telegram, Slack and Matrix a plain ``/branch`` opens a NEW sibling thread for the
 clone and leaves the current chat bound to the original session, so the user can keep both paths
 alive. ``/branch --here`` keeps the legacy in-place switch; platforms without threads (and the CLI)
-always branch in place. Pure helpers only — the handler lives in ``slash_commands_session.py``.
+branch in place. ``/branch --stay`` never moves the chat and opens no thread: the copy waits for ``/resume``. Pure helpers only — the handler lives in ``slash_commands_session.py``.
 """
 
 from __future__ import annotations
@@ -17,19 +17,20 @@ from gateway.session import SessionSource
 # Adapters that override ``BasePlatformAdapter.create_handoff_thread`` (the base returns None).
 BRANCH_THREAD_PLATFORMS = frozenset({Platform.DISCORD, Platform.TELEGRAM, Platform.SLACK, Platform.MATRIX})
 BRANCH_HERE_FLAG = "--here"
+BRANCH_STAY_FLAG = "--stay"
 
 
-def parse_branch_args(raw: str) -> tuple[bool, str]:
-    """``(stay_here, title)`` from the text after ``/branch``.
+def parse_branch_args(raw: str) -> tuple[str, str]:
+    """``(flag, title)`` from the text after ``/branch``: *flag* is ``--here``, ``--stay`` or ``""``.
 
-    Only a leading ``--here`` is a flag; everything else is the optional title. The CLI strips the
-    flag through the same parser so ``/branch --here` never becomes a session titled ``--here``.
+    Only a leading flag counts; everything else is the optional title. The CLI reads its arguments
+    through the same parser, so a flag never becomes a session title.
     """
     text = (raw or "").strip()
     head, _, rest = text.partition(" ")
-    if head.lower() == BRANCH_HERE_FLAG:
-        return True, rest.strip()
-    return False, text
+    if head.lower() in (BRANCH_HERE_FLAG, BRANCH_STAY_FLAG):
+        return head.lower(), rest.strip()
+    return "", text
 
 
 def branch_thread_parent(source: SessionSource) -> Optional[str]:

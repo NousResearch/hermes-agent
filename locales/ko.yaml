@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ 새 스레드에서 **{title}**(으)로 분기했습니다 ({count}개 메시지 복사)\n스레드: {thread}\n원본: `{parent}` — 이 채팅은 원본에 남습니다\n분기: `{new}`\n이 채팅에서 분기하려면 `/branch --here`를 사용하세요."
     branched_thread_many: "⑂ 새 스레드에서 **{title}**(으)로 분기했습니다 ({count}개 메시지 복사)\n스레드: {thread}\n원본: `{parent}` — 이 채팅은 원본에 남습니다\n분기: `{new}`\n이 채팅에서 분기하려면 `/branch --here`를 사용하세요."
     thread_fallback: "여기서는 스레드를 만들 수 없어 분기가 이 채팅의 세션을 대체했습니다."
+    stayed: "⑂ 이 채팅을 **{title}**(으)로 복사했습니다. 지금은 여전히 원본 채팅입니다.\n사본 열기: `/resume {new}`"
   commands:
     usage: "사용법: `/help [page]`"
     skill_header: "⚡ **스킬 명령**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ 세션 \"{title}\"을(를) 분기했어요 (사용자 메시지 {count}개)"
       original_session: "원본 세션: {session_id}"
       branch_session: "분기 세션: {session_id}"
+      stayed: "지금은 여전히 원본 채팅입니다. 사본 열기: /resume {session_id}"
     worktree:
       active: "활성 워크트리: {path}"
       branch: "브랜치: {branch}"

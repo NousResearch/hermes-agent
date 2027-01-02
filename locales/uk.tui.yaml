@@ -1141,6 +1141,7 @@ slashCmd.ops.tools.usage: "використання: /tools {0} <name> [name ...
 slashCmd.session.bg.started: "bg {0} запущено"
 slashCmd.session.bg.usage: "/bg <запит>"
 slashCmd.session.branch.branched: "відгалужено → {0}"
+slashCmd.session.branch.stayed: "скопійовано до {0}. Ви й досі в початковому чаті. Відкрити копію: /resume {1}"
 slashCmd.session.btw.answering: "btw {0} — відповідь за знімком розмови"
 slashCmd.session.btw.usage: "/btw <питання>"
 slashCmd.session.busy.mode: "режим під час зайнятості: {0}"

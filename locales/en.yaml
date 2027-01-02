@@ -159,6 +159,7 @@ gateway:
     branched_thread_one: "⑂ Branched to **{title}** in a new thread ({count} message copied)\nThread: {thread}\nOriginal: `{parent}` — this chat stays on it\nBranch: `{new}`\nUse `/branch --here` to branch in this chat instead."
     branched_thread_many: "⑂ Branched to **{title}** in a new thread ({count} messages copied)\nThread: {thread}\nOriginal: `{parent}` — this chat stays on it\nBranch: `{new}`\nUse `/branch --here` to branch in this chat instead."
     thread_fallback: "No thread could be created here, so the branch replaced this chat's session."
+    stayed: "⑂ Copied this chat to **{title}**. You are still in the original.\nOpen the copy: `/resume {new}`"
   commands:
     usage: "Usage: `/help [page]`"
     skill_header: "⚡ **Skill Commands**:"
@@ -3187,6 +3188,7 @@ cli:
       branched_other: "⑂ Branched session \"{title}\" ({count} user messages)"
       original_session: "Original session: {session_id}"
       branch_session: "Branch session:   {session_id}"
+      stayed: "You are still in the original. Open the copy: /resume {session_id}"
     worktree:
       active: "Active worktree: {path}"
       branch: "Branch: {branch}"

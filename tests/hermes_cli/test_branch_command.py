@@ -133,6 +133,26 @@ class TestBranchCommandCLI:
 
 
 
+    def test_stay_keeps_the_original_and_names_the_copy(self, owner, gateway_cli, store, capsys):
+        """``--stay`` leaves this CLI on its session, open and unended, and detached from the copy;
+        the flag never lands in the title."""
+        from cli import HermesCLI
+
+        _persist_history(owner, gateway_cli)
+        original, current = gateway_cli.session_id, store.current
+        HermesCLI._handle_branch_command(gateway_cli, "/branch --stay refactor approach")
+
+        copy = store.resolve_session_by_title("refactor approach")
+        assert copy and copy != original
+        assert len(store.get_messages_as_conversation(copy)) == 4
+        assert gateway_cli.session_id == original and store.current is current
+        assert store.get_session(original)["ended_at"] is None
+        live = owner.authority.sessions.get(copy)
+        assert live is None or not live.subscribers
+        # Bare ``--continue`` reopens the chat the user was in, though the copy's message times tie with it.
+        assert store.search_sessions(source="cli", limit=1, skip_launch_stubs=True)[0]["id"] == original
+        assert f"/resume {copy[:22]}" in capsys.readouterr().out
+
     def test_branch_no_session_db(self, gateway_cli):
         """Branching without a session DB should show an error."""
         from cli import HermesCLI

@@ -1617,7 +1617,8 @@ def search_sessions(
         f"{_sql_session_last_active('s')} AS last_active "
         "FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
         f"{_where_sql(where_clauses, ' ')} "
-        "ORDER BY last_active DESC, s.started_at DESC, s.id DESC LIMIT ? OFFSET ?",
+        # A copied history ties with its source: the chat the user was in beats the one /branch ended.
+        "ORDER BY last_active DESC, s.end_reason IS 'branched', s.started_at DESC, s.id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
     )]
 

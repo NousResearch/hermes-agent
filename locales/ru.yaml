@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ Ветка **{title}** создана в новом треде ({count} сообщение скопировано)\nТред: {thread}\nОригинал: `{parent}` — этот чат остаётся на нём\nВетка: `{new}`\nИспользуйте `/branch --here`, чтобы ветвить в этом чате."
     branched_thread_many: "⑂ Ветка **{title}** создана в новом треде ({count} сообщений скопировано)\nТред: {thread}\nОригинал: `{parent}` — этот чат остаётся на нём\nВетка: `{new}`\nИспользуйте `/branch --here`, чтобы ветвить в этом чате."
     thread_fallback: "Здесь не удалось создать тред, поэтому ветка заменила сессию этого чата."
+    stayed: "⑂ Этот чат скопирован в **{title}**. Вы по-прежнему в исходном чате.\nОткрыть копию: `/resume {new}`"
   commands:
     usage: "Использование: `/help [page]`"
     skill_header: "⚡ **Команды навыков**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ Создана ветка сеанса \"{title}\" (сообщений пользователя: {count})"
       original_session: "Исходный сеанс: {session_id}"
       branch_session: "Сеанс-ветка:    {session_id}"
+      stayed: "Вы по-прежнему в исходном чате. Открыть копию: /resume {session_id}"
     worktree:
       active: "Активный worktree: {path}"
       branch: "Ветка: {branch}"

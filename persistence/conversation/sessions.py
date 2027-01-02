@@ -1328,7 +1328,7 @@ class SessionRepository(Protocol):
         skip_launch_stubs: bool = False,
         window: SessionWindow = SessionWindow(limit=20),
     ) -> tuple[SessionRecencyEntry, ...]:
-        """Every row, most recently active first, filtered by source and workspace; ``skip_launch_stubs`` drops rows with no messages and no admission."""
+        """Every row, most recently active first (on equal activity a row ended as ``branched`` comes last), filtered by source and workspace; ``skip_launch_stubs`` drops rows with no messages and no admission."""
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:

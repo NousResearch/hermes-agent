@@ -1120,6 +1120,7 @@
   "slashCmd.session.bg.started",
   "slashCmd.session.bg.usage",
   "slashCmd.session.branch.branched",
+  "slashCmd.session.branch.stayed",
   "slashCmd.session.btw.answering",
   "slashCmd.session.btw.usage",
   "slashCmd.session.busy.mode",

@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ تم التفريع إلى **{title}** في سلسلة جديدة (تم نسخ {count} رسالة)\nالسلسلة: {thread}\nالأصل: `{parent}` — تبقى هذه المحادثة عليه\nالفرع: `{new}`\nاستخدم `/branch --here` للتفريع في هذه المحادثة."
     branched_thread_many: "⑂ تم التفريع إلى **{title}** في سلسلة جديدة (تم نسخ {count} رسائل)\nالسلسلة: {thread}\nالأصل: `{parent}` — تبقى هذه المحادثة عليه\nالفرع: `{new}`\nاستخدم `/branch --here` للتفريع في هذه المحادثة."
     thread_fallback: "تعذر إنشاء سلسلة هنا، لذا حل الفرع محل جلسة هذه المحادثة."
+    stayed: "⑂ نُسخت هذه المحادثة إلى **{title}**. ما زلت في المحادثة الأصلية.\nافتح النسخة: `/resume {new}`"
   commands:
     usage: "الاستخدام: `/help [page]`"
     skill_header: "⚡ **أوامر المهارات**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ تم تفريع الجلسة \"{title}\" ({count} رسائل مستخدم)"
       original_session: "الجلسة الأصلية: {session_id}"
       branch_session: "جلسة الفرع:   {session_id}"
+      stayed: "ما زلت في المحادثة الأصلية. افتح النسخة: /resume {session_id}"
     worktree:
       active: "الـ worktree النشط: {path}"
       branch: "الفرع: {branch}"

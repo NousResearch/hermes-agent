@@ -520,9 +520,12 @@ class SessionListingMixin:
             and (not sources or _source_matches(row, sources, local_created_sources))
             and (not workspace_key or _in_workspace(row, workspace_key))
         ]
+        # On equal activity a row ended as ``branched`` comes last.
+        pairs = sorted(self._recency(scope, rows), key=lambda pair: pair[1]["end_reason"] == "branched")
+        pairs.sort(key=lambda pair: recency_key(pair[0]), reverse=True)
         return tuple(
             SessionRecencyEntry(session=self._listed_record(scope, row), last_active=last_active)
-            for last_active, row in _window(self._recency(scope, rows), window)
+            for last_active, row in _window(pairs, window)
         )
 
     def list_gateway_sessions(

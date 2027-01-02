@@ -758,8 +758,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         return target_id, session_meta
 
     def _handle_branch_command(self, cmd_original: str) -> None:
-        """Handle /branch [name] — fork the current session into a new independent copy of the
-        full history so a different approach can be explored without losing the original."""
+        """Handle /branch [--stay] [name] — fork the current session into a new independent copy of the
+        full history so a different approach can be explored without losing the original. ``--stay``
+        keeps this chat on the original and prints how to open the copy."""
         # An in-flight agent run would flush through the rotating session identity: the branch
         # ends the parent row and repoints agent.session_id (_sync_agent_to_session), so the
         # turn's remaining messages land on the branch. Refuse mid-turn like /handoff does.
@@ -770,9 +771,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return _cp(f"  {_gt('branch.no_conversation')}")
         if not self._session_db:
             return _cp(_db_unavailable_line())
-        # CLI has no threads: always in place; strip the gateway's ``--here`` so it is never a title.
-        from gateway.slash_commands_branch_thread import parse_branch_args
-        _, branch_name = parse_branch_args(_command_arg(cmd_original))
+        # CLI has no threads: in place unless ``--stay``; the gateway's ``--here`` is that default.
+        from gateway.slash_commands_branch_thread import BRANCH_STAY_FLAG, parse_branch_args
+        flag, branch_name = parse_branch_args(_command_arg(cmd_original))
         now = datetime.now()
         from approval.yolo import transfer_session_yolo, with_session_yolo
         # Create the child BEFORE ending the parent: a failed create_session or gateway branch (or its /yolo
@@ -797,7 +798,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                                                 self.reasoning_config, "_branched_from": parent_session_id}, parent_session_id))
         except Exception as e:
             return _cp(f"  {_gt('branch.create_failed', error=e)}")
-        _end_current_session(self, "branched")
+        stay = flag == BRANCH_STAY_FLAG
+        if not stay:
+            _end_current_session(self, "branched")
         # Best-effort chunked copy (a failed copy still yields a usable branch); the api_content
         # sidecar lets the branch's first turn replay the parent's exact wire bytes (warm cache).
         with suppress(Exception):
@@ -809,6 +812,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                 for msg in without_projected_orphans(self.conversation_history)], chunk_rows=500)
         with suppress(Exception):
             self._session_db.set_session_title(new_session_id, branch_title)
+        msg_count = len([m for m in self.conversation_history if m.get("role") == "user"])
+        if stay:
+            open_id = self._session_db.leave_branch(  # ty: ignore[missing-attribute]  # HermesCLI mixin
+                new_session_id, parent_session_id)
+            return _cp("  " + _tn("branch.branched", msg_count, title=branch_title),
+                       f"  {_t('branch.stayed', session_id=open_id)}")
         # Switch to the new session
         transfer_session_yolo(self.session_id, new_session_id)
         self.session_id, self.session_start, self._pending_title = new_session_id, now, None
@@ -817,7 +826,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if self.agent:
             self.agent.session_start = now
         _sync_agent_to_session(self, new_session_id, parent_session_id=parent_session_id, reason="branch")
-        msg_count = len([m for m in self.conversation_history if m.get("role") == "user"])
         _cp("  " + _tn("branch.branched", msg_count, title=branch_title),
             f"  {_t('branch.original_session', session_id=parent_session_id)}",
             f"  {_t('branch.branch_session', session_id=new_session_id)}")

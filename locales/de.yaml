@@ -156,6 +156,7 @@ gateway:
     branched_thread_one: "⑂ Verzweigt zu **{title}** in einem neuen Thread ({count} Nachricht kopiert)\nThread: {thread}\nOriginal: `{parent}` — dieser Chat bleibt darauf\nZweig: `{new}`\nMit `/branch --here` stattdessen in diesem Chat verzweigen."
     branched_thread_many: "⑂ Verzweigt zu **{title}** in einem neuen Thread ({count} Nachrichten kopiert)\nThread: {thread}\nOriginal: `{parent}` — dieser Chat bleibt darauf\nZweig: `{new}`\nMit `/branch --here` stattdessen in diesem Chat verzweigen."
     thread_fallback: "Hier konnte kein Thread erstellt werden, daher hat der Zweig die Sitzung dieses Chats ersetzt."
+    stayed: "⑂ Dieser Chat wurde nach **{title}** kopiert. Du bist weiterhin im Original.\nKopie öffnen: `/resume {new}`"
   commands:
     usage: "Verwendung: `/help [page]`"
     skill_header: "⚡ **Skill-Befehle**:"
@@ -3092,6 +3093,7 @@ cli:
       branched_other: "⑂ Sitzung \"{title}\" verzweigt ({count} Benutzernachrichten)"
       original_session: "Ursprüngliche Sitzung: {session_id}"
       branch_session: "Zweig-Sitzung:         {session_id}"
+      stayed: "Du bist weiterhin im Original. Kopie öffnen: /resume {session_id}"
     worktree:
       active: "Aktiver Worktree: {path}"
       branch: "Branch: {branch}"

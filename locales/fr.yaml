@@ -182,6 +182,7 @@ gateway:
     branched_thread_one: "⑂ Branché vers **{title}** dans un nouveau fil ({count} message copié)\nFil : {thread}\nOriginal : `{parent}` — cette discussion y reste\nBranche : `{new}`\nUtilisez `/branch --here` pour brancher dans cette discussion."
     branched_thread_many: "⑂ Branché vers **{title}** dans un nouveau fil ({count} messages copiés)\nFil : {thread}\nOriginal : `{parent}` — cette discussion y reste\nBranche : `{new}`\nUtilisez `/branch --here` pour brancher dans cette discussion."
     thread_fallback: "Aucun fil n'a pu être créé ici, la branche a donc remplacé la session de cette discussion."
+    stayed: "⑂ Cette discussion a été copiée vers **{title}**. Vous êtes toujours dans l'original.\nOuvrir la copie: `/resume {new}`"
   commands:
     usage: "Utilisation : `/help [page]`"
     skill_header: "⚡ **Commandes de skill** :"
@@ -3365,6 +3366,7 @@ cli:
       branched_other: "⑂ Session « {title} » dupliquée en branche ({count} messages utilisateur)"
       original_session: "Session d'origine : {session_id}"
       branch_session: "Session branche :   {session_id}"
+      stayed: "Vous êtes toujours dans l'original. Ouvrir la copie: /resume {session_id}"
     worktree:
       active: "Worktree actif : {path}"
       branch: "Branche : {branch}"

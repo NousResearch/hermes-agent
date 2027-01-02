@@ -159,6 +159,7 @@ gateway:
     branched_thread_one: "⑂ Elágazás **{title}** néven új szálban ({count} üzenet másolva)\nSzál: {thread}\nEredeti: `{parent}` — ez a csevegés rajta marad\nÁg: `{new}`\nA `/branch --here` ebben a csevegésben ágaztat el."
     branched_thread_many: "⑂ Elágazás **{title}** néven új szálban ({count} üzenet másolva)\nSzál: {thread}\nEredeti: `{parent}` — ez a csevegés rajta marad\nÁg: `{new}`\nA `/branch --here` ebben a csevegésben ágaztat el."
     thread_fallback: "Itt nem sikerült szálat létrehozni, így az ág e csevegés munkamenetét váltotta le."
+    stayed: "⑂ A csevegés átmásolva ide: **{title}**. Továbbra is az eredetiben vagy.\nA másolat megnyitása: `/resume {new}`"
   commands:
     usage: "Használat: `/help [page]`"
     skill_header: "⚡ **Készségparancsok**:"
@@ -3109,6 +3110,7 @@ cli:
       branched_other: "⑂ Munkamenet elágaztatva: \"{title}\" ({count} felhasználói üzenet)"
       original_session: "Eredeti munkamenet: {session_id}"
       branch_session: "Ág-munkamenet:      {session_id}"
+      stayed: "Továbbra is az eredetiben vagy. A másolat megnyitása: /resume {session_id}"
     worktree:
       active: "Aktív worktree: {path}"
       branch: "Ág: {branch}"

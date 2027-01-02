@@ -55,7 +55,7 @@ from gateway.platforms.webhook_mcp_events import (
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home
 from persistence import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -170,6 +170,19 @@ class _WebhookDeliveryIdentity:
             _profile, route, _delivery = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
             return str(route)
         return chat_id.split(":", 2)[1]
+
+
+def _named_target(platform_name: str, chat_id: Any) -> tuple[Any, Optional[str]]:
+    """``(chat_id, thread_id)`` for a route's ``chat_id``. A channel name the gateway knows (``#ops``, a Telegram
+    group title), as cron and ``hermes send`` take, becomes that channel's id; anything else is left as written."""
+    from gateway.channel_directory import resolve_unique_channel_name  # health: allow PLC0415 -- only on cross-platform delivery
+    from gateway.outbound.targets import _parse_target_ref  # health: allow PLC0415 -- only on cross-platform delivery
+    if not isinstance(chat_id, str) or _parse_target_ref(platform_name, chat_id)[2]:
+        return chat_id, None
+    if not (resolved := resolve_unique_channel_name(platform_name, chat_id)):
+        return chat_id, None
+    parsed_chat, parsed_thread, _ = _parse_target_ref(platform_name, resolved)
+    return parsed_chat or resolved, parsed_thread
 
 
 def _is_loopback_host(host: Optional[str]) -> bool:
@@ -1259,7 +1272,7 @@ class WebhookAdapter(BasePlatformAdapter):
         if not (adapter := self._find_adapter(target_platform, profile)):
             return SendResult(success=False, error=f"Platform {platform_name} not connected")
         extra = delivery.get("deliver_extra", {})
-        chat_id = extra.get("chat_id", "")
+        chat_id, named_thread = extra.get("chat_id", ""), None
         # Whole leg under the routed profile's scope: the home channel comes from THAT profile's config
         # (``self.gateway_runner.config`` is the default profile's), and the adapter's send reads its
         # credentials through the profile secret scope.
@@ -1269,7 +1282,11 @@ class WebhookAdapter(BasePlatformAdapter):
                 if not home:
                     return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
                 chat_id = home.chat_id
-            thread_id = extra.get("message_thread_id") or extra.get("thread_id")  # Telegram forum topics
+            elif get_hermes_home().resolve() == get_routing_process_hermes_home().resolve():
+                # The gateway keeps a channel list in the home it was started from; another profile's file is absent
+                # or left over from when it ran alone, so its routes need an id.
+                chat_id, named_thread = _named_target(platform_name, chat_id)
+            thread_id = extra.get("message_thread_id") or extra.get("thread_id") or named_thread  # Telegram forum topics
             # Runtime gate on the FINAL target (payload-rendered chat_id included): a shared-bot
             # satellite rides the primary's bot only to chats routed to it (#147602).
             if not self.gateway_runner._shared_bot_target_allowed(target_platform, profile, chat_id, thread_id):

@@ -58,20 +58,20 @@ import {
   sharedGatewayRestartDescription,
   sharedGatewayRestartedMessage,
 } from "@/lib/shared-gateway";
+import type { StatusResponse } from "@/lib/api";
 import type {
-  StatusResponse,
-  MemoryStatus,
-  CredentialPoolProvider,
   CheckpointsResponse,
-  HooksResponse,
-  HookEntry,
-  SystemStats,
-  UpdateCheckResponse,
+  CredentialPoolProvider,
   CuratorStatus,
-  PortalStatus,
   DebugShareResponse,
   GatewayMigratePlan,
-} from "@/lib/api";
+  HookEntry,
+  HooksResponse,
+  MemoryStatus,
+  PortalStatus,
+  SystemStats,
+  UpdateCheckResponse,
+} from "@/lib/api-types";
 import type { MemoryProviderInfo } from "@/lib/memory-provider-setup";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
 

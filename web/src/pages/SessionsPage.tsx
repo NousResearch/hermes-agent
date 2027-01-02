@@ -36,12 +36,8 @@ import {
   importSummary,
   parseImportSessions,
 } from "@/lib/session-import";
-import type {
-  SessionInfo,
-  SessionSearchResult,
-  SessionStoreStats,
-  StatusResponse,
-} from "@/lib/api";
+import type { StatusResponse } from "@/lib/api";
+import type { SessionInfo, SessionSearchResult, SessionStoreStats } from "@/lib/api-sessions";
 import { timeAgo } from "@/lib/utils";
 import {
   AUTOMATION_SESSION_SOURCES,

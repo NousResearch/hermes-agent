@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MemoryProviderConfig, MemoryProviderSetupInfo } from "@/lib/api";
+import type { MemoryProviderConfig, MemoryProviderSetupInfo } from "@/lib/api-types";
 import {
   isNotActiveYet,
   needsCredentials,

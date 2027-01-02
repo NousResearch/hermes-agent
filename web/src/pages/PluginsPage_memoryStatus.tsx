@@ -1,5 +1,5 @@
 import { Badge } from "@nous-research/ui/ui/components/badge";
-import type { MemoryProviderConfig } from "@/lib/api";
+import type { MemoryProviderConfig } from "@/lib/api-types";
 import { isNotActiveYet, needsCredentials, type MemoryProviderInfo } from "@/lib/memory-provider-setup";
 
 const MEMORY_STATUS_LABEL: Record<MemoryProviderInfo["status"], string> = {

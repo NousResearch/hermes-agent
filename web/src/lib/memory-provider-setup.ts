@@ -1,9 +1,4 @@
-import type {
-  MemoryProviderConfig,
-  MemoryProviderField,
-  MemoryProviderSetupInfo,
-  MemoryProviderSetupResponse,
-} from "@/lib/api";
+import type { MemoryProviderConfig, MemoryProviderField, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api-types";
 
 export interface MemoryProviderInfo {
   name: string;

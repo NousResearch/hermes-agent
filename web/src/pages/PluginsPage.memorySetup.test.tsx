@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryProviderConfig, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api";
+import type { MemoryProviderConfig, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api-types";
 import type { MemoryProviderInfo } from "@/lib/memory-provider-setup";
 import PluginsPage from "./PluginsPage";
 

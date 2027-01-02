@@ -2,7 +2,7 @@ import { Check } from "lucide-react";
 import { Badge } from "@nous-research/ui/ui/components/badge";
 import { Card, CardContent } from "@nous-research/ui/ui/components/card";
 import { useI18n } from "@/i18n";
-import type { ActiveProfileInfo } from "@/lib/api";
+import type { ActiveProfileInfo } from "@/lib/api-profiles";
 import type { UnfinishedProfileDelete } from "@/lib/api-profiles";
 
 /** Which profile new sessions use, and the profile this dashboard serves when that differs. */

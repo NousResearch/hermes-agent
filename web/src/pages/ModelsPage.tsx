@@ -14,14 +14,8 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { auxTaskLabel, auxTaskRows } from "@/lib/aux-tasks";
-import type {
-  AuxiliaryModelsResponse,
-  AuxiliaryTaskAssignment,
-  MoaConfigResponse,
-  MoaModelSlot,
-  ModelsAnalyticsModelEntry,
-  ModelsAnalyticsResponse,
-} from "@/lib/api";
+import type { AuxiliaryModelsResponse, AuxiliaryTaskAssignment } from "@/lib/api";
+import type { MoaConfigResponse, MoaModelSlot, ModelsAnalyticsModelEntry, ModelsAnalyticsResponse } from "@/lib/api-types";
 import { timeAgo, cn, themedBody } from "@/lib/utils";
 import {
   DASHBOARD_MODAL_BACKDROP,

@@ -3,6 +3,8 @@
   "pages": [
     "../settings",
     "../advanced-settings",
+    "../advanced-provider-configuration",
+    "../advanced-integration-configuration",
     "../environment-variables",
     "../mcp-config-reference",
     "../model-catalog"

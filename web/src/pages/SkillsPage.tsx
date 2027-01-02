@@ -32,14 +32,14 @@ import {
 import { api } from "@/lib/api";
 import { buildLearnNavigationState } from "@/lib/learn-handoff";
 import type {
-  SkillInfo,
-  ToolsetInfo,
-  SkillHubResult,
-  SkillHubSource,
   SkillHubInstalledEntry,
   SkillHubPreview,
+  SkillHubResult,
   SkillHubScan,
-} from "@/lib/api";
+  SkillHubSource,
+  SkillInfo,
+  ToolsetInfo,
+} from "@/lib/api-types";
 import { useProfileScope } from "@/contexts/useProfileScope";
 import { ToolsetConfigDrawer } from "@/components/ToolsetConfigDrawer";
 import { SkillEditorDialog } from "@/components/SkillEditorDialog";

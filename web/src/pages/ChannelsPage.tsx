@@ -27,14 +27,8 @@ import { Toast } from "@nous-research/ui/ui/components/toast";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type {
-  CatalogMessagingPlatform,
-  MessagingPlatform,
-  MessagingPlatformEnvVar,
-  MessagingPlatformUpdate,
-  TelegramOnboardingStartResponse,
-  WhatsAppOnboardingStartResponse,
-} from "@/lib/api";
+import type { CatalogMessagingPlatform, MessagingPlatform, MessagingPlatformEnvVar, MessagingPlatformUpdate, WhatsAppOnboardingStartResponse } from "@/lib/api";
+import type { TelegramOnboardingStartResponse } from "@/lib/api-types";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { usePlatformsSignaturePoll } from "@/hooks/usePlatformsSignaturePoll";
 import { AllowlistInput } from "@/components/AllowlistInput";

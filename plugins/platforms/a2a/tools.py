@@ -304,7 +304,8 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
     if not (matches := _match_peers_by_capability(capability)):
         return f"Error: no configured peers advertise capability '{capability}'."
     results: list[tuple[str, str]] = []
-    with ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS)) as pool:
+    pool = ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS))
+    try:
         # Each worker runs in its own copy of the calling turn's context: a bare pool thread has no profile
         # scope and would take the signature policy, audit log and transcripts from the launch profile.
         futures = {pool.submit(contextvars.copy_context().run, _call_peer_sync, name, entry, message, context_id): name
@@ -319,6 +320,8 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
                     break
             except Exception as e:
                 results.append((name, f"Error: {e}"))
+    finally:  # mode first leaves here with calls still running: do not wait for the slowest peer
+        pool.shutdown(wait=False, cancel_futures=True)
     results.sort(key=lambda r: r[0])  # deterministic output
     successes = [(name, reply) for name, reply in results if not reply.startswith("Error:")]
     if mode in ("best", "first"):

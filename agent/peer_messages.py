@@ -127,7 +127,7 @@ def label_codex_echoes(agent: Any, rows: list[dict[str, Any]]) -> None:
         if row.get("role") == "user" and (
                 message := next((m for m in sent if render(m) == row.get("content")), None)):
             sent.remove(message)
-            row.update(_row(message))
+            row.update(message_row(message))
 
 
 def append_pending(agent: Any, messages: list) -> int:

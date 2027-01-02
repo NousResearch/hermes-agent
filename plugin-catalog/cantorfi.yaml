@@ -1,0 +1,19 @@
+name: cantorfi
+title: CantorFi
+repo: https://github.com/cantorfi/cantorfi-mcp
+sha: 346da0f4266229da48883ae8cecc1b1d9bb17c41
+subdir: plugins/cantorfi
+version: "1.0.0"
+description: "CantorFi, a financial protocol on Base, through its own MCP server (Streamable HTTP at https://www.cantorfi.xyz/api/mcp, no account, no key): live lending vaults and rates, a wallet's loans with their health and the prices at which they can be liquidated, the loans open to liquidation, whether a token can have a lending vault, and unsigned transactions for the user's own wallet to sign (supply, borrow, repay, withdraw, stake, swap, register an application and open its vaults). Bundles one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to www.cantorfi.xyz, which records the tool called, its outcome, the name of the calling software and the wallet address given in the call. The server never holds keys and never sends a transaction; every tool is annotated read-only and the package marks the server untrusted. Each tool states its price first: one pass of 0.015 USDC, paid with x402 from the user's own wallet, opens every tool and all the data for one hour. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: CantorFi
+tier: community
+category: tools
+docs_url: https://github.com/cantorfi/cantorfi-mcp/tree/main/plugins/cantorfi
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

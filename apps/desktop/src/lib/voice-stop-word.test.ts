@@ -189,6 +189,26 @@ describe('isVoiceStatusQuestion', () => {
       expect(isVoiceStatusQuestion(phrase)).toBe(false)
     }
   })
+
+  it('matches several status questions said in one breath (HADESK-1410)', () => {
+    for (const said of [
+      '还要多久？进度怎么样？',
+      '还要多久？ 进度怎么样？',
+      "How's it going? Are you done yet?",
+      'Wie weit bist du? Bist du fertig?'
+    ]) {
+      expect(isVoiceStatusQuestion(said)).toBe(true)
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+  })
+
+  it('is not a status question once the turn also says what to change (HADESK-1410)', () => {
+    const said = '换成星期三。还要多久？'
+
+    expect(isVoiceStatusQuestion(said)).toBe(false)
+    expect(isVoiceRequestWords(said)).toBe(true)
+    expect(withoutStatusQuestions(said)).toBe('换成星期三。')
+  })
 })
 
 describe('isVoiceRequestWords', () => {

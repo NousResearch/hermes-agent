@@ -236,11 +236,26 @@ const STATUS_QUESTION = new RegExp(
   `^(?:(?:so|and|um|uh|okay|ok|hey|hermes|thanks|thank you|great|cool|nice|alright|all right|got it|perfect) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
 )
 
-/** True when the whole utterance asks how the running task is going ("how far along are you?"). */
-export function isVoiceStatusQuestion(transcript: string): boolean {
-  const normalized = normalize(transcript)
+// Where one sentence ends and the next starts: after a full-width 。！？ with or without a space, and
+// after a Latin [.?!] only when a space follows, so a dot inside "api.example.com", "./status.md" or
+// ".env" ends nothing.
+const SENTENCE_END = /(?<=[。！？]\s*|[.!?]\s+)(?![\s。！？])/
+
+/** True when this one sentence asks how the running task is going ("how far along are you?"). */
+function asksStatus(sentence: string): boolean {
+  const normalized = normalize(sentence)
 
   return STATUS_QUESTION.test(normalized) || STATUS_QUESTIONS_ELSEWHERE.includes(normalized)
+}
+
+/** True when the utterance only asks how the running task is going: one question, or several said
+ *  back to back ("还要多久？进度怎么样？", "How's it going? Are you done yet?"). Every one of them is
+ *  the voice's to answer from the task's state, so none of them is a request — an utterance that
+ *  also says what to change ("换成星期三。还要多久？") is a request. */
+export function isVoiceStatusQuestion(transcript: string): boolean {
+  const sentences = transcript.split(SENTENCE_END).filter(sentence => sentence.trim().length > 0)
+
+  return sentences.length > 0 && sentences.every(asksStatus)
 }
 
 /** "Okay." / "Thanks!" is a reaction: fewer words than this never make a request. */
@@ -386,14 +401,10 @@ export function isVoiceRequestWords(transcript: string): boolean {
   )
 }
 
-// Where one sentence ends and the next starts: after a full-width 。！？ with or without a space, and
-// after a Latin [.?!] only when a space follows, so a dot inside "api.example.com", "./status.md" or
-// ".env" ends nothing. No character is dropped, so what stays reads exactly as it was said.
-const SENTENCE_END = /(?<=[。！？]\s*|[.!?]\s+)(?![\s。！？])/
-
 /** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
  *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
- *  voice. What stays keeps the separators it was said with, so a mixed utterance reads as it did. */
+ *  voice. What stays keeps the separators it was said with (no character outside the removed
+ *  questions is dropped), so a mixed utterance reads as it did. */
 export function withoutStatusQuestions(transcript: string): string {
   return transcript
     .split(SENTENCE_END)

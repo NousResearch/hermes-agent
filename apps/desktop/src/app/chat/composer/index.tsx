@@ -1,4 +1,5 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import {
   type ClipboardEvent,
@@ -36,10 +37,10 @@ import {
   browseBackward,
   browseForward,
   deriveUserHistory,
-  isBrowsingHistory,
   resetBrowseState
 } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
+import { $composerEnterSends } from '@/store/composer-prefs'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -62,6 +63,8 @@ import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
+  canBrowseForwardHistory,
+  canBrowseSentHistory,
   composerInputWidthClass,
   composerSurfaceMode,
   implicitSlashAcceptIndex,
@@ -75,7 +78,8 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import { escapeHaltsTurn } from './escape-halts-turn'
+import { canSteerLiveDraft, resolveComposerEnterKeyIntent } from './enter-key-mode'
+import { handleComposerEscape } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
@@ -406,59 +410,6 @@ function useEditorBlurComposition({
 
 function canDrainQueuedShortcut(busy: boolean, sessionLoading: boolean): boolean {
   return !busy && !sessionLoading
-}
-
-function canBrowseSentHistory(
-  sessionLoading: boolean,
-  currentDraft: string,
-  sessionId: null | string | undefined
-): boolean {
-  return !sessionLoading && (!currentDraft.trim() || isBrowsingHistory(sessionId))
-}
-
-function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | string | undefined): boolean {
-  return !sessionLoading && isBrowsingHistory(sessionId)
-}
-
-function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
-  awaitingInput: boolean
-  busy: boolean
-  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
-  haltRun: () => unknown
-  pendingReply: boolean
-  queueEdit: boolean
-  replySessionKey: null | string | undefined
-  sessionLoading: boolean
-  takeBackSend: () => boolean
-}): void {
-  // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
-  if (state.queueEdit) {
-    event.preventDefault()
-    state.exitQueuedEdit('cancel')
-
-    return
-  }
-
-  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
-  // running turn it was about to quote. The global chat handler covers focus outside the editor.
-  if (state.pendingReply) {
-    event.preventDefault()
-    clearReplyTarget(state.replySessionKey)
-
-    return
-  }
-
-  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
-  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
-  // the queue too.
-  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
-    event.preventDefault()
-    triggerHaptic('cancel')
-    void Promise.resolve(state.haltRun())
-  } else if (state.takeBackSend()) {
-    event.preventDefault()
-    triggerHaptic('cancel')
-  }
 }
 
 function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
@@ -1369,38 +1320,88 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
-    // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
-      event.preventDefault()
-
-      if (busy && !composerControlsDisabled) {
-        // As with plain Enter, source the just-typed content from the DOM so a
-        // fast keypress cannot queue a stale draft.
-        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-
-        if (editorText !== draftRef.current) {
-          draftRef.current = editorText
-          setComposerText(editorText)
-        }
-
-        queueDraft()
+    const syncLiveDraft = (editorText: string) => {
+      // Adopt the live DOM text so a fast keypress never acts on a render-lagged draft.
+      if (editorText !== draftRef.current) {
+        draftRef.current = editorText
+        setComposerText(editorText)
       }
-
-      return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    const handleEnterKey = () => {
+      // Resolve Enter from the live DOM, not render-derived composer state.
+      // Default mode: Enter sends, Shift+Enter is the editor's newline,
+      // Cmd/Ctrl+Enter sends when idle and queues while busy. Multiline-first
+      // mode (desktop.composer.enter_sends = false): Enter inserts a newline,
+      // Cmd/Ctrl+Enter sends/queues, Shift+Enter steers a text-only live turn.
+      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+      const trimmedEditorText = editorText.trim()
+      const enterSends = $composerEnterSends.get()
+
+      const enterIntent = resolveComposerEnterKeyIntent({
+        busy,
+        canSteer: canSteerLiveDraft({
+          attachmentCount: attachments.length,
+          blocked: composerControlsDisabled || compacting || !!blockingPrompt || !!queueEdit || !onSteer,
+          busy,
+          text: trimmedEditorText
+        }),
+        enterSends,
+        key: event.key,
+        modKey: event.metaKey || event.ctrlKey,
+        shiftKey: event.shiftKey
+      })
+
+      if (enterIntent === 'native') {
+        return
+      }
+
       event.preventDefault()
 
+      if (enterIntent === 'newline') {
+        // The edit a native Shift+Enter makes. React does not see its beforeinput,
+        // so bank the undo point here. A Range-inserted <br> at the end of the draft is a trailing
+        // placeholder Chromium types in front of, so the first line break vanished.
+        recordUndoPoint()
+        event.currentTarget.ownerDocument.execCommand('insertLineBreak')
+        flushEditorToDraft(event.currentTarget)
+      } else if (enterIntent === 'queue') {
+        queueFromEnter(editorText, trimmedEditorText, enterSends)
+      } else if (enterIntent === 'steer') {
+        syncLiveDraft(editorText)
+        steerDraft('steer')
+      } else {
+        submitFromEnter(trimmedEditorText)
+      }
+    }
+
+    const queueFromEnter = (editorText: string, trimmedEditorText: string, enterSends: boolean) => {
+      if (composerControlsDisabled) {
+        return
+      }
+
+      syncLiveDraft(editorText)
+
+      // In multiline mode Cmd/Ctrl+Enter is also the only submit chord, so what
+      // submit alone can do stays reachable while a turn runs: save a queued
+      // edit, answer the card the turn waits on, run a slash command.
+      const slash = attachments.length === 0 && SLASH_COMMAND_RE.test(trimmedEditorText)
+
+      if (!enterSends && (queueEdit || awaitingInput || slash)) {
+        submitDraft()
+      } else {
+        queueDraft()
+      }
+    }
+
+    const submitFromEnter = (trimmedEditorText: string) => {
       // Decide from the DOM, not React state. `hasComposerPayload` is derived
       // from the AUI composer state, which lags the latest keystroke by a
       // render, so on fast typing / IME the just-typed text isn't in state yet.
       // Without the live read, a real message typed while prompts are queued
       // would drain the queue instead of sending. submitDraft() re-syncs and
       // sends the live editor text.
-      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
+      const hasLivePayload = trimmedEditorText.length > 0 || attachments.length > 0
 
       if (blockEnter(hasLivePayload)) {
         return
@@ -1432,11 +1433,11 @@ export const ChatBar = memo(function ChatBar({
       }
 
       submitDraft()
-
-      return
     }
 
-    if (event.key === 'Escape') {
+    if (event.key === 'Enter') {
+      handleEnterKey()
+    } else if (event.key === 'Escape') {
       handleComposerEscape(event, {
         awaitingInput,
         busy,

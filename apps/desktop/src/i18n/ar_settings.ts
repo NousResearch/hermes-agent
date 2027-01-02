@@ -642,9 +642,12 @@ export const arSettings = {
       'delegation.maxConcurrentChildren': 'الوكلاء الفرعيون المتوازيون',
       'delegation.childTimeoutSeconds': 'مهلة الوكيل الفرعي',
       'delegation.reasoningEffort': 'جهد تفكير الوكيل الفرعي',
-      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق'
+      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق',
+      'desktop.composer.enterSends': 'الإرسال بمفتاح Enter'
     },
     fieldDescriptions: {
+      'desktop.composer.enterSends':
+        'عند الإيقاف: Enter يضيف سطراً جديداً، وCmd/Ctrl+Enter يرسل أو يضيف إلى قائمة الانتظار، وShift+Enter يوجّه رداً قيد التشغيل.',
       'voice.clientDirect':
         'عند اتصال هذا التطبيق بجهاز بعيد، يتصل بنفسه بمزوّدي تحويل الكلام إلى نص وتحويل النص إلى كلام باستخدام إعدادات ذلك الجهاز ومفتاحه، بدل تمرير الصوت عبر الجهاز. عند الإيقاف يمر كل الصوت عبر الجهاز.',
       'stt.streaming': 'يعرض النص أثناء حديثك (OpenAI وxAI وElevenLabs). عند أي خطأ يعود إلى التسجيل.',

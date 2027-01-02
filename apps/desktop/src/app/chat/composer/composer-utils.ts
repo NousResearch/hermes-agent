@@ -4,6 +4,7 @@ import type { ConnectionState } from '@hermes/shared'
 import type { SlashChipKind } from '@/components/assistant-ui/directive-text'
 import { desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 import type { ComposerAttachment } from '@/store/composer'
+import { isBrowsingHistory } from '@/store/composer-input-history'
 import { setSessionPickerOpen } from '@/store/session'
 
 import { composerPlainText } from './rich-editor'
@@ -312,4 +313,16 @@ export function composerSurfaceMode(
   }
 
   return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
+}
+
+export function canBrowseSentHistory(
+  sessionLoading: boolean,
+  currentDraft: string,
+  sessionId: null | string | undefined
+): boolean {
+  return !sessionLoading && (!currentDraft.trim() || isBrowsingHistory(sessionId))
+}
+
+export function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | string | undefined): boolean {
+  return !sessionLoading && isBrowsingHistory(sessionId)
 }

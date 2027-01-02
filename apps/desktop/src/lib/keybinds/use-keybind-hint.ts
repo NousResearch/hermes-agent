@@ -1,8 +1,9 @@
 import { $registryVersion } from '@/contrib/registry'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $composerEnterSends } from '@/store/composer-prefs'
 import { $bindings, reachableCombo } from '@/store/keybinds'
 
-import { KEYBIND_READONLY } from './actions'
+import { readonlyKeybindsFor } from './actions'
 import { formatCombo } from './combo'
 
 // The formatted first combo that runs `actionId`, or null when it has none. Rebindable
@@ -16,7 +17,7 @@ export function useKeybindHint(actionId: string): string | null {
   // the stored override and the action's own defaults. Listening to the
   // registry version repaints the hint when that late registration lands; the
   // hint itself is what is compared, since every opened tab bumps that version.
-  return useStoresSelector([$bindings, $registryVersion], () => keybindHint(actionId))
+  return useStoresSelector([$bindings, $registryVersion, $composerEnterSends], () => keybindHint(actionId))
 }
 
 function keybindHint(actionId: string): string | null {
@@ -26,7 +27,7 @@ function keybindHint(actionId: string): string | null {
     return formatCombo(rebindable)
   }
 
-  const readonly = KEYBIND_READONLY.find(entry => entry.id === actionId)
+  const readonly = readonlyKeybindsFor($composerEnterSends.get()).find(entry => entry.id === actionId)
 
   return readonly ? formatCombo(readonly.keys[0]) : null
 }

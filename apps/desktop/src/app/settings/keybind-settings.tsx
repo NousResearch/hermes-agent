@@ -11,12 +11,13 @@ import {
   $offeredKeybindActions,
   KEYBIND_CATEGORIES,
   KEYBIND_PANEL_ACTION,
-  KEYBIND_READONLY,
   type KeybindActionMeta,
-  type KeybindReadonly
+  type KeybindReadonly,
+  readonlyKeybindsFor
 } from '@/lib/keybinds/actions'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { arraysEqual } from '@/lib/storage'
+import { $composerEnterSends } from '@/store/composer-prefs'
 import {
   $bindings,
   $capture,
@@ -95,10 +96,12 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
   const redesign = usePortalShell()
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const bindings = useStore($bindings)
+  const enterSends = useStore($composerEnterSends)
   const k = t.keybinds
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   // Live list: follows contributed actions and availability (e.g. a shell flip).
   const allActions = useStore($offeredKeybindActions)
+  const readonlyList = useMemo(() => readonlyKeybindsFor(enterSends), [enterSends])
   const primaryActions = redesign ? allActions.filter(action => action.id === 'nav.commandPalette') : []
   const actionList = allActions.filter(action => !primaryActions.includes(action))
   const [query, setQuery] = useState('')
@@ -129,6 +132,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
     locale,
     needle: query.trim().toLowerCase(),
     primaryActions,
+    readonlyList,
     redesign,
     t
   })
@@ -214,6 +218,7 @@ interface ShortcutMatch {
 function matchShortcuts(
   actionList: KeybindActionMeta[],
   primaryActions: KeybindActionMeta[],
+  readonlyList: readonly KeybindReadonly[],
   labels: Record<string, string>,
   needle: string
 ): ShortcutMatch {
@@ -226,7 +231,7 @@ function matchShortcuts(
   const primary = primaryActions.filter((action) =>
     matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
-  const readonly = KEYBIND_READONLY.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
+  const readonly = readonlyList.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
 
   return { actions, primary, readonly }
 }
@@ -268,6 +273,7 @@ function useShortcutSearch({
   locale,
   needle,
   primaryActions,
+  readonlyList,
   redesign,
   t
 }: {
@@ -277,10 +283,11 @@ function useShortcutSearch({
   locale: string
   needle: string
   primaryActions: KeybindActionMeta[]
+  readonlyList: readonly KeybindReadonly[]
   redesign: boolean
   t: Translations
 }) {
-  const matched = matchShortcuts(actionList, primaryActions, t.keybinds.actions, needle)
+  const matched = matchShortcuts(actionList, primaryActions, readonlyList, t.keybinds.actions, needle)
   const gestureTargets = useMemo(() => settingSearchTargets(t, redesign, locale), [locale, redesign, t])
   const gesture = gestureSearchMatches(gestureTargets, needle, isSearching)
   // Both gestures need the desktop bridge; a browser tab has neither, so no empty controls.
@@ -306,7 +313,7 @@ function useShortcutSearch({
     showQuickEntry: gesture.quickEntry,
     visible: isSearching
       ? matched
-      : { actions: actionList, primary: primaryActions, readonly: KEYBIND_READONLY }
+      : { actions: actionList, primary: primaryActions, readonly: readonlyList }
   }
 }
 

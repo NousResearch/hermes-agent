@@ -33,6 +33,12 @@ checkpoints:
 
 エージェントは **ディレクトリごと、ターンごとに最大1つのチェックポイント** を作成するため、長時間実行されるセッションでもスナップショットが乱発されることはありません。
 
+## Desktop のファイルバージョン [#file-versions-in-desktop]
+
+Desktop では、作業を始める前に **Settings → Safety → Checkpoints** でチェックポイントをオンにします。会話を取り消さずに 1 つのファイルだけを復旧するには、Desktop でそのファイルの **Version history** を開きます。チャット内の変更ファイルカードから履歴を開くこともできます。**Library** では、ファイル上や、画像または Markdown のプレビュー内にある時計ボタンから、チャットを開かずに同じ履歴を開けます。この場合は常に、ファイルの出所であるマシンとエージェントに問い合わせます。保存されたバージョンを時刻で選ぶと、プレビューしたり、ディスク上のファイルとテキストを比較したりできます。ファイルを変更しなかったチェックポイントによって行が増えることはありません。たとえば、提案書とスプレッドシートを一緒に編集した場合、以前の提案書を復元し、新しいスプレッドシートはそのまま残せます。ファイルを変更せずに古いバージョンを残すには、**Save a copy** を選びます。プレビュー可能なテキストと画像のバージョンについて、表示中のバージョンを別のファイルとして保存します。確定する前に、選択したバージョンを確認してください。比較した後にファイルが変更された場合は、更新してもう一度比較してください。
+
+履歴は `/rollback` と同じチェックポイントを使用します。履歴は現在のチャットだけでなく、セッションを実行しているマシン上のプロジェクトフォルダーに属します。表示される時刻は Hermes がスナップショットを保存した時刻であり、必ずしも誰かが最後にファイルを編集した時刻ではありません。今チェックポイントを有効にしても、それ以前の変更は復旧できません。チェックポイントを所有するフォルダー、またはそれを含む親プロジェクトを開いてください。ネストされたプロジェクトに独自のチェックポイントがある場合、Hermes はまずそこを探します。会話のフォルダーの外から復元することは決してありません。対応しているのは、そのフォルダー内に存在する通常のファイルだけで、シンボリックリンク、削除されたファイル、サンドボックス内のファイルには対応していません。除外されたファイルとプルーニングされたスナップショットは表示されません。形式やサイズのためにプレビューできないファイルでも、バージョンが存在することがあります。
+
 ## クイックリファレンス
 
 セッション内のスラッシュコマンド:
@@ -95,10 +101,10 @@ checkpoints:
   max_file_size_mb: 10        # skip any single file larger than this
 
   # Auto-maintenance (on by default): sweep ~/.hermes/checkpoints/ in the
-  # background — the CLI on a helper thread right after launch, the gateway
-  # on its housekeeping tick — and delete project entries whose last_touch is
+  # background on the gateway's housekeeping tick (the CLI never runs it)
+  # and delete project entries whose last_touch is
   # older than retention_days. Runs at most once per min_interval_hours,
-  # tracked via a .last_prune marker. It never blocks the prompt or gateway
+  # tracked via a .last_prune marker. It never blocks gateway
   # startup: the `git gc` that reclaims space can take tens of seconds on a
   # large store. This sweep never deletes "orphan" entries (working directory
   # not found) — a missing workdir is ambiguous (deleted project vs. an
@@ -282,6 +288,7 @@ Use /rollback <N> --all to restore those too.
 - **git の可用性** — `git` が `PATH` に見つからない場合、チェックポイントは透過的に無効化されます。
 - **ディレクトリのスコープ** — Hermes は過度に広いディレクトリをスキップします: ルート `/`、ホーム `$HOME`、そしてホームを含むすべてのディレクトリ（`/home` や `/Users` など）です。また、プロジェクトが `~/.hermes` 自体であっても、自身のチェックポイントストアをスナップショットすることはありません。
 - **リポジトリのサイズ** — 50,000を超えるファイルを含むディレクトリはスキップされます。除外ディレクトリ（`node_modules/`、`.venv/`、`build/`、Hermes 自身のブラウザプロファイル、その他の除外リスト）はカウントされないため、大きな `node_modules` を持つ小さなプロジェクトも引き続きチェックポイントされます。
+- **git の設定で無視されるファイル** — ロールバックは、`.git/info/exclude` またはグローバルの `core.excludesFile` に一致するファイルを、`--all` を付けた場合もそのまま残します。スナップショットには引き続き含まれており、`/rollback <N> <file>` で名前を指定して復元できます。
 - **ファイルごとのサイズ上限** — `max_file_size_mb`（デフォルト 10 MB）より大きいファイルはスナップショットから除外されます。データセット、モデルの重み、生成メディアを誤って取り込むことを防ぎます。
 - **ストア合計サイズの上限** — ストアが `max_total_size_mb`（デフォルト 500 MB）を超えると、プロジェクトごとの最も古いコミットがラウンドロビンで破棄されます。各破棄は、次の破棄が必要かどうかを判断する前に回収されます。すべてのプロジェクトは少なくとも 1 つのスナップショットを保持します。Git 操作が失敗するとプルーニングは停止し、報告されます。メンテナンスが回収の失敗を補うためにさらに履歴を破棄することはありません。
 - **ホットパスから外れた実際のプルーニング** — `max_snapshots` とサイズ上限は、チェックポイント時にプロジェクトごとの ref を書き換えることで強制されます（低コスト）。その後ストアに `.gc-pending` の印が付けられ、定期的なプルーニングが `git gc --prune=now` を 1 回実行するため、ルーズオブジェクトが蓄積せず、ツール呼び出しが完全な repack を待つこともありません。
@@ -322,7 +329,7 @@ hermes checkpoints clear-legacy
 
 ## ベストプラクティス
 
-- **必要なときだけチェックポイントを有効にする** — `hermes chat --checkpoints` またはプロファイルごとの `enabled: true`。
+- **必要なときだけチェックポイントを有効にする** — `hermes chat --checkpoints` またはエージェントごとの `enabled: true`。
 - **復元前に `/rollback diff` を使う** — 何が変わるかをプレビューして、適切なチェックポイントを選びます。
 - エージェント駆動の変更のみを取り消したいときは、**`git reset` の代わりに `/rollback` を使う**。
 - チェックポイントを定期的に使うなら、**ときどき `hermes checkpoints status` を確認する** — どのプロジェクトがアクティブで、ストアがどれだけのコストになっているかを示します。

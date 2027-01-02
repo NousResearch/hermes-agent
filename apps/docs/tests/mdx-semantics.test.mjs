@@ -186,10 +186,10 @@ test('Japanese pages show Japanese callout labels and fallback Markdown keeps Ja
     path: 'content/en/developer-guide/codebase-ownership.md',
     value: '[path](/getting-started/learning-path#by-use-case) [canary](/getting-started/updating#canary-nightly-builds) [commands](/developer-guide/contributing#developer-commands)',
   }, { ...options, ...runtime, format: 'md' });
-  // `developer-commands` is English-only in the Chinese table; that must not carry over to Japanese.
+  // The last two sections are English-only in the Chinese table; that must not carry over to Japanese.
   assert.equal(fallback._markdownJa.trim(), [
     '[path](https://hermesagent.com/docs/ja/getting-started/learning-path#by-use-case)',
-    '[canary](https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds)',
+    '[canary](https://hermesagent.com/docs/ja/getting-started/updating#canary-nightly-builds)',
     '[commands](https://hermesagent.com/docs/ja/developer-guide/contributing#developer-commands)',
   ].join(' '));
   assert.match(decodeURIComponent(fallback._markdownZh), /zh-Hans\/getting-started\/learning-path#按使用场景/);

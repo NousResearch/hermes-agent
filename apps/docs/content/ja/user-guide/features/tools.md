@@ -26,12 +26,14 @@ Hermes は、Web 検索、ブラウザ自動化、ターミナル実行、ファ
 |----------|-----|------|
 | **Web** | `web_search`、`web_extract` | Web を検索し、ページコンテンツを抽出します。 |
 | **X Search** | `x_search` | xAI の組み込み `x_search` Responses ツールを介して X（Twitter）の投稿やスレッドを検索します — xAI のクレデンシャル（SuperGrok OAuth または `XAI_API_KEY`）が必要です。デフォルトではオフで、`hermes tools` → 🐦 X (Twitter) Search からオプトインします。 |
-| **ターミナルとファイル** | `terminal`、`process`、`read_file`、`patch` | コマンドを実行し、ファイルを操作します。 |
+| **ターミナルとファイル** | `terminal`、`process_manage`、`read_file`、`patch` | コマンドを実行し、ファイルを操作します。 |
 | **ブラウザ** | `browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault` | ブラウザ自動化: `browser_exec` は CDP 経由で Python から Chromium を操作します（スクリーンショットを含む）。Camofox ブラウザは別のカタログプラグイン（`hermes plugins install camofox`）です。 |
 | **メディア** | `vision_analyze`、`image_generate`、`text_to_speech` | マルチモーダルな分析と生成。 |
-| **エージェントオーケストレーション** | `todo`、`clarify`、`execute_code`、`delegate_task` | プランニング、明確化、コード実行、サブエージェント委譲。 |
+| **エージェントオーケストレーション** | `todo_list`、`clarify`、`execute_code`、`delegate_task` | プランニング、明確化、コード実行、サブエージェント委譲。 |
 | **メモリと想起** | `memory`、`session_search` | 永続メモリとセッション検索。 |
-| **自動化** | `cronjob` | create/list/update/pause/resume/run/remove アクションを持つスケジュールタスク。アウトバウンド配信は、エージェントが呼び出せるツールではなく、cron 自身の配信、`hermes send` CLI、ゲートウェイの通知機能によって処理されます。 |
+| **自動化** | `cronjob_manage` | create/list/update/pause/resume/run/remove アクションを持つスケジュールタスク。アウトバウンド配信は、エージェントが呼び出せるツールではなく、cron 自身の配信、`hermes send` CLI、ゲートウェイの通知機能によって処理されます。 |
+| **接続** | `manage_connections` | Nous Portal を通じてホスト型アプリのアカウントを接続し、チャットからプレーンな MCP サーバーの追加、有効化、無効化、削除、認可を行います。変更のたびに、まずあなたに確認します。 |
+| **スマートフォン** | `mobile_location`、`mobile_calendar_events`、… | Hermes モバイルアプリとペアリングしたスマートフォンのカレンダー、リマインダー、ヘルスケア、連絡先、位置情報、アラーム、タイマー。[Hermes Mobile によるスマートフォンへのアクセス](#phone-access-through-hermes-mobile)を参照してください。 |
 | **統合** | MCP サーバーツール、プラグインツール | MCP とプラグインの統合。例: Home Assistant（`ha_*`、[`homeassistant` カタログプラグイン](../messaging/homeassistant.md)から）。 |
 
 権威あるコード由来のレジストリについては、[Built-in Tools Reference](../../reference/tools-reference.md) と [Toolsets Reference](../../reference/toolsets-reference.md) を参照してください。
@@ -39,6 +41,16 @@ Hermes は、Web 検索、ブラウザ自動化、ターミナル実行、ファ
 :::tip[Nous Tool Gateway]
 有料の [Nous Portal](https://portal.nousresearch.com) のサブスクライバーは、**[Tool Gateway](tool-gateway.mdx)** を通じて Web 検索、画像生成、TTS、ブラウザ自動化を利用できます — 別個の API キーは不要です。`hermes model` を実行して有効化するか、`hermes tools` で個別のツールを設定してください。
 :::
+
+## Hermes Mobile によるスマートフォンへのアクセス [#phone-access-through-hermes-mobile]
+
+公式の **Hermes Mobile** プラグイン（`hermes-mobile-app-connector`）は、Hermes 0.23.6 以降にデフォルトでインストールされています。Hermes Agent のモバイルアプリにプッシュ通知を送信し、ペアリングしたスマートフォンにアクセスする 16 個のツールからなる `mobile_device` ツールセットを追加します: `mobile_devices`、`mobile_request_result`、`mobile_calendar_events`、`mobile_calendar_create`、`mobile_reminders_list`、`mobile_reminder_create`、`mobile_reminder_complete`、`mobile_reminder_update`、`mobile_health_summary`、`mobile_health_log`、`mobile_location`、`mobile_contacts_search`、`mobile_alarms_list`、`mobile_alarm_create`、`mobile_timer_start`、`mobile_alarm_cancel`。それぞれが返す内容は[ツールリファレンス](../../reference/tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)に一覧があります。
+
+- **ペアリング。** モバイルアプリの通知と Device Access の設定からペアリングします。アプリは既存のサインイン済みダッシュボード接続を介してペアリングするため、コンピューター側で入力するものはありません。スマートフォンがペアリングされていない場合、プラグインは静かに読み込まれ、ツールのアクセス先はありません。
+- **権限。** どのエージェントも、デバイスへのアクセス権がない状態から始まります。スマートフォン上で、エージェントごとに各機能（カレンダーの読み取りまたは書き込み、リマインダー、ヘルスケアの読み取りまたは記録、連絡先、位置情報、アラーム）を許可し、共有するカレンダーとヘルスケアのカテゴリを選択します。スマートフォンの設定が最終的な権限を持ちます: 許可を取り消すか範囲を狭めると、キューに入っているリクエストは即座にキャンセルされ、キャッシュされた結果も消去されます。
+- **非同期の結果。** 各リクエストを実行するのは、エージェントではなくスマートフォンです。ツールはスマートフォンを最大 20 秒待ち、その後、エージェントが後から `mobile_request_result` で確認できる保留中のステータスを返します。リクエストは 5 分後に期限切れになります。プッシュが設定されている場合、Hermes はスマートフォンを起動させます。デフォルトでは、まだ保留中のリクエストについて、結果が届くか期限切れになったときに、同じプロファイルで 1 回のフォローアップの返信がスケジュールされます。
+- **プライバシー。** カレンダーの予定、ヘルスケアデータ、連絡先、位置情報などのデバイスの結果は会話に入り、他のツール結果と同様にモデルプロバイダーに送信されます。リクエストの引数と結果は、24 時間後に Hermes ホストから削除されます。通知のプレビューはエンドツーエンドで暗号化され、ライブアクティビティのスナップショットに含まれるのは件数、時刻、鍵付きの ID だけで、名前やテキストは決して含まれません。
+- **オフにする。** アプリで許可を取り消すかペアリングを解除するか、コンピューターで `hermes plugins disable hermes-mobile-app-connector` を実行してプラグインを無効化します。
 
 ## ツールセットの使用
 
@@ -53,7 +65,7 @@ hermes tools
 hermes tools
 ```
 
-一般的なツールセットには、`web`、`search`、`terminal`、`file`、`browser`、`vision`、`image_gen`、`skills`、`tts`、`todo`、`memory`、`session_search`、`cronjob`、`code_execution`、`delegation`、`clarify`、`messaging`、`discord`、`discord_admin`、`debugging`、`safe` があります。
+一般的なツールセットには、`web`、`search`、`terminal`、`file`、`browser`、`vision`、`image_gen`、`skills`、`tts`、`todo`、`memory`、`session_search`、`cronjob`、`code_execution`、`delegation`、`clarify`、`connections`、`debugging`、`safe` があります。`discord` と `discord_admin` ツールセットは、あなたが設定するスイッチではありません: Discord セッションに自動的に追加されます。
 
 `hermes-cli`、`hermes-telegram` などのプラットフォームプリセットや、`mcp-<server>` のような動的 MCP ツールセットを含む全セットについては、[Toolsets Reference](../../reference/toolsets-reference.md) を参照してください。
 
@@ -62,7 +74,8 @@ hermes tools
 エージェントのトランスクリプトを読む際に知っておくと役立つツールの挙動がいくつかあります:
 
 - **シグナルによる終了は説明されます。** ターミナルコマンドがシグナルによって強制終了された場合、結果には単なる数値コードではなく人間が読める注記が含まれます — たとえば終了コード `-9`/`137` は「terminated by signal 9: SIGKILL — often the kernel OOM killer on memory exhaustion, or an explicit kill -9」となり、セグメンテーション違反、abort、SIGTERM、broken pipe、CPU/ファイルサイズ制限も同様にラベル付けされます。負のコード（subprocess のセマンティクス）は断定的に記述されます。シェルの `128+signum` 規約については、アプリケーションが正当にそれらのコードで終了することもあるため、「usually」と含みを持たせた表現になります。
-- **UTF-16 のテキストファイルは拒否されず、変換されます。** `read_file` は UTF-16（BOM またはバイトパターンのヒューリスティックにより、どちらのエンディアンでも — Windows のメモ帳のファイルや PowerShell の `>` リダイレクトでよく見られます）を検出し、ファイルをバイナリとして扱う代わりに、表示用に UTF-8 へ変換します。結果には変換を示すヒントが含まれます。`patch`/`write_file` による編集は UTF-8 として再エンコードされます。10 MB を超えるファイルと本当にバイナリのファイルは、引き続きバイナリファイルとして拒否されます。
+- **番号付きレコードへのパッチ適用。** `old_string` のいずれかの行が、数値フィールドの後にタブ、カンマ、またはパイプが続く形で始まる場合、`patch` は類似度に基づく推測を行いません。完全一致、書式の正規化、コピーされた `read_file` の行番号からの回復は引き続き機能します。一致しなかった場合は、再試行する前に現在の行を読み取ってください。照合は依然としてテキストベースであり、表の検索ではありません。繰り返されるテキストを区別するには、周囲の行を含めてください。
+- **UTF-16 のテキストファイルは拒否されず、変換されます。** `read_file` は UTF-16（BOM またはバイトパターンのヒューリスティックにより、どちらのエンディアンでも — Windows のメモ帳のファイルや PowerShell の `>` リダイレクトでよく見られます）を検出し、ファイルをバイナリとして扱う代わりに、表示用に UTF-8 へ変換します。結果には変換を示すヒントが含まれます。UTF-16 のバイトオーダーマークで始まるファイルは、`patch` または `write_file` で編集しても UTF-16 のままです（同じマークと改行コード）。BOM のない UTF-16 は推測にすぎないため、そのファイルへの編集は UTF-8 として書き込まれます。Desktop アプリ経由でアクセスする自分のコンピューターと、Nous が管理する Modal では、`patch` は UTF-16 ファイルを編集できず、`write_file` はそれを UTF-8 に変換します。10 MB を超えるファイルと本当にバイナリのファイルは、引き続きバイナリファイルとして拒否されます。
 
 ## ターミナルバックエンド [#terminal-backends]
 
@@ -144,7 +157,7 @@ TERMINAL_SSH_KEY=~/.ssh/id_rsa
 
 ### Singularity/Apptainer
 
-公式プラグイン（[`singularity`](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)）で、以前は組み込みでした。すでにこれを使用しているプロファイルには、`hermes update` がインストールします。
+公式プラグイン（[`singularity`](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)）で、以前は組み込みでした。すでにこれを使用しているエージェントには、`hermes update` がインストールします。
 
 ```bash
 hermes plugins install singularity
@@ -202,6 +215,8 @@ VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
 バックグラウンドのターミナルコマンドは、Hermes の汎用的な非ローカルプロセスフローを使用します: spawn、poll、wait、log、kill は、サンドボックスが生きている間は通常の process ツールを通じて機能しますが、Hermes はクリーンアップや再起動の後にネイティブな Vercel のデタッチプロセス回復を提供しません。
 
 `container_disk` は未設定のまま、または共有デフォルトの `51200` のままにしてください。カスタムディスクサイジングは Vercel Sandbox ではサポートされておらず、診断/バックエンド作成に失敗します。
+
+`container_cpu` が Vercel サンドボックスのサイズを決定する（vCPU あたり 2048 MB のメモリ）ため、`container_memory` が適用されるのは `container_cpu` が `0` の場合のみです。1 つの Hermes プロセスが複数のプロファイルを提供する場合（マルチプロファイルゲートウェイ）、各プロファイルに独自の `VERCEL_TOKEN`、`VERCEL_PROJECT_ID`、`VERCEL_TEAM_ID` が必要で、`VERCEL_OIDC_TOKEN` は使用されません。[Vercel Sandbox Backend](../configuration.mdx#vercel-sandbox-backend) を参照してください。
 
 ### コンテナリソース
 
@@ -268,12 +283,17 @@ Hermes が安全に判断できないため、引き続きガイダンス付き�
 その他のアクションがあると、カウントはリセットされます。
 
 これは、完了通知がエージェントに届く場面に適用されます: インタラクティブ CLI（インタラクティブな
-`hermes chat -q` を含む）、TUI とデスクトップアプリ、メッセージングチャットです。非インタラクティブな `hermes chat -q`、
-ワンショットの `hermes -z`、cron ジョブ、Kanban ワーカー、ステートレスな API リクエスト、委譲されたサブエージェントは、
-後から完了通知を受け取れないため従来の挙動のままです。`display.background_process_notifications: off` を設定した
-プロファイル（そこでは完了がエージェントのターンを開始することはありません）も同様です。完了通知が別の相手に届くプロセス
-（別のセッションのプロセスや、引き継がれていないサブエージェントのプロセス）を確認する場合も、通常のポーリングのままです。
-管理者が管理する設定や `${VAR}` の値も考慮されます。
+`hermes chat -q` を含む）、TUI とデスクトップアプリ、メッセージングチャット、そしてワンショット実行（非インタラクティブな
+`hermes chat -q`、`hermes -z`）です。ワンショット実行は完了通知を自分で届けます: 自身が開始した `notify_on_complete` プロセスが
+まだ実行中の間にモデルが最終回答を返すと、ターンはそのプロセスを待ち
+（`terminal.oneshot_completion_wait_seconds` と `--run-budget` が上限）、終了コードと出力をモデルに渡して続行するため、
+実行の終了時に結果が失われることはありません。この猶予はターン全体で 1 つの期限であり、モデルが再び回答を終えるたびに
+新しく待機するものではありません。また、ワンショット実行は `heartbeat_seconds` の更新を送信しません。cron ジョブ、Kanban
+ワーカー、ステートレスな API リクエスト、委譲されたサブエージェントは、後から完了通知を受け取れないため従来の挙動のままです。
+`display.background_process_notifications: off` を設定したエージェント（そこでは完了がエージェントのターンを開始することは
+ありません）も同様です。そこでは、変化のない 2 回目の `poll` に対して、代わりにブロッキングの `wait` を案内する注記が付きます。
+完了通知が別の相手に届くプロセス（別のセッションのプロセスや、引き継がれていないサブエージェントのプロセス）を確認する場合も、
+通常のポーリングのままです。管理者が管理する設定や `${VAR}` の値も考慮されます。
 どこでも通常のポーリングを維持するには、次のように設定します:
 
 ```yaml
@@ -281,14 +301,19 @@ terminal:
   process_wait_auto_notify: false
 ```
 
-完了したバックグラウンドコマンドは、終了ステータスとキャプチャされた出力をアクティブなプロファイル内に
+`process_manage`（`write`、`submit`、`close`）でバックグラウンドプロセスに送信されるテキストは、行が完成するたびに、
+行末が書き込まれる前に、`terminal` コマンドと同じ方法でチェックされます。通常の入力（`y`、`print('hello')`）は
+これまでどおり書き込まれます。チェックが読み取る内容と読み取らない内容については、
+[バックグラウンドプロセスに送信されるテキスト](../security.md#process-stdin)を参照してください。
+
+完了したバックグラウンドコマンドは、終了ステータスとキャプチャされた出力をアクティブなエージェント内に
 保持します。コマンドを起動した会話（またはその圧縮された続き）を再開し、元の `session_id` を使って、
 出力は `process(action="log")` で、終了ステータスは `process(action="poll")` で取得してください。
 無関係な会話や、所有セッションに紐付いていないリクエストは、正確なプロセスハンドルがあっても
 保持されたレシートを読み取れません。`process(action="list")` には、現在のタスクまたは会話の
 保持された結果も含まれます。
 
-Hermes は最新の **64 件の完了結果**を、**完了後最大 7 日間**、プロファイルの Hermes ホームの
+Hermes は最新の **64 件の完了結果**を、**完了後最大 7 日間**、エージェントの Hermes ホームの
 `logs/process-results/` 配下に保持します。各レシートには、既存のローリング方式の
 **200,000 文字の出力末尾**までが含まれ、ライブ出力のリダクションが無効になっている場合でも、
 ターミナルのシークレットリダクションルールが常に適用されます。レシートは、その後の結果の
@@ -298,9 +323,11 @@ Hermes は最新の **64 件の完了結果**を、**完了後最大 7 日間**�
 
 ## sudo サポート [#sudo-support]
 
-インタラクティブな親セッションでは、サポートされている sudo コマンドはマスクされたパスワードプロンプトを使用します（セッション中はキャッシュされます）。これには、リテラルの絶対パスまたはクォートされた実行ファイルパスや、通常のオプションと代入を伴う `env` プレフィックス（`env -u UNUSED /usr/bin/sudo id` など）が含まれます。パスワード不要の sudo ではプロンプトは不要です。エージェントマシン上のプロファイルの `.env` ファイルで `SUDO_PASSWORD` を設定することもできます。これはコマンドを実行するターミナルバックエンドに送信されるため、別のマシンのパスワードではなく、そのバックエンドの sudo パスワード（SSH ならリモートホスト、Docker ならコンテナユーザー）を設定してください。コンテナ、クラウドサンドボックス、リモートバックエンドで実行されるプログラムはそこでパスワードを読み取れるため、その環境でのみ有効なパスワードを使用するか、そのイメージでパスワード不要の sudo を設定してください。Hermes は、ローカル以外のバックエンドに初めて sudo パスワードを送信する際に、1 回だけ警告をログに記録します。
+インタラクティブな親セッションでは、サポートされている sudo コマンドはマスクされたパスワードプロンプトを使用します（セッション中はキャッシュされます）。これには、リテラルの絶対パスまたはクォートされた実行ファイルパスや、通常のオプションと代入を伴う `env` プレフィックス（`env -u UNUSED /usr/bin/sudo id` など）が含まれます。パスワード不要の sudo ではプロンプトは不要です。エージェントマシン上のエージェントの `.env` ファイルで `SUDO_PASSWORD` を設定することもできます。これはコマンドを実行するターミナルバックエンドに送信されるため、別のマシンのパスワードではなく、そのバックエンドの sudo パスワード（SSH ならリモートホスト、Docker ならコンテナユーザー）を設定してください。コンテナ、クラウドサンドボックス、リモートバックエンドで実行されるプログラムはそこでパスワードを読み取れるため、その環境でのみ有効なパスワードを使用するか、そのイメージでパスワード不要の sudo を設定してください。Hermes は、ローカル以外のバックエンドに初めて sudo パスワードを送信する際に、1 回だけ警告をログに記録します。
 
 バックエンドの sudo が askpass ヘルパー（`sudo -A`）をサポートし、その一時ディレクトリで小さなヘルパースクリプトを実行できる場合、パスワードはそのヘルパーを通じて各 sudo 呼び出しに渡されるため、同じコマンドライン内の他のコマンドが stdin からそれを読み取ることはありません。それ以外の場合、およびすでに独自に `-S` または `-A` を渡しているコマンドでは、パスワードは stdin を通じて sudo に渡されます。
+
+Hermes が sudo にパイプで渡すパスワードは、そのエージェントの以降のツール結果、トランスクリプト、ログのどこに現れても、その正確な値に基づいてマスクされます。マスクには、前後の空白を取り除いた後に 4 文字以上が必要です: それより短い sudo パスワードも使用されますが、マスクされません。一般的な単語（`true`、`sudo`）である短いパスワードは、ツールの JSON 結果のフィールド名を含む、他のテキスト内のその単語もマスクします。
 
 `bash -c 'sudo id'` のようなシェルペイロード、`env -S` の分割文字列、動的な実行ファイルパス、認識されない `env` オプションは、パスワード書き換え処理では解釈されません。インタラクティブなプロンプトが必要な場合は、sudo を直接呼び出してください。この処理は承認ルールや、エージェントが指定した sudo パスワードに対するガードを変更するものではありません。
 

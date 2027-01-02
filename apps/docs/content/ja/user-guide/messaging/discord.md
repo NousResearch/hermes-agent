@@ -297,15 +297,15 @@ hermes gateway
 
 ## 設定リファレンス
 
-Discordの振る舞いは2つのファイルで制御されます: 認証情報と環境レベルのトグル用の**`~/.hermes/.env`**と、構造化された設定用の**`~/.hermes/config.yaml`**です。両方が設定されている場合、環境変数が常にconfig.yamlの値より優先されます。
+Discordの振る舞いは2つのファイルで制御されます: 認証情報と環境レベルのトグル用の **`~/.hermes/.env`** と、構造化された設定用の **`~/.hermes/config.yaml`** です。両方が設定されている場合、環境変数が常にconfig.yamlの値より優先されます。
 
 ### 環境変数（`.env`）
 
 | 変数 | 必須 | デフォルト | 説明 |
 |----------|----------|---------|-------------|
 | `DISCORD_BOT_TOKEN` | **はい** | — | [Discord開発者ポータル](https://discord.com/developers/applications)からのボットトークン。 |
-| `DISCORD_ALLOWED_USERS` | 条件付き | — | ボットと対話することを許可されたDiscordユーザーIDのカンマ区切り。これ**または**`DISCORD_ALLOWED_ROLES`がないと、`DISCORD_ALLOW_ALL_USERS=true`、`GATEWAY_ALLOW_ALL_USERS=true`、または`DISCORD_ALLOWED_CHANNELS`でギルドへのアクセスを明示的にスコープしていない限り、ゲートウェイはすべてのユーザーを拒否します。ユーザー名も使えます: ボットの接続時にIDへ解決されます（**Server Members Intent**が必要）。表示名やサーバーニックネームは、どのメンバーでも設定できるため、決して照合されません。 |
-| `DISCORD_ALLOWED_ROLES` | いいえ | — | DiscordロールIDのカンマ区切り。これらのロールのいずれかを持つメンバーは認可されます — `DISCORD_ALLOWED_USERS`とのOR論理です。接続時に**Server Members Intent**を自動有効化します。モデレーションチームが入れ替わる場合に便利です: 新しいモデレーターは、ロールが付与されるとすぐにアクセスでき、設定のプッシュは不要です。 |
+| `DISCORD_ALLOWED_USERS` | 条件付き | — | ボットと対話することを許可されたDiscordユーザーIDのカンマ区切り。許可リストまたは承認済みのHermesペアリングがないと、`DISCORD_ALLOW_ALL_USERS=true`、`GATEWAY_ALLOW_ALL_USERS=true`、または`DISCORD_ALLOWED_CHANNELS`でギルドへのアクセスを明示的にスコープしていない限り、ゲートウェイはアクセスを拒否します。ユーザー名も使えます: ボットの接続時にIDへ解決されます（**Server Members Intent**が必要）。表示名やサーバーニックネームは、どのメンバーでも設定できるため、決して照合されません。 |
+| `DISCORD_ALLOWED_ROLES` | いいえ | — | DiscordロールIDのカンマ区切り。メッセージまたはスラッシュコマンドの発信元のギルドで、許可されたロールを持つメンバーは認可されます。`DISCORD_ALLOWED_USERS`とのOR論理です。接続時に**Server Members Intent**を自動有効化します。DMでのロールベースの認可には、`config.yaml`の`discord.dm_role_auth_guild`が必要です。 |
 | `DISCORD_ALLOW_ALL_USERS` | いいえ | `false` | ボットに到達できるすべてのDiscordユーザーを許可する明示的なオプトイン。Discordについてのみ、0.18より前のオープンな動作を復元します。信頼できる/プライベートなギルドや開発用途でのみ使ってください。 |
 | `GATEWAY_ALLOW_ALL_USERS` | いいえ | `false` | すべてのゲートウェイプラットフォームに対するグローバルな全許可のオプトイン。接続されたすべてのプラットフォームを意図的にオープンにしたい場合を除き、プラットフォーム固有の`DISCORD_ALLOW_ALL_USERS`を優先してください。 |
 | `DISCORD_HOME_CHANNEL` | いいえ | — | ボットがプロアクティブなメッセージ（cron出力、リマインダー、通知）を送るチャンネルID。 |
@@ -333,6 +333,7 @@ Discordの振る舞いは2つのファイルで制御されます: 認証情報�
 | `DISCORD_PROXY` | いいえ | — | Discord接続（HTTP、WebSocket、REST）用のプロキシURL。`HTTPS_PROXY`/`ALL_PROXY`をオーバーライドします。`http://`、`https://`、`socks5://`のスキームをサポートします。 |
 | `DISCORD_ALLOW_ANY_ATTACHMENT` | いいえ | `false` | `true`のとき、ボットは（組み込みのPDF/テキスト/zip/Officeの許可リストに限らず）あらゆるファイル型の添付を受け付けます。未知の型はディスクにキャッシュされ、`application/octet-stream`のMIMEを持つローカルパスとしてエージェントに渡されるため、エージェントは`terminal` / `read_file` / `ffprobe`などで中身を調べられます。 |
 | `DISCORD_MAX_ATTACHMENT_BYTES` | いいえ | `33554432` | ゲートウェイがダウンロードしてキャッシュする添付1つあたりの最大バイト数。デフォルトは32 MiB。上限なしにするには`0`に設定します（添付は書き込み中メモリに保持されるため、無制限には実際のメモリコストがかかります）。 |
+| `DISCORD_HIDE_SLASH_COMMANDS` | いいえ | `false` | `true`のとき、管理者でないギルドメンバーにはボットのスラッシュコマンドを表示しません。コマンドの実行時には引き続き認可が適用されます。変わるのは、コマンドピッカーに表示される内容だけです。 |
 | `HERMES_DISCORD_TEXT_BATCH_DELAY_SECONDS` | いいえ | `0.6` | キューに入ったテキストチャンクをフラッシュする前にアダプターが待つ猶予ウィンドウ。ストリーム出力をスムーズにするのに便利です。 |
 | `HERMES_DISCORD_TEXT_BATCH_SPLIT_DELAY_SECONDS` | いいえ | `2.0` | 上限に近いDiscordの分割や、同じチャンネルで最近タグ付けされたボットからの続きのチャンクに対する、より長い静止期間。 |
 
@@ -363,7 +364,7 @@ YAMLのオプションが未設定の場合は、既存の`DISCORD_BOTS_REQUIRE_
 
 ### 設定ファイル（`config.yaml`）
 
-`~/.hermes/config.yaml`の`discord`セクションは、上記の環境変数をミラーします。config.yamlの設定はデフォルトとして適用されます — 等価な環境変数がすでに設定されている場合は、環境変数が勝ちます。
+`~/.hermes/config.yaml`の`discord`セクションは、上記の環境変数のほとんどをミラーし、`dm_role_auth_guild`のような設定ファイル専用の項目も含みます。ブリッジされるプラットフォーム設定では、`config.yaml`の明示的なキーは継承されたプロセス環境変数を上書きしますが、`~/.hermes/.env`（または管理対象の`.env`）の値は引き続き`config.yaml`より優先されます。
 
 ```yaml
 # Discord-specific settings
@@ -387,6 +388,7 @@ discord:
     max_dispatches: 10            # Recovery dispatch cap per reconnect
     max_attempts: 3               # Lifetime re-dispatch cap per message
   channel_prompts: {}             # Per-channel ephemeral system prompts
+  dm_role_auth_guild: ""          # Optional trusted guild ID for role authorization in DMs
   voice_channel_inactivity_timeout_seconds: 300  # Set 0 to stay in VC until explicit /voice leave
   voice_playback_timeout_seconds: 120             # Minimum playback watchdog; long clips get duration+padding
   allow_mentions:                 # What the bot is allowed to ping (safe defaults)
@@ -394,6 +396,7 @@ discord:
     roles: false                  # @role pings (default: false)
     users: true                   # @user pings (default: true)
     replied_user: true            # reply-reference pings the author (default: true)
+  allow_all_mentions_in_direct_sends: false  # true: hermes send / send_message / cron REST sends ping every mention
 
 # Session isolation (applies to all gateway platforms, not just Discord)
 group_sessions_per_user: true     # Isolate sessions per user in shared channels
@@ -545,7 +548,8 @@ discord:
 場所ごとの振る舞い:
 
 - **サーバーチャンネル**（`require_mention: true`の場合）: バックフィルはボットの最後の応答以降のチャンネルをスキャンします。ボットが話しかけられていない間に他の参加者が投稿した場合に便利です。
-- **スレッド**: バックフィルはスレッドだけをスキャンします — スレッドに対するDiscordの`channel.history()`は、親チャンネルではなくそのスレッドのメッセージだけを返します。スレッドは通常それ自体で完結した会話なので、これが適切な範囲です。
+- **スレッド**: バックフィルはスレッドだけをスキャンします — スレッドに対するDiscordの`channel.history()`は、親チャンネルではなくそのスレッドのメッセージだけを返します。スレッドは通常それ自体で完結した会話なので、これが適切な範囲です。チャンネルメッセージから開かれたスレッドの最初のスキャンでは（ボットがまだそこで発言していない場合）、スレッドの開始元のメッセージは親チャンネルにあるため、`(thread starter)`と印を付けて先頭に追加されます。
+- **転送と埋め込み**: 転送されたメッセージは、その転送コピーから読み取られます。内容が埋め込みだけのメッセージ（ボットのアラート、CIの通知）は、埋め込みのタイトル、説明、フィールド、フッターから読み取られます。返信先のメッセージにも同じことが当てはまるため、転送やアラートに返信するとそのテキストが引用されます。転送やアラートに由来するテキストがコマンドとして実行されることはありません。
 - **DM**: スキップされます。DMのすべてのメッセージがボットをトリガーするため、セッショントランスクリプトはすでに完全です — 埋めるべきメンションの空白はありません。
 - **フリーレスポンスチャンネル**と**ボット自身が自動作成したスレッド**: 同じ理由でスキップされます — メンションによるゲートがないので空白もありません。
 
@@ -594,7 +598,7 @@ discord:
     max_attempts: 3
 ```
 
-`channels`が空の場合、Hermesは`discord.free_response_channels`を使います。到達可能なすべてのサーバーテキストチャンネルをボットに調べさせたい場合にのみ`"*"`に設定してください。回復の台帳はプロファイルごとに`gateway/discord_message_recovery.db`に保存され、正常に応答されたメッセージが後の再起動で再び再生されるのを防ぎます。メッセージは、そのターンが最終的な返信を配信した時点で応答済みとみなされます。その返信がDiscordの返信参照を伴っていたかどうかは問いません（`reply_to_mode: "off"`、ストリーミングされた返信、メディアのみの返信も含みます）。
+`channels`が空の場合、Hermesは`discord.free_response_channels`を使います。到達可能なすべてのサーバーテキストチャンネルをボットに調べさせたい場合にのみ`"*"`に設定してください。回復の台帳はエージェントごとに`gateway/discord_message_recovery.db`に保存され、正常に応答されたメッセージが後の再起動で再び再生されるのを防ぎます。メッセージは、そのターンが最終的な返信を配信した時点で応答済みとみなされます。その返信がDiscordの返信参照を伴っていたかどうかは問いません（`reply_to_mode: "off"`、ストリーミングされた返信、メディアのみの返信も含みます）。
 
 `max_dispatches`は1回のスキャンの上限です。`max_attempts`（デフォルト3）は1つのメッセージが再ディスパッチされうる回数の上限で、ターンが失敗し続けるメッセージが再接続のたびに再実行されないようにします。`window_seconds`は常に尊重されます: チャンネルごとのスキャンカーソルはスキャンを狭めることはあっても、ウィンドウより前に遡ることはありません。
 
@@ -688,8 +692,10 @@ gateway:
 
 - あるスコープ（DMまたはサーバーチャンネル）で`allow_admin_from`にいるユーザーは、ライブのコマンドレジストリを通じて、登録されている**すべての**スラッシュコマンド — 組み込みおよびプラグイン登録のもの — を実行できます。
 - `allow_admin_from`にいないユーザーは、`user_allowed_commands`に列挙されたコマンドと、常に許可される下限である`/help`および`/whoami`のみ実行できます。
+- 別のコマンドに統合された形式は独自のキーを保持するため、親だけを許可してもそれらは許可されません: `goal-add`（`/goal add`、`/goal remove`、`/goal subgoals`）、`model-runtime`（`/model --runtime`）、`status-egress`（`/status`のegressブロック）、`help-pages`（`/help <page>`）。古いコマンド名（`subgoal`、`codex-runtime`、`egress`、`commands`）がまだ書かれているリストは、その新しいキーを付与し、`topup`は`billing`を付与します。`reload-mcp`と`reload-skills`は、引き続き`/reload mcp`と`/reload skills`を（それぞれ1つずつ）許可し、`reload`は両方を許可します。`/memory approval on|off`と`/skills approval on|off`はプロファイルの設定を変更するため、`memory`や`skills`を許可すると、ステージングされた書き込みのレビューは許可されますが、その切り替えは許可されません。切り替えを許可するには、`memory approval`または`skills approval`を列挙してください。
 - 通常のチャット（スラッシュではないメッセージ）は影響を受けません。管理者でないユーザーも通常どおりエージェントと話せます。ただ任意のコマンドをトリガーできないだけです。
-- **後方互換:** あるスコープで`allow_admin_from`が設定されていない場合、そのスコープではスラッシュコマンドのゲーティングが無効になります。既存のインストールは変更なしで動作し続けます。
+- **後方互換:** あるスコープで`allow_admin_from`が設定されていない場合、そのスコープではスラッシュコマンドのゲーティングが無効になります。そのキーのない既存のインストールは変更なしで動作し続けます。空のリスト（`allow_admin_from: []`）は設定済みとみなされます: 管理者が誰もいない状態でスコープを制限するため、全員が`/help`、`/whoami`、および`user_allowed_commands`のコマンドだけを使えます。値のないキーは未設定とみなされます。
+- 他のボットは例外です: 管理者リストが設定されていない場合でも、ボットがコマンドを実行できるのは、これらのリストのいずれかが許可しているときだけです。[チャット内の他のボット](./index.md#other-bots-in-a-chat)を参照してください。
 - DMの管理者ステータスは、サーバーチャンネルの管理者ステータスを意味しません。各スコープは独自の管理者リストを持ちます。
 
 `/whoami`を使うと、アクティブなスコープ、あなたのティア（admin / user / unrestricted）、実行できるスラッシュコマンドを確認できます。
@@ -766,6 +772,10 @@ discord:
 
 同等の環境変数: `DISCORD_MAX_ATTACHMENT_BYTES=33554432`（上限なしの場合は`0`）。
 
+上限を超えるドキュメントはダウンロードされませんが、エージェントにはユーザーのメッセージとともに、
+スキップされたファイルの名前とサイズを示す通知が届きます。そのため「添付を見て」という依頼が、
+添付も説明もないままエージェントに届くことはありません。
+
 従来の`discord.allow_any_attachment`フラグは現在は何もしません — どのファイル型も常に受け付けられます — 既存の設定がエラーにならないよう残されているだけです。
 
 :::warning[無制限のメモリコスト]
@@ -795,7 +805,7 @@ discord:
 
 `approvals.timeout`は別途、コマンドが承認をどれだけ待つかを制御します。
 コマンドとそのDiscordボタンの両方に1時間を与えるには、所有する
-プロファイルの`config.yaml`で両方を設定します。
+エージェントの`config.yaml`で両方を設定します。
 
 ```yaml
 approvals:
@@ -831,7 +841,7 @@ IDを実際のチャンネルID（開発者モードをオンにして右クリ�
 
 Hermes AgentはDiscordのボイスメッセージをサポートします。
 
-- **受信したボイスメッセージ**は、設定されたSTTプロバイダーを使って自動的に文字起こしされます: ローカルの`faster-whisper`（キー不要）、Groq Whisper（`GROQ_API_KEY`）、またはOpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）。
+- **受信したボイスメッセージ**は、設定されたSTTプロバイダーを使って自動的に文字起こしされます: ローカルでの文字起こし（デフォルト、キー不要）、Groq Whisper（`GROQ_API_KEY`）、またはOpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）。
 - **テキスト読み上げ**: `/voice tts`を使うと、テキストの返信と並んでボットが音声で話す応答を送ります。
 - **Discordのボイスチャンネル**: Hermesはボイスチャンネルに参加し、ユーザーが話すのを聞き、チャンネルで話し返すこともできます。
 
@@ -973,12 +983,12 @@ group_sessions_per_user: true
 ## セキュリティ
 
 :::warning
-ボットと対話できる人を制限するため、必ず`DISCORD_ALLOWED_USERS`（または`DISCORD_ALLOWED_ROLES`）を設定してください。どちらもないと、ゲートウェイは安全策としてデフォルトですべてのユーザーを拒否します。信頼する人だけを認可してください — 認可されたユーザーは、ツールの使用やシステムアクセスを含む、エージェントのあらゆる機能への完全なアクセス権を持ちます。
+信頼するユーザーを認可するには、`DISCORD_ALLOWED_USERS`、`DISCORD_ALLOWED_ROLES`、または承認済みのHermesペアリングを使ってください。これらがないと、明示的な全員許可の設定か、検証済みのギルドチャンネル許可リストがアクセスを付与しない限り、アクセスは拒否されます。信頼する人だけを認可してください。認可されたユーザーは、ツールの使用やシステムアクセスを含む、エージェントのあらゆる機能への完全なアクセス権を持ちます。
 :::
 
 ### ロールベースのアクセス制御
 
-個々のユーザーリストの代わりにロールでアクセスを管理するサーバー（モデレーターチーム、サポートスタッフ、社内ツール）では、`DISCORD_ALLOWED_ROLES` — ロールIDのカンマ区切りリスト — を使ってください。これらのロールのいずれかを持つメンバーは認可されます。
+個々のユーザーリストの代わりにロールでアクセスを管理するサーバー（モデレーターチーム、サポートスタッフ、社内ツール）では、ロールIDのカンマ区切りリストである`DISCORD_ALLOWED_ROLES`を使ってください。発信元のギルドで許可されたロールを持つメンバーは認可されます。DMでのロール認可には、後述のとおり別途設定する信頼済みギルドが使われます。
 
 ```bash
 # ~/.hermes/.env — works alongside or instead of DISCORD_ALLOWED_USERS
@@ -987,14 +997,20 @@ DISCORD_ALLOWED_ROLES=987654321098765432,876543210987654321
 
 意味:
 
-- **ユーザー許可リストとのOR。** ユーザーは、IDが`DISCORD_ALLOWED_USERS`にある**または**`DISCORD_ALLOWED_ROLES`のいずれかのロールを持つ場合に認可されます。
+- **ユーザー許可リストとのOR。** ユーザーは、IDが`DISCORD_ALLOWED_USERS`にある**または**、後述のとおりそのインタラクションについてチェックされるギルドで許可されたロールを持つ場合に認可されます。
 - **Server Members Intentの自動有効化。** `DISCORD_ALLOWED_ROLES`が設定されると、ボットは接続時にMembersインテントを有効化します — Discordがメンバーレコードとともにロール情報を送るために必要です。
 - **ロール名ではなくロールID。** Discordから取得します: **ユーザー設定 → 詳細設定 → 開発者モードをON**、その後、任意のロールを右クリック → **ロールIDをコピー**。
-- **DMフォールバック。** DMでは、ロールチェックは相互のギルドをスキャンします。共有するいずれかのサーバーで許可されたロールを持つユーザーは、DMでも認可されます。
+- **ギルドスコープのチェック。** サーバーメッセージとスラッシュコマンドは、発信元のギルドでのみロールをチェックし、他の相互ギルドでは決してチェックしません。
+- **DMでのロール認可はオプトインです。** デフォルトでは、ロールによってDMが認可されることはありません。`config.yaml`の`discord.dm_role_auth_guild`に信頼するギルドのIDを1つ設定すると、DM送信者のメンバーシップと許可されたロールをそのギルドでチェックします。Hermesは他の相互ギルドをスキャンしません。明示的なユーザー許可リストのエントリと承認済みのHermesペアリングは、この設定とは独立して認可します。
+
+```yaml
+discord:
+  dm_role_auth_guild: "123456789012345678"
+```
 
 これは、モデレーションチームが入れ替わるときに好ましいパターンです — 新しいモデレーターは、`.env`の編集やゲートウェイの再起動なしで、ロールが付与された瞬間にアクセスを得ます。
 
-**`config.yaml`でリストを編集すると、次のメッセージから反映されます。** `discord.allowed_roles`、`discord.allow_from`、およびチャンネルのリストは`config.yaml`が変更されると再読み込みされ、ゲートウェイの再起動は不要です: 削除したロールやユーザーは、次のメッセージ、スラッシュコマンド、ボタンクリックから拒否されます。これは、マルチプレックスされたゲートウェイ（`gateway.multiplex_profiles`）が提供するすべてのプロファイルに当てはまり、起動時のホストプロファイルも含みます。`.env`、外部のシークレットソース、またはゲートウェイ自身の環境で設定された値は、引き続き`config.yaml`より優先されます。Server Members Intentなしで接続したボットに*最初の*ロールやユーザー名を追加する場合は、インテントが接続時に選ばれるため、引き続き再起動が必要です。後から追加したユーザー名は、次の再接続でIDに解決された後にのみ照合されます。
+**`config.yaml`でリストを編集すると、次のメッセージから反映されます。** `discord.allowed_roles`、`discord.allow_from`、およびチャンネルのリストは`config.yaml`が変更されると再読み込みされ、ゲートウェイの再起動は不要です: 削除したロールやユーザーは、次のメッセージ、スラッシュコマンド、ボタンクリックから拒否されます。これは、マルチプレックスされたゲートウェイ（`gateway.multiplex_profiles`）が提供するすべてのエージェントに当てはまり、起動時のホストエージェントも含みます。`.env`または外部のシークレットソースで設定された値は、引き続き`config.yaml`より優先されます。ゲートウェイのプロセス環境から継承されただけの値は優先されません。Server Members Intentなしで接続したボットに*最初の*ロールやユーザー名を追加する場合は、インテントが接続時に選ばれるため、引き続き再起動が必要です。後から追加したユーザー名は、次の再接続でIDに解決された後にのみ照合されます。
 
 ### メンション制御 [#mention-control]
 
@@ -1019,6 +1035,23 @@ DISCORD_ALLOW_MENTION_ROLES=false
 DISCORD_ALLOW_MENTION_USERS=true
 DISCORD_ALLOW_MENTION_REPLIED_USER=true
 ```
+
+#### 直接送信: `hermes send`、`send_message`、cron [#direct-sends-hermes-send-send_message-and-cron]
+
+同じポリシーは、Hermesが会話の外で投稿するメッセージにも適用されます: `hermes send`、`send_message`ツール、および接続中のボットを経由しないcron配信（ゲートウェイが動いていない場合、またはその配信が失敗してcronが直接送信にフォールバックした場合）です。デフォルトでは、そのようなメッセージ内の`@everyone`、`@here`、ロールメンション（`<@&ROLE_ID>`）は表示されるものの誰にも通知されず、送信はエラーを報告しません。
+
+意図的に全員またはロールにpingするスクリプトやスケジュールジョブには、次の2つの設定のいずれかが必要です:
+
+- `discord.allow_mentions.everyone` / `discord.allow_mentions.roles`: チャットでのボットの返信を含め、あらゆる場所でそれらのpingを許可します。
+- `discord.allow_all_mentions_in_direct_sends: true`: `allow_mentions`の内容にかかわらず、直接送信はテキスト内のすべてのメンションにpingします。チャットでのボットの返信は、引き続き`allow_mentions`に従います。
+
+```yaml
+# ~/.hermes/config.yaml
+discord:
+  allow_all_mentions_in_direct_sends: true   # default: false
+```
+
+アラート用スクリプトには、範囲の狭い2つ目の設定が適しています。この設定には環境変数がなく、モデルが行う`send_message`の呼び出しも対象になるため、実行しているものが必要としない限りオフのままにしてください。接続中のボットが配信するcronジョブは、どちらの場合も`allow_mentions`に従います。この設定を読むのは、その直接送信フォールバックだけです。
 
 :::tip
 なぜ必要なのかを正確に分かっている場合を除き、`everyone`と`roles`は`false`のままにしてください。LLMが通常の見た目の応答の中に文字列`@everyone`を生成するのは非常に簡単であり、この保護がなければ、それはサーバーの全メンバーに通知してしまいます。

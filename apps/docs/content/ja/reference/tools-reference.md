@@ -8,11 +8,15 @@ description: "ツールセットごとに分類した、Hermesの組み込みツ
 
 このページでは、Hermesの組み込みツールをツールセットごとに分類して説明します。利用可否は、プラットフォーム、認証情報、有効になっているツールセットによって異なります。
 
-**概数（現在のレジストリ）:** 約85ツール — 4個のブラウザツール（`browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault`）、4個のファイルツール、2個のターミナルツール（`terminal`、`process_manage`）、11個のデスクトップGUIツール（`read_terminal`、`close_terminal`、`desktop_preview`、`drive_preview`、`annotate_preview`、`read_window_below`、`focus_pane`、`react_to_message`、`gui_tour`、`show_tip`、`set_theme` — デスクトップアプリのセッションのみ）、2個のウェブツール、5個のFeishuツール、14個のkanbanツール（kanbanディスパッチャーがエージェントを起動するときに登録）、1個のプロジェクトツール（`desktop_project`。デスクトップ/GUIセッション）、2個のDiscordツール、3個の動画ツール（`video_generate`、`xai_video_edit`、`xai_video_extend`）、そしてひと握りのスタンドアロンツール（`memory`、`clarify`、`delegate_task`、`execute_code`、`cronjob_manage`、`session_search`、`skill_view`/`skill_manage`/`skills_list`、`text_to_speech`、`image_generate`、`vision_analyze`、`video_analyze`、`todo_list`、`computer_use`、`x_search`）。
+**レジストリの内容:** 正確なツール数は、プラットフォーム、設定、インストール済みのプラグインによって異なるため、このページでは合計数を1つ示す代わりに、ツールをツールセットごとにまとめています。組み込みのグループには、4個のブラウザツール（`browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault`）、4個のファイルツール、2個のターミナルツール（`terminal`、`process_manage`）、11個のデスクトップGUIツール（`read_terminal`、`close_terminal`、`desktop_preview`、`drive_preview`、`annotate_preview`、`read_window_below`、`focus_pane`、`react_to_message`、`gui_tour`、`show_tip`、`set_theme` — デスクトップアプリのセッションのみ）、2個のウェブツール、15個のkanbanツール（kanbanディスパッチャーがエージェントを起動するとき、または `kanban` ツールセットが有効なときに登録）、1個のプロジェクトツール（`desktop_project`。デスクトップ/GUIセッション）、2個の接続・カタログツール（`manage_connections`、`manage_catalog`）、2個のDiscordツール、3個の動画ツール（`video_generate`、`xai_video_edit`、`xai_video_extend`）、そしてスタンドアロンツール（`memory`、`clarify`、`delegate_task`、`execute_code`、`cronjob_manage`、`session_search`、`skill_view`/`skill_manage`/`skills_list`、`text_to_speech`、`image_generate`、`vision_analyze`、`video_analyze`、`todo_list`、`computer_use`、`x_search`）が含まれます。デフォルトでインストールされるHermes Mobileプラグインは、さらに16個の [`mobile_device` ツール](#mobile_device-toolset-hermes-mobile-plugin)を追加します。
 
 :::tip[MCPツール]
 組み込みツールに加えて、HermesはMCPサーバーからツールを動的に読み込めます。MCPツールは `mcp__<server>__` というプレフィックス付きで表示されます（例: `github` MCPサーバーの `mcp__github__create_issue`）。設定については [MCP連携](../user-guide/features/mcp.md) を参照してください。
 :::
+
+## エージェント間ツール [#agent-to-agent-tools]
+
+ピアエージェントと連携するには [A2A](../user-guide/messaging/a2a.md) を使います。`a2a_discover` はピアのAgent Cardを読み取り、`a2a_list` は既知のピアと会話を表示し、`a2a_history` はコンテキストIDを指定して保存済みの会話を呼び出します。`a2a_call` は1つのピアにメッセージを送信し、`a2a_orchestrate` は公開されている機能に基づいてリクエストをルーティングします。受信側のエージェントと共有するつもりのある内容だけを送信してください。
 
 ## `browser` ツールセット
 
@@ -45,18 +49,19 @@ description: "ツールセットごとに分類した、Hermesの組み込みツ
 
 ## `connections` ツールセット
 
-両方の種類の外部アプリに対応する1つのツールです。ターゲットは、マネージドコネクター（`"gmail"` または
-`{"name": "gmail"}`。Nousゲートウェイを通じて認可）か、ローカルのMCPサーバー
-（`{"name": "linear", "mcp": true}`。`mcp_servers` のエントリ）です。
+両方の種類の外部アプリに対応する1つのツールです。ターゲットは、ホスト型のコネクターアカウント（`"gmail"` または
+`{"name": "gmail"}`。Nousゲートウェイを通じて認可）か、通常のMCPサーバー
+（`{"name": "linear", "mcp": true}`。`mcp_servers` のエントリ）です。インストール済みのプラグインが
+提供するMCPサーバーは通常のサーバーではないため、プラグインを通じて管理してください。
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
-| `manage_connections` | マネージドのアクション: `display`（デスクトップアプリのみ: ホストされたすべてのコネクターのカードを、よく使うアプリから順に表示し、アプリをクリックするとそのサインインが始まります。`connectors` のスラッグはSuggestedとして先頭に固定されます。ユーザーがContinueを押すか300秒経過するまで待機し、`connected`、`newly_connected`、`suggested` のスラッグを返し、期限で終了した場合は `timed_out: true` を追加します。他のサーフェスでは `status` のリストを返し、デスクトップアプリまたはポータルから接続するようユーザーに伝えます）、`status`（各コネクターはその `accounts`: エイリアス、ラベル、ステータス、アクティブかどうかを一覧表示します）、`connect`、`reconnect`（接続されていないものだけを修復します。`force: true` は動作中のものを再起動します）、`rename`。connectやreconnectのターゲットにはアカウント名を含められます（`{"name": "gmail", "alias": "work"}`）: 新しい名前でのconnectは別のアカウントを追加し、名前付きのreconnectはそのアカウントだけを修復し、何も削除しません。`rename` は1つのターゲット `{"name": "gmail", "alias": "work", "to": "office"}` を取ります。`alias` には名前のないアカウントのアプリラベルを指定できます。MCPのアクション（`mcp: true` のターゲットのみ）: カタログエントリの `install`、無効化された設定済みサーバーの `enable`、`authorize`（OAuth）。デスクトップアプリ、ターミナルUI、クラシックCLIでは、すべてのアクションがカードを表示し、各ターゲットが接続されるか、スキップされるか、300秒の期限が過ぎるまでブロックします。結果はターゲットを `connected`、`skipped`、`not_connected` として一覧表示し、リンクは含みません。MCPの `install` は、エントリのセットアップ値をカードで収集し、エントリにOAuthがある場合はカードから実行し（ユーザーがリンクを開きます。自動的に開くものはありません）、サーバーがトークンを受け入れると設定、トークン、値をまとめて保存します。接続されたMCPターゲットは `tools`（登録された名前）と `tools_listing` を持ち、それらのツールは同じターン内で `tool_describe`/`tool_call` を通じて呼び出せます。`discovery_error` を持つターゲットは認可済みですが、そのツールを一覧表示できませんでした。新たな同意なしにディスカバリーを再試行するには、そのターゲットに対して再度 `install` または `authorize` を呼び出します。カードのないサーフェス（メッセージング、スクリプトによるディスパッチ）では、マネージドターゲットはユーザーが開くためのアプリごとの `connect_url` を返し、MCPターゲットは即座に実行されます: `authorize` とOAuthの `install` は認可URLを返し、その他のinstallと `enable` は結果を報告し、認証情報が欠けている場合は設定すべき変数名を示した `failed` が返されます。アカウントの切断、削除、取り消しはできません。それはユーザーが行います。 | — |
+| `manage_connections` | マネージドのアクション: `display`（デスクトップアプリのみ: ホストされたすべてのコネクターのカードを、よく使うアプリから順に表示し、アプリをクリックするとそのサインインが始まります。`connectors` のスラッグはSuggestedとして先頭に固定されます。ユーザーがContinueを押すか300秒経過するまで待機し、`connected`、`newly_connected`、`suggested` のスラッグを返し、期限で終了した場合は `timed_out: true` を追加します。他のサーフェスでは `status` のリストを返し、デスクトップアプリまたはポータルから接続するようユーザーに伝えます）、`status`（各コネクターはその `accounts`: エイリアス、ラベル、ステータス、アクティブかどうかを一覧表示します）、`connect`、`reconnect`（接続されていないものだけを修復します。`force: true` は動作中のものを再起動します）、`rename`。connectやreconnectのターゲットにはアカウント名を含められます（`{"name": "gmail", "alias": "work"}`）: 新しい名前でのconnectは別のアカウントを追加し、名前付きのreconnectはそのアカウントだけを修復し、何も削除しません。`rename` は1つのターゲット `{"name": "gmail", "alias": "work", "to": "office"}` を取ります。`alias` には名前のないアカウントのアプリラベルを指定できます。通常のMCPのアクション（`mcp: true` のターゲット用）: `install` はサーバーを追加または更新します（リモートのHTTP/OAuthサーバーには `url`、ローカルのstdioサーバーには `command` と `args`/`cwd` を指定し、任意で `headers`、`env`、`env_keys`、`auth` も指定できます。シークレットは `env_keys` で名前を挙げて `${VAR}` として参照し、生の値として渡すことはありません）。ほかに `enable`、`disable`、`remove`（保存済みのOAuthトークンも消去します）、`authorize`（OAuth）があります。`status` はホスト型コネクターと通常のMCPサーバーの両方を一覧表示し、各サーバーには `transport`、`state`（`connected`、`disabled`、`needs_auth`、`error`、`not_connected`）、`tool_count`、推奨される `next_action` が付きます。`kind`、`state`、`query` で絞り込めます。変更はすべて、事前にユーザーに確認します。cronジョブなど、承認する人がいない実行では `status` しか呼び出せません。また、キーをチャットに入力することは決してないため、APIキーが必要なサーバーは、カードでキーを収集できない場所ではインストールできません。デスクトップアプリ、ターミナルUI、クラシックCLIでは、すべてのアクションがカードを表示し、各ターゲットが接続されるか、スキップされるか、300秒の期限が過ぎるまでブロックします。結果はターゲットを `connected`、`skipped`、`not_connected` として一覧表示し、リンクは含みません。接続されたMCPターゲットは `tools`（登録された名前）と `tools_listing` を持ち、それらのツールは同じターン内で `tool_describe`/`tool_call` を通じて呼び出せます。`discovery_error` を持つターゲットは認可済みですが、そのツールを一覧表示できませんでした。新たな同意なしにディスカバリーを再試行するには、そのターゲットに対して再度 `enable` または `authorize` を呼び出します。カードのないサーフェス（メッセージング、スクリプトによるディスパッチ）では、ホスト型のターゲットはユーザーが開くためのアプリごとの `connect_url` を返します。MCPの変更は、そのサーフェスの承認プロンプトを通じて承認を求めてから実行されます: `authorize` は認可URLを返し、その他のアクションは結果を報告します。ホスト型コネクターのアカウントの切断や取り消しはできません。それはユーザーがデスクトップアプリまたはNous Portalから行います。 | — |
 
 1回の呼び出しの期限は5分で、呼び出しの開始時にバックエンドによって固定されます。
-チャットを開き直したりデスクトップを再起動したりしても延長されることはありません。このツールは、
-Nous Portalがサインイン中のアカウントに対してコネクターを有効にしている場合（そのトークンの
-`managed_tools` クレーム）にのみ存在します。それ以外のセッションには表示されません。
+チャットを開き直したりデスクトップを再起動したりしても延長されることはありません。通常のMCPサーバーの
+アクションは、どのインストールでも動作します。ホスト型コネクターのアクションには、コネクターが有効なNous Portal
+アカウント（そのトークンの `managed_tools` クレーム）が必要です。ない場合、`status` はホスト型コネクターを利用不可と報告します。
 
 ## `code_execution` ツールセット
 
@@ -74,33 +79,14 @@ Nous Portalがサインイン中のアカウントに対してコネクターを
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
-| `delegate_task` | 分離されたコンテキストでサブエージェントを起動する。各サブエージェントは独自の会話、ターミナルセッション、ツールセットを持ち、最終的なサマリーだけがあなたに返されます。単一のタスクには 'goal' を、並列バッチには 'tasks' を指定します（制限とネストのルール… | — |
-
-## `feishu_doc` ツールセット
-
-Feishuのドキュメントコメントのインテリジェント返信ハンドラー（`gateway/platforms/feishu_comment.py`）にスコープされています。`hermes-cli` や通常のFeishuチャットアダプターには公開されません。
-
-| ツール | 説明 | 必要な環境 |
-|------|-------------|----------------------|
-| `feishu_doc_read` | file_type とトークンを指定して、Feishu/Larkのドキュメント（Docx、Doc、Sheet）の全文テキストを読み取る。 | Feishuアプリの認証情報 |
-
-## `feishu_drive` ツールセット
-
-Feishuのドキュメントコメントハンドラーにスコープされています。ドライブファイルに対するコメントの読み書き操作を行います。
-
-| ツール | 説明 | 必要な環境 |
-|------|-------------|----------------------|
-| `feishu_drive_add_comment` | Feishu/Larkのドキュメントまたはファイルにトップレベルのコメントを追加する。 | Feishuアプリの認証情報 |
-| `feishu_drive_list_comments` | Feishu/Larkファイルのドキュメント全体へのコメントを、新しい順に一覧表示する。 | Feishuアプリの認証情報 |
-| `feishu_drive_list_comment_replies` | 特定のFeishuコメントスレッド（ドキュメント全体またはローカル選択）の返信を一覧表示する。 | Feishuアプリの認証情報 |
-| `feishu_drive_reply_comment` | Feishuのコメントスレッドに返信を投稿する。任意で `@` メンションを付けられます。 | Feishuアプリの認証情報 |
+| `delegate_task` | 分離されたサブエージェントを起動する。それぞれが独自の会話、ターミナルセッション、ツールセットを持ち、最終的なサマリーだけがあなたに返されます。`tasks` はサブエージェントごとに1つのエントリを取ります。`action` には `spawn`（デフォルト）、`list`、`steer`、`stop`、`continue` のいずれかを選びます。 | — |
 
 ## `file` ツールセット
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
 | `patch` | ファイル内の的を絞った検索・置換編集。ターミナルでの sed/awk の代わりにこれを使用します。ファジーマッチング（9つの戦略）を使うため、わずかな空白/インデントの差で壊れることはありません。統合diffを返します。編集後に自動で構文チェックを実行… | — |
-| `read_file` | 行番号とページ分割付きでテキストファイルを読む。ターミナルでの cat/head/tail の代わりにこれを使用します。出力形式: 'LINE_NUM\|CONTENT'。見つからない場合は似たファイル名を提案します。大きなファイルには offset と limit を使用します。約100K文字を超える読み取りは行の境界で切り詰められ、next_offset を返します。Jupyterノートブック（.ipynb）、Wordドキュメント（.docx）、Excelワークブック（.xlsx）は… | — |
+| `read_file` | 行番号付きのテキストを読む、またはディレクトリを一覧表示する。`offset` は1から始まり、負のoffsetは末尾から数えます。行数を制限するには `limit` を、切り詰められた結果の続きを読むには `next_offset` を使用します。対応しているドキュメントは、抽出されたテキストを返します。 | — |
 | `search_files` | ファイルの内容を検索する、または名前でファイルを探す。ターミナルでの grep/rg/find/ls の代わりにこれを使用します。Ripgrepベースで、シェルの相当品より高速です。コンテンツ検索（target='content'）: ファイル内の正規表現検索。出力モード: 行…付きの完全な一致… | — |
 | `write_file` | ファイルに内容を書き込み、既存の内容を完全に置き換える。ターミナルでの echo/cat heredoc の代わりにこれを使用します。親ディレクトリを自動的に作成します。ファイル全体を上書きします — 的を絞った編集には 'patch' を使用してください。既存のファイルの場合は、先に read_file を呼び出してください: タスクがそのファイルの現在の完全な読み取り/書き込みを持っていない場合、またはその後ファイルがディスク上で変更された場合、write_file は拒否します（ファイルは変更されません） — 拒否されたら read_file し、マージして再試行します。.py/.json/.yaml/.toml やその他のリント対象言語では自動で構文チェックを実行し、書き込みによって新たに発生したエラーだけを表示します。 | — |
 
@@ -121,6 +107,8 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 **Spotifyツール**（`spotify_playback`、`spotify_devices`、`spotify_queue`、`spotify_search`、`spotify_playlists`、`spotify_albums`、`spotify_library`、ツールセット `spotify`）はもはや組み込みではありません。これらは `spotify` カタログプラグイン（`hermes plugins install spotify` の後に `hermes spotify login`）から提供されます。[Spotify](../user-guide/features/spotify.md) を参照してください。
 
 **Yuanbaoツール**（`yb_query_group_info`、`yb_query_group_members`、`yb_send_dm`、`yb_search_sticker`、`yb_send_sticker`、ツールセット `yuanbao`）はもはや組み込みではありません。これらは `yuanbao` Hermes Labsプラグイン（`hermes plugins install yuanbao`）から提供されます。[Yuanbao](../user-guide/messaging/yuanbao.md) を参照してください。
+
+**Feishu / Larkツール**（`feishu_doc_read`、`feishu_drive_list_comments`、`feishu_drive_list_comment_replies`、`feishu_drive_reply_comment`、`feishu_drive_add_comment`、ツールセット `feishu_doc` / `feishu_drive`）はもはや組み込みではありません。これらは公式の `feishu` プラグイン（`hermes plugins install feishu`。すでにFeishuを使っていたエージェントには、アップグレード時に自動的にインストールされます）から提供され、FeishuのApp IDとApp Secretが設定されている場合にのみモデルに提示されます。[Feishu / Lark](../user-guide/messaging/feishu.md) を参照してください。
 :::
 
 ## `image_gen` ツールセット
@@ -131,24 +119,56 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 
 ## `kanban` ツールセット
 
-エージェントが (a) kanbanディスパッチャーによって起動された場合（環境変数 `HERMES_KANBAN_TASK` が設定されている）、または (b) `kanban` ツールセットを明示的に有効にしたプロファイルで実行されている場合に登録されます。タスクにスコープされたワーカーは、割り当てられたタスクに対してライフサイクルツールを使います。オーケストレーターのプロファイルは、さらに `kanban_list` や `kanban_unblock` のようなボードのルーティングツールを得ます。完全なワークフローについては [Kanbanマルチエージェント](../user-guide/features/kanban.md) を参照してください。
+エージェントが (a) kanbanディスパッチャーによって起動された場合（環境変数 `HERMES_KANBAN_TASK` が設定されている）、または (b) 設定で `kanban` ツールセットを有効にしたエージェントのもとで実行されている場合に登録されます。タスクにスコープされたワーカーは、割り当てられたタスクに対してライフサイクルツールを使います。オーケストレーターのエージェントは、さらに `kanban_list` や `kanban_unblock` のようなボードのルーティングツールを得ます。完全なワークフローについては [Kanbanマルチエージェント](../user-guide/features/kanban.md) を参照してください。
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
 | `kanban_show` | このワーカーに割り当てられたアクティブなkanbanタスク（タイトル、説明、コメント、依存関係）を表示する。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
-| `kanban_list` | フィルター付きでボードのタスクを一覧表示する。オーケストレーター専用で、ディスパッチャーが起動したタスクワーカーには表示されません。 | `kanban` ツールセットを持つプロファイル |
+| `kanban_list` | フィルター付きでボードのタスクを一覧表示する。オーケストレーター専用で、ディスパッチャーが起動したタスクワーカーには表示されません。 | `kanban` ツールセットを持つエージェント |
 | `kanban_complete` | 構造化されたハンドオフのペイロード（結果、成果物、フォローアップ）とともに現在のタスクを完了とマークする。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_block` | 現在のタスクをユーザーへの質問でブロックする — ディスパッチャーは一時停止し、質問を表面化し、人間が返信したら再開します。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
-| `kanban_request_review` | `summary`、任意の構造化された `metadata`、任意のレビュアープロファイルとともに、実装をレビュアーに引き渡す。同じタスクを `review` に移動します。これはブロックではなく、ブロックループのカウントにも影響しません。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
+| `kanban_schedule` | 時刻または外部イベントを待つ間、現在のタスクを `scheduled` として保留する。これにより実行は終了します。`until` の期限（または `reason` 内の `SCHEDULED_UNTIL=<ISO 8601>` マーカー）がある場合は、期限が過ぎるとディスパッチャーがタスクを再開させます。ない場合は、オーケストレーターがブロックを解除する必要があります。読み取れない期限は拒否されます。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
+| `kanban_request_review` | `summary`、任意の構造化された `metadata`、任意のレビュアーエージェントとともに、実装をレビュアーに引き渡す。同じタスクを `review` に移動します。これはブロックではなく、ブロックループのカウントにも影響しません。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_request_changes` | アクティブにクレームされたレビュー実行に対するレビュアーの判定。レビュー実行を閉じ、親のゲートを再適用し、ブロックを使わずにタスクを元の実装者に戻します。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_heartbeat` | 長時間実行される操作の間に進捗のハートビートを送り、ディスパッチャーにワーカーがまだ生きていることを知らせる。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_comment` | 状態を変えずにタスクスレッドにコメントを追加する — 中間的な発見を表面化するのに便利です。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_create` | 現在のタスクから子タスクへファンアウトする。オーケストレーターや、フォローアップを生成するワーカーが使います。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_link` | 親 → 子の依存関係エッジでタスク同士をリンクする。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
-| `kanban_unblock` | ブロックされたタスクを、すべての親が完了していれば `ready` に、いずれかの親がまだ開いていれば `todo` に移動する。オーケストレーター専用で、ディスパッチャーが起動したタスクワーカーには表示されません。 | `kanban` ツールセットを持つプロファイル |
+| `kanban_unblock` | ブロックされたタスクを、すべての親が完了していれば `ready` に、いずれかの親がまだ開いていれば `todo` に移動する。オーケストレーター専用で、ディスパッチャーが起動したタスクワーカーには表示されません。 | `kanban` ツールセットを持つエージェント |
 | `kanban_attach` | バイトをインライン（base64）で渡してタスクにファイルを添付する。タスクの添付ディレクトリ配下に実際の添付ファイルとして保存され、上限は25 MBです。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_attach_url` | URLでタスクにファイルを添付する — Hermesがサーバー側でダウンロードし、実際の添付ファイルとして保存します（上限25 MB）。http/httpsのURLのみ。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
 | `kanban_attachments` | タスクに添付されたファイルを一覧表示する: id、ファイル名、content_type、サイズ、アップロード者、ディスク上の絶対パス。 | `HERMES_KANBAN_TASK` または `kanban` ツールセット |
+
+## `mobile_device` ツールセット（Hermes Mobileプラグイン） [#mobile_device-toolset-hermes-mobile-plugin]
+
+これらのツールは、公式の **Hermes Mobile** プラグイン（`hermes-mobile-app-connector`）から提供され、Hermes 0.23.6以降ではデフォルトでインストールされます。Hermes Agentモバイルアプリとペアリングされたスマートフォンにアクセスします。ツールはスマートフォンがペアリングされているかどうかに関係なく登録されますが、どのエージェントも最初はデバイスへのアクセス権を持ちません。ユーザーは各機能（カレンダー、リマインダー、ヘルスケア、連絡先、位置情報、アラーム）をスマートフォン上でエージェントごとに許可し、いつでもそこで範囲を狭めたり取り消したりできます。ペアリングとプライバシーについては、[Hermes Mobileを通じたスマートフォンへのアクセス](../user-guide/features/tools.md#phone-access-through-hermes-mobile)を参照してください。
+
+| ツール | 必要な許可 | 結果 |
+|------|--------------|--------|
+| `mobile_devices` | — | 現在のプロファイルでペアリングされたデバイスと、その許可、選択されたカレンダー、共有されたヘルスケアのカテゴリ |
+| `mobile_request_result` | — | 以前のデバイスリクエストのステータスと結果 |
+| `mobile_calendar_events` | カレンダーの読み取り | 共有カレンダーの最大31日間の予定（最大50件） |
+| `mobile_calendar_create` | カレンダーの書き込み | 新しい予定1件 |
+| `mobile_reminders_list` | リマインダーの読み取り | リマインダー1ページ分とユーザーのリスト |
+| `mobile_reminder_create` | リマインダーの書き込み | リマインダー1件 |
+| `mobile_reminder_complete` | リマインダーの書き込み | リマインダー1件の完了 |
+| `mobile_reminder_update` | リマインダーの書き込み | リマインダー1件の変更（ペアリングされたデバイスが対応している場合に提供） |
+| `mobile_health_summary` | ヘルスケアの読み取り | 共有されたカテゴリの最大2年分 |
+| `mobile_health_log` | ヘルスケアの書き込み | 記録用に共有されたカテゴリの新しいサンプル1〜20件 |
+| `mobile_location` | 位置情報の読み取り | 現在地、タイムスタンプ、精度（フォアグラウンドのみ） |
+| `mobile_contacts_search` | 連絡先の読み取り | クエリに一致する最大10人 |
+| `mobile_alarms_list` | アラーム | このエージェントが設定したアラームとタイマー |
+| `mobile_alarm_create` | アラーム | 1回または毎週のアラーム1件 |
+| `mobile_timer_start` | アラーム | カウントダウンタイマー1件 |
+| `mobile_alarm_cancel` | アラーム | アラームまたはタイマー1件のキャンセル |
+
+デバイスへのリクエストは非同期です。ツールはスマートフォンを最大20秒（`wait_seconds`）待ってから、保留中のステータスを返します。エージェントは後で `mobile_request_result` を使って確認できます。リクエストは5分後に期限切れになります。`notify_when_ready`（デフォルトでオン）では、保留中のリクエストの結果が届いたとき、または期限切れになったときに、同じプロファイルでフォローアップの返信が1回スケジュールされます。リマインダーはiOS専用です。Androidでは、これらのツールは `unavailable` を返します。
+
+## `onboarding` ツールセット [#onboarding-toolset]
+
+| ツール | 説明 | 必要な環境 |
+|------|-------------|----------------------|
+| `setup_beat` | 初回実行時のセットアップカードを表示する。デスクトップアプリのオンボーディングチャットにのみ存在し、それ以外の場所で有効にすることはできません。 | — |
 
 ## `project` ツールセット
 
@@ -156,7 +176,7 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
-| `desktop_project` | Projectの3つの操作を1つのアクションenumで扱う: `create` はデスクトップのProject（名前付きワークスペース）を作成し、このチャットをそこに切り替えます — リポジトリ/フォルダーに紐づけるには `path` を渡します。`list` はデスクトップのProjectと、どれがアクティブかを表示します。`switch` はこのチャットを既存のProject（名前、スラッグ、またはidで指定）に移動し、セッションのワークスペースをプロジェクトのプライマリフォルダーに移します。 | — |
+| `desktop_project` | Projectの3つの操作を1つのアクションenumで扱う: `create` はデスクトップのProject（名前付きワークスペース）を作成します。リポジトリ/フォルダーに紐づけるには `path` を渡します。チャットは元の場所にとどまり、アクティブなプロジェクトも変わりません。`list` はデスクトップのProjectと、このチャットがどれに属しているか（CLIとメッセージングからの呼び出しではアクティブなプロジェクト）を表示します。`switch` はこのチャットを既存のProject（名前、スラッグ、またはidで指定）に移動し、セッションのワークスペースをプロジェクトのプライマリフォルダーに移します。デスクトップまたはTUIのチャットでは、移動はターンの終了時に反映されます（`moved: "pending"`）。移動できないチャットは理由とともに `moved: false` を受け取り、代わりにアクティブなプロジェクトが変わります。 | — |
 
 ## `memory` ツールセット
 
@@ -170,7 +190,7 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
-| `manage_catalog` | デスクトップセッション専用で、デフォルトでは `tool_search` の背後に遅延されます。`search` は `query`（任意で1つの `kind`）に一致するカタログプラグインとハブのスキルを、`id`、`kind`、`display`、`tier`、`platforms`、`installed`（このチャットのプロファイルに存在するか）とともに一覧表示します。何も変更しません。`install` は `items: [{kind, id}]` を受け取り、アイテムごとに1行（Install、Advanced、Skip）を持つ1枚の承認カードを表示します。カタログが知らないidや、このOSで実行できないプラグインは、理由とともに失敗として表示されます。承認された行は、カタログのレビュー済みコミットで、Pluginsタブと同じキルリスト、セキュリティスキャン、ライブアクティベーションを伴って、このチャットのプロファイル（またはAdvancedで選んだプロファイル）にインストールされるため、プラグインのMCPツールとスキルはそのプロファイルの開いているチャットですぐに使えます。結果は各行を `connected`（`tools` と `skill` 付き）、`skipped`、`failed`（`detail` 付き）、`not_connected` として一覧表示します。失敗した行はインストール済みやスキップ済みの行と同様に待機を終了させ、installはディスク上にあるが有効になっていないカタログプラグインを有効にします。モデルはソース、コミット、プロファイル、設定を渡せません。それ以外の場所では、呼び出しは代わりに実行すべき `hermes plugins install` / `hermes skills install` コマンドを返します。 | — |
+| `manage_catalog` | デスクトップセッション専用で、デフォルトでは `tool_search` の背後に遅延されます。`search` は `query`（任意で1つの `kind`）に一致するカタログプラグインとハブのスキルを、`id`、`kind`、`display`、`tier`、`platforms`、`installed`（このチャットのエージェントに存在するか）とともに一覧表示します。何も変更しません。`install` は `items: [{kind, id}]` を受け取り、アイテムごとに1行（Install、Advanced、Skip）を持つ1枚の承認カードを表示します。カタログが知らないidや、このOSで実行できないプラグインは、理由とともに失敗として表示されます。承認された行は、カタログのレビュー済みコミットで、Pluginsタブと同じキルリスト、セキュリティスキャン、ライブアクティベーションを伴って、このチャットのエージェント（またはAdvancedで選んだエージェント）にインストールされるため、プラグインのMCPツールとスキルはそのエージェントの開いているチャットですぐに使えます。結果は各行を `connected`（`tools` と `skill` 付き）、`skipped`、`failed`（`detail` 付き）、`not_connected` として一覧表示します。失敗した行はインストール済みやスキップ済みの行と同様に待機を終了させ、installはディスク上にあるが有効になっていないカタログプラグインを有効にします。モデルはソース、コミット、エージェント、設定を渡せません。それ以外の場所では、呼び出しは代わりに実行すべき `hermes plugins install` / `hermes skills install` コマンドを返します。 | — |
 
 ## `session_search` ツールセット
 
@@ -203,8 +223,8 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 |------|-------------|----------------------|
 | `read_terminal` | HermesデスクトップGUIのアプリ内ターミナルペイン（このチャットの隣にある組み込みシェル）に現在表示されている内容を読み取る。 | — |
 | `close_terminal` | HermesデスクトップGUIで、バックグラウンドプロセスの読み取り専用ターミナルタブを閉じる。プロセスはkillしません — タブ/ビューを閉じるだけです。停止するには process_manage(action='kill') を使います。 | — |
-| `desktop_preview` | Hermesデスクトップアプリのチャットの隣にあるプレビューペインを操作する: ウェブURL、localhostの開発サーバーURL、またはファイルパスを `open` します（HTMLはライブでレンダリングされます）。ペイン全体（`url` を省略）またはその中の1つのタブ（URLまたはファイルパスを渡す）を `close` します。ペインに現在表示されている内容を `read` します — アプリ内ブラウザのページテキスト（URL + タイトル + レンダリングされたテキスト。`start`/`count` でページ分割可能）、またはファイル/アーティファクトタブの識別情報です。 | — |
-| `drive_preview` | アプリ内ブラウザで開いているページを操作する: `elements` はクリック可能・入力可能なものを一覧化し（それぞれ `btn-sign-in` や `inp-email` のような名前を示すref、ロール、ラベル、値を持つ）、その後 `click`、`hover`、`type`、`scroll`、`press` がrefに対して動作し、`back`/`forward`/`reload` がペインの履歴を操作します。ポインターとキーボードは実際の入力であるため、ホバーメニューも開きます。refはページが遷移するまで有効で、要素を再構築する再レンダリングをまたいでも保持されるため、最初の一覧化の後は、各アクションがページ全体ではなく差分 — 追加、削除、変更、再バインドされたもの — だけで応答します。 | — |
+| `desktop_preview` | Hermesデスクトップアプリのチャットの隣にあるプレビューペインを操作する: ウェブURL、localhostの開発サーバーURL、またはファイルパスを `open` します（HTMLはライブでレンダリングされます）。ペイン全体（`url` を省略）またはその中の1つのタブ（URLまたはファイルパスを渡す）を `close` します。レンダリングされたページ（ウェブまたはHTMLファイル）を `read` します（URL、タイトル、テキスト。`start`/`count` でページ分割可能）。画面に表示されている部分と、選択したテキストも含まれます。その他のファイルタブとアーティファクトタブは、識別情報だけを返します。 | — |
+| `drive_preview` | アプリ内ブラウザで開いているページを操作する: `elements` はクリック可能・入力可能なものを一覧化し（それぞれ `btn-sign-in` や `inp-email` のような名前を示すref、ロール、ラベル、値を持つ）、その後 `click`、`hover`、`type`、`scroll`、`press` がrefに対して動作し、`back`/`forward`/`reload` がペインの履歴を操作します。ポインターとキーボードは実際の入力であるため、ホバーメニューも開きます。ネイティブのドロップダウンは `options` 付きで一覧表示されます。開いたメニューはページの外側に描画されるため、選択肢のテキストを指定して `type` すると選択できます。refはページが遷移するまで有効で、要素を再構築する再レンダリングをまたいでも保持されるため、最初の一覧化の後は、各アクションがページ全体ではなく差分 — 追加、削除、変更、再バインドされたもの — だけで応答します。 | — |
 | `annotate_preview` | アプリ内ブラウザで要素を枠で囲み、削除されるまでそのマークを残す — `drive_preview` が作業中に描く一時的な合図に対する、意図的な対応物です。`add` は任意の短いラベル付きでrefをマークし、`remove` は1つを外し、`clear` はすべてを外します。マークは要素に追従し、要素とともに消えるため、ナビゲーションでクリアされます。 | — |
 | `read_window_below` | Hermesデスクトップウィンドウの真下にあるOSのウィンドウを識別する — アプリ名、タイトル、境界（メタデータのみで、ピクセルは決して取得しません）。macOSでは、他のアプリのタイトルは画面収録がすでに許可されている場合にのみ表示されます。ツールがその許可を求めることはありません。 | — |
 | `focus_pane` | Hermesデスクトップアプリのペイン（chat、files、terminal、review、sessions）を表示してフォーカスする。 | — |
@@ -229,7 +249,7 @@ Feishuのドキュメントコメントハンドラーにスコープされて�
 
 | ハンドル | 名前を付ける対象 |
 |---|---|
-| `overlay-nav` | 任意のルートオーバーレイ（settings、cron、profiles、agents）の左ナビ |
+| `overlay-nav` | 任意のルートオーバーレイ（settings、cron、agents）の左ナビ |
 | `nav-<id>` | そのナビの1行 — `nav-models`、`nav-appearance`、… |
 | `field-<schemaKey>` | 設定キーによる1つの設定行 — `field-model`、`field-provider`、… |
 | `page-tabs` | 任意の `PageSearchShell` ページ（artifacts、skills、…）のフィルタータブ |
@@ -281,7 +301,7 @@ Hermesからのヒントはそのクールダウンを共有するため、ユ�
 
 ヒントとツアーはどちらもデフォルトでオンで、Settings → Appearance
 （`display.in_app_tips`、`display.in_app_tours`）でオフにできます。オフはアプリだけでなく
-Hermesにも適用されます: スイッチは接続されたゲートウェイの設定に反映され、ツールは
+Hermesにも適用されます: スイッチは接続されたマシンの設定に反映され、ツールは
 モデルのスキーマから外れるため、エージェントが使用を許されていないサーフェスについて
 知らされることはありません。他のスキーマ変更と同様に、これは次のセッションから反映されます —
 実行中の会話は開始時のツールセットを保持し、その間アプリは呼び出しを拒否します。
@@ -313,15 +333,23 @@ Hermesにも適用されます: スイッチは接続されたゲートウェイ
 バックエンドは `plugins/video_gen/<name>/` 配下のプラグインとして提供されます:
 
 - **xAI Grok-Imagine** — text-to-videoとimage-to-video（SuperGrok OAuthまたは `XAI_API_KEY`）。
-- **FAL.ai** — Veo 3.1、Pixverse v6、Kling 3.0 / O3（`FAL_KEY` が必要）。
+- **FAL.ai** — Veo 3.1、Pixverse v6、Kling 3.0 / O3 / 4.5 Preview（Nousゲートウェイまたは `FAL_KEY`）。Kling 4.5 Previewは3〜45秒に対応し、料金は1秒あたり $0.049（480p）または $0.197（1080p）です。呼び出しで `duration` が指定されない場合、Hermesはfal自体のデフォルトである10秒を送信します。対応する `resolution` がない場合は1080pでレンダリングするため、指定のないクリップの料金は約 $1.97 になります。Muse Video 2（`muse-video-2`）は、音声付きの720pで4〜30秒に対応し、1秒あたり $0.08 です。編集用のソースクリップにも同じ料金がかかります。
 - **OpenRouter** — OpenRouterの動画APIにあるすべての生成モデル（Veo 3.1、Sora 2 Pro、Kling 3、Seedance 2、Wan 3、Hailuo 3、Grok Imagine、FLUX 3 Video、…）。text-to-video、image-to-video、reference-to-video。カタログとモデルごとの制限はライブで取得されます（`OPENROUTER_API_KEY` または `hermes auth add openrouter` で追加した認証情報が必要で、OpenRouterのクレジットに課金されます）。
 - **DeepInfra** — OpenAI互換のvideosエンドポイント経由のライブな `video-gen` カタログ（`DEEPINFRA_API_KEY` が必要）。
 
-単一の `video_generate` ツールが両方のモダリティをカバーします — 静止画をアニメーション化するには `image_url` を渡し、テキストだけから生成するには省略します。アクティブなバックエンドが適切なエンドポイントに自動的にルーティングします。`image_generate` と同様に、モデルはユーザー設定（`video_gen.model`）であり、エージェントは選択できません — どの動画ツールも `model` 引数を取りません。ツールの説明は、アクティブなバックエンドの実際の能力（モダリティ、アスペクト比、解像度、長さの範囲、最大参照画像数、音声サポート）を反映するよう、セッション開始時に再構築されます。バックエンドの作成については [動画生成プロバイダープラグイン](../developer-guide/video-gen-provider-plugin.md) を参照してください。
+**Nous Subscription** とFALへの直接接続では、選択したモデルによって `video_generate` でできることが決まります。たとえば:
+
+- **オブジェクトを置き換える:** Seedance 2.5または2.6を選択し、元のクリップと置き換え用の画像をHermesに渡します。`reference_video_urls` と `reference_image_urls` とともに `model_options.task: editing` を使うよう依頼してください。参照動画と出力動画の両方が課金対象です。Muse Video 2は、タスク設定なしで同じ2つのリストを受け取り、人物の入れ替えやクリップのスタイル変更もできます。
+- **クリップの続きを作る:** Seedance 2.5または2.6では `model_options.task: extension` を使います。専用のクリップエンドポイントを持つモデルでは、`video_url` と `model_options.operation: extend` を指定します。
+- **シーケンスを演出する:** Kling O3は、繰り返し登場するキャラクターとタイミングを指定したショットを受け付けます。FLUX 3は、タイミングを指定したキーフレームを受け付けます。Kling 4.5 Previewは開始フレームと終了フレームを受け取り、キャラクターのリストは受け取りません。
+
+**FAL動画の前の価格確認。** Nous SubscriptionとFALへの直接接続では、Hermesは開始前に、その動画の正確な料金を課金サーバーに問い合わせます。$1以上の場合、または価格が不明な場合は、価格、モデル、長さ、解像度、そしてNous Subscriptionでは残りの利用枠を示す **Start this paid video?** カードが表示されます。許可しない限り何も送信されず、高額な動画ごとに毎回確認されます。cronジョブ、ワンショット実行、承認をオフにしたセッションでは確認されることはなく、代わりにツールの結果に価格が示されます。
+
+[モデルの制限と呼び出し例](../developer-guide/video-gen-provider-plugin.md#reference-to-video-on-fal)を参照してください。単一の `video_generate` ツールが、両方の基本生成モードをカバーします — 静止画をアニメーション化するには `image_url` を渡し、テキストだけから生成するには省略します。アクティブなバックエンドが適切なエンドポイントに自動的にルーティングします。一部のモデルはソースメディアも受け取ります。FALでは、**Grok Imagine 1.5** が `video_url` として渡されたクリップを編集し（`xai/grok-imagine-video/edit-video`。最初の8秒が使われます）、**Infinitalk** が `image_url`（顔）と `audio_url`（音声）を話すアバターに変換します（`fal-ai/infinitalk`。`duration` で2〜28秒を設定）。すべての結果には `request_id` が付きます（アップスケール後はアップスケールジョブのもの）。以前の結果を編集するには、その `video` を `video_url` として、その `request_id` を `source_request_id` として渡します。アバターの結果は、長さを `duration_seconds`（フレーム数 / 25 fps）として報告します。編集ではソースの長さが維持され、`duration: 0` と報告されます。Grokの編集が受け取るのは `resolution` の `auto`/`480p`/`720p` だけです。Infinitalkは `resolution`（デフォルトは `480p`）、`duration` 2〜28、`seed` 0〜4294967295を受け取ります。参照画像/動画/音声、終了フレーム、カメラの動きは、どちらとも組み合わせられません。制限: Grokの編集はクリップの最初の8秒だけを使います。Infinitalkの音声は最大600秒まで可能ですが、アニメーション化されるのは `duration` 秒分だけです。Nous経由では、アップロード経路の音声の上限が適用されます（デフォルトで100 MiB。音声は顔より先にアップロードされるため、音声が拒否された場合に顔だけがアップロードされたまま残ることはありません）。動画/画像のサイズ制限はアップローダーのものです（ローカルファイルごとに250 MiB。50 MiBを超えるマネージド画像は縮小されます）。共有する許可を得ているメディアを使ってください。マネージド経路では、ローカルファイルがベンダーのストレージにアップロードされます。リモートURLは、ベンダーが取得できるものでなければなりません。設定されたモデルが受け取れない入力は拒否され、黙って破棄されることはありません。`image_generate` と同様に、モデルはユーザー設定（`video_gen.model`）であり、エージェントは選択できません — どの動画ツールも `model` 引数を取りません。ツールの説明は、アクティブなバックエンドの実際の能力（モダリティ、アスペクト比、解像度、長さの範囲、最大参照画像数、音声サポート）を反映するよう、セッション開始時に再構築されます。バックエンドの作成については [動画生成プロバイダープラグイン](../developer-guide/video-gen-provider-plugin.md) を参照してください。
 
 | ツール | 説明 | 必要な環境 |
 |------|-------------|----------------------|
-| `video_generate` | ユーザーが設定した動画生成バックエンドを使って、テキストプロンプトから動画を生成する（text-to-video）か、静止画をアニメーション化する（image-to-video）。その画像をアニメーション化するには `image_url` を渡し、テキストだけから生成するには省略します。バックエンドが適切なエンドポイントに自動的にルーティングします。`video` フィールドでHTTP URLまたは絶対ファイルパスを返します。 | アクティブな `video_gen` プラグイン + その認証情報（例: `XAI_API_KEY`、`FAL_KEY`） |
+| `video_generate` | ユーザーが設定した動画生成バックエンドを使って、テキストプロンプトから動画を生成する（text-to-video）か、静止画をアニメーション化する（image-to-video）。その画像をアニメーション化するには `image_url` を渡し、テキストだけから生成するには省略します。対応しているモデルでは、終了フレーム（`end_image_url`）、カメラの動き（`camera_motion`）、参照画像、動画クリップ、音声（`reference_image_urls` / `reference_video_urls` / `reference_audio_urls`、reference-to-video）、または `video_url`（クリップの編集。任意で `source_request_id` も指定）や `audio_url`（`image_url` と音声から話すアバターを生成）も受け取れます。一部のクリップ編集は参照も受け取ります。選択したモデルの追加の設定には `model_options` を使います。バックエンドが適切なエンドポイントに自動的にルーティングします。`video` フィールドでHTTP URLまたは絶対ファイルパスを返します。 | アクティブな `video_gen` プラグイン + その認証情報（例: `XAI_API_KEY`、`FAL_KEY`） |
 | `xai_video_edit` | xAI Imagineで既存の動画を編集する。プロバイダー固有です（`video_generate` とは別）。`video_url` は、以前のImagineの結果の公開HTTPS MP4 URLでなければなりません。 | xAI Imagineの認証情報（SuperGrok OAuthまたは `XAI_API_KEY`） |
 | `xai_video_extend` | xAI Imagineで既存の動画を延長する。プロバイダー固有です（`video_generate` とは別）。`video_url` は、以前のImagineの結果の公開HTTPS MP4 URLでなければなりません。 | xAI Imagineの認証情報（SuperGrok OAuthまたは `XAI_API_KEY`） |
 

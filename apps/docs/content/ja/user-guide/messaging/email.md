@@ -122,7 +122,7 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 
 起動時に、アダプターは:
 1. IMAP と SMTP の接続をテストします
-2. 既存の受信箱メッセージをすべて「既読」としてマークします（新しいメールのみ処理）
+2. 既存の受信箱メッセージをすべて「既読」としてマークします（新しいメールのみ処理）。ゲートウェイが停止中、再起動中、またはクラッシュしていた間に届いた過去 1 日以内のメールは、引き続き新しいメールとして扱われます
 3. 新しいメッセージのポーリングを開始します
 
 ---
@@ -234,3 +234,7 @@ Hermes がメッセージに対応するのは、受信サーバーが付与し�
 | `EMAIL_AUTHSERV_ID` | はい（送信者認証がオフの場合を除く） | — | 受信サーバーの最上位の `Authentication-Results` ヘッダーにある authserv-id（完全一致）。これがないと、認証済みの `From:` を必要とするすべてのメッセージが破棄されます |
 | `EMAIL_HOME_ADDRESS` | いいえ | — | Cron ジョブのデフォルト配信先 |
 | `EMAIL_ALLOW_ALL_USERS` | いいえ | `false` | すべての送信者を許可（非推奨） |
+| `EMAIL_IMAP_SECURITY` | いいえ | `tls` | IMAP 接続のセキュリティ: `tls`、`starttls`、`plain` |
+| `EMAIL_SMTP_SECURITY` | いいえ | ポート 465 では `tls`、それ以外は `starttls` | SMTP 接続のセキュリティ: `tls`、`starttls`、`plain` |
+| `EMAIL_IMAP_TLS_VERIFY` | いいえ | `true` | IMAP サーバー証明書を検証します。無効にするのはループバックのブリッジの場合のみにしてください |
+| `EMAIL_SMTP_TLS_VERIFY` | いいえ | `true` | SMTP サーバー証明書を検証します。無効にするのはループバックのブリッジの場合のみにしてください |

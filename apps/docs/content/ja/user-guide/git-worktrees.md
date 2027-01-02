@@ -45,7 +45,7 @@ worktree を使うと、各エージェントは次を得ます:
 /worktree new my-experiment
 ```
 
-Hermes はリポジトリ内に `.worktrees/my-experiment/` を作成し（ブランチは `hermes/my-experiment`。`worktree_sync: false` でない限り、直前にフェッチしたリモートの先端をベースにします）、セッションのターミナルツールとファイルツールの対象をその中へ切り替えます — 再起動は不要です。名前を省略すると、ランダムな `hermes-<id>` ツリーになります。`/worktree` だけを実行するとアクティブなツリーを表示し、`/worktree list` ですべてのツリーを一覧表示します。終了時、クリーンでプッシュ済みのツリーは削除されます。未コミットの変更や未プッシュのコミットがあるツリーでは、`hermes -w` と同じ「保持 / アーカイブ / 削除」の質問が表示されます。
+Hermes はリポジトリ内に `.worktrees/my-experiment/` を作成し（ブランチは `hermes/my-experiment`。`worktree_sync: false` でない限り、直前にフェッチしたリモートの先端をベースにします）、セッションのターミナルツールとファイルツールの対象をその中へ切り替えます — 再起動は不要です。名前を省略すると、ランダムな `hermes-<id>` ツリーになります。`/worktree` だけを実行するとアクティブなツリーを表示し、`/worktree list` ですべてのツリーを一覧表示します。終了時、クリーンでプッシュ済みのツリーは削除されます。未コミットの変更や未プッシュのコミットがあるツリーでは、`hermes -w` と同じ「保持 / アーカイブ / 削除」の質問が表示されます。ディスクの空きがほとんどない場合は、代わりに作成を拒否します（[ディスクの空きがほとんどない場合](#when-the-disk-is-nearly-full)を参照）。`/worktree new --anyway [name]` を使うと、それでもツリーを作成します。
 
 ### git で手動で作成する
 
@@ -174,6 +174,18 @@ hermes -w -z "Fix issue #123"
 
 並列エージェントの場合、複数のターミナルを開いてそれぞれで `hermes -w` を実行します — 各呼び出しが自動的に独自の worktree とブランチを取得します。
 
+### ディスクの空きがほとんどない場合 [#when-the-disk-is-nearly-full]
+
+Hermes は、`.worktrees/` を置いているディスクの空き容量が、`worktree_min_free_gb`（デフォルト 2 GB）にチェックアウトのサイズの 2 倍を加えた量を下回ることになる場合、新しい worktree を作成しません。現在の空き容量と新しいツリーに必要な容量を示し、それを回避する方法を一覧表示します。測定では何もダウンロードしません: 部分クローン（`--filter=blob:none`）では、内容が一度もフェッチされていないファイルは、フェッチ済みのファイルの平均サイズとして数えられます。空き容量が `worktree_min_free_gb` だけですでに下回っている場合は、測定せずに拒否します。
+
+- ターミナル上の `hermes -w` と `hermes --tui -w` は、どうするかを尋ねます: **[1] Free space now** は `hermes worktree prune --emergency`（後述）を実行して再度測定し、**[2] Create the worktree anyway** はそれでも worktree を作成し（今回のみ）、**[3] Cancel** はキャンセルします（Enter、Ctrl-C、入力の終端でも同じです）。ターミナルがない場合、起動時に拒否メッセージを表示し、ステータス 1 で終了します。
+- 終了時に削除された `-w` ツリーを再作成する再開（`hermes --resume`、`-c`）でも、同じチェックが行われ、ターミナル上では同じ選択肢が表示されます。ターミナルがない場合は、拒否メッセージと、ツリーを手動で再作成する `git worktree add` コマンドを表示し、セッションはツリーなしで再開します。
+- このチェックで測定するのは、現在のブランチではなく、新しいツリーがチェックアウトするブランチ（既存のブランチ、または新しいブランチの起点となるベース）です。
+- セッション内の `/worktree new` は拒否メッセージを表示します。`/worktree new --anyway [name]` は、それでもツリーを作成します。
+- 独自の worktree を要求されたサブエージェントは、代わりに親のディレクトリで実行され、警告がログに記録されます。
+
+`hermes config set worktree_min_free_gb 0` でこのチェックを無効にできます。より小さい数値を指定すると余裕の幅が小さくなります。
+
 ### 未完了の作業を残してセッションを終了する
 
 対話型の `hermes -w` セッション（クラシック CLI または `--tui`）が終了する際、その worktree に未コミットの変更や未プッシュのコミットがある場合、Hermes は次のように尋ねます:
@@ -186,7 +198,7 @@ hermes -w -z "Fix issue #123"
 
 ## 古い worktree の一掃と復元 [#stale-worktree-sweep-and-restore]
 
-Hermes が worktree を作成したすべてのリポジトリ（`hermes -w`、`/worktree new`、サブエージェントの worktree 分離、デスクトップアプリの git ペイン）は、アクティブなプロファイルの `<HERMES_HOME>/worktree_repos.json` に記録されます。`hermes -w` の起動時と、cron ティッカーによる 6 時間ごとに、Hermes はそれらの各リポジトリの `.worktrees/` を一掃します:
+Hermes が worktree を作成したすべてのリポジトリ（`hermes -w`、`/worktree new`、サブエージェントの worktree 分離、デスクトップアプリの git ペイン）は、アクティブなエージェントの `<HERMES_HOME>/worktree_repos.json` に記録されます。`hermes -w` の起動時と、cron ティッカーによる 6 時間ごとに、Hermes はそれらの各リポジトリの `.worktrees/` を一掃します:
 
 | ツリー | 判定 |
 |---|---|
@@ -200,7 +212,7 @@ Hermes が worktree を作成したすべてのリポジトリ（`hermes -w`、`
 | worktree ごとの ref（`refs/worktree/*`、`refs/bisect/*`、`refs/rewritten/*`）だけが保持しているコミット | 保持（`keep-worktree-refs`: それらの ref はツリーと一緒に削除されるため） |
 | `worktrees.archive_max_file_mb` より大きい未追跡ファイル | 保持（`keep-large-untracked`） |
 
-**無視されたファイル。** 無視されたファイル（`.env` のコピー、キャッシュ、ビルドやテストの出力）はアーカイブされず、ツリーと一緒に削除されます。唯一の例外は無視されたフォルダ内のネストされた git リポジトリで、その場合ツリーは保持されます。
+**無視されたファイル。** 無視されたファイル（`.env` のコピー、キャッシュ、ビルドやテストの出力）はアーカイブされず、ツリーと一緒に削除されます。唯一の例外は無視されたフォルダ内のネストされた git リポジトリで、その場合ツリーは保持されます。`node_modules` や `.venv` の中にある場合も同様です（`pip install -e git+...` は `.venv/src/<pkg>` にクローンします）。大きすぎて完全に検索できないフォルダ（200,000 エントリ超）や、読み取れないフォルダがある場合も、ツリーは保持されます。
 
 同じチェックはクリーンなマージ済みツリーにも適用されます。また、すべての dirty チェックは、`status.showUntrackedFiles=no` で隠れてしまうファイルや、バイト内容がインデックスと異なる skip-worktree / assume-unchanged のファイルもカウントします。
 
@@ -213,7 +225,15 @@ hermes worktree restore lane-x       # recreate .worktrees/lane-x with its branc
 hermes worktree restore lane-x --path ../lane-x-review
 ```
 
+| コマンド | オプション |
+|---------|---------|
+| `hermes worktree list`（エイリアスは `ls`、`audit`。`hermes worktree` だけを実行した場合のデフォルトでもあります） | `--repo <path>` は現在のリポジトリの代わりに別のリポジトリを監査します。`--json` は機械可読な出力（ツリー、外部ツリー、ブランチ）を表示します。`--older-than DAYS` は DAYS 日より新しいツリーを保持として報告します。 |
+| `hermes worktree prune` | `--repo <path>` と `--json` は上記と同じです。`--dry-run` は何も変更せずに計画を表示します。`--older-than DAYS` は少なくとも DAYS 日間アイドル状態のツリーだけを回収します（安全ゲートは引き続き適用されます）。`--trees-only` は worktree を削除し、ローカルブランチには触れません。`--branches-only` はマージ済みのローカルブランチを削除し、worktree には触れません。`--emergency` については[後述](#emergency-reclaim-on-a-full-disk)します。 |
+| `hermes worktree restore <name>` | `--path <dir>` は元のパス以外の場所に復元します。`--repo <path>` はリポジトリを指定します。 |
+
 復元では、ブランチが存在しないか、まだアーカイブされた `HEAD` を指している場合にブランチを元に戻します。それ以外の場合、ツリーはそのコミットで detached 状態として復元されます。`worktrees.archive_retention_days` より古いアーカイブは一掃処理で削除されます。
+
+いずれかのツリーの内部（`cd .worktrees/lane-x`）から実行した場合、`hermes worktree`、`/worktree`、`hermes -w` は、リポジトリのルートから実行したときと同じように、メインのチェックアウトの `.worktrees/` を対象に動作します。その場合も新しいツリーは現在いるツリーのブランチを起点とし、現在いるツリーは常に保持されます。
 
 ```yaml
 worktrees:
@@ -229,6 +249,20 @@ worktrees:
 存在できるツリーの数に上限はありません: 何百もの並列サブエージェントが、それぞれ作業している間はツリーを保持します。`max_total_gb` が削除するのは、階層ごとの期間を超えたアイドル状態のツリーだけです。
 
 サブエージェントの worktree（`delegation.worktree_isolation: true`）も、子エージェントの終了時に同じルールに従います: クリーンなツリーは削除され、コミットや編集のあるツリーはアーカイブして削除されますが、親がマージできるようにブランチは保持されます。
+
+### ディスクが満杯のときの緊急回収 [#emergency-reclaim-on-a-full-disk]
+
+各 worktree は独自の `node_modules`、`.venv`、キャッシュを持つため、容量を消費しているのはたいてい worktree です。ツリーのアーカイブには空き容量が必要ですが、満杯のディスクにはそれがありません。そのため緊急モードは、単純に削除できるものから始めます:
+
+```bash
+hermes worktree prune --emergency --dry-run   # what would go, with sizes; changes nothing
+hermes worktree prune --emergency
+```
+
+1. Hermes が worktree を作成したすべてのリポジトリ（現在いるリポジトリだけではありません）で、アイドル状態の各ツリーから、git で無視されている依存関係ディレクトリを削除します: `node_modules`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`、`.ruff_cache`、`.tox`、`.next`、`.turbo`、`.cache`、`.gradle`。これらは再インストールまたは次回の実行で再構築されます。git リポジトリを含むもの（編集可能インストールのクローンなど）は保持されて一覧に表示され、完全に検索できないものも同様です。追跡ファイル、未追跡ファイル、その他の無視されたファイルには一切触れないため、ツリーの経過時間にかかわらず、作業内容に影響はありません。
+2. それによって空きができたら、前述の通常のツリーの整理を `--trees-only` として実行します: ツリーは通常の整理とまったく同じように削除されます（マージ済みツリーのブランチも一緒に削除されます）。スキップされるのは、マージ済みローカルブランチの個別の一掃だけです。`--json` 出力はありません。
+
+使用中のツリーはスキップされます: セッションがまだ実行中のもの、生存中のプロセス（このコマンドを実行しているシェルを含む）が内部で作業しているもの、再開可能なサブエージェントが所有しているもの、およびカンバンの `t_<hex>` ツリーです。メインのチェックアウトへのシンボリックリンクになっている依存関係ディレクトリがたどられることはありません。ディスクが完全に満杯の場合、Hermes はこのコマンドを実行する余地を確保するため、まず[緊急用ディスク予約領域](./configuration.mdx#emergency-disk-reserve)を削除します。
 
 ## まとめ
 

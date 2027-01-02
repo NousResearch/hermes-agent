@@ -51,7 +51,7 @@ no-agent モードの真の利点は、エージェント自身があなたの�
 
 > **あなた:** ping me on telegram if RAM is over 85% every 5 minutes
 >
-> **Hermes:** *(`~/.hermes/scripts/memory-watchdog.sh` を書き、`no_agent=true` で `cronjob(...)` を呼び出す)*
+> **Hermes:** *(`~/.hermes/scripts/memory-watchdog.sh` を書き、`no_agent=true` で `cronjob_manage(...)` を呼び出す)*
 >
 > Set up. Runs every 5 min, alerts Telegram only when RAM is over 85%. Script: `memory-watchdog.sh`. Job ID: `abc123`.
 
@@ -71,7 +71,7 @@ fi
 )
 
 # 2. Schedule it — no_agent=True skips the LLM on every tick
-cronjob(
+cronjob_manage(
     action="create",
     schedule="every 5m",
     script="memory-watchdog.sh",
@@ -95,13 +95,13 @@ cronjob(
 
 > **あなた:** stop the memory watchdog for tonight
 >
-> **Hermes:** *(`cronjob(action='pause', job_id='abc123')` を呼び出す)*
+> **Hermes:** *(`cronjob_manage(action='pause', job_id='abc123')` を呼び出す)*
 >
 > Paused. Resume with "turn it back on" or via `hermes cron resume abc123`.
 
 > **あなた:** change it to every 15 minutes
 >
-> **Hermes:** *(`cronjob(action='update', job_id='abc123', schedule='every 15m')` を呼び出す)*
+> **Hermes:** *(`cronjob_manage(action='update', job_id='abc123', schedule='every 15m')` を呼び出す)*
 
 完全なライフサイクル（作成 / 一覧 / 更新 / 一時停止 / 再開 / 即時実行 / 削除）が、CLI コマンドを学ばなくてもエージェントから利用できます。
 
@@ -181,7 +181,7 @@ hermes cron create "0 8 * * *" \
   --deliver telegram
 ```
 
-`--model` と同様、これはユーザーが所有する設定です。`hermes cron create/edit` で設定します。エージェントの `cronjob` ツールでは設定できません。
+`--model` と同様、これはユーザーが所有する設定です。`hermes cron create/edit` で設定します。エージェントの `cronjob_manage` ツールでは設定できません。
 
 ルール:
 

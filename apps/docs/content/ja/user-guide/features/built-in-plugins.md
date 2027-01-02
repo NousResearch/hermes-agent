@@ -9,7 +9,7 @@ description: "Hermes Agentに同梱され、ライフサイクルフック経由
 
 Hermesには、リポジトリに同梱された少数のプラグインが付属しています。これらは `<repo>/plugins/<name>/` 配下にあり、`~/.hermes/plugins/` のユーザーインストール済みプラグインと並んで自動的に読み込まれます。これらはサードパーティプラグインと同じプラグイン面（フック、ツール、スラッシュコマンド）を使用し、ツリー内でメンテナンスされる点だけが異なります。
 
-一般的なプラグインシステムについては[プラグイン](./plugins.md)ページを、独自のものを書くには[Hermesプラグインを構築する](../../developer-guide/plugins/index.md)を参照してください。
+一般的なプラグインシステムについては[プラグイン](./plugins.md)ページを、独自のものを書くには[Python SDKガイド](../../developer-guide/plugins/sdk-guide.md)を参照してください。
 
 ## ディスカバリーの仕組み
 
@@ -40,7 +40,9 @@ plugins:
     - disk-cleanup
 ```
 
-これはユーザーインストール済みプラグインが使用するのと同じメカニズムです。同梱プラグインが自動的に有効化されることはありません。新規インストール時も、新しいHermesにアップグレードする既存ユーザーに対してもです。常に明示的にオプトインします。
+これはユーザーインストール済みプラグインが使用するのと同じメカニズムです。リポジトリ内の**同梱**プラグイン（`<repo>/plugins/`）が自動的に有効化されることはありません。新規インストール時も、アップグレード時もです。常に明示的にオプトインします。
+
+これに対して、**デフォルトのカタログプラグイン** — `plugin-catalog/` 内で `default: true` が付いたofficialまたはverifiedのエントリ（Hermes Mobileのプッシュ通知用の公式プラグイン `hermes-mobile-app-connector` など） — は、`security.allow_lazy_installs` が無効になっていない限り、インストール、`hermes update`、またはエージェントの作成時に、一度だけ自動的にインストールされて有効化されます。デフォルトのカタログプラグインを無効化または削除したことは、以降の更新でも記憶されます。詳細は[プラグインカタログ](./plugin-catalog.md)を参照してください。
 
 同梱プラグインを再び無効化するには:
 
@@ -58,8 +60,6 @@ hermes plugins disable disk-cleanup
 |---|---|---|
 | `disk-cleanup` | フック + スラッシュコマンド | 一時ファイルを自動追跡し、セッション終了時にクリーンアップする |
 | `security-guidance` | フック | `write_file`/`patch` で危険なコードをパターンマッチし、セキュリティ警告を付加する（またはブロックする） — 25ルール（Anthropicの `claude-plugins-official` パターンのApache-2.0フォーク） |
-| `teams_pipeline` | スタンドアロン | Microsoft Teamsミーティングパイプライン — Graphを基盤とした、トランスクリプト優先のミーティング要約 |
-| `google_meet` | スタンドアロン | Meet通話への参加、ライブキャプションの文字起こし、任意のリアルタイム双方向音声 |
 | `image_gen/openai` | 画像バックエンド | OpenAI GPT Image 2 および 2.5 Flare/Sunburst による画像の生成と編集（APIキー） |
 | `image_gen/openai-codex` | 画像バックエンド | Codex OAuth経由のOpenAI画像生成 |
 | `image_gen/xai` | 画像バックエンド | xAI `grok-2-image` バックエンド |
@@ -149,19 +149,41 @@ LangfuseトレーシングはHermesに同梱されなくなりました。同じ
 hermes plugins install langfuse
 ```
 
-`observability/langfuse` を有効にしていたプロファイルでは、`hermes update`（または更新後の初回起動時）によって
+`observability/langfuse` を有効にしていたエージェントでは、`hermes update`（または更新後の初回起動時）によって
 プラグインが自動的にインストールされて有効化され、同じLangfuseプロジェクトへのトレースが継続されます。セットアップ、チューニング、キャプチャモードは
 [プラグインのREADME](https://github.com/NousResearch/hermes-official-plugins/tree/main/langfuse)に記載されています。
 
+### Google MeetとTeamsミーティングパイプライン（プラグインカタログへ移行） [#google-meet-and-teams-meeting-pipeline-moved-to-the-plugin-catalog]
+
+Google Meetの参加機能とMicrosoft Teamsミーティングパイプラインは、Hermesに同梱されなくなりました。公式の
+[`google-meet`](https://github.com/NousResearch/hermes-official-plugins/tree/main/google-meet)および
+[`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline)
+カタログプラグインとして提供されます。どちらも引き続きオプトインです。必要なものだけをインストールしてください。
+
+```bash
+hermes plugins install google-meet --enable      # meet_join / meet_status / meet_transcript / meet_leave / meet_say
+hermes plugins install teams-pipeline --enable   # Graph-backed Teams meeting summaries
+```
+
+`google_meet` または `teams_pipeline` を有効にしていたエージェントでは、`hermes update`（または次回のエージェントやゲートウェイの起動時）によって、対応するプラグインが自動的にインストールされて有効化されます。古い名前は、`plugins.enabled` / `plugins.disabled` で引き続きエイリアスとして機能します。ツール名、`google_meet` ツールセット、`hermes meet` と `hermes teams-pipeline` コマンド、`HERMES_MEET_*` と `MSGRAPH_*` の環境変数、`platforms.teams.extra.meeting_pipeline`、保存済みデータ（`workspace/meetings/`、`teams_pipeline_store.json`）は変わりません。
+
+`google-meet` プラグインがマシンの外部に送信するもの: ボットはPlaywrightのChromiumでMeetのURLを開きます（Google Meetには、ゲスト名と、ボットのカメラおよびマイクが見えます。文字起こしモードでは、これらはChromiumの疑似デバイスです）。キャプションはページからスクレイピングされてローカルの `transcript.txt` に保存され、`meet_transcript` のツール出力としてのみモデルプロバイダーに届きます。リアルタイムモードでは、`meet_say` のテキスト（およびセッションの指示と音声設定）をOpenAI Realtime APIに送信し、返された音声を通話で再生します。ミーティングの音声がOpenAIに送信されることはありません。リモートノードには、共有トークンを使った平文のWebSocketで接続します。コード参照を含む完全な一覧は、プラグインのREADMEにあります。
+
+既知の制限: Hermesはエージェントの各ターンの後に `on_session_end` を実行し、プラグインのフックは実行中のボットを停止するため、`meet_join` で参加したミーティングからは、そのターンの終了時に退出します（[hermes-official-plugins#518](https://github.com/NousResearch/hermes-official-plugins/issues/518)）。リモートノードは文字起こしモードのみを実行します。
+
+`hermes-agent[google-meet]` extraは廃止されました。`hermes plugins install google-meet` がPlaywrightと `websockets` を自らインストールし、`hermes meet install` は引き続きChromiumと音声ツールをインストールします。[Microsoft Graph webhookアダプター](../messaging/msgraph-webhook.md)と[Teams](../messaging/teams.md)のチャットプラットフォームはコアに残ります。パイプラインのセットアップについては[Teamsミーティング](../messaging/teams-meetings.md)を参照してください。
+
 ### NeMo Relayネイティブ統合（移行に関する注意） [#nemo-relay-native-integration-migration-note]
 
-NeMo Relayは同梱のHermesプラグインではなくなりました。`hermes plugins enable observability/nemo_relay` は実行しないでください。Relayのセッション、ターン、LLM、ツールのライフサイクルは、現在Hermesコアが管理しています。
+NeMo Relayは同梱のHermesプラグインを使用しなくなりました。Hermesが直接サポートしているため、`hermes plugins enable observability/nemo_relay` は実行しないでください。
+
+セットアップ、プラグインの設定、トレースのエクスポートについては、[NeMo Relayガイド](../../integrations/nemo-relay.md)を参照してください。
 
 Relayのミドルウェアやエクスポーターは、標準のRelay `plugins.toml` で設定します。HermesはRelayのユーザー設定（`~/.config/nemo-relay/plugins.toml`）を読み込み、次にマシン全体のシステム設定（`/etc/nemo-relay/plugins.toml`、Windowsでは `%ProgramData%\nemo-relay\plugins.toml`）を読み込みます。明示的なファイルでユーザー設定を置き換えたい場合にのみ、Hermesを起動する前に `HERMES_NEMO_RELAY_PLUGINS_TOML` を設定してください。その場合もシステム設定のほうが優先順位は高くなります。このポリシーはプロセス全体に適用され、そのHermesプロセスがホストするすべてのプロファイルに及びます。どのファイルが適用されるかは `hermes doctor` で確認できます。ATOF、ATIF、OpenTelemetryのオプションについては、[NeMo Relayの可観測性設定](https://docs.nvidia.com/nemo/relay/configure-plugins/observability/about)を参照してください。
 
 従来の `HERMES_NEMO_RELAY_ATOF_*` および `HERMES_NEMO_RELAY_ATIF_*` 設定では、エクスポーターを設定できなくなりました。`HERMES_NEMO_RELAY_PLUGINS_TOML` が未設定の場合、ゲートウェイは残っている従来の変数について警告し、`hermes doctor` がそれらを報告します。独立して検出されたRelayのユーザーまたはシステムのエクスポーターは引き続き適用されます。
 
-**自動移行。** `hermes update`（および `hermes migrate relay`、またはすべてのプロファイルホームを対象とする `hermes migrate relay --all-profiles`）は、従来の変数を `<hermes home>/relay-plugins.toml` に変換し、そのプロファイルの `.env` に `HERMES_NEMO_RELAY_PLUGINS_TOML` を設定し、従来の行をコメントアウトします（何も削除されません）。多重化されたゲートウェイでは、各プロファイルホームにそれぞれのファイルが作成されます。生成されたファイルは書き込まれる前にRelayで検証されます。生成される形は次のとおりです（`type = "file"` のシンク識別子に注意してください。これがないシンクは拒否されます）:
+**自動移行。** `hermes update`（および `hermes migrate relay`、またはすべてのエージェントホームを対象とする `hermes migrate relay --all-profiles`）は、従来の変数を `<hermes home>/relay-plugins.toml` に変換し、そのエージェントの `.env` に `HERMES_NEMO_RELAY_PLUGINS_TOML` を設定し、従来の行をコメントアウトします（何も削除されません）。多重化されたゲートウェイでは、各エージェントホームにそれぞれのファイルが作成されます。生成されたファイルは書き込まれる前にRelayで検証されます。生成される形は次のとおりです（`type = "file"` のシンク識別子に注意してください。これがないシンクは拒否されます）:
 
 ```toml
 version = 1
@@ -221,39 +243,6 @@ gateway:
 
 どちらのデフォルトも、セッション全体で1つのセッションスコープを維持します。ローテーションされたスパンは同じ `session_id` を保持し、`hermes.session.segment` と `hermes.session.segment_reason`（`compaction` または `max_turns`）を追加します。
 
-### google_meet
-
-エージェントが**Google Meet通話に参加し、文字起こしし、参加できる**ようにします。ミーティングのメモを取り、後でやり取りを要約し、特定のポイントをフォローアップし、（任意で）TTS経由で通話に返答を発話します。
-
-**追加される機能:**
-
-- ブラウザ自動化を使ってMeet URLに参加するヘッドレスの仮想参加者
-- Meet自身のライブキャプションから得られるライブ文字起こし（ボットはミーティング音声をデコードしないため、STTの課金は発生しません。ただし、キャプションは情報が欠落しやすく、英語に偏っています）
-- 通話への参加、ライブトランスクリプトのポーリング、聞いた内容に基づく動作のためにエージェントが呼び出す `meet_join` / `meet_status` / `meet_transcript` / `meet_leave` / `meet_say` ツールセット
-- `~/.hermes/workspace/meetings/<meeting_id>/` 配下に保存されるミーティング後のアーティファクト（トランスクリプト、ステータス）
-
-**セットアップ:**
-
-```bash
-hermes plugins enable google_meet
-hermes meet setup   # preflight: playwright, chromium, auth file
-hermes meet auth    # opens a browser to sign into Google and saves session state —
-                    # needs a Google account with Meet access. Host approval may be
-                    # required if the meeting enforces "only invited participants can join".
-```
-
-チャットからの使い方:
-
-> 「meet.google.com/abc-defg-hij に参加してメモを取って。通話後、アクションアイテム付きの要約を送って。」
-
-エージェントはミーティングへの参加を開始し、通話の進行に合わせて文字起こしをコンテキストにストリーミングし、ミーティングが終了したとき（または停止を指示したとき）に構造化された要約を生成します。
-
-**リアルタイムモード（`mode='realtime'`）は、音声面では発話専用です。** ボットの返答はOpenAI Realtimeで合成され、仮想マイクを通じて通話に再生されます。ボットが*聞いている*のは引き続きキャプションストリームであり、ミーティング音声ではありません。通話の内容がRealtimeセッションに送られることはありません。`meet_status` は `micState`（`unmuted`、参加承認後にボットが自分でミュートを解除する必要があった場合は `unmuted_clicked`、Meetのトグルが見つからなかった場合は `unknown`）を報告するため、ボットが無音の場合に原因を診断できます。
-
-**いつ使うか:** 非同期の参加者のためにボットに文字起こし + 要約をしてほしい定例スタンドアップ、構造化されたメモが欲しい証言録取スタイルのインタビュー、Fireflies / Otter / Grain が必要になるあらゆるケース。AIに聞かれたくない場合は有効化しないでください。
-
-**無効化:** `hermes plugins disable google_meet`。保存されたトランスクリプトは、削除するまで `~/.hermes/workspace/meetings/` に残ります。
-
 ### hermes-achievements
 
 **ダッシュボードにSteam風のアチーブメントタブを追加します**。実際のHermesセッション履歴から生成される、60以上の収集可能でティア分けされたバッジです。ツールチェーンの偉業、デバッグパターン、バイブコーディングの連続記録、スキル/メモリの使用、モデル/プロバイダーの多様性、ライフスタイルの癖（週末や夜のセッション）。元々は[@PCinkusz](https://github.com/PCinkusz)が外部プラグインとして作成したもので、Hermesの機能変更と歩調を合わせるためにツリー内に取り込まれました。
@@ -307,7 +296,7 @@ hermes meet auth    # opens a browser to sign into Google and saves session stat
 
 ## 同梱プラグインを追加する
 
-同梱プラグインは、他のあらゆるHermesプラグインとまったく同じように書かれます。[Hermesプラグインを構築する](../../developer-guide/plugins/index.md)を参照してください。唯一の違いは次のとおりです。
+同梱プラグインは、他のあらゆるHermesプラグインとまったく同じように書かれます。[Python SDKガイド](../../developer-guide/plugins/sdk-guide.md)を参照してください。唯一の違いは次のとおりです。
 
 - ディレクトリが `~/.hermes/plugins/<name>/` ではなく `<repo>/plugins/<name>/` にある
 - マニフェストのソースが `hermes plugins list` で `bundled` として報告される

@@ -160,10 +160,12 @@ MATTERMOST_ALLOWED_USERS=3uo8dkh1p7g1mfk49ear5fzs5c
 # Optional: channels where bot responds without @mention (comma-separated channel IDs)
 # MATTERMOST_FREE_RESPONSE_CHANNELS=channel_id_1,channel_id_2
 
-# Optional: peer bot user IDs. Posts from Mattermost bot accounts (props.from_bot) are
-# recognised on their own; list personal-access-token bots here. These senders use the bot
-# loop guard; set MATTERMOST_ALLOW_BOTS=all (or mentions) only when bot-to-bot messages are
-# intentional. The config.yaml spelling is `mattermost: bot_users: [...]`.
+# Optional: peer bot user IDs (e.g. service accounts using personal access tokens).
+# The adapter verifies bot-marked posts against Mattermost's users API, including for allowlisted
+# senders. It also checks unmarked posts when bot admission could admit the sender. If the API
+# can't see a bot (HTTP 403), list its user ID explicitly to apply the bot loop guard.
+# Set MATTERMOST_ALLOW_BOTS=all (or mentions) only when bot-to-bot messages are intentional.
+# The config.yaml spelling for explicit peer IDs is `mattermost: bot_users: [...]`.
 # MATTERMOST_BOT_USERS=peer_bot_user_id_1,peer_bot_user_id_2
 ```
 
@@ -230,6 +232,8 @@ MATTERMOST_REPLY_MODE=thread
 |----------|---------|-------------|
 | `MATTERMOST_REQUIRE_MENTION` | `true` | `false` に設定すると、チャンネル内のすべてのメッセージに応答します（DMは常に機能します）。 |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | _(なし)_ | require_mention が true でも、ボットが `@mention` なしで応答するチャンネルID（カンマ区切り）。 |
+
+Mattermostの接続をプロキシ経由にするには、`MATTERMOST_PROXY` を設定します（設定しない場合は、標準の `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 変数が適用されます）。`MATTERMOST_ALLOW_ALL_USERS=true` を設定すると、許可リストなしですべてのMattermostユーザーがボットと会話できます。
 
 MattermostでチャンネルIDを調べるには：チャンネルを開き、チャンネル名ヘッダーをクリックして、URLまたはチャンネル詳細でIDを探します。
 

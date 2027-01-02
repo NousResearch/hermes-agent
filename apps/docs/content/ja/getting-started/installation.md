@@ -15,31 +15,66 @@ description: "デスクトップバンドル、ソースインストーラー、
 :::
 
 ## クイックインストール
-### macOS または Windows のデスクトップパッケージ
+### macOS、Windows、Linux のデスクトップパッケージ [#desktop-packages-on-macos-windows-and-linux]
 
-お使いのプラットフォーム向けのパッケージを
-[Hermes の Web サイト](https://hermesagent.com/)からダウンロードします。
+macOS または Windows 向けの **Stable** は
+[Hermes の Web サイト](https://hermesagent.com/)からダウンロードします。Linux で、お使いの Stable リリースに
+AppImage が掲載されていない場合は、[`install.sh`](#linux--macos--wsl2) を使用してください。
+`scripts/build-bundle.sh` で AppImage をビルドすることもできます（
+[デスクトップビルドガイド](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)を参照）。
+ローカルビルドは特定コミットの単発ビルドです。CLI コマンドは
+`hermes-<short-sha>` になり、自動では更新されません。
 
-- **Windows:** ダウンロードした `.appinstaller` を Windows App Installer で開きます。
-  署名済みの MSIX バンドルがインストールされ、その更新元が記録されます。
-  Microsoft Store のパッケージは Store 側で別途管理されます。
-- **macOS:** DMG を開き、`Hermes.app` をアプリケーションフォルダにコピーします。ZIP
-  アーティファクトには、自動アップデーターが使用する署名済みアプリが含まれています。
+- **Windows（Windows 11 22H2 / `10.0.22621.0` 以降、x64 または ARM64）:**
+  Microsoft Store からインストールするか、`.appinstaller` ファイルをダウンロードして
+  Windows App Installer で開きます。署名済みの MSIX バンドルがインストールされ、
+  その更新元が登録されます。Microsoft Store のパッケージは Store 側で別途管理されます。
+- **macOS（macOS 13 Ventura 以降、Apple Silicon `arm64`）:** DMG を開き、`Hermes Agent.app` を
+  アプリケーションフォルダにコピーします。ZIP アーティファクトには、アプリ内アップデーターが使用する
+  署名済みアプリが含まれています。
+- **Linux（AppImage、`x86_64` または `arm64`）:** `.AppImage` を実行可能にして
+  （`chmod +x HermesBundled-*.AppImage`）実行します。`x86_64` では **Ubuntu 22.04 /
+  Debian 12（`glibc 2.35`）** 以降（オプションの CUDA/ROCm ローカル推論エンジンには
+  `glibc 2.38` が必要）、`arm64` では **Ubuntu 24.04 / Debian 13（`glibc 2.39`）** 以降が
+  必要です。各ビルドを FUSE マウントから初めて起動すると、AppImage は同梱の
+  `agent-payload` を
+  `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+  （`XDG_DATA_HOME` が未設定の場合は `~/.local/share/hermes/bundles/`）に展開します。そのため、CLI の
+  シンボリックリンク（`~/.local/bin/`）とバックグラウンドゲートウェイは、AppImage の終了後も
+  引き続き使用できます。展開済みの AppImage はコピーを作成せず、ペイロードをその場で
+  実行します（下記の注記を参照）。Canary は、両方のアーキテクチャがインストールとチャットのチェックに
+  合格した後にのみ、AppImage を掲載して Linux フィードを更新します。Stable
+  リリースに Linux が含まれるのは `--with linux` でビルドされた場合だけで、Stable フィードは
+  両方のビルドの公開と検証が終わった後にのみ進みます。
 
 バンドルパッケージには、エージェント、Python、サポートされる依存関係、ビルド済みの
 インターフェースが含まれています。初回起動時にそのベースランタイムをビルドすることはありません。プロバイダーへのアクセスや
-オプションの連携には、引き続きネットワークアクセスが必要になる場合があります。
+オプションの連携には、引き続きネットワークアクセスが必要になる場合があります。パッケージサイズと、
+ダウンロードおよびローカルでのインストール/入れ替えにかかる時間の目安については、
+[バンドル版デスクトップの更新](./updating.md#bundled-desktop-updates)を参照してください。
+
+**[Canary（ナイトリービルド）](./updating.md#canary-nightly-builds)** は、Stable と並行して
+**Hermes Agent Canary**（`hermes-canary`）としてインストールされます。試す前に Hermes ホームを
+バックアップしてください。両方のアプリがエージェント、設定、セッションを共有します。
+[Canary のダウンロードページ](https://hermes-assets.nousresearch.com/releases/canary/index.html)には、
+macOS と Windows のパッケージ、および提供されている場合は Linux の AppImage が掲載されています。
 
 `Hermes-Setup` ブートストラップインストーラーは別物です。これはソース
 インストールをダウンロードし、デスクトップアプリをビルドします。[Hermes Desktop](../user-guide/desktop.md) を参照してください。
 
-リモート専用の Desktop ダウンロードは別途用意されていません。別のマシン上の Hermes
+Stable には、リモート専用のダウンロードは別途用意されていません。別のマシン上の Hermes
 バックエンドで Desktop を使うには、上記のパッケージのいずれかをインストールし、
-**Settings → Gateways** から接続してください。
+**Settings → Machines** から接続してください。
 [リモートバックエンドへの接続](../user-guide/desktop.md#connecting-to-a-remote-backend)を参照してください。
+Canary では、ウェルカム画面でリモート接続先を尋ねる、より小さなアプリ **Hermes Light** も
+提供しています。Linux では、ウェルカム画面または **Settings → Machines** から、
+ローカルエージェントを追加できます。エージェントはアプリと一緒に更新され、
+削除してもチャット、メモリ、設定は残ります。
 
-:::note
-macOS インストーラーは **Apple Silicon 専用**です。x86（Intel）プロセッサーの macOS は[サポート対象外のプラットフォーム](./platform-support.md#unsupported)です。
+:::note[デスクトップバンドルの OS 要件と代替手段]
+- **macOS デスクトップバンドル:** **Apple Silicon（`arm64`）上の macOS 13 Ventura 以降**が必要です。Intel（x86_64）Mac と macOS 12 Monterey 以前は、デスクトップバンドルではサポートされません — 下記の [CLI / ソースインストーラー（`install.sh`）](#linux--macos--wsl2)を使用してください。
+- **Windows デスクトップバンドル（Microsoft Store および `.appinstaller` MSIX）:** **Windows 11 22H2 以降（`10.0.22621.0`）**、x64 または ARM64 が必要です。Windows 10、または 22H2 より前の Windows 11 では、下記の [Windows ソースインストーラー（`install.ps1`）](#windows-native)または [WSL2](../user-guide/windows-wsl-quickstart.md) を使用してください。
+- **Linux デスクトップ AppImage:** `x86_64` では **Ubuntu 22.04 / Debian 12（`glibc 2.35+`）**（CUDA/ROCm ローカルエンジンには `glibc 2.38+` が必要）、`arm64` では **Ubuntu 24.04 / Debian 13（`glibc 2.39+`）** が必要で、さらに FUSE（`libfuse2` / FUSE 3）または `--appimage-extract-and-run` が必要です。`--appimage-extract-and-run` を使うと、アプリは終了時に削除される一時展開先から実行されます（`NO_CLEANUP` が設定されている場合を除く）。そのため、終了した時点で CLI リンクとバックグラウンドゲートウェイは動作しなくなります。古い glibc のシステム、musl ディストリビューション、ヘッドレスサーバーでは、下記の [`install.sh`](#linux--macos--wsl2) を使用してください。
 :::
 
 ### Hermes Desktop を使わない場合:
@@ -99,6 +134,16 @@ musl Linux）では、Hermes は代わりに `PATH` 上のシステムの `chrom
 Windows の `-NonInteractive` は、入力が必要なステージをスキップします。オプションの
 `--include-desktop` / `-IncludeDesktop` ステージは、ソースからデスクトップをビルドします。
 
+バックグラウンドゲートウェイサービスについて事前に決めておくには、
+`--install-gateway-service` / `-InstallGatewayService` または
+`--no-gateway-service` / `-NoGatewayService` を渡します。どちらも
+`--non-interactive` と併用できます。前者は
+`hermes gateway install --if-missing --start-on-login --no-start-now` を実行します。
+ゲートウェイは次回のログイン時（または `hermes gateway start`）に起動するよう設定されますが、
+インストーラーが起動することはありません。サービスマネージャーのないホスト（
+コンテナ、Termux）では警告が表示されますが、インストールは成功します。後者は、
+サービスが不要であることを記録し、何もインストールしません。
+
 ターミナル上では、スクリプトはステップごとに 1 行のステータスを表示し、git、uv、ビルドの出力を
 Hermes データディレクトリ配下の `logs/install.log` に書き込みます。失敗したステップでは、
 最後の数行とログのパスが表示されます。CI（`CI` または
@@ -111,7 +156,8 @@ Hermes データディレクトリ配下の `logs/install.log` に書き込み�
 |---|---|---|---|
 | POSIX ソーススクリプト | `~/.hermes/hermes-agent/` | `~/.local/bin/hermes` ラッパー | `~/.hermes/` |
 | Windows ソーススクリプト | `%LOCALAPPDATA%\hermes\hermes-agent\` | `%LOCALAPPDATA%\hermes\bin\` | `%LOCALAPPDATA%\hermes\` |
-| デスクトップバンドル | インストールされたアプリパッケージ内 | パッケージ化されたランチャー、Windows 実行エイリアス | プラットフォームのデフォルトの Hermes データディレクトリ |
+| デスクトップバンドル（macOS / Windows） | インストールされたアプリパッケージ内 | パッケージ化されたランチャー、Windows 実行エイリアス | プラットフォームのデフォルトの Hermes データディレクトリ |
+| Linux AppImage バンドル | 各ビルドを FUSE マウントから初めて起動したときに、`agent-payload` が `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`（デフォルトは `~/.local/share/hermes/bundles/`）に展開されます。展開済みの AppImage はその場で実行します | `~/.local/bin/` 内のシンボリックリンク: `hermes`（stable）、`hermes-canary`（canary）、`hermes-<short-sha>`（ローカルおよびその他のコミットビルド） | `~/.hermes/` |
 | Docker | `/opt/hermes/` | イメージのエントリーポイントと `hermes` shim | マウントされた `/opt/data/` |
 | Termux APT | `$PREFIX/lib/hermes-agent/` | `$PREFIX/bin/` 内のシンボリックリンク | `~/.hermes/` |
 
@@ -155,7 +201,7 @@ hermes setup --portal
 :::
 
 :::tip[すでに別のマシンで Hermes を動かしていますか？]
-セットアップを一から作り直す必要はありません。`hermes import` で完全なバックアップを復元するか（[Hermes を別のマシンにエクスポートする](../reference/faq.md#exporting-hermes-to-another-machine)を参照）、`hermes profile import` で単一のエージェントを移行してください（[単一のプロファイルを別のマシンに移動する](../reference/faq.md#moving-a-single-profile-to-another-machine)を参照）。プロファイルのエクスポートは設計上認証情報を含まないため、エクスポートだけでは完全なバックアップにならない点に注意してください。どちらを使うべきかは [`hermes backup` と `hermes profile export` の違い](../reference/faq.md#hermes-backup-vs-hermes-profile-export)で説明しています。
+セットアップを一から作り直す必要はありません。`hermes import` で完全なバックアップを復元するか（[Hermes を別のマシンにエクスポートする](../reference/faq.md#exporting-hermes-to-another-machine)を参照）、`hermes profile import` で単一のエージェントを移行してください（[単一のエージェントを別のマシンに移動する](../reference/faq.md#moving-a-single-profile-to-another-machine)を参照）。エージェントのエクスポートは設計上認証情報を含まないため、エクスポートだけでは完全なバックアップにならない点に注意してください。どちらを使うべきかは [`hermes backup` と `hermes profile export` の違い](../reference/faq.md#hermes-backup-vs-hermes-profile-export)で説明しています。
 :::
 
 ---
@@ -188,7 +234,7 @@ Debian、Ubuntu、RHEL 系のイメージにはこれが含まれていません
 インストールを実行できない場合、エラーには見つかったパッケージマネージャー向けの正確なコマンドが示されます。
 
 :::tip[Nix ユーザー]
-Nix は**明示的にサポートされるインストール経路ではなくなりました**（ベストエフォートのみ）。すでに Nix を使っている場合（NixOS、macOS、または Linux 上で）、Nix flake、宣言的な NixOS モジュール、オプションのコンテナモードを備えた専用のセットアップ経路があります。**[Nix と NixOS のセットアップ](./nix-setup.md)**ガイドを参照してください。
+Nix は**明示的にサポートされるインストール経路ではなくなりました**（ベストエフォートのみ）。すでに Nix を使っている場合（NixOS、macOS、または Linux 上で）、Nix flake、宣言的な NixOS モジュール、オプションのコンテナモードを備えた専用のセットアップ経路があります。**[Nix と NixOS のセットアップ](./nix-setup.md)** ガイドを参照してください。
 :::
 
 ---
@@ -223,7 +269,7 @@ Nix は**明示的にサポートされるインストール経路ではなく�
 
 4. そのアカウントから `hermes doctor` を実行します。ハードコードされた
    `venv/bin/hermes` パスではなく、インストールされたラッパーを使用してください。
-5. ログアウト後も存続する必要がある Linux のユーザーサービスの場合は、管理者として lingering を有効にします:
+5. ログアウト後も存続する必要がある Linux のユーザーサービスの場合、`hermes gateway install` は最初に root 以外での `loginctl enable-linger` を自動的に試みます。システムが root 以外による lingering を拒否する場合は、管理者として一度だけ有効にします:
 
    ```bash
    sudo loginctl enable-linger SERVICE_USER

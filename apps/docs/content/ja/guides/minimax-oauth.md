@@ -140,10 +140,10 @@ model:
 次のすべては `minimax-oauth` に解決されます:
 
 ```bash
-hermes --provider minimax-oauth    # canonical
-hermes --provider minimax-portal   # alias
-hermes --provider minimax-global   # alias
-hermes --provider minimax_oauth    # alias (underscore form)
+hermes chat --provider minimax-oauth    # canonical
+hermes chat --provider minimax-portal   # alias
+hermes chat --provider minimax-global   # alias
+hermes chat --provider minimax_oauth    # alias (underscore form)
 ```
 
 ## 環境変数
@@ -158,7 +158,7 @@ hermes --provider minimax_oauth    # alias (underscore form)
 `minimax-oauth` をアクティブなプロバイダーとして使うには、`config.yaml` で `model.provider: minimax-oauth` を設定する（ガイド付きの手順には `hermes setup` を使用）か、1 回の実行に限って `--provider minimax-oauth` を渡してください:
 
 ```bash
-hermes --provider minimax-oauth
+hermes chat --provider minimax-oauth
 ```
 
 ## モデル

@@ -77,7 +77,7 @@ Review for:
 - Missing tests for new behavior
 
 Post a concise review. If the PR is a trivial docs/typo change, say so briefly." \
-  --skills github-code-review \
+  --skills requesting-code-review \
   --deliver github_comment
 ```
 
@@ -100,7 +100,7 @@ platforms:
             Author: {pull_request.user.login}
             Diff URL: {pull_request.diff_url}
             Review for security, performance, and code quality.
-          skills: ["github-code-review"]
+          skills: ["requesting-code-review"]
           deliver: "github_comment"
           deliver_extra:
             repo: "{repository.full_name}"
@@ -145,7 +145,7 @@ hermes cron create "0 6 * * *" \
 
 1. Locate the hermes-agent checkout and its pyproject.toml and uv.lock. Do not activate or mutate Hermes's dependency environment.
 2. Scan uv.lock with an independently installed scanner that supports that lock format (check its --help). Preserve the complete findings and errors. If no scanner is available, report the blocker; do not install one into Hermes.
-3. Run: npm audit --json in website/ if it exists. Preserve stderr and distinguish findings from a failed scan.
+3. Run: npm audit --json in apps/docs/ if it exists. Preserve stderr and distinguish findings from a failed scan.
 4. Check for any CVEs with CVSS score >= 7.0
 
 If vulnerabilities found:
@@ -439,7 +439,7 @@ If action is 'closed' and pull_request.merged is true:
 5. Reference the original PR in the new PR description
 
 If action is not 'closed' or not merged, respond with [SILENT]." \
-  --skills github-pr-workflow \
+  --skills github \
   --deliver log
 ```
 
@@ -588,7 +588,7 @@ Keep the outline to ~300 words. This is a starting point, not a finished post." 
 | `{issue.number}` | issue番号 |
 | `{repository.full_name}` | `owner/repo` |
 | `{action}` | イベントのアクション（opened、closedなど） |
-| `{__raw__}` | JSONペイロード全体（4000文字で切り詰め） |
+| `{__raw__}` | JSONペイロード全体 |
 | `{sender.login}` | イベントをトリガーしたGitHubユーザー |
 
 ### [SILENT] パターン

@@ -67,7 +67,7 @@ test('an English fallback page links to the Japanese table, not the Chinese one'
   const source = fileURLToPath(new URL('../content/en/user-guide/desktop.md', import.meta.url));
   const resolved = resolveDocumentLink(source, '../getting-started/updating.md#canary-nightly-builds', contentDir);
   assert.equal(documentHref(resolved, 'ja', '/docs/ja/user-guide/desktop/', tables.ja),
-    '/docs/getting-started/updating#canary-nightly-builds');
+    '/docs/ja/getting-started/updating#canary-nightly-builds');
   assert.equal(documentHref('/getting-started/learning-path#by-use-case', 'ja', '/docs/ja/', tables.ja),
     '/docs/ja/getting-started/learning-path#by-use-case');
 });

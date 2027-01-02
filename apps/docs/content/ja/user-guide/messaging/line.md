@@ -189,7 +189,7 @@ LINE_HOME_CHANNEL=Uxxxxxxxxxxxxxxxxxxxx     # default delivery target
 
 **ポストバックボタンが一向に表示されない。** LLM が `LINE_SLOW_RESPONSE_THRESHOLD` より速く応答したか、別のバブル（ツール進捗、ストリーミング）が先に reply トークンを消費したかのいずれかです。「遅い LLM 応答」セクションの抑制ブロックを参照してください。
 
-**「already in use by another profile」。** 同じチャネルアクセストークンが、実行中の別の Hermes プロファイルにバインドされています。もう一方のゲートウェイを停止するか、別のチャネルを使用してください。
+**「already in use by another profile」。** 同じチャネルアクセストークンが、実行中の別の Hermes エージェントにバインドされています。もう一方のゲートウェイを停止するか、別のチャネルを使用してください。
 
 ---
 

@@ -40,7 +40,7 @@ cron ジョブは、60 秒ごとにティックするゲートウェイのバッ
 
 ジョブが自動的に発火することを期待している場合は、実行中のゲートウェイが必要です（フォアグラウンドなら `hermes gateway`、インストール済みサービスなら `hermes gateway start`）。一度限りのデバッグには、`hermes cron tick` で手動でティックをトリガーできます — ただし、そのティックにもゲートウェイが必要です。ゲートウェイを起動することはなく、ゲートウェイが動いていない場合はエージェントジョブをスキップし（ログに記録され、`hermes cron list` に表示されます）、`hermes gateway start` 後の次のティックまで待ちます。
 
-**デスクトップアプリ:** デスクトップのプライマリバックエンドは独自のティッカーを実行し、**すべてのローカルプロファイル**の cron ストアをティックします。そのため、セカンダリプロファイルのバックエンドがスリープ中でも、そのプロファイルのジョブは発火し続けます（デスクトップはアイドル状態のプロファイルバックエンドを約 10 分後にスリープさせます）。スケジュールされたジョブを実行するためにプロファイルを開いたままにしておく必要はありません。
+**デスクトップアプリ:** ローカルの Desktop はこのマシンのゲートウェイに接続し、そのゲートウェイが**すべてのローカルエージェント**の cron ストアをティックします。そのため、セカンダリエージェントのジョブは、そのエージェントをアプリで開いているかどうかに関係なく発火します。SSH 接続した Desktop のリモートバックエンドは、そのホスト上のすべてのエージェントを対象に独自のティッカーを実行します。スケジュールされたジョブを実行するためにエージェントを開いたままにしておく必要はありません。
 
 ### チェック 4: システムクロックとタイムゾーンを確認
 
@@ -78,9 +78,9 @@ hermes cron list   # Compare next_run times with local time
 
 ### チェック 2: `[SILENT]` の使用を確認
 
-cron ジョブが何も出力しない場合、配信は抑制されます。エージェントの応答に cron の抑制マーカー `[SILENT]` が含まれる場合も、配信は抑制されます。これは監視ジョブでは意図的な動作ですが、プロンプトが誤ってすべてを抑制していないか確認してください。
+成功したジョブに出力がない場合、何も送信されません。定例の更新を抑制するには、`[SILENT]` だけを返すよう指示してください。角括弧付きのマーカーは、応答の先頭にある場合や、最終行に単独である場合にも応答を抑制できますが、文の途中で言及しただけでは抑制されません。
 
-「何も変わっていなければ [SILENT] のみで応答する」のようなプロンプトを使ってください。長い説明の中に `[SILENT]` を含めるようエージェントに求めるのは避けてください。cron はそのマーカーを抑制シグナルとして扱うためです。
+たとえば、`Expected [SILENT] but received an error` は配信されます。不完全なマーカーの扱いについては、[スケジュールタスク](../user-guide/features/cron.md)を参照してください。
 
 ### チェック 3: プラットフォームトークンの権限
 
@@ -104,7 +104,7 @@ cron:
 プラットフォームの認証情報がローカルの `.env` ではなくリレーコネクタ側にある場合（例: Team Gateway 経由の Slack や Discord）、**実行中のゲートウェイのライブリレーアダプターが唯一の送信者**になります。スタンドアロンの配信経路はありません。
 
 - スケジュールされた発火は、ゲートウェイが実行中である限り動作します。リレー経由の配信はゲートウェイのティッカーが担当します。
-- スタンドアロンの `hermes cron run <id>` は、api_server 経由で実行を自動的に**ゲートウェイへ転送**します（`POST /api/jobs/{id}/run`）。これには `api_server` プラットフォームが `API_SERVER_KEY`（16 文字以上）付きで有効になっている必要があります。`--prompt` / `cronjob(action='run', prompt=...)` のコンテキストも一緒に転送され、その 1 回の発火にのみ適用されます。
+- スタンドアロンの `hermes cron run <id>` は、api_server 経由で実行を自動的に**ゲートウェイへ転送**します（`POST /api/jobs/{id}/run`）。これには `api_server` プラットフォームが `API_SERVER_KEY`（16 文字以上）付きで有効になっている必要があります。1 回の実行だけにコンテキストを渡すには、`cronjob_manage(action="run", job_id="…", prompt="…")` を使うようエージェントに依頼してください。CLI の `run` コマンドに `--prompt` はなく、`edit --prompt` は保存済みのジョブを変更します。
 - ゲートウェイに到達できない場合、実行は誤解を招く `platform 'slack' not configured/enabled` ではなく、「relay-fronted … start the gateway」エラーで失敗します。ゲートウェイを起動してから再試行してください。
 
 ---
@@ -198,7 +198,7 @@ chmod 600 ~/.hermes/cron/jobs.json   # Your user should own it
 
 ### 重複するジョブが多すぎる
 
-スケジューラは各ティック内でジョブを順次実行します。複数のジョブが同時刻に期限を迎える場合、それらは次々と実行されます。スケジュールをずらすこと（例: 両方を `0 9 * * *` にする代わりに `0 9 * * *` と `5 9 * * *` にする）を検討して、遅延を回避してください。
+同時に期限を迎えたジョブは、並行して実行されることがあります。スケジュールをずらすか、エージェントの `cron.max_parallel_jobs` に正の上限値を設定してください。これは並行して行われる作業を制限するもので、スケジュールできるジョブの数を制限するものではありません。
 
 ### 大きなスクリプト出力
 
@@ -210,7 +210,7 @@ chmod 600 ~/.hermes/cron/jobs.json   # Your user should own it
 
 ```bash
 hermes cron list                    # Show all jobs, states, next_run times
-hermes cron run <job_id>            # Schedule for next tick (for testing)
+hermes cron run <job_id>            # Request a real run now; may send messages
 hermes cron edit <job_id>           # Fix configuration issues
 hermes logs                         # View recent Hermes logs
 hermes skills list                  # Verify installed skills
@@ -222,7 +222,7 @@ hermes skills list                  # Verify installed skills
 
 このガイドを進めても問題が解決しない場合:
 
-1. `hermes cron run <job_id>` でジョブを実行し（次のゲートウェイティックで発火）、チャット出力でエラーを確認します
+1. 副作用が繰り返されても安全な場合にのみ、`hermes cron run <job_id>` でジョブを実行します。再試行する前に、CLI に表示される結果と `hermes cron runs <job_id>` を確認してください。
 2. スケジューラのメッセージは `~/.hermes/logs/agent.log`、警告は `~/.hermes/logs/errors.log` を確認します
 3. [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) で以下を添えて issue を開きます:
    - ジョブ ID とスケジュール

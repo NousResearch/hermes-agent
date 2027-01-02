@@ -168,6 +168,7 @@ curl -s -X POST http://localhost:8644/webhooks/github-pr-review \
   -H "X-Hub-Signature-256: $SIG" \
   -d "$BODY"
 # Expected: {"status":"accepted","route":"github-pr-review","event":"pull_request","delivery_id":"..."}
+# Re-sending the identical BODY returns "status":"duplicate"; change a field (e.g. "number") to send a new delivery.
 ```
 
 その後、エージェントの実行を監視します：
@@ -266,7 +267,7 @@ deliver_extra:
 
 ## GitLabのサポート
 
-同じアダプターはGitLabでも動作します。GitLabは `X-Gitlab-Token`（HMACではなく単純な文字列一致）で認証するか、署名トークンが設定されている場合はStandard Webhooksの `webhook-signature` で認証します。ルートのピンを `signature: gitlab` に変更してください: `signature: github` のままのルートは、正しいシークレットであってもすべてのGitLabの配信を `401` で拒否します。
+同じアダプターはGitLabでも動作します。GitLabは `X-Gitlab-Token`（HMACではなく単純な文字列一致）で認証するか、署名トークンが設定されている場合はStandard Webhooksの `webhook-signature` で認証します。ルートのピンを `signature: gitlab` に変更してください: `signature: github` のままのルートは、正しいシークレットであってもすべてのGitLabの配信を `404` で拒否します。
 
 イベントフィルタリングについては、GitLabは `X-GitLab-Event` を `Merge Request Hook`、`Push Hook`、`Pipeline Hook` のような値に設定します。`events` には正確なヘッダー値を使用してください：
 
@@ -285,7 +286,7 @@ GitLabのペイロードフィールドはGitHubのものとは異なります �
 - **本番環境では決して `INSECURE_NO_AUTH` を使わないでください** — 署名検証が完全に無効になります。これはローカル開発専用です。
 - **webhookシークレットを定期的にローテーションし**、GitHub（webhook設定）と `config.yaml` の両方で更新してください。
 - **レート制限**はデフォルトでルートごとに30 req/分です（`extra.rate_limit` で設定可能）。これを超えると `429` を返します。
-- **重複配信**（webhookの再試行）は、1時間の冪等性キャッシュによって重複排除されます。キャッシュキーは、存在すれば `X-GitHub-Delivery`、次に `X-Request-ID`、次にリクエストごとのランダムIDです。どちらの配信IDヘッダーも設定されていない場合、再試行は重複排除**されません**。
+- **重複配信**（webhookの再試行と再配信）は、署名されたリクエストボディのSHA-256をキーとする1時間の冪等性キャッシュによって重複排除されます（`X-GitHub-Delivery` は署名されていないため、キーには使われません）。ボディがバイト単位で同一の2つのイベントは1つとして数えられます。
 - **プロンプトインジェクション:** PRのタイトル、説明文、コミットメッセージは攻撃者が制御可能です。悪意あるPRはエージェントのアクションを操作しようとする可能性があります。公開インターネットに公開する場合は、ゲートウェイをサンドボックス環境（Docker、VM）で実行してください。
 
 ---
@@ -294,8 +295,7 @@ GitLabのペイロードフィールドはGitHubのものとは異なります �
 
 | 症状 | 確認事項 |
 |---|---|
-| `401 Invalid signature` | config.yaml のシークレットがGitHubのwebhookシークレットと一致していない |
-| `404 Unknown route` | URL内のルート名が `routes:` のキーと一致していない |
+| `404 Unknown route` | URL内のルート名が `routes:` のキーと一致していない、またはconfig.yaml のシークレットがGitHubのwebhookシークレットと一致していない（ルート名を探られないよう、署名が不正な場合も同じ404が返される。ゲートウェイログには `Invalid signature` と記録される） |
 | `429 Rate limit exceeded` | ルートごとの30 req/分を超過 — GitHubのUIからテストイベントを再配信する際によく起こる。1分待つか `extra.rate_limit` を引き上げる |
 | コメントが投稿されない | `gh` がインストールされていない、PATHにない、または認証されていない（`gh auth login`） |
 | エージェントは実行されるがコメントがない | ゲートウェイログを確認 — エージェントの出力が空または単に「SKIP」だった場合でも、配信は試行される |
@@ -335,5 +335,5 @@ platforms:
 
 - **[CronベースのPRレビュー](./github-pr-review-agent.md)** — スケジュールに従ってPRをポーリングする。公開エンドポイント不要
 - **[Webhookリファレンス](../user-guide/messaging/webhooks.mdx)** — webhookプラットフォームの完全な設定リファレンス
-- **[プラグインを構築する](../developer-guide/plugins/index.md)** — レビューロジックを共有可能なプラグインにパッケージ化する
-- **[プロファイル](../user-guide/profiles.md)** — 独自のメモリと設定を持つ専用のレビュアープロファイルを実行する
+- **[Pythonプラグインを書く](../developer-guide/plugins/sdk-guide.md)** — レビューロジックを共有可能なプラグインにパッケージ化する
+- **[エージェント](../user-guide/profiles.md)** — 独自のメモリと設定を持つ専用のレビュアーエージェントを実行する

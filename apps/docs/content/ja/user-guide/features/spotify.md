@@ -10,15 +10,15 @@ Hermesの組み込みOAuth連携とは異なり、Spotifyは各ユーザーが�
 hermes plugins install spotify
 ```
 
-プラグインはプロファイルごとにインストールされます。別のプロファイルでSpotifyを使うには、そちらにもインストールしてください（`hermes -p <profile> plugins install spotify`）。
+プラグインはエージェントごとにインストールされます。別のエージェントでSpotifyを使うには、そちらにもインストールしてください（`hermes -p <profile> plugins install spotify`）。
 
 :::info[Spotifyを同梱していたリリースからのアップグレード]
-何もする必要はありません。すでにSpotifyを使っていたすべてのプロファイル（`auth.json` にSpotifyのログインがある、または `platform_toolsets` に `spotify` ツールセットが記載されている）には、`hermes update` によって、またはそのステップを実行できなかった場合はプロファイルの初回起動時に（`security.allow_lazy_installs` に従います）、カタログからプラグインが自動的にインストールされます。ログイン、`spotify` ツールセット、ツール名は変更なしで引き継がれます。目に見える変更は1つだけです: `hermes auth spotify` は `hermes spotify login` になりました（`hermes auth status spotify` / `hermes auth logout spotify` は `hermes spotify status` / `hermes spotify logout` になりました）。古い書き方を使うと新しい書き方が表示されます。後でプラグインを削除した場合（`hermes plugins remove spotify`）、削除されたままになります。
+何もする必要はありません。すでにSpotifyを使っていたすべてのエージェント（`auth.json` にSpotifyのログインがある、または `platform_toolsets` に `spotify` ツールセットが記載されている）には、`hermes update` によって、またはそのステップを実行できなかった場合はエージェントの初回起動時に（`security.allow_lazy_installs` に従います）、カタログからプラグインが自動的にインストールされます。ログイン、`spotify` ツールセット、ツール名は変更なしで引き継がれます。目に見える変更は1つだけです: `hermes auth spotify` は `hermes spotify login` になりました（`hermes auth status spotify` / `hermes auth logout spotify` は `hermes spotify status` / `hermes spotify logout` になりました）。古い書き方を使うと新しい書き方が表示されます。後でプラグインを削除した場合（`hermes plugins remove spotify`）、削除されたままになります。
 :::
 
 ## 前提条件
 
-- Spotifyアカウント。検索、プレイリスト、ライブラリ、アクティビティのツールは**無料（Free）**で動作します。再生制御（play、pause、skip、seek、volume、queue add、transfer）には**Premium**が必要です。
+- Spotifyアカウント。検索、プレイリスト、ライブラリ、アクティビティのツールは**無料（Free）** で動作します。再生制御（play、pause、skip、seek、volume、queue add、transfer）には**Premium**が必要です。
 - Hermes Agentがインストールされ、実行されており、`spotify` プラグインがインストールされていること。
 - 再生ツールの場合: **アクティブなSpotify Connectデバイス** — Web APIが制御する対象を持てるように、少なくとも1台のデバイス（スマートフォン、デスクトップ、Webプレーヤー、スピーカー）でSpotifyアプリが開いている必要があります。何もアクティブでない場合は「no active device」メッセージとともに `403 Forbidden` が返ります。任意のデバイスでSpotifyを開いて再試行してください。
 
@@ -211,7 +211,7 @@ hermes cron add \
 - **cronが発火するときにアクティブなデバイスが存在している必要があります。** Spotifyクライアント（スマートフォン/デスクトップ/Connectスピーカー）が動作していない場合、再生アクションは `403 no active device` を返します。朝のプレイリストの場合のコツは、スマートフォンではなく、常にオンになっているデバイス（Sonos、Echo、スマートスピーカー）を対象にすることです。
 - **再生を変更するものはすべてPremiumが必要** — play、pause、skip、volume、transfer。読み取り専用のcronジョブ（スケジュールした「最近再生したトラックをメールで送る」）はFreeでも問題なく動作します。
 - **cronエージェントはあなたのアクティブなツールセットを継承します。** cronセッションがSpotifyツールを見られるように、Spotifyは `hermes tools` で有効になっている必要があります。
-- **cronジョブは `skip_memory=True` で実行されます** ので、あなたのメモリストアに書き込みません。
+- **cronジョブは、ほかのセッションと同様にメモリが有効な状態で実行されます。** そのため、Spotifyのcronジョブはあなたのメモリストアを読み書きできます。
 
 完全なcronリファレンス: [Cronジョブ](./cron)。
 

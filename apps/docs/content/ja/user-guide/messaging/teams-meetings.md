@@ -27,9 +27,21 @@ day-2運用、本番稼働前のチェック、オペレーター用ワークシ
 2. ミーティングを解決し、まずトランスクリプトアーティファクトを優先する
 3. 使用可能なトランスクリプトがない場合、録画のダウンロードとSTTにフォールバックする
 4. 永続的なジョブ状態とシンクレコードをローカルに保存する
-5. Notion、Linear、Microsoft Teamsに要約を書き込める
+5. 要約をMicrosoft Teamsに送信する
 
-オペレーターの操作はCLIにとどまります（`teams-pipeline` サブコマンドは `teams_pipeline` プラグインによって登録されます — `hermes plugins enable teams_pipeline` で有効化するか、`config.yaml` で `plugins.enabled: [teams_pipeline]` を設定してください）。
+以下の `notion` と `linear` の設定は読み込まれますが、まだ配信はされません。プラグインにはNotionとLinearのライターがありますが、ゲートウェイランタイムはTeamsの送信機能だけでパイプラインを構築します。`hermes teams-pipeline run <job-id>` は、保存済みのジョブをシンクなしで再取得し、再要約します。プラグインのテストは代替物（スタブ化したGraphレスポンス、代役の要約機能と送信機能）に対して実行されており、実際のMicrosoft 365テナントでの動作確認は行われていません。各テストがカバーする内容は、プラグインのREADMEに記載されています。
+
+このパイプラインは、公式の [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) カタログプラグインとして提供されています（オプトイン方式で、デフォルトではインストールされません）。最初にインストールしてください。このプラグインは `teams-pipeline` CLIを登録し、コアの `msgraph_webhook` アダプターに自身をバインドします。
+
+```bash
+hermes plugins install teams-pipeline --enable
+```
+
+以前同梱されていた `teams_pipeline` プラグインをすでに有効にしていたエージェントには、`hermes update` によって（または次回のエージェントもしくはゲートウェイの起動時に）、カタログプラグインが自動的にインストールされ、有効化されます。`teams_pipeline` は、`plugins.enabled` / `plugins.disabled` のエイリアスとして引き続き機能します。
+
+このプラグインはプロセス内でwebhookアダプターにバインドするため、`plugins.isolation: in_process`（デフォルト）が必要です。`plugins.isolation: host` では読み込まれません。ミーティング通知は受信確認されますが処理されず（パイプラインを有効にしたエージェントが、通知をエージェントターンに変えることはありません）、`hermes teams-pipeline` は利用できません。移行時、ゲートウェイの起動のたび、そして最初に通知が破棄されたときに、その旨が表示されます。
+
+オペレーターの操作はCLIにとどまります。
 
 ```bash
 hermes teams-pipeline validate

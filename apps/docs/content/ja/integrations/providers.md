@@ -45,14 +45,14 @@ LLMに接続する手段が少なくとも1つ必要です。`hermes model` を�
 | **OpenCode Go** | `~/.hermes/.env` 内の `OPENCODE_GO_API_KEY`（プロバイダー: `opencode-go`） |
 | **DeepSeek** | `~/.hermes/.env` 内の `DEEPSEEK_API_KEY`（プロバイダー: `deepseek`） |
 | **Hugging Face** | `~/.hermes/.env` 内の `HF_TOKEN`（プロバイダー: `huggingface`、エイリアス: `hf`） |
-| **Google / Gemini** | `~/.hermes/.env` 内の `GOOGLE_API_KEY`（または `GEMINI_API_KEY`）（プロバイダー: `gemini`） |
+| **Google（Google AI UltraプランまたはGemini APIキー）** | **Google AI Ultraプラン**の場合は `hermes model` → `Sign in with Google (AI Ultra)`、**Gemini APIキー**の場合は `~/.hermes/.env` 内の `GOOGLE_API_KEY` / `GEMINI_API_KEY`（[ガイド](../guides/google-gemini.md)） |
 | **Google Vertex AI** | `hermes model` →「Google Vertex AI」（プロバイダー: `vertex`。サービスアカウントJSONまたはADCによるOAuth2、GCP課金） |
 | **OpenAI API（直接）** | `~/.hermes/.env` 内の `OPENAI_API_KEY`（プロバイダー: `openai-api`、任意で `OPENAI_BASE_URL`） |
 | **Azure AI Foundry** | `hermes model` →「Azure AI Foundry」（プロバイダー: `azure-foundry`。Azure OpenAI / Foundryのエンドポイントとキーを使用） |
 | **AWS Bedrock** | `hermes model` →「AWS Bedrock」（プロバイダー: `bedrock`。boto3による標準のAWS認証情報チェーン） |
 | **NVIDIA Build** | `~/.hermes/.env` 内の `NVIDIA_API_KEY`（プロバイダー: `nvidia`。build.nvidia.com上のNIMホストモデル） |
 | **Ollama Cloud** | `hermes model` →「Ollama Cloud」（プロバイダー: `ollama-cloud`。クラウドホストのOllama API） |
-| **Qwen OAuth** | `hermes model` →「Qwen OAuth」（プロバイダー: `qwen-oauth`。ブラウザでのPKCEログイン） |
+| **Qwen OAuth** | 提供終了: Qwenは2026-04-15に無料枠を終了しました。代わりにAlibaba Cloud (Token Plan)、Alibaba Cloud (Coding Plan)、またはQwen Cloudを使用してください（[Qwen Portal（OAuth）](#qwen-portal-oauth) を参照） |
 | **MiniMax OAuth** | `hermes model` →「MiniMax (OAuth)」（プロバイダー: `minimax-oauth`。ブラウザでのPKCEログイン） |
 | **StepFun** | `~/.hermes/.env` 内の `STEPFUN_API_KEY`（プロバイダー: `stepfun`） |
 | **LM Studio** | `hermes model` →「LM Studio」（プロバイダー: `lmstudio`、任意で `LM_API_KEY`） |
@@ -62,7 +62,7 @@ LLMに接続する手段が少なくとも1つ必要です。`hermes model` を�
 
 2つの組み込みOpenCodeプロバイダーは、それぞれ `opencode.ai` 上の独自のリレーに固定されています（`opencode-zen` → `/zen/v1`、`opencode-go` → `/zen/go/v1`）。もう一方のリレーが残した `model.base_url` は選択したプロバイダーのリレーに修復され、選んだモデル（`-m`、`/model`、フォールバックのエントリ、チャンネルの上書き）がどのリレーを使うかを決めます — そのため、ZenのモデルからGo専用のモデルに切り替えても、リクエストがZenに送られることはありません。同じモデルごとのルーティングは、セッションの再開時（`hermes --resume`、`/resume`、TUIとデスクトップの再開経路）にも再適用されます: セッションが別のOpenCodeモデルを実行していた間に記録されたワイヤー形式やリレーのURLが、セッションを再び開いたモデルに引き継がれることはありません。IDに `-vision` マーカーを持つOpenCodeモデル（たとえば `deepseek-v4-flash-vision-exp`）は、models.devに掲載される前からビジョン対応として扱われるため、`agent.image_input_mode: auto` は `supports_vision` の上書きなしに画像をネイティブに添付します。`providers:` の下で定義した、名前がファミリーのスラッグを拡張するカスタムプロバイダー（たとえば `opencode-go-bridge`）も、ファミリーのモデルごとのAPIモードのルーティングと `/v1` の処理を受けますが、その `base_url` は宣言どおりに扱われます: 実際に指しているリレーにちなんだ名前を付けてください。OpenCodeプロバイダーに向けた補助タスク（`auxiliary.compression`、タイトル、ビジョン、MoA）も同じモデルごとの表に従うため、`gpt-5.6-luna` のようなResponses専用のモデルや `minimax-m2.5` のようなAnthropicワイヤーのモデルも、メインの会話とまったく同じようにそこで動作します。
 
-公式のAPIキー方式については、専用の [Google Geminiガイド](../guides/google-gemini.md) を参照してください。
+Google Geminiのサポート（`gemini`、`google-ai-ultra`）は、公式の `google` プラグインによって提供されます。新規インストールにはデフォルトで含まれ、既存のGeminiユーザーは自動的に移行されます。見つからない場合は、`hermes plugins install google` を実行してください。**Google AI Ultraプラン**または**Gemini APIキー**でのセットアップについては、専用の [Hermes AgentとGeminiのガイド](../guides/google-gemini.md) を参照してください。
 
 :::tip[モデルキーのエイリアス]
 `model:` 設定セクションでは、モデルIDのキー名として `default:` または `model:` のどちらも使用できます。`model: { default: my-model }` と `model: { model: my-model }` はまったく同じように動作します。
@@ -141,7 +141,7 @@ Hermesには、異なる目的を持つ**2つ**のモデルコマンドがあり
 | **Anthropic — Claude Pro** | ❌ いいえ — ProのサブスクライバーはOAuthの経路を使えない | なし（経路が利用不可） | Proのサブスクリプション | Proでも動きそうに見えるが、動かない。代わりに `ANTHROPIC_API_KEY` を使う（従量課金、Claudeのサブスクリプションとは独立） |
 | **OpenAI Codex — ChatGPTプランのOAuth** | ✅ はい — `hermes model` → **ChatGPT or Codex Subscription**（ChatGPTのOAuthデバイスコードログイン、Codexモデルを使用） | *not currently documented* | *not currently documented* | ドキュメントがカバーしているのは認証とトークンのリフレッシュだけで、プランのクォータのセマンティクスはまだ文書化されていない |
 | **xAI — SuperGrok / X Premium+のOAuth** | ✅ はい — ブラウザのOAuth、APIキー不要 | あなたの**サブスクリプションのクォータ**（X Searchについては明示的に文書化: OAuthがAPIキーより優先され、「APIの支出の代わりにサブスクリプションのクォータを使う」）。それ以外の推論クォータのセマンティクス: *not currently documented* | OAuthの認証情報が設定され優先されている場合の `XAI_API_KEY` / 従量課金のAPI支出 | ログインに成功した後の `HTTP 403` — アプリ内のサブスクリプションが有効でも、xAIはOAuthのAPIアクセスを特定のSuperGrokの階層に制限している |
-| **Google — Geminiの消費者向けプラン（Google AI Pro / Ultra）** | ❌ 文書化された経路なし — `gemini` プロバイダーはAPIキーのみ（`GOOGLE_API_KEY` / `GEMINI_API_KEY`）。Vertex AIはGCPの課金を使う | あなたの**APIキーのクォータ**（無料枠または課金が有効なGoogle Cloudプロジェクト） — *消費者向けプランの消費は not currently documented* | *not currently documented* | Hermesはユーザーの1ターンあたり複数回のモデル呼び出しを行うことがあるため、無料枠のキーは数回のエージェントのターンで使い切られることがある |
+| **Google — Google AI Ultraプラン** | ✅ はい — `hermes model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)**（有効なGoogle AI Ultraサブスクリプションが必要。Google AI ProなどUltra以外のプランは対象外） | サポートされているすべてのGeminiリリースモデル（`Gemini 4 Hydrogen`、`Gemini 4 Neon`、`Gemini 4 Carbon`、Flash-Lite）で共有される、プランに含まれる月間の割り当て。キャッシュされた入力トークンは割引され、月単位のローリングでリセットされる | `Gemini API key` / Google Cloudのトークン従量課金（AI Studio / Antigravityの制限とも別） | [Gemini APIの無料サービス利用規約](https://ai.google.dev/gemini-api/terms#unpaid-services) のもとで動作する（ゼロデータ保持なし）。サインインのグラントは7日ごとに期限切れになる。月間の `429` に達すると、サポートされているすべてのGeminiモデルがまとめて一時停止する（リセットを待つか、`Gemini API key` に切り替える） |
 
 **Anthropic。** OAuthの経路はあなたのAnthropicアカウントに対してClaude Codeとしてルーティングし、**購入した追加利用クレジットのあるClaude Maxプランでのみ動作します** — ベースのMaxの利用枠がHermesに消費されることは決してなく、消費されるのは上乗せの追加／超過クレジットだけです。Claude Proのサブスクライバーはこの経路を使えません。サポートされる代替手段は `ANTHROPIC_API_KEY` で、そのキーの組織に対して標準のAPI料金で従量課金されます。下記の [Anthropic（ネイティブ）](#anthropic-native) を参照してください。
 
@@ -149,7 +149,7 @@ Hermesには、異なる目的を持つ**2つ**のモデルコマンドがあり
 
 **xAI（SuperGrok / X Premium+）。** ブラウザのOAuthは、有効なSuperGrokのサブスクリプション、またはリンクされたXアカウントのX Premium+のサブスクリプションのどちらでも動作し、同じベアラートークンがxAIに直接接続するツール（TTS、画像生成、動画生成、文字起こし、X Search）でも再利用されます。ログインに成功した後で推論が `HTTP 403` を返す場合、それは古いトークンではなくxAI側の階層/権利による制限です — 回避策は `XAI_API_KEY` に切り替えることです。下記の [xAI（Grok）](#xai-grok--responses-api--prompt-caching) と [xAI Grok OAuthガイド](../guides/xai-grok-oauth.md) を参照してください。
 
-**Google Gemini。** 現在、消費者向けのGeminiサブスクリプションでHermesにサインインする方法はありません — `gemini` プロバイダーはAPIキーを受け取り、[Google Vertex AI](#google-vertex-ai) はGCPプロジェクトに課金します。エージェントでの利用には課金が有効なGoogle Cloudプロジェクトを推奨します。無料枠のクォータは、長時間のエージェントセッションには小さすぎます。[Google Geminiガイド](../guides/google-gemini.md) を参照してください。
+**Google（Google AI UltraプランまたはGemini APIキー）。** Google AI Ultraの加入者は、`hermes model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)** から直接サインインし、サポートされているすべてのリリースモデルで共有される別枠の月間ボーナス割り当てを使って、GoogleのGeminiモデルを実行できます（キャッシュされた入力トークンは割引。グラントは7日ごとに更新され、[Gemini APIの無料サービス利用規約](https://ai.google.dev/gemini-api/terms#unpaid-services) のもとで動作し、ゼロデータ保持はありません）。月間の割り当てに達すると、ローリングウィンドウがリセットされるまで、サポートされているすべてのGeminiモデルがまとめて一時停止します。リセットを待つか、**Gemini APIキー**に切り替えてください。有料サービスのデータガバナンス、Ultra以外のアカウント、または従量課金には、課金が有効なGoogle Cloudプロジェクトで**Gemini APIキー**（`GOOGLE_API_KEY` / `GEMINI_API_KEY`）を使用してください。エンタープライズのGCP課金には [Google Vertex AI](#google-vertex-ai) も使用できます。[Hermes AgentとGeminiのガイド](../guides/google-gemini.md) を参照してください。
 
 :::tip[5つではなく1つのサブスクリプション]
 プロバイダーごとのプランのセマンティクスを一切追いたくない場合は、[Nous Portal](#nous-portal) が1回のOAuthログインで、1つのサブスクリプションのもとに300以上のモデルをカバーします。
@@ -165,6 +165,9 @@ OpenRouterのプロキシなしで、Anthropic API経由でClaudeモデルを直
 ただし `auth.adopt_external_logins: false` が設定されている場合、HermesはClaude Codeの認証情報を
 決して読んだりリフレッシュしたりしません（[借用したCLIログイン](../user-guide/security.md#borrowed-cli-logins)を
 参照）。
+
+macOSでは、MCPのログインなどの追加データを含むClaude CodeのKeychain項目が、Hermesが安全に更新するには大きすぎることがあります。Hermesは、保存できない使い切りのトークンを消費するのではなく、項目をそのまま残します。その確認中にClaude Codeがログインを更新した場合、新しい認証情報が同じアカウントのものであると検証できれば、Hermesはそれを使用できます。そうでない場合は、Hermesを実行しているMac上のClaude Codeでログインを更新してから、メッセージを再試行してください。代わりに別のログインを使うには、HermesでAnthropicにサインインするか、`hermes auth add anthropic` を実行してください。
+
 補助の認証の回復は、失敗したリクエストが使った認証情報をリフレッシュし、無関係な
 周囲のログインはリフレッシュしません。借用したログインをローテーションすると、その所有者の
 リフレッシュトークンが無効になってしまう可能性があるためです。
@@ -213,7 +216,7 @@ GitHub Copilotのプロバイダー（Copilot API用の `copilot`、ACP経由の
 hermes plugins install github-copilot
 ```
 
-すでに `copilot` または `copilot-acp` を使っているプロファイル（メインモデル、フォールバック、補助、委譲、MoA、cron）には、`hermes update` によって、または次回のエージェントやゲートウェイの起動時に、プラグインが自動的にインストールされます。
+すでに `copilot` または `copilot-acp` を使っているエージェント（メインモデル、フォールバック、補助、委譲、MoA、cron）には、`hermes update` によって、または次回のエージェントやゲートウェイの起動時に、プラグインが自動的にインストールされます。
 
 `hermes auth add copilot`（デバイスコードログイン）でサインインするか、`COPILOT_GITHUB_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN` を設定します。`gh` CLIやCopilot CLIで行ったログインはもう読み込まれません: それに依存していた場合は `hermes auth add copilot` を実行してください。
 
@@ -309,9 +312,23 @@ model:
 Z.AI / GLMプロバイダーを使用する場合、Hermesは複数のエンドポイント（グローバル、中国、codingバリアント）を自動的にプローブし、あなたのAPIキーを受け付けるものを見つけます。`GLM_BASE_URL` を手動で設定する必要はありません — 動作するエンドポイントが自動的に検出されキャッシュされます。
 :::
 
+### OpenAI GPT-6.2 AstraとSol [#openai-gpt-62-astra-and-sol]
+
+`hermes model` の **OpenAI API**（APIキー）または **OpenAI Codex**（ChatGPTサブスクリプション）で、`gpt-6.2-astra` または `gpt-6.2-sol` を選択します。明示的なモデルの選択は変わりません。モデルが設定されていない場合、OpenAI APIのデフォルトは `gpt-6.2-sol` です。Codexは、利用可能な場合はアカウントのカタログを使用でき、厳選されたオフラインのフォールバックは `gpt-6-sol` です。Codexのピッカーには、アカウントのカタログが提供している場合にGPT-6.2が表示されます。ChatGPTプランにGPT-6.2が含まれていない場合は、代わりに `gpt-6-sol` を選択してください。
+
+プランにGPT-6.2が含まれていても、任意の [Codex app-serverランタイム](../user-guide/features/codex-app-server-runtime.md) が古いバイナリでそれを拒否する場合は、Hermesが起動するバイナリ（明示的な `model.codex_bin` のパスを含む）を、[0.169.1](https://github.com/openai/codex/releases/tag/rust-v0.169.1) などの互換性のあるリリースに更新してください。または、`/model --runtime auto` を使用して新しいセッションを開始し、Hermesのネイティブの経路を使用してください。どちらの方法でも、プランのモデルへのアクセスは変わりません。
+
+どちらのモデルも、ツール呼び出しにResponsesを使用し、テキストと画像を受け付け、推論の労力 `low`、`medium`、`high`、`xhigh`、`max` をサポートします。明示的な `none` または `minimal` の労力は `low` に丸められます。推論を無効にすると、サポートされていない無効化フィールドは省略されます。
+
+直接のAPIには、1,050,000トークンのウィンドウ、922,000トークンの入力上限、最大128,000の出力トークンがあります。Codexは代わりにアカウントのカタログのウィンドウを使用し、オフラインのデフォルトは、OpenAIのCodexカタログに基づきAstraが272,000、Solが500,000です。ChatGPTサブスクリプションでは、オプトインのピッカーの選択肢 `gpt-6.2-sol-900k` と `gpt-6.2-astra-900k` によって、ローカルのウィンドウがアカウントのカタログの最大値（現在は872,000）まで引き上げられます。このサフィックスがOpenAIに届くことはありません。`-pro` のピッカーのバリアントはありません。
+
+`/fast` は両方のモデルをサポートします。Fastは米国とEUでの処理をサポートします。Ultrafastは米国での処理のみをサポートし、Codexでは引き続きアカウントごとに制限されます。直接のAPIのコスト見積もりでは、太平洋時間の2027年2月28日までのUltrafastのローンチ割引を含め、実際に提供されたティアが使用されます。Codexの使用は引き続きサブスクリプションに含まれ、APIの請求にはなりません。
+
+出典: [Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)、[Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、[移行ガイド](https://developers.openai.com/api/docs/guides/latest-model)、[Codexカタログ](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)。
+
 ### xAI（Grok） — Responses API + プロンプトキャッシュ [#xai-grok--responses-api--prompt-caching]
 
-xAIはResponses API（`codex_responses` トランスポート）経由で接続され、Grok 4モデルで推論を自動的にサポートします — `reasoning_effort` パラメータは不要で、サーバーがデフォルトで推論します。`~/.hermes/.env` に `XAI_API_KEY` を設定し、`hermes model` でxAIを選択するか、ショートカットとして `grok` を `/model grok-4-fast-reasoning` のように指定します。
+xAIはResponses API（`codex_responses` トランスポート）経由で接続され、Grok 4モデルで推論を自動的にサポートします — `reasoning_effort` パラメータは不要で、サーバーがデフォルトで推論します。Grok 4.7以降では、設定した `agent.reasoning_effort` が送信されます。モデル自身のデフォルトを維持するには、空のままにしてください。`~/.hermes/.env` に `XAI_API_KEY` を設定し、`hermes model` でxAIを選択するか、ショートカットとして `grok` を `/model grok-4.6` のように指定します。
 
 SuperGrokとX Premium+のサブスクライバーは、APIキーを使う代わりにブラウザのOAuthでサインインできます — `hermes model` で **xAI Grok OAuth (SuperGrok / Premium+)** を選ぶか、`hermes auth add xai-oauth` を実行します。同じOAuthのベアラートークンは、xAIに直接接続するツール（TTS、画像生成、動画生成、文字起こし）で自動的に再利用されます。全体のフローについては [xAI Grok OAuthガイド](../guides/xai-grok-oauth.md) を参照してください — Hermesがリモートホストで動作している場合は、必要な `ssh -L` トンネルについて [SSH越しのOAuth / リモートホスト](../guides/oauth-over-ssh.md) も参照してください。
 
@@ -321,7 +338,7 @@ xAIをプロバイダーとして使用する場合（`x.ai` を含む任意の�
 
 xAIは専用のTTSエンドポイント（`/v1/tts`）も提供しています。`hermes tools` → Voice & TTSで **xAI TTS** を選択するか、設定については [Voice & TTS](../user-guide/features/tts.md#text-to-speech) ページを参照してください。
 
-**廃止されるxAIモデルの移行（2026年5月15日）:** xAIは2026-05-15に `grok-4*`、`grok-3`、`grok-code-fast-1`、`grok-imagine-image-pro` を廃止します。`hermes doctor` と `hermes chat` の起動時の両方で、廃止される参照をまだ指している設定が検出され、推奨される置き換えが表示されます。`hermes migrate xai` で設定を一度に書き換えられます — デフォルトはドライランで、変更を書き込むには `--apply` を追加します（以前の設定のタイムスタンプ付きコピーが先に `backups/config/` に置かれます）。
+**廃止されるxAIモデルの移行（2026年5月15日）:** xAIは2026-05-15に、`grok-4-0709`、`grok-4-fast-reasoning`、`grok-4-fast-non-reasoning`、`grok-4-1-fast-reasoning`、`grok-4-1-fast-non-reasoning`、`grok-code-fast-1`、`grok-3`（すべて `grok-4.3` に置き換え）と、`grok-imagine-image-pro`（`grok-imagine-image-quality` に置き換え）を廃止しました。`grok-4.6` や `grok-4.3` などの現行モデルには影響しません。`hermes doctor` と `hermes chat` の起動時の両方で、廃止される参照をまだ指している設定が検出され、推奨される置き換えが表示されます。`hermes migrate xai` で設定を一度に書き換えられます — デフォルトはドライランで、変更を書き込むには `--apply` を追加します（以前の設定のタイムスタンプ付きコピーが先に `backups/config/` に置かれます）。
 
 ```bash
 hermes migrate xai          # preview replacements
@@ -353,7 +370,7 @@ model:
 
 APIキーは [novita.ai/settings/key-management](https://novita.ai/settings/key-management) で取得してください。ベースURLは `NOVITA_BASE_URL` で上書きできます。
 
-### Ollama Cloud — マネージドOllamaモデル、OAuth + APIキー
+### Ollama Cloud — マネージドOllamaモデル、APIキー [#ollama-cloud--managed-ollama-models-api-key]
 
 [Ollama Cloud](https://ollama.com/cloud) は、ローカルのOllamaと同じオープンウェイトカタログをホストしますが、GPU要件がありません。`hermes model` で **Ollama Cloud** を選択し、[ollama.com/settings/keys](https://ollama.com/settings/keys) のAPIキーを貼り付けると、Hermesが利用可能なモデルを自動検出します。
 
@@ -436,22 +453,17 @@ vertex:
   region: "global"               # required for the Gemini 3.x previews
 ```
 
-`VERTEX_PROJECT_ID` / `VERTEX_REGION` 環境変数は `config.yaml` の値より優先されます。Hermesは初回使用時に `google-auth` を遅延インストールします。管理されたインストールの修復が必要な場合は `hermes setup` を実行してください。全体の手順については [Google Vertex AIガイド](../guides/google-vertex.md) を、静的なAPIキーを使うAI Studioの経路については [Google Geminiガイド](../guides/google-gemini.md) を参照してください。
+`VERTEX_PROJECT_ID` / `VERTEX_REGION` 環境変数は `config.yaml` の値より優先されます。Hermesは初回使用時に `google-auth` を遅延インストールします。管理されたインストールの修復が必要な場合は `hermes setup` を実行してください。全体の手順については [Google Vertex AIガイド](../guides/google-vertex.md) を、Google AI UltraプランのサインインまたはGemini APIキーについては [Hermes AgentとGeminiのガイド](../guides/google-gemini.md) を参照してください。
 
-### Qwen Portal（OAuth）
+### Qwen Portal（OAuth） [#qwen-portal-oauth]
 
-ブラウザベースのOAuthログインを使うAlibabaのQwen Portalです。`hermes model` で **Qwen OAuth (Portal)** を選択し、ブラウザでサインインすると、Hermesがリフレッシュトークンを永続化します。
+:::warning[提供終了]
+Qwenは2026-04-15にQwen OAuthの無料枠を終了し、現在のQwen CLIはこのログインを提供せず、`~/.qwen/oauth_creds.json` への書き込みも行いません。新しいログインは完了できません。Qwenモデルを使い続けるには、`hermes model` でAPIキーのプロバイダーを選択してください: **Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）、または **Qwen Cloud**（`alibaba`、`DASHSCOPE_API_KEY`）。Qwen Plusサブスクリプションのログイン（`~/.qwen/subscription_credentials.json`）はまだサポートされていません（[#156945](https://github.com/NousResearch/hermes-agent/issues/156945)）。
+:::
 
-```bash
-hermes model
-# → pick "Qwen OAuth (Portal)"
-# → browser opens; sign in with your Alibaba account
-# → confirm — credentials are saved to ~/.hermes/auth.json
+`qwen-oauth` は、以前のQwen CLIの無料枠ログインが書き込んだトークンファイル（`~/.qwen/oauth_creds.json`）を読み取り、そのログインの既存のトークンがまだ受け付けられる間だけ動作し続けます。Hermesはそのトークンをその場でリフレッシュしますが、新しいログインを作成することはできません。
 
-hermes chat   # uses portal.qwen.ai/v1 endpoint
-```
-
-または `config.yaml` を設定します:
+既存のトークンを使用するには、`config.yaml` を設定します:
 ```yaml
 model:
   provider: "qwen-oauth"
@@ -461,7 +473,7 @@ model:
 ポータルエンドポイントが移転した場合のみ `HERMES_QWEN_BASE_URL` を設定してください（デフォルト: `https://portal.qwen.ai/v1`）。
 
 :::tip[Qwen OAuth対Qwen Cloud（Alibaba DashScope）]
-`qwen-oauth` はOAuthログインを使う消費者向けのQwen Portalを使用します — 個人ユーザーに最適です。`alibaba` プロバイダーはQwen Cloud（Alibaba DashScope）を `DASHSCOPE_API_KEY` で使用します — プログラム的／本番ワークロードに最適です。どちらもQwenファミリーのモデルにルーティングしますが、異なるエンドポイントに存在します。
+`qwen-oauth` は、現在は提供終了となっている以前のQwen CLIのログインを通じて、消費者向けのQwen Portalを使用していました。`alibaba` プロバイダーはQwen Cloud（Alibaba DashScope）を `DASHSCOPE_API_KEY` で使用し、`alibaba-token-plan` / `alibaba-coding-plan` はAlibaba Cloudのサブスクリプションキーを使用します。どちらもQwenファミリーのモデルにルーティングしますが、異なるエンドポイントに存在します。
 :::
 
 ### Alibaba Cloud（Coding Plan）
@@ -640,7 +652,7 @@ model:
   default: "step-3.5-flash"
 ```
 
-ベースURLは `STEPFUN_BASE_URL` で上書きできます（デフォルト: `https://api.stepfun.com/v1`）。
+HermesはデフォルトでStepFunのStep Plan API（`https://api.stepfun.ai/step_plan/v1`）を使用します。別のStepFunエンドポイントが必要な場合にのみ、`STEPFUN_BASE_URL` でベースURLを上書きしてください。
 
 ### Hugging Face Inference Providers
 
@@ -792,7 +804,7 @@ echo -e "FROM qwen2.5-coder:32b\nPARAMETER num_ctx 64000" > Modelfile
 ollama create qwen2.5-coder-64k -f Modelfile
 ```
 
-**OpenAI互換API（`/v1/chat/completions`）からコンテキスト長を設定することはできません。** サーバー側またはModelfile経由で設定する必要があります。これはHermesのようなツールとOllamaを統合する際の混乱の最大の原因です。
+**OpenAI互換API（`/v1/chat/completions`）からコンテキスト長を設定することはできません。** サーバー側またはModelfile経由で設定する必要があります。これはHermesのようなツールとOllamaを統合する際の混乱の最大の原因です。Hermesはすべてのリクエストでモデルの完全なウィンドウを要求しますが、Ollamaの `/v1` ルートはそのフィールドを破棄するため、モデルはサーバーのデフォルトで読み込まれ、長いプロンプトは黙って切り詰められます。モデルの最初の返信の後、HermesはOllamaが実際に読み込んだウィンドウを `/api/ps` から読み取り、それがより小さい場合は一度だけ警告します。それ以外は何も変更しません。
 :::
 
 **コンテキストが正しく設定されているか確認:**
@@ -1074,7 +1086,7 @@ Windowsファイアウォールは、WSL2を（NATモードとミラードモー
 New-NetFirewallRule -DisplayName "Allow WSL2 to Model Server" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 11434
 ```
 
-一般的なポート: Ollama `11434`、vLLM `8000`、SGLang `30000`、llama-server `8080`、LM Studio `1234`。
+一般的なポート: Ollama `11434`、vLLM `8000`、SGLang `30000`、llama-server `9931`（デフォルトが変更される前のビルドでは `8080`）、LM Studio `1234`。
 
 #### クイック検証
 
@@ -1260,8 +1272,11 @@ Hermesは `model.max_tokens`、`HERMES_MAX_TOKENS`、プロバイダーの出力
 
 ネイティブのAnthropic Messages（ネイティブのAnthropic Bedrockの経路を含む）は
 `max_tokens` を必須とするため、Hermesは内部の値を与えます。Bedrock Converseは別の
-プロトコルです: その任意の `inferenceConfig.maxTokens` はデフォルトで省略され、これは
-[AWSがモデルの最大値として文書化しています](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InferenceConfiguration.html)。
+プロトコルです: その任意の `inferenceConfig.maxTokens` は、ほとんどのベンダーでデフォルトで省略されます。
+AWSは省略された値を[モデルの最大値として文書化しています](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InferenceConfiguration.html)が、
+Anthropic Claudeに対してBedrockは4,096出力トークンを適用し（実測: Claude Sonnet 5.5でちょうど4,096トークンのときに
+`stopReason=max_tokens`）、thinkingもそれに数えられます。そのためHermesは、Messagesの通信と同様に、
+ConverseでもClaude自身の出力上限を送信します。
 内部の上限付きのタスクやプロバイダー固有のプロトコルの要件は、実装の
 詳細のままです。省略が普遍的にモデルの最大出力を選ぶわけではありません。
 
@@ -1334,9 +1349,9 @@ providers:
     transport: anthropic_messages  # for Anthropic-compatible proxies
 ```
 
-各エントリが受け付けるもの: `api`（エンドポイントのベースURL — `base_url`/`url` も別名として受け付けます）、`name`（任意の表示名。デフォルトは辞書のキー）、`key_env` またはインラインの `api_key` または `key_cmd`（下記参照）、`transport`（`chat_completions` / `anthropic_messages` / `codex_responses`）、`default_model`、`models`、`context_length`、`discover_models`、`extra_body`、`extra_headers`、`session_affinity_header`（セッションを認識するプロキシ向けに、会話idを運ぶヘッダーの名前。設定しない限りオフ）、`ssl_ca_cert` / `ssl_verify`、`catalog_provider`（下記参照）、そして削除せずにエントリを非表示にする `enabled: false` です。
+各エントリが受け付けるもの: `api`（エンドポイントのベースURL — `base_url`/`url` も別名として受け付けます）、`name`（任意の表示名。デフォルトは辞書のキー）、`key_env` またはインラインの `api_key` または `key_cmd`（下記参照）、`transport`（`chat_completions` / `anthropic_messages` / `codex_responses`）、`default_model`、`models`、`context_length`、`discover_models`、`extra_body`、`extra_headers`、`session_affinity_header`（セッションを認識するプロキシ向けに、会話idを運ぶヘッダーの名前。設定しない限りオフ）、`ssl_ca_cert` / `ssl_verify`、`catalog_provider`（下記参照）、そして削除せずにエントリを非表示にする `enabled: false` です。アクティブなエントリの `key_env` が未設定の変数を指しており、フォールバックできる `api_key` や `key_cmd` がない場合、`hermes doctor` はそのエントリを指摘します。そうしないと、すべてのリクエストが認証エラーで失敗するためです。
 
-組み込みのプロバイダーと同じキー（大文字小文字を問わず `openrouter:`、`Anthropic:`、`deepseek:`）を持ち、独自の `api`/`base_url` を設定するエントリは、その名前が意味するもの**そのもの**になります: `--provider openrouter`、`/model`、`hermes model`、ダッシュボードはそれを `custom:openrouter` として保存し、すべてのターンがあなたのエンドポイントに送られます。エントリがキー（`api_key`、`key_env`、`key_cmd`）を宣言している場合はそのキーが使われ、組み込みのプロバイダー自身のキーが送られることは決してありません。キーのないエントリが組み込みの環境変数やプールのキーを得るのは、そのアドレスが組み込みのプロバイダー自身のホスト（スキーム、ホスト、ポート）上にある間だけです。それ以外の場所（プロキシ、ミラー、KimiのCNエンドポイントのような別リージョンのホスト）ではキーを送りません。組み込みのキーは、あなたが指定しない限り、自身のホスト以外に送られることは決してないためです。組み込みのキーをあなたのエンドポイントで使うには、それを指定します: `key_env: DEEPSEEK_API_KEY`（組み込みの変数）、またはエントリが設定されている間に `hermes auth add deepseek` でエンドポイントのキーを追加すると、エントリのアドレスが記録されます。エンドポイントのない同名のブロック（たとえば `providers.openrouter: {request_timeout_seconds: 300}`）は、組み込みを調整するだけです。`model.provider` がそのようなエントリに乗っ取られる組み込みを指している場合、`hermes doctor` が警告します。
+組み込みのプロバイダーと同じキー（大文字小文字を問わず `openrouter:`、`Anthropic:`、`deepseek:`）を持ち、独自の `api`/`base_url` を設定するエントリは、その名前が意味するもの**そのもの**になります: `--provider openrouter`、`/model`、`hermes model`、ダッシュボードはそれを `custom:openrouter` として保存し、すべてのターンがあなたのエンドポイントに送られます。エントリがキー（`api_key`、`key_env`、`key_cmd`）を宣言している場合はそのキーが使われ、組み込みのプロバイダー自身のキーが送られることは決してありません。キーのないエントリが組み込みの環境変数やプールのキーを得るのは、そのアドレスが組み込みのプロバイダー自身のホスト（スキーム、ホスト、ポート）上にある間だけです。それ以外の場所（プロキシ、ミラー、Kimiの `.cn` エンドポイントのような別リージョンのホスト）ではキーを送りません。組み込みのキーは、あなたが指定しない限り、自身のホスト以外に送られることは決してないためです。組み込みのキーをあなたのエンドポイントで使うには、それを指定します: `key_env: DEEPSEEK_API_KEY`（組み込みの変数）、またはエントリが設定されている間に `hermes auth add deepseek` でエンドポイントのキーを追加すると、エントリのアドレスが記録されます。エンドポイントのない同名のブロック（たとえば `providers.openrouter: {request_timeout_seconds: 300}`）は、組み込みを調整するだけです。`model.provider` がそのようなエントリに乗っ取られる組み込みを指している場合、`hermes doctor` が警告します。
 
 :::note[移行: 組み込みのキーと同名のエントリ]
 以前のリリースでは、組み込みの環境変数のキー（たとえば `DEEPSEEK_API_KEY`）が、どのアドレスにあるキーのない `providers.deepseek` エントリにも送られていました。現在、そのキーは組み込み自身のホストに留まります。そのようなエントリが `401` を返すようになった場合は、エントリに `key_env: DEEPSEEK_API_KEY`（あなたのプロバイダーの変数を使ってください）を追加してください。その場合、Hermesはエントリごとに対処法を示す警告を1回ログに出力します。アドレスが記録されるようになる前に組み込みのプールに追加されたプールのキー（`hermes auth add`、ダッシュボード）は、組み込み自身のアドレスに属します。エントリのホストでそれを使うには、エントリが設定されている間に `hermes auth add <name>` で追加し直してください。
@@ -1432,7 +1447,35 @@ model:
 
 同じキーは名前付きプロバイダーごとのモデル（`providers.<name>.models.<id>.supports_vision`）でも尊重され、標準のYAMLのブール値（`true/false/yes/no/on/off/1/0`）を受け付けます。
 
+**カスタムモデルが受け付ける推論レベル。** 一部のチャットテンプレートは、労力の段階の一部しか受け付けません。たとえば、あるllama.cppのQwenテンプレートは `low`、`high`、`xhigh` を受け付けますが、カスタムエンドポイントに対するHermesのデフォルトである `medium` にはHTTP 400を返します。モデルが受け付けるレベルを宣言すると、Hermesはそれらだけを送信します:
+
+```yaml
+providers:
+  qwen-local:
+    base_url: http://localhost:8080/v1
+    models:
+      Qwen4-35B-A3B:
+        reasoning_efforts: [low, high, xhigh]
+```
+
+従来の形式 `custom_providers: [{name: ..., models: {<id>: {reasoning_efforts: [...]}}}]` も同じように動作します。使用できる値は `minimal`、`low`、`medium`、`high`、`xhigh`、`max` です。それ以外は無視されるため、打ち間違いが送信されることはありません。`none`（Thinkingオフ）は常に利用できます。モデルが一覧に含めていないレベルが要求されると、宣言済みのレベルのうち最も近い弱いレベルとして送信されます（`medium` → `low`、`max` → `xhigh`）。より弱いものがない場合は、宣言済みの最も弱いレベルになります。宣言はリクエストの送信先のエンドポイントについて参照されるため、同じモデルIDを提供する2つのエンドポイントで異なるリストを宣言できます。Desktopの労力メニューとそのステップ用ショートカット、CLIとメッセージングチャットの `/reasoning` は、宣言済みのレベルだけを提示します。宣言していないモデルでは、すべての段階が維持されます。
+
 カタログが知らないモデルに対してメタデータ（たとえば `context_window`）だけを修正する `model_overrides` のエントリは、ビジョンと推論の機能、および出力トークンの上限を**不明**のままにします — `vision_analyze`、`video_analyze`、推論の労力のピッカーは引き続き利用できます。上書き内の明示的な `supports_vision: false` / `supports_reasoning: false` だけが、モデルをテキスト専用または非推論としてマークします。
+
+**チャットリクエストの互換性の上書き。** エンドポイントが異なるChat Completionsのリクエスト形式を必要とする場合は、`model_overrides` の下の正確なプロバイダー／モデルに対してこれらのフィールドを設定します:
+
+```yaml
+model_overrides:
+  custom:
+    my-model:
+      max_tokens_param: max_tokens
+      system_role: system
+      prompt_cache_key: false
+      stream_usage: false
+      unsupported_params: [temperature, stream_options]
+```
+
+`max_tokens_param` は `max_tokens` または `max_completion_tokens` です。指定がない場合は、通常のルートフックが名前を選びます。`system_role` は `system` または `developer` で、`prompt_cache_key` と `stream_usage` はブール値です。`unsupported_params` は、マージ後に、指定した任意のトップレベルのリクエストキーを削除します。ネストされたフィールドは削除されず、必須の `model` と `messages` は削除できません。フィルタリングはチャットビルダーの出力に適用されます。リクエストと実行のミドルウェアはその後に実行され、キーを再び追加することがあります。`stream_options` はストリームを開くときにもチェックされます。学習されたストリームの拒否は `stream_usage: true` を上書きします。そのモデルについては、ユーザーの宣言がプロファイルの宣言より優先されます。プロバイダーの別名と、大文字小文字を区別しないモデルの照合がサポートされています。無効な値はデバッグログとともに無視されます。プロファイルの `model_capabilities` は正確なモデルキーを使用し、ユーザーの `model_overrides` はプロバイダーの別名と、大文字小文字を区別しないモデルのフォールバックを使用します。ビルダーの記録は、最大トークンの名前、ロール、キャッシュキー、サポートされていないパラメータを制御し、ストリームのポリシーはストリームを開くときに別途解決されます。現在、これらのフィールドを宣言している同梱のプロファイルはありません。`max_tokens_param`、`system_role`、`prompt_cache_key`、`stream_usage`、または `unsupported_params` をすでに含む一致するユーザーのエントリは、以前はそのキーが無視されていた場合でも、現在は有効になります。これらのキーの一致する宣言がない場合、リクエストは変わりません。
 
 **カタログ化されたベンダーのメタデータの継承（`catalog_provider`）。** 名前付きカスタムプロバイダー（ゲートウェイ、プロキシ、再販業者）が、Hermesがすでに組み込みのプロバイダーのもとで知っているモデルを提供している場合は、エントリをそのベンダーに向けると、そのモデルはカタログ化されたコンテキストウィンドウ、出力の上限、ビジョンと推論のフラグを継承します — `model_overrides` は不要です:
 

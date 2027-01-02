@@ -204,6 +204,7 @@ hermes skills uninstall <skill-name>
 | [**box**](/docs/user-guide/skills/optional/productivity/productivity-box) | Box でクラウドファイル、共有、検索、メタデータを管理。 |
 | [**canvas**](/docs/user-guide/skills/optional/productivity/productivity-canvas) | API トークンで Canvas LMS のコースと課題を取得。 |
 | [**decision-questionnaire**](/docs/user-guide/skills/optional/productivity/productivity-decision-questionnaire) | 答えの出ない意思決定を質問票ドキュメントに変換。 |
+| [**google-workspace**](../user-guide/skills/optional/productivity/productivity-google-workspace.md) | gws CLI または Python で Gmail、Calendar、Drive、Docs、Sheets を操作。 |
 | [**here-now**](/docs/user-guide/skills/optional/productivity/productivity-here-now) | サイトを &#123;slug&#125;.here.now に公開し、ファイルを Drive に保存。 |
 | [**live-dashboard**](/docs/user-guide/skills/optional/productivity/productivity-live-dashboard) | ライブなソースから自己更新するダッシュボードを構築。 |
 | [**memento-flashcards**](/docs/user-guide/skills/optional/productivity/productivity-memento-flashcards) | 間隔反復のフラッシュカード: 作成、復習、クイズ、エクスポート。 |

@@ -103,8 +103,8 @@ docker run -d -p 3000:8080 \
 ### 5. UI を開く
 
 **http://localhost:3000** に移動します。管理者アカウントを作成します（最初のユーザーが管理者に
-なります）。モデルのドロップダウンにエージェントが表示されるはずです（プロファイル名にちなんだ名前、
-またはデフォルトプロファイルの場合は **hermes-agent**）。チャットを開始しましょう！
+なります）。モデルのドロップダウンにエージェントが表示されるはずです（エージェント自身の名前、
+またはデフォルトエージェントの場合は **hermes-agent**）。チャットを開始しましょう！
 
 ## Docker Compose のセットアップ
 
@@ -151,8 +151,8 @@ docker compose up -d
 7. 接続を確認するために**チェックマーク**をクリックします
 8. **Save** します
 
-これで、エージェントのモデルがモデルのドロップダウンに表示されるはずです（プロファイル名にちなんだ
-名前、またはデフォルトプロファイルの場合は **hermes-agent**）。
+これで、エージェントのモデルがモデルのドロップダウンに表示されるはずです（エージェント自身の
+名前、またはデフォルトエージェントの場合は **hermes-agent**）。
 
 :::warning
 環境変数は、Open WebUI の**初回起動時**にのみ有効になります。それ以降、接続設定はその内部
@@ -202,7 +202,7 @@ Responses モードの主な利点は、構造化されたイベントストリ�
 Open WebUI でメッセージを送信すると:
 
 1. Open WebUI が、メッセージと会話履歴を含む `POST /v1/chat/completions` リクエストを送信します
-2. Hermes Agent が、API サーバーのプロファイル、モデル／プロバイダー設定、メモリ、スキル、設定済みの
+2. Hermes Agent が、API サーバーのエージェント、モデル／プロバイダー設定、メモリ、スキル、設定済みの
    API サーバーツールセットを使って、サーバーサイドの `AIAgent` インスタンスを作成します
 3. エージェントがリクエストを処理します — API サーバーのホスト上でツール（terminal、ファイル操作、
    web 検索など）を呼び出すことがあります
@@ -276,57 +276,64 @@ Connections** で保存された接続を更新または削除するか、Open W
 データベースをリセットしてください。
 :::
 
-## プロファイルによるマルチユーザーのセットアップ [#multi-user-setup-with-profiles]
+## エージェントによるマルチユーザーのセットアップ [#multi-user-setup-with-profiles]
 
-ユーザーごとに別々の Hermes インスタンス（それぞれ独自の設定、メモリ、スキルを持つ）を実行するには、
-[プロファイル](../profiles.md) を使います。各プロファイルは異なるポートで独自の API
-サーバーを実行し、Open WebUI でプロファイル名を自動的にモデルとして通知します。
+ユーザーごとに別々の Hermes エージェント（それぞれ独自の設定、メモリ、スキルを持つ）を提供するには、
+[エージェント](../profiles.md) を使います。1 つのゲートウェイがホスト上のすべてのエージェントを提供します。
+リスナーはデフォルトエージェントの API サーバーだけで、名前付きの各エージェントには、そのポート上の
+それぞれ固有の `/p/<agent>/v1` プレフィックスでアクセスします。各エージェントは、自身の名前を Open WebUI で
+モデルとして通知します。
 
-### 1. プロファイルを作成して API サーバーを設定する
+### 1. エージェントを作成して API サーバーを設定する [#1-create-profiles-and-configure-api-servers]
 
-`API_SERVER_*` は YAML 設定キーではなく環境変数なので、各プロファイルの `.env` に書き込みます。
-デフォルトのプラットフォーム範囲外のポート（`8644` は webhook アダプター、`8645` は wecom-callback、
-`8646` は msgraph-webhook）、例えば `8650` 以降を選びます。
+`API_SERVER_*` は YAML 設定キーではなく環境変数なので、各エージェントの `.env` に書き込みます。
+**デフォルト**エージェントで API サーバーを有効にします（リスナーを所有し、デフォルトのポートは `8642` です）。
+名前付きの各エージェントには、それぞれ固有の `API_SERVER_KEY` だけを設定します。そこでは `API_SERVER_ENABLED` や
+`API_SERVER_PORT` を設定しないでください。このキーはそのエージェントのプレフィックスを認証するもので、
+2 つ目のリスナーを起動することはありません。
+
+新規セットアップでは、エージェントごとに個別のランダムなキーを生成します。変数がすでに存在する場合は、
+重複して追記するのではなく置き換えてください。これらのファイルは非公開にしてください。
 
 ```bash
+(
+set -e
+umask 077
 hermes profile create alice
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8650
-API_SERVER_KEY=alice-secret
-EOF
-
 hermes profile create bob
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8651
-API_SERVER_KEY=bob-secret
-EOF
+for file in ~/.hermes/.env ~/.hermes/profiles/{alice,bob}/.env; do
+  key=$(openssl rand -hex 32)
+  printf '\nAPI_SERVER_KEY=%s\n' "$key" >> "$file"
+done
+printf '\nAPI_SERVER_ENABLED=true\n' >> ~/.hermes/.env
+)
 ```
 
-### 2. 各ゲートウェイを起動する
+### 2. ゲートウェイを起動する [#2-start-each-gateway]
+
+デフォルトエージェントから、ホストの唯一のゲートウェイを起動（または再起動）します。`alice` と `bob` も
+このゲートウェイが提供します。
 
 ```bash
-hermes -p alice gateway &
-hermes -p bob gateway &
+hermes gateway restart
 ```
 
 ### 3. Open WebUI で接続を追加する
 
-**Admin Settings** → **Connections** → **OpenAI API** → **Manage** で、プロファイルごとに 1 つの
+**Admin Settings** → **Connections** → **OpenAI API** → **Manage** で、エージェントごとに 1 つの
 接続を追加します。
 
 | 接続 | URL | API Key |
 |-----------|-----|---------|
-| Alice | `http://host.docker.internal:8650/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8651/v1` | `bob-secret` |
+| Alice | `http://host.docker.internal:8642/p/alice/v1` | `~/.hermes/profiles/alice/.env` の `API_SERVER_KEY` |
+| Bob | `http://host.docker.internal:8642/p/bob/v1` | `~/.hermes/profiles/bob/.env` の `API_SERVER_KEY` |
 
 モデルのドロップダウンには、`alice` と `bob` が別々のモデルとして表示されます。管理パネルから Open
 WebUI のユーザーにモデルを割り当てることで、各ユーザーに独自の分離された Hermes エージェントを
 与えられます。
 
 :::tip[カスタムモデル名]
-モデル名はデフォルトでプロファイル名になります。上書きするには、プロファイルの `.env` で
+モデル名はデフォルトでエージェント名になります。上書きするには、エージェントの `.env` で
 `API_SERVER_MODEL_NAME` を設定します。
 ```bash
 hermes -p alice config set API_SERVER_MODEL_NAME "Alice's Agent"

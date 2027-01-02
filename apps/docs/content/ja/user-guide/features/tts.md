@@ -57,8 +57,9 @@ tts:
     voice_id: "pNInz6obpgDQGcFmaJgB"  # Adam
     model_id: "eleven_multilingual_v2"
   openai:
-    model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
+    model: "gpt-4o-mini-tts"    # retires 2027-01-06; Hermes then uses gpt-realtime-2.1-mini (see below)
+    voice: ""                   # unset: marin for gpt-*-tts on OpenAI or Nous, alloy for tts-1/tts-1-hd and a custom base_url. gpt-4o-mini-tts: marin, cedar, alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse (tts-1 has no marin/cedar)
+    instructions: "Speak warmly and conversationally, at a natural, relaxed pace."  # Delivery direction for gpt-*-tts models only; "" sends nothing
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate expected from the endpoint (auto-overridden by X-Audio-Sample-Rate)
     speed: 1.0                  # 0.25 - 4.0
@@ -78,10 +79,11 @@ tts:
     model: "voxtral-mini-tts-2603"
     voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
   gemini:
-    model: "gemini-2.5-flash-preview-tts"  # or gemini-3.1-flash-tts-preview
+    model: "gemini-3.8-flash-tts"  # or gemini-3.8-flash-lite-tts
     voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, Gacrux, etc.
     audio_tags: false           # Enable hidden Gemini 3.1 TTS audio-tag insertion
     persona_prompt_file: ""      # Optional Markdown/text file with Gemini voice direction
+    style: ""                    # Gemini 3.8: optional concise delivery style
   xai:
     voice_id: "eve"             # or a custom voice ID — see docs below
     language: "en"              # BCP-47 code (e.g. "en", "pt-BR") or "auto" for detection
@@ -130,6 +132,12 @@ Gemini TTSは、自然言語による演技の指示に従うことができま�
 
 ファイルに `{transcript}` または `{{ transcript }}` が含まれている場合、Hermesはそのプレースホルダーを実際のTTSテキストで置き換えます。含まれていない場合は、ラベル付きの `TRANSCRIPT` セクションを自動的に末尾に追加します。ペルソナプロンプトはローカルにとどまり、チャットの返信には表示されません。
 
+**Gemini 3.8 FlashとFlash-Lite** は異なるリクエスト形式を使います。`parts[].text` は読み上げる文字起こしのみで、音声の演技指示は `parts[].speech_metadata.style` に入ります。`persona_prompt_file` は、既存のシーンや演出のメモも含めてスタイルとして使われます。`tts.gemini.style` はそのファイルを上書きし、呼び出しごとの空でない `instructions` はその両方を上書きします。最良の結果を得るには、長いペルソナの説明を [ボイスデザイン](https://ai.google.dev/gemini-api/docs/voice-design) に移行し、得られた `voice_...` のIDを `tts.gemini.voice` に指定して、短いスタイル指示と組み合わせてください。2.5／3.1向けに `{transcript}` / `{{ transcript }}` を使って書かれたファイルは引き続き動作します。Hermesはプレースホルダーと、その上にある `TRANSCRIPT` の見出しを省きます。従来の2.5／3.1のプロンプト構成は変わりません。
+
+Gemini 3.8は、文字起こしの中で特定の時点を示す山括弧のイベント（`<laugh>`、`<sigh>`、`<short pause>`）をサポートします。持続的な指示はスタイルに記述します。`audio_tags` が有効な場合、Hermesは補助モデルを使って、3.8ではサポートされている瞬間的なイベントのみを挿入し、読み上げるテキストを変更する書き換えや、サポートされていないタグを追加する書き換えは拒否します。既存の角括弧による書き換えは、引き続き3.1に限定されます。単項（unary）の3.8はデフォルトでWAVを返します。Hermesは、レスポンスのMIMEに応じてL16 PCMも受け付けます。
+
+**提供終了:** Googleは `gemini-2.5-flash-preview-tts`、`gemini-2.5-pro-preview-tts`、`gemini-3.1-flash-tts-preview` を2027-01-30に終了します（[Geminiの非推奨情報](https://ai.google.dev/gemini-api/docs/deprecations)）。`gemini-3.8-flash-tts` がデフォルトです。以前に初期設定されたデフォルト（`gemini-2.5-flash-preview-tts`）がまだ残っている設定は、更新時に自動的に新しいデフォルトへ移行されます。下記の3.1の角括弧タグの例も、その日に動作しなくなります。
+
 ```yaml
 tts:
   provider: gemini
@@ -154,7 +162,17 @@ tts:
 
 書き換えには `auxiliary.tts_audio_tags` が使われ、デフォルトではメインのチャットモデルが使われます。タグ挿入をより安価または高速なモデルで処理したい場合は、この補助タスクをオーバーライドしてください。
 
-**ストリーミングのサンプルレート（OpenAI互換エンドポイント）**: ストリーミング再生はヘッダーのない生のPCMを受信するため、Hermesはそのサンプルレートを知る必要があります。公式のOpenAI APIは24 kHzを出力します。レートを報告する互換サーバー（`X-Audio-Sample-Rate` レスポンスヘッダー、または `Content-Type` 内の `rate=`（`audio/pcm; rate=44100`））は自動的に尊重されます。レスポンスが届くと、スピーカー、一時WAVプレーヤー、ゲートウェイの音声ストリームはすべて報告されたレートで開かれます。何も報告しないサーバーの場合は、`tts.openai.pcm_sample_rate` をエンドポイントの出力レート（例: Piperベースのサーバーなら `22050`）に設定してください。そうしないと、音声が誤った速度とピッチで再生されます。無効な値は警告をログに記録し、`24000` にフォールバックします。
+**ストリーミングのサンプルレート（OpenAI互換エンドポイント）**: ストリーミング再生はヘッダーのない生のPCMを受信するため、Hermesはそのサンプルレートを知る必要があります。公式のOpenAI APIは24 kHzを出力します。レートを報告する互換サーバー（`X-Audio-Sample-Rate` レスポンスヘッダー、または `Content-Type` 内の `rate=`（`audio/pcm; rate=44100`））は自動的に尊重されます。レスポンスが届くと、スピーカー、一時WAVプレーヤー、ゲートウェイの音声ストリームはすべて報告されたレートで開かれます。何も報告しないサーバーの場合は、`tts.openai.pcm_sample_rate` をエンドポイントの出力レート（例: Piperベースのサーバーなら `22050`）に設定してください。そうしないと、音声が誤った速度とピッチで再生されます。無効な値は警告をログに記録し、`24000` にフォールバックします。デスクトップのクライアント直接音声も、同じヘッダーとキーを尊重します。
+
+**OpenAIの音声モデルは2027年1月6日に提供を終了します**: OpenAIはその日に `gpt-4o-mini-tts`、`tts-1`、`tts-1-hd` を[終了します](https://developers.openai.com/api/docs/deprecations#2026-10-01-text-to-speech-models)。自分のOpenAIキーを使っている場合、何も変更する必要はありません。OpenAIが拒否するまでこれらのモデルで読み上げが続き、その後Hermesは代替の `gpt-realtime-2.1-mini` で読み上げ、警告を1回ログに記録します。早めに切り替えるには、`tts.openai.model: gpt-realtime-2.1-mini` を設定してください。新しいモデルでは3つの点が異なります:
+
+- `onyx`、`fable`、`nova` は存在しません。Hermesは代わりに `cedar`、`ballad`、`coral` で読み上げます。
+- `speed` の上限は1.5です。
+- テキストを読み上げるよう指示された会話モデルであるため、まれに単語がテキストと異なることがあります。
+
+カスタムの `tts.openai.base_url` が切り替えられることはありません。
+
+**Nous Subscription** の音声でも、何も変更する必要はありません。ゲートウェイがOpenAIのモデルの提供を終了すると、Hermesは同じNousプランのままMicrosoftのMAI-Voice-2.1 Flashで読み上げ（音声はFALを通じて生成されます）、警告を1回ログに記録します。音声はその中で最も近いものになり、`speed` と `instructions` は効果がなくなり、各クリップが届くまでに数秒かかります。読み上げる文ごとに1つのFALジョブとして数えられ、完了したジョブも、プランの同時ジョブ数の上限の枠を数分間占有し続けます。上限の低いプランでは、文ごとに読み上げる音声チャットが一時停止することがあります。音声メッセージは、返信ごとに1つのジョブを使います。
 
 **言語（OpenAI互換エンドポイント）**: `tts.openai.language` は、`lang_code` リクエストパラメーターとしてエンドポイントに転送されます。これは `lang_code` をサポートするOpenAI互換TTSサーバー向けです。たとえば [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) では、`language: "es"` を指定すると英語のデフォルトの代わりにスペイン語のフォネマイザーが選択されます。このパラメーターを受け付けない公式のOpenAI APIを使う場合は未設定のままにしてください。未設定の場合、追加のものは何も送信されません。
 
@@ -293,8 +311,8 @@ tts:
 
 ローカルエンジン（Piper、KittenTTS）はモデルを遅延ロードするため、何もしないと、読み上げをオンにした後の *最初の* 音声返信で、モデルのロード全体（新規インストールでは音声のダウンロードも）が最初の単語の前の無音として発生します。Hermesは、読み上げ出力のトグルをTTSがまもなく必要になるシグナルとして扱います:
 
-- **デスクトップ** — **Read replies aloud**（コンポーザーのボタン、または Settings → Voice の **Read replies aloud in this app**）は、開いているすべてのDesktopウィンドウが従うデスクトップの設定です。オフにすると、読み上げ中の返信も停止します。Settings → Voice の **Read Responses Aloud** は、編集中のプロファイルのメッセージングとCLI用の `voice.auto_tts` です。これは一度だけデスクトップのトグルに移行され、その後の変更がデスクトップのトグルを上書きすることはありません。ローカルストレージがいっぱいか利用できない場合でも、選択はこのウィンドウでは維持されます。リロードをまたいだ永続化はベストエフォートのままです。**Read replies aloud** をオンにするか **voice conversation** を開始すると、設定されたエンジンがすぐにバックグラウンドでプリロードされます。両方を再びオフにすると、常駐モデル（Piperの音声は数十MB、KittenTTSは最大約80MB）がアンロードされ、無駄にRAMに置かれたままになりません。
-- **CLI / TUI** — `/voice tts`（および `voice.auto_tts` が設定されている場合の `/voice on`）も同じことを行い、`/voice off` で解放されます。共有ゲートウェイに接続されたTUIは `/voice tts` を拒否します。ゲートウェイはそのターミナルで音声を再生できないためです。
+- **デスクトップ** — **Read replies aloud**（コンポーザーのボタン、または Settings → Voice の **Read replies aloud in this app**）は、開いているすべてのDesktopウィンドウが従うデスクトップの設定です。オフにすると、読み上げ中の返信も停止します。Webappでは、ページに触れるまでブラウザが音を拒否することがあります。その場合、メッセージ欄の上のバーに「Tap to hear the reply」と表示され、次にタップすると再生されます。Settings → Voice の **Read Responses Aloud** は、編集中のエージェントのメッセージングとCLI用の `voice.auto_tts` です。これは一度だけデスクトップのトグルに移行され、その後の変更がデスクトップのトグルを上書きすることはありません。ローカルストレージがいっぱいか利用できない場合でも、選択はこのウィンドウでは維持されます。リロードをまたいだ永続化はベストエフォートのままです。**Read replies aloud** をオンにするか **voice conversation** を開始すると、設定されたエンジンがすぐにバックグラウンドでプリロードされます。両方を再びオフにすると、常駐モデル（Piperの音声は数十MB、KittenTTSは最大約80MB）がアンロードされ、無駄にRAMに置かれたままになりません。
+- **CLI / TUI** — `/voice tts`（および `voice.auto_tts` が設定されている場合の `/voice on`）も同じことを行い、`/voice off` で解放されます。共有ゲートウェイに接続されたTUIは、自身に対してのみ読み上げ出力をオンにします。ウォームアップのリースなしで、完了した各返信を同じマシン上のゲートウェイのスピーカーから読み上げます。
 
 各トグルはエンジンに対する *リース* を保持し、モデルはすべてのサーフェスにわたる最後のリースが解放されたときにのみアンロードされます。そのため、あるDesktopウィンドウで読み上げをオフにしても、別のウィンドウで実行中の会話から音声が取り上げられることはありません。アンロードは最後の解放から `tts.keep_warm_seconds`（デフォルト `60`）待機し、その間にいずれかのトグルが読み上げを再びオンにすると、ロード済みのモデルが維持されます。そのため、ウェイクワードのループやすぐに再開された音声会話で毎回音声を再ロードすることはありません。すぐにアンロードするには `0` に設定します。クラウドプロバイダーには保持するモデルがないため、トグルは遅延インストールされるSDK（edge-tts、ElevenLabs、Mistral）が存在することを確認するだけです。ウォームアップはベストエフォートです。エンジンをロードできない場合でもトグルは成功し、最初の返信は従来どおりオンデマンドでのロードにフォールバックします。
 
@@ -333,7 +351,7 @@ tts:
 
 **サポートされる `output_format` の値:** `mp3`（デフォルト）、`wav`、`ogg`、`flac`、`m4a`、`aac`、`amr`、`opus`。コマンドは実際にそのフォーマットを生成する必要があります（例: `ffmpeg` を使う）。Hermesは宣言された値を検証し、それに応じて出力ファイルに名前を付けるだけです。不明な値は `mp3` にフォールバックします。選択されたフォーマットは `{format}` プレースホルダーとしてコマンドにも公開されます。
 
-**サブプロセスの環境:** コマンドプロバイダー（TTSとSTT）は、子プロセスの環境からHermesのシークレットを除去した状態で実行されます。ゲートウェイのボットトークン、LLMプロバイダーのAPIキー、内部リレーの認証情報は削除され、`PATH`、`HOME`、ロケール、その他の通常の変数は保持されます。コマンドテンプレートが環境から独自のAPIキーを必要とする場合（例: `curl` のワンライナー）は、プロバイダー設定の `env_passthrough` の下に変数名を列挙します:
+**サブプロセスの環境:** コマンドプロバイダー（TTSとSTT）は、子プロセスの環境からHermesのシークレットを除去した状態で実行されます。ゲートウェイのボットトークン、LLMプロバイダーのAPIキー、内部リレーの認証情報は削除され、`PATH`、`HOME`、ロケール、その他の通常の変数は保持されます。コマンドテンプレートが環境から独自のAPIキーを必要とする場合（例: `curl` のワンライナー）は、プロバイダー設定の `env_passthrough` の下に変数名を列挙します。`OPENAI_API_KEY` など、Hermesが管理するプロバイダーキーはそこでは拒否されます（ログに警告を残して除外されます）。コマンドのキーには独自の変数名を付けてください:
 
 ```yaml
 tts:
@@ -380,7 +398,7 @@ tts:
 |------------------|------------------------------------------------------|
 | `{input_path}`   | Hermesが書き込んだ一時UTF-8テキストファイルのパス        |
 | `{text_path}`    | `{input_path}` のエイリアス                             |
-| `{output_path}`  | コマンドが音声を書き込む必要があるパス                 |
+| `{output_path}`  | コマンドが音声を書き込む必要があるパス（Hermesが命名した一時ファイルで、その後要求された場所に移動される） |
 | `{format}`       | `mp3` / `wav` / `ogg` / `flac`                       |
 | `{voice}`        | `tts.providers.<name>.voice`。未設定なら空       |
 | `{model}`        | `tts.providers.<name>.model`                         |
@@ -403,17 +421,23 @@ tts:
 
 - **組み込みの名前が常に優先される。** `tts.providers.openai` のエントリがネイティブのOpenAIプロバイダーを覆い隠すことは決してないため、ユーザー設定が組み込みを密かに置き換えることはできません。
 - **デフォルトの配信はドキュメント。** コマンドプロバイダーは、すべてのプラットフォームで通常の音声添付として配信します。プロバイダーごとに `voice_compatible: true` で音声バブル配信をオプトインします。
+- **Oggを再生できないブラウザにはMP3が届く。** iOS 18.4およびmacOS 15.4より前のSafariにはOggデコーダーがありません。そこでWebappが返信をファイル全体として再生する場合、Hermesは `ffmpeg` でMP3に変換します。`ffmpeg` がない場合、Oggを書き出すプロバイダーではその旨のエラーが表示されます。そのプロバイダーの `output_format` を `mp3` に設定してください。
 - **コマンドの失敗はエージェントに表出する。** ゼロ以外の終了、空の出力、タイムアウトはすべて、コマンドのstderr/stdoutを含むエラーを返すため、会話の中からプロバイダーをデバッグできます。
 - **`command:` が設定されている場合、`type: command` がデフォルト。** `type: command` を明示的に書くのは良い習慣ですが必須ではありません。空でない `command` 文字列を持つエントリはコマンドプロバイダーとして扱われます。
 - **`{input_path}` / `{text_path}` は互換。** コマンドの中で読みやすいほうを使ってください。
 
 #### セキュリティ
 
-コマンド型プロバイダーは、あなたが設定した任意のシェルコマンドを、あなたのユーザーの権限で実行します。Hermesはプレースホルダーの値をクォートし、設定されたタイムアウトを強制しますが、コマンドテンプレート自体は信頼されたローカル入力です — PATH上のシェルスクリプトと同じように扱ってください。
+コマンド型プロバイダーは、あなたが設定した任意のシェルコマンドを、あなたのユーザーの権限で実行します。Hermesはプレースホルダーの値をクォートし、呼び出し元が選んだ出力パスをコマンドに入れることは決してなく（コマンドはHermesが命名した一時ファイルに書き込みます）、設定されたタイムアウトを強制しますが、コマンドテンプレート自体は信頼されたローカル入力です — PATH上のシェルスクリプトと同じように扱ってください。
 
 ### Pythonプラグインプロバイダー [#python-plugin-providers]
 
-単一のシェルコマンドでは表現できないTTSエンジン（CLIのないPython SDK、ストリーミングエンジン、音声一覧API、OAuthでリフレッシュする認証）には、`ctx.register_tts_provider()` を使ってPythonプラグインを登録します。プラグインは [カスタムコマンドプロバイダー](#custom-command-providers) のレジストリと **共存** します（置き換えるものではありません）。エンジンに合ったほうを選んでください。
+:::caution[レガシーのネイティブAPI]
+`ctx.register_tts_provider` は、Pythonプラグインでは非推奨です。[`TTSProvider`](../../developer-guide/plugins/sdk/providers.md#ttsprovider) とともに `plugin.speech(...)` を使ってください。まずは [音声プロバイダーをプロファイルにバインドする](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile) を参照してください。
+2027年1月31日以降、プラグインカタログのCIは、これをまだ使っているPythonプラグインを拒否します。[今すぐ移行してください](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin)。
+:::
+
+単一のシェルコマンドでは表現できないTTSエンジン（CLIのないPython SDK、ストリーミングエンジン、音声一覧API、OAuthでリフレッシュする認証）には、Pythonプラグインを書きます。プラグインは [カスタムコマンドプロバイダー](#custom-command-providers) のレジストリと **共存** します（置き換えるものではありません）。エンジンに合ったほうを選んでください。
 
 #### どちらを選ぶか
 
@@ -454,10 +478,13 @@ class MyTTSProvider(TTSProvider):
         return "My Custom TTS"
 
     def is_available(self) -> bool:
-        # Return False when credentials/deps are missing — picker skips
-        # this row but the dispatcher still routes here on explicit config.
-        import os
-        return bool(os.environ.get("MY_TTS_API_KEY"))
+        # Return False when credentials/deps are missing. Read secrets with
+        # agent.secret_scope.get_secret, never os.environ: one Hermes process
+        # serves several profiles, and the picker and dispatcher call this
+        # inside the target profile's scope, where os.environ still holds
+        # the launch profile's values.
+        from agent.secret_scope import get_secret
+        return bool(get_secret("MY_TTS_API_KEY"))
 
     def synthesize(self, text, output_path, *, voice=None, model=None,
                    speed=None, format="mp3", **extra) -> str:
@@ -498,12 +525,13 @@ Telegram、Discord、WhatsApp、Slack、Signalで送信された音声メッセ�
 
 | プロバイダー | 品質 | コスト | APIキー |
 |----------|---------|------|---------| 
-| **Local Whisper**（デフォルト） | 良好 | 無料 | 不要 |
+| **ローカルの文字起こし**（デフォルト） | 良好 | 無料 | 不要 |
+| **Nous Subscription** | 良好～最高 | Nous Portalのプランに含まれる | Nous Portalへのサインイン |
 | **Groq Whisper API** | 良好～最高 | 無料枠あり | `GROQ_API_KEY` |
 | **OpenAI Whisper API** | 良好～最高 | 有料 | `VOICE_TOOLS_OPENAI_KEY` または `OPENAI_API_KEY` |
 
 :::info[Zero Config]
-ローカルの文字起こしは、`faster-whisper` がインストールされていれば、追加設定なしで動作します。それが利用できない場合、Hermesは一般的なインストール場所（`/opt/homebrew/bin` など）にあるローカルの `whisper` CLIや、`HERMES_LOCAL_STT_COMMAND` 経由のカスタムコマンドも使えます。
+ローカルの文字起こしにセットアップは不要です。エンジンはHermesに付属しており、あなたの言語用のモデル（約35 MB）は最初の音声メッセージとともにダウンロードされます。エンジンをインストールできない場合、Hermesは一般的なインストール場所（`/opt/homebrew/bin` など）にあるローカルの `whisper` CLIや、`HERMES_LOCAL_STT_COMMAND` 経由のカスタムコマンドも使えます。
 :::
 
 ### 設定
@@ -514,8 +542,8 @@ stt:
   provider: "local"           # "local" | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"
   language: "en"              # Global hint; blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   local:
-    model: "base"             # tiny, base, small, medium, large-v3, turbo
-    language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
+    model: "tinyasr"          # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""              # blank: detected per clip (Whisper inherits stt.language)
   groq:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
   openai:
@@ -527,16 +555,18 @@ stt:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
 ```
 
-この例で空になっているプロバイダーの言語設定は、グローバルな `"en"` を継承します。自動検出を選択するわけではありません。優先順位、自動検出の例、コマンドバックエンドの制限については、[STTの言語解決](../configuration.mdx#speech-to-text-stt) を参照してください。
+この例で空になっているプロバイダーの言語設定は、グローバルな `"en"` を継承します。自動検出を選択するわけではありません。TinyASRは例外で、`"en"` 以外の言語を設定しない限り、言語を検出します。優先順位、自動検出の例、コマンドバックエンドの制限については、[STTの言語解決](../configuration.mdx#speech-to-text-stt) を参照してください。
 
 ### プロバイダーの詳細
 
-**Local（faster-whisper）** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper) を介してローカルでWhisperを実行します。デフォルトではCPUを使い、利用可能な場合はGPUを使います。モデルサイズ:
+**Local（TinyASR、デフォルト）** — Windows、macOS、Linux、Android（Termux）のマシン上でCPUを使って動作し、音声メッセージ1件は通常1秒もかかりません。75言語に対応し、話された言語を検出するため、メッセージごとに言語を切り替えられます。非常に短いクリップ（1～2語）は、英語、インターフェースまたはシステムの言語、最近話した言語の中から判定されます。常に1つの言語を使うには、`stt.local.language` を設定してください。ダウンロード量は、エンジンが約1 MB、その後は使用する言語グループごとに約35 MBで、`~/.hermes/models/speech` に保存され、すべてのプロファイルで共有されます。
+
+**Local（Whisper、任意）** — `stt.local.model` にWhisperのサイズを設定すると（例: `hermes config set stt.local.model small`）、[faster-whisper](https://github.com/SYSTRAN/faster-whisper) を介してWhisperを実行します。faster-whisperは初回使用時にインストールされます。NVIDIA CUDAランタイム（cuBLAS/cuDNN）をロードできる場合はGPUを、それ以外の場合はCPUを使います。CUDAライブラリ（例: Windowsの `cublas64_12.dll`）の不足によってロードまたは最初の文字起こしに失敗すると、Hermesはそのプロセスが終わるまでCPU（`int8`）に切り替え、それを1回ログに記録します。グラフィックスドライバーのエラー（`CUDA failed with error unknown error`）で使用中のモデルが壊れた場合も同様です。ただし `stt.local.device` が `cuda` に設定されている場合は、Hermesを再起動するまでエラーが報告されます。デバイスを固定するには `stt.local.device` / `stt.local.compute_type` を使います。モデルサイズ:
 
 | モデル | サイズ | 速度 | 品質 |
 |-------|------|-------|---------|
 | `tiny` | 約75 MB | 最速 | 基本的 |
-| `base` | 約150 MB | 高速 | 良好（デフォルト） |
+| `base` | 約150 MB | 高速 | 良好 |
 | `small` | 約500 MB | 中速 | より良い |
 | `medium` | 約1.5 GB | やや遅い | 優秀 |
 | `large-v3` | 約3 GB | 最遅 | 最高 |
@@ -552,11 +582,11 @@ HF_HUB_DISABLE_XET=1
 
 **Groq API** — `GROQ_API_KEY` が必要です。無料のホスト型STTオプションが欲しいときの、良いクラウドフォールバックです。プロバイダー固有の言語ヒントには `stt.groq.language` を、グローバルなヒントには `stt.language` を使います。`HERMES_LOCAL_STT_LANGUAGE` は、どちらの設定も空でないヒントを提供しない場合にのみ使われます。解決後にヒントが残っていない場合、Groq Whisperは自動検出します。
 
-**OpenAI API** — まず `VOICE_TOOLS_OPENAI_KEY` を受け付け、`OPENAI_API_KEY` にフォールバックします。`whisper-1`、`gpt-4o-mini-transcribe`、`gpt-4o-transcribe`、`gpt-transcribe` をサポートします。
+**OpenAI API** — まず `VOICE_TOOLS_OPENAI_KEY` を受け付け、`OPENAI_API_KEY` にフォールバックします。`whisper-1`、`gpt-4o-mini-transcribe`、`gpt-4o-transcribe`、`gpt-transcribe` をサポートします。OpenAIは2027年2月26日に[最初の3つを終了します](https://developers.openai.com/api/docs/deprecations)。OpenAIがモデルを拒否するようになると、Hermesは代わりに `gpt-transcribe` で文字起こしするため、設定の変更は不要です。
 
 **Mistral API（Voxtral Transcribe）** — `MISTRAL_API_KEY` が必要です。Mistralの [Voxtral Transcribe](https://docs.mistral.ai/capabilities/audio/speech_to_text/) モデルを使います。13言語、話者ダイアライゼーション、単語レベルのタイムスタンプをサポートします。`cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['mistral'], explicit=True)"` でインストールします。
 
-**xAI Grok STT** — `XAI_API_KEY`（またはxAI OAuth）が必要です。`https://api.x.ai/v1/stt` にmultipart/form-dataとしてPOSTし、`model`（デフォルトは `grok-voice-transcribe-2.0`。`stt.xai.model` または `STT_XAI_MODEL` で `grok-voice-transcribe-1.0` に固定可能）を送信します。Hermesは常にモデルを指定するため、サーバー側のデフォルトが変わっても、実行するものが黙って切り替わることはありません。`stt.language: ""`（自動検出）の場合、xAIはテキストのフォーマットに言語を必要とするため、`format` フラグは省略されます。チャットやTTSですでにxAIを使っていて、すべてを1つのAPIキーで済ませたい場合に良い選択肢です。自動検出の順序ではMistralの後に置かれます — 強制するには明示的に `stt.provider: xai` を設定してください。
+**xAI Grok STT** — `XAI_API_KEY`（またはxAI OAuth）が必要です。`https://api.x.ai/v1/stt` にmultipart/form-dataとしてPOSTし、`model`（デフォルトは `grok-voice-transcribe-2.0`。`stt.xai.model` または `STT_XAI_MODEL` で `grok-voice-transcribe-1.0` に固定可能）を送信します。Hermesは常にモデルを指定するため、サーバー側のデフォルトが変わっても、実行するものが黙って切り替わることはありません。`stt.language: ""`（自動検出）の場合、xAIはテキストのフォーマットに言語を必要とするため、`format` フラグは省略されます。チャットやTTSですでにxAIを使っていて、すべてを1つのAPIキーで済ませたい場合に良い選択肢です。使うには `stt.provider: xai` を設定してください。xAIのキーやサインインだけで選択されることはありません。
 
 **カスタムローカルCLIフォールバック** — Hermesにローカルの文字起こしコマンドを直接呼び出させたい場合は、`HERMES_LOCAL_STT_COMMAND` を設定します。コマンドテンプレートは `{input_path}`、`{output_dir}`、`{language}`、`{model}` のプレースホルダーをサポートします。Hermesはレンダリングしたテンプレートを引数リストにトークン化し、シェルを介さずに実行するため、`|`、`>`、`&&`、`;` などの演算子はリテラルの引数として渡されます。コマンドは、`{output_dir}` の下のどこかに `.txt` の文字起こしを書き込む必要があります。
 
@@ -593,11 +623,10 @@ Hermesは受信した音声メッセージを `{input_path}` に書き込み、�
 
 **明示的な** `stt.provider` の選択（`config.yaml` に書き込まれたもの。例: `hermes tools` 経由）は厳密に尊重されます — そのプロバイダーが実行できない場合、黙ってエンジンを切り替えるのではなく、明確なエラー（`stt is configured to use <provider> (set via hermes tools), but <failure>. Run 'hermes tools' to change it.`）で文字起こしが失敗します。設定に書き込まれた `stt.provider: local` も明示的な選択とみなされる点に注意してください。
 
-**プロバイダーが一度も選択されていない** 場合、Hermesは利用可能なものから自動検出します:
-- **ローカルのfaster-whisperが利用不可** → クラウドプロバイダーの前に、ローカルの `whisper` CLIまたは `HERMES_LOCAL_STT_COMMAND` を試す
-- **Groqキーが未設定** → スキップ。次に利用可能なプロバイダーへ
-- **OpenAIキーが未設定** → スキップ。次に利用可能なプロバイダーへ
-- **Mistralのキー／SDKが未設定** → 自動検出でスキップ。次に利用可能なプロバイダーにフォールスルー
+**プロバイダーが一度も選択されていない** 場合、Hermesは追加費用のかからないデフォルトを使います:
+- Nous Portalにサインインしているかどうかに関係なく、あなたのマシン上の **ローカルの文字起こし**（設定している場合は `HERMES_LOCAL_STT_COMMAND`）。以前のバージョンが音声認識をNousに設定していたサブスクライバーは、一度だけこちらに移行されます。`hermes config set stt.provider nous` で元に戻せます
+- **ローカルエンジンを実行できない場合** → ローカルの `whisper` CLI、またはプランに音声認識が含まれていればNous Subscriptionのルート
+- **APIキーだけで有料APIが選択されることはありません。** チャットやTTS用に設定した `GROQ_API_KEY`、`OPENAI_API_KEY`、`MISTRAL_API_KEY`、`XAI_API_KEY`、`ELEVENLABS_API_KEY`、`DEEPINFRA_API_KEY`、`GEMINI_API_KEY` は、そのプロバイダーを選ぶまで（`hermes tools` → Speech-to-Text、DesktopのVoice設定、または `hermes config set stt.provider groq`）、文字起こしには使われません。
 - **何も利用できない** → 音声メッセージは、ユーザーへの正確な注記とともにそのまま通過する
 
 ### STTのカスタムコマンドプロバイダー [#stt-custom-command-providers]
@@ -636,7 +665,7 @@ stt:
 
 | プレースホルダー       | 意味                                                              |
 |-------------------|----------------------------------------------------------------------|
-| `{input_path}`    | 入力音声ファイルの絶対パス（元の場所、読み取り専用。`normalize: true` のときは16 kHzモノラルのm4a） |
+| `{input_path}`    | 入力音声の絶対パス: 受信したファイルの非公開コピーで、`input-<random>.<ext>` という名前が付き、専用の一時ディレクトリに単独で置かれる（`normalize: true` のときは `{output_dir}` 内の16 kHzモノラルのm4a）。ファイル名は文字起こしごとに異なる。ファイルの元のキャッシュパスではなくなり、コマンドが終了すると削除される。 |
 | `{output_path}`   | コマンドが文字起こしを書き込むべき絶対パス             |
 | `{output_dir}`    | `{output_path}` の親ディレクトリ（whisper系のツールで便利）  |
 | `{format}`        | 設定された出力フォーマット: `txt` / `json` / `srt` / `vtt`             |
@@ -679,7 +708,12 @@ stt:
 
 ### Pythonプラグインプロバイダー（STT） [#python-plugin-providers-stt]
 
-組み込みではなく、かつシェルコマンドでも表現できないSTTエンジン（Python SDK、OAuthでリフレッシュする認証、ストリーミングチャンクなどが必要なもの）には、`ctx.register_transcription_provider()` を使ってPythonプラグインを登録します。プラグインは8つの組み込みプロバイダー（`local`、`local_command`、`groq`、`openai`、`mistral`、`xai`、`elevenlabs`、`deepinfra`）および `stt.providers.<name>: type: command` レジストリと **共存** します — 組み込みはネイティブの実装を維持し、名前が衝突した場合は常に優先されます。コマンドプロバイダーは同名のプラグインより優先されます（設定はプラグインのインストールよりもローカルであるため）。
+:::caution[レガシーのネイティブAPI]
+`ctx.register_transcription_provider` は、Pythonプラグインでは非推奨です。[`TranscriptionProvider`](../../developer-guide/plugins/sdk/providers.md#transcription-provider) とともに `plugin.speech(...)` を使ってください。まずは [音声プロバイダーをプロファイルにバインドする](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile) を参照してください。
+2027年1月31日以降、プラグインカタログのCIは、これをまだ使っているPythonプラグインを拒否します。[今すぐ移行してください](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin)。
+:::
+
+組み込みではなく、かつシェルコマンドでも表現できないSTTエンジン（Python SDK、OAuthでリフレッシュする認証、ストリーミングチャンクなどが必要なもの）には、Pythonプラグインを書きます。プラグインは8つの組み込みプロバイダー（`local`、`local_command`、`groq`、`openai`、`mistral`、`xai`、`elevenlabs`、`deepinfra`）および `stt.providers.<name>: type: command` レジストリと **共存** します — 組み込みはネイティブの実装を維持し、名前が衝突した場合は常に優先されます。コマンドプロバイダーは同名のプラグインより優先されます（設定はプラグインのインストールよりもローカルであるため）。
 
 #### どちらを選ぶか（STT）
 
@@ -742,14 +776,19 @@ class MySTTProvider(TranscriptionProvider):
         return "My Custom STT"
 
     def is_available(self) -> bool:
-        # Return False when credentials/deps are missing — picker skips
-        # this row but the dispatcher still routes here on explicit config.
-        import os
-        return bool(os.environ.get("MY_STT_API_KEY"))
+        # Return False when credentials/deps are missing. Read secrets with
+        # agent.secret_scope.get_secret, never os.environ: one Hermes process
+        # serves several profiles, and the picker and dispatcher call this
+        # inside the target profile's scope, where os.environ still holds
+        # the launch profile's values.
+        from agent.secret_scope import get_secret
+        return bool(get_secret("MY_STT_API_KEY"))
 
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         # Return the standard transcribe envelope:
         #   {"success": bool, "transcript": str, "provider": str, "error": str}
+        # Optional: "language" (a code such as "en") and "language_probability"
+        # (0 to 1, only when your backend detected the language itself).
         # Do NOT raise — convert exceptions to the error envelope so the
         # gateway/CLI caller sees a consistent shape on failure.
         try:
@@ -782,6 +821,6 @@ def register(ctx):
 
 - `list_models()` → `{id, display, languages, max_audio_seconds}` の辞書のリスト。
 - `default_model()` → ユーザーがモデルを上書きしない場合に返される文字列。
-- `get_setup_schema()` → `{name, badge, tag, env_vars: [{key, prompt, url}]}` を返し、`hermes tools` / `hermes setup` のピッカー行を表示します（STT用のピッカーカテゴリはまだ提供されていません — このメタデータは将来の互換性のためにプラグインで利用できます）。
+- `get_setup_schema()` → `{name, badge, tag, env_vars: [{key, prompt, url}]}` を返し、Speech-to-Textピッカー（`hermes tools` と、デスクトップアプリのエージェントのVoice設定）にプラグインの行を表示します。行の準備状態は `is_available()` の結果（宣言した `env_vars` が設定された後）で決まるため、軽量かつオフラインで動作するようにしてください。
 
 docstringを含む完全なABCについては、`agent/transcription_provider.py` を参照してください。

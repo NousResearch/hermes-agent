@@ -73,7 +73,7 @@ Camofox アンチ検出ブラウザはカタログプラグインです: `hermes
 | **xAI TTS** | 良好 | 有料 | `XAI_API_KEY` |
 | **NeuTTS** | 良好 | 無料 | 不要 |
 
-音声テキスト変換は 8 つのプロバイダーをサポートします: ローカルの faster-whisper（無料、オンデバイスで実行）、ローカルコマンドラッパー、Groq、OpenAI Whisper API、Mistral、xAI、ElevenLabs Scribe、DeepInfra。ボイスメッセージの文字起こしは、Telegram、Discord、WhatsApp、その他のメッセージングプラットフォームで動作します。詳細については [音声と TTS](../user-guide/features/tts.md) と [ボイスモード](../user-guide/features/voice-mode.md) を参照してください。
+音声テキスト変換は 8 つのプロバイダーをサポートします: TinyASR または Whisper によるローカル文字起こし（無料、オンデバイスで実行）、ローカルコマンドラッパー、Groq、OpenAI Whisper API、Mistral、xAI、ElevenLabs Scribe、DeepInfra。ボイスメッセージの文字起こしは、Telegram、Discord、WhatsApp、その他のメッセージングプラットフォームで動作します。詳細については [音声と TTS](../user-guide/features/tts.md) と [ボイスモード](../user-guide/features/voice-mode.md) を参照してください。
 
 ## IDE とエディタの連携
 
@@ -86,7 +86,7 @@ Camofox アンチ検出ブラウザはカタログプラグインです: `hermes
 ## メモリとパーソナライゼーション
 
 - **[組み込みメモリ](../user-guide/features/memory.md)** — `MEMORY.md` と `USER.md` ファイルによる、永続的で厳選されたメモリ。エージェントは、セッションをまたいで存続する、個人的なメモとユーザープロファイルデータの上限付きストアを維持します。
-- **[メモリプロバイダー](../user-guide/features/memory-providers.md)** — より深いパーソナライゼーションのために外部メモリバックエンドをプラグインします。Hermes には 2 つのプロバイダーが同梱されています: RetainDB（ハイブリッド検索）と ByteRover（CLI ベース）。Honcho（弁証法的推論）、Hindsight（ナレッジグラフ）、Supermemory（セマンティック想起）、Mem0（クラウド抽出）、OpenViking（階層型検索）、Holographic（ローカル SQLite）は、`hermes plugins install <name>` でプラグインカタログから利用できます。
+- **[メモリプロバイダー](../user-guide/features/memory-providers.md)** — より深いパーソナライゼーションのために外部メモリバックエンドをプラグインします。Honcho（弁証法的推論）、Hindsight（ナレッジグラフ）、Supermemory（セマンティック想起）、Mem0（クラウド抽出）、OpenViking（階層型検索）、Holographic（ローカル SQLite）は、`hermes plugins install <name>` でプラグインカタログから利用できます。ByteRover（CLI ベース）と RetainDB（ハイブリッド検索）も同様に利用できますが、現在はサポート対象外の Hermes Labs プラグインです。
 
 ## メッセージングプラットフォーム
 
@@ -121,7 +121,11 @@ Hermes は、すべて同じ `gateway` サブシステムを通じて設定さ�
 ## プラグイン
 
 - **[プラグインシステム](../user-guide/features/plugins.md)** — コアコードを変更せずに、カスタムツール、ライフサイクルフック、CLI コマンドで Hermes を拡張します。プラグインは、`~/.hermes/plugins/`、プロジェクトローカルの `.hermes/plugins/`、pip インストールされたエントリーポイントから発見されます。
-- **[プラグインの構築](../developer-guide/plugins/index.md)** — ツール、フック、CLI コマンドを備えた Hermes プラグインを作成するためのステップバイステップガイド。
+- **[Python プラグインを書く](../developer-guide/plugins/sdk-guide.md)** — ツール、フック、CLI コマンドを備えた Hermes プラグインを作成するための Python SDK ガイド。
+
+## オブザーバビリティ [#observability]
+
+- **[NeMo Relay](./nemo-relay.md)** — モデル呼び出しとツール呼び出しの調査、ATOF または ATIF データのエクスポート、OpenTelemetry トレースの送信、Relay プラグインの設定を行います。
 
 ## トレーニングと評価
 

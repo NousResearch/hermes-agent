@@ -126,6 +126,12 @@ You optimize for truth, clarity, and usefulness over politeness theater.
 
 ファイルが空、空白のみ、または読み込めない場合、Hermesは組み込みのデフォルトのアイデンティティ（"You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask..."）にフォールバックします。このフォールバックは `skip_context_files` が設定されている場合（例: サブエージェント/委譲のコンテキスト）にも適用されます。
 
+### デフォルトの SOUL.md による作業報告の方法 [#how-the-default-soulmd-reports-work]
+
+最初に配置される `SOUL.md` には、Hermes の報告方法も書かれています。他の作業がまだ実行中のときにバックグラウンドジョブが完了した場合は 1 行だけ、すべてが完了したら完全な報告を 1 回行います。これらのルールは `SOUL.md` にしかないため、更新報告を長くしたり短くしたりするには、そこで編集または削除してください。
+
+一度も編集されていない既存の `SOUL.md` には、Hermes の更新時に一度だけこれらのルールが追加されます。削除した場合は、削除されたままになります。編集済みのファイルには手を加えないため、必要な部分をコピーして取り込んでください。
+
 ## セキュリティスキャン
 
 `SOUL.md` は、他のコンテキストを持つファイルと同様に、組み込み前にプロンプトインジェクションのパターンがないかスキャンされます。
@@ -226,6 +232,8 @@ agent:
 ```text
 /personality codereviewer
 ```
+
+デスクトップアプリでは、ファイルを編集せずに同じことができます。エージェントの **Settings › Chat** を開き、Personality メニューで **Custom…** を選び、名前とシステムプロンプトを入力します（説明は任意です）。これはそのエージェントの `config.yaml` の `personalities:` 配下に保存され、新しいチャットで選択されます。カスタムパーソナリティが選択されている間は、設定の横に **Edit** と **Delete** が表示されます。
 
 選択内容は `display.personality` に名前として保存されます。パーソナリティが `agent.system_prompt` に触れることはありません — このフィールドは自分で書く手動のシステムプロンプト用に予約されており、パーソナリティが選択されていない場合にのみ適用されます。
 

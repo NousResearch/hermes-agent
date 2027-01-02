@@ -239,7 +239,7 @@ e5f6g7h8    | Evening Recap     | 0 18 * * *  | 2026-03-08 18:00   | telegram
 Remove my morning briefing cron job.
 ```
 
-Hermesは `cronjob(action="list")` でそれを見つけ、`cronjob(action="remove")` で削除します。
+Hermesは `cronjob_manage(action="list")` でそれを見つけ、`cronjob_manage(action="remove")` で削除します。
 
 ### ゲートウェイのステータスを確認する
 

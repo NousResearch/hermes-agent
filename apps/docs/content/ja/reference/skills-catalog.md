@@ -8,9 +8,9 @@ description: "Hermes Agent に同梱されるバンドルスキルのカタロ�
 
 Hermes はインストール時に `~/.hermes/skills/` へコピーされる大規模な組み込みスキルライブラリを同梱しています。以下の各スキルは、その完全な定義・セットアップ・使い方を記載した専用ページにリンクしています。
 
-Hermes は `hermes update` でバンドルスキルも同期しますが、同期マニフェストはローカルでの削除やユーザーによる編集を尊重します。ここに記載されているスキルがプロファイルの `~/.hermes/skills/` ツリーに見当たらない場合でも、それは依然として Hermes に同梱されています。`hermes skills reset <name> --restore` で復元してください。
+Hermes は `hermes update` でバンドルスキルも同期しますが、同期マニフェストはローカルでの削除やユーザーによる編集を尊重します。ここに記載されているスキルがエージェントの `~/.hermes/skills/` ツリーに見当たらない場合でも、それは依然として Hermes に同梱されています。`hermes skills reset <name> --restore` で復元してください。
 
-このリストにないがリポジトリには存在するスキルがある場合、カタログは `website/scripts/generate-skill-docs.py` によって再生成されます。
+このリストにないがリポジトリには存在するスキルがある場合、カタログは `apps/docs/scripts/generate-skill-docs.py` によって再生成されます。
 
 ## apple
 
@@ -27,8 +27,8 @@ Hermes は `hermes update` でバンドルスキルも同期しますが、同�
 |-------|-------------|------|
 | [`claude-code`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-claude-code) | コーディングを Claude Code CLI に委譲（機能、PR）。 | `autonomous-ai-agents/claude-code` |
 | [`codex`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-codex) | コーディングを OpenAI Codex CLI に委譲（機能、PR）。 | `autonomous-ai-agents/codex` |
-| [`computer-use`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-computer-use) | デスクトップをバックグラウンド優先で操作し、シグナルに応じてエスカレート。 | `autonomous-ai-agents/computer-use` |
-| [`hermes-agent`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent) | Hermes Agent の利用、設定、テーマ変更、拡張、オーケストレーション。 | `autonomous-ai-agents/hermes-agent` |
+| [`computer-use`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-computer-use) | スクリーンショットと UI コントロールを使ってデスクトップアプリを操作。 | `autonomous-ai-agents/computer-use` |
+| [`hermes-agent`](/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent) | 自分やこのアプリの動作を変更し、Hermes をセットアップして拡張。 | `autonomous-ai-agents/hermes-agent` |
 
 ## creative
 
@@ -74,7 +74,6 @@ Hermes は `hermes update` でバンドルスキルも同期しますが、同�
 | Skill | 説明 | Path |
 |-------|-------------|------|
 | [`document-to-action-items`](/docs/user-guide/skills/bundled/productivity/productivity-document-to-action-items) | ドキュメントから出典付きで義務・期限・タスクを抽出。 | `productivity/document-to-action-items` |
-| [`google-workspace`](/docs/user-guide/skills/bundled/productivity/productivity-google-workspace) | gws CLI または Python で Gmail、Calendar、Drive、Docs、Sheets。 | `productivity/google-workspace` |
 | [`maps`](/docs/user-guide/skills/bundled/productivity/productivity-maps) | OpenStreetMap/OSRM 経由のジオコーディング、POI、経路、タイムゾーン。 | `productivity/maps` |
 | [`meeting-action-items`](/docs/user-guide/skills/bundled/productivity/productivity-meeting-action-items) | 会議メモを出典付きの決定事項・担当者・チケットに変換。 | `productivity/meeting-action-items` |
 | [`microsoft-office`](/docs/user-guide/skills/bundled/productivity/productivity-microsoft-office) | Word、PowerPoint、Excel ファイルの作成・読み取り・編集。 | `productivity/microsoft-office` |

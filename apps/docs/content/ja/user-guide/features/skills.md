@@ -6,7 +6,7 @@ description: "オンデマンドの知識ドキュメント — 漸進的開示�
 
 # スキルシステム
 
-スキルは、エージェントが必要なときにロードできるオンデマンドの知識ドキュメントです。トークン使用量を最小化するために**漸進的開示（progressive disclosure）**パターンに従っており、[agentskills.io](https://agentskills.io/specification) オープン標準と互換性があります。
+スキルは、エージェントが必要なときにロードできるオンデマンドの知識ドキュメントです。トークン使用量を最小化するために**漸進的開示（progressive disclosure）** パターンに従っており、[agentskills.io](https://agentskills.io/specification) オープン標準と互換性があります。
 
 すべてのスキルは **`~/.hermes/skills/`** に存在します — これがプライマリディレクトリであり信頼できる情報源です。新規インストール時には、同梱スキルがリポジトリからコピーされます。Hubからインストールされたスキルやエージェントが作成したスキルもここに置かれます。エージェントは任意のスキルを変更または削除できます。
 
@@ -17,31 +17,34 @@ Hermesに**外部スキルディレクトリ**を指定することもできま�
 - [同梱スキルカタログ](../../reference/skills-catalog.md)
 - [公式オプションスキルカタログ](../../reference/optional-skills-catalog.md)
 
-## Webサイトからインストールする [#install-from-the-website]
 
-公開されている[Skills Hub](/skills)のインストール可能な各カードには、**Install in Hermes** ボタンがあります。これは、URLエンコードされたソース修飾付きのスキルターゲットでHermes Desktopを開きます。オプションスキルには `official/...`、ClawHubには `clawhub/...`、同梱スキルには曖昧な素の名前ではなく明示的なリポジトリパスが使われます。カードのCLIコマンドも同じターゲットを使います:
+`skills.index_desc_limit` は、モデルのインデックスで各スキルに表示される説明の長さを制限します（デフォルトは60文字、範囲は60〜1024）。スキルの使用時にロードされる指示が切り詰められることはありません。
+
+## Desktopのインストールリンク [#install-from-the-website]
+
+[Hermes Marketplace](https://hermesagent.com/marketplace)のスキルカードには、これらのリンクのいずれかを開く **Install in Hermes** ボタンがあります。Hermes Desktopは、URLエンコードされたソース修飾付きのスキルターゲットを含むインストールリンクを受け付けます。オプションスキルには `official/...`、同梱スキルには曖昧な素の名前ではなく明示的なリポジトリパスが使われます。（`clawhub/...` のターゲットは受け付けられなくなりました — HermesはClawHubからの取得を拒否します。代わりにGitHubの `owner/repo/skill` 識別子を使ってください。）同じターゲットを `hermes skills install <identifier>` でも使えます:
 
 ```text
 hermes://skill/install?identifier=official%2Fsecurity%2F1password
 ```
 
-Desktopは、**Source** と **Install to** の行を分けて **Install “skill-name”?** を表示します。キャンセルすると何も変更されません。確認後、ダイアログには **Installing…**、続いて **Installed** と完了通知が表示されます。エラーはダイアログ内に残るので再試行できます。インストールは通常のSkills Hubのパイプライン（セキュリティスキャン、アクションログ、インストール済みリストの更新）を通ります。確認ダイアログが開いている間にプロファイルや接続を切り替えた場合は、新しいインストール先に対してリンクを開き直してください。リンクでスキャンを回避したり、別のプロファイルを選んだりすることはできません。開いている会話には、次のメッセージで新しいスキルが通知されます。
+Desktopは、**Source** と **Install to** の行を分けて **Install “skill-name”?** を表示します。キャンセルすると何も変更されません。確認後、ダイアログには **Installing…**、続いて **Installed** と完了通知が表示されます。エラーはダイアログ内に残るので再試行できます。インストールは通常のSkills Hubのパイプライン（セキュリティスキャン、アクションログ、インストール済みリストの更新）を通ります。確認ダイアログが開いている間にエージェントや接続を切り替えた場合は、新しいインストール先に対してリンクを開き直してください。リンクでスキャンを回避したり、別のエージェントを選んだりすることはできません。開いている会話には、次のメッセージで新しいスキルが通知されます。
 
-`skill/install` ルートには更新されたDesktopビルドが必要です。アプリがない場合やリンクを認識しない場合は、カードを展開してCLIのインストールコマンドをコピーしてください。
+`skill/install` ルートには更新されたDesktopビルドが必要です。アプリがない場合やリンクを認識しない場合は、同じソース修飾付きのターゲットで `hermes skills install <identifier>` を実行してください。
 
 ## 白紙の状態から始める
 
-デフォルトでは、すべてのプロファイルに同梱スキルカタログがシードされ、`hermes update` のたびに新しく同梱されたスキルが追加されます。**同梱スキルなし**のプロファイル — しかもアップデート後も空のまま — が欲しい場合は、2つの方法があります:
+デフォルトでは、すべてのエージェントに同梱スキルカタログがシードされ、`hermes update` のたびに新しく同梱されたスキルが追加されます。**同梱スキルなし**のエージェント — しかもアップデート後も空のまま — が欲しい場合は、2つの方法があります:
 
-**インストール時**（デフォルトの `~/.hermes` プロファイルに適用）: インストーラーには `--no-skills` フラグはありません。Blank Slateセットアップを選ぶと、セットアップステージで同梱カタログをシードするかどうかを尋ねられます。noと答えると、後述のオプトアウトマーカーが書き込まれます。非インタラクティブなインストールではカタログがシードされるため、プロファイルを空にしたい場合は後から `hermes skills opt-out` を実行してください。
+**インストール時**（デフォルトの `~/.hermes` エージェントに適用）: インストーラーには `--no-skills` フラグはありません。Blank Slateセットアップを選ぶと、セットアップステージで同梱カタログをシードするかどうかを尋ねられます。noと答えると、後述のオプトアウトマーカーが書き込まれます。非インタラクティブなインストールではカタログがシードされるため、エージェントを空にしたい場合は後から `hermes skills opt-out` を実行してください。
 
-**プロファイル作成時**（名前付きプロファイル）:
+**エージェント作成時**（名前付きエージェント）:
 
 ```bash
 hermes profile create research --no-skills
 ```
 
-**インストール済みのプロファイル**（デフォルトまたは名前付き）では、実行時に切り替えます:
+**インストール済みのエージェント**（デフォルトまたは名前付き）では、実行時に切り替えます:
 
 ```bash
 hermes skills opt-out            # stop future seeding — nothing on disk is touched
@@ -49,7 +52,7 @@ hermes skills opt-out --remove   # also delete UNMODIFIED bundled skills (confir
 hermes skills opt-in --sync      # undo: remove the marker and re-seed now
 ```
 
-これらの方法はすべて、プロファイルディレクトリに `.no-bundled-skills` マーカーを書き込みます。マーカーが存在する間、インストーラー、`hermes update`、およびあらゆるスキル同期は、そのプロファイルへの同梱スキルのシードをスキップします。再び有効にするには、マーカーを削除してください（または `hermes skills opt-in` を実行してください）。
+これらの方法はすべて、エージェントディレクトリに `.no-bundled-skills` マーカーを書き込みます。マーカーが存在する間、インストーラー、`hermes update`、およびあらゆるスキル同期は、そのエージェントへの同梱スキルのシードをスキップします。再び有効にするには、マーカーを削除してください（または `hermes skills opt-in` を実行してください）。
 
 :::note[デフォルトで安全]
 `hermes skills opt-out` は*今後の*シードを止めるだけで、すでにディスク上にあるものを削除することはありません。オプションの `--remove` フラグは、同梱スキルが未変更（Hermesがインストールしたバージョンとバイト単位で同一）の場合に**のみ**それらを削除します。あなたが編集したスキル、hubからインストールしたスキル、自分で書いたスキルは常に保持されます。
@@ -61,13 +64,13 @@ hermes skills opt-in --sync      # undo: remove the marker and re-seed now
 
 ```bash
 # In the CLI or any messaging platform:
-/excalidraw sketch the request flow for our API
-/axolotl help me fine-tune Llama 3 on my dataset
-/github-pr-workflow create a PR for the auth refactor
+/architecture-diagram sketch the request flow for our API
+/arxiv find recent papers on speculative decoding
+/github create a PR for the auth refactor
 /youtube-content summarize https://youtu.be/dQw4w9WgXcQ
 
 # Just the skill name loads it and lets the agent ask what you need:
-/excalidraw
+/architecture-diagram
 ```
 
 ### 1つのコマンドで複数のスキルを重ねる
@@ -75,13 +78,13 @@ hermes skills opt-in --sync      # undo: remove the marker and re-seed now
 先頭でスラッシュコマンドを連ねることで、1つのメッセージで複数のスキルを呼び出せます。先頭にあるすべての `/skill` トークン（最大5つ）がロードされ、残りがあなたの指示になります:
 
 ```bash
-/github-pr-workflow /test-driven-development fix issue #123 and open a PR
+/github /test-driven-development fix issue #123 and open a PR
 ```
 
 パースはインストール済みのスキルではない最初のトークンで停止するため、たまたま `/` で始まる引数（ファイルパスなど）が飲み込まれることはありません:
 
 ```bash
-/ocr-and-documents ~/.hermes/cache/scratch/scan.pdf extract the tables   # loads one skill; ~/.hermes/cache/scratch/scan.pdf is the argument
+/pdf ~/.hermes/cache/scratch/scan.pdf extract the tables   # loads one skill; ~/.hermes/cache/scratch/scan.pdf is the argument
 ```
 
 繰り返し使う組み合わせには、[スキルバンドル](#skill-bundles)を優先してください — 1つの短いコマンドで同じ効果が得られます。
@@ -140,7 +143,7 @@ Level 2: skill_view(name, path)  → Specific reference file       (varies)
 
 ### 会話中に追加されたスキル
 
-エージェントが選択するスキルのリストは会話のシステムプロンプトの一部であり、プロバイダーのプロンプトキャッシュが機能し続けるよう固定されています。会話が開いている間にスキルがインストール、作成、または削除された場合（Skills Hub、別のターミナルでの `hermes skills install`、プラグイン、キュレーター、またはエージェント自身によって）、エージェントへの次のメッセージには、新しいスキルの名前とその説明、および削除されたスキルを示す短い注記が付きます。この注記は変更ごとに1回送信されます。システムプロンプト自体は次の圧縮時に変更を取り込みます。このために `/reload-skills` は必要ありませんが、`/skill-name` スラッシュコマンドの更新には引き続き使えます。
+エージェントが選択するスキルのリストは会話のシステムプロンプトの一部であり、プロバイダーのプロンプトキャッシュが機能し続けるよう固定されています。会話が開いている間にスキルがインストール、作成、または削除された場合（Skills Hub、別のターミナルでの `hermes skills install`、プラグイン、キュレーター、またはエージェント自身によって）、エージェントへの次のメッセージには、新しいスキルの名前とその説明、および削除されたスキルを示す短い注記が付きます。この注記は変更ごとに1回送信されます。システムプロンプト自体は次の圧縮時に変更を取り込みます。このために `/reload skills` は必要ありませんが、`/skill-name` スラッシュコマンドの更新には引き続き使えます。
 
 ## SKILL.md 形式 [#skillmd-format]
 
@@ -352,7 +355,7 @@ skills:
 ### 仕組み
 
 - **作成はローカル、更新はその場で**: エージェントが作成する新しいスキルは `~/.hermes/skills/`（設定されている場合は `skills.create_dir` — 後述）に書き込まれます。既存のスキルは、エージェントが `patch`（ピンポイントまたは全体の書き換え）、`write_file`、`remove_file`、`delete` などの `skill_manage` アクションを使うと、`external_dirs` 配下のスキルも含めて、見つかった場所で変更されます。
-- **外部ディレクトリは書き込み保護の境界ではない**: 外部スキルディレクトリがHermesのプロセスから書き込み可能な場合、エージェント管理のスキル更新によってそのディレクトリ内のファイルが変更される可能性があります。共有の外部スキルを読み取り専用に保つ必要がある場合は、ファイルシステムの権限や、別のプロファイル/ツールセットの構成を使ってください。
+- **外部ディレクトリは書き込み保護の境界ではない**: 外部スキルディレクトリがHermesのプロセスから書き込み可能な場合、エージェント管理のスキル更新によってそのディレクトリ内のファイルが変更される可能性があります。共有の外部スキルを読み取り専用に保つ必要がある場合は、ファイルシステムの権限や、別のエージェント/ツールセットの構成を使ってください。
 - **優先順位**: 同じスキル名が複数のディレクトリに存在する場合、優先度の高いディレクトリがあらゆる場所 — スキルインデックス、`skills_list`、`hermes skills list`、`skill_view`、スラッシュコマンド、`-s` のプリロード、cron — で優先されます: `project → local (~/.hermes/skills/) → skills.create_dir → external_dirs`。隠されたコピーはシャドウされたものとしてログに記録されます。[重複したスキル名](#duplicate-skill-names)を参照してください。
 - **完全な統合**: 外部スキルは、システムプロンプトのインデックス、`skills_list`、`skill_view`、`/skill-name` スラッシュコマンドに表示されます — ローカルスキルと変わりません。
 - **存在しないパスは静かにスキップされる**: 設定されたディレクトリが存在しない場合、Hermesはエラーなしでそれを無視します。すべてのマシンに存在するとは限らないオプションの共有ディレクトリに便利です。
@@ -377,7 +380,7 @@ skills:
 
 ## スキル作成先のリダイレクト（`skills.create_dir`）
 
-デフォルトでは、エージェントは新しいスキルをプロファイルローカルの `~/.hermes/skills/` に書き込みます。エージェントが作成したスキルを別の場所 — 共有の「brain」ディレクトリ、gitで追跡されたリポジトリ、フリート全体のスキルボリューム — に置きたい場合は、`skills` セクション配下に `create_dir` を設定します:
+デフォルトでは、エージェントは新しいスキルをエージェントローカルの `~/.hermes/skills/` に書き込みます。エージェントが作成したスキルを別の場所 — 共有の「brain」ディレクトリ、gitで追跡されたリポジトリ、フリート全体のスキルボリューム — に置きたい場合は、`skills` セクション配下に `create_dir` を設定します:
 
 ```yaml
 skills:
@@ -389,7 +392,7 @@ skills:
 - **`skill_manage` の作成はそこに書き込む。** 新しいスキル（カテゴリのサブディレクトリを含む）は、ローカルのスキルディレクトリではなく `create_dir` 配下に作成されます。ディレクトリが存在しない場合は、最初の書き込み時に作成されます。
 - **エージェントへの指示が設定に従う。** スキルの作成パスに言及するエージェント向けのすべての指示 — `skill_manage` ツールの説明と関連するプロンプトテキスト — は設定されたディレクトリを動的にレンダリングするため、エージェントはそこにスキルを作成するよう指示されます。システムプロンプトの上書きやファイルシステムの小細工は必要ありません。
 - **ディレクトリは完全に統合される。** `create_dir` 配下のスキルはローカルディレクトリと並んでスキャンされます: スキルインデックス、`skills_list`、`skill_view`、スラッシュコマンドに表示され、ローカルスキルと同様にパッチや削除ができます。
-- **それ以外はすべてローカルのまま。** 既存のスキルは引き続き、どこにあってもその場で変更されます。同梱スキルの同期、hub、キュレーターは、プロファイルローカルのディレクトリで動作し続けます。
+- **それ以外はすべてローカルのまま。** 既存のスキルは引き続き、どこにあってもその場で変更されます。同梱スキルの同期、hub、キュレーターは、エージェントローカルのディレクトリで動作し続けます。
 
 パスは `~` の展開と `${VAR}` の置換をサポートします。相対パスはHermesホームを基準に解決されます。`create_dir` をローカルのスキルディレクトリに設定するのは、未設定のままにするのと同じです。
 
@@ -425,7 +428,7 @@ hermes skills untrust           # revoke
 
 ### 優先順位
 
-プロジェクトスキルは**最も優先度の高い階層**です: `project → local (~/.hermes/skills/) → skills.create_dir → external_dirs`。`deploy` という名前のプロジェクトスキルは、そのリポジトリ内のセッションでは、同名のプロファイルスキルや同梱スキルを上書きします — それが狙いです: リポジトリに同梱されたスキルは、グローバルなプロファイルに触れることなく、自分の本拠地で優先されます。プロジェクトスキルにはエージェントのスキルインデックスで `[project]` タグが付くため、出所が見えるようになっています。
+プロジェクトスキルは**最も優先度の高い階層**です: `project → local (~/.hermes/skills/) → skills.create_dir → external_dirs`。`deploy` という名前のプロジェクトスキルは、そのリポジトリ内のセッションでは、同名のエージェントのスキルや同梱スキルを上書きします — それが狙いです: リポジトリに同梱されたスキルは、エージェント自身のスキルに触れることなく、自分の本拠地で優先されます。プロジェクトスキルにはエージェントのスキルインデックスで `[project]` タグが付くため、出所が見えるようになっています。
 
 外部ディレクトリと同様に、プロジェクトのスキルディレクトリはリポジトリ所有として扱われます: 自律的なスキルのメンテナンス（キュレーター）がそれらを変更することはなく、エージェントが新しく作成するスキルは常に `~/.hermes/skills/` に置かれます。
 
@@ -457,9 +460,9 @@ TUIとDesktopでは、プロジェクトルートは各**セッションのワ�
 ```bash
 # Create a bundle for backend feature work
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill github \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill requesting-code-review \
   -d "Backend feature work — review, test, PR workflow"
 ```
 
@@ -479,9 +482,9 @@ hermes bundles create backend-dev \
 name: backend-dev
 description: Backend feature work — review, test, PR workflow.
 skills:
-  - github-code-review
+  - github
   - test-driven-development
-  - github-pr-workflow
+  - requesting-code-review
 instruction: |
   Always start by writing failing tests, then implement.
   Open the PR through the standard workflow with co-author tags.
@@ -547,11 +550,34 @@ hermes bundles reload
 - エラーや行き詰まりに遭遇し、うまくいく道筋を見つけたとき
 - ユーザーがそのアプローチを修正したとき
 
+### バックグラウンドレビューが実行されるとき [#when-the-background-review-runs]
+
+いくつかのターンの後、Hermesはバックグラウンドでチャットを振り返り、スキルを更新します。何かを学んだことを示す兆候を、発言ではなく起きた出来事から探します:
+
+- 以前のターンで書いたファイルをあなたがやり直させた
+- ツールが2回以上失敗し、その後成功した
+- スキルがロードされた後にツールが失敗した
+
+振り返りはチャット全体を読み直すため、どれだけ早く行われるかはチャットの長さによって決まります。`skills.creation_nudge_interval` は、前回のスキルレビュー以降のエージェントのステップ数を数えます（デフォルトは10）。`0` にするとレビューはオフになります。
+
+| | 兆候あり | 兆候なし |
+|---|---|---|
+| 短いチャット（80メッセージまで） | そのターンの後 | エージェントの作業にあなたが返信した後は間隔の半分の経過後、それ以外は間隔の経過後 |
+| 長いチャット | 間隔ごとに1回 | 間隔の4倍の経過後 |
+
+短いチャットでは、あなたの返信が単なるお礼や質問だけの場合もあります。振り返る理由がそれだけの場合、Hermesはまずレビュー用のモデルにあなた自身のメッセージだけを見せ、残す価値のあるものが含まれているかを尋ねます。答えがノーであれば、レビューはスキップされ、完了したものとして数えられます。この質問が失敗した場合は、レビューが実行されます。また、あなたのメッセージだけでは発言のすべてがわからない場合（Hermesからの質問に答えた、画像や非常に長いメッセージを送った、チャットが圧縮された）や、この質問には適用されないプロバイダールーティングやリクエストの上書きを設定している場合も、質問なしで実行されます。
+
+レビューがスキルを変更するのは、チャットに理由がある場合だけです。あなたからの修正、エージェントが自分で突き止めなければならなかったこと、誤りだと判明したスキルがそれに当たります。何も変更しないのは正常な結果です。
+
+短いチャットでは、同じレビューが[メモリ](./memory.md)も確認します。新しい価格や誰が何を担当しているかなど、あなたが述べた単純な事実はメモリに入り、ある種類のタスクの進め方はスキルに入ります。これは、あなたが `memory.nudge_interval` 件のメッセージ（デフォルトは10）を送った時点で終わります。それ以降、メモリにはその間隔で独自のより詳しいレビューが行われます。この値を `0` に設定すると、すべての自動レビューがメモリに触れなくなります。スキルは引き続きレビューされます。
+
 ### スキルのエントリはどのようなものか
 
 スキルとは、ある種類のタスクを、あなたの仕様に沿って最も効率的かつ正しく行うための指示です: 順序立てた手順、うまくいくコマンドやツール呼び出し、結果をどのような形にしたいか、そして時間を浪費させる落とし穴です。フォアグラウンドのターン、バックグラウンドレビュー、キュレーターの統合パスのいずれで書かれても、それが捉えるのは**ログではなく教訓**です: 落とし穴とは、一般化可能なルールに、*なぜ*（仕組み）を説明する一節を加えたものであり、影響するステップに付けられ、一度だけ述べられます。インシデントの経緯、PRやissueの番号、日付、引用されたチャットはスキルの内容ではありません。ルールは、その背後にある経緯なしに成り立たなければなりません。常に適用されるルールは `SKILL.md` 自体に置き、`references/` にはトピックごとに名付けられた少数のファイル（判断表、レシピ、プロバイダーの癖）を置き、セッションごとに1ファイルずつ積み上げるのではなく、その場で拡張します。スキルはまた、毎ターンすでにロードされているもの（リポジトリの `AGENTS.md`、ツールのスキーマ）を繰り返し述べることもしません。
 
 `skill_manage` は、`create`、`SKILL.md` へのパッチ、`references/` への書き込みに対して助言的なlinterを実行し、その検出結果をツールの結果で返します。この形のために特に3つのルールがあります: `incident-log-shape`（PR/issue番号が密集した本文）、`references-sprawl`（60を超える参照ファイル）、`oversized-body`（約24k文字を超える `SKILL.md` の本文 — `skill_view` はファイル全体をロードし、それはセッションの残りの間コンテキストに残ります）。これらは警告するだけで、書き込みをブロックすることはありません。
+
+`scripts/` 配下の `.py` ファイルを保存またはパッチすると、Pythonがそれをコンパイルできるかもチェックされます。コンパイルできない場合、結果にはファイルと行を示す `syntax_error` が含まれるため、エージェントはすぐにヘルパーを修復できます。ファイルはそのまま保存され、スクリプトが実行されることは決してありません。
 
 ### アクション
 
@@ -579,7 +605,7 @@ skills:
   write_approval: false     # false = write freely (default) | true = require approval
 ```
 
-`write_approval: true` の場合、すべての `skill_manage` の書き込み（create / edit / patch / delete / write_file / remove_file）はコミットされる代わりに**ステージング**されます — SKILL.mdはインラインでレビューするには大きすぎるため、書き込みがフォアグラウンドのターンから来たかバックグラウンドレビューから来たかにかかわらず、ステージングが適用されます。ステージングされた書き込みは `~/.hermes/pending/skills/` 配下で再起動後も保持され、危険なコマンドと同じおなじみの承認/拒否フローでレビューされます:
+`write_approval: true` の場合、すべての `skill_manage` の書き込み（create / edit / patch / delete / write_file / remove_file）はコミットされる代わりに**ステージング**されます — SKILL.mdはインラインでレビューするには大きすぎるため、書き込みがフォアグラウンドのターンから来たかバックグラウンドレビューから来たかにかかわらず、ステージングが適用されます。汎用のファイルツールやターミナルによるスキルファイルの直接編集は対象外です。ステージングされた書き込みは `~/.hermes/pending/skills/` 配下で再起動後も保持され、危険なコマンドと同じおなじみの承認/拒否フローでレビューされます:
 
 ```
 /skills pending             # list staged skill writes + a one-line gist each
@@ -599,22 +625,26 @@ skills:
 
 ## Skills Hub
 
-オンラインレジストリ、`skills.sh`、直接のwell-knownスキルエンドポイント、公式オプションスキルから、スキルを閲覧、検索、インストール、管理します。
+オンラインレジストリ、直接のwell-knownスキルエンドポイント、公式オプションスキルから、スキルを閲覧、検索、インストール、管理します。
 
-フィルターなしの検索（CLI、TUI、ダッシュボード）には、外部レジストリをカバーするキャッシュされた集中インデックスから応答します。このインデックスは定期的に再構築されるため、クエリに一致するものがない場合、Hermesは `skills.sh`、ClawHub、LobeHub、well-knownエンドポイントにも直接問い合わせます — 数分前に公開されたスキルでも表示されます。この追加パスには検索の予算のうち最大8秒しか割り当てられないため、遅いレジストリのせいで見つからない場合に長く待たされることはありません。カスタムのGitHubタップはこのフォールバックの対象外であり（`--source github` で検索するか、インデックスが追いつくのを待ってください）、`--source nvidia` のようなプロバイダーフィルターはこれをトリガーしません（それらのレジストリはプロバイダーのデータを持っていません）。
+Hermesは、`skills.sh` ディレクトリやClawHubからスキルを取得しません。検索、閲覧、インストール、確認、スナップショットのインポート、エージェントによる検索、更新チェックはすべて、リクエストがデフォルトであっても、明示的（`--source skills-sh` / `--source clawhub`）であっても、完全な `skills-sh/...` / `clawhub/...` 識別子であっても、通知を表示してこれらのレジストリを拒否します。そこからすでにインストールされているスキルは引き続き動作し、拒否されるのは新たな取得だけです。
+
+フィルターなしの検索（CLI、TUI、ダッシュボード）には、Hermesが引き続きサポートする外部レジストリをカバーするキャッシュされた集中インデックスから応答します。このインデックスは定期的に再構築されるため、クエリに一致するものがない場合、HermesはLobeHubとwell-knownエンドポイントにも直接問い合わせます — 数分前に公開されたスキルでも表示されます。この追加パスには検索の予算のうち最大8秒しか割り当てられないため、遅いレジストリのせいで見つからない場合に長く待たされることはありません。カスタムのGitHubタップはこのフォールバックの対象外であり（`--source github` で検索するか、インデックスが追いつくのを待ってください）、`--source nvidia` のようなプロバイダーフィルターはこれをトリガーしません（それらのレジストリはプロバイダーのデータを持っていません）。
 
 ### よく使うコマンド
+
+`skills.sh` ディレクトリとClawHubは除外されています。Hermesは、これらからの検索、閲覧、インストール、確認、更新を拒否します。以前そこにあったスキルをインストールするには、そのGitHubリポジトリを見つけ、代わりに素のGitHub識別子でインストールしてください（例えば、`vercel-labs/agent-skills` のskills.shスキルは、`github` 形式の `vercel-labs/agent-skills/<skill>` としてインストールします）。除外前にこれらのレジストリからインストールしたスキルは引き続き動作します — `list`、`audit`、`uninstall`、`diff` は引き続きそれらを認識します。拒否されるのは、新たな取得とこれらに対する更新チェックだけです。
 
 ```bash
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
-hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
+hermes skills search kubernetes                   # Search default sources
+hermes skills search react                        # Default search (skills.sh and ClawHub are refused)
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
 hermes skills install official/security/1password
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills install vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
@@ -623,8 +653,10 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills diff himalaya               # Show how your copy of a bundled skill differs from stock
+hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
+hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
+hermes skills repair-official 1password    # Re-link an official optional skill to its hub record (see below)
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -635,11 +667,11 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | ソース | 例 | 備考 |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Hermesに同梱されるオプションスキル。 |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | `hermes skills search <query> --source skills-sh` で検索可能。skills.shのスラッグがリポジトリフォルダと異なる場合、Hermesはエイリアス形式のスキルを解決します。 |
+| `skills-sh` | `skills-sh/...` | 除外。Hermesはskills.shディレクトリの検索とそこからのインストールを拒否します。代わりに、基盤となるGitHubリポジトリを素の `owner/repo/skill` 識別子で使ってください（例: `vercel-labs/agent-skills/vercel-react-best-practices`）。 |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | ウェブサイトの `/.well-known/skills/index.json` から直接提供されるスキル。サイトまたはドキュメントのURLを使って検索します。 |
 | `url` | `https://sharethis.chat/SKILL.md` | `SKILL.md` と明示的に参照される補助ファイルへの直接HTTP(S) URL。名前解決: frontmatter → URLスラッグ → インタラクティブプロンプト → `--name` フラグ。 |
-| `github` | `openai/skills/k8s` | 直接のGitHubリポジトリ/パスのインストールとカスタムタップ。 |
-| `clawhub`、`lobehub`、`browse-sh` | ソース固有の識別子 | コミュニティまたはマーケットプレイスの統合。 |
+| `github` | `openai/skills/k8s` | 直接のGitHubリポジトリ/パスのインストールとカスタムタップ。廃止されたskills.shとClawHubのスキルの代替です。 |
+| `clawhub`、`lobehub`、`browse-sh` | ソース固有の識別子 | `clawhub` は除外されています（通知を表示して拒否されます）。`lobehub` と `browse-sh` はコミュニティ/マーケットプレイスの統合です。 |
 
 ### 統合されたhubとレジストリ
 
@@ -658,20 +690,16 @@ hermes skills browse --source official
 hermes skills install official/security/1password
 ```
 
-#### 2. skills.sh（`skills-sh`）
+#### 2. skills.sh（`skills-sh`）— 除外 [#2-skillssh-skills-sh--excluded]
 
-これはVercelの公開スキルディレクトリです。Hermesはこれを直接検索し、スキルの詳細ページを確認し、エイリアス形式のスラッグを解決し、基盤となるソースリポジトリからインストールできます。
-
-- ディレクトリ: [skills.sh](https://skills.sh/)
-- CLI/ツールのリポジトリ: [vercel-labs/skills](https://github.com/vercel-labs/skills)
-- 公式Vercelスキルリポジトリ: [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)
-- 例:
+Hermesは、Vercelの公開スキルディレクトリからスキルを取得しなくなりました。その検索、閲覧、および `skills-sh/...` 識別子（完全な `@owner/slug` 形式を含む）のインストールは、通知を表示して拒否されます。そのスキルをインストールするには、基盤となるGitHubリポジトリを素の `owner/repo/skill` 識別子で使ってください:
 
 ```bash
-hermes skills search react --source skills-sh
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills search react                        # default sources only
+hermes skills install vercel-labs/json-render/json-render-react --force
 ```
+
+除外前にskills.shからインストールしたスキルは、インストールされたまま使用できます。このディレクトリに対する更新チェックを受けなくなるだけです。
 
 #### 3. well-knownスキルエンドポイント（`well-known`）
 
@@ -707,7 +735,7 @@ hermes skills install openai/skills/k8s
 hermes skills tap add myorg/skills-repo
 ```
 
-**カテゴリのグループ分け（`skills.sh.json`）。** GitHubタップは、[skills.shのスキーマ](https://skills.sh/schemas/skills.sh.schema.json)に従った `skills.sh.json` ファイルをリポジトリのルートに含めることができます。その `groupings`（それぞれ `title` とスキル名のリストを持つ）はインデックス作成時に読み込まれ、タグから推測したものではなく、[Skills Hub](https://hermes-agent.nousresearch.com/docs)ページに表示されるカテゴリのラベルになります。これは汎用的です: このファイルを含むタップはどれも、Hermes側の変更なしで本物のカテゴリ分けが得られます。
+**カテゴリのグループ分け（`skills.sh.json`）。** GitHubタップは、[skills.shのスキーマ](https://skills.sh/schemas/skills.sh.schema.json)に従った `skills.sh.json` ファイルをリポジトリのルートに含めることができます。その `groupings`（それぞれ `title` とスキル名のリストを持つ）はインデックス作成時に読み込まれ、タグから推測したものではなく、[Hermes Marketplace](https://hermesagent.com/marketplace)に表示されるカテゴリのラベルになります。これは汎用的です: このファイルを含むタップはどれも、Hermes側の変更なしで本物のカテゴリ分けが得られます。
 
 ```json
 {
@@ -719,12 +747,9 @@ hermes skills tap add myorg/skills-repo
 }
 ```
 
-#### 5. ClawHub（`clawhub`）
+#### 5. ClawHub（`clawhub`）— 除外 [#5-clawhub-clawhub--excluded]
 
-コミュニティソースとして統合されたサードパーティのスキルマーケットプレイスです。
-
-- サイト: [clawhub.ai](https://clawhub.ai/)
-- HermesソースID: `clawhub`
+Hermesは、ClawHubマーケットプレイスからスキルを取得しなくなりました。その検索、閲覧、および `clawhub/...` 識別子のインストールは、通知を表示して拒否されます。以前にインストールしたClawHubのスキルは、インストールされたまま使用できます。
 
 #### 6. LobeHub（`lobehub`）
 
@@ -787,7 +812,7 @@ hubからインストールされたすべてのスキルは、データ漏洩�
 
 `hermes skills inspect ...` は、利用可能な場合に上流のメタデータも表示するようになりました:
 - リポジトリURL
-- skills.shの詳細ページURL
+- GitHubの詳細ページURL
 - インストールコマンド
 - 週間インストール数
 - 上流のセキュリティ監査ステータス
@@ -796,13 +821,38 @@ hubからインストールされたすべてのスキルは、データ漏洩�
 サードパーティのスキルをレビューした上で、危険でないポリシーブロックを上書きしたい場合は `--force` を使用してください:
 
 ```bash
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 ```
 
 重要な動作:
+- インストール先にHubが管理していないスキルがある場合、`--yes` を付けてもインストールは失敗します。先にそのディレクトリを移動するか、`--force` を使ってそのディレクトリとすべてのファイルを置き換えてください。
 - `--force` は、caution/warn形式の検出結果に対するポリシーブロックを上書きできます。
 - `--force` は `dangerous` のスキャン判定を上書き**しません**。
 - 公式オプションスキル（`official/...`）は組み込みの信頼として扱われ、サードパーティ警告パネルを表示しません。
+
+### 失効したスキル [#revoked-skills]
+
+Hermesは、例えばマルウェアキャンペーンの後などに、インストール、更新、ロードを拒否するスキルのレビュー済みリストを保持しています。エントリは、どのレジストリを経由したかにかかわらずスキルの取得元のGitHubリポジトリ、またはスキルの正確な内容と照合されます。名前だけで照合されることは決してないため、同じ名前の無関係なスキルは引き続き動作します。
+
+- リストにあるスキルの**インストールまたは更新**は、理由を示して失敗します。`--force` と `--yes` でも上書きできません。
+- **リストにあるスキルをすでに持っている場合**、それは削除されずに無効化されます。ファイルを編集していても、エージェントはロードできません。新しいセッションには理由と対処方法を示す通知が表示され、`hermes skills list`、`check`、`update`、`audit`、およびSkillsページにも表示されます。
+- **開いている会話**のプロンプトはそのまま維持されます。それ以降、そのスキルのロードは拒否されます。
+
+失効したスキルは次のように削除します:
+
+```bash
+hermes skills uninstall <name>
+```
+
+このリストはHermesに同梱されるほか、オンラインでも公開されているため、新しいエントリはアップデートなしで届きます。インストールと更新チェックでは、保存済みのコピーが5分以内のものでない限り、最初にリストを取得します。一度 `hermes skills` を使うと、保存済みのコピーが1時間より古い場合、新しいセッションとスキルのロード時にもバックグラウンドで更新されます。これらが更新の完了を待つことはありません。オフラインでは、同梱のリストと最後に保存されたコピー（`~/.hermes/cache/revoked-skills.json`）の両方が適用されます。取得に失敗した場合、Hermesは1分待ってから再試行し、その1分間のインストールには保存済みのリストが使われます。
+
+あなたが書いたスキルとHermesに同梱されたスキルには取得元が記録されていないため、リポジトリのエントリがそれらに一致することはありません。手動でコピーしたスキルが拒否されるのは、そのファイルがリストにあるハッシュと同一の場合だけです。削除するまでスキルの一覧には残ります。ClawHubのスキルにはGitHubリポジトリが記録されていないため、一致しうるのはコンテンツハッシュだけです。
+
+:::warning[失効したスキルはすでに実行されている可能性があります]
+この通知は警告するだけで、何もクリーンアップしません。また、スキルを削除しても、そのスキルが行ったことは元に戻りません。失効したスキルが一度でも実行された場合は、そのコンピューターが侵害されたものとして扱ってください。クリーンなデバイスからパスワードを変更し、APIキーを交換してください。
+
+通知が表示されないことは、コンピューターがクリーンであることの証明にはなりません。すでに実行されたマルウェアが、通知の根拠となるHermesのインストール記録を削除した可能性があります。
+:::
 
 ### 信頼レベル
 
@@ -811,7 +861,7 @@ hermes skills install skills-sh/anthropics/skills/pdf --force
 | `builtin` | Hermesに同梱 | 常に信頼される |
 | `official` | リポジトリ内の `optional-skills/` | 組み込みの信頼、サードパーティ警告なし |
 | `trusted` | `openai/skills`、`anthropics/skills`、`huggingface/skills`、`NVIDIA/skills`、`wandb/skills`、`qdrant/skills`、`pinecone-io/skills`、`makenotion/skills`、`Airtable/skills`、`Shopify/Shopify-AI-Toolkit` などの信頼されたレジストリ/リポジトリ | コミュニティソースよりも寛容なポリシー |
-| `community` | それ以外すべて（`skills.sh`、well-knownエンドポイント、カスタムGitHubリポジトリ、ほとんどのマーケットプレイス） | 危険でない検出結果は `--force` で上書き可能。`dangerous` の判定はブロックされたままになる |
+| `community` | それ以外すべて（well-knownエンドポイント、カスタムGitHubリポジトリ、ほとんどのマーケットプレイス） | 危険でない検出結果は `--force` で上書き可能。`dangerous` の判定はブロックされたままになる |
 
 ### 更新のライフサイクル
 
@@ -826,7 +876,7 @@ hermes skills update react --force   # Overwrite a skill you've edited locally
 
 これは、保存されたソース識別子と現在の上流バンドルのコンテンツハッシュを使って、差異を検出します。
 
-チェックでは、欠けている、またはディレクトリでないインストール（`orphaned`）と、安全でない、または解決できない記録済みのパス（`invalid_install`）に対するネットワークリクエストはスキップされます。ディレクトリが欠けているエントリは `hermes skills uninstall <name>` で削除できます。無効なパスについては、再試行する前にアクティブなプロファイルの `skills/.hub/lock.json` を確認して修復する必要があります。エントリが自動的に削除されることはありません。
+チェックでは、欠けている、またはディレクトリでないインストール（`orphaned`）と、安全でない、または解決できない記録済みのパス（`invalid_install`）に対するネットワークリクエストはスキップされます。ディレクトリが欠けているエントリは `hermes skills uninstall <name>` で削除できます。無効なパスについては、再試行する前にアクティブなエージェントの `skills/.hub/lock.json` を確認して修復する必要があります。エントリが自動的に削除されることはありません。
 
 有効なインストールは、引き続きソースアダプターの既存の同期フェッチとトランスポートのタイムアウトを使用します。更新チェックには厳密な合計期限はありません: 既存のインストールのソースが到達不能または遅い場合、後続のエントリが遅れる可能性があります。
 
@@ -962,31 +1012,51 @@ Hermesは、リポジトリ内の `skills/` に同梱スキルのセットを同
 
 この保護は優れていますが、1つの鋭い落とし穴があります。同梱スキルを編集した後で、変更を放棄して `~/.hermes/hermes-agent/skills/` からコピー&ペーストするだけで同梱バージョンに戻したい場合、マニフェストには最後に同期が成功したときの*古い*起点ハッシュが依然として保持されています。あなたの新しくコピー&ペーストした内容（現在の同梱ハッシュ）はその古い起点ハッシュと一致しないため、同期はそれをユーザー変更済みとしてフラグ付けし続けます。
 
+リセットする前に `hermes skills diff <name>` を実行すると、あなたのコピーと現在の同梱バージョンとのunified diffが出力されるため、何が失われるかを正確に確認できます。
+
 `hermes skills reset` がその抜け道です:
 
 ```bash
 # Safe: clears the manifest entry for this skill. Your current copy is preserved,
 # but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
+hermes skills reset himalaya
 
 # Full restore: also deletes your local copy and re-copies the current bundled
 # version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
+hermes skills reset himalaya --restore
 
 # Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya --restore --yes
 ```
 
 同じコマンドが、チャット内でスラッシュコマンドとして機能します:
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills reset himalaya
+/skills reset himalaya --restore
 ```
 
-:::note[プロファイル]
-各プロファイルは、独自の `HERMES_HOME` の下に独自の `.bundled_manifest` を持つため、`hermes -p coder skills reset <name>` はそのプロファイルにのみ影響します。
+:::note[エージェント]
+各エージェントは、独自の `HERMES_HOME` の下に独自の `.bundled_manifest` を持つため、`hermes -p coder skills reset <name>` はそのエージェントにのみ影響します。
 :::
+
+### 公式オプションスキルの修復 [#repairing-official-optional-skills]
+
+公式オプションスキル（`hermes skills install official/...` でインストールしたもの）は、手動でのコピーや古いリリースからのインストールの後などに、hubのメタデータを失うことがあります。その場合、Hermesはそれらを公式ソースからインストールされたものとして記録しなくなります。`hermes skills repair-official` はこれを修正します:
+
+```bash
+# Metadata only: record hub provenance for active copies that exactly match
+# the official source. No skill files change.
+hermes skills repair-official 1password
+hermes skills repair-official all
+
+# Replace missing or changed copies with the official source. Existing copies
+# are moved to ~/.hermes/skills/.restore-backups/ first. Asks for confirmation
+# unless you pass --yes.
+hermes skills repair-official 1password --restore
+```
+
+`--restore` なしの場合、このコマンドはメタデータだけを修復します。`--restore` を付けると、置き換えるコピーをバックアップした後で、スキルのファイルを置き換えます。
 
 ### スラッシュコマンド（チャット内）
 
@@ -994,13 +1064,13 @@ hermes skills reset google-workspace --restore --yes
 
 ```text
 /skills browse
-/skills search react --source skills-sh
+/skills search react
 /skills search https://mintlify.com/docs --source well-known
-/skills inspect skills-sh/vercel-labs/json-render/json-render-react
+/skills inspect openai/skills/skill-creator
 /skills install openai/skills/skill-creator --force
 /skills check
 /skills update
-/skills reset google-workspace
+/skills reset himalaya
 /skills list
 ```
 

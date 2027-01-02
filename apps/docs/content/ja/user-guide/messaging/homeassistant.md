@@ -18,7 +18,7 @@ Hermes Agent は、[プラグインカタログ](../features/plugins.md)の公�
 hermes plugins install homeassistant
 ```
 
-プラグインはプロファイルごとにインストールされます。別のプロファイルで Home Assistant を使うには、そちらにもインストールします。
+プラグインはエージェントごとにインストールされます。別のエージェントで Home Assistant を使うには、そちらにもインストールします。
 
 ```bash
 hermes -p <profile> plugins install homeassistant
@@ -27,7 +27,7 @@ hermes -p <profile> plugins install homeassistant
 プラグインは独自の Python 依存関係（`aiohttp`）を宣言しているため、pip のエクストラをインストールする必要はありません。旧来の `hermes-agent[homeassistant]` エクストラは削除されました。
 
 :::info[Home Assistant を同梱していたリリースからのアップグレード]
-何もする必要はありません。すでに Home Assistant を使っていたすべてのプロファイル — `.env` に `HASS_TOKEN` がある、`config.yaml` で `platforms.homeassistant` が有効（または `token` が指定されている）、あるいは `platform_toolsets` に `homeassistant` ツールセットが記載されている — には、`hermes update` によってカタログからプラグインが自動的にインストールされます（そのインストールを共有するすべてのプロファイルが対象）。このステップを実行できなかった場合、Hermes はそのプロファイルの初回起動時（エージェントまたはゲートウェイの起動時。`security.allow_lazy_installs` に従います）にインストールします。失敗した場合（オフライン、カタログに到達できないなど）、起動時のリトライは最大で1時間に1回です。`hermes update` は常にリトライします。結果はターミナル、Desktop アプリ、チャットで報告されます。これはプロファイルごとに1回だけ行われます: 後でプラグインを削除した場合（`hermes plugins remove homeassistant`）、削除されたままになります。
+何もする必要はありません。すでに Home Assistant を使っていたすべてのエージェント — `.env` に `HASS_TOKEN` がある、`config.yaml` で `platforms.homeassistant` が有効（または `token` が指定されている）、あるいは `platform_toolsets` に `homeassistant` ツールセットが記載されている — には、`hermes update` によってカタログからプラグインが自動的にインストールされます（そのインストールを共有するすべてのエージェントが対象）。このステップを実行できなかった場合、Hermes はそのエージェントの初回実行時（CLI またはゲートウェイの起動時。`security.allow_lazy_installs` に従います）にインストールします。失敗した場合（オフライン、カタログに到達できないなど）、起動時のリトライは最大で1時間に1回です。`hermes update` は常にリトライします。結果はターミナル、Desktop アプリ、チャットで報告されます。これはエージェントごとに1回だけ行われます: 後でプラグインを削除した場合（`hermes plugins remove homeassistant`）、削除されたままになります。
 
 設定は変更なしで引き継がれます: 同じ `HASS_TOKEN` / `HASS_URL` 変数、同じ `homeassistant` プラットフォーム名と `platforms.homeassistant` のキー、同じ `homeassistant` ツールセットとツール名、同じ cron の `deliver: homeassistant:<notify target>` 構文です。違いが1つあります: 他のすべてのプラグインツールと同様に、[Tool Search](../features/tools.md)（`tool_search` / `tool_call`）が有効な場合、`ha_*` ツールは直接一覧に載るのではなく、その背後に置かれます。
 :::
@@ -292,7 +292,7 @@ Agent automatically:
 ## トラブルシューティング
 
 **プラットフォームやツールが見つからない。**
-`hermes plugins list` で、プラグインがアクティブなプロファイルにインストールされ有効になっているか確認してください。
+`hermes plugins list` で、プラグインがアクティブなエージェントにインストールされ有効になっているか確認してください。
 見つからない場合は、`hermes plugins install homeassistant`
 （または `hermes -p <profile> plugins install homeassistant`）を実行してゲートウェイを再起動します。
 `security.allow_lazy_installs` がオフの場合、初回起動時の自動インストールは
@@ -300,7 +300,7 @@ Agent automatically:
 
 **環境変数が読み込まれない。**
 アダプターは、`~/.hermes/.env`（起動時に自動マージ）または
-`config.yaml` から認証情報を読み込みます。ファイルがアクティブな Hermes プロファイルの
+`config.yaml` から認証情報を読み込みます。ファイルがアクティブな Hermes エージェントの
 ホーム配下にあること、URL/トークンの周りに余計な引用符がないことを再確認してください。編集後は
 ゲートウェイを再起動してください — 環境変数の変更はプロセス起動時にのみ適用されます。
 

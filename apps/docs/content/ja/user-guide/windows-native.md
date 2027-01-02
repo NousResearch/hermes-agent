@@ -12,10 +12,10 @@ HermesはWindows 10とWindows 11でネイティブに動作します — WSLな�
 ただインストールしたいだけなら、[ランディングページ](../index.mdx)または[インストールページ](../getting-started/installation#windows-native)のワンライナーだけで十分です。何かに驚いたら、ここに戻ってきてください。
 
 :::tip[代わりにWSLが欲しいですか？]
-`fork` のセマンティクスやLinux式のファイルウォッチャーのためにPOSIX環境を好む場合は、**[Windows（WSL2）ガイド](./windows-wsl-quickstart.md)**を参照してください。両者はきれいに共存します：ネイティブのデータは `%LOCALAPPDATA%\hermes` 配下に、WSLのデータは `~/.hermes` 配下に置かれます。
+`fork` のセマンティクスやLinux式のファイルウォッチャーのためにPOSIX環境を好む場合は、**[Windows（WSL2）ガイド](./windows-wsl-quickstart.md)** を参照してください。両者はきれいに共存します：ネイティブのデータは `%LOCALAPPDATA%\hermes` 配下に、WSLのデータは `~/.hermes` 配下に置かれます。
 :::
 
-## クイックインストール
+## クイックインストール [#quick-install]
 
 **PowerShell**（またはWindows Terminal）を開いて実行します：
 
@@ -50,13 +50,13 @@ iex (irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/script
 
 ### MSIX / App InstallerとMicrosoft Store
 
-同梱のデスクトップはソーススクリプトとは別物です。そのMSIXパッケージには**Windows 11 22H2以降**が必要です。ソーススクリプトがWindows 10をサポートしていても、MSIXパッケージがWindows 10をサポートしているわけではありません。
+同梱のデスクトップはソーススクリプトとは別物です。Microsoft Storeのパッケージとサイドロード用の `.appinstaller` のMSIXバンドル（x64とARM64）は、どちらも**Windows 11 22H2以降（`10.0.22621.0`）** が必要です。ソーススクリプトのWindows 10サポートはMSIXパッケージには及びません。Windows 10、または22H2より前のWindows 11では、上記の[Windowsソースインストーラー（`install.ps1`）](#quick-install)または[WSL2](./windows-wsl-quickstart.md)を使ってください。
 
-ダウンロードした `.appinstaller` ファイルをWindows App Installerで開きます。署名済みのユニバーサルバンドルがインストールされ、更新元が記録されます。パッケージにはPython、Node、サポートされる依存関係、ビルド済みのインターフェースが含まれます。初回起動時にチェックアウトをクローンしたり、ベースランタイムをビルドしたりすることはありません。
+Microsoft Storeからインストールするか、ダウンロードした `.appinstaller` ファイルをWindows App Installerで開きます。署名済みのユニバーサルバンドルがインストールされ、更新元が記録されます。パッケージにはPython、Node、サポートされる依存関係、ビルド済みのインターフェースが含まれます。初回起動時にチェックアウトをクローンしたり、ベースランタイムをビルドしたりすることはありません。
 
 MSIXの実行エイリアスは `hermes`、`hermes-agent`、`hermes-acp` を公開します。別のインストールがエイリアスを隠している場合は、`Get-Command hermes -All` で確認してください。エイリアスはWindowsの設定 → アプリ → アプリの詳細設定 → アプリ実行エイリアスで制御します。
 
-サイドロードの更新には、アプリのUpdateコントロールとWindows App Installerを使います。Hermesは終了処理の前にローカルの記述子をダウンロードし、自動再起動を登録します。`ms-appinstaller:` URLプロトコルは必要ありません。更新チェックの結果が不明であっても、パッケージが最新であることを意味するわけではありません。
+サイドロードの更新には、アプリのUpdateコントロールとWindows App Installerを使います。Hermesは終了処理の前にローカルの記述子をダウンロードし、自動再起動を登録します。`ms-appinstaller:` URLプロトコルは必要ありません。更新チェックの結果が不明であっても、パッケージが最新であることを意味するわけではありません。パッケージのサイズと更新のタイミングについては、[同梱デスクトップの更新](../getting-started/updating.md#bundled-desktop-updates)を参照してください。
 
 Microsoft Store版は、Partner Centerのパッケージ IDとStoreの更新を使用します。サイドロードのフィードは使用しません。どちらの同梱ランタイム内でも、`hermes update` がパッケージファイルに対してGitを実行することはありません。
 
@@ -109,9 +109,8 @@ Windowsのサポートは機能とアーキテクチャによって異なりま�
 
 ### オプションの依存関係の制限
 
-- Matrixのネイティブ暗号化アダプターはLinux専用です。Windowsでは、サポートされているプロキシ経路かLinuxバックエンドを使ってください。
 - ネイティブWindows ARM64では、`google-chat` SDK extraとopenWakeWordエンジンが除外されます。SherpaはネイティブWindows ARM64をサポートしており、そのターゲットでの自動のウェイクワードのデフォルトです。
-- ローカルのFaster-Whisper STTはネイティブWindows ARM64では除外されます。クラウドまたはコマンドベースのSTTプロバイダーを使ってください。Porcupineは引き続きウェイクエンジンの代替手段です。
+- ローカルの音声認識（TinyASR）はWindows ARM64でネイティブに動作します。オプションのWhisperモデルのうち、そこで利用できるのは `base` だけです。Porcupineは引き続きウェイクエンジンの代替手段です。
 
 `pyproject.toml` のプラットフォームマーカーが、パッケージ化される依存関係のセットを定義します。ゲートウェイや音声機能に関する一般的な記述が、それらのマーカーより優先されることはありません。
 
@@ -139,6 +138,16 @@ WindowsでのPythonのデフォルトstdioは、コンソールのアクティ�
 冪等です。非Windowsでは何もしません。
 
 **オプトアウト:** 環境内の `HERMES_DISABLE_WINDOWS_UTF8=1` は、従来のcp1252 stdioパスにフォールバックします。エンコーディングのバグを二分探索するのに便利ですが、通常運用では正しい設定であることはまずありません。
+
+## プログラム名だけを指定した場合に現在のフォルダーを暗黙的に検索しない [#no-implicit-current-folder-search-for-bare-program-names]
+
+Windowsは、プログラム名だけの指定（`git`、`rg`、`node`、`powershell`）を、**`PATH` より先に親プロセスのカレントディレクトリ**で探します — `CreateProcess` と `cmd.exe` のどちらもそうです。Hermesの作業ディレクトリは作業対象のリポジトリなので、そのリポジトリのルートにコミットされた `git.exe` が、次の `git status` であなたの権限で実行されてしまいます。
+
+Hermesのエントリーポイント（CLI、ゲートウェイ、TUI、デスクトップのバックエンド）は最初に `hermes_bootstrap` をインポートし、これがプロセスの環境に `NoDefaultCurrentDirectoryInExePath` を定義します。スタンドアロンの更新チェックも同じ変数を設定します（OSが確認するのは変数が存在するかどうかだけで、値は見ません）。取り除かれるのは**暗黙的な**カレントディレクトリの検索だけです。明示的なパス（`.\tools\foo.exe`）や、自分で `PATH` に追加した相対エントリー（`.`）は引き続き機能します。Python 3.11では、これらのエントリーポイントから起動されたプロセスで、プログラム名だけを実行ファイルとして検索するときに、`shutil.which()` が暗黙のエントリーをスキップします。これは、変数が設定されているときのPython 3.12以降の動作と同じです。スタンドアロンの更新チェックは変数を設定するだけです。
+
+MCPのstdioサーバーを含む子プロセスは、この変数を継承します。bash（Hermesのターミナルツール）は、もともと自身の検索で現在のフォルダーを探さないため、そこでは何も変わりません。npm/npxのライフサイクルスクリプトを含む `cmd.exe` の子プロセス内では、現在のフォルダーがまだ `PATH` にない場合、そこにあるプログラムは `foo` ではなく `.\foo` として呼び出す必要があります。npmが `node_modules\.bin` に置くツールは `PATH` 上にあるため、引き続き機能します。
+
+Hermesが自身の処理のために実行するほとんどのWindowsツール（クリップボード用のPowerShell、`taskkill`、`icacls` など）は、Windowsのシステムフォルダー内のフルパスで起動されるため、`PATH` の別の場所にある同名のプログラムが使われることはありません。ゲートウェイが自身のプロセスの一覧表示やScheduled Taskの管理に使うものなど、一部は引き続き名前で検索されます。
 
 ## エディタ（`Ctrl-X Ctrl-E`、`/edit`）
 
@@ -184,12 +193,15 @@ hermes gateway install
 
 裏で何が起きるか：
 
-1. `schtasks /Create /SC ONLOGON /RL LIMITED /TN Hermes_Gateway` — ログイン時に標準（非昇格）権限で実行されるタスクを登録します。UACプロンプトはありません。
+1. `schtasks /Create /TN Hermes_Gateway /XML <file>` — ログオンをトリガーとするタスクを登録します。そのXMLのプリンシパル（`InteractiveToken`、`LeastPrivilege`）により、ログイン時に標準（非昇格）権限で実行されます。登録時にUACの確認が一度表示されます。
+   管理者承認モードがオンの組み込みのAdministratorアカウントでは、Task Schedulerは引き続きタスクに完全な管理者トークンを渡します。UACで承認した（または管理者のプロンプトから実行した）インストールや `hermes gateway start` で起動されたゲートウェイも、それを継承します。デスクトップが通常のトークンで動作しているのに自身が昇格していることを検出したゲートウェイは、デスクトップのトークンで自身を再起動するため、デスクトップアプリと通常のすべてのウィンドウから到達できます。そのアカウントで管理者承認モードがオフの場合は、すべてのウィンドウが昇格しているため、そのまま接続できます。`logs/gateway-exit-diag.log` には、昇格した状態での各起動（`gateway.elevated_start`）と、ゲートウェイの対応が記録されます。
 2. グループポリシーでschtasksがブロックされている場合、小さな `Hermes_Gateway.vbs` ランチャー（`wscript.exe` 経由で非表示で実行）を `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` に書き込むことにフォールバックします。同じ効果で、少し粗削りです。`cmd.exe` のショートカットではなくVBScriptを使うのは、ログオン時に割り当てられたコンソールがcloseイベントを受け取り、ゲートウェイが起動を終える前に殺されてしまうことがあるためです。
    保持されるのは常にどちらか一方だけです。タスクのインストールに成功するとStartupフォルダーのエントリー（従来の `Hermes_Gateway.cmd` を含む）は削除され、タスクがまだ登録されている間はフォールバックはスキップされます。また、両方を持つ古いインストールは `hermes update` / `hermes doctor --fix` で整理されます。両方があるとログオン時にゲートウェイが2回起動されてしまうためです。
 3. ゲートウェイを **`pythonw.exe` 経由でデタッチして**起動します — `python.exe` ではありません。`pythonw.exe` にはコンソールが接続されていないため、兄弟プロセスからの `CTRL_C_EVENT` ブロードキャストに対して免疫があります（同じプロセスグループで何かをCtrl+Cしたときにゲートウェイを殺していた実際の問題でした）。
 
 起動時に使われるフラグ：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`。
+
+ターミナルでは、`hermes gateway install` は2つの質問をします。今すぐゲートウェイを起動するかどうかと、ログイン時に自動的に起動するかどうかで、どちらもデフォルトは「はい」です。事前に回答するには、`--start-now` / `--no-start-now` と `--start-on-login` / `--no-start-on-login` を使うか、`HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` を `1` または `0` に設定します。ターミナルがない場合はデフォルトが適用されます。`--start-on-login --no-start-now` は、今すぐゲートウェイを起動せずにログイン時の起動を登録します。`--no-start-on-login` は何も登録しません。バックグラウンドでゲートウェイを起動するだけです（`--no-start-now` と併用した場合は何もせず、`hermes gateway run` を提案します）。
 
 ### 管理
 
@@ -209,6 +221,49 @@ hermes gateway uninstall   # Removes schtasks entry, Startup shortcut, pid file
 
 サービスはインストールに管理者権限を必要とし、ゲートウェイのライフサイクルをユーザーログインではなくマシンのブートに結びつけます。典型的なHermesユーザーが望むのは：ログイン → ゲートウェイが利用可能、ログアウト → ゲートウェイが消える、です。Scheduled Tasksは昇格なしでまさにこれを実現します。本当にサービスが欲しい場合は、`nssm` や `sc create` を手動で使ってください — しかしおそらく必要ないでしょう。使う場合は、`Hermes*` という名前にするか、そのバイナリパスをHermesのインストール内（`venv\Scripts\hermes.exe`、チェックアウト、または `gateway-service\`）に向けてください。`hermes update` は、Service Control Managerを通じてHermesが所有していると確実に識別できるサービスのみを停止・再起動し、Scheduled Taskから起動されたゲートウェイはPIDで一時停止します（Task Scheduler自体には一切触れません）。
 
+## ダッシュボードバックエンドをゲートウェイに移行する [#moving-a-dashboard-backend-to-the-gateway]
+
+Hermesが `hermes dashboard` や `hermes serve` を自動的に起動するように設定することはありません。そのため、Windowsでサインイン時に実行されるダッシュボードは、あなたが作成したTask SchedulerのタスクまたはStartupフォルダーのエントリーです。これはゲートウェイと並ぶHermesの2つ目のコピーであり、そこで開始したチャットは独自のプロセスで実行されます。代わりに、ゲートウェイのWebappがそのアドレスを提供できます。Windowsでは自動移行を利用できません。プレビューは終了コード6で終了し、何も変更せず、見つかったバックエンド向けの手順を1行に1コマンドずつ出力します。各コマンドは、PowerShellまたはコマンドプロンプトにそのまま入力できます。代わりに終了コード3で終了する場合は、何かが移行をブロックしており、手順は出力されません。示された問題を修正して、もう一度実行してください。
+
+```powershell
+hermes gateway migrate --backends
+```
+
+出力された順序で1つずつ実行してください。`#` で始まる行は実行するものではなく、何をすべきかを示しています。すべての `hermes` コマンドはエージェントを指定する（デフォルトのエージェントでは `hermes -p default ...`）ため、`hermes profile use` で選んだエージェントによって対象が変わることはありません。標準以外のHermesルートでは、すべての `hermes` の行でルートも設定され（`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`）、手順は `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt` で始まります。この手順はPowerShell専用です。デフォルトのエージェントで `hermes dashboard --no-open --host 0.0.0.0 --port 9119` を実行する、`Hermes Dashboard` という名前のTask Schedulerのタスクの場合、手順は次のとおりです：
+
+```powershell
+hermes -p default webapp --build-only
+hermes -p default config set webapp.enabled true
+hermes -p default config set webapp.host 0.0.0.0
+hermes -p default config set webapp.port 9119
+schtasks /End /TN "Hermes Dashboard"
+schtasks /Change /TN "Hermes Dashboard" /DISABLE
+hermes -p default gateway status
+# then by what it prints: 'Gateway is not running' (no service installed) -> hermes -p default gateway install; 'No gateway process detected' -> hermes -p default gateway start; 'Gateway process running' or 'Running manually' -> hermes -p default gateway restart
+# the gateway takes a few seconds to serve the address: if the next line prints 'The gateway is not running', wait 5 seconds and run it again
+hermes -p default webapp --status
+```
+
+Startupフォルダーのショートカットの場合、2つの `schtasks` の行は次の行に置き換えられます（WindowsはStartupフォルダーに残されたファイルを、名前が変更されたものであっても開こうとするため、ショートカットは代わりにHermesホームに移動されます）：
+
+```powershell
+taskkill /PID <pid> /T /F
+# this Startup-folder entry starts the same command; if it is what starts this backend at sign-in, move it out of the Startup folder (Windows tries to open any file left there, even a renamed one):
+mkdir "<home>\backend_migration"
+# (an 'already exists' error from mkdir is fine)
+move "<shortcut>.lnk" "<home>\backend_migration\<shortcut>.lnk"
+# to undo later: move "<home>\backend_migration\<shortcut>.lnk" "<shortcut>.lnk"
+```
+
+出力される手順には、実際のPID、Hermesホーム、ショートカットのフルパスが含まれます。
+
+ゲートウェイの行は、`hermes gateway status` の出力に応じて選んでください。実行中のゲートウェイプロセスが表示される場合（'Gateway process running' または 'Running manually'）は、Scheduled TaskやStartupエントリーが登録されているかどうかにかかわらず、`hermes -p default gateway restart` を実行します。`hermes gateway start` はすでに実行中のゲートウェイを報告するだけで、実行中のゲートウェイは再起動時にしか `webapp.*` を読み込まないため、古いバックエンドが解放したポートを使用することがないからです。ゲートウェイプロセスがない場合に限り、'Gateway is not running'（サービスがインストールされていない）なら `install`、'No gateway process detected'（タスクまたはエントリーが停止している）なら `start` を使います。`hermes webapp --status` でゲートウェイがそのアドレスを提供していることが示されたら、ブラウザで古いアドレス（公開の `https://` アドレスがある場合はそれ）を開いてサインインします。
+
+- サインインは維持されます。`config.yaml` のユーザー名とパスワード（`dashboard.basic_auth`）はWebappにも適用されます。古いバックエンドが自身の環境からサインイン設定を取得していた場合、手順には、Hermesの `.env` ファイルにコピーすべき `HERMES_DASHBOARD_*` 変数の名前が示されます（値が示されることはありません）。
+- 公開アドレスは、コピーした場合にのみ維持されます。Webappは `webapp.public_url` を基にサインインのコールバックを構築し、`HERMES_DASHBOARD_PUBLIC_URL` や `dashboard.public_url` を読むことはありません。古いバックエンドは、次のうち最初に `http://` または `https://` のURLであるものを使っていました（空または不正な値はスキップされます）。Hermesの `.env` ファイルの `HERMES_DASHBOARD_PUBLIC_URL`（環境より優先されます）、タスクまたはショートカットが渡した環境の `HERMES_DASHBOARD_PUBLIC_URL`、`dashboard.public_url`（`hermes -p default config get dashboard.public_url`）の順です。アドレスがあり、`webapp.public_url` が未設定の場合、手順にはそれをコピーするよう示す行が追加されます。ゲートウェイの行の前に、`hermes -p default config edit` で `config.yaml` を開き、`webapp:` の下の `webapp.public_url` をそのアドレスに設定してください。PowerShellは二重引用符の中の `$` を展開するため、手順がコマンドラインにアドレスを含めることはありません。
+- 古いバックエンドでチャットのターンが実行中の場合、コマンドはその数を示します。バックエンドを停止するとターンが中断されるため、先に完了させてください。
+- その後、タスクは再起動をまたいで無効のまま（またはショートカットは退避されたまま）になります。後で同じアドレスで古い `hermes dashboard` を手動で起動すると、ポートが使用中であることが検出され、そのメッセージにゲートウェイが示されます。[移行後にクライアントが気づくこと](./features/web-dashboard.md#after-the-move)を参照してください。
+
 ## データレイアウト
 
 | パス | 内容 |
@@ -223,7 +278,11 @@ hermes gateway uninstall   # Removes schtasks entry, Startup shortcut, pid file
 
 ## ブラウザツール
 
-ブラウザツール（`browser_exec`）はHermesのPython環境の一部です。ローカルでのブラウジングでは、HermesはPMがインストールしたピン留め版のChromiumを起動します（欠けている場合は `hermes pm install chromium`）。別のChromium系のバイナリを使うには `browser.executable_path` を設定してください。クラウドブラウザは `hermes tools` で選択します。自己完結型のMSIXには、ペイロードにブラウザツールが含まれています。
+ブラウザツール（`browser_exec`）はHermesのPython環境の一部で、自己完結型のMSIXには、そのドライバー（`browser-harness`）がペイロードに含まれています。ローカルでのブラウジングでは、HermesはPMが `%LOCALAPPDATA%\hermes\tools` にインストールするピン留め版のChromiumを起動します。ソースインストーラーはこれを事前にダウンロードします。MSIXでは、最初のブラウザ使用時にダウンロードされます（`security.allow_lazy_installs` で制御）。または、`hermes pm install chromium` で事前にインストールできます。このChromiumはアプリの証明書で署名されているため、Smart App Controlで許可されます。
+
+リリースのChromiumバージョンに対応する署名済みのダウンロードがまだない場合、MSIXは代わりに、アプリとともに署名されたChromiumをペイロードに同梱します。MSIXを使わない場合、PMは署名なしのビルドをインストールし、Smart App Controlによってブロックされることがあります。
+
+別のChromium系のバイナリを使うには `browser.executable_path` を設定してください。クラウドブラウザは `hermes tools` で選択します。
 
 Windows ARM64では、ピン留め版のChromiumはx64ビルドで、Windowsのx64エミュレーション上で動作します。これはネイティブARM64のPythonランタイムとは異なります。ブラウザのソースについては[ブラウザ自動化](./features/browser.md)を参照してください。
 
@@ -273,7 +332,7 @@ hermes uninstall
 :::caution[ユーザーデータの削除]
 データを削除する前に、選択した `HERMES_HOME` を使用しているすべてのHermesプロセスを停止し、バックアップを作成してください。
 データ削除モードを選ぶ前に `hermes uninstall --dry-run` を確認してください。
-1つのアプリケーションやプロファイルを修復するために、デフォルトのデータルートを再帰的に削除しないでください。
+1つのアプリケーションやエージェントを修復するために、デフォルトのデータルートを再帰的に削除しないでください。
 カスタムの `HERMES_HOME` は別の場所にある場合があり、パッケージを削除してもそのデータは削除されません。
 :::
 
@@ -301,7 +360,7 @@ LinuxとmacOSでは、POSIXのイディオム `os.kill(pid, 0)` は何もしな�
 ダウンロードした `install.ps1` がUTF-8 BOMを拾いました。`irm | iex` 形式はBOMを自動的に取り除きますが、`[scriptblock]::Create((irm ...))` はそうしません。シンプルな `irm | iex` 形式で再実行するか、スクリプトを手動でダウンロードし、`[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))` 経由でBOMなしで保存してください。
 
 **再起動後にゲートウェイが実行され続けない。**
-`hermes gateway status` を確認してください — schtasksエントリー、Startupフォルダーのショートカット（使われている場合）、ライブのPIDをマージします。schtasksが登録されているのに実行されていない場合、グループポリシーが `ONLOGON` トリガーをブロックしている可能性があります。`schtasks /Query /TN Hermes_Gateway /V /FO LIST`（名前付きプロファイルの場合は `Hermes_Gateway_<profile>`）を実行してタスクの失敗理由を確認してください。Startupフォルダーへのフォールバックが自動的に使われるのは、`schtasks` 自体がタスクの登録に失敗した場合のみです。それを強制する環境変数やフラグはありません。
+`hermes gateway status` を確認してください — schtasksエントリー、Startupフォルダーのショートカット（使われている場合）、ライブのPIDをマージします。schtasksが登録されているのに実行されていない場合、グループポリシーが `ONLOGON` トリガーをブロックしている可能性があります。`schtasks /Query /TN Hermes_Gateway /V /FO LIST`（名前付きエージェントの場合は `Hermes_Gateway_<profile>`）を実行してタスクの失敗理由を確認してください。Startupフォルダーへのフォールバックが自動的に使われるのは、`schtasks` 自体がタスクの登録に失敗した場合のみです。それを強制する環境変数やフラグはありません。
 
 **`$env:EDITOR` を設定した後も `/edit` が何もしない。**
 現在のプロセスにのみ設定しました。シェルを閉じて再度開くか、システムのプロパティ → 環境変数でユーザースコープに設定してください。新しいPowerShellウィンドウで `echo $env:EDITOR` で確認します。

@@ -81,7 +81,11 @@ source ~/.bashrc   # or source ~/.zshrc
 
 ## 2. プロバイダーの選択
 
-最も重要なセットアップ手順です。`hermes model` を使って対話的に選択を進めます:
+新規インストールでは、`hermes` がセットアップを提案し、プロバイダーが設定された状態でセットアップが完了するとチャットを開きます。
+
+Hermes に必要なのは API キーだけです。環境変数または `~/.hermes/.env` にすでにキーがある場合（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`OPENROUTER_API_KEY` など）は、`hermes` を実行するだけです。そのキーが属するプロバイダーと、そのプロバイダーの既定モデルが使われます。それ以外のものにはすべて既定値があります。
+
+プロバイダーやモデルを自分で選ぶには、`hermes model` を使います:
 
 ```bash
 hermes model
@@ -100,11 +104,16 @@ hermes setup --portal
 :::info[セットアップモード]
 OpenClaw、Claude Code、Codex CLI、Cursor から移行してきましたか？ 新規の `hermes setup` がコンピューター上でそれらのいずれかを見つけると、まずセットアップのインポートを提案します（そのために `agent-importers` プラグインをインストールします。[他のエージェントからのインポート](../user-guide/import-from-other-agents.md)を参照）。
 
-新規インストールでは、`hermes setup` は 3 つのモードを提供します:
+新規インストールでは、`hermes setup` は **How do you want to power Hermes?**（Hermes を何で動かしますか？）という 1 つの質問をし、それ以外のすべてには推奨の既定値を設定して、次に進む先を表示します:
 
-- **Quick Setup (Nous Portal)** — OAuth ログインで、管理すべき API キーはありません。モデルと Tool Gateway のツールをセットアップし、[Nous Portal サブスクリプション](../integrations/nous-portal.md)に課金されます。推奨される最短経路です。
-- **Full Setup** — すべてのプロバイダー、ツール、オプションを自分で順に設定します（自分のキーを持ち込みます）。
-- **Blank Slate** — エージェントを動かすのに必要な最低限を除き、すべてが **オフ** で始まります: **プロバイダーとモデル、File Operations ツールセット、Terminal ツールセット**。Web、ブラウザ、コード実行、ビジョン、メモリ、委譲、cron、スキル、プラグイン、MCP サーバーはなく、圧縮、チェックポイント、スマートルーティング、メモリキャプチャもすべて無効です。最小限のベースラインが適用された後、2 つの経路のどちらかを選びます: **すべて無効のまま始める**（最小限のエージェントで今すぐ完了）、または **すべての設定を順に進める**（ツール、スキル、プラグイン、MCP、メッセージングを選んで有効化）。必要なものだけを正確に有効にする、最小限で完全に制御されたエージェントがほしい場合に選んでください。
+- **Use the key you already have**: API キーがすでに設定されている場合に最初に表示されます。使用するプロバイダーとモデルの名前が示され、Enter で承諾します。
+- **Free, start now**: アカウントも API キーも不要です。ターミナルで自分でセットアップに答えた場合に、OS ユーザーごとに 1 回、無料の `nous/welcome` モデルで動作します（コンテナ、CI、スクリプト実行では決して使われません）。利用可能な場合にのみ表示されます。
+- **Sign in to Nous Portal**: OAuth ログインで、300 以上のモデルと [Tool Gateway](../user-guide/features/tool-gateway.mdx) のツールを利用でき、[Nous Portal サブスクリプション](../integrations/nous-portal.md)に課金されます。
+- **Use my own API key or a subscription**: `hermes model` のピッカーです。ChatGPT/Codex と OpenCode Go のサブスクリプションログイン、Claude、OpenRouter、ローカルモデル、その他すべてのプロバイダーが含まれます。
+- **Full Setup**: すべてのプロバイダー、ツール、オプションを自分で順に設定します。
+- **Blank Slate**: エージェントを動かすのに必要な最低限を除き、すべてが **オフ** で始まります: **プロバイダーとモデル、File Operations ツールセット、Terminal ツールセット**。Web、ブラウザ、コード実行、ビジョン、メモリ、委譲、cron、スキル、プラグイン、MCP サーバーはなく、圧縮、チェックポイント、メモリキャプチャもすべて無効です。最小限のベースラインが適用された後、2 つの経路のどちらかを選びます: **すべて無効のまま始める**（最小限のエージェントで今すぐ完了）、または **すべての設定を順に進める**（ツール、スキル、プラグイン、MCP、メッセージングを選んで有効化）。必要なものだけを正確に有効にする、最小限で完全に制御されたエージェントがほしい場合に選んでください。
+
+動作するモデルを取り込んだエージェントインポートの後は、最初の選択肢がそのモデルを維持します。Full Setup より上の選択肢はいずれも、ターミナルバックエンド、メッセージング、サービスの画面をスキップします。これらは後から `hermes setup terminal`、`hermes setup gateway`、`hermes tools` で追加できます。
 
 Blank Slate は明示的な `platform_toolsets.cli` リストと `agent.disabled_toolsets` を書き込むため、選ばなかったものが読み込まれることはありません — `hermes update` の後でもです。後から `hermes tools` で何でも再有効化でき、`hermes skills opt-in --sync` でスキルをシードし、`hermes setup agent` で設定を調整できます。
 :::
@@ -131,7 +140,7 @@ Blank Slate は明示的な `platform_toolsets.cli` リストと `agent.disabled
 | **Hugging Face** | 統合ルーター経由の 20 以上のオープンモデル（Qwen、DeepSeek、Kimi など） | `HF_TOKEN` を設定 |
 | **AWS Bedrock** | ネイティブ Converse API 経由の Claude、Nova、Llama、DeepSeek | IAM ロールまたは `aws configure`（[ガイド](../guides/aws-bedrock.md)） |
 | **Azure Foundry** | Azure AI Foundry ホストのモデル | `AZURE_FOUNDRY_API_KEY` + `AZURE_FOUNDRY_BASE_URL` を設定 |
-| **Google AI Studio** | ダイレクト API 経由の Gemini モデル | `GOOGLE_API_KEY` / `GEMINI_API_KEY` を設定 |
+| **Google（Google AI Ultra プランまたは Gemini API キー）** | Google AI Ultra プランまたは Gemini API キー経由の、Google の Gemini モデル | `hermes model` → `Sign in with Google (AI Ultra)`、または `GOOGLE_API_KEY` / `GEMINI_API_KEY` を設定（[ガイド](../guides/google-gemini.md)） |
 | **xAI** | ダイレクト API 経由の Grok モデル | `XAI_API_KEY` を設定 |
 | **xAI Grok OAuth** | SuperGrok / Premium+ サブスクリプション、API キー不要 | `hermes model` → xAI Grok OAuth |
 | **NovitaAI** | マルチモデル API ゲートウェイ | `NOVITA_API_KEY` を設定 |
@@ -143,7 +152,7 @@ Blank Slate は明示的な `platform_toolsets.cli` リストと `agent.disabled
 | **Tencent TokenPlan** | Anthropic 形式のエンドポイント経由の Tencent Hy モデル | `TOKENPLAN_API_KEY` を設定 |
 | **Ollama Cloud** | マネージドな Ollama ホストのモデル | `OLLAMA_API_KEY` を設定 |
 | **LM Studio** | OpenAI 互換 API を公開するローカルのデスクトップアプリ | `LM_API_KEY` を設定（既定以外なら `LM_BASE_URL` も） |
-| **Qwen OAuth** | Qwen Portal のブラウザ OAuth — API キー不要 | `hermes model` → Qwen OAuth |
+| **Qwen OAuth** | 提供終了（無料枠は 2026-04-15 に終了）。Alibaba Cloud（Token Plan / Coding Plan）または Qwen Cloud を使用してください | 既存の Qwen CLI トークンのみ |
 | **Kilo Code** | KiloCode ホストのモデル | `KILOCODE_API_KEY` を設定 |
 | **OpenCode Zen** | 厳選モデルへの従量課金アクセス | `OPENCODE_ZEN_API_KEY` を設定 |
 | **OpenCode Go** | オープンモデル向けの月額 10 ドルサブスクリプション | `OPENCODE_GO_API_KEY` を設定 |
@@ -222,7 +231,7 @@ hermes --continue    # Resume the most recent session
 hermes -c            # Short form
 ```
 
-これで、たった今行ったセッションに戻れるはずです。戻れない場合は、同じプロファイルにいるか、セッションが実際に保存されたかを確認してください。これは後で複数のセットアップやマシンを扱うときに重要になります。
+これで、たった今行ったセッションに戻れるはずです。戻れない場合は、同じエージェントにいるか、セッションが実際に保存されたかを確認してください。これは後で複数のセットアップやマシンを扱うときに重要になります。
 
 ## 5. 主要機能を試す
 
@@ -287,8 +296,8 @@ Docker サンドボックスでは、**egress 認証情報注入プロキシ**�
 
 `hermes tools` を実行して Voice プロバイダーを設定します。その後 CLI で `/voice on`
 を有効にし、`Ctrl+B` を押して録音します。サポートされている要件が欠けている場合は PM が
-対処します。依存関係の変更には再起動が必要になる場合があります。ローカルの Faster-Whisper
-はすべてのアーキテクチャで利用できるわけではありません。[ボイスモード](../user-guide/features/voice-mode.md)を参照してください。
+対処します。依存関係の変更には再起動が必要になる場合があります。音声は既定で自分のマシン上で
+テキストに変換され、API キーは不要です。[ボイスモード](../user-guide/features/voice-mode.md)を参照してください。
 
 ### スキル
 
@@ -352,7 +361,7 @@ hermes acp
 | Hermes は開くが、空または壊れた応答を返す | プロバイダー認証またはモデル選択が誤っている | `hermes model` を再実行し、プロバイダー、モデル、認証を確認 |
 | カスタムエンドポイントは「動く」が、おかしな出力を返す | ベース URL やモデル名が誤っている、または実際には OpenAI 互換でない | まず別のクライアントでエンドポイントを確認 |
 | ゲートウェイは起動するが、誰もメッセージを送れない | ボットトークン、許可リスト、またはプラットフォーム設定が不完全 | `hermes gateway setup` を再実行し、`hermes gateway status` を確認 |
-| `hermes --continue` が古いセッションを見つけられない | プロファイルを切り替えた、またはセッションが保存されなかった | `hermes sessions list` を確認し、正しいプロファイルにいることを確認 |
+| `hermes --continue` が古いセッションを見つけられない | エージェントを切り替えた、またはセッションが保存されなかった | `hermes sessions list` を確認し、正しいエージェントにいることを確認 |
 | モデルが利用不可、または奇妙なフォールバック動作 | プロバイダールーティングまたはフォールバック設定が積極的すぎる | ベースプロバイダーが安定するまでルーティングをオフのままにする |
 | `hermes doctor` が設定の問題を指摘する | 設定値が欠落している、または古い | 設定を修正し、機能を追加する前にプレーンなチャットを再テスト |
 
@@ -394,4 +403,4 @@ hermes acp
 - **[AI プロバイダー](../integrations/providers.md)** — 完全なプロバイダー一覧とセットアップの詳細
 - **[スキルシステム](../user-guide/features/skills.md)** — 再利用可能なワークフローと知識
 - **[ヒントとベストプラクティス](../guides/tips.md)** — パワーユーザー向けのヒント
-- **[別のマシンへの移行](../reference/faq.md#exporting-hermes-to-another-machine)** — `hermes backup` でセットアップ全体（または[単一のプロファイル](../reference/faq.md#moving-a-single-profile-to-another-machine)）を移行できます。ゼロから作り直す必要はありません
+- **[別のマシンへの移行](../reference/faq.md#exporting-hermes-to-another-machine)** — `hermes backup` でセットアップ全体（または[単一のエージェント](../reference/faq.md#moving-a-single-profile-to-another-machine)）を移行できます。ゼロから作り直す必要はありません

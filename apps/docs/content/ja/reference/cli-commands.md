@@ -25,7 +25,7 @@ hermes [global-options] <command> [subcommand/options]
 | オプション | 説明 |
 |--------|-------------|
 | `--version`, `-V` | バージョンを表示して終了します。 |
-| `--profile <name>`, `-p <name>` | この実行で使用するHermesプロファイルを選択します。`hermes profile use` で設定した固定デフォルトを上書きします。 |
+| `--profile <name>`, `-p <name>` | この実行で使用するHermesエージェントを選択します。`hermes profile use` で設定した固定デフォルトを上書きします。 |
 | `--resume <session>`, `-r <session>` | IDまたはタイトルで以前のセッションを再開します。キーワード `latest` は最新のセッションを再開します（ワークスペース単位で、`-c` と同じ検索方法）。 |
 | `--continue [name]`, `-c [name]` | 最新のセッション、またはタイトルが一致する最新のセッションを再開します。 |
 | `--in <dir>` | 開始または再開の前に `<dir>` に移動します。`--resume latest` / `-c` の検索をそのディレクトリのワークスペースに限定し、セッションをそこに留めます（記録されたcwdの復元をスキップします）。 |
@@ -37,6 +37,8 @@ hermes [global-options] <command> [subcommand/options]
 | `--tui` | クラシックCLIの代わりに[TUI](../user-guide/tui.mdx)を起動します。`HERMES_TUI=1` と同等です。常に `display.interface` より優先されます。 |
 | `--cli` | クラシックなprompt_toolkit REPLを強制します。1回の実行だけ `display.interface: tui` を上書きしたい場合に使用します。 |
 | `--dev` | `--tui` と併用時: プリビルドのバンドルではなく、`tsx` 経由でTypeScriptソースを直接実行します（TUIコントリビューター向け）。 |
+| `--native`, `--tui-native` | `--tui` と併用: 代替スクリーンの代わりに、ターミナルのネイティブなスクロールバックに会話を残します。このモードではマウストラッキングがオフになります。`display.tui_native: true` を設定すると、これがデフォルトになります。 |
+| `--cpu-profile <path>` | このプロセスをcProfileでプロファイリングし、終了時に `<path>`（pstats）と `<path>.txt`（上位の関数）を書き込みます。相対パスはエージェントの `logs/profiles/` の下に置かれます。プロファイリングは、プロセスの実行中ずっとオーバーヘッドを加えます。`--tui` と併用した場合は、エージェントのバックエンドではなくランチャーをプロファイリングします。 |
 
 ### `hermes-agent`（レガシーな単一クエリランナー） [#hermes-agent-legacy-single-query-runner]
 
@@ -57,23 +59,25 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes setup` | 設定の全体または一部を対象とする対話型セットアップウィザード。 |
 | `hermes whatsapp` | WhatsAppブリッジを設定・ペアリングします。 |
 | `hermes whatsapp-cloud` | Meta公式のWhatsApp Business Cloud APIアダプターを設定します（Businessアカウントと公開webhookが必要）。`hermes whatsapp`（Baileysによる個人アカウントブリッジ）とは別物です。 |
-| `hermes slack` | Slackヘルパー（現在: すべてのコマンドをネイティブスラッシュとして含むアプリマニフェストを生成）。 |
+| `hermes slack` | Slackヘルパー（現在: アプリマニフェストを生成。最もよく使われるコマンドがネイティブスラッシュになり、残りは `/hermes <command>` 経由になります）。 |
 | `hermes auth` | 認証情報を管理します — 追加、一覧表示、削除、リセット、ステータス、ログアウト。Codex/Nous/AnthropicのOAuthフローを処理します。 |
 | `hermes login` / `logout` | **非推奨** — 代わりに `hermes auth` を使用してください。 |
 | `hermes send` | 設定済みのメッセージングプラットフォーム（Telegram、Discord、Slack、Signal、SMS、…）にワンショットのメッセージを送信します。シェルスクリプト、cronジョブ、CIフック、監視デーモンから使うのに便利です — エージェントループもLLMも使いません。 |
-| `hermes peer` | 他のマシン上のピアHermesゲートウェイを登録し、そのエージェントの正規のBot ChatにDMを送ります（`hermes peer dm <peer>[/<agent>] "…"`）。マシン間のボット同士のメッセージングを支えるトランスポートです。 |
+| `hermes peer` | 他のマシン上のピアHermesゲートウェイを登録し、そのエージェントの正規のBot ChatにDMを送ります（`hermes peer dm <peer>[/<agent>] "…"`）。マシン間のエージェント同士のメッセージングを支えるトランスポートです。 |
 | `hermes secrets` | `~/.hermes/.env` からではなくプロセス起動時にAPIキーを取得するための、外部シークレットソース（現在はBitwarden Secrets Manager）を管理します。 |
 | `hermes migrate` | 別のエージェントから移行する（`migrate grok-bot`、`migrate claude-code`、…、または引数なしで自動検出）、あるいは廃止されたモデルや非推奨の設定に合わせて `config.yaml` を書き換えます（`migrate xai`）。 |
-| `hermes codex-runtime` | `/codex-runtime` の非対話版: `migrate [--dry-run] [--json]` は、選択したプロファイルについて `~/.codex/config.toml` 内のHermes管理ブロックを再生成します。[Codex app-serverランタイム](../user-guide/features/codex-app-server-runtime.md#running-the-migration-from-a-script)を参照してください。 |
+| `hermes codex-runtime` | `/model --runtime` の非対話版: `migrate [--dry-run] [--json]` は、選択したエージェントについて `~/.codex/config.toml` 内のHermes管理ブロックを再生成します。[Codex app-serverランタイム](../user-guide/features/codex-app-server-runtime.md#running-the-migration-from-a-script)を参照してください。 |
 | `hermes status` | エージェント、認証、プラットフォームのステータスを表示します。 |
 | `hermes usage` | セッションなしで、設定済みアカウントのレート制限ウィンドウ（`/usage` ブロック）を表示します。スクリプト向けには `--json`。 |
 | `hermes cron` | cronスケジューラーを検査・実行します。 |
 | `hermes pause` / `hermes resume` | グローバルな緊急停止: 再開されるまで、新しいcronの発火（組み込みティッカー、managed-cronのwebhook、取りこぼしのキャッチアップ）、kanbanのディスパッチ、ゲートウェイのターンは開始されません。対話型CLI、TUI、Desktopのターンもゲートウェイのターンなので同様に保留され、各画面には理由とともに「Hermes is paused」と「run `hermes resume`」が表示されます。すでに実行中のターンは完了まで続き、進行中の作業が強制終了されることはありません。 |
-| `hermes kanban` | マルチプロファイルのコラボレーションボード（タスク、リンク、ディスパッチャー）。 |
-| `hermes project` | 名前付きの複数フォルダーのワークスペース（プロジェクト）を管理します。デスクトップのセッショングループ化の基準となり、プライマリフォルダーを持つプロジェクトにリンクされたkanbanタスクは、デフォルトで決定論的なworktree + ブランチを使用します。状態はプロファイルごとです。 |
+| `hermes kanban` | マルチエージェントのコラボレーションボード（タスク、リンク、ディスパッチャー）。 |
+| `hermes project` | 名前付きの複数フォルダーのワークスペース（プロジェクト）を管理します。デスクトップのセッショングループ化の基準となり、プライマリフォルダーを持つプロジェクトにリンクされたkanbanタスクは、デフォルトで決定論的なworktree + ブランチを使用します。状態はエージェントごとです。 |
 | `hermes webhook` | イベント駆動の起動向けに、動的なWebhookサブスクリプションを管理します。 |
 | `hermes hooks` | `config.yaml` で宣言されたシェルスクリプトフックを検査、承認、削除します。 |
 | `hermes doctor` | 設定や依存関係の問題を診断します。 |
+| `hermes verify` | プロジェクトのビルド/テスト/起動のレシピを検出し、スモークテストを行います。[`hermes verify`](#hermes-verify)を参照してください。 |
+| `hermes worktree` | 蓄積したgit worktreeとマージ済みブランチを監査し、回収します（`list`, `prune`, `restore`）。 |
 | `hermes security audit` | venv、プラグインの要件、ピン留めされたMCPサーバーを対象とした、オンデマンドのサプライチェーン監査（OSV.dev）。 |
 | `hermes approvals` | 承認プロンプト用ツール — 承認履歴を分析して許可リストの提案を作成します。 |
 | `hermes dump` | サポート/デバッグ向けの、コピーペースト可能なセットアップ要約。 |
@@ -82,6 +86,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes backup` | Hermesのホームディレクトリをzipファイルにバックアップします。 |
 | `hermes checkpoints` | `~/.hermes/checkpoints/`（`/rollback` が使用するシャドウストア）を検査 / プルーニング / クリアします。引数なしで実行するとステータスの概要を表示します。 |
 | `hermes import` | zipファイルからHermesバックアップを復元します。 |
+| `hermes cloud` | Hermes Cloudのエージェントを一覧表示し、このコンピューターのエージェントを、すでにそこにあるエージェントと並べてコピーします（`--replace` では代わりにクラウドエージェント全体を置き換えます）。 |
 | `hermes logs` | エージェント/ゲートウェイ/エラーのログファイルを表示、追跡、フィルタリングします。 |
 | `hermes config` | 設定ファイルを表示、編集、移行、クエリします。 |
 | `hermes skin` | 表示スキンの一覧表示、切り替え、調整を行います。 |
@@ -94,7 +99,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes memory` | 外部メモリプロバイダーを設定します。プラグイン固有のサブコマンド（例: `hermes honcho`）は、そのプロバイダーがアクティブなときに自動的に登録されます。 |
 | `hermes acp` | エディター統合向けにHermesをACPサーバーとして実行します。 |
 | `hermes mcp` | MCPサーバー設定を管理します。HermesをMCPサーバーとして実行する機能は[mcp-serveプラグイン](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server)が提供します。 |
-| `hermes connectors` | ホスト型コネクターのアカウントを一覧表示、接続、リネーム、切断します。 |
+| `hermes connectors` | ホスト型コネクターのアカウントの一覧表示、接続、リネーム、切断、エージェントごとのアプリのオン/オフの切り替え、スクリプトからの読み取り専用のアプリ呼び出しの実行を行います。 |
 | `hermes plugins` | Hermes Agentのプラグインを管理します（インストール、有効化、無効化、削除）。 |
 | `hermes portal` | Nous Portalのステータス、サブスクリプションリンク、Tool Gatewayのルーティング。[Tool Gateway](../user-guide/features/tool-gateway.mdx)を参照してください。 |
 | `hermes tools` | プラットフォームごとに有効なツールを設定します。 |
@@ -102,14 +107,14 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes pets` | CLI、TUI、デスクトップアプリに表示される[petdex](../user-guide/features/pets.md)のアニメーションペットをブラウズ、インストール、選択します。サブコマンド: `list`、`install`、`select`、`show`、`off`、`scale`、`remove`、`doctor`。 |
 | `hermes clipboard image` | このマシンのクリップボード画像をファイルに書き出します（スクリプト向けには `--json`）。デバイスローカルで、ゲートウェイもセッションストアも使いません。 |
 | `hermes sessions` | セッションをブラウズ、エクスポート、プルーニング、リネーム、削除します。 |
-| `hermes insights` | トークン/コスト/アクティビティの分析を表示します。 |
+| `hermes insights` | トークン/アクティビティの分析を表示します。 |
 | `hermes claw` | [`agent-importers`](../user-guide/import-from-other-agents.md) プラグインによるOpenClawの移行（`migrate`、`cleanup`）。`hermes claw migrate` は `hermes import-agent openclaw` と同じです。 |
 | `hermes import-agent` | OpenClaw、Claude Code、Codex CLI、Cursorのセットアップをインポートします（[`agent-importers`](../user-guide/import-from-other-agents.md) プラグインによる）。 |
-| `hermes dashboard` | 設定、APIキー、セッションを管理するためのWebダッシュボードを起動します。 |
-| `hermes serve` | Hermesバックエンドサーバーを起動します（ヘッドレス。デスクトップアプリとリモートバックエンドを支えます）。 |
+| `hermes dashboard` | 設定、APIキー、セッションを管理するためのWebダッシュボードを起動します。非推奨: ゲートウェイのWebappとHermes Desktopに置き換えられます。 |
+| `hermes serve` | Hermesバックエンドサーバーを起動します（ヘッドレス。デスクトップアプリとリモートバックエンドを支えます）。チャットをホストする手段としては非推奨です: サポートされるバックエンドはゲートウェイです。 |
 | `hermes webapp` | ゲートウェイが配信するDesktopワークスペースをブラウザで開きます。 |
 | `hermes desktop`（エイリアス `gui`） | ネイティブのElectronデスクトップアプリをビルドして起動します。 |
-| `hermes profile` | プロファイルを管理します — 複数の分離されたHermesインスタンス。 |
+| `hermes profile` | エージェントを管理します — 複数の分離されたHermesインスタンス。 |
 | `hermes completion` | シェル補完スクリプトを出力します（bash/zsh/fish）。 |
 | `hermes --version` | バージョン情報を表示します。 |
 | `hermes update` | 最新の安定版リリース（または選択したチャンネル）に更新し、依存関係を再インストールします。`--check` はインストールせずにプレビューします。`--backup` はpull前の `HERMES_HOME` スナップショットを取得します。 |
@@ -126,7 +131,7 @@ hermes chat [options]
 | オプション | 説明 |
 |--------|-------------|
 | `-q`, `--query "..."` | プロンプトでセッションを開始します。実際のTTY上では、プロンプトは通常の対話型セッションの最初のターンとして**そのまま**送信され（スラッシュコマンドや `!` シェルエスケープとして解釈されることはありません）、セッションは開いたままになります — OSのランチャーやデスクトップ統合に最適です。`--oneshot`、`-Q`、または非TTYのstdioでは、回答して終了します。 |
-| `--query-file PATH` | ファイルからクエリを読み取ります（`-` = stdin）。シェルによる解釈は一切行われないため、引用符、`$(...)`、バッククォートはそのまま届きます — プログラムから渡すメッセージや信頼できないメッセージ本文に使用してください（Bot ModeのチームメイトDMはこれを使用します）。`-q` とは同時に指定できません。 |
+| `--query-file PATH` | ファイルからクエリを読み取ります（`-` = stdin）。シェルによる解釈は一切行われないため、引用符、`$(...)`、バッククォートはそのまま届きます — プログラムから渡すメッセージや信頼できないメッセージ本文に使用してください（Agentsビューのエージェント同士のDMはこれを使用します）。`-q` とは同時に指定できません。 |
 | `--oneshot` | `-q`/`--query-file` と併用時: 対話型セッションを開始する代わりに、クエリに回答して終了します（0.21以前の単一クエリの動作）。非TTYのstdioおよび `-Q` では暗黙的に有効になります。 |
 | `-m`, `--model <model>` | この実行のモデルを上書きします。 |
 | `-t`, `--toolsets <csv>` | カンマ区切りのツールセットを有効にします。 |
@@ -141,10 +146,10 @@ hermes chat [options]
 | `--checkpoints` | 破壊的なファイル変更の前にファイルシステムのチェックポイントを有効にします。 |
 | `--yolo` | 承認プロンプトをスキップします。 |
 | `--pass-session-id` | システムプロンプトにセッションIDを渡します。 |
-| `--ignore-user-config` | `~/.hermes/config.yaml` を無視し、組み込みのデフォルトを使用します。`.env` の認証情報は引き続き読み込まれます。分離されたCI実行、再現可能なバグレポート、サードパーティ統合に便利です。 |
+| `--ignore-user-config` | `~/.hermes/config.yaml` を無視し、組み込みのデフォルトを使用します。`.env` の認証情報は引き続き読み込まれます。実行できるのは設定を変更しないコマンド（チャット、`acp`、`config get`/`show`/`check`、`status`、`--fix` や `--ack` を付けない `doctor`、`gateway run`/`status`、`logs`、`sessions list`/`browse`/`export` など）だけです。`dashboard` を含む残りのコマンドと、それらの中で試みられた設定変更は、エラーで停止します。`gateway run` は引き続き、メッセージングプラットフォームと `gateway:` の設定をconfig.yamlから読み取ります。設定のマイグレーションは通常の起動まで保留されます。分離されたCI実行、再現可能なバグレポート、サードパーティ統合に便利です。 |
 | `--ignore-rules` | `AGENTS.md`、`SOUL.md`、`.cursorrules`、永続メモリ、プリロードされたスキルの自動注入をスキップします。完全に分離された実行には `--ignore-user-config` と組み合わせてください。 |
-| `--safe-mode` | トラブルシューティングモード: ユーザー設定、ルール/メモリの注入、プラグイン、シェルフック、MCPサーバーといった、すべてのカスタマイズを無効にします（`--ignore-user-config` と `--ignore-rules` を含意）。ゲートウェイはコードのデフォルトと明示的に指定したオプションをセッションに固定し、プロファイルを一切読まない分離されたワーカープロセスでターンを実行するため、壊れた `config.yaml` に妨げられることはありません。明示的な `--model` が必要です（継承するプロファイルのデフォルトがないため）。完全に明示的なエンドポイントを使うには `--provider custom --base-url <url> --api-key <key>` と組み合わせてください。 |
-| `--base-url <url>` / `--api-key <key>` | `--provider custom` 向けの、明示的なOpenAI互換エンドポイントと起動時のみのキー。キーはこのセッションの間、実行中のゲートウェイのメモリに保持され、ディスクに書き込まれることはありません。 |
+| `--safe-mode` | トラブルシューティングモード: ユーザー設定、ルール/メモリの注入、ユーザーおよびサードパーティのプラグイン、シェルフック、MCPサーバーといった、ユーザーによるカスタマイズを無効にします（`--ignore-user-config` と `--ignore-rules` を含意）。バンドルされたプロバイダープロファイルは引き続き動作するため、そのリクエストルールは適用されます。壊れたバンドルプロバイダーをセーフモードで切り分けることはできません。ゲートウェイはコードのデフォルトと明示的に指定したオプションをセッションに固定し、エージェントの設定を一切読まない分離されたワーカープロセスでターンを実行するため、壊れた `config.yaml` に妨げられることはありません。明示的な `--model` が必要です（継承するエージェントのデフォルトがないため）。完全に明示的なエンドポイントを使うには `--provider custom --base-url <url> --api-key <key>` と組み合わせてください。 |
+| `--base-url <url>` / `--api-key <key>` | `--provider custom` 向けの、明示的なOpenAI互換エンドポイントと起動時のみのキー。キーはこのセッションの間、実行中のゲートウェイのメモリに保持され、ディスクに書き込まれることはありません。`--base-url` だけを指定した場合、キーはアドレスによって選ばれます: `providers:` のエントリーのエンドポイントにはそのエントリーのキーが、デフォルトのプロバイダーが現在使用しているスキーム、ホスト、ポート上のアドレスにはその保存済みキーが使われ、それ以外のアドレスには保存済みのキーもサインイントークンも送られません。そうしたアドレスに送るには、`--api-key` を追加するか、プロバイダーを指定してください。例えばプロキシの場合: `--provider openrouter --base-url https://proxy.example.com/v1`。そのプロバイダーに複数のキーを保存している場合は、そのアドレス用に入力したキーが最初に使われます。その場合でも、2つのサインインは本来のアドレスにとどまります: xAIのサインインはxAI自身のアドレスでのみ機能し、ChatGPTのサインインが他の既知のプロバイダーのアドレスに送られることはありません。`--provider` で指定したMiniMaxまたはxAIのサインインは、入力された `--api-key` を受け付けません: チャットは本来のアドレスでサインインを使い続けます。URLで自分のキーを使うには、`--provider` を省略してください。`config.yaml` の `base_url` や環境変数には影響しません。 |
 | `--source <tag>` | フィルタリング用のセッションソースタグ（デフォルト: `cli`。ワンショット実行のデフォルトは `oneshot` で、ピッカーには表示されません）。ユーザーのセッション一覧に表示すべきでないサードパーティ統合には `tool` を使用します。明示的な `--source` は、TUIやDesktopのセッション内から起動したワンショット実行であっても、常に指定どおりに保存されます。 |
 | `--max-turns <N>` | 会話の1ターンあたりのツール呼び出し反復回数の上限（デフォルト: 無制限、または設定の `agent.max_turns`）。 |
 
@@ -181,8 +186,8 @@ hermes chat -q "Summarize this repository" --format stream-json
 |---|---|
 | `system` | `subtype: "init"`, `model`, `session_id` |
 | `text` | `text` — ストリーミングされるアシスタントのテキスト差分 |
-| `tool_use` | `name`。ツールの引数が利用可能な場合は `input` |
-| `tool_result` | `name`, `output`（5000文字で切り詰め）, `duration_ms`, `is_error` |
+| `tool_use` | `name`。ツールの引数が利用可能な場合は `input`。ランタイムが提供する場合は `tool_call_id` |
+| `tool_result` | `name`, `output`（5000文字で切り詰め）, `duration_ms`, `is_error`。ランタイムが提供する場合は `tool_call_id`（このIDで対応する `tool_use` と組み合わせてください。同じツールの並列呼び出しが完了する順序は決まっていません） |
 | `result` | `session_id`, `exit_code`, `text`, `tokens`（`input`, `output`, `total`, `cache_read`, `cache_write`）, `duration_ms`。ターンが失敗した場合は `error`。実行がゲートウェイのストリームに遅れて再アタッチしたため `text` イベントが途中で止まった場合は `replay_gap: true`（ここでの `text` は依然として返信全体です） |
 
 会話が始まると、最後のレコードは常に `result` になります — Ctrl-Cで中断された場合の
@@ -235,6 +240,10 @@ HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 ```
 
 同じエージェント、同じツール、同じスキルで、対話的 / 装飾的なレイヤーをすべて取り除くだけです。トランスクリプトにツール出力も必要な場合は、代わりに `hermes chat --oneshot -q` を使用してください。`-z` は明示的に「最終的な答えだけが欲しい」場合のためのものです。
+
+実行中は誰も承認プロンプトに答えられないため、`-z` はフラグ付けされたコマンドを確認なしで承認します。Hermesのターンが
+（例えばターミナルツールから）開始した `-z` は、代わりに `approvals.single_query_mode` に従い、デフォルトではそれらを
+ブロックします。[セキュリティ](../user-guide/security.md#remote-repository-writes-with-nobody-present)を参照してください。
 
 終了コード: `0` ターンが完了した。`2` 失敗した、または途中で停止した（`partial`、
 反復回数の上限、`completed: false`） — 説明が出力された場合でも同様です。
@@ -315,28 +324,30 @@ hermes gateway <subcommand>
 
 | サブコマンド | 説明 |
 |------------|-------------|
-| `run` | ゲートウェイをフォアグラウンドで実行します。WSL、Docker、Termuxに推奨です。 |
+| `run` | ゲートウェイをフォアグラウンドで実行します。WSL、Docker、Termuxに推奨です。`--listen HOST:PORT` は、この実行に限ってゲートウェイのHTTP/WebSocketリスナーのバインド先を指定し（例: `--listen 127.0.0.1:9119`）、`config.yaml` を変更せずに `webapp.host`/`webapp.port` を上書きします。 |
 | `ensure` | サービスをインストールしたり既存のオーナーを置き換えたりせずに、ローカルのセッションランタイムを検出または要求します。JSONを出力します。下記を参照してください。 |
-| `attach` | ローカルクライアントに、このプロファイルのゲートウェイのWebSocket URLと使い捨てのセッションチケットを1つ渡します。JSONを出力します。下記を参照してください。 |
+| `attach` | ローカルクライアントに、このエージェントのゲートウェイのWebSocket URLと使い捨てのセッションチケットを1つ渡します。JSONを出力します。下記を参照してください。 |
+| `tickets` | SSH経由でゲートウェイに接続するクライアント向けに、使い捨てのHTTPチケットとWebSocketチケットを発行します。JSONを出力します。下記を参照してください。 |
 | `start` | インストール済みのsystemd/launchdバックグラウンドサービスを開始します。 |
 | `stop` | サービス（またはフォアグラウンドプロセス）を停止します。 |
-| `restart` | サービスを再起動します。 |
+| `restart` | サービスを再起動します。`--listener-only` を付けると、LinuxのWebapp接続アクセプターのみを置き換えます（`webapp.isolate_listener: true`）。利用できない場合、コマンドはサービスを再起動せずに失敗します。 |
 | `status` | サービスのステータスを表示します。 |
-| `list` | **すべてのプロファイル**と、各プロファイルのゲートウェイが現在実行中かどうか（可能な場合はPID付き）を一覧表示します。複数のプロファイルを並行して実行していて、1つの概要で確認したい場合に便利です。 |
+| `list` | **すべてのエージェント**と、各エージェントのゲートウェイが現在実行中かどうか（可能な場合はPID付き）を一覧表示します。複数のエージェントを並行して実行していて、1つの概要で確認したい場合に便利です。 |
 | `install` | systemd（Linux）またはlaunchd（macOS）のバックグラウンドサービスとしてインストールします。 |
 | `uninstall` | インストール済みのサービスを削除します。 |
 | `setup` | 対話型のメッセージングプラットフォームセットアップ。 |
-| `migrate` | プロファイルごとのスタンドアロンゲートウェイを、1つのホストゲートウェイに統合します（`--multiplex`、唯一のモード — 実際の境界によって妨げられない限り、`hermes update` が自動的に実行します）。再実行すると、移行が途中で止まったホストを収束させます。ディスク上のマニフェストは再開用の記録であり、ロールバックではありません（`--standalone` はありません）。プリフライト（重複したボットトークン、`/p/<profile>/` のイングレスを持たない二次的なポートバインダー）を実行し、ブロックされた場合は何も変更しません。フラグ: `--dry-run`、`-y`/`--yes`。`--backends [--json]` は代わりに、serve/dashboardのバックグラウンドサービスとその所有関係を報告し、サービス、ユニット、plist、台帳は一切変更しません（通常の起動時の記録処理は引き続き実行されます。[ダッシュボードのバックグラウンドサービスの報告](../user-guide/features/web-dashboard.md#reporting-dashboard-background-services)を参照してください）。[プロファイルごとのゲートウェイからの移行](../user-guide/multi-profile-gateways.md#migrating-from-per-profile-gateways)を参照してください。 |
-| `migrate-legacy` | リネーム前のインストールから残っているレガシーな `hermes.service` ユニットを削除します。プロファイルのユニット（`hermes-gateway-<profile>.service`）や無関係なサービスには決して触れません。フラグ: `--dry-run`、`-y`/`--yes`。 |
+| `migrate` | `hermes gateway migrate --backends` を実行すると、`hermes serve` または `hermes dashboard` からゲートウェイへの移行をプレビューでき、続いて `hermes gateway migrate --backends --apply` で[移行を実行](../user-guide/features/web-dashboard.md#moving-a-dashboard-backend-to-the-gateway)します。Webappはバックエンドの既存のアドレス（通常は `:9119`。Webappがすでに `:9120` で動作している場合も同様）を引き継ぎ、Nous OAuthのサインインを自動的に維持します。新規インストールのデフォルトは `:9120` です。`--backends` と併用して、`--status` で直近または現在の実行を確認し、`--restore` で完了した移行を元に戻せます。`--dry-run` は変更を行わず、`-y`/`--yes` は確認をスキップします。エージェントごとに1つのゲートウェイを持つ古いインストールについては、[エージェントごとのゲートウェイからの移行](../user-guide/multi-profile-gateways.md#migrating-from-per-profile-gateways)を参照してください。 |
+| `migrate-legacy` | リネーム前のインストールから残っているレガシーな `hermes.service` ユニットを削除します。エージェントのユニット（`hermes-gateway-<profile>.service`）や無関係なサービスには決して触れません。フラグ: `--dry-run`、`-y`/`--yes`。 |
 | `enroll` | 実験的: このゲートウェイをリレーコネクターに登録し、コネクターを使うプラットフォーム向けのリレー認証情報を保存します。[Hermes Relay](../user-guide/messaging/relay.md)を参照してください。 |
 
 オプション:
 
 | オプション | 説明 |
 |--------|-------------|
-| `--all` | `start` / `restart` / `stop` で: アクティブな `HERMES_HOME` だけでなく、**すべてのプロファイルの**ゲートウェイに対して動作します。複数のプロファイルを並行して実行していて、`hermes update` 後にそれらすべてを再起動したい場合に便利です。 |
+| `--all` | `start` / `restart` / `stop` で: アクティブな `HERMES_HOME` だけでなく、**すべてのエージェントの**ゲートウェイに対して動作します。複数のエージェントを並行して実行していて、`hermes update` 後にそれらすべてを再起動したい場合に便利です。 |
 | `-y`, `--yes` | `stop` / `restart` で: ゲートウェイがチャットのターン、cronジョブ、バックグラウンドの委任を実行中の場合、コマンドはそれらを一覧表示し、中断する前に `y/N` で確認します。`--yes` はこの確認をスキップします。確認できるターミナルがない場合（スクリプト、cron）、`--yes` が渡されない限り拒否します。`--interrupt` はエイリアスです。 |
 | `--detach` | `restart` で: ゲートウェイサービスがインストールされていない場合、置き換えのゲートウェイを現在のターミナルではなくバックグラウンドで起動します（`hermes gateway ensure` が起動するのと同じ方法）。デスクトップアプリとアップデーターのリカバリー再起動はこれを渡すため、短命な再起動呼び出しがゲートウェイそのものになることはありません。サービス、スーパーバイザー、Windowsタスクの再起動は変わりません。 |
+| `--when-idle` | `restart` で: ゲートウェイがチャットのターン、cronジョブ、バックグラウンドの委譲を実行中の場合、それらを最後まで実行させます。ゲートウェイは、確認を求めたり拒否したりする代わりに稼働を続け、最初にアイドルになった時点で再起動します。アイドル状態のゲートウェイはすぐに再起動します。デスクトップアプリは、更新後に古いゲートウェイが動き続けている場合にこれを渡します。Windowsの場合、または実行中のゲートウェイがv0.23.2より古い場合、ビジー状態のゲートウェイは引き続き拒否します。 |
 | `--no-supervise` | `run` で: s6-overlayのDockerイメージ内で自動監視をオプトアウトし、s6以前のフォアグラウンドのセマンティクスを使用します — ゲートウェイはコンテナのメインプロセスとして実行され、自動再起動はありません。s6イメージ以外では何もしません。`HERMES_GATEWAY_NO_SUPERVISE=1` を設定するのと同等です。 |
 | `--external-supervisor` | `run` で: ラッパーが提供するプロセスマネージャーがフォアグラウンドのゲートウェイを管理していることを宣言します。`sudo`、`env -i`、その他のラッパーがlaunchd/systemdのネイティブな環境マーカーを取り除いてしまう場合に使用します。チャット内での再起動と更新は、切り離された置き換えを生成する代わりに、そのマネージャーに戻るように終了します。 |
 
@@ -349,7 +360,7 @@ hermes gateway <subcommand>
 launchdでは、失敗した終了の後に再起動するよう `KeepAlive` を設定してください。
 そのポリシーがない場合、要求された再起動によってゲートウェイは停止したままになります。
 
-`hermes gateway enroll` は `--token`、`--connector-url`、`--gateway-id`、`--wake-url` を受け付けます。登録トークンをコネクターと交換し、得られた `GATEWAY_RELAY_ID`、`GATEWAY_RELAY_SECRET`、`GATEWAY_RELAY_DELIVERY_KEY`、オプションの `GATEWAY_RELAY_URL`、および（`--wake-url` が指定された場合）`GATEWAY_RELAY_WAKE_URL` の値を、アクティブなプロファイルの `.env` に書き込みます。
+`hermes gateway enroll` は `--token`、`--connector-url`、`--gateway-id`、`--wake-url` を受け付けます。登録トークンをコネクターと交換し、得られた `GATEWAY_RELAY_ID`、`GATEWAY_RELAY_SECRET`、`GATEWAY_RELAY_DELIVERY_KEY`、オプションの `GATEWAY_RELAY_URL`、および（`--wake-url` が指定された場合）`GATEWAY_RELAY_WAKE_URL` の値を、アクティブなエージェントの `.env` に書き込みます。
 
 :::tip[WSLユーザー向け]
 `hermes gateway start` の代わりに `hermes gateway run` を使用してください — WSLのsystemdサポートは信頼性に欠けます。永続化のためにtmuxでラップしてください: `tmux new -s hermes 'hermes gateway run'`。詳細は[WSL FAQ](./faq.md#wsl-gateway-keeps-disconnecting-or-hermes-gateway-start-fails)を参照してください。
@@ -357,7 +368,7 @@ launchdでは、失敗した終了の後に再起動するよう `KeepAlive` を
 
 ### ローカルランタイムの検出と起動 [#local-runtime-discovery-and-startup]
 
-`hermes gateway ensure [--json] [--timeout 60]` は、アクティブなプロファイルのセッションランタイムを
+`hermes gateway ensure [--json] [--timeout 60]` は、アクティブなエージェントのセッションランタイムを
 検出または起動し、1つのJSONオブジェクトを出力します（`state`、`reason_code`、および認証済みの検出で
 互換性のある準備完了が報告された場合のみ `endpoint`。チケットや認証情報は決して含みません）。
 既存のオーナーや起動中のオーナーを置き換えるのではなく、その準備を待ち、サービスをインストールすることは
@@ -370,9 +381,9 @@ launchdでは、失敗した終了の後に再起動するよう `KeepAlive` を
 ローカルクライアント（例えばサードパーティのチャットUI）向けのアタッチ手順です。`ensure` のJSONに加えて、
 ゲートウェイがアタッチ可能になると、`url`（`ws://127.0.0.1:<port>/api/ws`）、`protocol`（`hermes-gateway-v1`）、
 `protocols`（接続時に使うWebSocketサブプロトコル）、`ticket` を出力します。チケットは使い捨てで、アクティブな
-プロファイルに紐付けられ、発行から30秒で失効します。チケットは呼び出し元プロセス向けにのみstdoutに出力され、
+エージェントに紐付けられ、発行から30秒で失効します。チケットは呼び出し元プロセス向けにのみstdoutに出力され、
 ログに記録されることはありません。オプションなしの呼び出しはゲートウェイを検出するだけです。`--start` は
-プロファイルを提供するゲートウェイがない場合に起動します。`--recover` はまず検出を行い、準備完了でない場合に
+エージェントを提供するゲートウェイがない場合に起動します。`--recover` はまず検出を行い、準備完了でない場合に
 のみ起動します（または古いHermesのゲートウェイを置き換えます）。`attach` が起動した管理外のゲートウェイ
 （サービス未インストール）は、しばらくアイドル状態が続くと自ら停止します。
 アタッチするゲートウェイがない場合、
@@ -380,6 +391,16 @@ JSONには `message`（`gateway <state>: <reason>` の行。対処法がある�
 stderrに出力され、終了コードはその判定に対する `ensure` のものになります。Ink TUIも同じコードを通じて
 アタッチします。詳細と接続ルール:
 [ゲートウェイ内部: `hermes gateway attach`](../developer-guide/gateway-internals.md#hermes-gateway-attach)。
+
+`hermes gateway tickets (--probe | --serve) [--json]` は、SSH経由でゲートウェイに接続し、転送されたポートを通じて
+そのHTTP APIを呼び出すクライアント向けです。`--probe` は1行のJSON（`protocol`、発行できるチケットの `purposes`、
+`windows_service_session`）を出力し、ゲートウェイには一切触れません。`--serve` は、実行中のゲートウェイのエンドポイントを
+含むhello行を出力した後、stdinの各行 `{"id": ..., "purpose": "native-http"}` に対して、使い捨てのチケットを含む
+1行をstdoutに返します。これは、stdinが閉じられるか、10分間リクエストがなくなるまで続きます。同じゲートウェイが提供する
+別のエージェントについては、行に `"profile": "<name>"` を追加できます。`{"id": ..., "purpose": "interactive"}` では、
+ゲートウェイが提供するすべてのエージェントに到達できるソケット用のWebSocketチケットが得られます。このコマンドがゲートウェイを
+起動することはなく、チケットはstdoutにのみ出力され、ログに記録されることはありません。行プロトコルとクライアントのルール:
+[SSH経由のゲートウェイ: クライアントの契約](../developer-guide/gateway-ssh-clients.md)。
 
 ## `hermes lsp`
 
@@ -420,7 +441,7 @@ hermes setup [model|tts|terminal|gateway|tools|agent] [--non-interactive] [--res
 
 **再訪ユーザー（設定済み）:** 完全な再設定ウィザードに直接入ります — 各プロンプトには現在の値がデフォルトとして表示され、Enterを押すと保持、新しい値を入力すると変更します。メニューはありません。
 
-**別のエージェントから移行する場合:** 初回実行時にOpenClaw、Claude Code、Codex CLI、Cursorのセットアップ（`~/.openclaw`、`~/.claude`、`~/.codex`、`~/.cursor`）が見つかると、まず **「Import your setup from …?」** と尋ねます（デフォルトはyes）。複数見つかった場合は、続いてチェックリストからどれをインポートするかを選びます。セットアップは、まだ導入されていなければカタログから[`agent-importers`](../user-guide/import-from-other-agents.md)プラグインをインストールし、選択ごとにそのインポートを実行します。インポートはプレビューを表示し、何かを変更する前に確認を求めます（以前の組み込みステップと同様に、OpenClawの許可リストに含まれるAPIキーとボットトークンも含まれます）。モデルとそのキーを取り込んだインポートの後のクイックセットアップでは、**「Keep your imported model (…) or switch to Nous Portal?」** と尋ねます（デフォルトはkeepで、Nous Portalへのログインをスキップします）。何も見つからない場合、noと答えた場合、`--non-interactive` の場合、またはダッシュボードから開始されたセットアップの場合: 質問もインストールも行われません。すでに設定済みのインストールでは、代わりに `hermes import-agent` を実行してください。
+**別のエージェントから移行する場合:** 初回実行時にOpenClaw、Claude Code、Codex CLI、Cursorのセットアップ（`~/.openclaw`、`~/.claude`、`~/.codex`、`~/.cursor`）が見つかると、まず **「Import your setup from …?」** と尋ねます（デフォルトはyes）。複数見つかった場合は、続いてチェックリストからどれをインポートするかを選びます。セットアップは、まだ導入されていなければカタログから[`agent-importers`](../user-guide/import-from-other-agents.md)プラグインをインストールし、選択ごとにそのインポートを実行します。インポートはプレビューを表示し、何かを変更する前に確認を求めます（以前の組み込みステップと同様に、OpenClawの許可リストに含まれるAPIキーとボットトークンも含まれます）。モデルとそのキーを取り込んだインポートの後は、**「How do you want to power Hermes?」** の最初の選択肢が **Keep my imported model (…)** になり、これがデフォルトです。何も見つからない場合、noと答えた場合、`--non-interactive` の場合、またはダッシュボードから開始されたセットアップの場合: 質問もインストールも行われません。すでに設定済みのインストールでは、代わりに `hermes import-agent` を実行してください。
 
 完全なウィザードの代わりに、1つのセクションに直接入ります:
 
@@ -475,9 +496,10 @@ hermes slack manifest --long-description-file AGENTS.md --write
 hermes slack manifest --slashes-only  # just the features.slash_commands array
 ```
 
-`COMMAND_REGISTRY`（`/btw`、`/stop`、`/model`、…）のすべてのゲートウェイコマンドを
-ファーストクラスのSlackスラッシュコマンドとして登録するSlackアプリマニフェストを
-生成します — DiscordおよびTelegramとの一貫性に合わせています。出力を
+ゲートウェイコマンド（`/btw`、`/stop`、`/model`、…）をファーストクラスのSlackスラッシュコマンドとして登録する
+Slackアプリマニフェストを生成します。Slackではアプリあたりのスラッシュコマンドが25個に制限されているため、
+マニフェストは `/hermes` と、最もよく使われるコマンドを最大24個宣言します。その他のコマンドはすべて
+`/hermes <command>` として利用できます。出力を
 [https://api.slack.com/apps](https://api.slack.com/apps) → あなたのアプリ →
 **Features → App Manifest → Edit** のSlackアプリ設定に貼り付け、**Save** してください。
 スコープまたはスラッシュコマンドが変更された場合、Slackは再インストールを求めます。
@@ -513,6 +535,7 @@ hermes send --list [platform]
 | `-t`, `--to <TARGET>` | 配信ターゲット。形式: `platform`（ホームチャンネルを使用）、`platform:chat_id`、`platform:chat_id:thread_id`、または `platform:#channel-name`。例: `telegram`、`telegram:-1001234567890`、`discord:#ops`、`slack:C0123ABCD`、`signal:+15551234567`。 |
 | `-f`, `--file <PATH>` | `PATH` からメッセージ本文を読み取ります（テキストファイルのみ — ログ、レポート、Markdown）。stdinからの読み取りを強制するには `-` を渡します。画像やその他のバイナリファイルを送信するには `MEDIA:<path>` を使用してください（下記参照）。 |
 | `-s`, `--subject <LINE>` | メッセージ本文の前に件名/ヘッダー行を付加します。 |
+| `--mention <PHONE_OR_JID>` | WhatsAppのみ: 参加者へのネイティブなメンションを追加します。複数の人に対しては繰り返し指定してください。電話番号のみの場合はJIDに正規化されます。対応する `@<number>` をそれぞれメッセージテキストの先頭近くに入れてください。例: `hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"`。 |
 | `-l`, `--list [platform]` | すべてのプラットフォーム（または指定したプラットフォームのみ）の設定済みターゲットを一覧表示します。 |
 | `-q`, `--quiet` | 成功時のstdout出力を抑制します — スクリプトで便利です（終了コードのみに依存）。 |
 | `--json` | 人間が読める出力の代わりに、生のJSON結果を出力します。 |
@@ -560,14 +583,14 @@ hermes peer stop <peer>[/<agent>] <run_id>
 hermes peer remove <name>
 ```
 
-マシン間のボット同士のDM。別のHermesゲートウェイ（`api_server` プラットフォームを実行している任意のマシン）を
+マシン間のエージェント同士のDM。別のHermesゲートウェイ（`api_server` プラットフォームを実行している任意のマシン）を
 *ピア*として登録し、そのエージェントにメッセージを送ります:
 `hermes peer dm` はピアのAPIサーバー経由でリモートエージェントの正規の **Bot Chat** セッションを解決し、
 そこでエージェントのターンを1回実行して、返信をstdoutに出力します — ローカルの
-`hermes -p <bot> chat --in ~ -c "Bot Chat" …` によるボットメッセージングコマンドの、マシン間版です。
+`hermes -p <bot> chat --in ~ -c "Bot Chat" …` によるエージェントメッセージングコマンドの、マシン間版です。
 
 `<peer>` のみの場合はピアゲートウェイのメインエージェントを対象とします。
-`<peer>/<agent>` はマルチプレックスされたピア上の名前付きプロファイルを対象とします
+`<peer>/<agent>` はマルチプレックスされたピア上の名前付きエージェントを対象とします
 （その `/p/<profile>/` ミラー経由でルーティングされます）。
 
 | サブコマンド | 説明 |
@@ -580,10 +603,10 @@ hermes peer remove <name>
 | `stop <peer>[/<agent>] <run_id>` | 他のターンを対象にすることなく、その非同期のピア実行だけを停止します（`--json` 対応）。 |
 | `remove <name>` | レジストリからピアを削除します（`.env` のキーエントリーはそのまま残ります）。 |
 
-少なくとも1つのピアが登録されている場合、すべての正規のBot Chatに教えられるBot Modeのメッセージングプロトコル
+少なくとも1つのピアが登録されている場合、すべての正規のBot Chatに教えられるAgentsのメッセージングプロトコル
 （`agent.bot_mode_protocol`）には、ピアの一覧と `hermes peer dm` のパターンが自動的に含まれるため、
 エージェントはSOULを編集しなくてもマシンをまたいだチームメイトを発見できます。
-[Bot Mode](../user-guide/bot-mode.md)を参照してください。
+[エージェント](../user-guide/bot-mode.md)を参照してください。
 
 終了コード: 成功時 `0`、配信/ピアの失敗時 `1`、使用法エラー時 `2`。
 
@@ -640,7 +663,7 @@ hermes migrate <type>          # xai, relay
 hermes codex-runtime migrate [--dry-run] [--json]
 ```
 
-`/codex-runtime codex_app_server` がトリガーする `~/.codex/config.toml` の移行を、チャットセッションなしで実行します: Hermesの `mcp_servers`（およびインストール済みのcodexプラグインと `default_permissions` のデフォルト）が、選択したプロファイルの管理ブロックに反映されます（`hermes -p <name> codex-runtime migrate`）。ブロック外のユーザーのテキストはそのまま保持されます。Hermesのサーバーと同じ名前のユーザー所有の `[mcp_servers.<name>]` は保持され、その名前に対するHermesの反映はスキップされます（`preserved_user_servers` として報告されます）。結果はアトミックな書き込みの前にTOMLとして検証されます。レポートにエラーが含まれる場合、終了コードは1です。
+`/model --runtime codex_app_server` がトリガーする `~/.codex/config.toml` の移行を、チャットセッションなしで実行します: Hermesの `mcp_servers`（およびインストール済みのcodexプラグインと `default_permissions` のデフォルト）が、選択したエージェントの管理ブロックに反映されます（`hermes -p <name> codex-runtime migrate`）。ブロック外のユーザーのテキストはそのまま保持されます。Hermesのサーバーと同じ名前のユーザー所有の `[mcp_servers.<name>]` は保持され、その名前に対するHermesの反映はスキップされます（`preserved_user_servers` として報告されます）。結果はアトミックな書き込みの前にTOMLとして検証されます。レポートにエラーが含まれる場合、終了コードは1です。
 
 | フラグ | 説明 |
 |------|-------------|
@@ -653,7 +676,7 @@ hermes codex-runtime migrate [--dry-run] [--json]
 hermes proxy <subcommand>
 ```
 
-OAuth認証済みの上流プロバイダー（例: Nous Portal、xAI）にリクエストを転送する、ローカルのOpenAI互換HTTPサーバーを実行します。外部アプリは任意のBearerトークンでプロキシを指定でき、プロキシは送信時に実際のOAuth認証情報を付与します。完全なガイドは[サブスクリプションプロキシ](../user-guide/features/subscription-proxy.md)を参照してください。
+OAuth認証済みの上流プロバイダー（例: Nous Portal、xAI）にリクエストを転送する、ローカルのOpenAI互換HTTPサーバーを実行します。外部アプリは `~/.hermes/proxy_token` のトークンでプロキシを指定し（`hermes proxy start` もターミナルにこれを表示します）、プロキシは送信時に実際のOAuth認証情報を付与します。完全なガイドは[サブスクリプションプロキシ](../user-guide/features/subscription-proxy.md)を参照してください。
 
 | サブコマンド | 説明 |
 |------------|-------------|
@@ -734,8 +757,13 @@ hermes usage --json                   # one JSON document on stdout
 
 認証情報は、稼働中のエージェントがないセッションでの `/usage` とまったく同じ方法で解決されます（authストア、次に
 認証情報プール）。このコマンドが、チャットで使わない認証情報を追加・更新することはありません。終了コードは
-成功時 `0`。プロバイダーに認証情報が設定されていない、プロバイダーに使用量エンドポイントがない、または取得に
-失敗した場合は、stderrに1行を出力して `1` になります（stdoutは空のままです）。
+成功時 `0`。何も取得できなかった場合は、stderrに1行を出力して `1` になります（stdoutは空のままです）。この行は原因を示します:
+`no credential is configured for it`、`every configured credential is cooling down or disabled`、
+`the provider has no usage endpoint`、または `the fetch failed: <error type>`（HTTPエラーではステータスが付きます。例:
+`HTTPStatusError: HTTP 401 Unauthorized`。接続エラーは単に `ConnectError`）。例外メッセージが出力されることはありません:
+それはトランスポートやプラグインが選んだ自由形式のテキストだからです。失敗した取得は `agent.log` と `errors.log` にも
+記録されます。使用量エンドポイントが保存済みのOAuthログインをHTTP 401で拒否した場合、コマンドは諦める前に、
+同じプールエントリーを1回更新して再試行します。
 
 `--json` のスキーマ（キーは安定しています。新しいキーが追加される場合があります）:
 
@@ -776,7 +804,7 @@ hermes status [--full] [--deep]
 ## `hermes cron`
 
 ```bash
-hermes cron <list|create|edit|pause|resume|run|remove|status|runs|incidents|doctor|tick>
+hermes cron <list|create|edit|pause|resume|run|cancel|remove|status|runs|incidents|notepad|doctor|tick>
 ```
 
 | サブコマンド | 説明 |
@@ -785,10 +813,14 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|runs|incidents|doct
 | `create` / `add` | プロンプトからスケジュール済みジョブを作成し、必要に応じて繰り返しの `--skill` で1つ以上のスキルをアタッチします。`--reasoning-effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>` によるジョブごとの推論レベルの固定をサポートします。 |
 | `edit` | ジョブのスケジュール、プロンプト、名前、配信、繰り返し回数、アタッチされたスキルを更新します。`--clear-skills`、`--add-skill`、`--remove-skill`、および `--reasoning-effort`（空文字列で固定を解除）をサポートします。 |
 | `pause` | ジョブを削除せずに一時停止します。 |
-| `resume` | 一時停止したジョブを再開します。一時停止中に実行時刻を迎えた繰り返しのスロットは実行予定のまま残ります（次のティックで1回のキャッチアップ実行、またはログに記録されたスキップ）。それ以外の場合は、次回の将来の実行が計算されます。 |
-| `run` | 次のスケジューラーのティックでジョブをトリガーします。 |
+| `resume` | 一時停止したジョブを再開します。一時停止中に実行時刻を迎えた繰り返しのスロットは実行予定のまま残ります（次のティックで1回のキャッチアップ実行、またはログに記録されたスキップ）。それ以外の場合は、次回の将来の実行が計算されます。すでに実行されたワンショットジョブを再設定するには、`--at <ISO-8601 time>` または `--run-now` のどちらか1つだけを渡してください。 |
+| `run` | ジョブを今すぐ実行して結果（`Ran now: succeeded` / `failed`）を出力するため、その副作用（メッセージ、スクリプト、配信）はすぐに発生します。ジョブの通常のスケジュールは変わりません。バックグラウンドワーカーにディスパッチされたジョブは、結果の代わりに `Running in background` と報告します。 |
+| `cancel <job_id>` | ジョブの進行中の実行を停止します。スケジュールには影響しません。`--reason` は、キャンセルされた実行にメモを記録します。 |
 | `remove` | スケジュール済みジョブを削除します。 |
 | `status` | cronスケジューラーが実行中かどうかを確認します。 |
+| `runs [job_id]` | 永続的な実行の試行を表示します。オプションで1つのジョブに限定できます。`--limit N`（1〜500）。 |
+| `incidents [list\|ack <id>]` | 永続的なcronの失敗インシデントを一覧表示または確認済みにします。`--state` はライフサイクルの状態でフィルタリングします。 |
+| `notepad <job_id> [list\|get\|set\|delete] [key] [value]` | ジョブの永続的なメモ帳を読み書きします: 実行をまたいで保持され、そのジョブの以降の実行に示されるキー/値のメモです（例えば、カーソルや最後に確認したID）。シークレットは保存しないでください。 |
 | `doctor` | 読み取り専用のフリート健全性チェック: 失敗した実行、失敗した配信、期限切れ/欠落した `next_run_at`、存在しないスクリプトや作業ディレクトリ。問題が見つかった場合は非ゼロで終了します。 |
 | `tick` | 実行予定のジョブを1回実行して終了します。 |
 
@@ -806,7 +838,7 @@ cronの**トリガー**は、`cron.provider` 設定キーによって差し替�
 hermes kanban [--board <slug>] <action> [options]
 ```
 
-マルチプロファイル、マルチプロジェクトのコラボレーションボード。各インストールは多数のボード（プロジェクト、リポジトリ、ドメインごとに1つ）をホストできます。各ボードは独自のSQLite DBとディスパッチャースコープを持つスタンドアロンのキューです。新規インストールは `default` という1つのボードで開始し、そのDBは後方互換性のため `~/.hermes/kanban.db` です。追加のボードは `~/.hermes/kanban/boards/<slug>/kanban.db` に置かれます。ゲートウェイに組み込まれたディスパッチャーは、ティックごとにすべてのボードをスイープします。
+マルチエージェント、マルチプロジェクトのコラボレーションボード。各インストールは多数のボード（プロジェクト、リポジトリ、ドメインごとに1つ）をホストできます。各ボードは独自のSQLite DBとディスパッチャースコープを持つスタンドアロンのキューです。新規インストールは `default` という1つのボードで開始し、そのDBは後方互換性のため `~/.hermes/kanban.db` です。追加のボードは `~/.hermes/kanban/boards/<slug>/kanban.db` に置かれます。ゲートウェイに組み込まれたディスパッチャーは、ティックごとにすべてのボードをスイープします。
 
 **グローバルフラグ（以下のすべてのアクションに適用）:**
 
@@ -814,7 +846,7 @@ hermes kanban [--board <slug>] <action> [options]
 |------|---------|
 | `--board <slug>` | 特定のボードを操作します。デフォルトは現在のボード（`hermes kanban boards switch`、`HERMES_KANBAN_BOARD` 環境変数、または `default` で設定）です。 |
 
-**これは人間 / スクリプト向けの操作面です。** ディスパッチャーによって生成されたエージェントワーカーは、`hermes kanban` をシェル実行する代わりに、専用の `kanban_*` [ツールセット](../user-guide/features/kanban.md#how-workers-interact-with-the-board)（`kanban_show`、`kanban_complete`、`kanban_request_review`、`kanban_request_changes`、`kanban_block`、`kanban_create`、`kanban_link`、`kanban_comment`、`kanban_heartbeat`。オーケストレーターのプロファイルには `kanban_list` と `kanban_unblock` も提供されます）を通じてボードを操作します。ワーカーは環境に `HERMES_KANBAN_BOARD` が固定されているため、物理的に他のボードを見ることができません。
+**これは人間 / スクリプト向けの操作面です。** ディスパッチャーによって生成されたエージェントワーカーは、`hermes kanban` をシェル実行する代わりに、専用の `kanban_*` [ツールセット](../user-guide/features/kanban.md#how-workers-interact-with-the-board)（`kanban_show`、`kanban_complete`、`kanban_request_review`、`kanban_request_changes`、`kanban_block`、`kanban_create`、`kanban_link`、`kanban_comment`、`kanban_heartbeat`。オーケストレーターのエージェントには `kanban_list` と `kanban_unblock` も提供されます）を通じてボードを操作します。ワーカーは環境に `HERMES_KANBAN_BOARD` が固定されているため、物理的に他のボードを見ることができません。
 
 | アクション | 目的 |
 |--------|---------|
@@ -824,8 +856,11 @@ hermes kanban [--board <slug>] <action> [options]
 | `boards switch <slug>` / `boards use` | `<slug>` をアクティブなボードとして永続化します（`~/.hermes/kanban/current` に書き込みます）。 |
 | `boards show` / `boards current` | 現在アクティブなボードの名前、DBパス、タスク数を出力します。 |
 | `boards rename <slug> "<name>"` | ボードの表示名を変更します。スラッグは不変です。 |
+| `boards set-default-workdir` | ボード上のタスクのデフォルトのワークスペースパスを設定します。 |
+| `boards export [<slug>]` | ボードを持ち運び可能な `.tar.gz` にエクスポートします（デフォルトは `./<slug>.tar.gz`。`-o` でパスを設定）。`--no-attachments` は添付ファイルをスキップし、`--include-logs` はタスクごとのワーカーログを追加します。 |
+| `boards import <archive>` | ボードのアーカイブを**新しい**ボードとしてインポートします（既存のボードにマージされることはありません）。`--as <slug>` でリネームし、`--switch` でアクティブにします。 |
 | `boards rm <slug>` | ボードをアーカイブ（デフォルト）またはハード削除します。`--delete` はアーカイブステップをスキップします。アーカイブされたボードは `boards/_archived/<slug>-<ts>/` に移動します。`default` に対しては拒否されます。 |
-| `create "<title>"` | アクティブなボードに新しいタスクを作成します。フラグ: `--body`、`--assignee`、`--parent`（繰り返し可）、`--workspace scratch\|worktree\|dir:<path>`、`--project <id-or-slug>`（プロジェクトにリンク。プロジェクトにプライマリフォルダーがある場合、デフォルトでその配下のworktree + ブランチを使用）、`--tenant`、`--priority`、`--triage`、`--idempotency-key`、`--max-runtime`、`--max-retries`、`--skill`（繰り返し可）。 |
+| `create "<title>"` | アクティブなボードに新しいタスクを作成します。フラグ: `--body` または `--body-file <path>`（最初の投稿をファイルから読み取ります。`-` はstdin。`--body` とは同時に指定できません）、`--assignee`、`--parent`（繰り返し可）、`--workspace scratch\|worktree\|dir:<path>`、`--project <id-or-slug>`（プロジェクトにリンク。プロジェクトにプライマリフォルダーがある場合、デフォルトでその配下のworktree + ブランチを使用）、`--tenant`、`--priority`、`--triage`、`--idempotency-key`、`--max-runtime`、`--max-retries`、`--skill`（繰り返し可）。 |
 | `list` / `ls` | アクティブなボードのタスクを一覧表示します。`--mine`、`--assignee`、`--status`、`--tenant`、`--archived`、`--json` でフィルタリングします。 |
 | `show <id>` | コメントとイベントを含むタスクを表示します。機械可読出力には `--json`。 |
 | `assign <id> <profile>` | 割り当てまたは再割り当てします。割り当て解除には `none` を使用します。タスクの実行中は拒否されます。 |
@@ -839,14 +874,25 @@ hermes kanban [--board <slug>] <action> [options]
 | `request-changes <id> <reason>` | アクティブなレビュー実行に対するレビュアーの判定: レビューの試行を閉じ、タスクを元の実装者に差し戻します。 |
 | `reopen-review <id>...` | レビュー中のタスクを修正のために差し戻します（`review` → ready/todo）。フラグ: `--reason`（コメントとして追加）。 |
 | `schedule <id> "<reason>"` | 時間待ち/フォローアップの作業を `scheduled` に置き、人間によるブロックとして表示されないようにします。 |
-| `unblock <id>` | ブロックされたタスクを元のフェーズ（`review` または `ready`）に戻します。依存関係が未解決の場合は `todo` に戻します。 |
+| `unblock <id>` | ブロックされたタスクを元のフェーズ（`review` または `ready`）に戻します。依存関係が未解決の場合は `todo` に戻します。単独で指定した場合は、[繰り返しのブロック後に保留された](../user-guide/features/kanban.md#bulk-cli-verbs)トリアージカードも解放します。 |
 | `archive <id>` | デフォルトのリストから非表示にします。`gc` がscratchワークスペースを削除します。 |
 | `tail <id>` | タスクのイベントストリームを追跡します。 |
 | `dispatch` | アクティブなボードに対するディスパッチャーの1パス。フラグ: `--dry-run`、`--max N`、`--failure-limit N`、`--json`。 |
 | `context <id>` | ワーカーが見る完全なコンテキスト（タイトル + 本文 + 親の結果 + コメント）を出力します。 |
 | `specify <id>` / `specify --all` | トリアージ列のタスクを、補助LLMを介して具体的な仕様（タイトル + 目標、アプローチ、受け入れ基準を含む本文）に肉付けし、`todo` に昇格させます。フラグ: `--tenant`（`--all` を1つのテナントにスコープ）、`--author`、`--json`。モデルは `config.yaml` の `auxiliary.triage_specifier` で設定します。 |
-| `decompose <id>` / `decompose --all` | トリアージ列のタスクを、説明に基づいて専門プロファイルにルーティングされる子タスクのグラフに展開します。LLMがそのタスクは展開しても利点がないと判断した場合は、specifyと同様の単一タスクの昇格にフォールバックします。フラグは `specify` と同じです。分解モデルは `config.yaml` の `auxiliary.kanban_decomposer` で設定します。`kanban.orchestrator_profile` は、展開後にルート/オーケストレーションのタスクを誰が所有するかだけを制御します。`kanban.auto_decompose: true`（デフォルト）の場合は、ディスパッチャーのティックごとに自動的にも実行されます。[自動と手動のオーケストレーション](../user-guide/features/kanban.md#auto-vs-manual-orchestration)を参照してください。 |
-| `gc` | アーカイブされたタスクのscratchワークスペースを削除します。 |
+| `decompose <id>` / `decompose --all` | トリアージ列のタスクを、説明に基づいて専門エージェントにルーティングされる子タスクのグラフに展開します。LLMがそのタスクは展開しても利点がないと判断した場合は、specifyと同様の単一タスクの昇格にフォールバックします。フラグは `specify` と同じです。分解モデルは `config.yaml` の `auxiliary.kanban_decomposer` で設定します。`kanban.orchestrator_profile` は、展開後にルート/オーケストレーションのタスクを誰が所有するかだけを制御します。`kanban.auto_decompose: true`（デフォルト）の場合は、ディスパッチャーのティックごとに自動的にも実行されます。[自動と手動のオーケストレーション](../user-guide/features/kanban.md#auto-vs-manual-orchestration)を参照してください。 |
+| `gc` | アーカイブされたタスクのワークスペース、古いイベント、古いワーカーログをガベージコレクションします。 |
+| `repair` | `kanban.db` の整合性をチェックします。修復されるのはインデックスの破損だけです: Hermesはデータベースをバックアップし、インデックスを再構築します。それ以外の破損は報告されるだけで、手は加えられません（終了コード1）。スクリプト向けには `--json`。 |
+| `edit <id>` | タスクのフィールド、またはすでに完了したタスクの回復用フィールドを編集します。 |
+| `set-model <id>` | タスクのモデル/プロバイダーのオーバーライドを設定またはクリアします（次回のディスパッチで有効になります）。 |
+| `reclaim <id>` / `reassign <id> <profile>` | アクティブなワーカーのクレームを解放します。または別のエージェントに再割り当てします（オプションで先にクレームを回収）。 |
+| `promote <id>...` | todo/blockedのタスクを手動でreadyに移します（回復用の経路）。 |
+| `attach <id> <file>` / `attachments <id>` / `attach-rm <attachment-id>` | ローカルファイルをタスクに添付、添付ファイルを一覧表示、または削除します。 |
+| `swarm` | スウォームのグラフを作成します: 並列のワーカー、次に検証役、次に統合役。 |
+| `watch` / `stats` / `diagnostics` / `assignees` | タスクイベントのライブストリーム、ステータスごとと担当者ごとの件数、ボード上のアクティブな診断、タスク件数付きの既知のエージェント。 |
+| `runs <id>` / `log <id>` | タスクの試行履歴（実行ごとに1行）、またはそのワーカーログ。 |
+| `heartbeat <id>` | 実行中のタスクに対して、ワーカーの生存イベントを発行します。 |
+| `notify-subscribe <id>` / `notify-list [id]` / `notify-unsubscribe <id>` | タスクの完了時にどのチャットに通知するかを管理します。`--notifier-profile` は、メッセージを配信するゲートウェイを持つエージェントを指定します（デフォルト: アクティブなエージェント）。これはタスクの担当者とは独立しています。`--delivery-mode notify\|notify+wake\|wake` は、受動的なメッセージ、メッセージとそのエージェントの起動、または起動のみのいずれかを選びます。 |
 
 例:
 
@@ -937,7 +983,9 @@ tail -f ~/.hermes/proxy/iron-proxy.log | jq  # daemon + per-request log (line-de
 hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board>
 ```
 
-プロジェクトは、複数のフォルダー / リポジトリにまたがることができる、人間が名前を付けたワークスペースです。デスクトップのセッショングループ化の基準となり、プロジェクトにリンクされたkanbanタスク（`hermes kanban create --project <slug>`、またはkanbanダッシュボードでプロジェクトに紐付けられたボード）は、デフォルトでプロジェクトのプライマリフォルダー配下の決定論的なworktree + ブランチを使用します（プロジェクトにプライマリフォルダーがある場合）。状態はプロファイルごとです。
+プロジェクトは、複数のフォルダー / リポジトリにまたがることができる、人間が名前を付けたワークスペースです。デスクトップのセッショングループ化の基準となり、プロジェクトにリンクされたkanbanタスク（`hermes kanban create --project <slug>`、またはkanbanダッシュボードでプロジェクトに紐付けられたボード）は、デフォルトでプロジェクトのプライマリフォルダー配下の決定論的なworktree + ブランチを使用します（プロジェクトにプライマリフォルダーがある場合）。状態はエージェントごとです。
+
+チャットは、その作業ディレクトリを含むフォルダーを持つプロジェクトに属します。リンクされたgit worktreeは、どこにあっても（`git worktree add ../app-feature` を含む）作成元のクローンの一部とみなされるため、プロジェクトはそれらのチャットの名前を保持し続け、worktreeを削除してもプロジェクトは何も変わりません。worktreeを直接囲むように登録されたフォルダーが優先されます。それ以外の場合は、親がより長いシンボリックリンク経由で登録されていても、メインのチェックアウト内で最も深く一致するフォルダーが選ばれます。`git init --separate-git-dir` の場合は、Gitのメタデータディレクトリではなく、チェックアウト自体（またはその中のフォルダー）を登録してください。プロジェクトの同一性はこのマシンに限られます: 同じリモートの別のクローンは別のフォルダーであり、`add-folder` を通じてのみプロジェクトに加わります。プロジェクトのフォルダーを移動したときは、`hermes project add-folder <project> <new path> --primary` で再リンクしてください。
 
 | サブコマンド | 説明 |
 |------------|-------------|
@@ -987,9 +1035,13 @@ hermes webhook subscribe <name> [options]
 | `--deliver-only` | エージェントをスキップ — レンダリングされた `--prompt` をリテラルなメッセージとして配信します。LLMコストゼロ、サブ秒の配信。`--deliver` が実際のターゲット（`log` ではない）である必要があります。 |
 | `--mirror-to-session` | 配信された各メッセージをターゲットのチャットのセッションにも書き込み、そのチャットで返信したときにコンテキストがあるようにします。デフォルトはoffです。内容を会話内で信頼できるソースに対してのみ有効にしてください。 |
 | `--script` | `~/.hermes/scripts/` 配下のフィルター/変換スクリプト。webhookのペイロードはstdinにJSONとして渡されます。stdoutのJSONがペイロードを置き換え、stdoutが空、`[SILENT]`、または非ゼロの終了コードの場合はwebhookを無視します。[スクリプトによるフィルターと変換](../user-guide/messaging/webhooks.mdx#script-filters-and-transforms)を参照してください。 |
-| `--route-profile` | ルートをマルチプレックスされたプロファイルに紐付けます: その場合ルートには `/p/<profile>/webhooks/<name>` でのみアクセスでき、エージェントはそのプロファイルとして実行されます。既存のプロファイルに対して検証され、更新時に省略した場合は保持されます。グローバルな `-p/--profile` とは異なります。そちらはサブスクリプションファイルを書き込むゲートウェイを選択するものです。[マルチプロファイルゲートウェイ](../user-guide/multi-profile-gateways.md)を参照してください。 |
+| `--route-profile` | ルートをマルチプレックスされたエージェントに紐付けます: その場合ルートには `/p/<profile>/webhooks/<name>` でのみアクセスでき、ターンはそのエージェントとして実行されます。既存のエージェントに対して検証され、更新時に省略した場合は保持されます。グローバルな `-p/--profile` とは異なります。そちらはサブスクリプションファイルを書き込むゲートウェイを選択するものです。[マルチエージェントゲートウェイ](../user-guide/multi-profile-gateways.md)を参照してください。 |
+| `--batch-window` | `--cron-job` と併用: 個別のイベントをキューに入れ、この秒数だけ新しいイベントがなければ、それらすべてに対してジョブを1回実行します。[複数のイベントを1回の実行にまとめる](../user-guide/messaging/webhooks.mdx#queueing-several-events-for-one-run)を参照してください。 |
+| `--batch-max` | `--cron-job` と併用: 待機中のイベントがこの数に達したら、キューに入った実行をすぐに開始します（デフォルト20）。 |
 
-サブスクリプションは `~/.hermes/webhook_subscriptions.json` に永続化され、ゲートウェイを再起動せずにwebhookアダプターによってホットリロードされます。既存の名前で `subscribe` を再実行すると、`--secret` / `--signature` / `--route-profile` を渡さない限り、そのシークレット、署名の固定、プロファイルの紐付けは保持されます。`hermes webhook test` は、ルートの固定が期待する方式で署名します（`generic` と未固定のルートではV2）。
+`hermes webhook pending <name>` は、バッチ化されたcronルートが保持しているイベントの数を（配信IDとともに）表示します。`hermes webhook flush <name>` は、その実行を今すぐ開始します。
+
+サブスクリプションは `~/.hermes/webhook_subscriptions.json` に永続化され、ゲートウェイを再起動せずにwebhookアダプターによってホットリロードされます。既存の名前で `subscribe` を再実行すると、`--secret` / `--signature` / `--route-profile` を渡さない限り、そのシークレット、署名の固定、エージェントの紐付けは保持されます。`hermes webhook test` は、ルートの固定が期待する方式で署名します（`generic` と未固定のルートではV2）。
 
 ## `hermes doctor`
 
@@ -1012,6 +1064,26 @@ hermes doctor [--fix]
 
 **Config Structure** は、1つの引用符付き文字列として保存されたリスト/マッピングの設定（`plugins.enabled: '["a","b"]'`、`model_catalog.excluded_providers: '["openai-api"]'` — 古いバージョンの `config set` が書き込んでいた形式）も検出します: このような文字列はすべての読み取り側で無視されるため、プラグインは黙ってマウントされないままになり、除外も適用されません。検出結果には、キーと、実際のリストを保存する `hermes config set <key> '<literal>'` コマンドが示されます。同じ警告は起動時のバナーにも表示されます。`--fix` はファイルを書き換えません。
 
+## `hermes verify` [#hermes-verify]
+
+```bash
+hermes verify [path] [--detect-only] [--save] [--skip-start] [--phase PHASE] [--port PORT] [--timeout SECONDS] [--ready-timeout SECONDS] [--json]
+```
+
+プロジェクトのビルド、テスト、起動の方法を検出し（または `.hermes/environment.json` に保存されたレシピを読み込み）、検証を実行します: ブートストラップ、ビルド、テスト、バックグラウンドでのアプリの起動、準備完了になるまでのポーリング、そして後片付けです。これらのフェーズはプロジェクト自身のインストール、ビルド、テスト、起動のコマンドを実行するため、まず `hermes verify --detect-only --json` でレシピを確認してください。これは検出されたレシピを出力するだけで、何も実行しません。
+
+| オプション | 説明 |
+|--------|-------------|
+| `path` | プロジェクトのルート（デフォルト: カレントディレクトリ）。 |
+| `--detect-only` | 検出してレシピをJSONとして出力するだけで、何も実行しません。 |
+| `--save` | レシピをプロジェクト内の `.hermes/environment.json` として保存します。レシピを手動で定義または修正するには、このファイルを編集してください。 |
+| `--skip-start` | コマンドのフェーズを実行しますが、アプリの起動と準備完了のポーリングをスキップします。 |
+| `--phase {bootstrap,build,test,start}` | 指定したフェーズのみを実行します。繰り返し可。 |
+| `--port PORT` | 準備完了のポーリングに使うポートを上書きします。 |
+| `--timeout SECONDS` | フェーズごとのタイムアウト（デフォルト600）。 |
+| `--ready-timeout SECONDS` | 準備完了のポーリングのタイムアウト（デフォルト60）。 |
+| `--json` | 機械可読の結果を出力します。 |
+
 ## `hermes dump`
 
 ```bash
@@ -1030,7 +1102,7 @@ Hermesのセットアップ全体を、コンパクトなプレーンテキス�
 |---------|---------|
 | **Header** | Hermesのバージョン、リリース日、gitコミットハッシュ |
 | **Environment** | OS、Pythonバージョン、OpenAI SDKバージョン |
-| **Identity** | アクティブなプロファイル名、HERMES_HOMEパス |
+| **Identity** | アクティブなエージェント名、HERMES_HOMEパス |
 | **Model** | 設定されたデフォルトモデルとプロバイダー |
 | **Terminal** | バックエンドの種類（local、docker、sshなど） |
 | **API keys** | 全22個のプロバイダー/ツールAPIキーの存在チェック |
@@ -1105,9 +1177,9 @@ hermes debug share [options]
 | `--no-redact` | `--nous` で送信される、または `--local` で出力されるログのシークレット秘匿化を無効にします。ログのテキストを一切含まない公開ペーストには影響しません。 |
 | `--yes` | 確認プロンプトをスキップします（stdinがTTYでない場合は必須）。 |
 
-**公開ペースト（デフォルト）。** アップロードされるのは許可リストに基づく要約であり、ログ行やメッセージのテキストは決して含まれません: Hermes、Python、OSのバージョン。インストールの種類。接続済みプラットフォームと設定済みの組み込みツールセットの名前。どの `config.yaml` キーが設定されているか（キー名のみで値は含まず、プロバイダーやMCPサーバーなどユーザーが名前を付けたエントリーは名前ではなく件数のみ）。そして最近のログの末尾から集計した、ロガー、例外クラス、HTTPステータスごとの警告/エラーの件数。ゲートウェイの `/debug upload` コマンドとダッシュボードの **Share debug report** ボタンがアップロードするのも、これと同じ要約です。公開アップロードはpaste.rsに送られ、失敗した場合はdpaste.comにフォールバックします。
+**公開ペースト（デフォルト）。** アップロードされるのは許可リストに基づく要約であり、ログ行やメッセージのテキストは決して含まれません: Hermes、Python、OSのバージョン。インストールの種類。接続済みプラットフォームと設定済みの組み込みツールセットの名前。どの `config.yaml` キーが設定されているか（キー名のみで値は含まず、プロバイダーやMCPサーバーなどユーザーが名前を付けたエントリーは名前ではなく件数のみ）。そして最近のログの末尾から集計した、ロガー、例外クラス、HTTPステータスごとの警告/エラーの件数。ゲートウェイの `/debug upload` コマンドがアップロードするのも、これと同じ要約です。公開アップロードはpaste.rsに送られ、失敗した場合はdpaste.comにフォールバックします。
 
-**非公開バンドル（`--nous`）。** 完全なデバッグレポート、システムダンプ、エージェント、ゲートウェイ、GUI/ダッシュボード、デスクトップのログ（ファイルあたり512 KB）に加えて、存在する場合はアップデートとDesktopアップデートの引き継ぎログが、非公開のNous診断ストレージに送られます。`--no-redact` が設定されていない限りシークレットは秘匿化されますが、ログ内のその他の個人データ（名前、ID、メッセージのテキスト）は秘匿化されません。返されるビューアーのリンクはNousチーム専用で、14日後に自動的に削除されます。`--local` は、何もアップロードせずに同じバンドルを出力します。
+**非公開バンドル（`--nous`）。** 完全なデバッグレポート、システムダンプ、エージェント、ゲートウェイ、GUI/ダッシュボード、デスクトップのログ（ファイルあたり512 KB）に加えて、存在する場合はアップデートとDesktopアップデートの引き継ぎログが、非公開のNous診断ストレージに送られます。`--no-redact` が設定されていない限りシークレットは秘匿化されますが、ログ内のその他の個人データ（名前、ID、メッセージのテキスト）は秘匿化されません。返されるビューアーのリンクはNousチーム専用で、14日後に自動的に削除されます。DesktopとダッシュボードのSystemページにある **Debug share** ボタンは、表示中のプロファイルについて、これと同じバンドルを（常に秘匿化して）送信します。`--local` は、何もアップロードせずに同じバンドルを出力します。
 
 ### 例
 
@@ -1133,10 +1205,13 @@ Hermesの設定、スキル、セッション、データのzipアーカイブ�
 | `-q`, `--quick` | クイックスナップショット: 重要な状態ファイル（config.yaml、state.db、.env、auth、cronジョブ）のみ。完全バックアップよりはるかに高速です。 |
 | `-l`, `--label <name>` | スナップショットのラベル（`--quick` でのみ使用）。 |
 | `-k`, `--keep <N>` | 完全バックアップの後、出力ディレクトリ内の古い `hermes-backup-*.zip` ファイルを、最新のN個を超える分だけ削除します（デフォルト3。`0` ですべて保持）。独自の名前を付けたzipには決して触れません。 |
+| `--routines-paused` | アーカイブ内のすべてのスケジュールジョブを、`hermes cron pause` と同じ方法で一時停止します（最初の再開は、その次回の実行から始まります）。このマシン自身のジョブは実行を続けます。最後に `Routines paused: <count>` と出力します。Hermes Cloudへの転送（Desktopと `hermes cloud transfer`）がこれを渡すため、クラウドエージェントがどのバージョンであっても、このマシンでも実行されているルーチンを実行することはありません。 |
 
 バックアップはSQLiteの `backup()` APIを使用して安全にコピーするため、Hermesの実行中でも正しく動作します（WALモードで安全）。
 
 **終了ステータス:** 選択したすべてのファイルがアーカイブに収まった場合にのみ `0` です。一部のファイルを追加できなかった場合（`Backup incomplete: …`）、残りを復元できるようzipは保持されますが、コマンドは `1` で終了します — cronやsystemdタイマーが部分的なアーカイブを成功として報告することはなく、`--keep` によるプルーニングもスキップされるため、古い完全なアーカイブは残ります。`2` は別のバックアップがすでに実行中だったことを意味します。
+
+選択したメモリプロバイダーが `plugins.disabled` に記載されている場合、そのプロバイダーがHermesホームの外に保持しているファイルはアーカイブに含まれません。それらを指定できるのは読み込まれたプロバイダーだけだからです。要約にはその旨と、プロバイダーを再びオンにする方法が示されます。終了ステータスは `0` のままです。
 
 **zipから除外されるもの:**
 
@@ -1146,6 +1221,7 @@ Hermesの設定、スキル、セッション、データのzipアーカイブ�
 - ブラウザープロファイル: 任意の階層の `browser-profile/`（実プロファイルのスナップショット — コピーされたCookies / Login Data）と `browser-profiles/`（ライブのCDPプロファイル）、および `~/.hermes` と各 `profiles/<name>/` の直下にある `browser_profiles/`（Browser Use CLIバックエンドのChromiumユーザーデータディレクトリで、独自のLogin Data / Cookiesを持つ）。これらはアーカイブに決して入れてはならない認証情報ストアであり、すべて次回の起動時に再生成されます。
 - 同じルート直下の `cache/` のうち再生成可能なエントリー — モデル/プラグインのカタログ、スタンプ、ブラウザープロファイル、ツール出力の退避ファイル。永続的な成果物は含まれたままです: `cache/images`、`cache/audio`、`cache/videos`、`cache/documents`、`cache/screenshots`（あなたに配信された、またはあなたから受け取ったメディア）と `cache/citations`（根拠付き引用の台帳）。より深い階層の `cache/`（スキル内）は丸ごと保持されます。
 - Unixソケット、デバイス、シンボリックリンク — zipはこれらを保持できません。これらが除外される前は、迷い込んだ `gateway.sock` のせいで、すべての完全バックアップが `Backup incomplete` を報告していました。
+- `~/.hermes` のルートにある `portal-recovery/` と `lost+found/` — ホスト自身の状態です（Hermes Cloudの復旧用スナップショット。エージェントからは読み取れないことがよくあります。およびボリュームの `lost+found/`）。`hermes import` は、これらをまだ含む古いアーカイブではスキップします。スキルや名前付きエージェント内の同名のフォルダーは保持されます。
 - `hermes-agent` のコード自体（これはユーザーデータのバックアップであり、リポジトリのスナップショットではありません）。
 
 ### 例
@@ -1203,19 +1279,46 @@ hermes import <zipfile> [options]
 
 以前作成したHermesバックアップをHermesのホームディレクトリに復元します。アーカイブ内のすべてのファイルがHermesホームの既存ファイルを上書きします。`--force` は、ターゲットにすでにHermesがインストールされている場合に発生する確認プロンプトをスキップするだけです。
 
+メモリプロバイダーのファイルのうち、バックアップがHermesホームの外から含めたもの（プロバイダーの `backup_paths()` が指定するパス。例: `~/.honcho`）は、このマシンにインストールされているメモリプロバイダーが宣言するパスの下にのみ復元されます（ホームディレクトリの外にある宣言パスや、ホームディレクトリ自体は対象になりません）。それ以外のそのようなファイルには手を加えず、インポートの警告の下に一覧表示され、インポートは未完了で終了します。インストール済みのプロバイダーがオフになっている場合（`plugins.disabled` に記載されている場合）、警告にその名前が示されます: 再びオンにしてから、インポートを再実行してください。新しいマシンでは、最初のインポートは、バックアップに含まれるメモリプロバイダープラグインを、実行せずにインストールします。その際にそのようなファイルも除外した場合は、追加したプラグインフォルダーの名前を示し、ゲートウェイサービスを停止したままにして、未完了（終了ステータス1）で終了します。このとき、同じインポートをもう一度実行すると復元できる可能性があることと、実行するコマンドが示されます（`hermes -p <profile> import --force -- <zipfile>`。カスタムの `HERMES_HOME` ルートの場合やWindowsでは、手順とアーカイブのパス）。2回目の実行では、通常の起動と同様にプラグインが読み込まれ、それらが宣言するファイルが復元され、ゲートウェイが起動します。宣言されていないファイルは、引き続き警告の下に一覧表示されます。
+
 | オプション | 説明 |
 |--------|-------------|
 | `-f`, `--force` | 既存インストールの確認プロンプトをスキップします。 |
+| `--keep-host` | このエージェントをバックアップで置き換えますが、ホストが設定したもの（Hermes CloudエージェントのNous Portalのサインインとプラットフォーム設定）は保持します。最初に、元に戻すためのポイントとして、このエージェントの完全バックアップを取ります。下記を参照してください。 |
+| `--messaging-off` | `--keep-host` と併用: バックアップが実行するはずのすべてのメッセージングボットが、トークンと設定を保ったままオフの状態で取り込まれます。下記を参照してください。 |
+| `--routines-paused` | `--keep-host` と併用: バックアップに含まれるすべてのスケジュールジョブが、一時停止の状態で取り込まれます。下記を参照してください。 |
 
 :::warning
-実行中のプロセスとの競合を避けるため、インポート前にゲートウェイを停止してください。
+実行中のプロセスとの競合を避けるため、インポート前にゲートウェイを停止してください。Dockerイメージ（Hermes Cloud）内の `--keep-host` は、ゲートウェイの一時停止と再起動を自ら行います。
 :::
+
+### `--keep-host`: ホストの設定を保ったままエージェントを置き換える [#--keep-host-replace-an-agent-but-keep-its-hosts-setup]
+
+これは、Settings ▸ [Backup & Transfer](../user-guide/backup-and-transfer.md) がHermes Cloudエージェントをローカルのエージェントで置き換える方法です。バックアップのメモリ、ペルソナ、スキル、会話、スケジュールジョブ、設定、`.env` のキー、`auth.json` のログインがすべて引き継がれます。エージェントは次のものを保持します:
+
+- **`auth.json`**（ルートと各エージェントのもの）: 自身のNous Portalのサインイン（`providers.nous`、`nous` の認証情報プールの行、およびどちらかの側がNousを使用している場合は `active_provider`）。バックアップのNousトークンが書き込まれることはありません。`shared/nous_auth.json`、`webapp/`（Webappのサインイン状態）、`install_id`、ロックファイルがバックアップから取り込まれることはありません。
+- **`config.yaml`**（ルートホームのもの）: 自身のトップレベルの `model`、`providers`、`fallback_providers`、`fallback`、`auxiliary`、`nous`、`auth`、`web`、`image_gen`、`video_gen`、`tts`、`stt`、`dashboard`、`webapp`、`cron`（スケジューラーの設定。ジョブはバックアップから取り込まれます）、`max_concurrent_sessions`、`max_live_sessions`。その他のキーはすべてバックアップから取り込まれ、ファイルにはバックアップのコメントが残ります。
+- **`.env`**（ルートホームのもの）: 自身の `NOUS_*`、`HERMES_*`、`TOOL_GATEWAY_*`、`API_SERVER_KEY` の行。
+
+ホストのものとして扱われるのはルートホームだけです: 名前付きエージェントの `config.yaml` と `.env` は丸ごと取り込まれ、同じ名前を持つその他のファイル（スキルの `templates/config.yaml` など）も同様です。
+
+結果はマージではなく置き換えです。ルートホームと、バックアップに含まれるすべてのエージェントでは、バックアップにないファイルは削除されます。バックアップに `auth.json`、`.env`、`config.yaml` がない場合、エージェントのコピーにはホストが所有する部分だけが残ります。データベース、ログ、ゲートウェイのランタイム記録は残ります。こちら側にしかないエージェントは、そのままの状態で残されます（インポートが一覧表示します）。バックアップの書き込み先のフォルダーがシンボリックリンクの場合、何かを書き込む前にインポートが拒否されます。メッセージングボットのトークンも引き継がれます。1つのボットトークンに応答できる実行中のHermesは一度に1つだけなので、古いマシンのゲートウェイを停止するか、`--messaging-off` を追加してください。
+
+`--messaging-off`（Desktopの転送では常に渡されます）は、すべてのメッセージングボットをオフの状態で引き継ぎます。ルートホームと、バックアップに含まれる各エージェントで、バックアップが実行するはずのボット（`platforms.<id>.enabled: true`、または `.env` にトークンがあり `enabled` の設定がないもの）には `platforms.<id>.enabled: false` が設定されます。これは **Messaging** ページがオン/オフするスイッチで、復元された `config.yaml` に書き込まれます。トークン、許可リスト、その他の設定は変更されずに引き継がれ、オンにするまでゲートウェイはそのボットに接続しません。インポートは `Messaging switched off: Telegram, Discord` と出力します。受信エンドポイント（`api_server`、`webhook`）には手を加えません。元に戻す操作ではこのフラグが渡されないため、エージェント自身のボットは以前の状態に戻ります。
+
+`--routines-paused`（Desktopの転送では常に渡されます）は、すべてのスケジュールジョブを一時停止の状態で引き継ぐため、ルーチン（例えば朝のブリーフィング）は元のコンピューターで実行され続け、こちらでは実行されません。ルートホームと、バックアップに含まれる各エージェントで、実行され得るすべてのジョブが、`hermes cron pause` と同じ方法で一時停止されます。これは復元されたジョブリストが配置される前に行われるため、このエージェントのスケジューラーのティックが実行可能なコピーを目にすることはありません。すでに一時停止または完了していたジョブは、そのままの状態で取り込まれます。このマシンにしか存在しないエージェントのジョブは、そのまま維持されます。インポートは `Routines paused: 2`（一時停止したジョブの数。ない場合は何も出力しません）と、エージェントごとのジョブ名を出力します。古いコンピューターでジョブを一時停止したら、**Routines** ページまたは `hermes cron resume <job>` で各ジョブを再開してください: この方法で一時停止されたコピーは次回の予定時刻に再開し、一時停止中に逃した実行のキャッチアップは行われません（時刻が過ぎたワンショットは一時停止のままです）。元に戻す操作ではこのフラグは渡されません。
+
+ゲートウェイの処理中の作業が終わった後、何かを書き込む前に、エージェント（ホームの外にあるメモリプロバイダーのファイルを含む）を `backups/pre-transfer-<time>.zip` にバックアップし、`Undo point: <path>` と出力します。直近の3つが保持されます。エージェントを元に戻すには、`hermes import <that zip> --force --keep-host` を実行してください: 同じ置き換えルールで復元されるため、転送で追加されたファイル（バックアップのスケジュールジョブ、スキル、持ち込まれたエージェント）は再び取り除かれます。復元が途中で失敗した場合、次の `--keep-host` のインポート（再試行）は、復元途中のエージェントをバックアップする代わりに、最初の元に戻すポイントを再利用します。
+
+Dockerイメージ内ではゲートウェイが `state.db` を所有しているため、ゲートウェイの実行中、通常の `hermes import` はセッションデータベースを拒否します。`--keep-host` は、処理中のターンを終えて終了するようゲートウェイに要求します（`hermes update` が使用する `pause-for-update` のコントロールソケット要求です）。まず、復元中にスーパーバイザーがゲートウェイを再起動しないよう、そのs6スロットを1回だけ実行するものとしてマークし、その後スロットを再び起動します。そのゲートウェイが実行中かどうかを判断できない場合は拒否します。コンテナの外では何も一時停止されません。他のインポートと同様に、先にゲートウェイを停止してください。
+
+`--keep-host` の**終了ステータス**: `Import refused; no files restored` が表示されるのは、最初の書き込みの前に停止した場合だけです（リンクされたフォルダー、元に戻すポイントを書き込めなかった、ゲートウェイが一時停止しなかった）。それ以降の失敗では、復元されなかったものが一覧表示され、元に戻すポイントが再度出力されます。
 
 **終了ステータス:** アーカイブが破損している場合は `1` です — 何かを書き込む前に、すべてのメンバーが一度展開されてCRCがチェックされます。いずれかが失敗した場合、コマンドは問題のあるメンバーとともに `Error: backup archive is damaged (N member(s) …)` を出力し、Hermesホームに手を付けずに停止します。アーカイブ内のいずれかのファイルを復元できなかった場合（`Warnings (N files skipped)` の下に一覧表示され、`Import incomplete: …` として要約されます）も `1` です。復元できたファイルはそのまま残りますが、スクリプトやダッシュボードが部分的な復元を成功として報告することはありません。インポートが意図的にこのマシンのものを保持するランタイムファイル（`gateway.pid`、`gateway_state.json`、…）と、下記の古いバックアップに関するセッションの警告は、終了ステータスに影響しません。
 
 ### SQLiteデータベース [#sqlite-databases]
 
-`.db` メンバー（`state.db`、`kanban.db`、`response_store.db`、…）は、通常のファイルのようにリネームによって配置されることはありません。リネームすると、ゲートウェイ、ダッシュボード、WebUIのプロセスが古いinodeを開いたままの状態でファイルのinodeが置き換わってしまいます: そのプロセスはインポート前のページを読み続け、他の誰からも見えないセッションを書き続けます。そしてそれらのセッションは、次に誰もが開くデータベースには単に存在せず — 何もログに残りません。代わりに、インポートされたページは `/snapshot restore` と同じ方法で**既存のデータベースファイルの中に**書き込まれるため、開いているすべての接続がインポートされたデータに収束します。
+`.db` メンバー（`state.db`、`kanban.db`、`response_store.db`、…）は、通常のファイルのようにリネームによって配置されることはありません。リネームすると、ゲートウェイ、ダッシュボード、WebUIのプロセスが古いinodeを開いたままの状態でファイルのinodeが置き換わってしまいます: そのプロセスはインポート前のページを読み続け、他の誰からも見えないセッションを書き続けます。そしてそれらのセッションは、次に誰もが開くデータベースには単に存在せず — 何もログに残りません。代わりに、インポートされたページは `/backup snapshot restore` と同じ方法で**既存のデータベースファイルの中に**書き込まれるため、開いているすべての接続がインポートされたデータに収束します。
 
 稼働中のデータベースを安全に置き換えられない場合 — ページのコピーが失敗し、*かつ*別のプロセスがまだファイルを開いている場合 — インポートはそのデータベースに手を付けず、`Warnings (N files skipped)` の下に一覧表示します。ファイルを開いているプロセスを停止して再実行してください。
 
@@ -1224,14 +1327,46 @@ hermes import <zipfile> [options]
 ```
   ⚠ Session data replaced by older backup contents:
     state.db: 12 session(s) / 8912 message(s) -> 3 / 24
-    Anything recorded after the backup was taken is not in it.
-    Recover from a newer backup or snapshot: hermes snapshot list
+    Anything recorded after the backup was taken is not in it. To restore a newer snapshot, start `hermes` in a terminal and run `/backup snapshot list`, then `/backup snapshot restore <id>` (CLI only).
 ```
 
 ### 例
 ```bash
 hermes import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
 hermes import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
+hermes import ~/hermes-backup-20260423.zip --keep-host --messaging-off --routines-paused   # Replace a cloud agent, keep its Nous sign-in, bots arrive off, jobs paused
+```
+
+## `hermes cloud` [#hermes-cloud]
+
+```bash
+hermes cloud [list|transfer|undo]
+```
+
+Desktopの Settings ▸ [Backup & Transfer](../user-guide/backup-and-transfer.md) と同じように、このコンピューターのエージェント（プロファイル）を、コマンドラインからHermes Cloudのマシンに、すでにそこにあるエージェントと並べてコピーします。このインストールのNous Portalのサインインを使用します。そのサインインにはCloudの権限が必要です: `hermes auth add nous` を実行し、**Open, create and start your Hermes Cloud machines** にチェックを入れたままにしてください（この権限が導入される前のサインインでは、これを1回行う必要があります）。
+
+| サブコマンド | 内容 |
+|---|---|
+| `list`（デフォルト） | チームのHermes Cloudエージェント: 名前、ステータス、ID。 |
+| `transfer` | 選択したエージェント（ファイル、チャット、APIキー。サインインは決して含みません）をまとめ、クラウドのマシンにコピーし、それぞれを新しいエージェントとして追加します。ボットはオフ、スケジュールジョブは一時停止の状態で取り込まれます。`--agent`/`--new` がない場合は、どのクラウドのマシンにするかを尋ねます。 |
+| `undo` | 転送で追加されたエージェントを削除します（`--transfer`）。または、`--replace` の転送で置き換えられたクラウドエージェントを復元します（`--archive`）。 |
+
+| オプション | 説明 |
+|--------|-------------|
+| `transfer --agent <name or id>` | コピー先のクラウドのマシン。停止中またはスリープ中のものは、先に起動されます。 |
+| `transfer --new [name]` | 新しいクラウドエージェントを作成し（デフォルトではこのマシンの名前が付きます）、そこにコピーします。先にNous Portalが、チームがエージェントを作成できるかどうかを確認し、コマンドは実行中になるまで待ちます。 |
+| `transfer --only NAME[=NEWNAME]` | このエージェントだけをコピーし（繰り返し可。デフォルト: すべてのエージェント）、クラウドのマシン上では `NEWNAME` という名前にします。 |
+| `transfer --replace` | 代わりに、クラウドエージェント全体をこのHermesで置き換えます（`hermes import --keep-host --messaging-off --routines-paused`。先に自身をバックアップし、コマンドが元に戻すポイントを出力します）。`--only` とは併用できません。 |
+| `undo --agent <name or id> --transfer <id>` | その転送で追加されたエージェントだけを削除します。その後に同じ名前で作り直されたエージェントは保持されます。`transfer` は完了時にこの行を出力し、コピーの送信後にクラウドのマシンが応答しなくなった場合（`The transfer stopped: ...`）にも出力します: 実行のIDは送信前に決まるため、元に戻す操作はそのコピーを見つけるか、届いていなければ何もしません。 |
+| `undo --agent <name or id> --archive <path>` | `--replace` の転送が出力した元に戻すポイントから、クラウドエージェントを復元します。 |
+| `--yes`, `-y` | 確認を求めません（`transfer`、`undo`）。ターミナルでない場合は必須です。 |
+
+クラウドのマシンですでに使われている名前（`default` エージェントは、常にクラウド自身のものと衝突します）は、ターミナルでは、空いている候補（`<name>-<this computer>`。`default` の場合はその表示名）をデフォルトとして再度尋ねられます。`--yes` の場合、またはターミナルがない場合、衝突するすべてのエージェントに `--only NAME=NEWNAME` で名前を付けるまでコマンドは拒否します。クラウドのマシンは、追加する際に各名前を再度チェックします。その間に使われてしまった名前は報告され、そのエージェントは何も書き込まれません。完了すると、コマンドは追加されたエージェント、オフにされたボット、一時停止されたジョブ、クラウドのマシンでやり直すサインイン（プロバイダー名）、そして `hermes cloud undo --transfer` の行を一覧表示します。ローカルでまとめたファイルは、コピーが済むと削除されます。古いクラウドエージェントは「needs a Hermes update to receive agents side by side」というメッセージで拒否されます。
+
+```bash
+hermes cloud transfer --agent my-cloud --only default=laptop --only work --yes
+hermes cloud undo --agent my-cloud --transfer <the id the transfer printed>
+hermes cloud transfer --replace --new my-agent --yes
 ```
 
 ## `hermes logs`
@@ -1240,7 +1375,7 @@ hermes import ~/hermes-backup-20260423.zip --force   # Overwrite without prompti
 hermes logs [log_name] [options]
 ```
 
-Hermesのログファイルを表示、追跡、フィルタリングします。すべてのログは `~/.hermes/logs/`（非デフォルトプロファイルの場合は `<profile>/logs/`）に保存されます。
+Hermesのログファイルを表示、追跡、フィルタリングします。すべてのログは `~/.hermes/logs/`（非デフォルトエージェントの場合は `<profile>/logs/`）に保存されます。
 
 ### ログファイル [#log-files]
 
@@ -1251,7 +1386,7 @@ Hermesのログファイルを表示、追跡、フィルタリングします�
 | `gateway` | `gateway.log` | メッセージングゲートウェイのアクティビティ — プラットフォーム接続、メッセージディスパッチ、webhookイベント |
 | `gui` | `gui.log` | ダッシュボード / TUIゲートウェイ / PTYブリッジ / websocketのイベント |
 | `desktop` | `desktop.log` | Electronデスクトップアプリ — 起動、バックエンドの起動時の出力、最近のPythonトレースバック |
-| `mcp` | `mcp-stderr.log` | すべてのstdio MCPサーバーのstderr。起動ごとに `starting MCP server` のバナーが1つ記録されます |
+| `mcp` | `mcp-stderr.log` | すべてのstdio MCPサーバーのstderr。認証情報は `agent.log` と同様にマスクされます。起動ごとに `starting MCP server` のバナーが1つ記録されます |
 | `update` | `update.log` | `hermes update` の実行のstdout/stderrの完全なミラー（追記のみ） — 更新/依存関係の失敗の根本原因 |
 | `handoff` | `desktop-update-handoff.log` | Desktop主導のアップデートの引き継ぎ段階。Desktopの再ビルドの再試行の出力を含みます |
 
@@ -1429,9 +1564,13 @@ hermes skills <subcommand>
 | `update` | 上流の変更がある場合に、ハブスキルを再インストールします。 |
 | `audit` | インストール済みのハブスキルを再スキャンします。 |
 | `uninstall` | ハブからインストールされたスキルを削除します。 |
+| `list-modified` | 編集済みのバンドルスキル（`hermes update` が保持するもの）を一覧表示します。 |
+| `diff <name>` | バンドルスキルの自分のコピーと現在の標準バージョンとのunified diffを出力します。`reset` を実行する前に変更内容を確認できます。 |
 | `reset` | `user_modified` とフラグ付けされたバンドルスキルを、マニフェストエントリーをクリアして解除します。`--restore` を付けると、ユーザーのコピーをバンドルバージョンに置き換えます。 |
-| `opt-out` | バンドルスキルがアクティブなプロファイルに配置されないようにします。`.no-bundled-skills` マーカーを書き込み、インストーラー、`hermes update`、およびすべての同期がバンドルスキルの配置をスキップするようにします。デフォルトでは安全で、ディスク上のものには一切触れません。`--remove` を付けると、すでに存在するバンドルスキルのうち**変更されていない**ものも削除します（ユーザーが編集したスキル、ハブからインストールしたスキル、手書きのスキルは決して削除されません。最初にプレビューして確認を求め、`--yes` でスキップできます）。 |
+| `opt-out` | バンドルスキルがアクティブなエージェントに配置されないようにします。`.no-bundled-skills` マーカーを書き込み、インストーラー、`hermes update`、およびすべての同期がバンドルスキルの配置をスキップするようにします。デフォルトでは安全で、ディスク上のものには一切触れません。`--remove` を付けると、すでに存在するバンドルスキルのうち**変更されていない**ものも削除します（ユーザーが編集したスキル、ハブからインストールしたスキル、手書きのスキルは決して削除されません。最初にプレビューして確認を求め、`--yes` でスキップできます）。 |
 | `opt-in` | `.no-bundled-skills` マーカーを削除して `opt-out` を取り消し、次回の `hermes update` でバンドルスキルが再び配置されるようにします。`--sync` を付けると、すぐに再配置します。 |
+| `repair-official <name\|all>` | 公式のオプションスキルの来歴メタデータを、リポジトリのソースから補完します。`--restore` を付けると、代わりに一致するローカルコピーを公式バージョンで置き換えます（既存のコピーは先にバックアップされます。`-y` で確認をスキップ）。 |
+| `trust` / `untrust` | プロジェクトを信頼し、そのリポジトリローカルのスキル（`./.hermes/skills`、`./.agents/skills`）が読み込まれるようにします。または、その信頼を取り消します。 |
 | `publish` | スキルをレジストリに公開します。 |
 | `snapshot` | スキル設定をエクスポート/インポートします。 |
 | `tap` | カスタムスキルソースを管理します。 |
@@ -1442,28 +1581,30 @@ hermes skills <subcommand>
 ```bash
 hermes skills browse
 hermes skills browse --source official
-hermes skills search react --source skills-sh
+hermes skills search react
+hermes skills search airbnb --source browse-sh
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect official/security/1password
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
+hermes skills inspect anthropics/skills/pdf
 hermes skills install official/mcp/fastmcp
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
 hermes skills check
 hermes skills update
 hermes skills config
-hermes skills reset google-workspace
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya
+hermes skills reset himalaya --restore --yes
 hermes skills opt-out                  # stop future bundled-skill seeding (nothing deleted)
 hermes skills opt-out --remove --yes   # also delete UNMODIFIED bundled skills
 hermes skills opt-in --sync            # undo: remove marker and re-seed now
 ```
 
 注意:
+- インストール先にハブが管理していないスキルがある場合、`--yes` を付けてもインストールは失敗します。先にディレクトリを移動するか、`--force` を使ってそのディレクトリとすべてのファイルを置き換えてください。
 - `--force` は、サードパーティ/コミュニティスキルに対する危険でないポリシーブロックを上書きできます。
 - `--force` は `dangerous` のスキャン判定を上書きしません。
-- `--source skills-sh` は公開の `skills.sh` ディレクトリを検索します。
+- `--source skills-sh` と `--source clawhub` は拒否されます: Hermesは、`skills.sh` ディレクトリやClawHubからのスキルの取得を終了しました（検索、ブラウズ、インストール、確認、更新はすべて通知とともに拒否されます）。代わりに、通常のGitHubの `owner/repo/skill` 識別子を使用してください — それらのレジストリに公開していたのと同じリポジトリを、`github` ソース経由でインストールできます。
 - `--source well-known` を使うと、`/.well-known/skills/index.json` を公開しているサイトにHermesを向けられます。
 - `--source browse-sh` は、[browse.sh](https://browse.sh) の200以上のサイト固有のブラウザー自動化スキルのカタログを検索します。識別子は `browse-sh/airbnb.com/search-listings-ddgioa` のような形式です。
 - `http(s)://…/*.md` のURLを渡すと、`SKILL.md` に加えて、`references/`、`templates/`、`scripts/`、`assets/`、`examples/` 配下の明示的に参照されたファイルをインストールします。frontmatterに `name:` がなく、URLのスラッグが有効な識別子でない場合、対話型ターミナルで名前の入力を求めます。非対話型の操作面（TUI内の `/skills install`、ゲートウェイプラットフォーム）では、代わりに `--name <x>` が必要です。
@@ -1490,9 +1631,9 @@ hermes bundles <subcommand>
 
 ```bash
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill requesting-code-review \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill github \
   -d "Backend feature work"
 
 hermes bundles list
@@ -1513,6 +1654,7 @@ curatorは補助モデルのバックグラウンドタスクで、エージェ�
 | サブコマンド | 説明 |
 |------------|-------------|
 | `status` | curatorのステータスとスキル統計を表示します |
+| `usage` | すべてのスキル（組み込み、ハブ、エージェント、プラグイン）の使用状況テレメトリを、その来歴とともに表示します。`--provenance agent\|bundled\|hub\|external\|plugin` は出所でフィルタリングし、`--sort activity\|recent\|name` は表を並べ替え、`--json` は完全なレポートを出力します。 |
 | `run` | curatorレビューを今すぐトリガーします（LLMパスが終わるまでブロックします） |
 | `run --background` | LLMパスをバックグラウンドスレッドで開始し、すぐに返ります |
 | `run --dry-run` | プレビューのみ — 変更なしでレビューレポートを生成します |
@@ -1529,6 +1671,10 @@ curatorは補助モデルのバックグラウンドタスクで、エージェ�
 | `archive <skill>` | スキルを手動でアーカイブします |
 | `prune` | curatorが通常クリーンアップするスキルを手動でプルーニングします |
 | `list-archived` | アーカイブされたスキルを一覧表示します（`restore` で復元可能） |
+| `purge` | `curator.archive_ttl_days` より古いアーカイブ済みスキルを削除します（明示的な実行のみで、自動では決して行われません。台帳に記録されます）。`--days`、`--dry-run`、`-y`。 |
+| `ledger` | 変更ごとのスキル監査台帳（curator、エージェント、ユーザーによる変更）を一覧表示します。`--skill`、`--limit`。`rollback` は、IDを指定して1つのエントリーを元に戻せます。 |
+| `lock <skill>` / `unlock <skill>` | エージェントが変更できないようにスキルをロックします（引き続き読み取りと読み込みは可能で、自分自身の編集には影響しません）。または、ロックを解除します。 |
+| `list-unmanaged` / `adopt <skill>...` | 来歴マーカーのない、キュレーション対象のスキルを一覧表示し、それらをcuratorに引き渡します（`--all-unmanaged`、`--dry-run`）。 |
 
 新規インストール時、最初のスケジュール済みパスは1回分の `interval_hours`（デフォルトで7日）だけ遅延されます — ゲートウェイは `hermes update` 後の最初のティックで即座にキュレーションを行いません。それが起きる前にプレビューするには `hermes curator run --dry-run` を使用してください。
 
@@ -1577,7 +1723,7 @@ hermes hooks <subcommand>
 | `list`（エイリアス: `ls`） | マッチャー、タイムアウト、同意ステータスとともに設定済みのフックを一覧表示します |
 | `test <event>` | `<event>` に一致するすべてのフックを合成ペイロードに対して実行します |
 | `revoke`（エイリアス: `remove`, `rm`） | コマンドの許可リストエントリーを削除します（次回の再起動時に有効） |
-| `doctor` | 各設定済みフックをチェックします: 実行ビット、許可リスト、mtimeのずれ、JSONの有効性、合成実行のタイミング |
+| `doctor` | 各設定済みフックをチェックします: 実行ビット、許可リスト、承認後にスクリプトが変更されたか、JSONの有効性、合成実行のタイミング |
 
 イベントシグネチャとペイロードの形状については[フック](../user-guide/features/hooks.md)を参照してください。
 
@@ -1587,7 +1733,7 @@ hermes hooks <subcommand>
 hermes memory <subcommand>
 ```
 
-外部メモリプロバイダープラグインをセットアップ・管理します。バンドルされているプロバイダー: retaindb、byterover。honcho、hindsight、supermemory、mem0、openviking、holographic（プラグインカタログ）は `hermes plugins install <name>` の後に利用できます（`memory.provider` ですでに指定されているプロバイダーについては、`hermes update` が自動的にこれを行います）。一度にアクティブにできる外部プロバイダーは1つだけです。組み込みメモリ（MEMORY.md/USER.md）は常にアクティブです。
+外部メモリプロバイダープラグインをセットアップ・管理します: honcho、hindsight、supermemory、mem0、openviking、holographic（プラグインカタログ）は `hermes plugins install <name>` の後に利用できます（`memory.provider` ですでに指定されているプロバイダーについては、`hermes update` が自動的にこれを行います）。一度にアクティブにできる外部プロバイダーは1つだけです。組み込みメモリ（MEMORY.md/USER.md）は常にアクティブです。
 
 サブコマンド:
 
@@ -1598,7 +1744,7 @@ hermes memory <subcommand>
 | `off` | 外部プロバイダーを無効にします（組み込みのみ）。 |
 
 :::info[プロバイダー固有のサブコマンド]
-外部メモリプロバイダーがアクティブなとき、プロバイダー固有の管理向けに独自のトップレベル `hermes <provider>` コマンドを登録する場合があります（例: Honchoがアクティブなときの `hermes honcho`）。非アクティブなプロバイダーはサブコマンドを公開しません。現在何が組み込まれているかを確認するには `hermes --help` を実行してください。
+外部メモリプロバイダーがアクティブなとき、プロバイダー固有の管理向けに独自のトップレベル `hermes <provider>` コマンドを登録する場合があります（例: Honchoがアクティブなときの `hermes honcho`）。非アクティブなプロバイダーと、`plugins.disabled` に記載されているプロバイダーはサブコマンドを公開しません。現在何が組み込まれているかを確認するには `hermes --help` を実行してください。
 :::
 
 ## `hermes acp`
@@ -1634,15 +1780,16 @@ MCP（Model Context Protocol）サーバー設定を管理します。Hermes自�
 
 | サブコマンド | 説明 |
 |------------|-------------|
-| *(なし)* または `picker` | 対話型のカタログピッカー — Nousが承認したMCPをブラウズし、インストール/有効化/無効化します。 |
-| `catalog` | Nousが承認したMCPを一覧表示します（プレーンテキストで、スクリプトから利用可能）。 |
-| `install <name>` | カタログのエントリーをインストールします（例: `hermes mcp install deepwiki`）。 |
-| `add <name> [--url URL] [--command CMD] [--auth oauth\|header] [--args ...]` | 自動ツール検出とともにカスタムMCPサーバーを追加します。`--args` は残りのargvをstdioコマンドに渡すため、最後に置いてください。 |
+| *(なし)* | 設定済みのMCPサーバーを一覧表示し、続いてサブコマンドを表示します。 |
+| `add <name> [--url URL] [--command CMD] [--auth oauth\|header] [--args ...]` | 自動ツール検出とともにMCPサーバーを追加します。`--args` は残りのargvをstdioコマンドに渡すため、最後に置いてください。 |
 | `remove <name>`（エイリアス: `rm`） | 設定からMCPサーバーを削除します。 |
 | `list`（エイリアス: `ls`） | 設定済みのMCPサーバーを一覧表示します。 |
 | `test <name>` | MCPサーバーへの接続をテストします。 |
 | `configure <name>`（エイリアス: `config`） | サーバーのツール選択を切り替えます。 |
-| `login <name>` | OAuthベースのMCPサーバーに対して再認証を強制します。 |
+| `login <name>` | OAuthベースのMCPサーバーに対して再認証を強制します。完了しなかった場合は、以前のサインインを保持するかどうかを尋ねます。 |
+| `reauth <name>` または `reauth --all` | 1つのOAuthサーバー、またはすべてのOAuthサーバーを順番に再認証します。`--all` は、失敗した各サーバーの以前のサインインを保持し、それらを一覧表示します。 |
+| `logout <name>` または `logout --all` | サインアウトします: 1つのサーバー、またはすべてのサーバーの、保存されたOAuthサインインを削除します。 |
+| `install`, `catalog`, `picker` | MCPカタログとともに廃止されました。代わりに使用する `hermes mcp add` コマンドを出力します。`install` は1で終了します。 |
 
 [MCP設定リファレンス](./mcp-config-reference.md)、[HermesでMCPを使う](../guides/use-mcp-with-hermes.md)、[MCPサーバーモード](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server)を参照してください。
 
@@ -1661,8 +1808,23 @@ hermes connectors <subcommand>
 | `connect <app> [--alias NAME] [--reconnect [--force]]` | アカウントを接続するためのリンクを出力し、接続されるか期限が過ぎるまで待機します。Ctrl-Cで待機を中止します。`--alias` はアカウントに名前を付けます。新しい名前を指定すると別のアカウントが追加されます。`--reconnect` は指定したアカウントを修復し、何も削除しません。すでに接続済みのアカウントに対しては、`--force` が指定されない限り、その旨を伝えて何もしません。 |
 | `rename <app> <name-or-label> --to <new>` | アカウントをリネームします。名前のないアカウントは、アプリのラベルで照合されます。 |
 | `disconnect <app> [--alias NAME] [--yes]` | アカウントを削除します。`--yes` を渡さない限り確認を求めます。 |
+| `enable <app>` / `disable <app>` | このエージェント（プロファイル）に限って、アプリをオンまたはオフにします。他のエージェントでは維持されます。ローカルの設定で、サインインは不要です。別のエージェントには `hermes -p <agent> connectors disable gmail` を使用してください。[アプリを使用するエージェントを選ぶ](../user-guide/features/tool-gateway.mdx#choose-which-agents-use-an-app)を参照してください。 |
 
 リネームには、それをサポートするバージョンのNous Portalが必要です。それまでは「This Nous Portal cannot rename connector accounts yet.」と報告されます。
+
+### スクリプトからアプリを読み取る [#read-an-app-from-a-script]
+
+`hermes connectors call <app> <tool> [--args JSON]` は、読み取り専用の呼び出しを1回実行し、1つのJSONドキュメントを出力します。モデルは使用せず、プロンプトの表示やブラウザーの起動は決して行わず、90秒後に停止します。
+
+```bash
+hermes connectors call gmail GMAIL_FETCH_EMAILS --args '{"max_results": 5}'
+hermes connectors call mcp:docs search --args '{"query": "billing"}'
+```
+
+- ホスト型アプリのツールは、Nous Portalが読み取りとして分類した場合にのみ実行されます。設定済みのMCPサーバーは `mcp:<server>` と指定し、そのツールが実行されるのは、サーバーが `readOnlyHint: true` を設定し、`trust: untrusted` ではなく、そのツールに課金しない場合だけです。それ以外はすべて拒否されます。
+- 成功すると `{"connector", "tool", "data"}` が出力され、該当する場合は `account`、`data_use`、`untrusted`、`files` も加わります。`untrusted` は見知らぬ人が書いた可能性のあるテキストを示し、`data_use` はデータを渡されるモデルが保証しなければならない事項を列挙します。ファイルは名前で一覧表示され、ダウンロードされません。失敗すると `{"error": {"code", "message"}}` が出力されます。
+- 終了コード: `0` は結果あり、`1` は失敗または拒否、`2` は使用法の誤り、`3` は人によるサインインが必要（Nous、アプリ、またはMCPサーバー）。
+- エージェントが関与しないため、エージェントのツール呼び出しに対するプラグインフックと承認ルールはここでは実行されません。
 
 ## `hermes plugins`
 
@@ -1682,11 +1844,12 @@ hermes plugins [subcommand]
 | `search [term] [--json]` | Hermesプラグインカタログを検索します（エントリー名、説明、宣言されたツールに一致。`term` を省略するとすべてを一覧表示）。カタログはリポジトリ内（`plugin-catalog/`）でキュレーションされ、6時間のキャッシュでライブのリポジトリから更新され、オフライン時はツリー内のコピーにフォールバックします。カタログに載っていること ≠ 監査済みであること — 掲載時のレビューはエントリーを対象とし、コードは対象としません。 |
 | `update <name>` | カタログからのインストールをレビュー済みのカタログSHAに再固定するか、カスタムのGitインストールを記録されたソース/フィードから更新します。PMはコードを公開する前に、アクティブなプラグインの依存関係を検証します。明示的なカスタムの固定は、`install --force --ref <new-commit>` によってのみ移動します。 |
 | `update [--yes]` | 名前を指定しない場合: `update <name>` で適用できる更新（カタログの再固定またはGit pull）があるインストール済みプラグインをすべて一覧表示し、スキップされるものとその理由も示した上で `Update all N? [Y/n]` と尋ね、単一プラグインの手順で1つずつ更新します（プラグインごとの同意プロンプトは引き続き適用されます）。1つが失敗しても残りは停止しません。いずれかが失敗した場合は1で終了します。ターミナルがない場合、`--yes` が渡されない限り何も更新されません。`--yes` でも同意は安全側に倒れたままです（新しい機能は許可されないままです）。 |
-| `remove <name>`（エイリアス: `rm`, `uninstall`） | インストール済みプラグインを削除します。 |
+| `remove <name> [--force]`（エイリアス: `rm`, `uninstall`） | インストール済みプラグインを削除します。プラグインが[別の場所でエージェントを実行している](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere)間は、`--force` を渡さない限り拒否されます。 |
 | `enable <name>` | 無効化されたプラグインを有効化します。 |
-| `disable <name>` | プラグインを削除せずに無効化します。 |
+| `disable <name> [--force]` | プラグインを削除せずに無効化します。プラグインが[別の場所でエージェントを実行している](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere)間は、`--force` を渡さない限り拒否されます。 |
+| `config <name>`（エイリアス: `configure`, `settings`） | プラグインが宣言する設定の対話型エディター: すべての `config_schema` キー（`plugins.entries.<id>.settings` に保存され、スキーマに照らしてチェックされます）と、すべての `requires_env` 変数（エージェントの `.env` に保存されます）。シークレットの値は入力時にマスクされ、表示されたり `config.yaml` に書き込まれたりすることはありません。ターミナルがない場合は、各設定、その現在の値、保存場所を出力します。ターミナルから実行した `install` は、最後に新しいプラグインの設定を一覧表示し、`Edit these now?` と尋ねます（デフォルトはNo。`required` の設定がまだ空の場合は、不足しているものの名前を示し、デフォルトはYes）。スクリプトと `HERMES_NONINTERACTIVE` では、代わりに1行の案内が表示されます。 |
 | `list`（エイリアス: `ls`） | インストール済みプラグインを有効/無効ステータスとともに一覧表示します。 |
-| `idle-tasks [name] [--pause TASK \| --resume TASK]` | このプロファイルでプラグインが `ctx.register_idle_task` によって登録したアイドルタスク（ステータス、実行回数、前回と次回の実行、前回の要約またはエラー）を一覧表示するか、指定したプラグインの1つのタスクを一時停止/再開します。 |
+| `idle-tasks [name] [--pause TASK \| --resume TASK]` | このエージェントでプラグインが [`@plugin.idle_task`](../developer-guide/plugins/sdk/plugin.md#plugin-idle-task)（またはレガシーな `ctx.register_idle_task`）によって宣言したアイドルタスク（ステータス、実行回数、前回と次回の実行、前回の要約またはエラー）を一覧表示するか、指定したプラグインの1つのタスクを一時停止/再開します。 |
 | `doctor [path-or-id] [--ci]` | ネイティブプラグインを、実際のマニフェストパーサー、ローダー、登録処理を通じて検証します。`--ci` はエラー時に1で終了します。 |
 | `pack install <path-or-url> [--force]` | プラグインパック（`hermes-pack.yaml`）をインストールします — それぞれが正確な40文字のコミットSHAに固定されたプラグインの宣言的なセットです。必須のレビュー画面（すべてのプラグイン、ソース、固定された参照、宣言された機能）を表示し、パックの内容について1回確認を求めた後、通常の固定インストールを実行します。各プラグインの宣言された機能は、引き続き標準のプラグインごとの同意を経ます — パックが一括で許可することはありません。部分的な失敗はプラグインごとに報告され、いずれかのプラグインが失敗した場合は非ゼロで終了します。対話型のみです（`--yes` はありません）。 |
 | `pack export [--enabled-only] [--name NAME]` | 現在のインストールからパックのYAMLをstdoutに出力します: gitでインストールされた各プラグインのリポジトリ + 正確なSHAと、サニタイズされたシークレットでない `plugins.entries` の設定です。ローカルのみのプラグイン（gitの由来情報がないもの）は、インストール可能なエントリーとしてではなく、警告のコメントとして記載されます。シークレット、機能の許可、`allow_*` のゲートは常に取り除かれます。 |
@@ -1698,10 +1861,10 @@ hermes plugins [subcommand]
 
 一般プラグインの無効化リストは `config.yaml` の `plugins.disabled` に保存されます。
 Gitインストールでは、正規のソース、インストールされた正確なリビジョン、固定の状態のみが、
-プロファイルローカルの `plugins/.install-metadata.json` サイドカーにも記録されます。
+エージェントローカルの `plugins/.install-metadata.json` サイドカーにも記録されます。
 プラグインの設定、環境変数の値、シークレット、機能の許可は含まれません。
 
-[プラグイン](../user-guide/features/plugins.md)と[Hermesプラグインを作る](../developer-guide/plugins/index.md)を参照してください。
+[プラグイン](../user-guide/features/plugins.md)と[Pythonプラグインを書く](../developer-guide/plugins/sdk-guide.md)を参照してください。
 
 ## `hermes tools`
 
@@ -1772,7 +1935,7 @@ CLIとTUIが画像の貼り付けに使用するのと同じ抽出処理で、�
 macOSでは `pngpaste`、次に `osascript`。WindowsではPowerShell（`powershell`、次に `pwsh`）。Linuxでは
 WSL上の `powershell.exe`、次にWaylandでの `wl-paste`、次に `xclip`。結果はPNGですが、コピーされた画像*ファイル*
 （Windows/WSLのファイルドロップ）はそのままコピーされます。このコマンドはこのマシンのクリップボードのみを
-読み取ります: 実行中のゲートウェイは不要で、セッションストアやプロファイルのファイルも読まないため、
+読み取ります: 実行中のゲートウェイは不要で、セッションストアやエージェントのファイルも読まないため、
 ゲートウェイが別のマシンで動作しているクライアントは、ユーザーがいるマシン上でこれを呼び出します。
 NixOSのコンテナモードでは、他のすべての `hermes` サブコマンドと同様に、このコマンドは管理対象のコンテナ内で
 実行されるため、ホストのクリップボードは見えず、`--out` はコンテナ内のパスになります。
@@ -1817,24 +1980,30 @@ hermes pets <list|install|select|show|off|scale|remove|doctor>
 | `remove` | インストール済みのペットを削除します。 |
 | `doctor` | ペットのセットアップとターミナルのグラフィックスサポートを確認します。 |
 
-`/hatch` スラッシュコマンドを使えば、テキストの説明からまったく新しいペットを生成することもできます。[ペット](../user-guide/features/pets.md)を参照してください。
+`/pet hatch` スラッシュコマンドを使えば、テキストの説明からまったく新しいペットを生成することもできます。[ペット](../user-guide/features/pets.md)を参照してください。
 
 ## `hermes sessions`
 
 ```bash
-hermes sessions <subcommand>
+hermes sessions [<subcommand>]
 ```
+
+ターミナルでサブコマンドなしで実行すると、`hermes sessions` は `browse` と同じピッカーを開きます: 矢印キーで最近の会話を選び、Enterで再開します（`hermes --resume <id>`）。ターミナルでない場合は、`list` の出力を表示します。
 
 サブコマンド:
 
 | サブコマンド | 説明 |
 |------------|-------------|
-| `list` | 最近のセッションを一覧表示します。 |
+| `list` | 最近の会話を一覧表示します: スレッドごとに1行（圧縮されたスレッドでは、稼働中の継続先のIDを表示）で、最後のメッセージの順に並びます。サブエージェントの実行は除外されます。cron/webhook/push/kanban/tool/ワンショットの実行と空のセッションも、`--all` を渡さない限り除外されます。 |
 | `browse` | 検索と再開ができる対話型セッションピッカー。各行には、ライフサイクルのステータスタグ（`done` / `intr` / `err` / `empty`。セッションの最後のメッセージから導出）とメッセージ数が表示されます。ハイライトされた行で（検索フィルターが空の間に）`d` を押すと、y/Nの確認の後にそのセッションを削除します。フィルターがアクティブな間は、`d` は検索欄に入力されます。 |
-| `export <output> [--session-id ID]` | セッションをJSONLにエクスポートします。 |
+| `export <output> [--session-id ID] [--format jsonl\|md\|qmd\|html\|trace]` | セッションをエクスポートします（デフォルトはJSONL。Markdown/QMDでは、セッションごとに1つのファイルをディレクトリに書き込みます）。`prune` と同じフィルターを受け付けます。`--redact` はシークレットを取り除きます。 |
 | `delete <session-id>` | 1つのセッションを削除します。 |
-| `prune` | フィルターに一致するセッションを削除します: 時間の範囲 `--older-than`/`--newer-than`/`--before`/`--after`（`5h`/`2d` のような期間、日数のみ、またはISOタイムスタンプ）。属性 `--source`、`--title`、`--model`、`--provider`、`--branch`、`--end-reason`、`--user`、`--chat-id`、`--chat-type`、`--cwd`。数値の範囲 `--min/--max-messages`、`--min/--max-tokens`、`--min/--max-cost`、`--min/--max-tool-calls`。さらに `--include-archived`、`--dry-run`、`--yes`。デフォルト: 90日より古いもの。 |
-| `archive` | `prune` と同じフィルターに一致するセッションを一括でアーカイブします（ソフトに非表示にするだけで、削除はしません）。少なくとも1つのフィルターが必要です。 |
+| `prune` | フィルターに一致するセッションを削除します: 時間の範囲 `--older-than`/`--newer-than`/`--before`/`--after`（`5h`/`2d` のような期間、日数のみ、またはISOタイムスタンプ）。属性 `--source`、`--title`、`--model`、`--provider`、`--branch`、`--end-reason`、`--user`、`--chat-id`、`--chat-type`、`--cwd`。数値の範囲 `--min/--max-messages`、`--min/--max-tokens`、`--min/--max-tool-calls`。さらに `--include-archived`、`--dry-run`、`--yes`。デフォルト: 90日より古いもの。ピン留めされたセッションは、`--include-pinned` を渡さない限りスキップされます。これは、ピン留めされたものも削除する明示的なオーバーライドです。`--never-active` は別の対象に切り替えます: 開かれたものの一度も使用されず（メッセージ、トークン、ツール呼び出し、タイトルがない）、経過日数の上限（デフォルト30日）より古いゲートウェイのルーティング行で、通常のpruneが選択することはありません。 |
+| `archive` | `prune` と同じフィルターに一致するセッションを一括でアーカイブします（ソフトに非表示にするだけで、削除はしません）。少なくとも1つのフィルターが必要です。`--include-open` は、Desktopのチャットのように終了していないセッションもアーカイブします。 |
+| `pin <id>...` / `unpin <id>...` / `pinned` | セッションをピン留めする（永続的な保持フラグ: ピン留めされたセッションは自動アーカイブの対象外となり、`--include-pinned` を渡さない限り `prune` でもスキップされます）、ピン留めを解除する、またはピン留めされたセッションを一覧表示します。 |
+| `discard <session>` | ゲートウェイのクラッシュで失われたターンを確認済みにし、セッションを再び実行できるようにします。`--admission ID` は失われた1つのターンに限定します。stdinがターミナルでない場合は `-y` が必須です。 |
+| `adopt` | ゲートウェイが引き継ぐ前からあるこのエージェントのチャットを、そのゲートウェイの管理下に移します（ホスト上で実行してください）。`--dry-run` は件数を数えるだけです。 |
+| `import [path] [--from claude-code\|codex]` | Claude CodeまたはCodex CLIのセッションをHermesにインポートします。 |
 | `stats` | セッションストアの統計を表示します。 |
 | `rename <session-id> <title>` | セッションタイトルを設定または変更します。 |
 | `optimize` | ディスク容量を回収します: FTS5インデックスのセグメントをマージ + VACUUM。非破壊的で、セッションのデータは変更されません。 |
@@ -1842,9 +2011,11 @@ hermes sessions <subcommand>
 | `repair` | 不正な形式の `state.db` スキーマ（例: `table messages_fts already exists`）を修復し、隠れていたセッションが再び表示されるようにします。最初にバックアップが作成されます。 |
 | `repair-routing` | ルーティングのIDを失ったセッション行に取り残されたゲートウェイの会話を再接続します（再起動後にチャットが「過去に戻る」現象）。デフォルトはドライランです。`--apply` で引き継ぎを実行します（先にゲートウェイを停止してください）。`--max-gap-seconds N` で連続性の判定ウィンドウを調整します。曖昧さのないケースのみが修復されます。[セッション → 取り残されたゲートウェイセッションの修復](../user-guide/sessions.mdx#repair-stranded-gateway-sessions)を参照してください。 |
 | `repair-prompts` | #122822以前のメンテナンス時のコンパクションのバグによって劣化したことが証明できる、保存済みのシステムプロンプトを報告します。デフォルトは報告のみです。`--apply` は検証済みの行をクリアして次のターンで再構築されるようにし、`--json` は機械可読の出力を行い（`--apply` と組み合わせると非対話型になります）、明示的な `session_id` の指定は正常なプロンプトでさえクリアしうる破壊的な上書きです。読み取り可能なtools[]の固定がない行、またはメモリのみの固定を持つ行は、検証不能として報告され、スキャンでは変更されません（メモリのみのセッションを再開すると完全なツール面が再固定され、その後のスキャンでクリアできるようになります）。修復した行を反映させるには、`--apply` の後に実行中のゲートウェイを再起動してください。[セッション → 劣化した保存済みプロンプトの修復](../user-guide/sessions.mdx#repair-degraded-stored-prompts)を参照してください。 |
-| `refresh-prompts` | 継続中のセッションが、次のターンで現在の `SOUL.md`、スキル、コンテキストファイルから保存済みのシステムプロンプトを再構築するようにします。会話履歴とセッションIDは保持されます。プロファイルのプロンプトのソースを更新した後に実行してください。`--session ID`（IDまたは一意なプレフィックス）は要求を1つのセッションに限定し、`--json` は記録されたエポックとセッション数を出力し、`-p/--profile` は別のプロファイルを対象にします。ゲートウェイの実行中でも動作し（再起動は不要）、再起動後も維持されます。更新された各セッションでは、プロンプトキャッシュのミスが1回発生します。[セッション → プロファイル更新後のプロンプトの再構築](../user-guide/sessions.mdx#refresh-prompts-after-a-profile-update)を参照してください。 |
-| `repair-profiles` | 誤ったプロファイルの下に入ってしまったセッション、ルーティング、Telegramのトピック、音声モードの状態を整理します（別のプロファイルのストアにある行、セッションキーと一致しないラベル、プロファイルをまたぐ親リンク、削除されたプロファイルのインデックス行）。デフォルトはドライランです。`--apply` はすべてのストアのスナップショットを取った後に修復を実行します（先にゲートウェイを停止してください）。`--legacy-main rekey\|move` は、名前付きプロファイルのストア内にある `agent:main` の行をどう扱うかを決めます。自動化には `--json`。[セッション → プロファイル間で混在した状態の修復](../user-guide/sessions.mdx#repair-state-crossed-between-profiles)を参照してください。 |
-| `recover` | 破損した `state.db` を、オフラインかつ非破壊的に、別のクリーンなデータベースへ復旧します。 |
+| `refresh-prompts` | 継続中のセッションが、次のターンで現在の `SOUL.md`、スキル、コンテキストファイルから保存済みのシステムプロンプトを再構築するようにします。会話履歴とセッションIDは保持されます。エージェントのプロンプトのソースを更新した後に実行してください。`--session ID`（IDまたは一意なプレフィックス）は要求を1つのセッションに限定し、`--json` は記録されたエポックとセッション数を出力し、`-p/--profile` は別のエージェントを対象にします。ゲートウェイの実行中でも動作し（再起動は不要）、再起動後も維持されます。更新された各セッションでは、プロンプトキャッシュのミスが1回発生します。[セッション → エージェント更新後のプロンプトの再構築](../user-guide/sessions.mdx#refresh-prompts-after-a-profile-update)を参照してください。 |
+| `repair-profiles` | 誤ったエージェントの下に入ってしまったセッション、ルーティング、Telegramのトピック、音声モードの状態を整理します（別のエージェントのストアにある行、セッションキーと一致しないラベル、エージェントをまたぐ親リンク、削除されたエージェントのインデックス行）。デフォルトはドライランです。`--apply` はすべてのストアのスナップショットを取った後に修復を実行します（先にゲートウェイを停止してください）。`--legacy-main rekey\|move` は、名前付きエージェントのストア内にある `agent:main` の行をどう扱うかを決めます。自動化には `--json`。[セッション → エージェント間で混在した状態の修復](../user-guide/sessions.mdx#repair-state-crossed-between-profiles)を参照してください。 |
+| `recover --source <db> --output <new-db>` | 破損した `state.db` を、オフラインかつ非破壊的に、別のクリーンなデータベースへ復旧します。アクティブなデータベースが置き換えられることはありません。`--inspect-only` は、出力を作成せずにテーブルの読み取り可否を報告します。`--allow-partial` は、破損した行の範囲をまたいで可能なものを救出し、スキップしたすべての範囲をJSONレポートに記録します（`--inspect-only` とは併用できません）。テーブルのスキーマが読み取れない場合の最後の手段であるページレベルの救出には、`sqlite_dbpage` を有効にしてビルドされた `sqlite3` 3.55.0以降のシェルが `PATH` 上に必要です。[セッションストレージの復旧](../user-guide/session-storage-recovery.md)を参照してください。 |
+| `set-journal-mode <wal\|delete>` | `state.db`（または `--db` で指定した別のストア）のジャーナルモードを、WALとDELETEの間でオフラインで変換します。すべてのHermesプロセスを停止しておく必要があります。 |
+| `clean-markers` | 古いバージョンがセッションに残した、古くなったツール呼び出しのマーカーの内容を完全に消去します。最初にタイムスタンプ付きの `state.db` のバックアップが取られます（`--no-backup` でスキップ）。`--dry-run` は影響を受ける行数を報告します。 |
 | `retitle-skills` | `/skill` で開始されたセッションのタイトルを、ユーザーが実際に入力した内容を使って再生成します。`--apply` が渡されない限り、変更内容を一覧表示するだけです。 |
 
 ## `hermes insights`
@@ -1867,7 +2038,7 @@ hermes import-agent [openclaw|claude-code|codex|cursor] [options]
 
 **OpenClaw**（`~/.openclaw`）、**Claude Code**（`~/.claude`）、**OpenAI Codex CLI**（`~/.codex`）、**Cursor**（`~/.cursor`）のセットアップをHermesにインポートします: 指示とルールはメモリのエントリーになり、`Bash(...)` のパーミッションルールは `command_allowlist`/`approvals.deny` になり、MCPサーバーは `mcp_servers` に入り、スキルはコピーされます。常に最初にプレビューを表示します。APIキーと認証情報は決してインポートされません。ただし、`--migrate-secrets` を渡した場合のOpenClawの許可リストにあるキーは例外です。`--sync` は、登録済みのClaude Code、Codex、Cursorのソースのうち変更があったものを再インポートします。新規インストールでは、`hermes setup` がこれらのエージェントのいずれかを見つけると、プラグインをインストールしてインポートを実行することを提案します。
 
-このコマンドは、`hermes claw`（OpenClawの移行）とともに、コアから公式の `agent-importers` プラグインに移動しました。プラグインは `hermes claw` の書き方も維持しています。プラグインがない場合、`hermes import-agent` と `hermes claw` はインストール用のコマンドを出力します。オプションと対応表については、**[インポートガイド](../user-guide/import-from-other-agents.md)**を参照してください。
+このコマンドは、`hermes claw`（OpenClawの移行）とともに、コアから公式の `agent-importers` プラグインに移動しました。プラグインは `hermes claw` の書き方も維持しています。プラグインがない場合、`hermes import-agent` と `hermes claw` はインストール用のコマンドを出力します。オプションと対応表については、**[インポートガイド](../user-guide/import-from-other-agents.md)** を参照してください。
 
 ### OpenClaw: `hermes import-agent openclaw`
 
@@ -1902,7 +2073,7 @@ OpenClawのセットアップをHermesに移行します。`~/.openclaw`（ま�
 
 **APIキーの解決**は、優先順位順に3つのソースをチェックします: 設定値 → `~/.openclaw/.env` → `auth-profiles.json`。すべてのトークンフィールドは、プレーンな文字列、環境変数テンプレート（`${VAR}`）、SecretRefオブジェクトを処理します。
 
-完全な設定キーのマッピング、SecretRefの処理の詳細、移行後のチェックリストについては、**[完全な移行ガイド](../guides/migrate-from-openclaw.md)**を参照してください。
+完全な設定キーのマッピング、SecretRefの処理の詳細、移行後のチェックリストについては、**[完全な移行ガイド](../guides/migrate-from-openclaw.md)** を参照してください。
 
 #### 例
 
@@ -1929,15 +2100,21 @@ hermes import-agent openclaw --source /home/user/old-openclaw
 hermes serve [options]
 ```
 
-Hermesの**バックエンドサーバー** — [デスクトップアプリ](../user-guide/desktop.md)やリモートクライアントが接続するJSON-RPC/WebSocketゲートウェイ — を起動します。これは `hermes dashboard` が実行するのと同じサーバーですが、**ヘッドレス**です: ブラウザーのUIを開くことはありません。デスクトップアプリは独自の `hermes serve` バックエンドを起動します。リモートホスト上でヘッドレスのバックエンドが必要な場合に、このコマンドを直接使用してください。下記の `hermes dashboard` と同じ `--host` / `--port` / `--insecure` / `--skip-build` / `--stop` / `--status` オプションを受け付けます（ループバック以外へのバインドでは同じ認証ゲートが有効になります）。`[web]` extraが必要です。組み込みのChatソケットには、POSIXホスト上でさらに `[pty]` が必要です。
+**チャットをホストする手段としては非推奨:** Hermes Desktop、Webapp、モバイルアプリでサポートされるバックエンドはゲートウェイです。ターミナルから起動した場合、コマンドは準備完了の行の後に、その旨をstderrに1回だけ表示します（`--help` にも記載されています）。準備完了とポート使用中のセンチネルは引き続き最初の行であり、拒否時の出力は従来どおりで、アプリが自身のために起動するバックエンド（`--isolated`、または `HERMES_DESKTOP` が設定されている場合）は通知を出力しません。
 
-**ポートの競合:** 要求されたポート（デフォルト `9119`）がすでに別のプロセス（例: 2つ目の `hermes serve` やゲートウェイ）に使われている場合、コマンドは汎用的なエラーではなく、機械可読のセンチネル行 `BACKEND_PORT_IN_USE port=<port>` をstdoutに、使用している可能性が高いプロセスを示す人間向けのヒントを出力し、コード **75**（`EX_TEMPFAIL`）で終了します — これにより、スクリプトやデスクトップアプリは「ポートが使用中」と「バックエンドが壊れている」を区別できます。空いているエフェメラルポートにバインドするには `--port 0` を渡してください（起動に成功すると、選ばれたポートが `HERMES_BACKEND_READY port=<port>` で通知されます）。
+Hermesの**バックエンドサーバー** — [デスクトップアプリ](../user-guide/desktop.md)やリモートクライアントが接続するJSON-RPC/WebSocketゲートウェイ — を起動します。これは `hermes dashboard` が実行するのと同じサーバーですが、**ヘッドレス**です: ブラウザーのUIを開くことはありません。デスクトップアプリは独自の `hermes serve` バックエンドを起動します。リモートホスト上でヘッドレスのバックエンドが必要な場合に、このコマンドを直接使用してください。下記の `hermes dashboard` と同じ `--host` / `--port` / `--insecure` / `--skip-build` / `--stop` / `--status` オプションを受け付けます（ループバック以外へのバインドでは同じ認証ゲートが有効になります）。サインインしたクライアントは、`terminal.backend` の設定にかかわらず、Hermesを実行しているOSユーザーとしてコマンドを実行できるため（その設定を変更することもできます）、他のマシンから到達できるサーバーを決して `root` として実行しないでください。`[web]` extraが必要です。組み込みのChatソケットには、POSIXホスト上でさらに `[pty]` が必要です。
+
+クライアントが `/api/ws` 経由で開いたチャットは、同じエージェントのゲートウェイで実行されます。ゲートウェイが実行されていない場合は、serveが起動します。そのゲートウェイは、エージェントのスケジュールジョブと設定済みのメッセージングプラットフォームも実行し、そうした作業がある場合はserveの終了後も実行を続けます。以前のようにserve自身のプロセスで実行するには、`dashboard.sessions: legacy` を設定してください（[詳細](../user-guide/features/web-dashboard.md#dashboard-chats-run-in-the-gateway-dashboardsessions)）。`hermes dashboard` にも同じことが当てはまります。
+
+**ポートの競合:** 要求されたポート（デフォルト `9119`）がすでに別のプロセス（例: 2つ目の `hermes serve` やゲートウェイ）に使われている場合、コマンドは汎用的なエラーではなく、機械可読のセンチネル行 `BACKEND_PORT_IN_USE port=<port>` をstdoutに、使用している可能性が高いプロセスを示す人間向けのヒントを出力し、コード **75**（`EX_TEMPFAIL`）で終了します — これにより、スクリプトやデスクトップアプリは「ポートが使用中」と「バックエンドが壊れている」を区別できます。空いているエフェメラルポートにバインドするには `--port 0` を渡してください（起動に成功すると、選ばれたポートが `HERMES_BACKEND_READY port=<port>` で通知されます）。使用しているのがこのエージェント自身のゲートウェイである場合（ゲートウェイがそのアドレスでWebappを配信するようになったホスト）、ヒントには、その旨、そのアドレスが配信するのはWebappでありWebダッシュボードのページではないこと、古いコマンドはそのポートでは起動できないこと（`--port <other>` を使えばゲートウェイと並行して実行できます）が示され、終了コードは代わりに **78**（`EX_CONFIG`）になります: 再試行してもポートは空かないためです。バックエンドの移行によって古いバックエンドが退役した後は（ホームに `backend_migration.json` がある場合）、オペレーティングシステムが2つ目のバインドを許可する環境でも（macOSでは、ゲートウェイの `*:<port>` と並行して `127.0.0.1:<port>` にバインドできます）、古いコマンドは同じ終了コード78になるため、ゲートウェイのポートで並行して実行されることはありません（バインド前にゲートウェイへ問い合わせるのは、この場合だけです）。センチネル行は引き続き最初に出力されます。ゲートウェイへの問い合わせは、ポートが使用中だと分かった後にのみ行われるため、空いているポートでの起動は以前とまったく同じです。スーパーバイザーは、指示しない限り、78でも古いコマンドを再起動します: systemdユニットには `RestartPreventExitStatus=78` が必要で（ないと `Restart=always` は75と同様に78でも再試行します）、`KeepAlive` を設定したlaunchdジョブはどの終了でも再起動するため、アンロードして無効にしてください（`launchctl bootout` と `launchctl disable`）。Windowsでは、これを起動するタスクスケジューラのタスクを無効にするか、スタートアップフォルダーのエントリーを削除してください。
 
 ## `hermes dashboard`
 
 ```bash
 hermes dashboard [options]
 ```
+
+**非推奨:** ゲートウェイのWebapp（`hermes webapp`）とHermes Desktopに置き換えられます。移行で何が行われるかは `hermes gateway migrate --backends` で確認してください。ターミナルから起動した場合、コマンドは準備完了の行の後に、その旨をstderrに1回だけ表示し（`--help` にも記載されています）、ダッシュボードにはバナーが表示されます。準備完了のセンチネルは引き続き最初の行です。
 
 設定、APIキー、セッションを管理するためのWebダッシュボードを起動します。ヘッドレスのバックエンドには[`hermes serve`](#hermes-serve)を使用してください。FastAPI、Uvicorn、プラットフォームのPTYヘルパーはコアの依存関係です。`web` extraは正確なHTTPスタックの制約を追加するもので、標準のPMセットアップでは `all` を通じて選択されます。依存関係が壊れている場合は `hermes pm repair` を実行してください。組み込みのChatタブには、Linux、macOS、WSL2などのPOSIX PTY環境が必要です。[Webダッシュボード](../user-guide/features/web-dashboard.md)を参照してください。
 
@@ -1948,19 +2125,17 @@ hermes dashboard [options]
 | `--no-open` | — | ブラウザを自動的に開かない |
 | `--insecure` | off | **非推奨 / 何もしません。** 以前はループバック以外へのバインド時に認証を回避していました。2026年6月のセキュリティ強化以降、公開バインドには*常に*認証プロバイダー（パスワードまたはOAuth）が必要です。ローカルに留めるには `127.0.0.1` にバインドしてトンネルを使用してください。 |
 | `--skip-build` | off | Web UIのビルドステップをスキップし、既存の `dist` を直接配信します。pnpmが利用できない非対話型のコンテキスト（Windowsのスケジュールされたタスク、CI）で便利です。`cd web && pnpm run build` で事前にビルドしてください。 |
-| `--isolated` | off | 名前付きプロファイル（`worker dashboard`）から起動した場合に、マシンのダッシュボードにルーティングする代わりに、プロファイル専用のサーバーを実行します。そのプロファイルのみが一覧表示されます。ルーティング/運用上の利便性のためのものであり、セキュリティ境界では**ありません**: 同じOSユーザーのプロファイル同士は互いを読み取れます。テナントを分離するには、別々のOSユーザーやコンテナを使用してください。 |
-| `--stop` | — | **このHermesホームの**実行中の `hermes dashboard` / `hermes serve` バックエンドを停止して終了します（どれを対象にするかは `-p <profile>` / `HERMES_HOME` で選択します。他のプロファイルのバックエンド、マシン上の他のインストール、コマンドを入力したシェルには決して触れません — オーナーを読み取れないバックエンドはそのままにされます）。SIGTERMを送り、10秒の猶予の後にSIGKILLを送ります。バックエンドより長く生き残ったホスト型のChat TUIも停止されます（そうしないと、削除された `state.db-wal` を開いたままにして次回の起動を妨げてしまうためです）。ダッシュボードから起動したメッセージングゲートウェイのボットには触れません。 |
-| `--status` | — | 実行中の `hermes dashboard` プロセスを一覧表示して終了します。 |
+| `--isolated` | off | 名前付きエージェント（`worker dashboard`）から起動した場合に、マシンのダッシュボードにルーティングする代わりに、エージェント専用のサーバーを実行します。そのエージェントのみが一覧表示されます。ルーティング/運用上の利便性のためのものであり、セキュリティ境界では**ありません**: 同じOSユーザーのエージェント同士は互いを読み取れます。テナントを分離するには、別々のOSユーザーやコンテナを使用してください。 |
+| `--stop` | — | **このHermesホームの**実行中の `hermes dashboard` / `hermes serve` バックエンドを停止して終了します（どれを対象にするかは `-p <profile>` / `HERMES_HOME` で選択します。他のエージェントのバックエンド、マシン上の他のインストール、コマンドを入力したシェルには決して触れません — オーナーを読み取れないバックエンドはそのままにされます）。SIGTERMを送り、10秒の猶予の後にSIGKILLを送ります。バックエンドより長く生き残ったホスト型のChat TUIも停止されます（そうしないと、削除された `state.db-wal` を開いたままにして次回の起動を妨げてしまうためです）。ダッシュボードから起動したメッセージングゲートウェイのボットには触れません。 |
+| `--status` | — | 実行中の `hermes dashboard` / `hermes serve` プロセスを一覧表示して終了します（終了コードは常に0）。これを実行している `hermes` ランチャーは、指定したポート（`--port`、デフォルト `9119`）が使用中であっても一覧表示されません。このエージェントのゲートウェイがそのポートでWebappを配信している場合は、ゲートウェイとWebappのアドレスを示す行が表示されます。 |
+
+### `hermes dashboard password` [#hermes-dashboard-password]
+
+**非推奨の互換用シム。** 代わりに[`hermes webapp password`](#hermes-webapp-password)を使用してください。
 
 ### `hermes dashboard register`
 
-このインストールを、Nous Portalアカウントのセルフホスト型ダッシュボードとして登録します。OAuthクライアントを作成し、`HERMES_DASHBOARD_OAUTH_CLIENT_ID` を `~/.hermes/.env` に書き込み、ログインゲートを有効にする方法を出力します。ログインしている必要があります（`hermes setup`）。
-
-| オプション | 説明 |
-|--------|-------------|
-| `--name` | ダッシュボードの人間が読めるラベル（デフォルト: 自動生成）。 |
-| `--redirect-uri` | 公開HTTPSのOAuthリダイレクトURI（例: `https://hermes.example.com/auth/callback`）。localhostのみで使用する場合は省略します。 |
-| `--portal-url` | 登録に使うNous PortalのベースURLを上書きします（デフォルト: ログインしたポータル）。`HERMES_DASHBOARD_PORTAL_URL` でも設定できます。 |
+**非推奨の互換用シム。** 代わりに[`hermes webapp register`](#hermes-webapp-register)を使用してください。
 
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
@@ -1978,13 +2153,16 @@ worker dashboard
 
 ```bash
 hermes webapp [options]
+hermes webapp register [--lan | --public-url URL | --redirect-uri URI] [--name NAME] [--portal-url URL]
+hermes webapp password [--username USERNAME] [--password-stdin]
 ```
 
 Hermes Desktopのワークスペースを通常のブラウザーで開きます。設定で `webapp.enabled` が `true` の場合、ゲートウェイは
 独自のリスナーでこれを配信します（[設定 → Webapp](../user-guide/configuration.mdx#webapp)）。
-このコマンドは、Webappのバンドルが古い場合はビルドし、ゲートウェイが実行中でなければ起動し、
+このコマンドは、それがオフの場合はオンにし、Webappのバンドルが古い場合はビルドし、ゲートウェイが実行中でなければ起動し、
 使い捨てのサインインリンクを開きます。チャットはそのゲートウェイ上で実行されます。これはCLI、Desktop、メッセージングが
-使用するのと同じゲートウェイです。[デスクトップアプリ → ブラウザーからDesktopワークスペースを使う](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser)を参照してください。
+使用するのと同じゲートウェイです。[デスクトップアプリ → ブラウザーからDesktopワークスペースを使う](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser)と
+[Webappの認証](../user-guide/features/webapp-auth.md)を参照してください。
 
 リンクの有効期限は60秒で、1回だけ使用できます。ブラウザーはリンクを、そのタブで保持するサインインと交換します。
 リンクを取得できるのは自分のOSユーザーだけです: ゲートウェイは非公開のコントロールソケット経由でこのコマンドに
@@ -1997,20 +2175,39 @@ macOSでは、見えない場所でブラウザーが開くことがあります
 場合は、`hermes webapp --no-open` を実行してリンクを取得してください。リンクは使用されるまで、ブラウザーをあなたとして
 サインインさせるものなので、他人に知られないようにしてください。
 
-デフォルトのゲートウェイが配信する名前付きプロファイル（`hermes -p work webapp`）の場合、Webappはその
-プロファイルで開きます。
+デフォルトのゲートウェイが配信する名前付きエージェント（`hermes -p work webapp`）の場合、Webappはその
+エージェントで開きます。
 
-ダッシュボードのサインインゲートの背後にある場合（`webapp.host: 0.0.0.0` または `::`、あるいは `webapp.public_url` が設定済み）、
-コマンドは使い捨てのリンクではなく、サインインの戻り先となるWebappのアドレスを開きます:
-`webapp.public_url` が設定されていればそのURL。LAN上では、Web Access StartがNousのサインインを登録したアドレス
-（`webapp/sign-in-registration.json`）で、それがまだこのマシンのLANアドレスとWebappのポートである場合。それ以外の場合は
-ループバックアドレスで、パスワードプロバイダーや、そのために手動で設定されたサインインを提供します。そこでダッシュボードの
-アカウントでサインインします。ゲートウェイがWebappを配信できない場合、コマンドはその理由を示します。ゲートウェイは起動時に
+`webapp.enabled` が `false` または未設定の場合、コマンドはゲートウェイホームの `config.yaml` に `webapp.enabled: true` を
+設定し（コメントとレイアウトはそのまま残ります）、その旨を表示します。次の場合はファイルに手を加えず、代わりに説明を表示します:
+`webapp:` ブロックにWebappをオフのままにする問題がある場合、ファイルを解析できない、または書き込めない場合、実行中の
+ゲートウェイが、設定でオフにされたWebappをまだ配信している場合、およびHermes Cloudが実行するエージェントの場合です。
+ゲートウェイがこれらの設定を読み取るのは起動時だけです。そのため、実行中のゲートウェイがWebappをオンにする前に起動していた場合、
+ゲートウェイの実行中に `--host` または `--port` が `webapp.host` や `webapp.port` を変更した場合、または指定した値が設定と
+同じでも、実行中のゲートウェイが別のアドレスで配信している、もしくはWebappを配信できなかった場合（失敗した再起動の後の再実行や、
+使用中だったポートの修正など）、コマンドは `hermes gateway restart --detach` を1回実行し、ゲートウェイを待ってから
+Webappを開きます。`--detach` は、手動で起動されたゲートウェイをバックグラウンドのものに置き換えます。サービスマネージャーは
+自身のものを再起動します。その再起動が失敗した場合（例えば、進行中のチャットのために拒否された場合）、コマンドは理由を出力し、自分で
+実行するよう求めます。`--status`、`--sign-out`、`--build-only` が `config.yaml` を変更することはありません。
+
+サインインゲートの背後にある場合（`webapp.host: 0.0.0.0`、`::`、またはこのマシンの1つのIPアドレス、あるいは
+`webapp.public_url` が設定済み）、コマンドは使い捨てのリンクではなく、サインインの戻り先となるWebappのアドレスを開きます:
+`webapp.public_url` が設定されていればそのURL。`webapp.host` がIPアドレスに設定されていれば、実行中のゲートウェイが
+バインドされているアドレス（Nousのサインインが別のアドレスに登録されている場合、コマンドはそのアドレスを開く代わりに、そこでは
+サインインを完了できないことを示します）。LAN上では、`hermes webapp register` またはWeb Access StartがNousのサインインを
+登録したアドレス（`webapp/sign-in-registration.json`）で、それがまだこのマシンのLANアドレスとWebappのポートである場合。
+それ以外の場合はループバックアドレスで、パスワードプロバイダーや、そのために手動で設定されたサインインを提供します。そこで、
+設定済みのサインインプロバイダーを使ってサインインします。IPアドレスの場合、`--status` は、ゲートウェイがバインドされている
+アドレスについて `Serving at http://<address>:<port> (this machine's own clients use http://127.0.0.1:<port>)` と出力し、
+`config.yaml` の `webapp.host` が異なる場合は、ゲートウェイが再起動後に配信するアドレスとしてそれを示します。
+ゲートウェイがWebappを配信できない場合、コマンドはその理由を示します。ゲートウェイは起動時に
 Webappの設定を読み取るため、原因を修正した後は `hermes gateway restart` を実行してください。まだビルドされていない
 Webappのバンドルは例外です: このコマンドがビルドし、実行中のゲートウェイがすぐにそれを配信します。
 
 | オプション | 説明 |
 |--------|-------------|
+| `--host <address>` | このアドレスでWebappを配信し、`webapp.host` として保存します（デフォルト `127.0.0.1`）: `127.0.0.1`、`::1`、`localhost`、`0.0.0.0`、`::`、またはこのマシンの1つのIPアドレス。このマシンの外に及ぶアドレスでは、Webappはサインインゲートの背後に置かれ、サインインプロバイダーが設定されるまで（`hermes webapp register` または `hermes webapp password`）ゲートウェイはWebappをオフのままにします。`hermes webapp --host 127.0.0.1` で元に戻せます |
+| `--port <port>` | このポートでWebappを配信し、`webapp.port` として保存します（デフォルト `9120`） |
 | `--no-open` | ブラウザーを開く代わりに、使い捨てのリンク（サインインゲートの背後ではアドレス）を出力します |
 | `--skip-build` | 既存の `apps/desktop/dist-webapp` をそのまま使用します |
 | `--force-build` | ビルドレシートが最新であってもバンドルを再ビルドします |
@@ -2018,11 +2215,75 @@ Webappのバンドルは例外です: このコマンドがビルドし、実行
 | `--status` | 実行中のゲートウェイがWebappを配信しているかどうかと、そのアドレスを表示します |
 | `--sign-out` | すべてのブラウザーをサインアウトします: リンクでサインインしたタブには新しいリンクが必要になり、サインインゲートの背後ではすべてのログインで再度サインインが必要になります。それらのログインが保持していたアカウントトークンも、Webappでは機能しなくなります。独自にサインインしたネイティブアプリはサインインしたままです。それらの接続は閉じられ、コマンドはその数を報告します。まだ起動中のゲートウェイは待機します。実行中のゲートウェイがない場合は、保存されている認証情報を置き換えます |
 
+### `hermes webapp register` [#hermes-webapp-register]
+
+リモートからのサインインのために、WebappをNous Portalに登録します。Webapp自身のOAuthクライアントを
+`<gateway_home>/webapp/sign-in-registration.json` に保存します（`.env` の `HERMES_DASHBOARD_OAUTH_CLIENT_ID` には
+決して触れません）。Nous Portalにログインしている必要があります（`hermes auth add nous` または `hermes setup --portal`）。
+[Webappの認証 → Nous Research](../user-guide/features/webapp-auth.md#nous-research)を参照してください。
+
+| オプション | 説明 |
+|--------|-------------|
+| `--lan` | LAN / Tailscaleからのアクセス用に登録します（`http://<ip>:<port>/auth/callback`）。`webapp.enabled: true` と `webapp.host: 0.0.0.0` を設定し（既存の特定のIPは維持します）、`webapp.public_url` をクリアします。 |
+| `--public-url URL` | リバースプロキシまたはトンネル用に `<public_url>/auth/callback` を登録します。`webapp.enabled: true` と `webapp.public_url` を設定します。 |
+| `--redirect-uri URI` | 明示的な `http(s)://.../auth/callback` のコールバックURLを登録します。ループバック以外の `https://` のコールバックでは、`webapp.public_url` も設定します。 |
+| `--name NAME` | Nous Portalでの、人間が読めるラベル（オプション）。 |
+| `--portal-url URL` | Nous PortalのベースURLの上書き（オプション）。 |
+
+対象を指定するフラグ（`--lan`、`--public-url`、`--redirect-uri`）がない場合、`hermes webapp register` は、
+`webapp.public_url`、なければ特定の `webapp.host`、なければこのマシンのLANのIPv4アドレス + `webapp.port` から
+自動検出します。
+
 ```bash
-# Turn it on once, then open it
-hermes config set webapp.enabled true
+# Register for LAN / Tailscale access
+hermes webapp register --lan
+hermes webapp --host 0.0.0.0
+
+# Register behind an HTTPS reverse proxy or tunnel
+hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 0.0.0.0
+```
+
+### `hermes webapp password` [#hermes-webapp-password]
+
+Webappのサインイン用のユーザー名とパスワードを設定または変更します。`username`、scryptの `password_hash`（平文は決して
+書き込みません）、署名用の `secret`（ない場合）を、このHermesホームの `config.yaml` の `dashboard.basic_auth` の下に書き込み、
+`plugins.disabled` に記載されている場合は、バンドルされた `basic` プラグインを再び有効にします。
+[Webappの認証 → ユーザー名とパスワード](../user-guide/features/webapp-auth.md#username-password)を参照してください。
+
+`-p <profile>` は、スタンドアロンのエージェント自身のサインインを設定します。複数のエージェントを提供するゲートウェイでは、
+ゲートウェイ自身のホームの認証情報でサインインします: それらは `hermes -p default webapp password` で設定してください。
+各ゲートウェイは起動時に認証情報を読み取るため、パスワードを変更した後は、実行中のゲートウェイを再起動してください
+（`hermes gateway restart`）。新しいパスワードで起動すると、それ以前のサインインはすべて無効になります。このホームの `.env` にある、
+設定を上書きする `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`、`_PASSWORD`、`_PASSWORD_HASH` のキーは自動的に
+削除されます（名前は出力されますが、値は決して出力されません）。
+
+| オプション | 説明 |
+|--------|-------------|
+| `--username USERNAME` | サインインに使うユーザー名（デフォルト: 既存の設定済みユーザー名、なければ `admin`）。スペースは拒否されます。 |
+| `--password-stdin` | stdinの最初の行からパスワードを読み取ります（スクリプト、コンテナ、サービス向け）。stdinはターミナルではなく、パイプまたはファイルでなければなりません。UTF-8、最大1024バイト、空は不可。このフラグがない場合は、エコーを無効にしたターミナルで2回入力を求めます。 |
+
+プロセス一覧やシェルの履歴に残らないよう、パスワードをコマンドライン引数として受け付けることはありません:
+
+```bash
+# Interactive prompt
+hermes webapp password --username admin
+
+# Non-interactive from a secret file
+hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password
 hermes gateway restart
+```
+
+終了コード: `0` は保存済み、`2` は無効な入力（空/長すぎる/UTF-8でないパスワード、ターミナルでの `--password-stdin`、
+一致しない入力、スペースを含むユーザー名。何も変更されません）、`1` はプロンプトのキャンセル、管理された設定による拒否
+（Nix/管理者による固定、またはチェックアウトの `.env` による上書き）、または書き込みエラー。
+
+```bash
+# Turn it on and open it (restarts a running gateway once when needed)
 hermes webapp
+
+# Serve it on another port
+hermes webapp --port 9200
 ```
 
 ## `hermes profile`
@@ -2031,22 +2292,23 @@ hermes webapp
 hermes profile <subcommand>
 ```
 
-プロファイルを管理します — それぞれ独自の設定、セッション、スキル、ホームディレクトリを持つ、複数の分離されたHermesインスタンス。
+エージェントを管理します — それぞれ独自の設定、セッション、スキル、ホームディレクトリを持つ、複数の分離されたHermesインスタンス。
 
 | サブコマンド | 説明 |
 |------------|-------------|
-| `list` | すべてのプロファイルを一覧表示します。 |
-| `use <name>` | 固定デフォルトのプロファイルを設定します。 |
-| `create <name> [--clone] [--clone-all] [--clone-from <source>] [--no-alias] [--isolated-auth] [--no-credentials]` | 新しいプロファイルを作成します。デフォルトでは、アクティブなプロファイルのAPIキー（ボットトークンは除く）とモデルを受け取り、デフォルトプロファイルのログインを共有します（名前付きプロファイルから作成した場合は、代わりにそのプロファイルのログインがコピーされます）。`--isolated-auth` は代わりにログインをコピーします。`--no-credentials` はこれらを一切コピーしません。`--clone` はアクティブなプロファイルから設定、`.env`、`SOUL.md`、スキル、キュレーションされた `MEMORY.md`/`USER.md` メモリファイルをコピーします。`--clone-all` はすべての状態をコピーします。`--clone-from` はソースプロファイルを指定し、`--clone-all` と組み合わせない限り設定のクローンを含意します。 |
-| `delete <name> [-y]` | プロファイルを削除します。 |
-| `show <name>` | プロファイルの詳細（ホームディレクトリ、設定など）を表示します。 |
-| `alias <name> [--remove] [--name NAME]` | 素早いプロファイルアクセス用のラッパースクリプトを管理します。 |
-| `rename <old> <new>` | プロファイルをリネームします。 |
-| `export <name> [-o FILE]` | プロファイルを `.tar.gz` アーカイブにエクスポートします（ローカルバックアップ）。 |
-| `import <archive> [--name NAME]` | `.tar.gz` アーカイブからプロファイルをインポートします（ローカル復元）。 |
-| `install <source> [--name N] [--alias] [--force] [-y]` | git URLまたはローカルディレクトリからプロファイルディストリビューションをインストールします。 |
+| `list` | すべてのエージェントを一覧表示します。 |
+| `use <name>` | 固定デフォルトのエージェントを設定します。 |
+| `create <name> [--clone] [--clone-all] [--clone-from <source>] [--no-alias] [--isolated-auth] [--no-credentials]` | 新しいエージェントを作成します。デフォルトでは、アクティブなエージェントのAPIキー（ボットトークンは除く）とモデルを受け取り、デフォルトエージェントのログインを共有します（名前付きエージェントから作成した場合は、代わりにそのエージェントのログインがコピーされます）。`--isolated-auth` は代わりにログインをコピーします。`--no-credentials` はこれらを一切コピーしません。`--clone` はアクティブなエージェントから設定、`.env`、`SOUL.md`、スキル、キュレーションされた `MEMORY.md`/`USER.md` メモリファイルをコピーします。`--clone-all` はすべての状態をコピーします。`--clone-from` はソースエージェントを指定し、`--clone-all` と組み合わせない限り設定のクローンを含意します。 |
+| `delete <name> [-y]` | エージェントを削除します。 |
+| `show <name>` | エージェントの詳細（ホームディレクトリ、設定など）を表示します。 |
+| `alias <name> [--remove] [--name NAME]` | 素早いエージェントアクセス用のラッパースクリプトを管理します。 |
+| `rename <old> <new>` | エージェントをリネームします。 |
+| `export <name> [-o FILE]` | エージェントを `.tar.gz` アーカイブにエクスポートします（ローカルバックアップ）。 |
+| `import <archive> [--name NAME]` | `.tar.gz` アーカイブからエージェントをインポートします（ローカル復元）。 |
+| `install <source> [--name N] [--alias] [--force] [-y]` | git URLまたはローカルディレクトリからエージェントディストリビューションをインストールします。 |
 | `update <name> [--force-config] [-y]` | ディストリビューションを再取得します。ユーザーデータ（メモリ、セッション、auth）を保持します。 |
-| `info <name>` | プロファイルのディストリビューションマニフェスト（バージョン、要件、ソース）を表示します。 |
+| `validate <path> [--catalog-entry FILE] [--json]` | Marketplaceに提出する前に、エージェントパッケージをチェックします。 |
+| `info <name>` | エージェントのディストリビューションマニフェスト（バージョン、要件、ソース）を表示します。 |
 
 例:
 
@@ -2069,7 +2331,7 @@ hermes -p work chat -q "Hello from work profile"
 hermes completion [bash|zsh|fish]
 ```
 
-シェル補完スクリプトをstdoutに出力します。シェルプロファイルで出力をsourceすると、Hermesのコマンド、サブコマンド、プロファイル名のタブ補完が有効になります。
+シェル補完スクリプトをstdoutに出力します。シェルプロファイルで出力をsourceすると、Hermesのコマンド、サブコマンド、エージェント名のタブ補完が有効になります。
 
 例:
 
@@ -2110,7 +2372,7 @@ PowerShellの `. .\activate.ps1` でインストールされた環境をアク�
 ## `hermes update`
 
 ```bash
-hermes update [--gateway] [--check] [--plan] [--no-backup] [--backup] [--yes]
+hermes update [--gateway] [--check] [--plan] [--list-venv-holders] [--check-state-compat] [--no-backup] [--backup] [--yes]
 ```
 
 許可されたソースチェックアウトを更新し、PMを通じて依存関係を準備します。
@@ -2120,6 +2382,8 @@ Desktopのバンドル、Docker、Nix、Termuxのパッケージは、引き続�
 
 `hermes update` は、このインストールの更新チャンネルに従います。公式リポジトリのソースチェックアウトのデフォルトは `stable` で、公開された最新の `vX.Y.Z` GitHubリリースの正確なコミットです。フォークやミラーのデフォルトは `main` です。代わりに `main` のすべてのコミットに追従するには `hermes update --set-channel main` を実行します。`hermes update --set-channel stable` で元に戻せます。`main` チャンネルでは、別のブランチ上のチェックアウトは、pullの前に更新用のブランチに切り替えられることがあります。ブランチでの作業を更新の自動stashの流れの外に置いておきたい場合は、更新前にコミットしてください。
 
+更新後、このエージェントがまだ古い `hermes dashboard` / `hermes serve` バックエンドを実行している場合、`hermes update` は、そのバックエンドの名前と、何も変更せずにゲートウェイへの移行内容を表示するコマンドを示す段落を1つ出力します: `hermes -p <profile> gateway migrate --backends`（デフォルトエージェントの場合は `hermes -p default`）。`HERMES_HOME` がプラットフォームのデフォルト以外のルート（`/srv/team-hermes` など）を指している場合、`-p` はシェル自身の `HERMES_HOME` の下でエージェントを探すため、コマンドにはそれが固定で含まれます: `HERMES_HOME=/srv/team-hermes hermes -p default ...`、PowerShellでは `$env:HERMES_HOME='C:\team-hermes'; hermes -p default ...`。エージェントではないホームも、同じ方法で自身のパスを使って示されます（[ゲートウェイへの移行のプレビュー](../user-guide/features/web-dashboard.md#planning-a-move-to-the-gateway-dry-run)と[ダッシュボードのバックエンドのゲートウェイへの移行](../user-guide/features/web-dashboard.md#moving-a-dashboard-backend-to-the-gateway)を参照してください）。この段落には、移行するとそのアドレスがWebappを配信するようになること、Webダッシュボードのページはそのアドレスでは配信されないこと、ドライランで変更内容が一覧表示されることも示されます（[ブラウザーでの変更点](../user-guide/features/web-dashboard.md#what-changes-in-the-browser)を参照してください）。この段落は通知にすぎません: 停止、再起動、移行、プロンプトの表示を行うことは決してありません。更新によって再起動されなかったバックエンドは、`/api/health` を持たないv2026.7.30より古いHermesをまだ実行している可能性があります: その場合、ドライランは、先に更新後のhermesで再起動するよう示します。更新がこのようなバックエンドを（`hermes gateway migrate --backends` と同じスキャンで）探すのは、サービスの再起動中に、このエージェントのserve/dashboardバックエンド（Desktopのものや別のエージェントのものではない）にすでに出会っていた場合だけです。そのため、該当するものがない更新の出力と動作は、以前とまったく同じです。バックエンドの移行によって古いバックエンドが停止された後は（ホームに `backend_migration.json` がある場合。そのファイルを読み取れない場合も含む）、更新時のダッシュボードの再起動は、停止中の `hermes-dashboard.service` を停止したままにします。
+
 | オプション | 説明 |
 |--------|-------------|
 | `--install-id` | このインストールのIDとパスを出力して終了します。 |
@@ -2128,16 +2392,19 @@ Desktopのバンドル、Docker、Nix、Termuxのパッケージは、引き続�
 | `--branch NAME` | この実行のソースブランチを選択します。ソースのチャンネル選択より優先されます。 |
 | `--gateway` | メッセージングの `/update` コマンドが使用する内部モード。ターミナルのstdinから読み取る代わりに、プロンプトと進捗のストリーミングにファイルベースのIPCを使用します。ゲートウェイを再起動するフラグではありません。 |
 | `--check` | pull、依存関係のインストール、再起動を一切行わずに、更新が利用可能かどうかを確認します。 |
-| `--plan` | 何も変更せずに更新プランを出力して終了します: インストールの種類（git/Docker/Nix/apt）、すべてのプロファイルにわたる実行中のすべてのHermesサービスとそのスーパーバイザーおよび実行中のコードのバージョン、そしてそれぞれがどのように再起動されるか。イメージやパッケージで管理されたインストールでは、代わりに正しい外部の更新コマンドを報告します。読み取り専用です。 |
+| `--plan` | 何も変更せずに更新プランを出力して終了します: インストールの種類（git/Docker/Nix/apt）、すべてのエージェントにわたる実行中のすべてのHermesサービスとそのスーパーバイザーおよび実行中のコードのバージョン、そしてそれぞれがどのように再起動されるか。イメージやパッケージで管理されたインストールでは、代わりに正しい外部の更新コマンドを報告します。読み取り専用です。 |
 | `--no-backup` | `updates.pre_update_backup` に関係なく、この実行でのすべての更新前バックアップ（クイックの状態スナップショットと完全なzipの両方）をスキップします。 |
 | `--backup` | この実行で**完全な**更新前バックアップを強制します: クイックの状態スナップショットに加えて、`HERMES_HOME`（設定、auth、セッション、スキル、ペアリングデータ）の完全なzipです。デフォルトのモードは `quick` — 軽量な状態スナップショットのみです。恒久的なモードは `config.yaml` の `updates.pre_update_backup: quick | full | off` で設定します。 |
 | `--yes`, `-y` | 設定の移行やstashの復元などの対話型プロンプトにyesと答えたものとみなします。APIキーの入力はスキップされます。それらについては別途 `hermes config migrate` を実行してください。 |
+| `--list-venv-holders` | Windows向けの読み取り専用の診断: 更新を妨げるプロセスをJSONリスト（`pid`、`exe`、`argv`、`kind`）として出力し、venvが空いていれば `0`、使用しているプロセスがあれば `3` で終了します。これにより、スケジュールされた更新は、まさにそれらのプロセスだけを停止できます。他のプラットフォームでは常に `[]` を出力します。 |
+| `--check-state-compat` | 読み取り専用の診断: すべてのプロファイルの `state.db` を、実行中のこのビルドがサポートする保存状態の機能と照合し、JSONレポート（`schema`、`compatible`、`status`、`stop_class`、`target`、`profiles`、`reason`）を出力し、互換性があれば `0`、ブロックされているか検証できなければ `4` で終了します。状態データベースを作成または変更することはありません。 |
+| `--force` | Linux/macOS: 処理中の作業の完了を待つ代わりに、この更新が所有するすべてのゲートウェイを直ちに停止します（更新の開始時に選んでください。すでに待機中の更新を中断することはできません）: 実行中のターン、バックグラウンドのサブエージェント、ツール/バックグラウンドのプロセスは中断され、約12秒後にまだ生きているゲートウェイは強制終了されます。その後、更新が実行され、ゲートウェイは新しいコードで再起動します。Windowsでは、別の `hermes.exe` が検出された場合に更新を続行できるようにするだけです。Windowsでの一時停止は引き続き作業の完了を待ちます（venvを使用しているプロセスに対するガードはバイパスしません。`--force-venv` を参照してください）。 |
 
 追加の動作:
 
-- **ゲートウェイの再起動。** 更新が成功すると、Hermesは更新対象のホーム（そのルートと、その配下のすべての `profiles/<name>`）で実行中のすべてのゲートウェイプロファイルを自動的に再起動し、新しいコードを読み込ませようとします。同じマシン上の別の `HERMES_HOME` に属するゲートウェイや `hermes-gateway*` サービス — 別のインストール、または `hermes update` を実行しているスクラッチ用のホーム — は出力に名前が示され、そのままにされます。更新を適用せずにゲートウェイを再起動したい場合は `hermes gateway restart` を使用してください。
-- **再起動フェーズの回復。** 新たにpullしたツリーのインポート中にプロセス内の再起動フェーズが中断した場合、監視下のゲートウェイプロファイルはクリーンなPythonプロセスを通じて再試行されます。systemdによって独立に確認された（`systemctl --user is-active`）再起動のみが検証済みとして報告されます。単に0で終了しただけの再起動は `relaunch_attempted` として記録され、再起動は未完了のまま残ります（`gateway_restart` のフォローアップ。コードは配置済みなので、更新自体は引き続き0で終了します）。手動のゲートウェイとserve/dashboardのランタイムは、再起動の権限がない限り決して強制終了されません。それらは理由とともにスキップとして記録され、正確な再起動コマンドとともに未完了の更新レポートに残ります。
-- **更新レシートとフリートのバージョンチェック。** 実行のたびに、固定プロファイルからであっても、ルートのHermesホームの `~/.hermes/logs/update_receipts/` に機械可読のレシートが書き込まれます（更新前のフリートのプラン、ステップ、理由付きのスキップ、再起動の結果、フォローアップ。`latest.json` は最新のものを指し、更新の進行中は `running` を示します）。再起動フェーズの後、アップデーターは稼働中の各ゲートウェイの実行コードを更新後のチェックアウトと照合し、プロファイルごとのバージョンの一覧を出力します。新しいコードが配置された後は、ゲートウェイがまだ更新前のコードで動いていても更新は失敗しません: 更新は正確な再起動コマンドを含む `⚠` 行を出力して0で終了し、`gateway_restart` のフォローアップを記録して、再起動を未完了のまま保持します — CLIは起動のたびにそれを警告し、次回の `hermes update` が再試行します。
+- **ゲートウェイの再起動。** 更新が成功すると、Hermesは更新対象のホーム（そのルートと、その配下のすべての `profiles/<name>`）にあるすべてのエージェントの、実行中のゲートウェイを自動的に再起動し、新しいコードを読み込ませようとします。同じマシン上の別の `HERMES_HOME` に属するゲートウェイや `hermes-gateway*` サービス — 別のインストール、または `hermes update` を実行しているスクラッチ用のホーム — は出力に名前が示され、そのままにされます。更新を適用せずにゲートウェイを再起動したい場合は `hermes gateway restart` を使用してください。
+- **再起動フェーズの回復。** 新たにpullしたツリーのインポート中にプロセス内の再起動フェーズが中断した場合、監視下のエージェントのゲートウェイはクリーンなPythonプロセスを通じて再試行されます。systemdによって独立に確認された（`systemctl --user is-active`）再起動のみが検証済みとして報告されます。単に0で終了しただけの再起動は `relaunch_attempted` として記録され、再起動は未完了のまま残ります（`gateway_restart` のフォローアップ。コードは配置済みなので、更新自体は引き続き0で終了します）。手動のゲートウェイとserve/dashboardのランタイムは、再起動の権限がない限り決して強制終了されません。それらは理由とともにスキップとして記録され、正確な再起動コマンドとともに未完了の更新レポートに残ります。
+- **更新レシートとフリートのバージョンチェック。** 実行のたびに、固定エージェントからであっても、ルートのHermesホームの `~/.hermes/logs/update_receipts/` に機械可読のレシートが書き込まれます（更新前のフリートのプラン、ステップ、理由付きのスキップ、再起動の結果、フォローアップ。`latest-update.json` は最新の更新を指し、更新の進行中は `running` を示します。`latest.json` は、PMの同期を含むあらゆる種類の最新のレシートを示します）。再起動フェーズの後、アップデーターは稼働中の各ゲートウェイの実行コードを更新後のチェックアウトと照合し、エージェントごとのバージョンの一覧を出力します。新しいコードが配置された後は、ゲートウェイがまだ更新前のコードで動いていても更新は失敗しません: 更新は正確な再起動コマンドを含む `⚠` 行を出力して0で終了し、`gateway_restart` のフォローアップを記録して、再起動を未完了のまま保持します — CLIは起動のたびにそれを警告し、次回の `hermes update` が再試行します。
 - **ローカルのソース変更。** gitインストールでは、ブランチのチェックアウトやpullの前に、変更のある追跡対象ファイルが、更新によって追加されるパスにある未追跡ファイルとともに自動的にstashされます。その他の未追跡のファイルやフォルダーは更新を妨げないため、手を付けずにそのまま残されます。対話型ターミナルでの更新では、何かをstashする前に「Keep these changes after updating?」と尋ねます: yesの場合はstashしてpullの後に元に戻し、noの場合はすぐに削除するため、stashのエントリーは残りません。pullするものがない実行では尋ねません。非対話型の更新ではデフォルトで復元されます。pullが成功した後にローカルのソースの編集を破棄すべき管理されたインストールでのみ、`updates.non_interactive_local_changes: discard` を設定してください。stashの復元が競合した場合やpullが失敗した場合、stashは手動で回復できるようそのまま残されます。
 - **npmのロックファイルの変更。** stashやブランチの切り替えの前に、Hermesはnpmのインストールがnpmプロジェクト（WhatsAppブリッジとPhotonサイドカー）に残す、追跡対象の `package-lock.json` の差分をベストエフォートでクリーンアップします。`pnpm-lock.yaml` は決して元に戻されません: インストールがそれを書き換えることはないためです。意図的なロックファイルの編集は、`hermes update` を実行する前にコミットするか、手動でstashしてください。
 - **ペアリングデータのスナップショット。** `--backup` がoffのときでも、`hermes update` は `git pull` の前に `~/.hermes/pairing/` とFeishuのコメントルールの軽量なスナップショットを取得します。pullが編集中のファイルを書き換えた場合、`hermes backup restore --state pre-update` でロールバックできます。

@@ -1,13 +1,13 @@
 ---
 title: 画像生成
-description: FAL.ai 経由で画像を生成 — FLUX 2、GPT Image（1.5 & 2）、Nano Banana Pro、Ideogram、Recraft V4 Pro、Krea 2 などを含む 11 モデルに対応。`hermes tools` で選択可能。
+description: FAL.ai 経由で画像を生成 — FLUX 2、GPT Image 2、Nano Banana Pro、Nano Banana 3、Ideogram、Recraft V4 Pro、Krea 2 などを含むモデルに対応。`hermes tools` で選択可能。
 sidebar_label: 画像生成
 sidebar_position: 6
 ---
 
 # 画像生成
 
-Hermes Agent は FAL.ai 経由でテキストプロンプトから画像を生成します。11 のモデルがそのまま使え、それぞれ速度、品質、コストのトレードオフが異なります。アクティブなモデルは `hermes tools` で設定でき、`config.yaml` に保存されます。
+Hermes Agent は FAL.ai 経由でテキストプロンプトから画像を生成します。以下のモデルがそのまま使え、それぞれ速度、品質、コストのトレードオフが異なります。アクティブなモデルは `hermes tools` で設定でき、`config.yaml` に保存されます。
 
 ## 対応モデル [#supported-models]
 
@@ -17,8 +17,8 @@ Hermes Agent は FAL.ai 経由でテキストプロンプトから画像を生�
 | `fal-ai/flux-2-pro` | 約 6s | スタジオ品質のフォトリアリズム | $0.03/MP |
 | `fal-ai/z-image/turbo` | 約 2s | 英中バイリンガル、6B パラメータ | $0.005/MP |
 | `fal-ai/nano-banana-pro` | 約 8s | Gemini 3 Pro、推論の深さ、テキスト描画 | $0.15/画像（1K） |
-| `fal-ai/gpt-image-1.5` | 約 15s | プロンプト追従 | $0.034/画像 |
-| `fal-ai/gpt-image-2` | 約 20s | SOTA のテキスト描画 + CJK、世界を認識したフォトリアリズム | $0.04〜0.06/画像 |
+| `google/nano-banana-3` | 約 20s | Gemini の最新画像モデル、精密な複数画像の編集 | 約 $0.05/画像（1K） |
+| `openai/gpt-image-2` | 約 20s | SOTA のテキスト描画 + CJK、世界を認識したフォトリアリズム | $0.04〜0.06/画像 |
 | `fal-ai/ideogram/v3` | 約 5s | 最高のタイポグラフィ | $0.03〜0.09/画像 |
 | `fal-ai/recraft/v4/pro/text-to-image` | 約 8s | デザイン、ブランドシステム、本番対応 | $0.25/画像 |
 | `fal-ai/qwen-image` | 約 12s | LLM ベース、複雑なテキスト | $0.02/MP |
@@ -91,7 +91,15 @@ image_gen:
 
 ### GPT-Image の品質
 
-`fal-ai/gpt-image-1.5` と `fal-ai/gpt-image-2` のリクエスト品質は `medium` に固定されています（1024×1024 で約 $0.034〜$0.06/画像）。`low` / `high` のティアをユーザー向けオプションとして公開していないのは、Nous Portal の課金を全ユーザーで予測可能に保つためです。ティア間のコスト差は 3〜22 倍に及びます。より安価な選択肢が欲しい場合は Klein 9B または Z-Image Turbo を、より高品質が欲しい場合は Nano Banana Pro または Recraft V4 Pro を選んでください。
+FAL では、`openai/gpt-image-2` は課金を予測可能に保つため `medium` 品質を使います（1024×1024 で約 $0.04〜$0.06/画像）。より安価な選択肢が欲しい場合は、Klein 9B または Z-Image Turbo を選んでください。
+
+保存済みの FAL の選択 `fal-ai/gpt-image-1.5`（廃止）と `fal-ai/gpt-image-2`（名称変更）は、どちらも `openai/gpt-image-2` で実行されます。設定の変更は不要です。
+
+OpenRouter では、`openai/gpt-image-1-mini` を選ぶと `openai/gpt-image-2.5-flare` が選択されるようになりました。こちらは Image API で `background: transparent` に対応しています。
+
+### Nano Banana 3 の設定 [#nano-banana-3-settings]
+
+`google/nano-banana-3` はトークン（プロンプト、思考、出力画像）単位で課金されるため、Hermes はコストに関わる設定を `resolution: 1K`、`thinking_level: medium`、`limit_generations: true` に固定しています（最後の設定がないと、モデルが要求より多くの画像を返し、その分も課金される可能性があります）。呼び出し側でこれらを上書きすることはできません。合計最大 14 枚の画像で編集するには、`image_url` と `reference_image_urls` を渡します。その場合、Hermes は `google/nano-banana-3/edit` を呼び出します。Nous Subscription では有料サブスクリプションが必要です。無料のツールプールは対象外です。
 
 ### Meta Model API: Muse Image
 
@@ -108,6 +116,15 @@ image_gen:
 ```
 
 認証には Meta のチャットプロバイダーと同じ環境変数を再利用します — `MODEL_API_KEY`（Meta のドキュメントでの名前）で、`META_API_KEY` / `META_MODEL_API_KEY` もエイリアスとして受け付けます。プロキシや別のホストを指すには `META_BASE_URL` を設定します。現時点ではテキストから画像のみで、レスポンスは `$HERMES_HOME/cache/images/` に保存されます。
+
+## FAL: GPT Image 2.6 [#fal-gpt-image-26]
+
+GPT Image 2.6（2026 年 11 月）は、`hermes tools` → Image Generation → FAL.ai で、2.5 と並んで **GPT Image 2.6 Flare** および **GPT Image 2.6 Sunburst** として表示されます:
+
+- `openai/gpt-image-2.6/flare/text-to-image`
+- `openai/gpt-image-2.6/sunburst/text-to-image`
+
+Hermes での動作は 2.5 と同じです: 参照画像は対応する `openai/gpt-image-2.6/<variant>/edit` エンドポイントにルーティングされ（最大 16 枚）、品質は `medium` に固定され、トークン料金は 2.5 と同じです。2.6 の GIF/SVG 出力形式は公開されておらず、Hermes は常にラスター PNG を要求します。
 
 ## FAL: GPT Image 2.5
 
@@ -127,20 +144,22 @@ hermes config set image_gen.model openai/gpt-image-2.5/flare/text-to-image
 
 FAL は固定の画像単価ではなくトークン単位で課金します: テキスト入力 $5/M、キャッシュされたテキスト入力 $1.25/M、テキスト出力 $10/M、画像入力 $8/M、キャッシュされた画像入力 $2/M、画像出力 $30/M で、リクエストごとに $0.0001 単位で切り上げられます。[Flare](https://fal.ai/models/openai/gpt-image-2.5/flare/text-to-image) と [Sunburst](https://fal.ai/models/openai/gpt-image-2.5/sunburst/text-to-image) のページを参照してください。FAL への直接接続には残高のある `FAL_KEY` が必要です。マネージドゲートウェイでの利用可否はそのゲートウェイのエンドポイント許可リストに依存し、FAL で利用可能であることからは保証されません。既存のプロバイダーとモデルの既定値は変わりません。
 
-## OpenAI API: GPT Image 2.5
+## OpenAI API: GPT Image 2.5 と 2.6 [#openai-api-gpt-image-25-and-26]
 
-**OpenAI** プロバイダーは、`OPENAI_API_KEY` を使って GPT Image 2.5 Flare（高速な日常的な作成）と Sunburst（精密な生成と編集）に対応しています。`hermes tools` → Image Generation → OpenAI で選択するか、次のように設定します:
+**OpenAI** プロバイダーは、`OPENAI_API_KEY` を使って GPT Image 2.5 および 2.6 の Flare（高速な日常的な作成）と Sunburst（精密な生成と編集）に対応しています。`hermes tools` → Image Generation → OpenAI で選択するか、次のように設定します:
 
 ```bash
 hermes config set image_gen.provider openai
 hermes config set image_gen.openai.model gpt-image-2.5-flare
 ```
 
-`gpt-image-2.5-flare` と `gpt-image-2.5-sunburst` は自動品質を使います。固定の品質を選ぶには `-low`、`-medium`、`-high`、`-xhigh`、`-max` を付加します（例: `gpt-image-2.5-sunburst-high`）。どちらも最大 16 枚の参照画像による生成と編集に対応しています。既存の GPT Image 2 の選択と `gpt-image-2-medium` の既定値は変わりません。
+`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.6-flare`、`gpt-image-2.6-sunburst` は自動品質を使います。固定の品質を選ぶには `-low`、`-medium`、`-high`、`-xhigh`、`-max` を付加します（例: `gpt-image-2.6-sunburst-high`）。4 つとも最大 16 枚の参照画像による生成と編集に対応しています。Hermes は 2.6 にラスター PNG 出力を要求します。2.6 の SVG、アニメーション GIF、`complexity` オプションは公開されていません。
 
-これは有料の API 利用であり、ChatGPT/Codex のサブスクリプションとは別です。どちらのモデルも、テキスト入力トークン 100 万あたり $5、画像入力トークン 100 万あたり $8、画像出力トークン 100 万あたり $30 です（キャッシュされた入力の料金はそれぞれ $1.25 と $2）。画像あたりのコストは使用量によって変わります。GPT Image 2 の計算ツールは 2.5 のトークン消費量を見積もりません。公式の [Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare) と [Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst) のドキュメントを参照してください。
+OpenAI は 2027 年 2 月 10 日に `gpt-image-2` を廃止し、代わりに 2.6 Sunburst または Flare を推奨しています（[非推奨情報](https://developers.openai.com/api/docs/deprecations)）。それまでは `gpt-image-2-medium` の既定値は変わりません。OpenAI が `gpt-image-2` を拒否するようになると、Hermes は同じ品質の 2.6 Flare で画像を生成するため、設定の変更は不要です。早めに移行するには、2.6 のティアを選んでください。
 
-**OpenAI (Codex auth)** プロバイダーは 2.5 を提供しません。Codex バックエンドは任意の `model` の値（存在しない ID を含む）を受け付け、サーバー側で管理される独自のエンジンで生成するため、Flare や Sunburst のティアを「選択」しても効果のないラベルにすぎません。2.5 を使うには、OpenAI API への直接接続のプロバイダーか FAL を選んでください。
+これは有料の API 利用であり、ChatGPT/Codex のサブスクリプションとは別です。4 つのモデルはいずれも、テキスト入力トークン 100 万あたり $5、画像入力トークン 100 万あたり $8、画像出力トークン 100 万あたり $30 です（キャッシュされた入力の料金はそれぞれ $1.25 と $2）。画像あたりのコストは使用量によって変わります。GPT Image 2 の計算ツールは 2.5 のトークン消費量を見積もりません。公式の [Flare](https://developers.openai.com/api/docs/models/gpt-image-2.5-flare) と [Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst) のドキュメント、および [2.6 Flare](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare) / [2.6 Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst)を参照してください。
+
+**OpenAI (Codex auth)** プロバイダーは 2.5 も 2.6 も提供しません。Codex バックエンドは任意の `model` の値（存在しない ID を含む）を受け付け、サーバー側で管理される独自のエンジンで生成するため、Flare や Sunburst のティアを「選択」しても効果のないラベルにすぎません。これらを使うには、OpenAI API への直接接続のプロバイダーか FAL を選んでください。
 
 ### カスタムの OpenAI 互換画像エンドポイント
 
@@ -214,15 +233,21 @@ Blend these two product shots into one hero image → <image1> <image2>
 
 | バックエンド | 画像から画像 | 参照画像の上限 | 方法 |
 |---|---|---|---|
-| **FAL.ai**（下記の編集対応モデル） | ✓ | 最大 16（モデルごと） | モデルの `/edit` エンドポイントにルーティング |
-| **OpenAI**（GPT Image 2 / 2.5 Flare / Sunburst） | ✓ | 最大 16 | `images.edit()` |
-| **xAI**（Grok Imagine） | ✓ | 1 | `/v1/images/edits`（`grok-imagine-image-quality`） |
+| **FAL.ai**（下記の編集対応モデル） | ✓ | 最大 16（モデルごと） | モデルの `/edit` エンドポイントにルーティング。Nous Tool Gateway（有料プラン）では、ローカルファイルはフルサイズで FAL の CDN にアップロードされます（下記の注記を参照）。それ以外の場合はリクエストに埋め込まれ、合計 3.5 MB に収まるよう縮小されます |
+| **OpenAI**（GPT Image 2 / 2.5 & 2.6 Flare / Sunburst） | ✓ | 最大 16 | `images.edit()` |
+| **xAI**（Grok Imagine） | ✓ | 最大 4（ソース画像は合計 5 枚） | `/v1/images/edits`（`grok-imagine-image-quality`） |
 | **Krea**（`Krea 3`） | ✓ | 最大 4 | 与えられた画像の指示に従った編集（`image_urls`）。ローカルファイルは合計 3 MB までリクエストに埋め込まれます |
 | **Krea**（`Krea 2`） | ✓ | 最大 10 | 参照画像に導かれた生成（`image_style_references`）。ローカルファイルは合計 3 MB までリクエストに埋め込まれます |
 | **OpenAI (Codex auth)** | ✓ | 最大 16 | インラインの `images[]` データ URL を使った `POST /backend-api/codex/images/edits`（リモート URL はクライアント側で取得されます） |
 | **OpenRouter**（Image API モデル） | ✓ | 最大 14〜16（モデルごと） | `POST /images/generations` の `input_references`。chat で提供されるモデルは `image_url` コンテンツパーツを使用（最大 3） |
 
-編集用エンドポイントを持つ FAL モデル: `flux-2/klein/9b`、`flux-2-pro`、`nano-banana-pro`、`gpt-image-1.5`、`gpt-image-2`、`ideogram/v3`、`qwen-image`、および上記の GPT Image 2.5 Flare と Sunburst。テキストから画像専用の FAL モデル（`z-image/turbo`、`recraft`、`krea/*`）は、画像入力を受け取ると、編集対応モデルを案内するわかりやすいエラーで拒否します。
+編集用エンドポイントを持つ FAL モデル: `flux-2/klein/9b`、`flux-2-pro`、`nano-banana-pro`、`gpt-image-2`、`ideogram/v3`、`qwen-image`、および上記の GPT Image 2.5 Flare と Sunburst。テキストから画像専用の FAL モデル（`z-image/turbo`、`recraft`、`krea/*`）は、画像入力を受け取ると、編集対応モデルを案内するわかりやすいエラーで拒否します。
+
+:::note[Nous Tool Gateway 上の FAL: アップロードしたファイルはリンクを知っていれば誰でも 24 時間アクセス可能]
+
+有料の Nous プランでは、ジョブの実行前に、ローカル画像（動画生成の場合はローカルの開始フレームまたは終了フレームも）が FAL の CDN にアップロードされます。返されたリンクを持つ人は誰でも、24 時間後に FAL が削除するまでファイルを開けます。アップロードには中立的な名前（`image.png`）が付けられるため、ローカルのファイル名は公開されません。アップロードは、ゲートウェイのアカウントごとの 1 日の上限に計上されます。50 MB を超える画像は、アップロード前に縮小されます。ファイルを CDN に置きたくない場合は、自分の `FAL_KEY` を使うか（画像はリクエスト内で送信されます）、自分でホストしている URL を渡してください。
+
+:::
 
 :::note[OpenAI (Codex auth): 品質とサイズはバックエンドが決める]
 
@@ -236,11 +261,11 @@ Hermes は Codex バックエンドのネイティブな `images/generations` / 
 
 すべてのモデルは、エージェントの視点からは同じ 3 つのアスペクト比を受け付けます。内部では、各モデルのネイティブなサイズ指定が自動で埋められます:
 
-| エージェント入力 | image_size (flux/z-image/qwen/recraft/ideogram) | aspect_ratio (nano-banana-pro) | image_size (gpt-image-1.5) | image_size (gpt-image-2) |
-|---|---|---|---|---|
-| `landscape` | `landscape_16_9` | `16:9` | `1536x1024` | `landscape_4_3` (1024×768) |
-| `square` | `square_hd` | `1:1` | `1024x1024` | `square_hd` (1024×1024) |
-| `portrait` | `portrait_16_9` | `9:16` | `1024x1536` | `portrait_4_3` (768×1024) |
+| エージェント入力 | image_size (flux/z-image/qwen/recraft/ideogram) | aspect_ratio (nano-banana-pro) | image_size (gpt-image-2) |
+|---|---|---|---|
+| `landscape` | `landscape_16_9` | `16:9` | `landscape_4_3` (1024×768) |
+| `square` | `square_hd` | `1:1` | `square_hd` (1024×1024) |
+| `portrait` | `portrait_16_9` | `9:16` | `portrait_4_3` (768×1024) |
 
 GPT Image 2 が 16:9 ではなく 4:3 のプリセットにマッピングされるのは、最小ピクセル数が 655,360 だからです。`landscape_16_9` プリセット（1024×576 = 589,824）は拒否されてしまいます。
 

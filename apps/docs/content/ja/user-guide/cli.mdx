@@ -41,7 +41,7 @@ hermes chat --provider openrouter  # Force OpenRouter
 hermes chat --toolsets "web,terminal,skills"
 
 # Start with one or more skills preloaded (rendered once into the session's prompt)
-hermes chat -s hermes-agent-dev,github-auth
+hermes chat -s codebase-inspection,github
 
 # Resume previous sessions
 hermes --resume <session_id>  # Resume a specific session by ID (-r)
@@ -61,7 +61,7 @@ hermes -w -z "Fix issue #123"     # Single query in worktree
 
 ### ワークツリーのクリーンアップ
 
-`hermes -w` セッションは、`<repo>/.worktrees/` 配下に使い捨てのワークツリーを作成します。`hermes --tui -w` では、ターミナルを閉じるとゲートウェイが所有するセッションから切り離されます。クリーンなワークツリーは、まだ何かがそれを必要としていない限り、終了時にそのブランチとともに削除されます。次の場合は保持されます: コミットされていない変更やプッシュされていないコミットがある場合、ゲートウェイがそこでまだターンをキューに入れているか実行中の場合、その中のセッションでアクティブな `/loop`、`/heartbeat`、`/goal` がある場合、有効な cron ジョブがその中で実行されるかそのようなセッションに紐付いている場合、または別のビューアー（たとえば Desktop ウィンドウ）がまだそのセッションを保持している場合です。セッションの再開ではその作業ディレクトリが使われます。終了時にワークツリーが削除されていた場合、`hermes --tui --resume <id>`、`hermes --tui -c`、および従来の `hermes --resume`/`-c` は、アタッチする前に同じパスにワークツリーを再作成します（ブランチがまだ存在すればそのブランチで、なければリポジトリの現在の `HEAD` から同じ名前の新しいブランチで）。再作成されるのは、`hermes --tui -w` 自身が作成したワークツリーのみです。終了時のチェックはセッションストアを読み取ってからツリーを削除します。その 2 つの間の瞬間にアタッチして送信したビューアーは検知されないため、そのターンではディレクトリが消えている可能性があります。スイープは `hermes -w` の起動時と、cron ティッカーから 6 時間ごとに自動的に実行されます。アイドル状態でクリーンかつマージ済みのツリーは削除され、コミットされていない変更やプッシュされていないコミットを持つアイドル状態のツリーは **アーカイブされてから削除** されます（`hermes worktree restore <name>` で復元できます。[古いワークツリーのスイープ](./git-worktrees.md#stale-worktree-sweep-and-restore) をご覧ください）。明示的に回収または確認するには:
+`hermes -w` セッションは、`<repo>/.worktrees/` 配下に使い捨てのワークツリーを作成します。`hermes --tui -w` では、ターミナルを閉じるとゲートウェイが所有するセッションから切り離されます。クリーンなワークツリーは、まだ何かがそれを必要としていない限り、終了時にそのブランチとともに削除されます。次の場合は保持されます: コミットされていない変更やプッシュされていないコミットがある場合、ゲートウェイがそこでまだターンをキューに入れているか実行中の場合、その中のセッションでアクティブな `/loop`（または保存されたハートビート）や `/goal` がある場合、有効な cron ジョブがその中で実行されるかそのようなセッションに紐付いている場合、または別のビューアー（たとえば Desktop ウィンドウ）がまだそのセッションを保持している場合です。セッションの再開ではその作業ディレクトリが使われます。終了時にワークツリーが削除されていた場合、`hermes --tui --resume <id>`、`hermes --tui -c`、および従来の `hermes --resume`/`-c` は、アタッチする前に同じパスにワークツリーを再作成します（ブランチがまだ存在すればそのブランチで、なければリポジトリの現在の `HEAD` から同じ名前の新しいブランチで）。再作成されるのは、`hermes --tui -w` 自身が作成したワークツリーのみです。終了時のチェックはセッションストアを読み取ってからツリーを削除します。その 2 つの間の瞬間にアタッチして送信したビューアーは検知されないため、そのターンではディレクトリが消えている可能性があります。スイープは `hermes -w` の起動時と、cron ティッカーから 6 時間ごとに自動的に実行されます。アイドル状態でクリーンかつマージ済みのツリーは削除され、コミットされていない変更やプッシュされていないコミットを持つアイドル状態のツリーは **アーカイブされてから削除** されます（`hermes worktree restore <name>` で復元できます。[古いワークツリーのスイープ](./git-worktrees.md#stale-worktree-sweep-and-restore) をご覧ください）。明示的に回収または確認するには:
 
 ```bash
 hermes worktree list              # audit: age, size, verdict, reason per tree + archives
@@ -86,9 +86,9 @@ hermes worktree prune --branches-only  # leave worktrees alone
 - **使用中** のツリーには決して触れません: 実行中の hermes セッションのロック、または作業ディレクトリ（Linux では開いているファイル）がツリー内にある稼働中のプロセスがある場合です。各ツリーはアーカイブまたは削除の直前に再度チェックされ、アーカイブの作成後にもう一度チェックされます。その間に変更されたツリーは保持されます。
 - **追跡されていないファイルのみのスクラッチ**（PR 本文の下書き、メモ）は、ツリーが削除される前に `~/.hermes/archive/worktree-prune/` にアーカイブされます — 破棄されることはありません。
 - **再現不能なものがアーカイブなしに削除されることはありません**: 埋め込みリポジトリ（gitignore されたものであっても）、ワークツリーごとの ref（`refs/worktree/*`、`refs/bisect/*`）からのみ到達できるコミット、アーカイブサイズ上限を超える追跡されていないファイルを含むツリーは保持されます。無視されたファイル（`.env` のコピー、キャッシュ、ビルド出力）はアーカイブされず、ツリーとともに削除されます。無視されたフォルダ内のネストされた git リポジトリはツリーを保持させます。[無視されたファイル](./git-worktrees.md#stale-worktree-sweep-and-restore) をご覧ください。
-- ブランチの削除は名前ではなく内容で判定されます: コミットがすべてアップストリームにあるローカルブランチは安全に削除できます。固有の作業を含むブランチ、チェックアウト中のブランチ、`main`/`master`/`develop` は常に保持されます。
+- ブランチの削除は名前ではなく内容で判定されます: コミットがすべてアップストリームにあるローカルブランチは安全に削除できます。固有の作業を含むブランチ、チェックアウト中のブランチ、`main`/`master`/`develop` は常に保持されます。起動時のスイープが対象とする、ワークツリーのない `hermes/hermes-*` / `pr-*` ブランチも同じルールに従い、冗長なブランチであっても所有者を待ちます: それを作成したセッションがアーカイブされると削除され（そのセッション自身のプロファイルで確認されます）、セッションが稼働中または検索できない間は保持され、セッションが記録されていない場合は 24 時間アイドル状態になるまで保持されます。
 
-同じスイープは cron スケジューラーからも（プロファイルごとに最大 6 時間に 1 回、バックグラウンドで）、そのプロファイルがワークツリーを作成したすべてのリポジトリに対して実行されます。そのため、何日も誰も `hermes -w` を起動しないゲートウェイ専用マシンでも、CLI セッションの合間にスクラッチツリーが溜まることはなくなりました。
+同じスイープは cron スケジューラーからも（エージェントごとに最大 6 時間に 1 回、バックグラウンドで）、そのエージェントがワークツリーを作成したすべてのリポジトリに対して実行されます。そのため、何日も誰も `hermes -w` を起動しないゲートウェイ専用マシンでも、CLI セッションの合間にスクラッチツリーが溜まることはなくなりました。
 
 `.worktrees/` が 10 ツリーまたは 5 GB を超えると、起動時にこれらのコマンドを案内する 1 行の通知が表示されます。
 
@@ -110,10 +110,12 @@ hermes plugins remove <plugin-name>
 ## インターフェースのレイアウト
 
 :::info[従来の CLI はゲートウェイクライアントです]
-`hermes chat`（および `display.interface` が `cli` のときの引数なしの `hermes` プロンプト）は、もはやターミナルのプロセス内でエージェントを実行しません。プロファイルのゲートウェイを検出または起動し（`hermes gateway ensure`）、そこでセッションを作成または再開して、ゲートウェイのローカル WebSocket 経由でアタッチします — Desktop ウィンドウ、TUI、Telegram のトピックが同時に開けるのと同じセッションです。ターミナルを閉じると切り離されます（`Detached; accepted work continues at the gateway.`）。ターンはキャンセルされません。ターミナルの喪失（タブを閉じる、SSH や VS Code リモート接続の切断、SIGHUP/SIGTERM）は切断として扱われます。セッションのバックグラウンドサブエージェントは実行を続け、その結果は引き続きセッションに届きます。`/exit`、`/quit`、`/new`、Ctrl+D はチャットを閉じ、それらを停止します。作業ディレクトリ、`--model`、`--provider`、`--reasoning`、`--toolsets`、`--max-turns`、`--skills`、`--checkpoints`、`--yolo`、`--accept-hooks`、`--pass-session-id`、`--ignore-rules`、`--base-url`/`--api-key`、`--safe-mode`/`--ignore-user-config` は、作成時にセッションへ固定されます。`--resume` では同じ値を繰り返し指定できますが、変更はできません。`--resume <id-or-title>` と `-c <title>` はセッションを指定します。ゲートウェイは、読み取り可能なセッションの中からタイトルを解決し（まず完全一致する ID、次に最新の `"<title> #N"` 継続を、その最新の先端までたどります）、見つからない場合は `No session found matching '…'`（終了コード 1）を報告します。引数なしの `-c` と `--resume latest` は、ゲートウェイ経由でこのワークスペースの直近の CLI セッションを再開します。`-c <title> --create-if-missing` は、そのタイトルのセッションが存在しなければ作成し、存在すれば再開するため、プログラムからの呼び出し元（Bot Mode の `Bot Chat` ターン）は決定的なスレッドを得られます。プロセス内エージェントでのみ意味を持つオプション — `--image`、`--worktree`/`-w`、`--no-restore-cwd`、`--run-budget`、`--verbose`/`-v`、`--compact`、および `-c <name>` なしの `--create-if-missing` — は最初に拒否されます（`Unsupported gateway CLI options: …`、終了コード 2）。拒否メッセージには、フラグごとにその機能が現在どこにあるか（TUI のフラグ、`config.yaml` のキー、または `hermes` のサブコマンド）が一覧表示され、ローカルエージェントへのフォールバックは一切行われません。`--safe-mode` / `--ignore-user-config` で起動するとプロファイルのデフォルトモデルを読み込まないため、モデルを指定する必要があります。拒否メッセージには `hermes chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"` のような完全な例が表示されます。このモードで使えるスラッシュコマンドは `/stop`、`/approve <id> <choice>`、`/answer <id> <text>`、`/discard <admission_id>`、`/branch [title]`、`/model <model> [--provider name]`、`/compress [here [N] | <focus>] [--preview]`、`/yolo [on|off]`、`/help`、`/quit` です。その他のスラッシュコマンドは `Unsupported gateway CLI command; use /help.` を表示します。スラッシュコマンドの完全な一覧を使うには TUI（`hermes --tui`）を使ってください。
+`hermes chat`（および `display.interface` が `cli` のときの引数なしの `hermes` プロンプト）は、もはやターミナルのプロセス内でエージェントを実行しません。エージェントのゲートウェイを検出または起動し（`hermes gateway ensure`）、そこでセッションを作成または再開して、ゲートウェイのローカル WebSocket 経由でアタッチします — Desktop ウィンドウ、TUI、Telegram のトピックが同時に開けるのと同じセッションです。ターミナルを閉じると切り離されます（`Detached; accepted work continues at the gateway.`）。ターンはキャンセルされません。ターミナルの喪失（タブを閉じる、SSH や VS Code リモート接続の切断、SIGHUP/SIGTERM）は切断として扱われます。セッションのバックグラウンドサブエージェントは実行を続け、その結果は引き続きセッションに届きます。`/exit`、`/quit`、`/new`、Ctrl+D はチャットを閉じ、それらを停止します。作業ディレクトリ、`--model`、`--provider`、`--reasoning`、`--toolsets`、`--max-turns`、`--skills`、`--checkpoints`、`--yolo`、`--accept-hooks`、`--pass-session-id`、`--ignore-rules`、`--base-url`/`--api-key`、`--safe-mode`/`--ignore-user-config` は、作成時にセッションへ固定されます。`--resume` では同じ値を繰り返し指定できますが、変更はできません。`--resume <id-or-title>` と `-c <title>` はセッションを指定します。ゲートウェイは、読み取り可能なセッションの中からタイトルを解決し（まず完全一致する ID、次に最新の `"<title> #N"` 継続を、その最新の先端までたどります）、見つからない場合は `No session found matching '…'`（終了コード 1）を報告します。引数なしの `-c` と `--resume latest` は、ゲートウェイ経由でこのワークスペースの直近の CLI セッションを再開します。`-c <title> --create-if-missing` は、そのタイトルのセッションが存在しなければ作成し、存在すれば再開するため、プログラムからの呼び出し元（Agents ビューの `Bot Chat` ターン）は決定的なスレッドを得られます。プロセス内エージェントでのみ意味を持つオプション — `--image`、`--worktree`/`-w`、`--no-restore-cwd`、`--run-budget`、`--verbose`/`-v`、`--compact`、および `-c <name>` なしの `--create-if-missing` — は最初に拒否されます（`Unsupported gateway CLI options: …`、終了コード 2）。拒否メッセージには、フラグごとにその機能が現在どこにあるか（TUI のフラグ、`config.yaml` のキー、または `hermes` のサブコマンド）が一覧表示され、ローカルエージェントへのフォールバックは一切行われません。`--safe-mode` / `--ignore-user-config` で起動するとエージェントのデフォルトモデルを読み込まないため、モデルを指定する必要があります。拒否メッセージには `hermes chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"` のような完全な例が表示されます。このモードで使えるスラッシュコマンドは `/stop`、`/approve <id> <choice>`、`/answer <id> <text>`、`/discard <admission_id>`、`/branch [title]`、`/model <model> [--provider name]`、`/compress [here [N] | <focus>] [--preview]`、`/yolo [on|off]`、`/help`、`/quit` です。その他のスラッシュコマンドは `Unsupported gateway CLI command; use /help.` を表示します。スラッシュコマンドの完全な一覧を使うには TUI（`hermes --tui`）を使ってください。
 :::
 
 有限の CLI クエリがキューに入っている間に実行中のターンがオーナーを失った場合、CLI は終了コード `3` で終了します。受け付けられた入力はキューに残ります。表示されたセッションを対話的に再開し、状態不明のターンを確認してから、`/discard <admission_id>` でそれを承認してから続行してください。キューに入っている入力を再送信しないでください。
+
+ゲートウェイを自分で起動する必要があるワンショット実行（ターミナルなしの `hermes chat -q`、`-Q`、`hermes -z`）は、ダッシュボードと同様に、セッション専用のゲートウェイを起動します。このゲートウェイはクエリを実行しますが、エージェントのメッセージングプラットフォームへの接続やスケジュールされたジョブの実行は行わず、アイドル状態になると自動的に終了します。すでに実行中のゲートウェイはそのまま使用され、インストール済みのゲートウェイサービスは完全なゲートウェイとして起動されます。後から完全なゲートウェイを起動すると（サービス、`hermes gateway run`、Hermes Desktop、`hermes webapp`）、セッション専用のゲートウェイは置き換えられます。
 
 <img className="docs-terminal-figure" src="/docs/img/docs/cli-layout.svg" alt="Stylized preview of the Hermes CLI layout showing the banner, conversation area, and fixed input prompt." />
 <p className="docs-figure-caption">Hermes CLI のバナー、対話ストリーム、固定された入力プロンプトを、壊れやすいテキストアートではなく安定したドキュメント図として描画したものです。</p>
@@ -148,6 +150,8 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 
 ボックス型の推論パネルと回答パネル、および入力欄の上のステータスバーを維持するには、`display.cli_layout: classic` を設定します。
 
+どちらのレイアウトでも、回答の文章はウィンドウ幅に合わせて単語の間で折り返されるため、単語が端で途中から切れることはありません。コードブロック、インデントされたコード、表、リンクは折り返されずに出力されるため、マウスでコピーすると元の行が得られます。折り返された段落をコピーするとその改行も含まれますが、`/copy` は回答を書かれたとおりにコピーします。（`display.final_response_markdown: render` の場合、およびストリーミングがオフのときの classic レイアウトのボックス型の回答では、Markdown レンダラー自身が回答を折り返し、長いリンクを分割することがあります。）すでに画面に表示されている回答は、出力時の折り返しを維持します。ウィンドウの幅を狭めると、ターミナルがそれらの古い行を切り直します。代わりに、回答の各行を折り返さずに出力してターミナルに折り返しを任せるには、`display.answer_wrap: terminal` を設定します（マウスで行全体をコピーできますが、単語の途中で改行されることがあります）。
+
 ウェルカムバナーには、モデル、ターミナルバックエンド、作業ディレクトリ、利用可能なツール、インストール済みスキルが一目で表示されます。
 
 ### ステータスバー
@@ -155,7 +159,7 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 `classic` レイアウトでは、入力エリアの上に常時表示されるステータスバーがあり、リアルタイムで更新されます（`modern` レイアウトのコンポーザー下のステータス行も同じデータを読み取ります。明示的な `display.status_bar.fields` のリストは、その左側の内容も選択します）。
 
 ```
- ☤ claude-sonnet-4-20250514 │ 12.4K/200K │ [██████░░░░] 6% │ $0.06 │ 15m
+ ☤ claude-sonnet-4-20250514 │ 12.4K/200K │ [██████░░░░] 6% │ 15m
 ```
 
 | 要素 | 説明 |
@@ -163,7 +167,6 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 | モデル名 | 現在のモデル（26 文字を超える場合は切り詰め） |
 | トークン数 | 使用中のコンテキストトークン数 / 最大コンテキストウィンドウ。`~` は推定値を示します |
 | コンテキストバー | しきい値で色分けされた視覚的な充填インジケーター |
-| コスト | 推定セッションコスト（不明または価格ゼロのモデルでは `n/a`）。料金は Hermes 同梱の公式価格表、次にプロバイダーの `/models` 一覧から取得されます。直接のファーストパーティ API（OpenAI、xAI、Anthropic、Google、DeepSeek、Xiaomi）で、どちらにもないモデルは models.dev のベンダー定価で計算されます。同じモデル ID を提供するプロキシ、リレー、カスタムエンドポイントはその価格を引き継がず、`n/a` のままです。 |
 | 🗜️ N | **コンテキスト圧縮回数** — 実行中のセッションが自動圧縮された回数。最初の圧縮が発動すると表示されます。 |
 | ▶ N | **アクティブなバックグラウンドタスク** — 現在のセッションでまだ実行中の `/bg` プロンプトの数。少なくとも 1 つのタスクが進行中であれば表示されます。 |
 | 経過時間 | セッションの経過時間 |
@@ -183,7 +186,7 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 | オレンジ | 80〜95% | 上限に近づいている |
 | 赤 | ≥ 95% | オーバーフロー間近 — `/compress` を検討 |
 
-入力トークンと出力トークンなどカテゴリ別のコストを含む詳細な内訳は `/usage` で確認できます。
+セッションのトークン数は `/usage` で確認できます。Hermes は金額の合計を表示しません。サブスクリプションや価格が設定されていないルートで実際にいくら請求されたかを知ることができないためです。正確な金額はプロバイダーの請求ページで確認できます。
 
 `openai-codex` プロバイダーでは、`/usage` に ChatGPT アカウントで蓄積されている使用量上限のリセットも表示されます（"You have N resets banked - use /usage reset to activate"）。`/usage reset` は蓄積されたリセットを 1 つ使い、5 時間と週間の上限を完全に回復させます。上限を使い切っていない間は、Hermes は使用を拒否します（蓄積されたリセットは全量を回復させるため、早く使うと無駄になります）。それでも使う場合は `/usage reset --force` を指定してください。
 
@@ -212,7 +215,10 @@ macOS では、`F6`/`F7` は最上段に表示されているメディア/シス
 | `Ctrl+D` | 終了（空のプロンプトで。テキストがある場合はカーソル位置の文字を削除）。ゲートウェイがターンを実行中の場合は、ターンを実行したまま終了します: ゲートウェイがターンを完了させてからセッションを終了し、`hermes --resume` で返信を確認できます。その間に質問（承認や確認）を行うターンは、タイムアウトするかあなたが再開するまで待機します。ターンを停止したい場合は代わりに `Ctrl+C` を使ってください。 |
 | `Ctrl+Z` | Hermes をバックグラウンドにサスペンド（Unix のみ）。シェルで `fg` を実行すると再開します。 |
 | `Tab` | 自動サジェスト（ゴーストテキスト）を確定、またはスラッシュコマンドを自動補完。`modern` レイアウトでエージェントの作業中に入力済みのメッセージで `Tab` を押すと、次のターン用にキューに入ります |
+| 空のプロンプトでの `Tab` / `→` | **提案された次のプロンプトを受け入れます。** ターンが終了すると、空のプロンプトに、次のメッセージの予想が暗色で表示され、その後に `Tab` と表示されることがあります。`Tab` または `→` を押すと、それが編集可能な下書きになります（自動で送信されることはなく、空のプロンプトで `Enter` を押しても送信されません）。入力を始めると非表示になり、最初の `Esc` で次のターンまで非表示になります。この予想は、ターンのプロンプトキャッシュを再利用する、セッション自身のモデルへの追加リクエスト 1 回分です。キャッシュ読み取りを報告しないプロバイダー、ローカルサーバー（llama.cpp、Ollama、vLLM）上のモデル、cron の実行、委譲された実行では表示されません。20 回連続で予想が使われないと、いずれかを受け入れるまで 10 ターンごとにのみ予想します。OpenAI Responses API 経由の GPT-6 モデルでは、キャッシュを維持できる唯一の方法で低い推論の労力を要求します。その他のすべてのモデルでは、ターンの推論の労力を維持します。`hermes config set display.prompt_suggestions false` でオフにできます |
 | `!<command>` | **シェルモード** — モデルのターンを消費せずに自分でシェルコマンドを実行します（例: `!git status`、`!pytest -x`）。下記参照。 |
+
+**プロンプトの準備ができる前の入力。** `hermes chat` を起動したら、すぐに最初のメッセージを入力できます。1 行の入力の後に Enter を 1 回押した場合は、プロンプトが表示され次第送信されます。入力が完了したと Hermes が確信できないものは、あなたが自分で Enter を押すまで入力欄で待機します: 複数行、CLI の起動中に修正した行やまだ入力中だった行、`!` シェルコマンド、起動時の質問の前後や `-q` と併せて入力されたテキスト、約 1,000 文字を超える行（ターミナルによって切り詰められる可能性があります）です。
 
 **複数行貼り付けのプレビュー。** 複数行のブロックを貼り付けると、CLI はペイロード全体をスクロールバックに流し込む代わりに、コンパクトな単一行プレビュー（`[pasted: 47 lines, 1,842 chars — press Enter to send]`）を表示します。送信される内容はあくまで全文であり、これは表示上の工夫にすぎません。
 
@@ -256,9 +262,9 @@ macOS では、`F6`/`F7` は最上段に表示されているメディア/シス
 | `/voice tts` | Hermes の応答の音声再生を切り替え |
 | `/reasoning high` | 推論の労力を増やす |
 | `/title My Session` | 現在のセッションに名前を付ける |
-| `/status` | セッション情報 — モデル/プロファイル/トークン/経過時間 — に続いて、ローカルの **Session recap** ブロック（最近のターン数、よく使われたツール、触れたファイル、最新のユーザープロンプトとアシスタントの返信）を表示。純粋にローカルでの計算で、LLM 呼び出しはありません。 |
+| `/status` | セッション情報 — モデル/エージェント/トークン/経過時間 — に続いて、ローカルの **Session recap** ブロック（最近のターン数、よく使われたツール、触れたファイル、最新のユーザープロンプトとアシスタントの返信）を表示。純粋にローカルでの計算で、LLM 呼び出しはありません。 |
 | `/context [all]` | コンテキスト使用量の視覚的な内訳 — グリフのブロックグリッドとカテゴリ別のトークン表（システムプロンプト / ツール / スキル / メモリ / 対話 / 空き容量）。`/context all` はスキルごと・ツールセットごとのコストを追加します。 |
-| `/sessions` | 従来の CLI 内で対話型のセッションピッカーを開く（TUI と同じ画面）。入力で絞り込み、矢印キーで移動、Enter で再開します。 |
+| `/resume` | 従来の CLI で最近のセッションを一覧表示。番号を入力する（または `/resume <number, title or id>` を使う）と再開します。 |
 
 組み込み CLI とメッセージングの完全な一覧については、[スラッシュコマンドリファレンス](../reference/slash-commands.md) をご覧ください。
 
@@ -275,26 +281,26 @@ LLM を呼び出さずにシェルコマンドを即座に実行するカスタ�
 ```yaml
 # ~/.hermes/config.yaml
 quick_commands:
-  status:
+  svc:
     type: exec
     command: systemctl status hermes-agent
   gpu:
     type: exec
     command: nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader
-  restart:
+  plat:
     type: alias
-    target: /gateway restart
+    target: /platforms list
 ```
 
-その後、任意のチャットで `/status`、`/gpu`、`/restart` と入力します。さらに多くの例については、[設定ガイド](./configuration.mdx#quick-commands) をご覧ください。
+その後、任意のチャットで `/svc`、`/gpu`、`/plat` と入力します。CLI は同じ名前のクイックコマンドより先に組み込みコマンドを実行するため、クイックコマンドには `/status` や `/restart` などの組み込みコマンドと一致しない名前を付けてください。さらに多くの例については、[設定ガイド](./configuration.mdx#quick-commands) をご覧ください。
 
 ## 起動時にスキルをプリロードする
 
 セッションで有効にしたいスキルがすでに分かっている場合は、起動時に渡せます。
 
 ```bash
-hermes -s hermes-agent-dev,github-auth
-hermes chat -s github-pr-workflow -s github-auth
+hermes -s codebase-inspection,github
+hermes chat -s github -s codebase-inspection
 ```
 
 Hermes は、最初のターンの前に、指定された各スキルをセッションのプロンプトに読み込みます。同じフラグは対話型モードと単発クエリモードの両方で機能します。
@@ -307,12 +313,12 @@ Hermes は、最初のターンの前に、指定された各スキルをセッ�
 skills:
   auto_load:
     - hermes-agent-dev
-    - github-pr-workflow
+    - github
 ```
 
 各エントリはスキル名です。リストはセッションのシステムプロンプトが最初に構築されるときに一度だけ解決され、描画されたバイト列は対話の全期間（モデルの切り替え、圧縮を含む）で再利用されるため、プロンプトキャッシュはそのまま維持されます。設定の変更は次のセッションから反映されます。存在しないスキルや無効化されたスキルは警告をログに出してスキップされます。リストと重複する `-s` の名前は一度だけ読み込まれます。
 
-`--ignore-rules`（`HERMES_IGNORE_RULES=1` と同等）は、AGENTS.md、SOUL.md、`.cursorrules`、メモリの注入とともに自動読み込みもスキップします。明示的な `-s` のスキルは引き続き読み込まれます。この設定はプロファイル単位です: 各プロファイルの `config.yaml` がそれぞれのリストを管理します。
+`--ignore-rules`（`HERMES_IGNORE_RULES=1` と同等）は、AGENTS.md、SOUL.md、`.cursorrules`、メモリの注入とともに自動読み込みもスキップします。明示的な `-s` のスキルは引き続き読み込まれます。この設定はエージェント単位です: 各エージェントの `config.yaml` がそれぞれのリストを管理します。
 
 ## スキルのスラッシュコマンド
 
@@ -321,7 +327,7 @@ skills:
 ```
 /excalidraw sketch the request flow for our API
 /axolotl help me fine-tune Llama 3 on my dataset
-/github-pr-workflow create a PR for the auth refactor
+/github create a PR for the auth refactor
 
 # Just the skill name loads it and lets the agent ask what you need:
 /excalidraw
@@ -373,7 +379,7 @@ display:
 ```
 
 :::info
-複数行テキストの貼り付けに対応しています — 上記のいずれかの改行キーを使うか、単純に内容を直接貼り付けてください。
+複数行テキストの貼り付けに対応しています — 上記のいずれかの改行キーを使うか、単純に内容を直接貼り付けてください。貼り付けた内容は、50 行または 10,000 文字に達するまでは編集可能な通常のテキストのままです。それより大きいものはファイルに保存されてプレースホルダーとして表示されますが、全文が送信されることに変わりはありません。Enter を押すとコマンドとして実行される貼り付け（`/` または `!` で始まるもの、TUI では `{!…}` を含むもの）は、5 行または 2,000 文字からプレースホルダーになります。上限は [`paste_collapse_threshold` と `paste_collapse_char_threshold`](../reference/advanced-settings.md) で変更できます。
 
 Kitty キーボードプロトコルを使うターミナルでは、テンキーの `Alt+Enter` でも改行が挿入されます。折りたたまれた貼り付けの隣でも同様です。修飾キー付きのテンキーのナビゲーションキーは、テンキー以外の対応するキーと同じように動作します。
 :::
@@ -416,7 +422,7 @@ display:
   busy_input_mode: "steer"   # or "queue" or "interrupt" (default)
 ```
 
-`"queue"` モードは別のフォローアップのターンを準備します。`"steer"` は常に次のツール結果の区切りを待ちます。デフォルトの `"interrupt"` モードは、実行中のツールのキャンセルを避けつつ、モデルの生成中により早く応答します。長時間のフォアグラウンドの `terminal` コマンド（ビルドやポーリングなど）はバックグラウンドへ引き渡されるため、エージェントはコマンドの終了後ではなくすぐにメッセージを確認できます。ターンとそのフォアグラウンドの作業をキャンセルしたい場合は `/stop` を使ってください。不明な値は `"interrupt"` にフォールバックします。
+`"queue"` モードは別のフォローアップのターンを準備します。`"steer"` は常に次のツール結果の区切りを待ちます。デフォルトの `"interrupt"` モードは、実行中のツールのキャンセルを避けつつ、モデルの生成中により早く応答します。長時間のフォアグラウンドの `terminal` コマンド（ビルドやポーリングなど）はバックグラウンドへ引き渡され、ブロックしている `process` の待機は、エージェントが同じツールバッチの後の方で開始するものも含めて解除されるため、エージェントはコマンドの終了後ではなくすぐにメッセージを確認できます。ターンとそのフォアグラウンドの作業をキャンセルしたい場合は `/stop` を使ってください。不明な値は `"interrupt"` にフォールバックします。
 
 `"steer"` には自動フォールバックが 2 つあります。エージェントがまだ開始していない場合、または画像が添付されている場合、メッセージは `"queue"` の動作にフォールバックし、何も失われないようにします。
 
@@ -446,6 +452,8 @@ Hermes Agent has been suspended. Run `fg` to bring Hermes Agent back.
 ```
 
 シェルで `fg` と入力すると、中断したところから正確にセッションを再開します。これは Windows では非対応です。
+
+シェルから Hermes を起動していない場合（`tmux new-session hermes`、`ssh -t host hermes`、`hermes` を直接実行するターミナルプロファイル）、`fg` で戻す手段がないため、Ctrl+Z はセッションを実行したままにし、代わりにその旨を表示します。Ctrl+Z を使うには、シェルプロンプトから Hermes を起動してください。
 
 ## ツール進行状況の表示
 

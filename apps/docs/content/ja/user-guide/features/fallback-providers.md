@@ -37,7 +37,7 @@ fallback_providers:
     model: anthropic/claude-sonnet-4
 ```
 
-各エントリには `provider` と `model` の両方が必要です。どちらかが欠けているエントリは無視されます。
+各エントリには `provider` と `model` の両方が必要です。どちらかが欠けているエントリ（および `custom/my-model` のような文字列のエントリ）は無視されます。Hermesは無視した各エントリを示す警告を1つログに記録し、`hermes fallback list` / `hermes fallback check` は、それらを位置（`fallback_providers[1]`）と欠けているキーで一覧表示します。エントリの値が出力されることはありません。
 
 レート制限の応答がリセット時刻を示している場合、プライマリはちょうどその時刻まで休止させられます（何も示さないプロバイダーには、60秒 → 4時間の指数的バックオフが適用されます）。任意で、プライマリがすぐに再開する場合は切り替えをスキップできます:
 
@@ -49,9 +49,10 @@ fallback:
 | キー | デフォルト | 効果 |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0`（オフ） | レート制限されたプライマリが宣言したリセットがこの秒数より早い場合、フォールバックへの入れ替えは行われず、代わりにリトライのバックオフがその期間を待ちます。 |
+| `fallback.on_usage_window` | `false`（オフ） | Nousの利用期間に基づくプラン制限（HTTP 402 `usage_window_and_credits_exhausted`）では、別のモデルを選ぶかどうかはあなたの判断であるため、通常はターンが終了します。`true` にすると、この402はレート制限と同様に `fallback_providers` を順にたどり、プライマリはプランのリセットまで休止させられた後、再び使用されます。無人のゲートウェイチャンネルやcronジョブに便利です。 |
 
 Geminiのフォールバックエントリでは、`gemini`、`google`、`google-gemini`、
-`google-ai-studio` を指定できます。Googleのネイティブ APIエンドポイントでは、いずれもネイティブのGemini
+`google-ai-studio` を指定できます（公式の `google` プラグインが提供します。新規インストールではデフォルトで含まれます。見つからない場合は `hermes plugins install google` を実行してください）。Googleのネイティブ APIエンドポイントでは、いずれもネイティブのGemini
 クライアントを使用し、その `generationConfig.thinkingConfig` の変換も含まれます。カスタムの
 OpenAI互換のベースURLでは、代わりに引き続き互換クライアントが使用されます。
 
@@ -71,7 +72,7 @@ hermes fallback check --live --json
 
 各エントリは、フォールバックの切り替えが解決するのとまったく同じように（その `provider`、`model`、`base_url`、`api_key`/`key_env`）解決され、チェーンを順にたどることはないため、あるエントリが別のエントリを隠すことはありません。`--live` は、静的に準備完了となった各エントリに対して、そのプロバイダー自身のAPI（OpenAI互換、Anthropic Messages、Codex Responses、Bedrock、ACP）で短い補完を1回送信します。リトライはされず（SDKのリトライはオフです。ストリーミングを拒否するAnthropicエンドポイントには、アダプターが常に行う非ストリーミングでの再送信が1回だけ行われます）、別のプロバイダーが応答することもありません。空または不正な形式の応答、`failed`/`cancelled` ステータスの応答、またはchoiceでエラーを報告する応答（OpenRouterの `finish_reason: "error"`）は失敗とみなされます（トークン上限による `incomplete` は応答済みとみなされます）。HTTP 200のボディで中継されたプロバイダーのエラーは、それが記述するリクエストエラーと同様に報告されます。プロバイダーが異なるモデルを報告した場合、エントリは `model_mismatch` として失敗します（要求したモデルの日付付きスナップショット、例えば `gpt-4o` に対する `gpt-4o-2024-08-06` は一致とみなされます）。報告されるモデルが何の証明にもならない場合、モデルのチェックはスキップされます: Anthropic MessagesとCodex Responsesのアダプターは応答したモデルを公開しません。Azureはデプロイメント名ではなくベースモデルを報告します。ルーターのメタモデル（`openrouter/auto`、`@preset/...`、`<model>@preset/...`）は、選択したモデルの名前で応答します。BedrockのARNはエコーバックされません。ローカルやプライベートネットワークのサーバー（llama.cpp、LM Studio、Ollama、LAN上のマシン）はプレースホルダーを報告することがよくあります。ライブリクエストは、設定されている場合はプロバイダーの `request_timeout_seconds` を使用し（切り替え時と同様）、そうでなければ30秒を使用します。ストリーミングされるリクエストでは、タイムアウトは応答全体ではなく各読み取りに適用されます。Bedrock（AWS SDKの認証情報チェーン）や外部プロセスのプロバイダーに対する静的なパスは、ルートが解決されることを意味するだけです。証明するには `--live` を使ってください。静的モードは推論リクエストを送信しませんが、セッションと同じ方法で認証情報を解決するため、期限切れ間近のOAuthトークンが更新され保存されることがあります。`provider: auto`（呼び出しごとにバックエンドを選択）や `provider: moa`（ファンアウトのプリセット）のエントリは1つの固定ルートではないため、ライブリクエストが送信されることはなく、静的な判定のままになります。ライブリクエストは、フォールバックの切り替えが構築するクライアントに送られます。NousとCodexのエントリでは、そのクライアントは切り替え時と同様に保存されたログイン情報を使用します。
 
-いずれかのエントリが準備完了でない場合、コマンドはステータス1で終了するため、cronジョブやCIでゲートとして使えます。`--json` は `profile`、`live`、`ready`、`checked_at` と、エントリごとに1つの結果（`provider`、`model`、`base_url`、`api_mode`、`auth_source`、`configured`、`auth_ready`、`inference_ready`、`latency_ms`、`model_returned`、`error_class`、`error`、`ready`、`status`）を出力します。`status` は `ready`、`ready (static)`、`config`、`auth`、`model_mismatch`、`live_response`（使用可能な補完のない応答）、または失敗したリクエストの場合は `live_<reason>`（`live_auth`、`live_timeout`、`live_rate_limit`、`live_model_not_found`、...）です。認証情報が出力されることはなく、プロバイダーのエラーテキストは秘匿化されます。別のプロファイルのチェーンを確認するには `hermes -p <profile> fallback check` を使います。
+いずれかのエントリが準備完了でない場合、コマンドはステータス1で終了するため、cronジョブやCIでゲートとして使えます。`--json` は `profile`、`live`、`ready`、`checked_at`、`dropped_entries`（宣言されているもののチェーンが無視する各エントリの位置と理由）と、エントリごとに1つの結果（`provider`、`model`、`base_url`、`api_mode`、`auth_source`、`configured`、`auth_ready`、`inference_ready`、`latency_ms`、`model_returned`、`error_class`、`error`、`ready`、`status`）を出力します。`status` は `ready`、`ready (static)`、`config`、`auth`、`model_mismatch`、`live_response`（使用可能な補完のない応答）、または失敗したリクエストの場合は `live_<reason>`（`live_auth`、`live_timeout`、`live_rate_limit`、`live_model_not_found`、...）です。認証情報が出力されることはなく、プロバイダーのエラーテキストは秘匿化されます。別のプロファイルのチェーンを確認するには `hermes -p <profile> fallback check` を使います。
 
 ### サポート対象プロバイダー
 
@@ -92,11 +93,11 @@ hermes fallback check --live --json
 | Upstage Solar | `upstage`（エイリアス `solar`） | `UPSTAGE_API_KEY`（任意: `UPSTAGE_BASE_URL`） |
 | StepFun | `stepfun` | `STEPFUN_API_KEY`（任意: `STEPFUN_BASE_URL`） |
 | Ollama Cloud | `ollama-cloud` | `OLLAMA_API_KEY` |
-| Google AI Studio | `gemini` | `GOOGLE_API_KEY`（エイリアス: `GEMINI_API_KEY`） |
+| Google AI Studio（公式の `google` プラグイン） | `gemini` | `GOOGLE_API_KEY`（エイリアス: `GEMINI_API_KEY`） |
 | xAI（Grok） | `xai`（エイリアス `grok`） | `XAI_API_KEY`（任意: `XAI_BASE_URL`） |
 | xAI Grok OAuth（SuperGrok） | `xai-oauth`（エイリアス `grok-oauth`） | `hermes model` → xAI Grok OAuth（ブラウザログイン。SuperGrokサブスクリプション） |
 | AWS Bedrock | `bedrock` | 標準のboto3認証（`AWS_REGION` + `AWS_PROFILE` または `AWS_ACCESS_KEY_ID`） |
-| Qwen Portal（OAuth） | `qwen-oauth` | `hermes model`（Qwen Portal OAuth。任意: `HERMES_QWEN_BASE_URL`） |
+| Qwen Portal（OAuth） | `qwen-oauth` | 提供終了。既存の `~/.qwen/oauth_creds.json` トークンのみ（任意: `HERMES_QWEN_BASE_URL`） |
 | MiniMax（OAuth） | `minimax-oauth` | `hermes model`（MiniMaxポータルOAuth） |
 | OpenCode Zen | `opencode-zen` | `OPENCODE_ZEN_API_KEY` |
 | CommandCode | `commandcode`（エイリアス `commandcode-chat`。Claudeは `commandcode-anthropic` 経由） | `COMMANDCODE_API_KEY` |
@@ -142,6 +143,8 @@ fallback_providers:
 - **見つからない**（HTTP 404） — 即座に
 - **不正な応答** — APIが不正または空の応答を繰り返し返したとき。アシスタントのテキストがルーターの `Connect timeout, please try again later.` だけで、補完トークンがゼロのHTTP 200のボディも不正とみなされます（ストリーミングか否かを問わず、メインループ、反復上限時のサマリー、補助呼び出しのいずれでも）。そのため、回答として表示されるのではなくリトライされます。ストリーミングされた拒否（モデルが拒否チャネルで説明とともに断るもの）は、空の応答ではなく終端の `content_filter` 結果であるため、リトライされずにそのまま表示されます。ネイティブのAnthropicのワイヤーでは `stop_reason: refusal` が空のボディで届きます。Hermesは応答の `stop_details` から理由（カテゴリと、存在する場合は説明）を、拒否メッセージとログ行（`native_stop_reason=… stop_details=…`）で報告します。
 
+このマシン自体がネットワーク接続を失った場合は、切り替えても役に立ちません。接続が2回失敗し、バックアップ自身のアドレスもすべて接続を受け付けない場合、Hermesはメインモデルにとどまり、[ネットワークの復旧を待ちます](../configuration.mdx)（`agent.offline_wait_minutes`）。ローカルモデルサーバーのように応答するバックアップがあれば、引き続き即座に引き継ぎます。
+
 発動すると、Hermesは:
 
 1. フォールバックプロバイダーの認証情報を解決する（`key_cmd` を使う名前付きカスタムプロバイダーを含む）
@@ -152,13 +155,15 @@ fallback_providers:
 
 切り替えはシームレスです — 会話履歴、ツール呼び出し、コンテキストは保持されます。エージェントは、別のモデルを使うだけで、中断したまさにその場所から続行します。
 
+切り替えが起こると、フォールバックモデルが応答を始める前に、すべてのサーフェス（CLI、TUI、Desktop、メッセージングプラットフォーム）がその場で通知を表示します。例: `⚠️ Model fallback: qwen4-max via alibaba could not respond (rate limit: HTTP 429: quota exceeded); using grok-5 via xai.` 括弧内にはプロバイダー自身のエラーが、短縮され、シークレットがマスクされた状態で入ります。チャットのセットアップ中に決まった切り替え（メッセージが送信される前にプライマリの認証情報が失敗した場合）は、そのターンの開始時に通知されます。この通知は表示専用で、モデルが読む会話に入ることはありません。すべての警告と同様に、`display.suppress_warning_notifications` がオンの場合は非表示になります。あなたからのメッセージなしに実行されるバックグラウンドのターン（完了したバックグラウンドプロセス、プラグインのスケジュールされたチェック）は、ほとんどが返信なしで終わるため、通知を表示することはありません。その場合も切り替えはログに書き込まれます。次にメッセージを送るときにフォールバックがまだ応答を担当している場合（クォータエラーではクールダウンの間そのままになります）、そのターンは実行前に通知を表示します。
+
 最初のリクエストの前にプライマリプロバイダーの認証が失敗したためにCLIが **起動時** にフォールバックする場合も、同じ再解決が行われます: フォールバックモデルには、プライマリのものではなく、それ自身に設定されたエフォートが送られます。明示的な `hermes chat --reasoning <level>` は、その起動時の切り替えをまたいで保持されます — それはその実行に対するあなたの意図だからです。
 
 :::warning[フォールバックはプロンプトキャッシュをリセットする]
 プロンプトキャッシュは、リクエストを処理するモデル（およびほとんどのプロバイダーではアカウント）に紐づいています。フォールバックが発動すると、新しいprovider:modelには会話のキャッシュ済みプレフィックスがないため、次のリクエストは約75〜90%割引のキャッシュ料金ではなく、通常の入力トークン料金で履歴全体を読み直します。ターンが終わってプライマリが復元されたときも同様です — プライマリに戻った最初のリクエストも全体の読み直しになります（プライマリのキャッシュTTLが切れていない場合を除く）。これは避けられません — 障害を乗り切るためのコストです — が、プロバイダー間を行き来する長いセッションが、同じ場所にとどまるセッションより目に見えて高くつくことがあるのはこのためです。
 :::
 
-:::info[Per-Turn, Not Per-Session]
+:::info[セッション単位ではなくターン単位]
 フォールバックは **ターン単位** です: 新しいユーザーメッセージごとに、プライマリモデルが復元された状態で始まります。プライマリがターンの途中で失敗した場合、フォールバックはそのターンに限り発動します。次のメッセージでは、Hermesは再びプライマリを試します。単一のターン内では、フォールバックは最大1回しか発動しません — フォールバックも失敗した場合は、通常のエラー処理（リトライ、その後エラーメッセージ）が引き継ぎます。これにより、ターン内でのフェイルオーバーループの連鎖を防ぎつつ、毎ターン、プライマリモデルに新たなチャンスを与えます。
 
 ターンごとのリトライは **リセットを考慮** します: プライマリの認証情報が、まだ経過していないレート制限のリセット時刻を報告している場合（Claude Pro/Maxの5時間ブロックやCodexの週次制限のようなサブスクリプションの期間は、これを数時間や数日として報告します）、Hermesは失敗が確定しているリトライをスキップし、リセットが過ぎるまでフォールバックにとどまります — これにより、ターンごとの無意味な2回のプロバイダー切り替え（と2回のプロンプトキャッシュの無効化）を避けます。期限切れになるとプライマリは後のリトライの対象になりますが、リトライがスケジュールされたり回復が保証されたりするわけではありません。リセット時刻のない一時的な429には、指数的なクールダウンが使われます。
@@ -183,11 +188,11 @@ fallback_providers:
 ```yaml
 model:
   provider: openrouter
-  default: anthropic/claude-opus-4
+  default: anthropic/claude-opus-5.5
 
 fallback_providers:
   - provider: nous
-    model: nous-hermes-3
+    model: anthropic/claude-sonnet-5.5
 ```
 
 **クラウドのフォールバックとしてのローカルモデル:**
@@ -203,7 +208,7 @@ fallback_providers:
 ```yaml
 fallback_providers:
   - provider: openai-codex
-    model: gpt-5.4
+    model: gpt-6-sol
 ```
 
 ### フォールバックが機能する場所
@@ -356,7 +361,7 @@ auxiliary:
 
 一時的なHTTP 429のレート制限（`Retry-After: ...`）は、容量の問題ではなくリクエストの制約として扱われます — 明示的なプロバイダーの選択を尊重し、フォールバックのはしごを **発動しません**。明示的プロバイダーのゲートをバイパスするのは、日次/月次のクォータ枯渇、支払いエラー、接続失敗だけです。
 
-**明示的なプロバイダーでの認証エラー（HTTP 401）** では、ステップ2だけをたどります: `auxiliary.<task>.fallback_chain` を書いている場合、そのエントリが順番に試されます（リクエスト途中で失敗したチェーンのエントリは次のエントリに引き継ぎます）。メインエージェントのモデルや自動検出チェーンが参照されることはありません。そのタスクをそれらにオプトインしていないためです。チェーンがない場合、タスクは従来どおり認証エラーで失敗します。認証は認証情報全体に及ぶため、同じプロバイダーラベルのチェーンエントリはスキップされます — 予備は別のプロバイダーに向けてください（別の `providers:` エントリでも構いません）。
+**明示的なプロバイダーでの認証エラー（HTTP 401）** では、ステップ2だけをたどります: `auxiliary.<task>.fallback_chain` を書いている場合、そのエントリが順番に試されます（リクエスト途中で失敗したチェーンのエントリは次のエントリに引き継ぎます）。メインエージェントのモデルや自動検出チェーンが参照されることはありません。そのタスクをそれらにオプトインしていないためです。チェーンがない場合、タスクは従来どおり認証エラーで失敗します。認証は認証情報全体に及ぶため、同じプロバイダーラベルのチェーンエントリは、独自の `api_key` または `key_env` で別のアカウントを指定していない限りスキップされます。別のプロバイダー（別の `providers:` エントリも該当します）でも機能します。
 
 `provider: auto` のユーザー（明示的な補助プロバイダーなし）の場合、ステップ2〜3の代わりに既存の自動検出チェーンが実行されます。その最初のステップはすでにメインエージェントのモデルであるため、`auto` のユーザーは設定なしで同じ結果を得ます。
 
@@ -371,14 +376,14 @@ auxiliary:
     model: glm-4v-flash
     fallback_chain:
       - provider: openrouter
-        model: google/gemini-3-flash-preview
+        model: google/gemini-3.8-flash
       - provider: nous
-        model: anthropic/claude-sonnet-4
+        model: anthropic/claude-sonnet-5.5
 
   compression:
     provider: openrouter
     fallback_chain:
-      - provider: openai
+      - provider: openai-api
         model: gpt-4o-mini
         timeout: 240            # optional — this candidate's own deadline (seconds)
 ```
@@ -410,7 +415,7 @@ auxiliary:
     model: "google/gemini-3-flash-preview"
 ```
 
-:::info[Legacy migration]
+:::info[レガシー設定の移行]
 `compression.summary_model` / `compression.summary_provider` / `compression.summary_base_url` を持つ古い設定は、初回読み込み時（設定バージョン17）に自動的に `auxiliary.compression.*` へ移行されます。
 :::
 

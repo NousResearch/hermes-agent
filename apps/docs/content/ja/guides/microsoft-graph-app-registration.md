@@ -137,20 +137,14 @@ chmod 600 ~/.hermes/.env
 
 ## ステップ 6: トークンフローを検証する
 
-Hermes には Graph 認証のスモークテストが同梱されています。Hermes のインストール先から:
+Graph 認証のスモークテストは、公式の [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) カタログプラグインに同梱されています。これをインストールしてから、トークンの取得を強制します:
 
-```python
-python -c "
-import asyncio
-from tools.microsoft_graph_auth import MicrosoftGraphTokenProvider
-provider = MicrosoftGraphTokenProvider.from_env()
-token = asyncio.run(provider.get_access_token())
-print('Token acquired, length:', len(token))
-print(provider.inspect_token_health())
-"
+```bash
+hermes plugins install teams-pipeline --enable
+hermes teams-pipeline token-health --force-refresh
 ```
 
-成功すると、長いトークン文字列と、`cached: True` および 3600 に近い `expires_in_seconds` 値を示すヘルス dict が出力されます。失敗すると、Azure のエラーコードを伴う `MicrosoftGraphTokenError` が生成されます — 最も一般的なものは:
+成功すると、`last_refresh_succeeded: true`、`access_token_length`、および 3600 に近い `expires_in_seconds` を含む JSON のヘルスペイロードが出力されます。失敗した場合は `last_refresh_succeeded` が `false` になり、`refresh_error` に Azure のエラーコードが入ります — 最も一般的なものは:
 
 | Azure エラー | 意味 | 対処 |
 |-------------|---------|-----|
@@ -173,8 +167,8 @@ Azure のクライアントシークレットには厳格な有効期限があ�
 
 資格情報がクリーンに検証できたら、次に進みます:
 
-- **Webhook リスナーのセットアップ** — Graph の変更通知を受け取る `msgraph_webhook` ゲートウェイプラットフォームを立ち上げます。
-- **パイプライン設定** — Teams 会議パイプラインのランタイムとオペレーター CLI を設定します。
-- **送信配信** — 要約を Teams チャネルまたはチャットへ配線します。
+- **Webhook リスナーのセットアップ** — Graph の変更通知を受け取る `msgraph_webhook` ゲートウェイプラットフォームを立ち上げます: [Microsoft Graph Webhook リスナー](../user-guide/messaging/msgraph-webhook.md)。
+- **パイプライン設定** — `teams-pipeline` プラグインをインストールし、会議パイプラインとオペレーター CLI を設定します: [Teams 会議](../user-guide/messaging/teams-meetings.md)。
+- **送信配信** — 要約を Teams チャネルまたはチャットへ配線します: [Microsoft Teams → 会議要約の配信](../user-guide/messaging/teams.md#meeting-summary-delivery-teams-meeting-pipeline)。
 
-これらのページは、対応するランタイムを追加する PR と並んで提供されます。この資格情報セットアップは独立した前提条件であり、事前に完了しておいても安全です。
+この資格情報セットアップは独立した前提条件であり、事前に完了しておいても安全です。

@@ -286,7 +286,7 @@ npm start
 6. **Save** をクリックして、スキンのYAMLを `~/.hermes/skins/` に書き込みます。
 7. **Activate** をクリックして、それを現在のスキンとして設定します（`config.yaml` の `display.skin` を更新します）。
 
-Hermes Mod は `HERMES_HOME` 環境変数を尊重するため、[プロファイル](../profiles.md)とも連携します。
+Hermes Mod は `HERMES_HOME` 環境変数を尊重するため、[エージェント](../profiles.md)とも連携します。
 
 ## 運用上のメモ
 

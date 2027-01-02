@@ -24,7 +24,7 @@ Hermesは、Synapse、Conduit、Dendrite、matrix.orgなど、あらゆるMatrix
 | **ルーム** | デフォルトでは、Hermesは応答に`@mention`を要求します。`MATRIX_REQUIRE_MENTION=false`を設定するか、フリーレスポンスルームとして`MATRIX_FREE_RESPONSE_ROOMS`にルームIDを追加します。ルームへの招待は自動承諾されます。意図的に作成した2人のルームも引き続きDMとして分類され（上記参照）、`MATRIX_ALLOWED_ROOMS`、`MATRIX_REQUIRE_MENTION`、`MATRIX_FREE_RESPONSE_ROOMS`を暗黙的にバイパスします — 通常のルームとして振る舞わせる必要がある場合は、3人目のメンバーを追加してください。 |
 | **スレッド** | HermesはMatrixのスレッド（MSC3440）をサポートします。スレッド内で返信すると、Hermesはスレッドのコンテキストをメインルームのタイムラインから分離して保ちます。ボットがすでに参加したスレッドでは、メンションは不要です。 |
 | **自動スレッド化** | デフォルトでは、Hermesはルームで応答する各メッセージについてスレッドを自動作成します。これにより会話が分離されます。無効化するには`MATRIX_AUTO_THREAD=false`を設定します。DMメッセージでもスレッドを自動作成するには`MATRIX_DM_AUTO_THREAD=true`（デフォルトはfalse）を設定します — これは、DMでボットが`@mention`されたときにのみスレッドを開始する`MATRIX_DM_MENTION_THREADS`とは別物です。参加メンバーが2人以下のルームはDMとして分類され（上記参照）、`MATRIX_AUTO_THREAD`ではなく`MATRIX_DM_AUTO_THREAD`に従います。 |
-| **コマンド** | Matrixクライアントが送信すれば、Hermesは通常の`/commands`を受け付けます。クライアントが`/`をローカルコマンド用に予約している場合は、代わりに`!commands`を使ってください。Hermesは既知の`!command`エイリアスを`/command`に正規化します。 |
+| **コマンド** | Matrixクライアントが送信すれば、Hermesは`/help`などのスラッシュコマンドを受け付けます。クライアントが`/`をローカルコマンド用に予約している場合は、代わりに`!help`を使ってください。Hermesは既知の`!command`エイリアスを`/command`に正規化します。 |
 | **インタラクティブなコントロール** | 危険なコマンドの承認と`/model`の選択には、Matrixのリアクションを使えます。承認リアクションは、そのアクションを要求したユーザーに限定できます。 |
 | **思考とツールのアクティビティ** | ゲートウェイの進捗表示が有効な場合、Matrixはスレッド化された編集可能な思考/ツールアクティビティのペインを使うため、更新がメインルームのタイムラインを埋め尽くすことはありません。 |
 | **複数ユーザーがいる共有ルーム** | デフォルトでは、Hermesはルーム内のユーザーごとにセッション履歴を分離します。同じルームで会話する2人は、明示的に無効化しない限り、1つのトランスクリプトを共有しません。 |
@@ -131,6 +131,8 @@ Hermesは、`@alice:example.org`のような明示的なMatrix IDに対して、
 
 :::note
 `MATRIX_REQUIRE_MENTION`がなかったバージョンからアップグレードする場合、以前はボットがルーム内のすべてのメッセージに応答していました。その動作を維持するには、`MATRIX_REQUIRE_MENTION=false`を設定してください。
+
+ボットがスレッド内で一度返信すると、その後は新たなメンションがなくてもそのスレッドを追い続けます。そうしたスレッドでもすべてのメッセージに`@mention`を必須にするには、`MATRIX_THREAD_REQUIRE_MENTION=true`（または`platforms.matrix.extra`配下の`thread_require_mention: true`）を設定してください。複数のボットが1つのスレッドを共有する場合に便利です。フリーレスポンスルームは対象外です。
 :::
 
 ### プロジェクトルームの分離
@@ -155,7 +157,13 @@ Hermesは現在、エージェントのプロンプトに、現在のMatrixル�
 およびMatrixのルーム境界に関する注記を含めます。`/status`も現在の
 Matrixルーム/セッションスコープを表示し、`/resume`は、明示的に
 `/resume --cross-room <session name>`を使わない限り、別のMatrixルームの名前付きセッションを
-暗黙的に再開しません。
+暗黙的に再開しません。`--cross-room`で到達できるのは、あなた自身のMatrixセッションと、
+現在のルームまたはそのスレッドのいずれかがメンバー間で1つのセッションを共有している場合の
+そのセッションだけです。別のルームから自分のセッションを持ってくるには、あなたがまだそのルームの
+メンバーである必要があります。他の人が開いた共有ルームやスレッドで自分のセッションを再開すると、
+その後はその人のセッションとして扱われることがあります。他のユーザーのセッションや、あなたが
+退出したルームのセッションを再開するには、設定済みのスラッシュコマンド管理者
+（ルームでは`group_allow_admin_from`、DMでは`allow_admin_from`）である必要があります。
 
 `MATRIX_SESSION_SCOPE=room`はルーム/スレッドのレーンを制御します。既存の
 `group_sessions_per_user`設定は、引き続きそのルーム内のユーザーがレーンを
@@ -231,6 +239,8 @@ curl -X POST https://your-server/_matrix/client/v3/login \
 MATRIX_USER_ID=@hermes:your-server.org
 MATRIX_PASSWORD=your-password
 ```
+
+暗号化ルームでは、`MATRIX_DEVICE_ID`も設定してください。デバイスIDが設定されていないと、ホームサーバーは起動のたびに新しいデバイスを登録し、ボットは毎回新しい暗号化アイデンティティを得ることになります。
 
 ## ステップ3: あなたのMatrixユーザーIDを見つける
 
@@ -330,6 +340,21 @@ MATRIX_PROCESS_NOTICES=true
 次のnoticeには返信しません。やり取りの往復が必要なワークフローでは、`config.yaml`で
 `gateway.bot_loop_guard.bot_replies_expect_reply: true`を設定してください（それでも`max_hops`、デフォルト4が上限です）。
 
+### ゲートウェイがオフラインの間に送信されたメッセージ [#messages-sent-while-the-gateway-is-offline]
+
+起動時、古いイベントはデフォルトで破棄され、接続ごとに件数と経過時間の範囲を含むWARNINGが1つログに記録されます（`Matrix: initial sync skipped N message(s) older than startup …`。E2EEでは、同期後に復号されたイベントについて`decrypted backlog skipped …`の行がもう1つ加わります）。`config.yaml`で有効にできます（秒単位、0〜86400に制限、デフォルトは`0`）。
+
+```yaml
+platforms:
+  matrix:
+    extra:
+      catch_up_window_seconds: 3600
+```
+
+再起動時には、保存されたエージェントごとの同期カーソルにより、ウィンドウ内の古いメッセージのうち、ルームごとに最新の20件、全体で最大100件が処理対象になります。通常のルーム、無視パターン、メンションのルールは引き続き適用されます。初回起動時は保存されたカーソルがないため、履歴は再生されません。キャッチアップからは、ボット自身のアカウントのメッセージ、保存されたチェックポイントより古いイベント（5秒の許容範囲あり）、および状態またはタイムラインにその境界以降のボットのアカウントの参加または再参加が含まれるルームが除外されます。以前のメンバーシップが`join`である表示名やアバターの変更は、参加として数えません。以前のメンバーシップがない場合、joinは実際の参加として扱われ、そのルームはスキップされます（取りこぼす可能性はありますが、安全側の動作です）。
+
+長時間の停止後にタイムラインが制限された場合はログに記録されますが、その欠落部分は回復されません。カーソルはディスパッチの前に保存されます。そのため、バッチの途中でクラッシュした場合、メッセージは重複せずに失われます。カーソルを読み取ったり進めたりするのはゲートウェイだけです。ゲートウェイの停止中にcron配信や`hermes send`が実行されても、オフライン中のメッセージはゲートウェイの次回起動時のために残ります。ホームサーバーがキャッチアップ同期をレート制限した場合、Hermesは間隔を空けて再試行します。制限がそれより長く続くと、カーソルを保持したまま接続が失敗し、ゲートウェイの再接続時に再試行されます。Telegramの[drop_pending_on_cold_boot](./telegram.md)とDiscordの[missed_message_backfill](./discord.md)も参照してください。
+
 送信側のルーム全体への通知はデフォルトで無効です。ボットが`@room`でルーム全体を
 起こすことを明示的に許可されていない限り、`MATRIX_ALLOW_ROOM_MENTIONS=false`のままにしてください。
 
@@ -366,27 +391,36 @@ hermes gateway
 
 HermesはMatrixのエンドツーエンド暗号化をサポートするため、暗号化されたルームでボットとチャットできます。
 
-### 要件
+### 要件 [#requirements]
 
-E2EEには、暗号化エクストラ付きの`mautrix`ライブラリと、`libolm` Cライブラリが必要です。
-
-```bash
-# Request the declared Matrix dependencies
-python -c "import pm; pm.sync_venv(['matrix'], explicit=True)"
-```
-
-システムに`libolm`もインストールする必要があります。
+E2EEは、Matrix.org Foundationによる監査済みのOlm/MegolmのRust実装である[vodozemac](https://github.com/matrix-org/vodozemac)上で、ビルド済みのPython wheelを通じて動作します。Cコンパイラ、CMake、システムの`libolm`は不要です。
 
 ```bash
-# Debian/Ubuntu
-sudo apt install libolm-dev
-
-# macOS
-brew install libolm
-
-# Fedora
-sudo dnf install libolm-devel
+# Install the E2EE dependencies
+hermes pm install --extra matrix-e2ee
 ```
+
+E2EEが`optional`または`required`に設定されている場合（`MATRIX_E2EE_MODE`、または`config.yaml`のエージェントの`platforms.matrix.e2ee_mode`）、アダプターの接続時にゲートウェイもこれをインストールし、`hermes update`もこれを追加します。どちらも、アダプターが接続に使うのと同じE2EEモードに基づいて判断します。`[matrix]`エクストラ単体はプレーンなクライアントであり、暗号の依存関係をインストールしません。
+
+`MATRIX_E2EE_BACKEND`はOlm/Megolmの実装を選択します。
+
+| 値 | 振る舞い |
+|-------|-----------|
+| `auto`（デフォルト） | vodozemac。vodozemacがない場合（この変更以降に再同期されていない環境）にのみ、非推奨の警告を出してレガシーのpython-olm/libolmパッケージにフォールバックします。 |
+| `vodozemac` | vodozemacのみ。libolmには決してフォールバックしません。 |
+| `libolm` | 非推奨のpython-olm/libolmバックエンド。vodozemacのリグレッションに備えた一時的なフォールバックです。Linux限定で、`hermes pm install --extra matrix-libolm`でインストールします。libolmはメンテナンスされておらず、未修正のアドバイザリ（CVE-2024-45191、CVE-2024-45192、CVE-2024-45193）があります。 |
+
+それ以外の値ではバックエンドが選択されないため、`MATRIX_E2EE_MODE=required`は接続を拒否します。
+
+1つのバックエンドがゲートウェイ全体に使われます。ゲートウェイが複数のプロファイルを実行する場合は、ゲートウェイを起動するプロファイル（通常はデフォルトプロファイル）の`.env`に`MATRIX_E2EE_BACKEND`を設定してください。それ以外のプロファイルの`.env`では無視されます。`MATRIX_E2EE_MODE`はプロファイルごとに変えられます。
+
+:::info[既存のE2EEボットをlibolmからアップグレードする]
+vodozemacでの初回起動時に、`crypto.db`がその場で移行されます。Olmアカウント（同じアイデンティティキーとデバイス）、Olmセッション、すべての受信Megolmセッションが保持されるため、既存のルームは引き続き復号できます。libolmが書き込んだ送信Megolmセッションはインポートできないため、ローテーションされます。ボットは次の暗号化メッセージで新しいルームキーを共有するだけです。移行の前に、Hermesはストアを`crypto.db.libolm-backup-<timestamp>`にコピーします（モード`0600`。ボットの秘密鍵が含まれます）。このコピーを書き込めない場合、E2EEのセットアップは停止し、ストアには手が加えられません。
+
+アイデンティティが保持されるのは、ボットが同じデバイスを使い続ける間だけです。アクセストークンは1つのデバイスに属するため、トークンを置き換えない限り何もする必要はありません。パスワードログインの場合は、アップグレードの前に`MATRIX_DEVICE_ID`をボットの現在のデバイスに設定してください。一度も設定していない場合は、ゲートウェイを停止し、`agent.log`にあるボットの`crypto.db`の名前を含む最新の`Matrix: E2EE enabled`行から`device_id=`の値を取得します。ボットのプロファイルが別のプロファイルのゲートウェイで提供されている場合は、両方の`agent.log`を確認してください。
+
+移行は一方向です。Linuxでlibolmに戻すには、ゲートウェイを停止し、`matrix-libolm`をインストールし、`MATRIX_E2EE_BACKEND=libolm`を設定して、[新しいアクセストークンを生成](#upgrading-from-a-previous-version-with-e2ee)してください。新しいトークンによってボットは新しいデバイスを得るため、連絡相手は再びボットに到達できます。ただし、切り替え前のメッセージは読めません。古いトークンのままバックアップを復元するだけで済ませないでください。ホームサーバーはバックアップ後にボットが作成したワンタイムキーを引き続き配布するため、それを受け取った連絡相手からのメッセージは失われます。バックアップは最後の手段としてのみ保管し、ボットが動作したら削除してください。
+:::
 
 ### E2EEを有効化する
 
@@ -413,6 +447,7 @@ E2EEが有効になると、Hermesは:
 - 暗号化キーを`~/.hermes/platforms/matrix/store/`に保存します（レガシーインストール: `~/.hermes/matrix/store/`）
 - 初回接続時にデバイスキーをアップロードします
 - 受信メッセージを復号し、送信メッセージを自動的に暗号化します
+- ルームキーを届けられなかったデバイス（ワンタイムキーを使い切ったクライアント）の名前を挙げて警告をログに記録し、そのクライアントが再びオンラインになった後、以降のメッセージのあとにキーを送信します
 - 招待されると暗号化されたルームに自動参加します
 
 ### Matrixのツールとコントロール
@@ -490,7 +525,7 @@ Hermesは起動時にこの状況を検出し、E2EEの有効化を拒否して�
 
 2. ローカルの暗号ストアを削除し、Hermesを再起動します。
    ```bash
-   rm -f ~/.hermes/platforms/matrix/store/crypto.db*
+   rm -f ~/.hermes/platforms/matrix/store/crypto.db{,-shm,-wal}
    # restart hermes
    ```
 
@@ -498,7 +533,7 @@ Hermesは起動時にこの状況を検出し、E2EEの有効化を拒否して�
 :::
 
 :::info
-`mautrix[encryption]`がインストールされていない、または`libolm`が見つからない場合、ボットは自動的にプレーン（非暗号化）クライアントにフォールバックします。ログに警告が表示されます。
+E2EEの依存関係が見つからない場合、`MATRIX_E2EE_MODE=optional`はプレーン（非暗号化）クライアントにフォールバックし、警告をログに記録します。`MATRIX_ENCRYPTION=true`でも選択される`required`モードは、代わりに接続を拒否します。Matrixを暗号化なしで実行するには、`MATRIX_E2EE_MODE=off`または`optional`を設定してください。
 :::
 
 ## ホームルーム
@@ -553,8 +588,8 @@ MATRIX_ALLOWED_ROOMS="!abc123def456:matrix.example.org,!opsroom789:matrix.exampl
 ## Matrixでのコマンド
 
 Hermesは、他のメッセージングプラットフォームでサポートしているのと同じゲートウェイコマンドを
-Matrixでもサポートします。これには`/commands`、`/model`、`/stop`、`/queue`、
-`/steer`、`/goal`、`/subgoal`、`/bg`、`/btw`、`/tasks`、
+Matrixでもサポートします。これには`/help`、`/model`、`/stop`、`/queue`、
+`/steer`、`/goal`、`/bg`、`/btw`、`/tasks`、
 `/yolo`が含まれます。
 
 一部のMatrixクライアントは、先頭の`/`をローカルのクライアントコマンド用に予約しており、
@@ -562,7 +597,7 @@ Matrixでもサポートします。これには`/commands`、`/model`、`/stop`
 エイリアスとして`!`を使ってください。
 
 ```text
-!commands
+!help
 !model
 !model gpt-5.5 --provider openrouter
 !queue continue with the next task
@@ -584,6 +619,8 @@ Hermesが`!command`を正規化するのは、そのコマンドがゲートウ�
 ### ボットはルームに参加するが、すべてのメッセージを暗黙的に破棄する（クロックのずれ）
 
 **原因**: ホストのシステムクロックが実際の時刻より進んでいます。Matrixアダプターは、初期同期で再生されるイベントを無視するため、5秒の起動猶予フィルター（`event_ts < startup_ts - 5`）を適用します。壁時計が進んでいると、すべての受信イベントが「起動より古い」ように見え、メッセージハンドラーに届く前に破棄されます — ボットは接続しているように見えますが、決して返信しません。[#12614](https://github.com/NousResearch/hermes-agent/issues/12614)を参照してください。
+
+オフラインキャッチアップは、選択された起動時のイベントを除外対象から外すだけで、クロックのずれは修正しません。
 
 **症状**: ゲートウェイのログに`Matrix: dropped N live events as 'too old' more than 30s after startup`と表示されます。
 
@@ -629,15 +666,15 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ### 暗号化エラー / 「could not decrypt event」
 
-**原因**: 暗号化キーの欠如、`libolm`未インストール、またはボットのデバイスが信頼されていません。
+**原因**: 暗号化キーの欠如、E2EEの依存関係の未インストール、またはボットのデバイスが信頼されていません。
 
 **修正**:
-1. `libolm`がシステムにインストールされていることを検証します（上記のE2EEセクションを参照）。
+1. E2EEの依存関係がインストールされていることを検証します（[要件](#requirements)を参照）。ゲートウェイのログに、有効なバックエンドの名前が表示されます。
 2. `.env`に`MATRIX_ENCRYPTION=true`が設定されていることを確認します。
 3. Matrixクライアント（Element）で、ボットのプロフィール -> Sessions -> ボットのデバイスを検証/信頼します。
 4. ボットが暗号化されたルームに参加したばかりの場合、参加した*後*に送られたメッセージだけを復号できます。それより古いメッセージにはアクセスできません。
 
-### E2EE付きの以前のバージョンからのアップグレード
+### E2EE付きの以前のバージョンからのアップグレード [#upgrading-from-a-previous-version-with-e2ee]
 
 :::tip
 `crypto.db`も手動で削除した場合は、上記のE2EEセクションの「暗号ストアの削除」の警告を参照してください — ホームサーバーから古いワンタイムキーをクリアする追加の手順があります。
@@ -721,12 +758,13 @@ IDに紐付けられています。同じデバイスIDを新しい暗号化キ�
 履歴のない新しいデバイスIDを得るため、他のクライアントは即座にそれを信頼します。
 :::
 
-## プロキシモード（macOSでのE2EE） [#proxy-mode-e2ee-on-macos]
+## プロキシモード（別環境でのMatrixアダプター） [#proxy-mode-matrix-adapter-in-a-separate-environment]
 
-`matrix`エクストラはLinux限定にゲートされています。macOSやWindowsでは、Matrix
-アダプターと暗号化の依存関係をLinuxコンテナで実行し、リクエストをネイティブの
-エージェントに転送します。以下の例はmacOSホストを使っていますが、同じ分離構成は、
-対応するホストアドレスと認証を使えばWindowsにも当てはまります。
+E2EEはLinux、macOS、Windowsでネイティブに動作するため（vodozemacのwheel）、暗号化のために
+プロキシモードを使う必要はなくなりました。Matrixアダプターをエージェントとは別の場所で
+実行する必要がある場合（ネットワークの分離、堅牢化されたコンテナ）には、引き続き役立ちます。
+以下の例はmacOSホストを使っていますが、同じ分離構成は、対応するホストアドレスと認証を使えば
+Windowsにも当てはまります。
 
 ### 仕組み
 
@@ -758,6 +796,14 @@ API_SERVER_ENABLED=true
 API_SERVER_KEY=your-secret-key-here
 API_SERVER_HOST=0.0.0.0
 ```
+
+:::warning[Matrixをホストで実行しない]
+Macの`~/.hermes/.env`から`MATRIX_ACCESS_TOKEN`と`MATRIX_PASSWORD`を削除してください。
+ホスト自体も平文のMatrixを実行できるため、認証情報が残っていると、コンテナと並んで2つ目の
+非暗号化クライアントが接続されます。その結果、返信が重複し、トークンを共有している場合は
+コンテナが必要とするルームキーをホストが消費してしまうことがあります。コンテナには専用の
+アクセストークンを与えてください。
+:::
 
 - `API_SERVER_HOST=0.0.0.0`は、Dockerコンテナが到達できるよう、すべてのインターフェースにバインドします。
 - `API_SERVER_KEY`は、非ループバックのバインドに必須です。強力なランダム文字列を選んでください。

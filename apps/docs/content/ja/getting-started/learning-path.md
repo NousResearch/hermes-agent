@@ -8,7 +8,7 @@ description: 'あなたの経験レベルと目標に合わせて、Hermes Agent
 
 Hermes Agent は多くのことができます。CLI アシスタント、Telegram/Discord ボット、タスク自動化、RL トレーニングなどです。このページでは、あなたの経験レベルと達成したいことに応じて、どこから始め、何を読めばよいかを見つける手助けをします。
 
-:::tip[Start Here]
+:::tip[ここから始める]
 まだ Hermes Agent をインストールしていない場合は、[インストールガイド](./installation.md) から始め、続いて [クイックスタート](./quickstart.mdx) を実行してください。以下の内容はすべて、動作するインストール環境があることを前提としています。
 :::
 
@@ -80,13 +80,13 @@ Hermes Agent を、お気に入りのメッセージングプラットフォー�
 Cron ジョブを使うと、あなたがその場にいなくても、Hermes Agent がスケジュールに従ってタスク（毎日のサマリー、定期的なチェック、自動レポートなど）を実行できます。
 :::
 
-### 「専門ボットのチームが欲しい」
+### 「専門エージェントのチームが欲しい」 [#i-want-a-team-of-specialist-bots]
 
-独自のモデル、メモリ、スキル、ルーティン、チャットを持つ名前付きのボットを作成し、グループチャットや `@mentions` で連携させます。
+独自のモデル、メモリ、スキル、ルーティン、チャットを持つ名前付きのエージェントを作成し、グループチャットや `@mentions` で連携させます。
 
 1. [デスクトップ](../user-guide/desktop.md)
-2. [プロファイル](../user-guide/profiles.md)
-3. [ボットモード](../user-guide/bot-mode.md)
+2. [エージェント](../user-guide/profiles.md)
+3. [エージェントビュー](../user-guide/bot-mode.md)
 4. [Cron スケジューリング](../user-guide/features/cron.md)
 5. [マルチ接続デスクトップ](../user-guide/multi-connection-desktop.md)
 
@@ -95,7 +95,7 @@ Cron ジョブを使うと、あなたがその場にいなくても、Hermes Ag
 あなた自身のツールや再利用可能なスキルパッケージで Hermes Agent を拡張します。
 
 1. [プラグイン](../user-guide/features/plugins.md)
-2. [Hermes プラグインを構築する](../developer-guide/plugins/index.md)
+2. [Python プラグインを書く](../developer-guide/plugins/sdk-guide.md)
 3. [ツールの概要](../user-guide/features/tools.md)
 4. [スキルの概要](../user-guide/features/skills.md)
 5. [MCP（Model Context Protocol）](../user-guide/features/mcp.md)
@@ -142,7 +142,7 @@ Hermes Agent をプログラムから、あなた自身の Python アプリケ�
 | **ツール** | エージェントが呼び出せる組み込みツール（ファイル I/O、検索、シェルなど） | [ツール](../user-guide/features/tools.md) |
 | **スキル** | 新しい機能を追加するインストール可能なプラグインパッケージ | [スキル](../user-guide/features/skills.md) |
 | **メモリ** | セッションをまたいで永続化されるメモリ | [メモリ](../user-guide/features/memory.md) |
-| **ボットモード** | 永続的なチャット、ルーティン、グループチャット、`@mentions` を備えた名前付きの専門ボット | [ボットモード](../user-guide/bot-mode.md) |
+| **エージェント** | 永続的なチャット、ルーティン、グループチャット、`@mentions` を備えた名前付きの専門エージェント | [エージェントビュー](../user-guide/bot-mode.md) |
 | **コンテキストファイル** | ファイルやディレクトリを会話に取り込む | [コンテキストファイル](../user-guide/features/context-files.md) |
 | **MCP** | Model Context Protocol を介して外部のツールサーバーに接続する | [MCP](../user-guide/features/mcp.md) |
 | **Cron** | 定期的なエージェントタスクをスケジュールする | [Cron](../user-guide/features/cron.md) |
@@ -158,6 +158,7 @@ Hermes Agent をプログラムから、あなた自身の Python アプリケ�
 今あなたがいる段階に応じて、以下を参照してください。
 
 - **インストールが終わったばかりの場合は？** → [クイックスタート](./quickstart.mdx) に進み、最初の会話を実行しましょう。
+- **インストールが済んでチャットを始めている場合は？** → [最初の 1 週間](./first-week.md) で 1 日の計画とメッセージの下書きを試してみましょう。保存された好みを確認するには、[やさしいメモリ解説](./memory-explained.md) を参照してください。
 - **クイックスタートを完了した場合は？** → [CLI の使い方](../user-guide/cli.mdx) と [設定](../user-guide/configuration.mdx) を読み、セットアップをカスタマイズしましょう。
 - **基本に慣れてきた場合は？** → [ツール](../user-guide/features/tools.md)、[スキル](../user-guide/features/skills.md)、[メモリ](../user-guide/features/memory.md) を探求し、エージェントの本領を引き出しましょう。
 - **チーム向けにセットアップする場合は？** → [セキュリティ](../user-guide/security.md) と [セッション](../user-guide/sessions.mdx) を読み、アクセス制御と会話の管理について理解しましょう。

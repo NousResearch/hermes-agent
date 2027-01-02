@@ -170,6 +170,9 @@ teams app get <teamsAppId> --install-link
 | `TEAMS_TENANT_ID` | Azure AD テナントID |
 | `TEAMS_ALLOWED_USERS` | ボットの利用を許可する AAD オブジェクトID（カンマ区切り） |
 | `TEAMS_ALLOW_ALL_USERS` | 許可リストをスキップして誰でも許可するには `true` に設定 |
+| `TEAMS_CLIENT_CERTIFICATE_PATH` | 証明書とその秘密鍵を含む PEM または PFX ファイル。ファイルのダウンロードにのみ使用します（[ファイルのダウンロード](#file-downloads) を参照） |
+| `TEAMS_CLIENT_CERTIFICATE_PASSWORD` | その証明書ファイルのパスワード（設定されている場合） |
+| `TEAMS_MANAGED_IDENTITY_CLIENT_ID` | 証明書の代わりにファイルのダウンロードに使用するマネージド ID |
 | `TEAMS_HOME_CHANNEL` | cron／プロアクティブメッセージ配信用の会話ID |
 | `TEAMS_HOME_CHANNEL_NAME` | ホームチャネルの表示名 |
 | `TEAMS_PORT` | Webhook ポート（デフォルト: `3978`） |
@@ -193,6 +196,44 @@ platforms:
 
 ---
 
+## ファイルのダウンロード [#file-downloads]
+
+現在、誰かがボットに送ったファイルは、それだけで機能するダウンロードリンク付きで届きます。**2027年3月1日** から Microsoft はこれらのリンクの発行を停止し、ボットがファイルを受け取れるのは、証明書またはマネージド ID でサインインし、**かつ** アプリマニフェストが権限を要求している場合だけになります。ファイルについてはクライアントシークレットは受け付けられません。テキストメッセージ、カード、貼り付けられた画像には影響がなく、それらには引き続きクライアントシークレットが使われます。
+
+すでにファイルを受け取れているボットは、3月1日までは何も変更しなくてもそのまま受け取れます。その日以降、セットアップされていないボットはファイルなしでメッセージを受け取り、どの設定が足りないかがエージェントに伝えられます。
+
+**3月1日より前ならいつでも:**
+
+1. RSA 鍵を使った証明書を作成し、両方を1つのファイルにまとめます。
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 730 -subj "/CN=hermes-teams" \
+     -keyout key.pem -out cert.pem
+   cat key.pem cert.pem > ~/.hermes/teams-bot.pem && chmod 600 ~/.hermes/teams-bot.pem
+   ```
+
+2. Azure ポータルで、ボットのアプリ登録（`TEAMS_CLIENT_ID` が指すもの）→ **Certificates & secrets** → **Certificates** を開き、`cert.pem` をアップロードします。その後、`key.pem` と `cert.pem` を削除します。上記の証明書の有効期間は2年です。期限が切れる前に交換してください。
+3. `~/.hermes/.env` に `TEAMS_CLIENT_CERTIFICATE_PATH=/home/you/.hermes/teams-bot.pem`（フルパス）を追加し、`TEAMS_CLIENT_SECRET` は残したまま、ゲートウェイを再起動します。
+4. アプリマニフェストで、ボットのエントリに `"supportsFiles": true` があることを確認します。`teams app create` はこれを設定しません。これがないと、ボットとのチャットでファイルを添付できません。
+
+**2027年1月15日以降、3月1日より前に公開:**
+
+5. アプリマニフェストに `File.ReadSelected.User` 権限を追加し、マニフェストのバージョンを上げて公開します。ユーザーまたは管理者に承認が求められる場合があります。これより早く追加しないでください。1月15日までは、この権限を含むマニフェストを Teams が拒否します。
+
+   ```json
+   "authorization": {
+     "permissions": {
+       "resourceSpecific": [{ "name": "File.ReadSelected.User", "type": "Application" }]
+     }
+   }
+   ```
+
+**証明書の代わりにマネージド ID を使う（Azure ホスト）。** ボットのアプリ登録で **Certificates & secrets** → **Federated credentials** を開き、ホストのマネージド ID を追加します（[Microsoft の手順](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-config-app-trust-managed-identity)）。この信頼がないと、その ID はボットとして動作できません。次に、`TEAMS_MANAGED_IDENTITY_CLIENT_ID` をその ID のクライアント ID に、システム割り当ての場合は `system` に設定し、手順1〜3は省略します。両方を設定した場合は、マネージド ID が使われます。
+
+Microsoft がボットにファイルを届けるのは1対1のチャットのみで、GCC High、DoD、21Vianet のテナントでは届けません。Microsoft の [ファイル認証ガイド](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4) を参照してください。
+
+---
+
 ## 機能
 
 ### インタラクティブな承認カード
@@ -208,7 +249,7 @@ platforms:
 
 ### 会議要約の配信（Teams 会議パイプライン） [#meeting-summary-delivery-teams-meeting-pipeline]
 
-[Teams 会議パイプラインプラグイン](./msgraph-webhook.md) が有効な場合、このアダプターは会議要約の送信配信も処理します。2つではなく、1つの Teams 連携面です。会議の文字起こしが要約された後、ライターは要約を選択した Teams のターゲットに投稿します。
+[`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) カタログプラグインがインストールされている場合（`hermes plugins install teams-pipeline --enable`。[Teams 会議](./teams-meetings.md) を参照）、このアダプターは会議要約の送信配信も処理します。2つではなく、1つの Teams 連携面です。会議の文字起こしが要約された後、ライターは要約を選択した Teams のターゲットに投稿します。
 
 パイプラインの要約配信は、ボット設定と並んで `teams` プラットフォームのエントリの下で設定します。
 
@@ -219,7 +260,7 @@ platforms:
     extra:
       # existing bot config (client_id, client_secret, tenant_id, port) ...
 
-      # Meeting summary delivery (only used when the teams_pipeline plugin is enabled)
+      # Meeting summary delivery (only used when the teams-pipeline plugin is installed)
       delivery_mode: "graph"       # or "incoming_webhook"
       # For delivery_mode: graph — pick ONE of:
       chat_id: "19:meeting_..."    # post into a Teams chat
@@ -235,7 +276,7 @@ platforms:
 | `incoming_webhook` | 静的な Teams 生成 URL で「このチャネルに要約を投稿」するシンプルな用途。 | 返信スレッドなし、リアクションなし、Webhook の設定済みアイデンティティとして表示。 |
 | `graph` | Microsoft Graph を介して、ボットのアイデンティティでスレッド化されたチャネル投稿や1:1／グループチャット投稿。 | `ChannelMessage.Send`（チャネル）または `Chat.ReadWrite.All`（チャット）のアプリケーション権限を持つ [Graph アプリ登録](../../guides/microsoft-graph-app-registration.md) が必要。 |
 
-`teams_pipeline` プラグインが **有効でない** 場合、これらの設定は不活性です。パイプラインランタイムが Graph Webhook の受信にバインドされたときにのみ機能します。
+`teams-pipeline` プラグインが **インストールされ有効になっていない** 場合、これらの設定は不活性です。プラグインが `msgraph_webhook` の受信に自身をバインドして初めて効果を持ちます。
 
 ---
 

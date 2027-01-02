@@ -49,9 +49,13 @@ Main model の行で **Change** をクリックします。
 
 ### サブスクリプションの速度と拡張コンテキスト
 
-速度は推論エフォートとは別の設定です。対応するサブスクリプションモデルでは、**Fast** は Priority を、**Ultrafast** は Ultrafast ティアをリクエストします。一方を選択すると、もう一方は解除されます。選択したティアはモデルごとに記憶され、新しいチャットにも引き継がれます。プロファイルの既定値は **Settings → Model → Main model → Speed**（`agent.service_tier`: `normal`、`fast`、`ultrafast`）にあります。Ultrafast は、それを提供するモデルにのみ表示され、サブスクリプションの場合はアカウントの Codex カタログがそのモデルに対して掲載している場合に限られます。従来の設定は **Use standard speed** で解除できます。リクエストが受け付けられても、OpenAI が要求したティアで処理したことは保証されません。
+**Persistent** は、拡張コンテキストのオプションを含む GPT-6.3 Astra 向けの、明示的に選んで使うモードです。エフォートメニューで選択するか、対応する Codex サブスクリプションまたは OpenAI Responses への直接の経路で `/reasoning persistent` を使用します。**Max** と異なり、Astra は期限に向けて 1 つのタスクに取り組み続けることができます。[OpenAI の Responses API](https://developers.openai.com/api/docs/guides/persistent-reasoning) では最大 24 時間まで許可されています。モデルはそれより早く終了することがあり、Hermes のイテレーション上限も引き続き適用されます。長いタスクではより多くのトークンを使用することがあります。このモードを抜けるには、`/reasoning high` などの固定エフォートを選択してください。
 
-Hermes は、検出された対象の GPT-6.1 Sol モデルから **GPT-6.1 Sol-900k** の選択肢を作成します。`-900k` サフィックスはローカルのコンテキスト選択であり、OpenAI に送信されるモデル ID からは除去されます。Hermes はその予算をアカウントカタログの最大値に制限し、Codex は独自の予約分を差し引いた後、より小さな利用可能コンテキストを報告する場合があります。新しいモデルが表示されない場合は **Refresh models** を使用してください。検出に失敗した場合は、成功したアカウントカタログとしてキャッシュせず、短期間有効な互換性ヒントを使用します。
+速度は推論エフォートとは別の設定です。対応するサブスクリプションモデルでは、**Fast** は Priority を、**Ultrafast** は Ultrafast ティアをリクエストします。一方を選択すると、もう一方は解除されます。選択したティアはモデルごとに記憶され、新しいチャットにも引き継がれます。エージェントの既定値は **Settings → Model → Main model → Speed**（`agent.service_tier`: `normal`、`fast`、`ultrafast`）にあります。Ultrafast は、それを提供するモデルにのみ表示され、サブスクリプションの場合はアカウントの Codex カタログがそのモデルに対して掲載している場合に限られます。従来の設定は **Use standard speed** で解除できます。リクエストが受け付けられても、OpenAI が要求したティアで処理したことは保証されません。
+
+常時有効な速度設定ではなく時間制限付きで使いたい場合は、`/fast auto` で各ターンの最初の `agent.fast_auto_seconds` 秒間に、`/fast cold` で以前の会話がないときに限ってその時間枠に適用できます。時間枠が終わると、新しいリクエストは標準速度を使用します。
+
+Hermes は、アカウントの Codex カタログがより大きな最大ウィンドウを公開している（`max_context_window` が `context_window` を上回る）すべてのモデルについて、`-900k` の選択肢（例: **GPT-6.2 Sol-900k**）を作成します。そのため、新しいモデルでも Hermes を更新せずに選択肢が追加されます。読み取れるカタログがない場合は、既知のリスト（GPT-6.2 Sol と Astra、GPT-6.1 Sol と Terra、GPT-6 と GPT-5.6 の各ティア）にフォールバックします。CLI、TUI、メッセージングの `/model` ピッカーでは独立した行として表示されます。デスクトップアプリではモデルは 1 回だけ表示され、**Options** の Thinking、Fast、Daybreak の隣に **900K context** スイッチ（872K など、アカウントの実際の予算がラベルに表示されます）が付きます。サブエージェントの経路エディターでは **Context: Standard / Extended** として提供されます。`-900k` サフィックスはローカルのコンテキスト選択であり、OpenAI に送信されるモデル ID からは除去されます。Hermes はその予算をアカウントカタログの最大値に制限し、Codex は独自の予約分を差し引いた後、より小さな利用可能コンテキストを報告する場合があります。新しいモデルが表示されない場合は **Refresh models** を使用してください。検出に失敗した場合は、成功したアカウントカタログとしてキャッシュせず、短期間有効な互換性ヒントを使用します。アカウントのカタログの応答が遅い場合、ピッカーはまずそれらのヒントを表示し、バックグラウンドで読み込みを続けます。次に開いたときには完全なリストが表示されます。
 
 ### セッション途中での切り替えとコンテキストの警告
 
@@ -99,15 +103,15 @@ Hermes は無人実行で起動するたびに、データポリシーの警告�
 | タスク | 上書きする場面 |
 |---|---|
 | **Title Gen** | メインモデルと揃えることよりも、タイトル生成の遅延やコストが重要な場合。実績のある flash モデルを固定するか、`auxiliary.title_generation.prefer_fast_model: true` を設定して Hermes にプロバイダーの高速ティアを選ばせます。 |
-| **Vision** | メインモデルがビジョンに対応していない場合。`google/gemini-2.5-flash` または `gpt-4o-mini` を指定します。 |
+| **Vision** | メインモデルがビジョンに対応していない場合。`google/gemini-3.5-flash-lite` または `gpt-4o-mini` を指定します。 |
 | **Compression** | コンテキストを要約するだけのために Opus/M2.7 で推論トークンを浪費している場合。高速なチャットモデルなら 1/50 のコストで同じ仕事をこなします。 |
 | **Approval** | `approval_mode: smart` 向け。高速／安価なモデル（haiku、flash、gpt-5-mini）が、低リスクなコマンドを自動承認するかどうかを判断します。ここで高価なモデルを使うのは無駄です。 |
 | **Review** | `/review` のレビュアーサブエージェント。`auto` はメインモデルを使用します。レビュー用に別の（多くの場合より強力な）モデルを固定できます。[レビューモデル](./features/delegation.md#review-model)を参照してください。 |
 | **MCP** | MCP ツールルーティング。通常は `auto` で問題ありません。 |
-| **Voice Chat** | 音声によるボイスチャットの応答。メインより高速なモデルを指定します。ボイスのターンでは既定で推論がオフになり、GPT-Live のボイスチャットはこのスロットを無視します。[ボイスチャットモデル](./features/voice-mode.md#voice-chat-model)を参照してください。 |
+| **Voice Chat** | 音声によるボイスチャットの応答。メインより高速なモデルを指定します。ボイスのターンでは既定で推論がオフになります（`""` にするとセッションの思考設定を継承し、Anthropic のキャッシュを入力によるターンと共有し続けられます）。GPT-Live、Grok、Gemini のライブボイスがこのモデルを使用することはありませんが、それらによるタスクの委譲にはこのスロットの推論エフォートが使われます。[ボイスチャットモデル](./features/voice-mode.md#voice-chat-model)を参照してください。 |
 | **Triage Specifier** | 大まかな 1 行の内容を具体的な仕様に展開する Kanban のトリアージ仕様化（`hermes kanban specify`）をルーティングします。安価で有能なモデルが適しています。 |
-| **Kanban Decomposer** | Kanban のタスク分解をルーティングします。トリアージタスクを、専門プロファイル向けの子タスクのグラフに分割します。 |
-| **Profile Describer** | プロファイル説明の生成（`hermes profile describe --auto` / ダッシュボードの自動生成ボタン）をルーティングします。短く安価な呼び出しです。 |
+| **Kanban Decomposer** | Kanban のタスク分解をルーティングします。トリアージタスクを、専門エージェント向けの子タスクのグラフに分割します。 |
+| **Profile Describer** | エージェント説明の生成（`hermes profile describe --auto` / ダッシュボードの自動生成ボタン）をルーティングします。短く安価な呼び出しです。 |
 | **Curator** | キュレーターによるスキル使用状況のレビューパスをルーティングします。推論モデルでは数分かかることがあるため、より安価な補助モデルを使う価値があることが多いです。 |
 
 ダッシュボードに表示されないタスクを含む、`config.yaml` での補助モデルのその他のオプションについては、[補助モデル](./configuration.mdx#auxiliary-models)を参照してください。
@@ -152,7 +156,7 @@ model:
 auxiliary:
   vision:
     provider: openrouter
-    model: google/gemini-2.5-flash
+    model: google/gemini-3.5-flash-lite
     base_url: ''
     api_key: ''
     timeout: 120
@@ -307,7 +311,7 @@ Hermes は、有効なクレデンシャルを持つプロバイダーのみを�
 
 1. **新しいセッションを開始しましたか？** 既存のチャットは設定を再読み込みしません。
 2. **`provider` が `auto` 以外に設定されていますか？** フィールドが `auto` を表示している場合、そのタスクは引き続きメインモデルを使用しています。**Change** をクリックして実際のプロバイダーを選んでください。
-3. **そのプロバイダーは認証されていますか？** あるタスクに `minimax` を割り当てたのに MiniMax の API キーがない場合、そのタスクは openrouter の既定にフォールバックし、`agent.log` に警告を記録します。
+3. **そのプロバイダーは認証されていますか？** あるタスクに `minimax` を割り当てたのに MiniMax の API キーがない場合、Hermes が自分の判断で別のプロバイダーに切り替えることはありません。そのタスクの `fallback_chain` を設定していればそれを試し、設定していなければ、`Provider 'minimax' is set in config.yaml but no API key was found. Set the MINIMAX_API_KEY environment variable, or switch to a different provider with hermes model.` のようなエラーでタスクが失敗します。クレデンシャルを追加するか、`fallback_chain` を宣言する（[フォールバックプロバイダー](./features/fallback-providers.md)を参照）か、タスクに別のプロバイダーを選んでください。
 
 ### モデルを選んだのに Hermes がプロバイダーを勝手に切り替えた
 
@@ -346,7 +350,7 @@ model_aliases:
     model: claude-sonnet-4.6
     provider: anthropic
   grok:
-    model: grok-4
+    model: grok-4.6
     provider: x-ai
 ```
 
@@ -367,7 +371,7 @@ model_aliases:
 
 ```bash
 hermes config set model.aliases.fav anthropic/claude-opus-4.6
-hermes config set model.aliases.grok x-ai/grok-4
+hermes config set model.aliases.grok x-ai/grok-4.6
 ```
 
 > `hermes config set` は、インラインの**リスト／マッピングのリテラル**（JSON/YAML のフロースタイル）も受け付けます。シェルがそのまま渡すよう、クォートで囲んでください。
@@ -415,12 +419,12 @@ curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TO
 
 # Override a single auxiliary task
 curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TOKEN" \
-  -d '{"scope":"auxiliary","task":"vision","provider":"openrouter","model":"google/gemini-2.5-flash"}' \
+  -d '{"scope":"auxiliary","task":"vision","provider":"openrouter","model":"google/gemini-3.5-flash-lite"}' \
   http://localhost:PORT/api/model/set
 
 # Assign one model to every auxiliary task
 curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TOKEN" \
-  -d '{"scope":"auxiliary","task":"","provider":"openrouter","model":"google/gemini-2.5-flash"}' \
+  -d '{"scope":"auxiliary","task":"","provider":"openrouter","model":"google/gemini-3.5-flash-lite"}' \
   http://localhost:PORT/api/model/set
 
 # Reset all auxiliary tasks to auto
@@ -429,4 +433,4 @@ curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TO
   http://localhost:PORT/api/model/set
 ```
 
-セッショントークンは起動時にダッシュボードの HTML に注入され、サーバーを再起動するたびにローテーションされます。実行中のダッシュボードに対してスクリプトを実行する場合は、ブラウザの devtools（`window.__HERMES_SESSION_TOKEN__`）から取得してください。
+セッショントークンは、あらかじめ指定しない限り、サーバーを再起動するたびにローテーションされます。既知のトークンでダッシュボードに対してスクリプトを実行するには、`HERMES_DASHBOARD_SESSION_TOKEN=<token>`（または `file:<path>`）を指定してダッシュボードを起動してください。このトークンを含むダッシュボードのページはありません。

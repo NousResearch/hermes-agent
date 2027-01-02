@@ -5,7 +5,7 @@ description: "Microsoft Teamsミーティングパイプラインのランブッ
 
 # Teamsミーティングパイプラインを運用する
 
-このガイドは、すでに[Teamsミーティング](../user-guide/messaging/teams-meetings.md)から機能を有効化した後で使用してください。
+このガイドは、すでに `teams-pipeline` カタログプラグインをインストールし（`hermes plugins install teams-pipeline --enable`）、[Teamsミーティング](../user-guide/messaging/teams-meetings.md)から機能を有効化した後で使用してください。
 
 このページでは次の内容を扱います。
 - オペレーターのCLIフロー
@@ -153,6 +153,8 @@ hermes teams-pipeline show <job-id>
 ```bash
 hermes teams-pipeline run <job-id>
 ```
+
+`run` は、ミーティングアーティファクトを再取得し、保存されたジョブをジョブストア内で再要約します。パイプライン設定は空で、シンクもないため、要約がどこかに配信されることはありません。自動テストはなく、実際のテナントに対して実行されたこともありません。
 
 ### ミーティングアーティファクトの取得をドライランする
 

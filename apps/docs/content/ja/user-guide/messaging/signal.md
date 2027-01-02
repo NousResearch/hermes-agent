@@ -109,6 +109,9 @@ SIGNAL_ALLOWED_USERS=+1234567890,+0987654321    # Comma-separated E.164 numbers 
 # Optional
 SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2     # Enable groups (omit to disable, * for all)
 SIGNAL_HOME_CHANNEL=+1234567890                  # Default delivery target for cron jobs
+SIGNAL_REQUIRE_MENTION=false                     # true = in groups, answer only when the bot is @mentioned
+SIGNAL_REACTIONS=true                            # false = no 👀 / outcome reactions on incoming messages
+SIGNAL_IGNORE_STORIES=true                       # false = also process Signal story messages
 ```
 
 その後、ゲートウェイを起動します。
@@ -140,6 +143,8 @@ DM アクセスは、他のすべての Hermes プラットフォームと同じ
 | 未設定（デフォルト） | すべてのグループメッセージは無視されます。ボットは DM にのみ応答します。 |
 | グループIDで設定 | リストされたグループのみが監視されます（例: `groupId1,groupId2`）。 |
 | `*` に設定 | ボットは、メンバーであるすべてのグループで応答します。 |
+
+許可されたグループでは、ボットはデフォルトですべてのメッセージに応答します。@メンションされたメッセージにのみ応答するには、`SIGNAL_REQUIRE_MENTION=true`（または `config.yaml` の `platforms.signal.extra` の下で `require_mention: true`）を設定します。
 
 ---
 
@@ -220,6 +225,10 @@ Signal は送信済みメッセージの編集をサポートしていません�
 - 接続が切断された場合（指数バックオフ付き: 2s → 60s）
 - 120秒間アクティビティが検出されなかった場合（signal-cli に ping を送って確認）
 
+再接続時にアダプターは `Last-Event-ID` を送信するため、イベントバッファを保持する signal-cli デーモン（最近のリリースは
+直近の 1000 件のイベントを保持）は、ストリームが切れていた間に届いたメッセージをまず再送します。古いデーモンは
+このヘッダーを無視し、新しいメッセージのみが配信されます。
+
 ---
 
 ## トラブルシューティング
@@ -227,6 +236,7 @@ Signal は送信済みメッセージの編集をサポートしていません�
 | 問題 | 解決策 |
 |---------|----------|
 | セットアップ中の **"Cannot reach signal-cli"** | signal-cli デーモンが実行されていることを確認: `signal-cli --account +YOUR_NUMBER daemon --http 127.0.0.1:8080` |
+| **SSH ループバックトンネル経由での HTTP 拒否** | ローカルフォワード、リモートのループバックリスナー、Hermes の Signal HTTP URL（`SIGNAL_HTTP_URL`）に、同じ明示的なポートを使用します。例: `ssh -L 18080:127.0.0.1:18080 ...`、`daemon --http 127.0.0.1:18080`、`SIGNAL_HTTP_URL=http://127.0.0.1:18080`。signal-cli 0.14.4 は、明示的な HTTP オーソリティのポートをデーモンのリスナーポートと照合して検証します。ポートがローカルで使用中の場合は、Host ヘッダーを上書きしたりリスナーのバインドアドレスを広げたりせず、両端で別のポートを選んでください。 |
 | **メッセージが受信されない** | `SIGNAL_ALLOWED_USERS` に送信者の番号が E.164 形式（`+` プレフィックス付き）で含まれているか確認 |
 | **"signal-cli not found on PATH"** | signal-cli をインストールし、PATH に含まれていることを確認するか、Docker を使用 |
 | **接続が切れ続ける** | signal-cli のログでエラーを確認。Java 17+ がインストールされているか確認。 |
@@ -260,3 +270,6 @@ Signal は送信済みメッセージの編集をサポートしていません�
 | `SIGNAL_GROUP_ALLOWED_USERS` | いいえ | — | 監視するグループID、またはすべてに `*`（省略でグループ無効） |
 | `SIGNAL_ALLOW_ALL_USERS` | いいえ | `false` | 任意のユーザーの操作を許可（許可リストをスキップ） |
 | `SIGNAL_HOME_CHANNEL` | いいえ | — | cronジョブのデフォルト配信先 |
+| `SIGNAL_REQUIRE_MENTION` | いいえ | `false` | グループでは、ボットを @メンションしたメッセージにのみ応答 |
+| `SIGNAL_REACTIONS` | いいえ | `true` | 処理中は 👀、完了時は結果でリアクションする。`false` で無効化 |
+| `SIGNAL_IGNORE_STORIES` | いいえ | `true` | Signal のストーリーメッセージをスキップ |

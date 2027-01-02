@@ -22,6 +22,8 @@ Hermes は、各モデルファミリーを最適な API 経由でルーティ�
 
 3 つのルートはすべて同じ AWS 資格情報チェーンとリージョン解決を共有するため、個別の設定は不要です。Mantle エンドポイントへのリクエストは、`AWS_BEARER_TOKEN_BEDROCK` が設定されていればそれで認証され、そうでなければ標準の boto3 資格情報チェーンによって SigV4 署名されます。
 
+ネイティブ Claude ルートでは、`AWS_BEARER_TOKEN_BEDROCK` が IAM キーおよび `AWS_PROFILE` より優先されます。マルチエージェントゲートウェイでは、この選択にアクティブなエージェントの認証情報が使われます。そのエージェントに bearer がない場合は、起動環境に bearer が含まれていても、エージェントに設定された IAM 認証情報が使われます。スタンドアロン実行では、bearer が設定されていない場合、デフォルトの AWS 認証情報チェーンが引き続き使われます。これは、コンテキスト圧縮やタイトル生成を含む補助的な Claude 呼び出しにも適用されます。
+
 ## 前提条件
 
 - **AWS 資格情報** — [boto3 の資格情報チェーン](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html)がサポートする任意のソース:

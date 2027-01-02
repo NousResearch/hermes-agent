@@ -22,7 +22,7 @@ hermes dashboard             # opens http://127.0.0.1:9119 in your browser
 
 左から右に6つのカラム：
 
-- **Triage** — 生のアイデア。デフォルトでは、ディスパッチャーがここにあるタスクに対して**decomposer**を自動実行します。組み込みのdecomposerは `auxiliary.kanban_decomposer` を使い、プロファイルの一覧と説明を読み取って、最適なスペシャリストに振り分けられた子タスクのグラフを生成します。元のタスクは親として保持されるため、その担当者（`kanban.orchestrator_profile`、未設定の場合はアクティブなデフォルトプロファイル）は、すべてが終わったときに再び起きて完了を判定します。モードを切り替えるには、kanbanページ上部の **Orchestration: Auto/Manual** ピルを切り替えます。Manualモードでは、カードの **⚗ Decompose** をクリックするか、`hermes kanban decompose <id>` / `/kanban decompose <id>` を実行します。ファンアウトが不要な単一タスクには、**✨ Specify** が一発で仕様を書き直し（ゴール、アプローチ、受け入れ基準）、`todo` へ昇格させます。モデルは `config.yaml` の `auxiliary.kanban_decomposer` と `auxiliary.triage_specifier` で設定します。メインのKanbanガイドの[Auto vs Manual orchestration](./kanban#auto-vs-manual-orchestration)を参照してください。
+- **Triage** — 生のアイデア。デフォルトでは、ディスパッチャーがここにあるタスクに対して**decomposer**を自動実行します。組み込みのdecomposerは `auxiliary.kanban_decomposer` を使い、エージェントの一覧と説明を読み取って、最適なスペシャリストに振り分けられた子タスクのグラフを生成します。元のタスクは親として保持されるため、その担当者（`kanban.orchestrator_profile`、未設定の場合はアクティブなデフォルトエージェント）は、すべてが終わったときに再び起きて完了を判定します。モードを切り替えるには、kanbanページ上部の **Orchestration: Auto/Manual** ピルを切り替えます。Manualモードでは、カードの **⚗ Decompose** をクリックするか、`hermes kanban decompose <id>` / `/kanban decompose <id>` を実行します。ファンアウトが不要な単一タスクには、**✨ Specify** が一発で仕様を書き直し（ゴール、アプローチ、受け入れ基準）、`todo` へ昇格させます。モデルは `config.yaml` の `auxiliary.kanban_decomposer` と `auxiliary.triage_specifier` で設定します。メインのKanbanガイドの[Auto vs Manual orchestration](./kanban#auto-vs-manual-orchestration)を参照してください。
 - **Todo** — 作成済みだが依存関係を待っている、またはまだ割り当てられていない。
 - **Ready** — 割り当て済みで、ディスパッチャーがクレームするのを待っている。
 - **In progress** — ワーカーがタスクをアクティブに実行中。「Lanes by profile」がオン（デフォルト）の場合、このカラムは担当者ごとにサブグループ化され、各ワーカーが何をしているか一目で分かります。
@@ -33,7 +33,7 @@ hermes dashboard             # opens http://127.0.0.1:9119 in your browser
 
 ### フラットビュー
 
-プロファイルレーンがうるさい場合は「Lanes by profile」をオフに切り替えると、In Progressカラムがクレーム時刻順に並んだ単一のフラットなリストに折りたたまれます：
+エージェントレーンがうるさい場合は「Lanes by profile」をオフに切り替えると、In Progressカラムがクレーム時刻順に並んだ単一のフラットなリストに折りたたまれます：
 
 ![Lanes by profile をオフにしたボード](/img/kanban-tutorial/02-board-flat.png)
 
@@ -61,7 +61,7 @@ hermes kanban create "Write auth integration tests" \
 
 `API` は親に `SCHEMA` を持ち、`tests` は親に `API` を持つため、`ready` で始まるのは `SCHEMA` だけです。他の2つは、親が完了するまで `todo` に留まります。これは依存関係の昇格エンジンが仕事をしている証で — テスト対象のAPIができるまで、他のワーカーがテスト作成を拾うことはありません。
 
-次のディスパッチャーティック（デフォルトで60秒ごと、または **Nudge dispatcher** を押せば即座）で、`backend-dev` プロファイルが環境に `HERMES_KANBAN_TASK=$SCHEMA` を持つワーカーとして起動します。エージェントの内側から見たワーカーのツール呼び出しループは次のようになります：
+次のディスパッチャーティック（デフォルトで60秒ごと、または **Nudge dispatcher** を押せば即座）で、`backend-dev` エージェントが環境に `HERMES_KANBAN_TASK=$SCHEMA` を持つワーカーとして起動します。エージェントの内側から見たワーカーのツール呼び出しループは次のようになります：
 
 ```python
 # worker tool calls — NOT commands you run
@@ -126,7 +126,7 @@ done
 ```
 
 ゲートウェイを起動してその場を離れます — ゲートウェイは、同じ
-kanban.db上で3つのスペシャリストプロファイルすべてのタスクを拾う
+kanban.db上で3つのスペシャリストエージェントすべてのタスクを拾う
 組み込みディスパッチャーをホストします：
 
 ```bash
@@ -137,7 +137,7 @@ hermes gateway start
 
 ![transcribeタスクにフィルタリングされたフリートビュー](/img/kanban-tutorial/07-fleet-transcribes.png)
 
-書き起こし2件完了、1件実行中、2件は次のディスパッチャーティックを待つready。In Progressカラムはプロファイルごとにグループ化されている（「Lanes by profile」のデフォルト）ため、混在したリストを走査せずに各ワーカーのアクティブなタスクが見えます。現在のタスクが完了次第、ディスパッチャーは次のreadyタスクをrunningに昇格させます。3つのデーモンが3つの担当者プールで並行して作業することで、コンテンツキュー全体がそれ以上の人間の入力なしに消化されます。
+書き起こし2件完了、1件実行中、2件は次のディスパッチャーティックを待つready。In Progressカラムはエージェントごとにグループ化されている（「Lanes by profile」のデフォルト）ため、混在したリストを走査せずに各ワーカーのアクティブなタスクが見えます。現在のタスクが完了次第、ディスパッチャーは次のreadyタスクをrunningに昇格させます。3つのデーモンが3つの担当者プールで並行して作業することで、コンテンツキュー全体がそれ以上の人間の入力なしに消化されます。
 
 **ストーリー1で構造化ハンドオフについて述べたことは、すべてここにも当てはまります。** コールを完了した翻訳ワーカーは `kanban_complete(summary="translated 4 pages, style matched existing marketing voice", metadata={"duration_seconds": 720, "tokens_used": 2100})` を発します — 分析のためにも、これに依存する下流タスクのためにも有用です。
 
@@ -210,7 +210,7 @@ kanban_complete(summary="review passed; acceptance criteria verified")
 
 ### サーキットブレーカー — 恒久的に見える失敗
 
-プロファイルの環境に `AWS_ACCESS_KEY_ID` が設定されていないため、ワーカーを起動できないデプロイタスク：
+エージェントの環境に `AWS_ACCESS_KEY_ID` が設定されていないため、ワーカーを起動できないデプロイタスク：
 
 ```bash
 hermes kanban create "Deploy to staging (missing creds)" \
@@ -292,7 +292,7 @@ Acceptance: tests/test_retry.py green on 3.11 and 3.12."
 - **引き継がれるコンテキスト。** 修正ワーカーのコンテキストには、`t_impl` の完了サマリーとメタデータ — 元のワーカーが記録した変更ファイルと決定事項 — を含む *Parent task results* セクションが含まれます。そのため、コードを1行も読む前に、なぜそのような形になっているかを把握できます。
 - **本文に新しい証拠。** CIログは `t_impl` の完了時には存在しなかったため、親のハンドオフには含まれません — 明示的な受け入れ基準とともに、新しいカードの本文に入れます。
 
-修正カードには新しいworktree/ブランチを使うことを推奨します。元のブランチをチェックアウトすると、ワーカーはリポジトリの*状態*は得られますが、*理由*は何も得られません — それを運ぶのは親のハンドオフです。通常は同じ担当者プロファイルが適切です：コードを書いたプロファイルは、それを修正するスキルを持っています。
+修正カードには新しいworktree/ブランチを使うことを推奨します。元のブランチをチェックアウトすると、ワーカーはリポジトリの*状態*は得られますが、*理由*は何も得られません — それを運ぶのは親のハンドオフです。通常は同じ担当者エージェントが適切です：コードを書いたエージェントは、それを修正するスキルを持っています。
 
 ## 現在実行中のタスクを確認する
 

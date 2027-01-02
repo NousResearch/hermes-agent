@@ -298,6 +298,6 @@ GitHubは認証済みユーザーに対して1時間あたり5,000 APIリクエ�
 
 - **[WebhookベースのPRレビュー](./webhook-github-pr-review.md)** — PRが開かれたときに即座にレビューを受け取る（公開エンドポイントが必要）
 - **[デイリーブリーフィングボット](./daily-briefing-bot.md)** — PRレビューを朝のニュースダイジェストと組み合わせる
-- **[プラグインを構築する](../developer-guide/plugins/index.md)** — レビューロジックを共有可能なプラグインにラップする
-- **[プロファイル](../user-guide/profiles.md)** — 独自のメモリと設定を持つ専用のレビュアープロファイルを実行する
+- **[Pythonプラグインを書く](../developer-guide/plugins/sdk-guide.md)** — レビューロジックを共有可能なプラグインにラップする
+- **[エージェント](../user-guide/profiles.md)** — 独自のメモリと設定を持つ専用のレビュアーエージェントを実行する
 - **[フォールバックプロバイダー](../user-guide/features/fallback-providers.md)** — あるプロバイダーがダウンしてもレビューが実行されるようにする

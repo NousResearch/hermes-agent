@@ -197,7 +197,7 @@ If there's a significant move, explain what happened." \
 ツールから直接:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     skills=["arxiv", "obsidian"],
     prompt="Search arXiv for papers on 'language model reasoning' from the past day. Save the top 3 as Obsidian notes.",
@@ -250,21 +250,21 @@ cronjob(
 | `slack` | `--deliver slack` | あなたのSlackホームチャンネル |
 | 特定のチャット | `--deliver telegram:-1001234567890` | 特定のTelegramグループ |
 | スレッド指定 | `--deliver telegram:-1001234567890:17585` | 特定のTelegramトピックスレッド |
-| Bot Chat | `--deliver bot-chat` | このプロファイルの正規のBot Chatに出力を注入 — ボットがそれを読んで応答します |
-| Bot Chat（名前指定） | `--deliver bot-chat:research` | 別のローカルプロファイルのBot Chat |
+| Bot Chat | `--deliver bot-chat` | このエージェントの正規のBot Chatに出力を注入 — ボットがそれを読んで応答します |
+| Bot Chat（名前指定） | `--deliver bot-chat:research` | 別のローカルエージェントのBot Chat |
 
 ### Bot Chatへの配信
 
-`bot-chat` 配信先は、ジョブの出力を**プロファイルの正規の「Bot
+`bot-chat` 配信先は、ジョブの出力を**エージェントの正規の「Bot
 Chat」セッションに実際のメッセージとして**配信します — ボットは他のメッセージと同じようにそれを受け取り、
 対応が必要なものに対応し、そのチャットで応答します。スケジュールされた出力を実行履歴にアーカイブするだけでなく、
 ボットにそれを*見て反応*してほしいときに使う配信先です。
 
 知っておくべきこと:
 
-- **マシンローカル。** プロファイルは、スケジューラを実行しているマシン上に存在している必要があります
+- **マシンローカル。** エージェントは、スケジューラを実行しているマシン上に存在している必要があります
   （`hermes profile list`）。名前は作成時に検証されます。
-  他のゲートウェイ/マシン上のプロファイルは対象にできません。
+  他のゲートウェイ/マシン上のエージェントは対象にできません。
 - **ボットのターンを消費する。** 各配信は、対象ボットのBot Chatで完全なエージェントターンを実行します
   — 高頻度のジョブではそれに応じて予算を見積もってください。
 - **組み合わせ可能。** `--deliver bot-chat,telegram` は、ボットとTelegramのホームチャンネルの両方に投稿します。

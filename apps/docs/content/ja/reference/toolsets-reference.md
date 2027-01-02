@@ -55,25 +55,23 @@ hermes tools                            # curses UI to enable/disable per platfo
 | `browser` | `browser_cdp`, `browser_dialog`, `browser_exec`, `browser_vault` | コアのブラウザ自動化。`browser_exec` は、ヘルパーが事前インポートされた Python を実行してブラウザを操作する（`terminal` も持つセッションにのみ提供される）。`browser_cdp`、`browser_dialog`、`browser_vault` は同じブラウザセッション上で動作する。`browser_vault` は認証情報フォーム用にブラウザに付随し、デフォルトではツール検索の背後に遅延される。ブラウジングをオフにするには、このツールセットを無効にする。手早い検索は `web`/`search` ツールセットの役割 — `web_search` は意図的にメンバーに含まれていないため、`disabled_toolsets: [browser]` で取り除かれることはない（#64503）。 |
 | `clarify` | `clarify` | エージェントが明確化を必要とするときにユーザーへ質問する。 |
 | `code_execution` | `execute_code` | Hermes ツールをプログラム的に呼び出す Python スクリプトを実行する。 |
-| `connections` | `manage_connections` | ユーザーをアプリに接続する: Nous ゲートウェイ経由のマネージドコネクタアカウントと、カタログからのローカル MCP サーバー。アプリの 2 つ目の名前付きアカウントを追加したり、アカウント名を変更したりできる。デスクトップでは各アクションがユーザーが確定するまでブロックするカードになる。デスクトップ以外では、マネージドアクションはアプリごとの接続リンクを返す。 |
+| `connections` | `manage_connections` | ユーザーをアプリに接続する: Nous ゲートウェイ経由のホスト型コネクタアカウントと、`mcp_servers` 内の通常の MCP サーバー。後者は、ユーザーが変更ごとに承認した後に、インストール、有効化、無効化、削除、認可ができる。アプリの 2 つ目の名前付きアカウントを追加したり、アカウント名を変更したりできる。プラグインが提供する MCP サーバーは、そのプラグインを通じて管理する。デスクトップでは各アクションがユーザーが確定するまでブロックするカードになる。デスクトップ以外では、マネージドアクションはアプリごとの接続リンクを返す。 |
 | `coding` | 複合（`file` + `terminal` + `search` + `web` + `skills` + `browser` + `todo` + `memory` + `session_search` + `clarify` + `code_execution` + `delegation` + `vision`） | ソフトウェア作業向けのコーディング特化バンドル: ファイル編集、ターミナル、検索、Web ドキュメント、スキル、ブラウザ、委譲、コード実行。 |
 | `cronjob` | `cronjob_manage` | 繰り返しタスクのスケジュールと管理。 |
 | `debugging` | 複合（`file` + `terminal` + `web`） | デバッグバンドル — ファイル、プロセス/ターミナル、web 抽出/検索。 |
 | `delegation` | `delegate_task` | 並列作業のために分離されたサブエージェントインスタンスを生成する。 |
-| `discord` | `discord` | コアの Discord テキスト/埋め込み/DM アクション（ゲートウェイ専用）。`hermes-discord` ツールセットでアクティブ。 |
-| `discord_admin` | `discord_admin` | Discord のモデレーション（BAN、ロール変更、チャネル管理）。`hermes-discord` ツールセットでアクティブ。ボットが該当する Discord 権限を保持している必要がある。 |
-| `feishu_doc` | `feishu_doc_read` | Feishu/Lark ドキュメントのコンテンツを読む。Feishu のドキュメントコメント向け知的返信ハンドラーで使用。 |
-| `feishu_drive` | `feishu_drive_add_comment`, `feishu_drive_list_comments`, `feishu_drive_list_comment_replies`, `feishu_drive_reply_comment` | Feishu/Lark drive のコメント操作。コメントエージェントにスコープされており、`hermes-cli` や他のメッセージングツールセットには公開されない。 |
+| `discord` | `discord` | コアの Discord テキスト/埋め込み/DM アクション（ゲートウェイ専用）。`hermes-discord` ツールセットでアクティブ。ユーザーが切り替えるものではなく、`hermes tools` と Desktop/ダッシュボードのツールセット一覧には表示されない。 |
+| `discord_admin` | `discord_admin` | Discord のモデレーション（BAN、ロール変更、チャネル管理）。`hermes-discord` ツールセットでアクティブ。ボットが該当する Discord 権限を保持している必要がある。`discord` と同様に、ユーザーが切り替えるものではない。 |
 | `file` | `patch`, `read_file`, `search_files`, `write_file` | ファイルの読み取り、書き込み、検索、編集。 |
 | `computer_use` | `computer_use` | cua-driver 経由のバックグラウンドデスクトップ制御 — カーソル/フォーカスを奪わない。ツール対応の任意のモデルで動作。macOS、Windows、Linux に対応；`$PATH` 上に `cua-driver` が必要。 |
-| `context_engine` | （可変） | アクティブなコンテキストエンジンプラグインが公開するランタイムツール（プラグインが追加するまでは空）。 |
+| `context_engine` | （可変） | アクティブなコンテキストエンジンプラグインが公開するランタイムツール（プラグインが追加するまでは空）。`context.engine` がプラグインのエンジンを指定していれば常にオン。切り替えスイッチではないため、代わりにエンジンを選択する（`hermes plugins`、または Desktop のエージェントの Memory & Context ページ）。 |
 | `image_gen` | `image_generate` | FAL.ai 経由のテキスト→画像生成（オプトインの OpenAI / xAI バックエンド付き）。 |
 | `video_gen` | `video_generate`, `xai_video_edit`, `xai_video_extend` | プラグインが登録したバックエンド（xAI Grok-Imagine、FAL.ai Veo 3.1 / Pixverse v6 / Kling 3.0 / Kling O3）によるテキスト→動画および画像→動画生成。画像をアニメーション化するには `image_url` を渡し、テキスト→動画では省略する。`xai_video_edit` / `xai_video_extend` はプロバイダー固有の編集/延長ツールで、xAI Imagine の認証情報でゲートされる。 |
-| `kanban` | `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_request_changes`, `kanban_request_review`, `kanban_show`, `kanban_unblock` | マルチエージェント連携ツール。ディスパッチャーが生成したタスクワーカー（`HERMES_KANBAN_TASK`）と、保存済みの選択に `kanban` を含むプラットフォーム（`hermes tools enable kanban --platform <p>`。`all`/`*` ワイルドカードでは有効に**ならない**）に登録される。ワーカーはタスクを完了とマークし、正式なレビューを依頼し、ブロックし、ハートビートし、コメントし、フォローアップタスクを作成/リンクできる。オーケストレータープロファイルには、さらに list/unblock などのボードルーティングツールが与えられる。`delegate_task` の子は Kanban 実行のオーナーではない: 親の `HERMES_KANBAN_*` 環境変数が存在していても、その子のスキーマではこのツールセットが除去/無効化され、ランタイムガードがボードへの直接の変更を拒否する。 |
+| `kanban` | `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_request_changes`, `kanban_request_review`, `kanban_schedule`, `kanban_show`, `kanban_unblock` | マルチエージェント連携ツール。ディスパッチャーが生成したタスクワーカー（`HERMES_KANBAN_TASK`）と、保存済みの選択に `kanban` を含むプラットフォーム（`hermes tools enable kanban --platform <p>`。`all`/`*` ワイルドカードでは有効に**ならない**）に登録される。ワーカーはタスクを完了とマークし、正式なレビューを依頼し、ブロックし、ハートビートし、コメントし、フォローアップタスクを作成/リンクできる。オーケストレーターエージェントには、さらに list/unblock などのボードルーティングツールが与えられる。`delegate_task` の子は Kanban 実行のオーナーではない: 親の `HERMES_KANBAN_*` 環境変数が存在していても、その子のスキーマではこのツールセットが除去/無効化され、ランタイムガードがボードへの直接の変更を拒否する。 |
 | `memory` | `memory` | セッションをまたぐ永続メモリの管理。 |
 | `desktop_ui` | `annotate_preview`, `close_terminal`, `desktop_preview`, `drive_preview`, `focus_pane`, `gui_tour`, `react_to_message`, `read_terminal`, `read_window_below`, `set_theme`, `show_tip` | Hermes デスクトップアプリ自体に作用する機能 — 埋め込みターミナルペインの読み取り/クローズ、アプリ内ブラウザのオープン・読み取り・クローズ・操作・注釈付け、アプリの背後にある OS ウィンドウの特定、ペインの表示、メッセージへのリアクション、ガイドツアーの実行（アプリまたはプレビューペインの UI 要素をハイライト＋ナレーション）、アクセントカラー・ライト/ダークモード・レイアウトの設定（またはユーザーが選ぶためのピッカーカードの表示）。接続先のバックエンド（ローカル、SSH、URL、Hermes Cloud）にかかわらず、ソースがデスクトップアプリのセッションで有効。CLI、TUI、メッセージング、cron セッションには決して存在しない。 |
 | `project` | `desktop_project` | 1 つの `create`/`switch`/`list` アクション enum で、デスクトップの [Projects](../user-guide/cli.mdx)（名前付きの複数フォルダーのワークスペース）を作成・切り替える。GUI / デスクトップセッションのみ。 |
-| `catalog` | `manage_catalog` | プラグインカタログとスキルハブを検索し、承認カードを通じてこのチャットのプロファイルにアイテムをインストールする。接続先のバックエンド（ローカル、SSH、URL、Hermes Cloud）にかかわらず、ソースがデスクトップアプリのセッションで有効。設定リストで指定されていても、CLI、TUI、メッセージング、cron セッションには決して存在しない。`all` には含まれない。デフォルトでは `tool_search` の背後に遅延される。`agent.disabled_toolsets: [catalog]` で削除できる。 |
+| `catalog` | `manage_catalog` | プラグインカタログとスキルハブを検索し、承認カードを通じてこのチャットのエージェントにアイテムをインストールする。接続先のバックエンド（ローカル、SSH、URL、Hermes Cloud）にかかわらず、ソースがデスクトップアプリのセッションで有効。設定リストで指定されていても、CLI、TUI、メッセージング、cron セッションには決して存在しない。`all` には含まれない。デフォルトでは `tool_search` の背後に遅延される。`agent.disabled_toolsets: [catalog]` で削除できる。 |
 | `safe` | `image_generate`, `vision_analyze`, `web_extract`, `web_search`（`includes` 経由） | 読み取り専用のリサーチ ＋ メディア生成。ファイル書き込み、ターミナル、コード実行はなし。 |
 | `search` | `web_search` | Web 検索のみ（抽出なし）。 |
 | `session_search` | `session_search` | 過去の会話セッションを検索する。 |
@@ -104,18 +102,12 @@ hermes tools                            # curses UI to enable/disable per platfo
 | `hermes-matrix` | `hermes-cli` と同じ。 |
 | `hermes-mattermost` | `hermes-cli` と同じ。 |
 | `hermes-email` | `hermes-cli` と同じ。 |
-| `hermes-sms` | `hermes-cli` と同じ。 |
+
 | `hermes-bluebubbles` | `hermes-cli` と同じ。 |
-| `hermes-dingtalk` | `hermes-cli` と同じ。 |
-| `hermes-feishu` | 5 つの `feishu_doc_*` / `feishu_drive_*` ツールを追加（通常のチャットアダプターではなく、ドキュメントコメントハンドラーのみが使用）。 |
-| `hermes-qqbot` | `hermes-cli` と同じ。 |
-| `hermes-wecom` | `hermes-cli` と同じ。 |
-| `hermes-wecom-callback` | `hermes-cli` と同じ。 |
-| `hermes-weixin` | `hermes-cli` と同じ。 |
 | `hermes-webhook` | 制限された安全なサブセット — `web_search`、`web_extract`、`vision_analyze`、`clarify` のみ。Webhook でトリガーされた実行には、ターミナル、ファイル、ブラウザへのアクセスはない。 |
 | `hermes-gateway` | 内部のゲートウェイオーケストレーターツールセット — すべての `hermes-<platform>` ツールセットの和集合；ゲートウェイが任意のメッセージソースを受け入れる必要があるときに使用。 |
 
-プラグインが提供するプラットフォームには、`hermes-gateway` に含まれない暗黙の `hermes-<platform>` バンドルが与えられます。例えば、`hermes-homeassistant` と `hermes-yuanbao` は `homeassistant` / `yuanbao` カタログプラグインをインストールすれば引き続き解決されますが、組み込みのツールセットではなくなりました。
+プラグインが提供するプラットフォームには、`hermes-gateway` に含まれない暗黙の `hermes-<platform>` バンドルが与えられます。例えば、`hermes-homeassistant`、`hermes-yuanbao`、`hermes-dingtalk`、`hermes-feishu`、`hermes-wecom` / `hermes-wecom-callback`、`hermes-weixin`、`hermes-sms`、`hermes-qqbot` は、`homeassistant` / `yuanbao` / `dingtalk` / `feishu` / `wecom` / `weixin` / `sms` / `qqbot` カタログプラグインをインストールすれば（`weixin` はデフォルトでインストールされます）引き続き解決されますが、組み込みのツールセットではなくなりました。
 
 ## 動的ツールセット
 
@@ -135,25 +127,26 @@ mcp_servers:
 
 `platform_toolsets.<platform>` では、MCP サーバーを 1 つも指定しないリストは有効なすべてのサーバーを取得し、サーバーを指定したリストはそのサーバーのみを取得し、`no_mcp` はすべてを除外します。明示的な空リスト（`email: []`）は MCP サーバーを 1 つも取得しません。
 
-### プラグインツールセット
+### プラグインツールセット [#plugin-toolsets]
 
-プラグインは、プラグインの初期化中に `ctx.register_tool()` を介して独自のツールセットを登録できます。これらは組み込みツールセットと並んで表示され、同じ方法で有効/無効にできます。
+プラグインは、[`@plugin.tool(toolset="name")`](../developer-guide/plugins/sdk/plugin.md#plugin-tool) を使って独自のツールセットを宣言できます。まずは [Python SDK ガイド](../developer-guide/plugins/sdk-guide.md)を参照してください。これらは組み込みツールセットと並んで表示され、同じ方法で有効/無効にできます。
+
+デフォルトでインストールされる Hermes Mobile プラグインは、`mobile_device` ツールセットを追加します。これは、ユーザーがペアリング済みのスマートフォン上でアクセスを許可すると、そのスマートフォンに届く 16 個のツールです。[`mobile_device` ツールセット](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)を参照してください。
+
+### 内部ツールセット [#internal-toolsets]
+
+2 つのツールセットは Hermes 自身が使用するもので、手動で有効にすることは想定されていません: `onboarding`（`setup_beat`。デスクトップアプリの初回起動時のオンボーディングチャットにのみ存在）と `bot_room`（ツールなし。グループチャットのテキストのみのターンを示す）です。
 
 ### カスタムツールセット
 
-プロジェクト固有のバンドルを作成するには、`config.yaml` でカスタムツールセットを定義します:
+名前付きのツールセットバンドルを定義するための `config.yaml` のキーはありません。プロジェクトに独自のツール一式を与えるには、セッションごとに `--toolsets` で、またはプラットフォームごとに `platform_toolsets` の下で、必要なツールセットを直接列挙します:
 
 ```yaml
-toolsets:
-  - hermes-cli
-custom_toolsets:
-  data-science:
-    - file
-    - terminal
-    - code_execution
-    - web
-    - vision
+platform_toolsets:
+  cli: [file, terminal, code_execution, web, vision]
 ```
+
+プラグインは、`@plugin.tool(toolset="name")` でツールセット名の下にツールを宣言することで、コードから新しいツールセットを作成できます（[プラグインツールセット](#plugin-toolsets)を参照）。
 
 ### ワイルドカード
 
@@ -161,7 +154,7 @@ custom_toolsets:
 
 いくつかのツールには、ツールセットへの所属に加えて追加の利用可否チェックがあり、`all`/`*` だけでは有効に**なりません**:
 
-- **機能ゲート**のツール（browser、`computer_use`、`code_execution`、Feishu、cronjob）は、そのバックエンド/認証情報の前提条件が設定されている場合にのみ表示されます。
+- **機能ゲート**のツール（browser、`computer_use`、`code_execution`、cronjob）は、そのバックエンド/認証情報の前提条件が設定されている場合にのみ表示されます。
 - **ワークフローゲート**のツール — `kanban` ツールセット — は意図的にオプトインです。`all`/`*` では kanban は有効に**なりません**。`kanban` を明示的に指定する（または `HERMES_KANBAN_TASK` が設定されたディスパッチャー生成のワーカーである）必要があります。Kanban ツールは共有ボードの状態を変更するため、`all` の下でもデフォルトではオフのままです。
 
 ## `hermes tools` との関係

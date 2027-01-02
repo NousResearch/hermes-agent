@@ -26,10 +26,12 @@ hermes skills list
 
 これにより、名前と説明を含むコンパクトなリストが表示されます。
 
+この例にはオプションのスキルが含まれています。これらのコマンドを試す前に、`ascii-art` と `excalidraw` をインストールしてください。
+
 ```
 ascii-art         Generate ASCII art using pyfiglet, cowsay, boxes...
 arxiv             Search and retrieve academic papers from arXiv...
-github-pr-workflow Full PR lifecycle — create branches, commit...
+github            GitHub via gh CLI: PRs, issues, reviews, repos, auth.
 plan              Plan mode — inspect context, write a markdown...
 excalidraw        Create hand-drawn style diagrams using Excalidraw...
 ```
@@ -64,7 +66,7 @@ excalidraw        Create hand-drawn style diagrams using Excalidraw...
 # Load a skill and give it a task
 /ascii-art Make a banner that says "HELLO WORLD"
 /plan Design a REST API for a todo app
-/github-pr-workflow Create a PR for the auth refactor
+/github Create a PR for the auth refactor
 
 # Just the skill name (no task) loads it and lets you describe what you need
 /excalidraw
@@ -133,9 +135,9 @@ skill_view("superpowers:writing-plans")
 skill_view("writing-plans")
 ```
 
-プラグインスキルはシステムプロンプトに**列挙されず**、`skills_list` にも表示されません。これらはオプトインで、プラグインが提供していると分かっているときに明示的に読み込みます。読み込まれると、エージェントには同じプラグインの兄弟スキルを列挙したバナーが表示されます。
+プラグインが有効な間、そのスキルは `plugin:skill` の名前で `skills_list` とシステムプロンプトに表示されます。ただし、`platforms`、`environments`、`requires_apps` フィールドがこのマシンとセットアップに一致しない場合は表示されません。`requires_tools` などの `metadata.hermes` 配下の条件は、スキルをシステムプロンプトからのみ隠します。読み込まれると、エージェントには同じプラグインの兄弟スキルを列挙したバナーが表示されます。
 
-独自のプラグインでスキルを同梱する方法については、[Hermesプラグインを構築する → スキルを同梱する](../developer-guide/plugins/index.md#bundle-skills)を参照してください。
+独自のプラグインでスキルを同梱するには、[`plugin.skill(name, path)`](../developer-guide/plugins/sdk/plugin.md#plugin-skill)で宣言します。まずは[Python SDKガイド](../developer-guide/plugins/sdk-guide.md)を参照してください。既存の `register(ctx)` プラグインについては、[スキルを同梱する（レガシー）](../developer-guide/plugins/index.md#bundle-skills)を参照してください。
 
 ---
 

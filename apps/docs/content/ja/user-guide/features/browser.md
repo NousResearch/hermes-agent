@@ -74,11 +74,20 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 
 **パラメータ。** `code` のほかに、このツールは `timeout_s`（デフォルト 300、最大
 1800）と `session` を受け取ります。`session` の名前ごとに独自のドライバープロセスと独自の
-ブラウザ（ローカルでは別の Chromium、クラウドプロバイダーでは別のクラウドブラウザ）が割り当てられるため、
-並列のサブエージェントや同時進行のチャットが 1 つの共有ブラウザを奪い合うことはありません。
-`session` を省略すると共有のデフォルトセッションが使用され、一度に 1 つずつブラウジングするなら
-それで十分です。[実際のプロファイルでのブラウジング](#real-profile-browsing-use-your-own-logins)
+ブラウザ（ローカルでは別の Chromium、クラウドプロバイダーでは別のクラウドブラウザ）、または
+接続したブラウザ上の独自のタブが割り当てられるため、並列のサブエージェントや同時進行のチャットが
+1 つの共有ブラウザを奪い合うことはありません。`session` のない呼び出しは 1 つのドライバープロセスを共有し、
+各会話（チャット、サブエージェント、cron の実行）はそこで独自のタブを操作します。そのため、1 つの共有ブラウザ
+（`/browser connect`、`browser.cdp_url`）でも、ある会話が別の会話のページで続行することはありません。
+サブエージェントなど、会話をまたいで同じページで続行するには、両方で同じ `session` 名を渡してください。
+自分で接続したブラウザでは、各会話は終了時に自分のタブを開いたままにします。
+[実際のプロファイルでのブラウジング](#real-profile-browsing-use-your-own-logins)
 が有効な場合、ツールは `local` フラグも公開します（そのセクションを参照）。
+
+独自の `conversation_history` を `/v1/responses` または `/v1/runs` に送信する
+[API サーバー](./api-server.md)クライアントは、同じ `conversation` 名を繰り返した場合でも、
+リクエストごとに新しい会話を開始し、それに伴って新しいタブを開きます。1 つのタブに留まるには、各リクエストで
+同じ `X-Hermes-Session-Key` ヘッダー（または `/v1/runs` では同じ `session_id`）を送信してください。
 
 :::note
 `browser_exec` はモデルが書いた Python をあなたのマシン上で実行するため、`terminal`
@@ -101,7 +110,8 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 - **セッションごとに 1 つのブラウザ**。デフォルトでは使い捨ての新しいプロファイルを使用します:
   エージェントは何にもログインしていない状態で開始し、セッション後には何も残りません。
 - **デフォルトでヘッドレス。** 表示可能なウィンドウにするには `browser.headed: true` を設定します
-  （[後述](#headed-mode-visible-browser-window)を参照）。
+  （[後述](#headed-mode-visible-browser-window)を参照）。ヘッドレスのブラウザはミュートされ、
+  表示可能なウィンドウでは音声が再生されます。
 - **自動クリーンアップ。** ブラウザは、`browser.inactivity_timeout` 秒（デフォルト 120）
   アイドル状態が続いたとき、Hermes の終了時、そしてプロセスがクラッシュした場合は孤立プロセスの
   スイープによって閉じられます。
@@ -117,9 +127,13 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 
 1. 設定されている場合は `browser.executable_path`。
 2. Hermes のパッケージマネージャーがインストールした Chromium（Chrome for Testing） —
-   インストーラーと `hermes update` がデフォルトでインストールします。macOS のデスクトップアプリには
-   同梱されていません: 最初のブラウザ使用時に
-   `~/.hermes/tools` にダウンロードされます（約 195 MB）。
+   ソースインストーラーと `hermes update` がデフォルトでインストールします。デスクトップアプリのバンドル
+   （macOS、Windows、Linux）には同梱されていません: 最初のブラウザ使用時に、Hermes の書き込み可能なツールストア
+   （macOS/Linux では `~/.hermes/tools`、Windows では `%LOCALAPPDATA%\hermes\tools`）にダウンロードされます
+   （約 200 MB、`security.allow_lazy_installs` で制御）。Windows では、このダウンロードはアプリの証明書で
+   署名されているため、Smart App Control で許可されます。リリースの Chromium バージョンに対応する署名済みの
+   ダウンロードがまだない場合、Windows のデスクトップアプリは代わりにアプリとともに署名された Chromium を同梱し、
+   ソースインストールでは、Smart App Control によってブロックされることがある署名なしのビルドが使用されます。
 3. 公式 Docker イメージでは `/etc/hermes/chromium-executable-path`。
 4. `PATH` 上のシステムの `chromium` / `chromium-browser`（Android/Termux、および
    パッケージマネージャーが Chromium ビルドを持たないプラットフォーム）。
@@ -145,6 +159,7 @@ browser:
   executable_path: ""     # Chromium binary to launch instead of the packaged one
   user_data_dir: ""       # persistent profile directory; "" = fresh profile per session
   chromium_args: []       # extra Chromium command-line flags, e.g. ["--lang=de-DE"]
+  chromium_sandbox: auto  # required = never start Chromium without its own sandbox
   headed: false           # true = visible window
   command_timeout: 30     # Chromium launch timeout floor (seconds)
   inactivity_timeout: 120 # close an idle browser after N seconds
@@ -153,6 +168,19 @@ browser:
 `browser.user_data_dir` を設定すると、Cookie とログイン情報がセッションをまたいで保持されます:
 すべてのセッションがその 1 つのプロファイルディレクトリを共有します。分離された使い捨ての
 ブラウジングにしたい場合は空のままにしてください。
+
+**Chromium 自身のサンドボックス。** Chromium は通常、root として実行している場合、Docker コンテナ内、または
+非特権ユーザー名前空間を拒否するホストでは、サンドボックスをセットアップできません。
+`browser.chromium_sandbox: auto`（デフォルト）の場合、Hermes はそこで `--no-sandbox` を付けて起動するため、
+ブラウジングは機能します。その場合、開いたページを抑えるのは、ブラウザを囲むコンテナまたはユーザーアカウントだけです。
+`browser.chromium_sandbox: required` の場合、Hermes がそのフラグを追加することはなく、
+`browser.chromium_args` 内の `--no-sandbox` も拒否します: その状態で Chromium がサンドボックスをセットアップ
+できないと、`browser_exec` はブラウザを起動する代わりに理由を返し、Agent Screen の Browser アイコンも
+ブラウザを開きません。空の値は `auto` とみなされ、その他の値は `required` として読み取られます。
+この設定の対象は、それ以降に Hermes が自身のホスト上で起動する Chromium です。Browser アイコンに反映するには、
+稼働中の Agent Screen を再起動してください。すでに稼働中のブラウザ、クラウドブラウザ、
+`/browser connect` で接続したブラウザ、Lightpanda、[ターミナルサンドボックスの画面](bot-screen.md)内の
+Chromium は対象外です。
 
 ### ヘッド付きモード（表示可能なブラウザウィンドウ） [#headed-mode-visible-browser-window]
 
@@ -245,6 +273,11 @@ APIキーは [firecrawl.dev](https://firecrawl.dev) で取得し、`hermes tools
 上記の `.env` のキーは**認証情報のみ**を提供します。アクティブなブラウザは、`hermes tools` → Browser Automation によって書き込まれる `browser.cloud_provider` の選択（`local`、`browserbase`、`browser-use`、`firecrawl`、または Nous Subscription の場合は `nous`。プロバイダープラグインは独自の名前を追加します）で決まります。選択が存在すると、キーを追加・削除してもプロバイダーは切り替わりません — また、キーが欠けている選択済みのプロバイダーは、黙って別経路に切り替えるのではなく、`hermes tools` を実行するよう案内するエラーになります。一度も設定されていないセットアップでは、引き続き利用可能な認証情報から自動検出されます。
 :::
 
+プロバイダーがセッションを開始できない場合（レート制限、障害、キーの欠落または期限切れ）、Hermes は
+そのセッションに代わりにローカルブラウザを使用するため、ページは自分のネットワークから読み込まれます。
+各 `browser_exec` の結果は、`cloud_fallback` でその旨をプロバイダーのエラーとともに示し、
+あなたに伝えるようエージェントに求めます。
+
 クラウドセッションはプロバイダーのクレジットを消費します。Hermes は、会話が終了したとき、
 `browser.inactivity_timeout` の経過後、そしてプロセス終了時にそれらを解放します。
 
@@ -293,9 +326,12 @@ browser:
   use_real_profile: true
 ```
 
-有効にすると、Hermes はデフォルトブラウザの**アクティブな**プロファイル — 実際に使っているもの
-（`Local State → profile.last_used`）で、Cookie、保存済みログイン情報、設定を含みます — を
-`~/.hermes/browser-profile/<browser>/` 配下の管理されたスナップショットにコピーし、そのスナップショット上で
+Hermes Desktop では、同じスイッチが **Settings → Browser** にあり、インストール済みのブラウザとその
+プロファイルの一覧から選択できます。
+
+有効にすると、Hermes は 1 つのブラウザプロファイル（[別のものを選択](#choose-the-browser-and-profile)しない限り、
+デフォルトブラウザで最後に使ったもの）を、Cookie、保存済みログイン情報、設定とともに
+`~/.hermes/browser-profile/` 配下の管理されたスナップショットにコピーし、そのスナップショット上で
 **実際のブラウザのバイナリ**を起動して、ブラウジングエンジンをそれにアタッチします。
 （mock-keychain のスイッチを付けた同梱の Chromium ではなく）実際のバイナリを起動することで、
 OS で暗号化された Cookie を復号できる状態が保たれます — macOS では Chrome の Cookie は
@@ -305,7 +341,7 @@ OS で暗号化された Cookie を復号できる状態が保たれます — m
 Chrome 136+ によるデフォルトプロファイルディレクトリのリモートデバッグのブロックも回避できます。
 認証ファイル（Cookie/ログイン情報/設定）は、新しいセッションが起動されるたびに実際のプロファイルから
 再同期されるため、自分のブラウザで行ったログインがエージェントのセッションにも反映されます。
-コピーされるのはアクティブなプロファイルのみで、他の Chrome プロファイルがスナップショットされることはありません。
+コピーされるのはその 1 つのプロファイルのみで、他のプロファイルがスナップショットされることはありません。
 
 スナップショットのブラウザは**ヘッドレス**で実行されます — 表示されるウィンドウなしでバックグラウンドで
 プロファイルを操作し、フォーカスを奪うこともないため、エージェントがあなたに代わってツイートしたり、
@@ -316,19 +352,36 @@ Chrome 136+ によるデフォルトプロファイルディレクトリのリ�
 `browser.headed: true` を設定すると、実際のプロファイルでのブラウジングでも表示可能なウィンドウが開きます。
 ディスプレイのないホスト（サーバー、CI）では、設定にかかわらず常にヘッドレスで実行されます。
 
-ブラウザに複数のプロファイル（例えば仕事用と個人用）があり、「最後に触ったプロファイル」で
-エージェントのアイデンティティが決まるのを避けたい場合は、スナップショットの取得元を明示的に固定します:
+### ブラウザとプロファイルを選択する [#choose-the-browser-and-profile]
+
+デフォルトでは、エージェントはデフォルトブラウザで最後に触ったプロファイルを使用します。アイデンティティを
+固定するには（例えば仕事用のプロファイルや、デフォルトが Firefox の場合の Chrome）、**Settings → Browser** で
+ブラウザとプロファイルを選ぶか、`config.yaml` で設定します:
 
 ```yaml
 # ~/.hermes/config.yaml
 browser:
   use_real_profile: true
-  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir
+  real_profile_browser: chrome    # chrome, chromium, brave, brave-origin or edge; empty = system default
+  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir; empty = last used
 ```
+
+`hermes browser profiles` は、インストール済みのものを、各プロファイルのディレクトリと表示名とともに一覧表示します。
+Hermes のプロファイルごとに独自の選択を持ちます。
+
+新しい選択は、エージェントが次にブラウザセッションを開いたときに適用されます: Hermes は古いプロファイルの
+自身のコピーを閉じるため、まだそれを使用しているタスクはそのブラウザを失います。また、コピーされたログイン情報は、
+何にも使用されなくなった時点で削除されます。すでに使用中のプロファイルを固定する場合や、その固定を解除する場合は、
+コピーが保持されます。
 
 存在しないプロファイルディレクトリを指定した固定設定が、黙って最後に使ったプロファイルに
 フォールバックすることはありません: エージェントにはログイン情報のない新しいブラウザと、
-誤った固定設定を示すメッセージが渡されます。
+誤った固定設定を示すメッセージが渡されます。Hermes が設定を読み取れない場合や、最後に使ったプロファイルを
+判別できない場合も同様です: 推測するのではなく、その旨を伝えます。
+
+その新しいブラウザが、サインイン済みの可能性がある `browser.user_data_dir` を使用することはありません。
+クラウドブラウザが設定されていて、エージェントがローカルのブラウザを求めた場合、他に利用できる唯一のローカルブラウザが
+独自のサインインを保持しているときは、Hermes は代わりに何も実行しません。
 
 トグルをオフに戻すと、Hermes は次回のブラウザ使用時にスナップショットストア
 （`~/.hermes/browser-profile/`）を削除するため、同意を取り消した後にコピーされた
@@ -350,6 +403,11 @@ browser:
   チャンネル）、または固定したプロファイルが存在しない場合。
 - **Cookie データベースが読み取れないか破損している**場合: メッセージにそのデータベースと
   SQLite のエラーが示されます。
+- **コピー上での起動時に、ブラウザがコピーされた Cookie を削除する**場合: コピーの暗号化キーが自分の
+  プロファイルのものと異なるため、ブラウザは Cookie を復号できません（Windows での Chrome の app-bound Cookie
+  暗号化がこれに該当します）。Hermes は起動したコピーの Cookie をスナップショットと照合し、Cookie を失ったコピーを
+  停止してその旨を伝えます。そこでサインインした状態でブラウジングするには、デバッグポートを指定してブラウザを起動し、
+  `/browser connect` でアタッチしてください。
 
 macOS と Linux では、稼働中の Chrome は `Login Data`、`Login Data For Account`、
 `Web Data`（保存済みパスワードと自動入力）を書き込みロックで保持しますが、`Cookies`
@@ -375,6 +433,15 @@ Hermes が自動的に閉じることはありません: エージェントが�
 - **セキュリティ上の位置付け:** これは同意に基づく利便機能であり、分離境界ではありません。
   エージェントが訪れるページはあなたの実際のログイン情報とともに実行されるため、エージェントに
   あなたとして行動させたい場合にのみ有効にしてください。デフォルトではオフです。
+- **自分のブラウザとエージェントのブラウザがログインを共有する場合があります。** コピーにはあなたの Cookie が
+  含まれるため、両方のブラウザが同時にサイトの同じセッションに入っていることがあります。エージェントがサイトから
+  サインアウトすると、あなたもそこからサインアウトされることがあります。また、使用中にログインを更新するサイトや、
+  2 つのブラウザで検出したログインを終了させるサイトでは、自分のブラウザもサインアウトされることがあります。
+  これはすべてのシステムに当てはまります。macOS では Chrome 158 以降も含まれます。Hermes はそこで、コピーが
+  Cookie を読み取れなくなる原因となる Chrome の機能（`KeychainKeyProviderUserDataDirProtection`）をオフにします。
+  この問題が発生した場合は、代わりにエージェントに専用のログインを用意してください: `browser.use_real_profile` を
+  オフにし、`browser.user_data_dir` を空のフォルダーに設定した[ローカル Chromium](#local-chromium-default) を使い、
+  `browser.headed: true` でそのブラウザに一度サインインします。
 - **Desktop:** **Capabilities → Tools → Browser → Use My Real
   Browser Profile**（スイッチはバックエンドのオプションの上にあります）で切り替えるか、
   Settings → Config の `browser` セクションで設定します。
@@ -487,7 +554,7 @@ google-chrome \
 
 **なぜ `--user-data-dir` が必要か？** これがないと、通常のインスタンスがすでに起動している状態で Chromium 系ブラウザを起動すると、たいてい既存のプロセス上で新しいウィンドウが開きます — そしてその既存プロセスは `--remote-debugging-port` で起動されていないため、ポート9222は決して開きません。専用の user-data-dir を使うと、デバッグポートが実際にリッスンする新しいブラウザプロセスが強制的に立ち上がります。`--no-first-run --no-default-browser-check` は、新しいプロファイルの初回起動ウィザードをスキップします。
 
-**Chrome 136+ では専用プロファイルが必須です。** 2 つの別々の仕組みが関係しており、デフォルト以外の `--user-data-dir` を渡せばどちらも適用されません。まず、[Chrome 136](https://developer.chrome.com/blog/remote-debugging-port) 以降、`--remote-debugging-port` と `--remote-debugging-pipe` は「デフォルトの Chrome データディレクトリをデバッグしようとする場合は尊重されなくなります」 — フラグは黙って無視され、ダイアログも表示されず、コールドスタートからでも `/browser connect`（または `curl http://127.0.0.1:9222/json/version`）は接続を拒否されます。次に、[Chrome 144+](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session) では、実際のプロファイルをデバッグするためのオプトインの*承認*フローが追加されています: `chrome://inspect/#remote-debugging` で有効にすると、Chrome は**受信する接続ごとに**（起動ごとに 1 回ではなく）**「Allow remote debugging?」**ダイアログを表示し、**Allow** を押すまで何もリッスンしません。このダイアログが表示される場合は、フラグの経路ではなく承認の経路にいます。解決策はまさに上記のコマンドです: `--user-data-dir` をデフォルトのプロファイルディレクトリ以外の場所（例: `$HOME/.hermes/chrome-debug`）に向ければ、トグルもダイアログも不要です。これは、この変更を取り込んだ Chrome、Chromium、Edge、Brave のビルドに当てはまります。
+**Chrome 136+ では専用プロファイルが必須です。** 2 つの別々の仕組みが関係しており、デフォルト以外の `--user-data-dir` を渡せばどちらも適用されません。まず、[Chrome 136](https://developer.chrome.com/blog/remote-debugging-port) 以降、`--remote-debugging-port` と `--remote-debugging-pipe` は「デフォルトの Chrome データディレクトリをデバッグしようとする場合は尊重されなくなります」 — フラグは黙って無視され、ダイアログも表示されず、コールドスタートからでも `/browser connect`（または `curl http://127.0.0.1:9222/json/version`）は接続を拒否されます。次に、[Chrome 144+](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session) では、実際のプロファイルをデバッグするためのオプトインの*承認*フローが追加されています: `chrome://inspect/#remote-debugging` で有効にすると、Chrome は**受信する接続ごとに**（起動ごとに 1 回ではなく）**「Allow remote debugging?」** ダイアログを表示し、**Allow** を押すまで何もリッスンしません。このダイアログが表示される場合は、フラグの経路ではなく承認の経路にいます。解決策はまさに上記のコマンドです: `--user-data-dir` をデフォルトのプロファイルディレクトリ以外の場所（例: `$HOME/.hermes/chrome-debug`）に向ければ、トグルもダイアログも不要です。これは、この変更を取り込んだ Chrome、Chromium、Edge、Brave のビルドに当てはまります。
 
 専用プロファイルは、すべてからサインアウトした状態で始まります。既存のログイン情報を使い、*かつ*承認ダイアログなしでエージェントにブラウズさせたい場合は、代わりに [`browser.use_real_profile`](#real-profile-browsing-use-your-own-logins) を使ってください: アクティブなプロファイルをコピーにスナップショットしてそれを操作するため、デフォルト以外の user-data-dir となり、どちらの仕組みも発動しません。
 :::
@@ -510,10 +577,10 @@ HermesがWSL2内で実行されていて、制御したいChromeウィンドウ�
 
 - [HermesでMCPを使う](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Bot Desktop 画面
+## Agent Screen [#bot-desktop-screen]
 
-[Bot Desktop 画面](./bot-screen.md)が稼働しているゲートウェイでは、ボットのブラウザと
-ドックの **Browser** アイコンは同じヘッド付きの Chromium で、ボットごとに 1 つの永続プロファイルを持ちます。
+[Agent Screen](./bot-screen.md)が稼働しているマシンでは、エージェントのブラウザと
+ドックの **Browser** アイコンは同じヘッド付きの Chromium で、エージェントごとに 1 つの永続ブラウザプロファイルを持ちます。
 そのため、操作を引き継いでサイトにサインインし、セッションをエージェントに戻すことができます。
 プロファイルの場所と、そこで `browser.executable_path` / `browser.user_data_dir` がどう適用されるかについては、
 そのページを参照してください。
@@ -600,11 +667,11 @@ hermes tools disable browser --platform telegram  # one gateway platform
 
 Camofox はプラグインに移行しました: `hermes plugins install camofox`。既存の Camofox の
 セットアップ（`CAMOFOX_URL` が設定されている、または `browser.cloud_provider: camofox`）は、更新時に自動的に
-移行されます: プラグインがインストールされ、そのプロファイルではコアの `browser` ツールセットがオフになります。
-すべての場所で `browser` を無効にしていたプロファイル（`agent.disabled_toolsets`）では `camofox` も
+移行されます: プラグインがインストールされ、そのエージェントではコアの `browser` ツールセットがオフになります。
+すべての場所で `browser` を無効にしていたエージェント（`agent.disabled_toolsets`）では `camofox` も
 無効になるため、ブラウジングはオフのままです。
 `CAMOFOX_URL` のない `browser.camofox` ブロックは Camofox のセットアップではありません。更新後に
-プラグインをセットアップしたプロファイルでは、`browser_exec` もそのまま併用できます。
+プラグインをセットアップしたエージェントでは、`browser_exec` もそのまま併用できます。
 
 ## 実用的な例
 

@@ -1,12 +1,12 @@
 ---
 sidebar_position: 4
 title: "メモリプロバイダー"
-description: "外部メモリプロバイダープラグイン — Honcho、OpenViking、Mem0、Hindsight、Holographic、RetainDB、ByteRover、Supermemory"
+description: "外部メモリプロバイダープラグイン — Honcho、OpenViking、Mem0、Hindsight、Holographic、Supermemory、ByteRover、RetainDB"
 ---
 
 # メモリプロバイダー
 
-Hermes Agentには、組み込みのMEMORY.mdおよびUSER.mdを超えて、エージェントに永続的でセッションをまたぐ知識を与える2つの外部メモリプロバイダープラグイン（RetainDBとByteRover）が付属しており、さらに多くのもの（Honcho、Hindsight、Supermemory、Holographicなど）が[プラグインカタログ](./plugins.md)から利用できます。一度にアクティブにできる外部プロバイダーは**1つ**だけです — 組み込みメモリは常にそれと並行してアクティブです。
+外部メモリプロバイダープラグインは、組み込みのMEMORY.mdおよびUSER.mdを超えて、エージェントに永続的でセッションをまたぐ知識を与えます。これらは[プラグインカタログ](./plugins.md)からインストールします（Honcho、Hindsight、Supermemory、Mem0、OpenViking、Holographic、およびHermes LabsのByteRoverとRetainDBプラグイン）。一度にアクティブにできる外部プロバイダーは**1つ**だけです — 組み込みメモリは常にそれと並行してアクティブです。
 
 ## クイックスタート
 
@@ -18,13 +18,22 @@ hermes memory off        # disable external provider
 
 `hermes plugins` → Provider Plugins → Memory Provider からアクティブなメモリプロバイダーを選択することもできます。
 
+インストール済みで有効にしていないプロバイダーは、名前と説明だけが一覧表示されます。Hermesがプロバイダーを読み込んで
+依存関係のチェックを実行するのは、それを選択したとき、その設定を開いたとき、または `hermes memory setup <name>` を実行したときです。
+
+`plugins.disabled` に記載されたプロバイダーは、pipでインストールした場合も含めてオフになります。一覧では
+利用不可と表示され、エージェントはそれなしで起動し、`hermes <provider>` コマンドは追加されず、その設定には
+再びオンにする方法が示されます。`hermes plugins enable <name>` を実行するか、pipでインストールしたプロバイダーの場合は
+`config.yaml` の `plugins.disabled` からその名前を削除してください。`hermes memory setup`、`hermes memory status`、
+`hermes doctor` も同じ復旧方法を表示します。選択中のプロバイダーがオフの間、`hermes backup` は、そのプロバイダーが
+Hermesホームの外に保持しているファイルがアーカイブに含まれないことを知らせます。
+
 または`~/.hermes/config.yaml`で手動設定します。
 
 ```yaml
 memory:
-  provider: retaindb  # or byterover,
-                      # or honcho / hindsight / supermemory / mem0 / openviking / holographic
-                      # (plugin catalog — run `hermes plugins install <name>` first)
+  provider: honcho  # or hindsight / supermemory / mem0 / openviking / holographic / byterover / retaindb
+                    # (plugin catalog — run `hermes plugins install <name>` first)
 ```
 
 ## 仕組み
@@ -40,7 +49,7 @@ memory:
 
 組み込みメモリ（MEMORY.md / USER.md）は、これまでとまったく同じように動作し続けます。外部プロバイダーは追加的なものです。
 
-Hermesがプロバイダーに渡すすべてのもの（ターン、ツール出力を含むトランスクリプト、想起クエリ、セッション終了時と圧縮前のトランスクリプト、ミラーリングされたメモリへの書き込み、委譲の結果、プロバイダー自身のツールの引数）は、まずチャットプラットフォームやcronの配信と同じシークレットのスクラブを通過するため、ツール出力にエコーされたキーはプロバイダーが保存する前にマスクされます。その配信時のスクラブと同様に、これは `security.redact_secrets: false` でも適用されます。認識可能な形を持たない認証情報（任意のパスワード、`key=value` や `Bearer` の文脈の外にある不透明なトークン）は検出されません。ローカルのトランスクリプトには元のテキストが残ります。
+Hermesがプロバイダーに渡すすべてのもの（ターン、ツール出力を含むトランスクリプト、想起クエリ、セッション終了時と圧縮前のトランスクリプト、ミラーリングされたメモリへの書き込み、委譲の結果、プロバイダー自身のツールの引数）は、まずチャットプラットフォームやcronの配信と同じシークレットのスクラブを通過するため、ツール出力にエコーされたキーはプロバイダーが保存する前にマスクされます。その配信時のスクラブと同様に、これは `security.redact_secrets: false` でも適用されます。チャットの配信とは異なり、プロバイダーが保存する内容では、認証情報の名前を持つURLのクエリパラメータ（`?api_key=…`、`?accessToken=…`）とURLのuserinfoもマスクされます。プロバイダー自身のツールの引数では、ツールが渡されたURL（署名付きURLや共有リンク）を取得することがあるため、URLはそのまま維持されます。同期されたターン内のリモート画像も保存されるため、署名付きの画像URL（`?X-Amz-Signature=…`）はマスクされた状態でプロバイダーに届きます。インライン（`data:`）画像は変更されずにそのまま渡されます。認識可能な形を持たない認証情報（任意のパスワード、`key=value` や `Bearer` の文脈の外にある不透明なトークン）は検出されません。ローカルのトランスクリプトには元のテキストが残ります。
 
 ## 利用可能なプロバイダー
 
@@ -81,7 +90,7 @@ hermes memory setup             # select "honcho" — runs the Honcho-specific p
 
 **ヘッドレス / リモートマシン:** ブラウザのないマシン（SSH、リモートVM）でクラウド認証を行うには、ウィザードの認証方式のプロンプトで **device** を選びます。CLIが短いコードと検証用リンクを表示するので、別の任意のマシンのブラウザでリンクを開いて承認すれば、セットアップが完了します — APIキーのコピー&ペーストは不要です。使用可能なローカルブラウザが検出されない場合、ウィザードは自動的にこのオプションをデフォルトにします。
 
-**設定:** `$HERMES_HOME/honcho.json`（プロファイルローカル）または`~/.honcho/config.json`（グローバル）。解決順序: `$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`。[プラグインのREADME](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho)と[Honcho統合ガイド](https://docs.honcho.dev/v3/guides/integrations/hermes)を参照してください。
+**設定:** `$HERMES_HOME/honcho.json`（エージェントローカル）または`~/.honcho/config.json`（グローバル）。解決順序: `$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`。[プラグインのREADME](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho)と[Honcho統合ガイド](https://docs.honcho.dev/v3/guides/integrations/hermes)を参照してください。
 
 <details>
 <summary>完全な設定リファレンス</summary>
@@ -91,7 +100,7 @@ hermes memory setup             # select "honcho" — runs the Honcho-specific p
 | `apiKey` | -- | [app.honcho.dev](https://app.honcho.dev)から取得するAPIキー |
 | `baseUrl` | -- | セルフホストHonchoのベースURL |
 | `peerName` | -- | ユーザーピアのアイデンティティ |
-| `aiPeer` | ホストキー | AIピアのアイデンティティ（プロファイルごとに1つ） |
+| `aiPeer` | ホストキー | AIピアのアイデンティティ（エージェントごとに1つ） |
 | `workspace` | ホストキー | 共有ワークスペースID |
 | `contextTokens` | `null`（上限なし） | ターンごとに自動注入されるコンテキストのトークン予算。単語境界で切り詰める |
 | `contextCadence` | `1` | `context()`API呼び出し間の最小ターン数（ベース層のリフレッシュ） |
@@ -158,18 +167,18 @@ hermes memory setup             # select "honcho" — runs the Honcho-specific p
 
 **マルチピアのセットアップ:**
 
-Honchoは会話を、メッセージを交換するピアとしてモデル化します — 1つのユーザーピアと、Hermesプロファイルごとに1つのAIピアがあり、すべてが1つのワークスペースを共有します。ワークスペースは共有環境です。ユーザーピアはプロファイルをまたいでグローバルであり、各AIピアはそれ自体のアイデンティティです。各AIピアは自身の観測から独立した表現 / カードを構築するため、`coder`プロファイルはコード指向のまま、`writer`プロファイルは同じユーザーに対して編集者寄りのままになります。
+Honchoは会話を、メッセージを交換するピアとしてモデル化します — 1つのユーザーピアと、Hermesエージェントごとに1つのAIピアがあり、すべてが1つのワークスペースを共有します。ワークスペースは共有環境です。ユーザーピアはエージェントをまたいでグローバルであり、各AIピアはそれ自体のアイデンティティです。各AIピアは自身の観測から独立した表現 / カードを構築するため、`coder`エージェントはコード指向のまま、`writer`エージェントは同じユーザーに対して編集者寄りのままになります。
 
 対応関係:
 
 | 概念 | それが何か |
 |---------|-----------|
-| **ワークスペース** | 共有環境。1つのワークスペース配下のすべてのHermesプロファイルは同じユーザーアイデンティティを見る。 |
-| **ユーザーピア**（`peerName`） | 人間。ワークスペース内のプロファイルをまたいで共有される。 |
-| **AIピア**（`aiPeer`） | Hermesプロファイルごとに1つ。ホストキー`hermes`→デフォルト。その他は`hermes.<profile>`。 |
+| **ワークスペース** | 共有環境。1つのワークスペース配下のすべてのHermesエージェントは同じユーザーアイデンティティを見る。 |
+| **ユーザーピア**（`peerName`） | 人間。ワークスペース内のエージェントをまたいで共有される。 |
+| **AIピア**（`aiPeer`） | Hermesエージェントごとに1つ。ホストキー`hermes`→デフォルト。その他は`hermes.<profile>`。 |
 | **観測** | Honchoが誰のメッセージから何をモデル化するかを制御するピアごとのトグル。`directional`（デフォルト、4つすべてオン）または`unified`（単一観測者プール）。 |
 
-### 新しいプロファイル、新規のHonchoピア
+### 新しいエージェント、新規のHonchoピア [#new-profile-fresh-honcho-peer]
 
 ```bash
 hermes profile create coder --clone
@@ -177,17 +186,17 @@ hermes profile create coder --clone
 
 `--clone`（`memory.provider: honcho` を引き継ぎます）により、Honchoプラグインは、`aiPeer: "coder"`、共有の`workspace`、継承された`peerName`、`recallMode`、`writeFrequency`、`observation`などを持つ`hermes_coder`ホストブロックを`honcho.json`に作成できます。AIピアは最初のメッセージの前に存在するよう、Honchoで先行して作成されます。`hermes profile rename` では、プラグインがそのホストブロックのキーを付け直し、ピアは保持されます。どちらも、プロファイルフックを備えたバージョンのHonchoプラグインが必要です。
 
-### 既存のプロファイル、Honchoピアのバックフィル
+### 既存のエージェント、Honchoピアのバックフィル [#existing-profiles-backfill-honcho-peers]
 
 ```bash
 hermes honcho sync
 ```
 
-すべてのHermesプロファイルをスキャンし、ホストブロックを持たないプロファイルにホストブロックを作成し、デフォルトの`hermes`ブロックから設定を継承し、新しいAIピアを先行して作成します。冪等です — 既にホストブロックを持つプロファイルはスキップします。`hermes update` はもうこれを自動では行いません: Honchoのセットアップ前に作成したプロファイルに対して一度実行してください。
+すべてのHermesエージェントをスキャンし、ホストブロックを持たないエージェントにホストブロックを作成し、デフォルトの`hermes`ブロックから設定を継承し、新しいAIピアを先行して作成します。冪等です — 既にホストブロックを持つエージェントはスキップします。`hermes update` はもうこれを自動では行いません: Honchoのセットアップ前に作成したエージェントに対して一度実行してください。
 
-### プロファイルごとの観測
+### エージェントごとの観測 [#per-profile-observation]
 
-各ホストブロックは観測設定を独立して上書きできます。例: AIピアがユーザーを観測するが自己モデル化しない、コード重視のプロファイル:
+各ホストブロックは観測設定を独立して上書きできます。例: AIピアがユーザーを観測するが自己モデル化しない、コード重視のエージェント:
 
 ```json
 "hermes.coder": {
@@ -228,7 +237,7 @@ hermes honcho sync
 ゲートウェイの外では、これらのキーは何もしません。`hermes memory setup` は、接続済みのゲートウェイプラットフォームを検出した場合にのみこれらを尋ねます。リゾルバーの順序とセットアップの流れについては[Honchoページ](./honcho.md#gateway-identity-mapping)を参照してください。
 
 <details>
-<summary>完全なhoncho.jsonの例（マルチプロファイル）</summary>
+<summary>完全なhoncho.jsonの例（マルチエージェント）</summary>
 
 ```json
 {
@@ -287,7 +296,7 @@ hermes honcho sync
 
 #### バンドル版Honchoからのアップグレード [#upgrading-from-the-bundled-honcho]
 
-以前のHermesリリースでは、Honchoはツリー内で提供されていました。プロファイルにまだ `memory.provider: honcho` がある場合、Hermesは次回の起動時または `hermes update` の実行時にカタログプラグインを自動的にインストールします — `~/.honcho/config.json`（または `$HERMES_HOME/honcho.json`）、ホストブロック、ピア、セッションのマッピングはこれまでとまったく同じように読み込まれるため、メモリが失われることはありません。手動で行う場合や、起動時にネットワークにアクセスできないマシンでは、`hermes plugins install honcho` を実行してください。
+以前のHermesリリースでは、Honchoはツリー内で提供されていました。エージェントにまだ `memory.provider: honcho` がある場合、Hermesは次回の起動時または `hermes update` の実行時にカタログプラグインを自動的にインストールします — `~/.honcho/config.json`（または `$HERMES_HOME/honcho.json`）、ホストブロック、ピア、セッションのマッピングはこれまでとまったく同じように読み込まれるため、メモリが失われることはありません。手動で行う場合や、起動時にネットワークにアクセスできないマシンでは、`hermes plugins install honcho` を実行してください。
 
 
 ---
@@ -324,8 +333,8 @@ hermes config set memory.provider openviking
 ```
 
 `hermes memory setup` は、`~/.openviking/ovcli.conf` から接続値を再利用またはコピーできます。
-手動でのセットアップでは、アクティブなプロファイルの `.env` ファイルを使用します。
-デフォルトプロファイルでは `~/.hermes/.env`、名前付きプロファイルでは
+手動でのセットアップでは、アクティブなエージェントの `.env` ファイルを使用します。
+デフォルトエージェントでは `~/.hermes/.env`、名前付きエージェントでは
 `~/.hermes/profiles/<profile>/.env` を使ってください。
 
 ```text
@@ -377,7 +386,7 @@ Hermesは、OpenVikingへのリクエストで `User-Agent: openviking-memory-he
 
 OpenVikingは以前Hermesのツリー内で提供されていました。`config.yaml` にすでに `memory.provider: openviking` がある場合、ほとんどのユーザーは何もする必要がありません:
 
-- `hermes update` は、そのプロバイダーを指定しているすべてのプロファイルホームにカタログプラグインをインストールします。
+- `hermes update` は、そのプロバイダーを指定しているすべてのエージェントホームにカタログプラグインをインストールします。
 - 最初のエージェント起動時（`hermes chat`、ゲートウェイ、Desktop）にプラグインがまだない場合、Hermesはそれをインストールし、インストールしたことを伝えます。
 - `security.allow_lazy_installs: false` の場合、エージェント起動時の経路では何もインストールされず、代わりに正確な `hermes plugins install openviking` コマンドが表示されます。
 
@@ -474,7 +483,7 @@ echo "MEM0_API_KEY=your-admin-api-key" >> ~/.hermes/.env
 
 Mem0は以前Hermesのツリー内で（そして `hermes-agent[mem0]` のpip extraとして）提供されていました。`config.yaml` にすでに `memory.provider: mem0` がある場合、ほとんどのユーザーは何もする必要がありません:
 
-- `hermes update` は、そのプロバイダーを指定しているすべてのプロファイルホームにカタログプラグインをインストールします。
+- `hermes update` は、そのプロバイダーを指定しているすべてのエージェントホームにカタログプラグインをインストールします。
 - 最初のエージェント起動時（`hermes chat`、ゲートウェイ、Desktop）にプラグインがまだない場合、Hermesはそれをインストールし、インストールしたことを伝えます。
 - `security.allow_lazy_installs: false` の場合、エージェント起動時の経路では何もインストールされず、代わりに正確な `hermes plugins install mem0` コマンドが表示されます。
 
@@ -508,7 +517,7 @@ hermes config set memory.provider hindsight
 echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes/.env
 ```
 
-プラグインは `~/.hermes/plugins/hindsight/`（プロファイルホームごと）に配置されます。メモリプロバイダーは `plugins.enabled` ではなく、`config.yaml` の `memory.provider` によって有効化されます: インストール時のプロンプトを承認する（または `--enable` を渡す）とそれが設定され、拒否した場合は変更されないため、後で `hermes memory setup` で選べます。`hermes plugins enable hindsight` はメモリプロバイダーを有効化しません。`hermes memory setup`、`hermes memory status`、`hermes plugins list`、ダッシュボードのMemory設定はいずれも、カタログからインストールしたプラグインで動作します。ローカル組み込みモードでは、プラグインは初回使用時にHermesの遅延インストールの経路を通じて `hindsight-all` をインストールします。この経路は `security.allow_lazy_installs` を尊重します。
+プラグインは `~/.hermes/plugins/hindsight/`（エージェントホームごと）に配置されます。メモリプロバイダーは `plugins.enabled` ではなく、`config.yaml` の `memory.provider` によって有効化されます: インストール時のプロンプトを承認する（または `--enable` を渡す）とそれが設定され、拒否した場合は変更されないため、後で `hermes memory setup` で選べます。`hermes plugins enable hindsight` はメモリプロバイダーを有効化しません。`hermes memory setup`、`hermes memory status`、`hermes plugins list`、ダッシュボードのMemory設定はいずれも、カタログからインストールしたプラグインで動作します。ローカル組み込みモードでは、プラグインは初回使用時にHermesの遅延インストールの経路を通じて `hindsight-all` をインストールします。この経路は `security.allow_lazy_installs` を尊重します。
 
 **ローカルモードのUI:** `hindsight-embed -p hermes ui start`
 
@@ -536,15 +545,15 @@ echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes/.env
 
 Hindsightは以前Hermesのツリー内で（そして `hermes-agent[hindsight]` のpip extraとして）提供されていました。`config.yaml` にすでに `memory.provider: hindsight` がある場合、ほとんどのユーザーは何もする必要がありません:
 
-- `hermes update` は、そのプロバイダーを指定しているすべてのプロファイルホームにカタログプラグインをインストールします。各行には、対象のプロファイル名が表示されます。ターミナルでは、プラグインのPython依存関係を準備する前に確認を求めます。複数のプロファイルがそのプロバイダーを使っている場合、質問は1回だけ行われ、その回答がすべてに適用されます。ターミナルがない場合（Desktopアプリ、スクリプト、サービス）は誰も回答できないため、`security.allow_lazy_installs` がオン（デフォルト）の各プロファイルは無人で依存関係を準備します。オフのプロファイルには代わりに正確な `hermes -p <profile> plugins install hindsight` コマンドが表示され、他のプロファイルは引き続き移行されます。
+- `hermes update` は、そのプロバイダーを指定しているすべてのエージェントホームにカタログプラグインをインストールします。各行には、対象のエージェント名が表示されます。ターミナルでは、プラグインのPython依存関係を準備する前に確認を求めます。複数のエージェントがそのプロバイダーを使っている場合、質問は1回だけ行われ、その回答がすべてに適用されます。ターミナルがない場合（Desktopアプリ、スクリプト、サービス）は誰も回答できないため、`security.allow_lazy_installs` がオン（デフォルト）の各エージェントは無人で依存関係を準備します。オフのエージェントには代わりに正確な `hermes -p <profile> plugins install hindsight` コマンドが表示され、他のエージェントは引き続き移行されます。
 - 最初のエージェント起動時（`hermes chat`、Desktop、ゲートウェイ、…）にプラグインがまだない場合、Hermesは依存関係を含めてそれをインストールし、``✓ Memory provider 'hindsight' moved out of core — installed its plugin from the catalog (memory.provider and your stored memories are unchanged; check its settings with `hermes memory status`).`` と表示します。メッセージングプラットフォームでは、最初の返信とともにこの行が届きます。
-- エージェント起動時のインストールができない場合、外部メモリなしで黙って実行されるのではなく、その理由が表示されます: `security.allow_lazy_installs: false` の場合、警告にはそのプロファイル用のインストールコマンドが示されます。オフラインや拒否によるインストールでは、エラーと同じコマンドが表示されます。試行が失敗した後の1時間は、エージェントの起動時にインストールをスキップし、コマンドを繰り返し表示するだけです。`hermes update` は常に再試行します。
-- エージェントの起動時に質問が行われることはありません（チャットのプロンプトがターミナルを占有しているため）。そのため、Hermesに同梱されたことのないカタログプロバイダー（例えば `mnemosyne`）は、エージェント起動時にはインストールされません: 警告にはそのプロファイル用の `hermes plugins install <name>` が示されるので、それを実行するか、ダッシュボード/DesktopのPluginsページからインストールしてください。
+- エージェント起動時のインストールができない場合、外部メモリなしで黙って実行されるのではなく、その理由が表示されます: `security.allow_lazy_installs: false` の場合、警告にはそのエージェント用のインストールコマンドが示されます。オフラインや拒否によるインストールでは、エラーと同じコマンドが表示されます。試行が失敗した後の1時間は、エージェントの起動時にインストールをスキップし、コマンドを繰り返し表示するだけです。`hermes update` は常に再試行します。
+- エージェントの起動時に質問が行われることはありません（チャットのプロンプトがターミナルを占有しているため）。そのため、Hermesに同梱されたことのないカタログプロバイダー（例えば `mnemosyne`）は、エージェント起動時にはインストールされません: 警告にはそのエージェント用の `hermes plugins install <name>` が示されるので、それを実行するか、ダッシュボード/DesktopのPluginsページからインストールしてください。
 
 ディスク上で変わること: プラグインが `~/.hermes/plugins/hindsight/` に現れ、`config.yaml` に `plugins.enabled: [hindsight]` が追加されます。`memory.provider`、`$HERMES_HOME/hindsight/config.json`、`.env` 内の `HINDSIGHT_API_KEY`、メモリバンクのデータには手が加えられません。`hermes memory status`（プロバイダーがアクティブか）と `hermes plugins list`（プラグインがインストールされ有効か）で確認してください。
 
 :::warning[プラグインが設定を読む場所]
-Hindsightは、`$HERMES_HOME/hindsight/config.json`（プロファイルホームごと）、`~/.hindsight/config.json`（レガシーな共有設定）、および `.env` 内の `HINDSIGHT_*` 変数を読み取ります。`config.yaml` の `memory.hindsight` セクションは読み取りません: そこにある `memory.hindsight.*` キーは無視されます。プラグイン自身の `config.json`（上のキーの表）を編集するか、`hermes memory setup` を使ってください。
+Hindsightは、`$HERMES_HOME/hindsight/config.json`（エージェントホームごと）、`~/.hindsight/config.json`（レガシーな共有設定）、および `.env` 内の `HINDSIGHT_*` 変数を読み取ります。`config.yaml` の `memory.hindsight` セクションは読み取りません: そこにある `memory.hindsight.*` キーは無視されます。プラグイン自身の `config.json`（上のキーの表）を編集するか、`hermes memory setup` を使ってください。
 :::
 
 ---
@@ -594,67 +603,13 @@ hermes config set memory.provider holographic
 
 Holographicは以前Hermesのツリー内で提供されていました。`config.yaml` にすでに `memory.provider: holographic` がある場合、何もする必要はありません:
 
-- `hermes update` は、そのプロバイダーを指定しているすべてのプロファイルホームにカタログプラグインをインストールします。
+- `hermes update` は、そのプロバイダーを指定しているすべてのエージェントホームにカタログプラグインをインストールします。
 - 最初のエージェント起動時（`hermes chat`、ゲートウェイ、Desktop）にプラグインがまだない場合、Hermesはそれをインストールし、インストールしたことを伝えます。
 - `security.allow_lazy_installs: false` の場合、エージェント起動時の経路では何もインストールされず、代わりに正確な `hermes plugins install holographic` コマンドが表示されます。
 
 あなたの事実（`$HERMES_HOME/memory_store.db`、または設定した `db_path`）と `plugins.hermes-memory-store` の設定はこれまでとまったく同じように読み込まれるため、メモリが失われることはありません。`hermes memory status` と `hermes plugins list` で確認してください。
 
 Nous Researchの暫定コピーをURLでインストールしていた場合（`NousResearch/hermes-plugin-holographic`、現在はアーカイブ済み）、`hermes plugins update holographic` でそれをカタログのエントリに移行できます。データはそのままの場所に残ります。
-
----
-
-### RetainDB
-
-ハイブリッド検索（ベクトル + BM25 + 再ランキング）、7つのメモリタイプ、デルタ圧縮を備えたクラウドメモリAPI。
-
-| | |
-|---|---|
-| **最適な用途** | 既にRetainDBのインフラを使っているチーム |
-| **必要なもの** | RetainDBアカウント + APIキー |
-| **データストレージ** | RetainDB Cloud |
-| **コスト** | 月額20ドル |
-
-**ツール（10個）:** `retaindb_profile`（ユーザープロファイル）、`retaindb_search`（セマンティック検索）、`retaindb_context`（タスク関連のコンテキスト）、`retaindb_remember`（タイプ + 重要度を伴う保存）、`retaindb_forget`（メモリの削除）、さらにファイルツール: `retaindb_upload_file`、`retaindb_list_files`、`retaindb_read_file`、`retaindb_ingest_file`、`retaindb_delete_file`
-
-**セットアップ:**
-```bash
-hermes memory setup    # select "retaindb"
-# Or manually:
-hermes config set memory.provider retaindb
-echo "RETAINDB_API_KEY=your-key" >> ~/.hermes/.env
-```
-
----
-
-### ByteRover
-
-`brv` CLI経由の永続メモリ — 段階的な取得（ファジーテキスト → LLM駆動の検索）を伴う階層的な知識ツリー。ローカルファーストで、任意のクラウド同期付き。
-
-| | |
-|---|---|
-| **最適な用途** | CLIを伴うポータブルでローカルファーストなメモリを求める開発者 |
-| **必要なもの** | ByteRover CLI（`npm install -g byterover-cli` または[インストールスクリプト](https://byterover.dev)） |
-| **データストレージ** | ローカル（デフォルト）または ByteRover Cloud（任意の同期） |
-| **コスト** | 無料（ローカル）または ByteRoverの料金（クラウド） |
-
-**ツール:** `brv_query`（知識ツリーの検索）、`brv_curate`（事実/決定/パターンの保存）、`brv_status`（CLIバージョン + ツリー統計）
-
-**セットアップ:**
-```bash
-# Install the CLI first
-curl -fsSL https://byterover.dev/install.sh | sh
-
-# Then configure Hermes
-hermes memory setup    # select "byterover"
-# Or manually:
-hermes config set memory.provider byterover
-```
-
-**主な機能:**
-- 圧縮前の自動抽出（コンテキスト圧縮が破棄する前にインサイトを保存する）
-- `$HERMES_HOME/byterover/`に保存される知識ツリー（プロファイルスコープ）
-- SOC2 Type II認証のクラウド同期（任意）
 
 ---
 
@@ -708,7 +663,7 @@ npx supermemory local
 | キー | デフォルト | 説明 |
 |-----|---------|-------------|
 | `base_url` | `https://api.supermemory.ai` | ホスト型またはセルフホストのSupermemoryのAPIエンドポイント。`SUPERMEMORY_BASE_URL` より優先されます。 |
-| `container_tag` | `hermes` | 検索と書き込みに使われるコンテナタグ。プロファイルスコープのタグ用に`{identity}`テンプレートをサポート。 |
+| `container_tag` | `hermes` | 検索と書き込みに使われるコンテナタグ。エージェントスコープのタグ用に`{identity}`テンプレートをサポート。 |
 | `auto_recall` | `true` | ターンの前に関連するメモリコンテキストを注入 |
 | `auto_capture` | `true` | 各応答の後にクリーンアップされたユーザー・アシスタントのターンを保存 |
 | `max_recall_results` | `10` | コンテキストに整形する想起アイテムの最大数 |
@@ -727,7 +682,7 @@ npx supermemory local
 - 失敗したターンの書き込みは、次のターン、セッション終了、`/reset`、またはシャットダウン時に再試行される（at-least-once）
 - エンドツーエンドのセルフホストのルーティング — SDKとプローブのリクエストは同じ設定済みエンドポイントを使う
 - 最初のターンと設定可能な間隔で注入されるプロファイル事実
-- **プロファイルスコープのコンテナ** — `container_tag`で`{identity}`を使い（例: `hermes-{identity}`→`hermes-coder`）、Hermesプロファイルごとにメモリを分離する
+- **エージェントスコープのコンテナ** — `container_tag`で`{identity}`を使い（例: `hermes-{identity}`→`hermes-coder`）、Hermesエージェントごとにメモリを分離する
 - **マルチコンテナモード** — `custom_containers`リストとともに`enable_custom_container_tags`を有効化し、エージェントが名前付きコンテナをまたいで読み書きできるようにする。自動操作はプライマリコンテナに留まる。
 
 <details>
@@ -750,11 +705,47 @@ npx supermemory local
 
 Supermemoryは以前Hermesのツリー内で（そして `hermes-agent[supermemory]` のpip extraとして）提供されていました。`config.yaml` にすでに `memory.provider: supermemory` がある場合、ほとんどのユーザーは何もする必要がありません:
 
-- `hermes update` は、そのプロバイダーを指定しているすべてのプロファイルホームにカタログプラグインをインストールします（`security.allow_lazy_installs` が `false` の場合でも実行されます）。
+- `hermes update` は、そのプロバイダーを指定しているすべてのエージェントホームにカタログプラグインをインストールします。ターミナルがない場合（Desktopアプリ、スクリプト、サービス）、`security.allow_lazy_installs: false` のエージェントには、代わりに `hermes -p <profile> plugins install supermemory` コマンドが表示されます。
 - 最初のエージェント起動時（`hermes chat`、ゲートウェイ、…）にプラグインがまだない場合、Hermesはそれをインストールし、`✓ Memory provider 'supermemory' moved out of core — installed its plugin from the catalog (your memory.supermemory settings and data are unchanged).` と表示します。
 - `security.allow_lazy_installs: false` の場合、エージェント起動時の経路では代わりに1行 — ``Memory provider 'supermemory' is not installed; security.allow_lazy_installs is off — run `hermes plugins install supermemory`.`` — がログに記録されるので、自分で `hermes plugins install supermemory` を実行します。
 
 ディスク上で変わること: プラグインが `~/.hermes/plugins/supermemory/` に現れ、`config.yaml` に `plugins.enabled: [supermemory]` が追加されます。Supermemory SDKはプラグイン自身のパッケージメタデータからインストールされるため、`hermes-agent[supermemory]` extraは不要になりました。`memory.provider`、`$HERMES_HOME/supermemory.json`、`.env` 内の `SUPERMEMORY_*` キー、Supermemoryアカウントに保存されたメモリには手が加えられません。`hermes memory status`（プロバイダーがアクティブか）と `hermes plugins list`（プラグインがインストールされ有効か）で確認してください。
+
+### ByteRoverとRetainDB（Hermes Labs） [#byterover-and-retaindb-hermes-labs]
+
+:::caution[Hermes Labsのプラグイン: サポート対象外]
+ByteRoverとRetainDBは、以前はHermesに同梱されていました。現在は
+[Hermes Labs](https://github.com/NousResearch/hermes-labs-plugins) のプラグインとして、プラグインカタログからインストールします。
+Nous Researchが作成したもので、**サポート対象外** であり、今後メンテナンスされない可能性が高いものです。コミュニティからの修正は歓迎します。
+すでに `memory.provider: byterover` または `retaindb` を設定していたエージェントには、プラグインが
+自動的にインストールされ（以下の他のプロバイダーと同じ移行です）、その旨が一度だけ通知されます。
+cronジョブが最初に移行した場合、通知は次のCLI、TUI、Desktop、またはチャットのセッションまで保留されます。
+`plugins.disabled` にそのプロバイダーが記載されているエージェントには手を加えません。これらのプラグインにはHermes 0.22.0
+以降が必要です。
+:::
+
+**ByteRover** — 外部の `brv` CLI経由の永続メモリ: 段階的な取得（ファジーテキスト、次にLLM駆動の検索）を伴う
+階層的な知識ツリーで、ローカルファースト、任意のクラウド同期（`BRV_API_KEY`）付きです。
+ツール: `brv_query`、`brv_curate`、`brv_status`。知識ツリーの場所は
+`$HERMES_HOME/byterover/` です。
+
+```bash
+npm install -g byterover-cli          # the brv CLI (installed separately)
+hermes plugins install byterover
+hermes config set memory.provider byterover
+```
+
+**RetainDB** — クラウドメモリAPI（有料のRetainDBアカウントと `RETAINDB_API_KEY` が必要。セルフホストのインスタンスには
+`RETAINDB_BASE_URL`）。7つのメモリタイプにまたがるハイブリッド検索、ユーザープロファイル、
+記憶/忘却ツール、ファイルストアを備えています。プロジェクト名はエージェントごとに導出されます。
+
+```bash
+hermes plugins install retaindb
+hermes config set memory.provider retaindb
+echo "RETAINDB_API_KEY=your-key" >> ~/.hermes/.env
+```
+
+---
 
 ### Memori
 
@@ -801,19 +792,19 @@ hermes memory setup
 | **Mem0**（プラグインカタログ） | クラウド/セルフホスト | 無料/有料 | 4 | `hermes plugins install mem0` | サーバー側のLLM抽出 + セルフホスト/OSSモード |
 | **Hindsight**（プラグインカタログ） | クラウド/ローカル | 無料/有料 | 3 | `hermes plugins install hindsight` | ナレッジグラフ + reflect合成 |
 | **Holographic**（プラグインカタログ） | ローカル | 無料 | 2 | `hermes plugins install holographic` | HRR代数 + 信頼スコアリング |
-| **RetainDB** | クラウド | 月額20ドル | 10 | `requests` | デルタ圧縮 |
-| **ByteRover** | ローカル/クラウド | 無料/有料 | 3 | `brv` CLI | 圧縮前の抽出 |
 | **Supermemory**（プラグインカタログ） | クラウド/セルフホスト | 無料/有料 | 4 | `hermes plugins install supermemory` | コンテキストフェンシング + セッショングラフ取り込み + マルチコンテナ |
+| **ByteRover**（Hermes Labs、サポート対象外） | ローカル/クラウド | 無料/有料 | 3 | `hermes plugins install byterover` + `brv` CLI | 圧縮前の抽出 |
+| **RetainDB**（Hermes Labs、サポート対象外） | クラウド | 有料 | 10 | `hermes plugins install retaindb` | デルタ圧縮 |
 | **Memori** | クラウド | 無料/有料 | 5 | `hermes-memori` | ツールを考慮したメモリ + 構造化された想起 |
 
-## プロファイルの分離
+## エージェントの分離 [#profile-isolation]
 
-各プロバイダーのデータは[プロファイル](../profiles.md)ごとに分離されます。
+各プロバイダーのデータは[エージェント](../profiles.md)ごとに分離されます。
 
-- **ローカルストレージプロバイダー**（Holographic、ByteRover）は、プロファイルごとに異なる`$HERMES_HOME/`パスを使用します
-- **設定ファイルプロバイダー**（Honcho、Mem0、Hindsight、Supermemory）は設定を`$HERMES_HOME/`に保存するため、各プロファイルが独自の認証情報を持ちます
-- **クラウドプロバイダー**（RetainDB）は、プロファイルスコープのプロジェクト名を自動的に導出します
-- **環境変数プロバイダー**（OpenViking）は、各プロファイルの`.env`ファイル経由で設定されます
+- **ローカルストレージプロバイダー**（Holographic、ByteRover）は、エージェントごとに異なる`$HERMES_HOME/`パスを使用します
+- **設定ファイルプロバイダー**（Honcho、Mem0、Hindsight、Supermemory）は設定を`$HERMES_HOME/`に保存するため、各エージェントが独自の認証情報を持ちます
+- **クラウドプロバイダー**（RetainDB）は、エージェントスコープのプロジェクト名を自動的に導出します
+- **環境変数プロバイダー**（OpenViking）は、各エージェントの`.env`ファイル経由で設定されます
 
 ## プラグインカタログへ移行するプロバイダー
 
@@ -825,16 +816,21 @@ hermes memory setup
 [バンドル版Mem0からの移行](#migrating-from-bundled-mem0)を参照）、OpenViking（
 [バンドル版OpenVikingからの移行](#migrating-from-bundled-openviking)を参照）、そしてHolographic（現在は
 itpartypattayaがメンテナンス。
-[バンドル版Holographicからの移行](#migrating-from-bundled-holographic)を参照）が移行しました。RetainDBと
-ByteRoverは2026年10月15日にコアから外れます。それらの独立したリポジトリはメンテナンスされておらず、
-新しいメンテナーを募集しています。あなたにとって変わることは何もありません:
+[バンドル版Holographicからの移行](#migrating-from-bundled-holographic)を参照）が移行しました。あなたにとって変わることは何もありません:
 プロバイダー名、それが読み取る設定、データディレクトリ、ツールはそのままです。
-設定済みのプロバイダーがHermesに同梱されなくなると、`hermes update` はそれを指定しているすべてのプロファイルに
-カタログプラグインをインストールします。Desktopアプリを通じて更新する場合は、
+設定済みのプロバイダーがHermesに同梱されなくなると、`hermes update` はそれを指定しているすべてのエージェントに
+カタログプラグインをインストールします（対象は、かつてHermesに同梱されていたプロバイダーだけです。`memory.provider` が
+それ以外のカタログプラグインを指定していても、自動的にインストールされることはありません）。Desktopアプリを通じて更新する場合は、
 エージェントが初回起動時に同じことを行います。すべての結果は表示されます — ターミナル、
 Desktop、またはメッセージングプラットフォームでは最初の返信とともに。インストールができない場合
 （`security.allow_lazy_installs: false`、オフライン、拒否）、警告には正確な
 `hermes plugins install <name>` コマンドが含まれます。
+
+ByteRoverとRetainDBにはメンテナーが見つからなかったため、代わりに
+[Hermes Labs](https://github.com/NousResearch/hermes-labs-plugins) リポジトリに移されました（Nous Researchが作成、
+サポート対象外）。移行の仕組みは同じです: `hermes update` または次回のエージェント起動時に、いずれかを指定している
+エージェントにカタログプラグインがインストールされ、そのインストールの行に、サポート対象外のHermes Labsプラグインに
+なったことが一度だけ付記されます。設定、データディレクトリ、キーはそのまま維持されます。
 
 ## メモリプロバイダーを作る
 

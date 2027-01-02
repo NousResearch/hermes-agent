@@ -145,7 +145,7 @@ Entra モードでは `~/.hermes/.env` にシークレットは保存されま�
 
 無人で実行される Hermes では、対話型ブラウザー認証情報はデフォルトで除外されます。代わりに Azure CLI、Azure Developer CLI、マネージド ID、ワークロード ID、またはサービスプリンシパルの認証情報を使ってください。
 
-**多重化プロファイル（`gateway.multiplex_profiles: true`）:** このチェーンのすべてのソースは*プロセス*から解決されます — 起動プロファイルの `AZURE_*`、その `az login` セッション、ホストのマネージド ID です。そのため、独自の `AZURE_*` を設定していない提供対象プロファイルは、起動時の ID を借用するのではなく拒否されます（Vertex アダプターがアプリケーションのデフォルト認証情報に適用するのと同じルールです）。各プロファイルの `.env` に、それぞれ独自の `AZURE_TENANT_ID` ＋ `AZURE_CLIENT_ID` ＋ `AZURE_CLIENT_SECRET`（または `AZURE_FEDERATED_TOKEN_FILE`）を設定してください。`AZURE_CLIENT_ID` だけを設定すると、そのプロファイルはホストのユーザー割り当てマネージド ID を使うようになります。単一プロファイルでの実行（`hermes`、`hermes -p beta`）では完全なチェーンが維持されます。
+**多重化エージェント（`gateway.multiplex_profiles: true`）:** このチェーンのすべてのソースは*プロセス*から解決されます — 起動エージェントの `AZURE_*`、その `az login` セッション、ホストのマネージド ID です。そのため、独自の `AZURE_*` を設定していない提供対象エージェントは、起動時の ID を借用するのではなく拒否されます（Vertex アダプターがアプリケーションのデフォルト認証情報に適用するのと同じルールです）。各エージェントの `.env` に、それぞれ独自の `AZURE_TENANT_ID` ＋ `AZURE_CLIENT_ID` ＋ `AZURE_CLIENT_SECRET`（または `AZURE_FEDERATED_TOKEN_FILE`）を設定してください。`AZURE_CLIENT_ID` だけを設定すると、そのエージェントはホストのユーザー割り当てマネージド ID を使うようになります。単一エージェントでの実行（`hermes`、`hermes -p beta`）では完全なチェーンが維持されます。
 
 ### デプロイパターン
 
@@ -233,9 +233,9 @@ model:
 
 重要な動作:
 
-- **GPT-5.x、codex、o シリーズは Responses API に自動ルーティングされます。** Microsoft Foundry は GPT-5 / codex / o1 / o3 / o4 モデルを Responses API 専用としてデプロイします — それらに対して `/chat/completions` を呼び出すと `400 "The requested operation is unsupported."` を返します。Hermes はこれらのモデルファミリーを名前で検出し、`config.yaml` がまだ `api_mode: chat_completions` であっても、`api_mode` を `codex_responses` に透過的にアップグレードします。GPT-4、GPT-4o、Llama、Mistral、その他のデプロイは `/chat/completions` のままです。
+- **GPT-5.x、GPT-6.x、codex、o シリーズは Responses API に自動ルーティングされます。** Microsoft Foundry は GPT-5 / GPT-6 / codex / o1 / o3 / o4 モデルを Responses API 専用としてデプロイします — それらに対して `/chat/completions` を呼び出すと `400 "The requested operation is unsupported."` を返します。Hermes はこれらのモデルファミリーを名前で検出し、`config.yaml` がまだ `api_mode: chat_completions` であっても、`api_mode` を `codex_responses` に透過的にアップグレードします。GPT-4、GPT-4o、Llama、Mistral、その他のデプロイは `/chat/completions` のままです。
 - **`api_mode: responses` は `codex_responses` の別表記として受け付けられます。** このエイリアスは `model.api_mode`、`fallback_providers` のエントリ、タスクごとの `auxiliary.<task>.api_mode`（例: GPT-5.x デプロイへの `auxiliary.vision` ルート）で機能し、同じ Responses アダプターを選択します。
-- **`max_completion_tokens` が自動的に使われます。** Azure OpenAI は（直接の OpenAI と同様に）gpt-4o、o シリーズ、gpt-5.x モデルに対して `max_completion_tokens` を必要とします。Hermes はエンドポイントに基づいて正しいパラメータを送ります。
+- **`max_completion_tokens` が自動的に使われます。** Azure OpenAI は（直接の OpenAI と同様に）gpt-4o、o シリーズ、gpt-5.x、gpt-6.x モデルに対して `max_completion_tokens` を必要とします。Hermes はエンドポイントに基づいて正しいパラメータを送ります。
 - **`api-version` を必要とする v1 以前のエンドポイント。** `https://<resource>.openai.azure.com/openai?api-version=2025-04-01-preview` のようなレガシーのベース URL がある場合、Hermes はクエリ文字列を抽出し、すべてのリクエストで `default_query` 経由で転送します（そうしないと OpenAI SDK はパスを結合する際にそれを落としてしまいます）。
 
 ## Anthropic スタイルのエンドポイント（Microsoft Foundry 経由の Claude）
@@ -272,6 +272,8 @@ model:
 ```
 
 `~/.hermes/.env` に `AZURE_ANTHROPIC_KEY` を設定します。Hermes はベース URL に `azure.com` を検出し、Claude Code の OAuth トークンチェーンをショートサーキットして、Azure キーが `x-api-key` 認証で直接使われるようにします。
+
+Hermes が Claude Code の OAuth トークンを `azure.com` ホストに送信することは決してありません。これはランタイムリゾルバー（`anthropic`、`claude`、`claude-code` のいずれかで、`model.base_url`、`--base-url`、`delegation.base_url` を使う場合）でもモデル探索でも同じです。Azure キーがない場合、リゾルバーは `No Azure Anthropic API key found` で停止します。`hermes auth add anthropic` で追加したキーは `api.anthropic.com` 用として記録され、Foundry の URL には使われません。`model.api_key`、`key_env`、または `AZURE_ANTHROPIC_KEY` を使ってください。検出は `azure.com` のホストサフィックスのみで行われます: ソブリンクラウドのホスト（`*.azure.us`、`*.azure.cn`）や Foundry の前段に置いたプロキシは認識されません。
 
 `key_env` は正規の snake_case フィールド名です；`api_key_env`（および camelCase の `keyEnv` / `apiKeyEnv`）はエイリアスとして受け入れられます。`key_env` と `AZURE_ANTHROPIC_KEY`/`ANTHROPIC_API_KEY` の両方が設定されている場合、`key_env` で指定された env 変数が優先されます。
 

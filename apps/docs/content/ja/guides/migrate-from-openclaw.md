@@ -93,7 +93,7 @@ hermes import-agent openclaw --preset full --migrate-secrets --yes
 | 詳細モード | `agents.defaults.verboseDefault` | `agent.verbose` | "off" / "on" / "full" |
 | 推論の労力 | `agents.defaults.thinkingDefault` | `agent.reasoning_effort` | "always"/"high"/"xhigh" → "high"、"auto"/"medium"/"adaptive" → "medium"、"off"/"low"/"none"/"minimal" → "low" |
 | 圧縮 | `agents.defaults.compaction.mode` | `compression.enabled` | "off" → false、それ以外 → true |
-| 圧縮モデル | `agents.defaults.compaction.model` | `compression.summary_model` | 文字列をそのままコピー |
+| 圧縮モデル | `agents.defaults.compaction.model` | `auxiliary.compression.model` | 文字列をそのままコピー |
 | 人間らしい遅延 | `agents.defaults.humanDelay.mode` | `human_delay.mode` | "natural" / "custom" / "off" |
 | 人間らしい遅延のタイミング | `agents.defaults.humanDelay.minMs` / `.maxMs` | `human_delay.min_ms` / `.max_ms` | そのままコピー |
 | タイムゾーン | `agents.defaults.userTimezone` | `timezone` | 文字列をそのままコピー |
@@ -162,8 +162,8 @@ TTS 設定は、次の優先順位で **2つの** OpenClaw の設定場所から
 | ブラウザ CDP URL | `browser.cdpUrl` | `config.yaml` → `browser.cdp_url` | |
 | ブラウザのヘッドレス | `browser.headless` | `config.yaml` → `browser.headless` | |
 | Brave 検索キー | `tools.web.search.brave.apiKey` | `.env` → `BRAVE_API_KEY` | `--migrate-secrets` が必要 |
-| ゲートウェイ認証トークン | `gateway.auth.token` | `.env` → `HERMES_GATEWAY_TOKEN` | `--migrate-secrets` が必要 |
-| 作業ディレクトリ | `agents.defaults.workspace` | `config.yaml` → `terminal.cwd` | 旧来の移行では、互換性のためのフォールバックとして引き続き `MESSAGING_CWD` が出力される場合があります |
+| ゲートウェイ認証トークン | `gateway.auth.token` | `.env` → `HERMES_GATEWAY_TOKEN` | `--migrate-secrets` が必要。参照用に保持されるだけで、Hermes はこの変数を読み取りません。ゲートウェイセクション全体も `archive/gateway-config.json` にアーカイブされます |
+| 作業ディレクトリ | `agents.defaults.workspace` | `config.yaml` → `terminal.cwd` | ワークスペースが OpenClaw ディレクトリ内にある場合はスキップされます。`--overwrite` を渡さない限り、既存の `terminal.cwd` は維持されます |
 
 ### アーカイブ（直接の Hermes 相当物なし）
 
@@ -182,7 +182,7 @@ TTS 設定は、次の優先順位で **2つの** OpenClaw の設定場所から
 | スキルレジストリ | `archive/skills-registry-config.json` | `hermes skills config` を使用 |
 | UI／アイデンティティ | `archive/ui-identity-config.json` | `/skin` コマンドを使用 |
 | ロギング | `archive/logging-diagnostics-config.json` | `config.yaml` の logging セクションで設定 |
-| マルチエージェントリスト | `archive/agents-list.json` | Hermes プロファイルを使用 |
+| マルチエージェントリスト | `archive/agents-list.json` | Hermes エージェントを使用 |
 | チャネルバインディング | `archive/bindings.json` | プラットフォームごとに手動セットアップ |
 | 複雑なチャネル | `archive/channels-deep-config.json` | 手動でプラットフォーム設定 |
 

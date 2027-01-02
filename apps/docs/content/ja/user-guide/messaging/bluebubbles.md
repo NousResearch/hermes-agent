@@ -139,12 +139,16 @@ Hermes → BlueBubbles REST API → Messages.app → iMessage
 
 ### Webhook の登録方法
 
-BlueBubbles の UI で Webhook を作成する必要は**ありません**。ゲートウェイが接続すると、Hermes が BlueBubbles REST API（`/api/v1/webhook`）経由で `new-message` と `updated-message` イベント用の Webhook を自ら登録し、正常なシャットダウン時に登録を再び削除します。
+BlueBubbles の UI で Webhook を作成する必要は**ありません**。ゲートウェイが接続すると、Hermes が BlueBubbles REST API（`/api/v1/webhook`）経由で `new-message` と `updated-message` イベント用の Webhook を自ら登録します。正常なシャットダウン時には登録を再び削除しますが、アドレスが `localhost` またはローカルネットワーク上にある場合は例外です。その登録は残り、次回の起動時に再利用されます（[理由](#webhook-registration-returns-http-400)を参照）。
 
 知っておくべき 2 つの詳細:
 
-- BlueBubbles の Webhook API はカスタムヘッダーをサポートしていないため、登録される URL にはサーバーパスワードがクエリパラメータ（`?password=…`）として含まれます — これによってインバウンドイベントが認証されます。
+- BlueBubbles の Webhook API はカスタムヘッダーをサポートしていないため、登録される URL には、サーバーパスワードから導出されたコールバックトークンがクエリパラメータ（`?password=…`）として含まれます — これによってインバウンドイベントが認証されます。サーバーパスワード自体がコールバック URL に入ることはありません。接続時に Hermes は、URL にまだサーバーパスワードが含まれている古い登録を削除します。
 - Webhook リスナーはデフォルトで `127.0.0.1` にバインドします。Hermes と BlueBubbles が同じマシンで動作している場合は問題ありません。別々のマシンで動作している場合は、`BLUEBUBBLES_WEBHOOK_HOST` を BlueBubbles を実行している Mac から到達可能なアドレスに設定してください。
+
+HTTPS アドレスを指定しない限り、BlueBubbles は平文の HTTP で Webhook を呼び出します。2 台のマシンがプライベートな経路（同一ホスト、VPN、または Tailscale）でつながっていない場合は、リスナーを TLS リバースプロキシまたはトンネルの背後に置き、`BLUEBUBBLES_WEBHOOK_URL`（または `platforms.bluebubbles.extra.webhook_url`）に公開 HTTPS コールバック（例: `https://hermes.example.com/bluebubbles-webhook`）を設定してください。Hermes はホスト/ポート/パスから組み立てた URL の代わりにその URL を登録します。また、登録するコールバックがループバック以外のホストへの平文の `http` である場合は、接続時に警告をログに記録します。
+
+共有リスナー上のセカンダリプロファイルの場合は、プロキシが `/p/<profile>/<webhook_path>` に転送するようにしてください。たとえば、プロキシがパスを保持する場合、`work` プロファイルには `https://hermes.example.com/p/work/bluebubbles-webhook` を使います。
 
 ## 環境変数
 
@@ -155,13 +159,15 @@ BlueBubbles の UI で Webhook を作成する必要は**ありません**。ゲ
 | `BLUEBUBBLES_WEBHOOK_HOST` | いいえ | `127.0.0.1` | Webhook リスナーのバインドアドレス |
 | `BLUEBUBBLES_WEBHOOK_PORT` | いいえ | `8645` | Webhook リスナーのポート |
 | `BLUEBUBBLES_WEBHOOK_PATH` | いいえ | `/bluebubbles-webhook` | Webhook URL パス |
+| `BLUEBUBBLES_WEBHOOK_URL` | いいえ | ホスト/ポート/パスから組み立て | BlueBubbles に登録するコールバック URL（例: TLS プロキシまたはトンネル経由の HTTPS） |
 | `BLUEBUBBLES_HOME_CHANNEL` | いいえ | — | cron 配信用の電話番号/メールアドレス |
 | `BLUEBUBBLES_ALLOWED_USERS` | いいえ | — | カンマ区切りの認可済みユーザー |
 | `BLUEBUBBLES_ALLOW_ALL_USERS` | いいえ | `false` | すべてのユーザーを許可 |
 | `BLUEBUBBLES_REQUIRE_MENTION` | いいえ | `false` | グループチャットで応答する前にメンションパターンを必須にする |
 | `BLUEBUBBLES_MENTION_PATTERNS` | いいえ | Hermes のウェイクワード | グループのメンション照合用の正規表現パターン（JSON 配列、改行区切り、またはカンマ区切り） |
+| `BLUEBUBBLES_SEND_READ_RECEIPTS` | いいえ | `true` | Hermes が受信メッセージを取り込んだら既読としてマークする |
 
-メッセージを自動的に既読としてマークする機能は、`~/.hermes/config.yaml` の `platforms.bluebubbles.extra` 配下にある `send_read_receipts` キーで制御されます（デフォルト: `true`）。対応する環境変数はありません。
+メッセージを自動的に既読としてマークする機能は、`~/.hermes/config.yaml` の `platforms.bluebubbles.extra` 配下にある `send_read_receipts` キーでも設定できます（デフォルト: `true`）。
 
 ## 機能
 
@@ -210,6 +216,16 @@ Private API がなくても、基本的なテキストメッセージングと�
 - Hermes は接続時に Webhook を自ら登録します — ログに登録失敗が表示された場合にのみ、BlueBubbles Server → Settings → API → Webhooks を確認してください
 - BlueBubbles の UI に Webhook の行があっても配信の証明にはなりません。エンドツーエンドの証明は、Hermes がメッセージをログに記録して返信することです
 - Hermes と BlueBubbles が別々のマシンで動作している場合、デフォルトの Webhook バインドアドレス `127.0.0.1` には Mac から到達できません — `BLUEBUBBLES_WEBHOOK_HOST` を到達可能なアドレスに設定し、ゲートウェイを再起動してください
+
+#### Webhook の登録が HTTP 400 を返す [#webhook-registration-returns-http-400]
+
+BlueBubbles Server 1.9.10 以降は、デフォルトで、`localhost` またはローカルネットワークアドレスのコールバックを REST API 経由で登録することを拒否します。Hermes はこの REST API を使って登録します。この場合、ゲートウェイは接続して送信もできますが、iMessage は Hermes に届かず、ログには `incoming iMessages will NOT reach Hermes` と記録されます。
+
+BlueBubbles Server で **API & Webhooks** を開き、**Allow API webhooks to reach local network addresses** をオンにして、ゲートウェイを再起動してください。[BlueBubbles 1.9.12 のリリースノート](https://github.com/BlueBubblesApp/bluebubbles-server/releases/tag/v1.9.12) を参照してください。
+
+サーバーの更新前に行われた登録は引き続き機能するため、Hermes は停止時にローカルのコールバックを登録したまま残し、次回の起動時に再利用します。Hermes で BlueBubbles を使うのをやめる場合は、BlueBubbles Server でその Webhook を削除してください。
+
+経路全体を確認するには、ゲートウェイのログで `webhook registered` または `webhook already registered` を探し、認可済みのアカウントから iMessage を送信して返信を待ちます。
 
 ### セットアップは成功したが、アダプターが起動しない
 - `hermes gateway setup` は認証情報を `~/.hermes/.env` に保存します。`platforms.bluebubbles.enabled: true` は設定しません

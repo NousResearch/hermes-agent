@@ -12,7 +12,7 @@ sidebar_position: 2
 Tool Gateway は、有料の [Nous Portal](https://portal.nousresearch.com) サブスクリプションすべてに含まれています。Hermes のツール呼び出し（Web 検索、画像生成、テキスト読み上げ、クラウドブラウザ自動化）を、Nous がすでに運用しているインフラ経由でルーティングします。そのため、エージェントを役立たせるためだけに Web 検索ベンダー、FAL、OpenAI、Browser Use などへ個別に登録する必要がありません。
 
 <div style={{display: 'flex', gap: '1rem', flexWrap: 'wrap', margin: '1.5rem 0'}}>
-  <a href="https://portal.nousresearch.com/manage-subscription" style={{background: 'var(--ifm-color-primary)', color: 'white', padding: '0.75rem 1.5rem', borderRadius: '6px', textDecoration: 'none', fontWeight: 'bold'}}>サブスクリプションを開始・管理 →</a>
+  <a href="https://portal.nousresearch.com/manage-subscription" style={{background: 'var(--color-fd-primary)', color: 'white', padding: '0.75rem 1.5rem', borderRadius: '6px', textDecoration: 'none', fontWeight: 'bold'}}>サブスクリプションを開始・管理 →</a>
 </div>
 
 ## 含まれるもの
@@ -129,6 +129,8 @@ hermes tools          # Interactive picker for each tool category
 - **名前の変更。** アカウントの名前はいつでも変更でき、エージェントに頼むこともできます。名前の変更には、それをサポートする Nous Portal のバージョンが必要です。それまでは「This Nous Portal cannot rename connector accounts yet.」と表示されます。
 - **再接続しても何も削除されません。** 壊れたアカウントを再接続すると、同じ名前の新しいアカウントに置き換えられます。古いものは退役（無効）として保持されます。退役したアカウントは一覧に残りますが、折りたたまれます。
 - **削除はあなたが行います。** アカウントの削除はあなた自身が 1 つずつ行います。エージェントがアカウントを削除することはありません。
+- **接続解除と削除の違い。** デスクトップアプリでは、アプリの **Disconnect**（ドロワーまたは Tools ページから実行）を選ぶと、そのアプリのすべてのアカウントからサインアウトし、確認画面に各アカウントの名前が表示されます。アカウントが 2 つ以上ある場合は **Remove one account instead** も表示されます。これを選ぶとアプリのドロワーが Accounts リストを開いたままになり、1 つだけを削除できます。ほかのアカウントは接続されたままです。
+- **残るもの。** 接続解除や削除をしても、Hermes 内のものは何も削除されません。そのアプリをすでに使ったチャットやファイルは、あなたが削除するまで残ります。また、アプリ側で付与された許可も取り消されません。アプリの一覧に Hermes が残らないようにするには、そのアカウント自体のセキュリティ設定を確認してください。
 
 コネクタに 2 つ以上の有効なアカウントがあると、そのコネクタのすべてのツールが `connector_alias` フィールドを受け取り、その許容値はあなたのアカウント名になります。このフィールドは、すべての有効なアカウントに名前がある場合は必須で、一部に名前がない場合は任意です。
 
@@ -140,6 +142,34 @@ hermes tools          # Interactive picker for each tool category
 - TUI: `/connectors`（[スラッシュコマンド](../../reference/slash-commands.md#tools--skills)を参照）。
 - CLI: `hermes connectors`（[CLI コマンド](../../reference/cli-commands.md#hermes-connectors)を参照）。
 - [Nous Portal](https://portal.nousresearch.com)。
+
+## アプリを使うエージェントを選ぶ [#choose-which-agents-use-an-app]
+
+Nous アカウントにサインインしているすべてのエージェント（プロファイル）は、接続済みのアプリを共有します。一部のエージェントにアプリを使わせないようにするには、そのエージェントごとにアプリをオフにします。アカウントは接続されたままで、ほかのエージェントは引き続き使えます。たとえば、仕事用の Gmail を仕事用エージェントだけに見せることができます。
+
+- **デスクトップ:** エージェントの **Connections** を開き、アプリを開いて **Available to this agent** をオフにします。
+- **CLI:** `hermes -p <agent> connectors disable gmail`（再びオンにするには `enable`）。`hermes connectors list` では、このようなアプリに `off for this agent` と表示されます。
+- **設定:** リストはエージェントの `config.yaml` にあります:
+
+  ```yaml
+  tools:
+    connectors:
+      disabled_connectors: [gmail]
+  ```
+
+アプリをオフにしたエージェントは、検索でそのツールを見つけられず、ツールを呼び出してもゲートウェイに届く前に拒否されます。これは自分のエージェントのための設定であり、セキュリティ境界ではありません。エージェントはコードを実行しなくてもこの設定を元に戻せます。ファイルツールで自分の `config.yaml` を編集したり、ターミナルから `hermes connectors enable` を実行したり、別のエージェントを通じて操作したり（`hermes -p <other> chat`、または別のプロファイルの cron ジョブやボードタスク）できるためです。コードを実行できるエージェントは、ほかの Portal ルートと同様に、あなたのサインイントークンを使ってゲートウェイを直接呼び出すこともできます。たとえば、信頼していないエージェントから仕事のメールを遠ざける目的で、この設定に頼らないでください。
+
+## コネクタの呼び出しが失敗したとき [#when-a-connector-call-fails]
+
+コネクタの呼び出しが失敗すると、アプリがすでにその操作を実行した可能性があるかどうかがエージェントに伝えられます。そのため、メールを二重に送ったり、同じ編集を 2 回行ったりすることはありません:
+
+| 起きたこと | エージェントが受け取るもの | デスクトップの行 |
+|---|---|---|
+| アプリに要求する前に、Hermes またはゲートウェイが呼び出しを拒否した（このセッションでコネクタがオフ、フックまたはポリシーがブロック、ツールがオフ、アカウントが未接続、サインインが拒否された、ファイル入力が許可されていない）、またはアプリがエラーを返した。 | ゲートウェイまたは Hermes が書いたとおりのエラー。 | 赤 |
+| 呼び出しは送信されたが、どのように終わったかを示す応答がなかった（接続の切断、タイムアウト、ゲートウェイの障害）。 | コード `OUTCOME_UNKNOWN`: 操作は完了している可能性があるため、再送する前に読み取りで確認するか、あなたに尋ねます。 | 黄色、「Outcome unknown」 |
+| アプリは呼び出しを実行し、このコンピューターへの出力の保存だけが失敗した。 | ファイルエラーと、呼び出しはすでに実行済みで繰り返してはならないというヒント。 | 赤 |
+
+応答が失われた場合、Hermes 自身が再試行するのは 1 回だけで、同じリクエストキーを使います。ゲートウェイは呼び出しを再実行せず、最初の試行の結果を返します。その再試行が拒否された場合（たとえば、その間にサインインの有効期限が切れた場合）、呼び出しは `OUTCOME_UNKNOWN` のままです。拒否されたことからは、最初の試行について何も分からないためです。このような呼び出しは、影響が不明なものとしてセッションにも保存されるため、セッションを再開または継続しても、完了したものとして扱われることはありません。読み取りは何も変更しないので、デスクトップの行でアプリの確認を求められるのは、呼び出しがアプリ側で何かを変更する場合だけです。
 
 ---
 
@@ -167,6 +197,8 @@ stt:
 browser:
   cloud_provider: nous   # cloud browser via the Tool Gateway
 ```
+
+音声認識は自動的に `nous` に設定されません。**Nous Subscription** の行を選ぶか、`hermes config set stt.provider nous` を実行しない限り、あなたのマシン上で無料で実行されます。
 
 ランタイムは**常に保存された選択を使います** — 認証情報の有無によってカテゴリが選択されたり経路が変わったりすることはありません。`image_gen.provider: nous` の間は、`.env` にある `FAL_KEY` は無視されます。逆に、`FAL_KEY` が設定されていない状態で `image_gen.provider: fal` にすると、黙ってゲートウェイにフォールバックするのではなく、明確なエラーになります:
 
@@ -203,7 +235,7 @@ web:
 
 ### レガシーの `use_gateway` フラグ（非推奨）
 
-古いバージョンの Hermes では、ゲートウェイ経由でルーティングするためにツールごとの `use_gateway: true` ブール値を使っていました。このフラグは**レガシー**です: もう書き込まれることはなく、`hermes tools` のピッカーは選択を書き換えるときにカテゴリの設定からこれを削除します。`use_gateway: true` をまだ含む古い設定は、読み込み時に `nous` の選択として解釈されるため、既存のセットアップは引き続き動作します。新しい設定では `use_gateway` を設定せず、代わりに `hermes tools` でプロバイダーを選んでください。
+古いバージョンの Hermes では、ゲートウェイ経由でルーティングするためにツールごとの `use_gateway: true` ブール値を使っていました。このフラグは**レガシー**です: もう書き込まれることはなく、`hermes tools` のピッカーは選択を書き換えるときにカテゴリの設定からこれを削除します。カテゴリのプロバイダーキー（`tts.provider`、`browser.cloud_provider` など）に対する `hermes config set` や、プロバイダーを変更する Desktop またはダッシュボードでの保存でも削除されます。`use_gateway: true` をまだ含む古い設定は、読み込み時に `nous` の選択として解釈されるため、既存のセットアップは引き続き動作します。新しい設定では `use_gateway` を設定せず、代わりに `hermes tools` でプロバイダーを選んでください。
 
 ### セルフホスト型ゲートウェイ（上級者向け）
 

@@ -24,7 +24,7 @@ Hermes Agent には、基本的なチャットをはるかに超える豊富な�
 ## 自動化
 
 - **[スケジュールタスク（Cron）](cron.md)** — 自然言語または cron 式でタスクを自動実行するようスケジュールします。ジョブはスキルをアタッチでき、結果を任意のプラットフォームに配信し、一時停止・再開・編集の操作に対応します。
-- **[サブエージェント委譲](delegation.md)** — `delegate_task` ツールは、分離されたコンテキスト、制限されたツールセット、独自のターミナルセッションを持つ子エージェントインスタンスを起動します。既定では並列ワークストリーム用に 3 つのサブエージェントを同時実行します（設定可能）。
+- **[サブエージェント委譲](delegation.md)** — `delegate_task` ツールは、分離されたコンテキスト、制限されたツールセット、独自のターミナルセッションを持つ子エージェントインスタンスを起動します。既定では並列ワークストリーム用に最大 10 個のサブエージェントを同時実行します（設定可能）。
 - **[コード実行](code-execution.md)** — `execute_code` ツールにより、エージェントは Hermes のツールをプログラム的に呼び出す Python スクリプトを書けます。サンドボックス化された RPC 実行を通じて、複数ステップのワークフローを単一の LLM ターンにまとめます。
 - **[イベントフック](hooks.md)** — ライフサイクルの要所でカスタムコードを実行します。ゲートウェイフックはロギング、アラート、Webhook を処理し、プラグインフックはツールのインターセプト、メトリクス、ガードレールを処理します。
 - **[バッチ処理](batch-processing.md)** — 数百から数千のプロンプトにわたって Hermes エージェントを並列実行し、トレーニングデータ生成や評価のための構造化された ShareGPT 形式のトラジェクトリデータを生成します。
@@ -35,7 +35,7 @@ Hermes Agent には、基本的なチャットをはるかに超える豊富な�
 - **[ウェイクワード](./wake-word.md)** — CLI、TUI、デスクトップアプリ向けのハンズフリーな「Hey Hermes」トリガー。デバイス上で動作するホットワードリスナーが、ウェイクフレーズを話すと音声セッションを開始します。
 - **[ブラウザ自動化](browser.md)** — 複数のバックエンドに対応した完全なブラウザ自動化: Browserbase クラウド、Browser Use クラウド、CDP 経由のローカル Chrome/Brave/Chromium/Edge、またはローカル Chromium。Web サイトの操作、フォーム入力、情報抽出を行います。
 - **[ビジョンと画像貼り付け](vision.md)** — マルチモーダルなビジョンサポート。クリップボードから CLI に画像を貼り付け、ビジョン対応モデルを使ってエージェントに分析・説明・処理を依頼できます。
-- **[画像生成](image-generation.md)** — FAL.ai を使ってテキストプロンプトから画像を生成します。11 のモデルに対応（FLUX 2 Klein/Pro、GPT-Image 1.5/2、Nano Banana Pro、Ideogram V3、Recraft V4 Pro、Qwen、Z-Image Turbo、Krea V2 Medium/Large）。`hermes tools` で選択します。
+- **[画像生成](image-generation.md)** — FAL.ai を使ってテキストプロンプトから画像を生成します。対応モデルには FLUX 2 Klein/Pro、GPT Image 2、Nano Banana Pro、Ideogram V3、Recraft V4 Pro、Qwen、Z-Image Turbo、Krea V2 Medium/Large などがあります。`hermes tools` で選択します。
 - **[音声と TTS](tts.md)** — すべてのメッセージングプラットフォームでのテキスト読み上げ出力と音声メッセージの文字起こし。10 種類のネイティブプロバイダーオプション（Edge TTS（無料）、ElevenLabs、OpenAI TTS、MiniMax、Mistral Voxtral、Google Gemini、xAI、NeuTTS、KittenTTS、Piper）に加え、任意のローカル TTS CLI 向けのカスタムコマンドプロバイダーに対応します。
 
 ## 連携
@@ -45,7 +45,7 @@ Hermes Agent には、基本的なチャットをはるかに超える豊富な�
 - **[フォールバックプロバイダー](fallback-providers.md)** — プライマリモデルがエラーに遭遇したときに、バックアップの LLM プロバイダーへ自動フェイルオーバーします。ビジョンや圧縮といった補助タスク向けの独立したフォールバックも含みます。
 - **[クレデンシャルプール](credential-pools.md)** — 同一プロバイダーの複数のキーに API 呼び出しを分散します。レート制限や失敗時には自動でローテーションします。
 - **[プロンプトキャッシュ](../configuration#prompt-caching)** — ネイティブの Anthropic、OpenRouter、Nous Portal 上の Claude 向けに、セッションをまたぐ 1 時間のプレフィックスキャッシュを組み込みで提供します。常時有効で、設定は不要です。
-- **[メモリプロバイダー](memory-providers.md)** — 外部のメモリバックエンド（RetainDB、ByteRover に加え、プラグインカタログから Honcho、Hindsight、Supermemory、Mem0、OpenViking、Holographic）を組み込み、組み込みのメモリシステムを超えたセッション横断のユーザーモデリングとパーソナライズを実現します。
+- **[メモリプロバイダー](memory-providers.md)** — 外部のメモリバックエンド（プラグインカタログの Honcho、Hindsight、Supermemory、Mem0、OpenViking、Holographic、および Hermes Labs の ByteRover と RetainDB プラグイン）を組み込み、組み込みのメモリシステムを超えたセッション横断のユーザーモデリングとパーソナライズを実現します。
 - **[API サーバー](api-server.md)** — Hermes を OpenAI 互換の HTTP エンドポイントとして公開します。OpenAI 形式を話す任意のフロントエンド（Open WebUI、LobeChat、LibreChat など）を接続できます。
 - **[IDE 連携（ACP）](acp.md)** — VS Code、Zed、JetBrains など ACP 互換のエディタ内で Hermes を使います。チャット、ツールの動作、ファイルの差分、ターミナルコマンドがエディタ内に表示されます。
 - **[バッチ処理](batch-processing.md)** — CLI から多数のプロンプトやタスクに対してエージェントを並列実行します。評価や下流のトレーニングパイプラインに適した構造化出力とトラジェクトリの記録を備えています。

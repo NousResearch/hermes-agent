@@ -1,10 +1,17 @@
 ---
 sidebar_position: 17
 title: "ダッシュボードの拡張"
-description: "Hermesのウェブダッシュボード向けのテーマとプラグインを構築する — パレット、タイポグラフィ、レイアウト、カスタムタブ、シェルスロット、ページスコープのスロット、バックエンドAPIルート"
+sidebar_label: "ダッシュボードの拡張（非推奨）"
+description: "非推奨 — レガシーなHermesウェブダッシュボード向けのテーマとプラグインを構築する。新しい拡張はDesktop Plugin SDKを対象にしてください"
 ---
 
 # ダッシュボードの拡張
+
+:::warning[非推奨 — 削除予定]
+スタンドアロンのウェブダッシュボード（`hermes dashboard`）と、そのUI/テーマの拡張サーフェス（`window.__HERMES_PLUGIN_SDK__`）は
+**非推奨であり、削除される予定です**。Hermes Desktopとゲートウェイの[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser)の
+両方で動作する新しいUI拡張は、代わりに[デスクトッププラグインSDK](../../developer-guide/desktop-plugin-sdk.md)を使って構築してください。
+:::
 
 Hermesのウェブダッシュボード（`hermes dashboard`）は、コードベースをフォークすることなくリスキンおよび拡張できるように作られています。3つのレイヤーが公開されています:
 
@@ -715,6 +722,49 @@ window.__HERMES_PLUGINS__.registerSlot("my-plugin", "sessions:top", PinnedSessio
 
 ### バックエンドAPIルート [#backend-api-routes]
 
+リクエストスコープのセッション要約には、`router` の代わりに `dashboard_backend` をエクスポートします。
+その `build_router(services)` メソッドは、どちらの分離モードでもFastAPIの `APIRouter` を返します。
+選択されたプロファイルが行を提供するように、`recent_sessions` はリクエストハンドラー内で呼び出してください。
+結果にはセッションID、タイトル、ソース、メッセージ数が含まれますが、メッセージのテキストは含まれません。
+
+```python
+from fastapi import APIRouter
+from hermes_cli.plugin_events import DashboardServices
+
+class Panel:
+    def build_router(self, services: DashboardServices) -> APIRouter:
+        routes = APIRouter()
+
+        @routes.get("/recent")
+        def recent():
+            return services.recent_sessions(10)
+
+        return routes
+
+dashboard_backend = Panel()
+```
+
+`services.services` は、リクエストの対象プロファイルに対する、プラグイン自身の[`Services`](../../developer-guide/plugins/sdk-guide.md)で、
+ツールやフックが受け取るのと同じオブジェクトです。ハンドラー内で読み取ってください。結果はそのプロファイルを
+保持するため、レスポンスより長く続く処理に渡すことができます:
+
+```python
+@routes.post("/setup")
+def setup(tasks: BackgroundTasks):
+    own = services.services
+    tasks.add_task(install, own)  # still this request's profile
+    return {"mode": own.settings.get("mode")}
+```
+
+- そのプロファイルでプラグインがアクティブでない場合、`RuntimeError` を送出します。取得済みのオブジェクトも、そこでプラグインが
+  再読み込みまたは無効化されると、同じ例外を送出します。
+- ポータブルな `plugin.json` パッケージには `requires_env` がありません。`config_schema` の `type: secret` のエントリが、
+  読み取りと保存が可能な変数を宣言します。`required: true` のエントリは `requires_env` とみなされるため、他のプラグインは
+  その変数を変更できません。それ以外のエントリは `optional_env` とみなされ、何も占有しません。
+- `services.reconcile_platforms()` は、設定の変更後に、実行中のゲートウェイにプラグイン自身のプラットフォームを
+  開始、再起動、または停止させ、他のプラットフォームには影響しません。プロファイルを提供するゲートウェイがない場合は
+  何もしません。`async def` ハンドラー内ではすぐに戻り、変更はバックグラウンドで適用されます。
+
 プラグインはマニフェストで `api` を設定することでFastAPIルートを登録できます。ファイルを作成して `router` をエクスポートします:
 
 ```python
@@ -737,31 +787,27 @@ async def do_action(body: dict):
 - `GET  /api/plugins/my-plugin/data`
 - `POST /api/plugins/my-plugin/action`
 
-プラグインのAPIルートは、ダッシュボードの通常の認証ゲートの背後にあります — 未認証のリクエストはプラグインのルートが実行される前に `401` を受け取り、無効化されたプラグインのルートへのリクエストはリクエスト時に拒否されます。それでも、**信頼できないプラグインを実行する場合は、`--host 0.0.0.0` でダッシュボードを公開インターフェースに公開しないでください** — 認証済みのセッションからはそのルートにも到達できます。
+プラグインのAPIルートは、ダッシュボードの通常の認証ゲートの背後にあります。未認証のHTTPリクエストは、プラグインのルートが実行される前に `401` を受け取ります。ダッシュボードは、サインインゲートの背後だけでなくループバックアドレスでも、認証情報のないWebSocketアップグレードを、プラグインのハンドラーが実行される前に拒否します。プラグインのページは、認証情報を含むURLを `SDK.buildWsUrl(path)` から取得します。独自のスクリプトは、ループバックアドレスではセッショントークンを `?token=` として送信し、サインインゲートの背後では `POST /api/auth/ws-ticket` から取得した1回限りの `?ticket=` を送信します。拒否されたハンドシェイクに対して、UvicornはHTTP `403` を返します。無効化されたプラグインのルートへのリクエストは、リクエスト時に拒否されます。それでも、**信頼できないプラグインを実行する場合は、`--host 0.0.0.0` でダッシュボードを公開インターフェースに公開しないでください** — 認証済みのセッションからはそのルートにも到達できます。
 
 #### イベントループをブロックしない [#dont-block-the-event-loop]
 
-デフォルトの `plugins.isolation: in_process` では、APIハンドラーはゲートウェイのイベントループ上で実行されます。これは、他のすべてのダッシュボード、Desktop、チャットのリクエストに応答するのと同じループです。ブロックするハンドラー（`time.sleep`、同期HTTPクライアント、長時間のファイルスキャン）は、戻るまでそれらすべてを止めてしまいます: 3秒スリープするハンドラーは、無関係な `/api/status` を数秒遅らせ、Desktopの接続をタイムアウトさせることがあります。非同期I/Oとともに `async def` を使うか、`await asyncio.to_thread(...)` でブロックする処理をループの外に移してください（素の `def` ハンドラーもワーカースレッドで実行されます）。`plugins.isolation: host` はハンドラーを別プロセス（[プラグインホスト](plugins.md#running-plugins-out-of-process-pluginsisolation)）で実行します: そこでは遅いハンドラーはそのプロファイルのホストされたプラグインのリクエストだけを遅らせ、60秒経っても応答がないものはHTTP 504を受け取ります。
+デフォルトの `plugins.isolation: in_process` では、APIハンドラーはゲートウェイのイベントループ上で実行されます。これは、他のすべてのダッシュボード、Desktop、チャットのリクエストに応答するのと同じループです。ブロックするハンドラー（`time.sleep`、同期HTTPクライアント、長時間のファイルスキャン）は、戻るまでそれらすべてを止めてしまいます: 3秒スリープするハンドラーは、無関係な `/api/status` を数秒遅らせ、Desktopの接続をタイムアウトさせることがあります。非同期I/Oとともに `async def` を使うか、`await asyncio.to_thread(...)` でブロックする処理をループの外に移してください（素の `def` ハンドラーもワーカースレッドで実行されます）。`plugins.isolation: host` はハンドラーを別プロセス（[プラグインホスト](plugins.md#running-plugins-out-of-process-pluginsisolation)）で実行します: そこでは遅いハンドラーはそのエージェントのホストされたプラグインのリクエストだけを遅らせ、60秒経っても応答がないものはHTTP 504を受け取ります。
 
 #### Hermesの内部へのアクセス
 
-バックエンドルートはダッシュボードプロセス内で実行されるため、hermes-agentのコードベースから直接インポートできます:
+バックエンドルートはダッシュボードプロセス内で実行されるため、hermes-agentのコードベースから直接インポートできます。セッション履歴はストレージインターフェース（`persistence_assembly`。[セッションストレージ](../../developer-guide/session-storage.md#common-operations)を参照）を通じて読み取ります。リーダーハンドルがストアを作成または移行することはなく、素の `def` ルートにすることで読み取りをイベントループの外に保てます:
 
 ```python
 from fastapi import APIRouter
-from hermes_state import SessionDB
 from hermes_cli.config import load_config
+from persistence_assembly import open_persistence_reader, profile_scope
 
 router = APIRouter()
 
 @router.get("/session-count")
-async def session_count():
-    db = SessionDB()
-    try:
-        count = len(db.list_sessions(limit=9999))
-        return {"count": count}
-    finally:
-        db.close()
+def session_count():
+    with open_persistence_reader(profile_scope().profile_dir) as store:
+        return {"count": store.sessions.count_sessions()}
 
 @router.get("/config-snapshot")
 async def config_snapshot():
@@ -807,7 +853,13 @@ async def config_snapshot():
 | 2 | `<repo>/plugins/<name>/dashboard/` | `bundled` |
 | 3 | `./.hermes/plugins/<name>/dashboard/` | `project` — `HERMES_ENABLE_PROJECT_PLUGINS` が設定されている場合のみ |
 
-複数のプロファイルを提供するゲートウェイでは、ゲートウェイの起動時のプロファイル以外のプロファイルに対するリクエストは、そのプロファイル自身の `plugins/<name>/dashboard/`、次にルートの `~/.hermes/plugins/<name>/dashboard/`（スタンドアロンの `hermes --profile <name> dashboard` と同様。同名で衝突した場合はプロファイル自身のコピーが優先されます）、次にバンドルされたものを参照し、そのプロファイルの `plugins.enabled` / `plugins.disabled` によってゲートされます。そのプラグインAPIは、ルートのプラグインのものも含めて、そのプロファイルの[プラグインホスト](plugins.md#running-plugins-out-of-process-pluginsisolation)で実行され、ゲートウェイ内で実行されることはありません。
+ユーザープラグインのタブ、ファイル、バックエンドが提供されるのは、`hermes plugins enable <directory name>` で有効になっている間だけです（`plugin.yaml` の名前またはダッシュボードの `name` も使えますが、いずれも、その名前を持つ他のインストール済みプラグインがない場合に限ります）。`plugins.disabled` にあるプラグインは決して提供されません。別のインストール済みプラグインの名前と同じダッシュボードの `name` は登録されないため、`dashboard/manifest.json` で各プラグインに固有の `name` を付けてください。
+
+:::note[アップグレード]
+ダッシュボードの `name` は、そのプラグイン自身の名前でなければなりません。Hermesに同梱されているプラグイン（`telegram`、`openai`、`kanban` など、プラットフォーム、プロバイダー、バックエンドのプラグインを含む）や、他のインストール済みプラグインの名前は、別のプラグインのダッシュボード名としては登録されず、どのプラグインがその名前を持っているかがログに示されます。更新後にプラグインのタブが消えた場合は、`dashboard/manifest.json` の `name` を変更し、ディレクトリ名で有効にしてください: `hermes plugins enable <directory name>`。
+:::
+
+複数のエージェントを提供するゲートウェイでは、ゲートウェイが起動されたエージェント以外のエージェントに対するリクエストは、そのエージェント自身の `plugins/<name>/dashboard/`、次にルートの `~/.hermes/plugins/<name>/dashboard/`（スタンドアロンの `hermes --profile <name> dashboard` と同様。同名で衝突した場合はエージェント自身のコピーが優先されます）、次にバンドルされたものを参照し、そのエージェントの `plugins.enabled` / `plugins.disabled` によってゲートされます。そのプラグインAPIは、ルートのプラグインのものも含めて、そのエージェントの[プラグインホスト](plugins.md#running-plugins-out-of-process-pluginsisolation)で実行され、ゲートウェイ内で実行されることはありません。
 
 検出結果はダッシュボードプロセスごとにキャッシュされます。新しいプラグインを追加した後は、次のいずれかを行います:
 

@@ -16,6 +16,8 @@ description: "Hermes Agent を設定する — config.yaml、プロバイダー�
 `hermes setup --portal` を実行してください — 1 回の OAuth で、YAML を手で編集することなくモデルプロバイダーと 4 つすべての Tool Gateway ツールが使えるようになります。Portal の購読者は、トークン課金のプロバイダーが 10% 割引にもなります。[Nous Portal](../integrations/nous-portal.md) を参照してください。
 :::
 
+復旧、表示、ツール、診断のデフォルト値については、[詳細設定](../reference/advanced-settings.md)を参照してください。
+
 ## ディレクトリ構成
 
 ```text
@@ -32,6 +34,8 @@ description: "Hermes Agent を設定する — config.yaml、プロバイダー�
 ```
 
 ## 設定の管理
+
+すべての設定にはデフォルト値があります。[すべての設定](../reference/settings.md)には、各設定のデフォルト値と、それをオーバーライドできる場所が一覧になっています。
 
 ```bash
 hermes config              # View current configuration
@@ -69,7 +73,7 @@ hermes config set OPENROUTER_API_KEY sk-or-...  # Saves to .env
 
 ### Hermes が書き込む認証情報
 
-Hermes 自身が設定フィールドの認証情報を書き込む場合、値はプロファイルの `.env` に保存され、`config.yaml` にはそれへの参照だけが保存されます。これは、これらのフィールドに対する `hermes config set`、ダッシュボード / デスクトップのモデルおよび補助モデルのピッカー、そして `hermes model` のカスタムエンドポイントおよび補助モデルのフローが対象です。
+Hermes 自身が設定フィールドの認証情報を書き込む場合、値はエージェントの `.env` に保存され、`config.yaml` にはそれへの参照だけが保存されます。これは、これらのフィールドに対する `hermes config set`、ダッシュボード / デスクトップのモデルおよび補助モデルのピッカー、そして `hermes model` のカスタムエンドポイントおよび補助モデルのフローが対象です。
 
 | フィールド | `.env` での保存名 | `config.yaml` に保存される内容 |
 |---|---|---|
@@ -77,7 +81,7 @@ Hermes 自身が設定フィールドの認証情報を書き込む場合、値�
 | ダッシュボードで選択したカスタムエンドポイントの `model.api_key` | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `${...}` |
 | `auxiliary.<task>.api_key` | `AUXILIARY_<TASK>_API_KEY` | `${AUXILIARY_<TASK>_API_KEY}` |
 | `delegation.api_key` | `HERMES_DELEGATION_API_KEY` | `${HERMES_DELEGATION_API_KEY}` |
-| 新しい `custom_providers` エントリ | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `key_env: <その名前>` |
+| 新しい `custom_providers` エントリ | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `key_env: <that name>` |
 | `custom_providers.<N>.api_key`（`hermes config set`） | エントリの `HERMES_CUSTOM_..._API_KEY`（`base_url` のないエントリはその名前を使用: `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`） | `${...}` |
 | `providers.<name>.api_key`（`hermes config set`）、ダッシュボードの Custom Endpoints エントリ | `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY` | `${...}` |
 
@@ -123,8 +127,38 @@ runtime:
 この上限はサーバーがスレッドを開始する前の起動時に設定され、Hermes のサーバープロセス自体にのみ
 適用されます — それが実行するコマンド（ターミナルツール、MCP サーバー、ビルド）は glibc のデフォルトのままです。
 明示的な `MALLOC_ARENA_MAX`（または `GLIBC_TUNABLES=glibc.malloc.arena_max=…`）は、
-起動前にエクスポートされたものでもプロファイルの `.env` で設定されたものでも優先されます。glibc の
+起動前にエクスポートされたものでもエージェントの `.env` で設定されたものでも優先されます。glibc の
 デフォルトを維持するには、値を `0`、`false`、または `null` に設定します。他のプラットフォームではこの設定は無視されます。
+
+### 緊急用ディスク予約領域 [#emergency-disk-reserve]
+
+ディスクが完全に満杯になると、Hermes はセッションの保存もログの書き込みも、起動すらできなくなり、
+空き容量を作るためのコマンドも実行できなくなります。復旧できる状態を保つため、
+ゲートウェイは Hermes のルートディレクトリに、実データを持つ小さなファイル `.disk_reserve` を保持します。
+
+```yaml
+runtime:
+  disk_reserve_mb: 16
+```
+
+コマンドの起動時、セッションの書き込みの失敗時、またはゲートウェイのハウスキーピングの実行時に
+ディスクが満杯だとわかると、Hermes はそのファイルを削除してその旨を伝え、空いた領域で処理を続けます。
+これは、起動し、何が起きたかを記録し、後片付けをするには十分ですが、作業を続けるには足りません: 早めに空き容量を確保してください。
+`hermes worktree prune --emergency` は、Hermes 自身が占有している領域を回収します
+（[Git ワークツリー](./git-worktrees.md#emergency-reclaim-on-a-full-disk)を参照）。
+
+予約領域は、そのサイズの 16 倍以上の空きがある場合にのみ書き込まれるため、それ自体が容量不足の原因になることはなく、
+実際に空き容量が確保されるまで再作成されることもありません。予約領域は Hermes ルートごとに 1 つで、
+すべてのプロファイルで共有されるため、値はルートプロファイルの `config.yaml` から読み取られます。
+`hermes backup` と `hermes profile create --clone-all` の対象には含まれません。保持しない場合は `0`、
+`false`、または `null` を設定します。スナップショットのあるファイルシステム（APFS のローカル Time Machine
+スナップショット、btrfs、ZFS）では、スナップショットがまだ参照しているファイルを削除しても容量は空かないため、
+予約領域は役に立ちません。
+
+表示されたものの Hermes が保存できなかった返信には、CLI、TUI、デスクトップアプリで、その下に
+印が付きます（「This reply was not saved…」）。チャットはその実行の間は返信を覚えていますが、
+保存されたセッションには含まれないため、終了時のサマリーにはそのセッションの `--resume` コマンドが表示されません:
+再開すると、その返信が欠けた状態で会話が戻ってしまうためです。
 
 ## データベースの設定
 
@@ -165,7 +199,7 @@ database:
 `database.journal_mode` を示します。
 逆方向が自動的に行われることはありません: すでに WAL モードになっているデータベースは、
 `journal_mode: delete` を設定してもライブでダウングレードされません（接続が開いている状態での
-ダウングレードはデータベースを破損させる可能性があります）。`hermes doctor` は、プロファイルの
+ダウングレードはデータベースを破損させる可能性があります）。`hermes doctor` は、エージェントの
 すべての Hermes プロセスを停止して `hermes sessions set-journal-mode delete` を実行するまで
 `<db> is in WAL mode despite database.journal_mode=delete` と警告します（このコマンドは、
 何かがまだファイルを保持している間は実行を拒否し、変換後のヘッダーを検証します）。その警告の下には、
@@ -189,9 +223,11 @@ delegation:
 
 1 つの値の中で複数の参照を使うこともできます: `url: "${HOST}:${PORT}"`。参照先の変数が設定されていない場合、プレースホルダーはそのまま保持され（`${UNDEFINED_VAR}` はそのまま残ります）、警告がログに記録されます。裸の `$VAR` は展開されません。
 
-[多重化されたマルチプロファイルゲートウェイ](./multi-profile-gateways.md)の下では、プロファイルの `config.yaml` 内の参照は、共有のプロセス環境ではなく**そのプロファイルの** `.env`（そのシークレットスコープ）に対して解決されます — プロファイル B の `${MATRIX_ACCESS_TOKEN}` は、B 自身がその変数を定義していない限り未解決のまま（そのまま保持され、警告がログに記録されます）です。これは、多重化の中で B の設定が読み込まれるあらゆる場面に当てはまります: ルーティングされたゲートウェイのターン、B のアダプターの起動、B の cron ジョブです。単一プロファイルでの実行は変わりません。完全な一覧は[プロファイルごとに分離されるもの](./multi-profile-gateways.md#what-is-isolated-per-profile)を参照してください。
+参照が設定の値全体である場合、その設定の型として扱われます: `MY_CHECKPOINTS=false` であれば、`checkpoints.enabled: ${MY_CHECKPOINTS}` はオフになります。数値も同様に機能し、リストは JSON として記述します（`MY_DENY='["*curl*"]'`）。`providers` のようなマッピングの内部では、個々の値を参照してください。その設定が保持できないテキストは、テキストのまま残ります。
 
-ゲートウェイが提供するローカルの `hermes chat` / TUI セッションは、これらの参照、`provider_routing`、`prefill_messages_file` を、ゲートウェイがセッションを作成する時点で、そのプロファイルの現在の `config.yaml` と `.env` から解決します。これらへの編集はゲートウェイを再起動しなくても次の新しいセッションに適用され、開いているセッションは作成時の値を保持します。ゲートウェイを再起動してもこれらは再読み込みされません: 再起動後に復元されたセッションは、自身とともに保存されたルーティングと prefill パスを保持し、prefill ファイルの内容は、初めて必要になったときにその保存済みパスから改めて読み込みます。ゲートウェイの起動に使われたプロファイルでは、`.env` から削除した変数も、ゲートウェイ起動時に読み込まれた値に解決され続けます。見つからない場合はプロセス環境にフォールバックするためです。それを取り除くにはゲートウェイを再起動してください。
+[多重化されたマルチエージェントゲートウェイ](./multi-profile-gateways.md)の下では、エージェントの `config.yaml` 内の参照は、共有のプロセス環境ではなく**そのエージェントの** `.env`（そのシークレットスコープ）に対して解決されます — エージェント B の `${MATRIX_ACCESS_TOKEN}` は、B 自身がその変数を定義していない限り未解決のまま（そのまま保持され、警告がログに記録されます）です。これは、多重化の中で B の設定が読み込まれるあらゆる場面に当てはまります: ルーティングされたゲートウェイのターン、B のアダプターの起動、B の cron ジョブです。単一エージェントでの実行は変わりません。完全な一覧は[エージェントごとに分離されるもの](./multi-profile-gateways.md#what-is-isolated-per-profile)を参照してください。
+
+ゲートウェイが提供するローカルの `hermes chat` / TUI セッションは、これらの参照、`provider_routing`、`prefill_messages_file` を、ゲートウェイがセッションを作成する時点で、そのエージェントの現在の `config.yaml` と `.env` から解決します。これらへの編集はゲートウェイを再起動しなくても次の新しいセッションに適用され、開いているセッションは作成時の値を保持します。ゲートウェイを再起動してもこれらは再読み込みされません: 再起動後に復元されたセッションは、自身とともに保存されたルーティングと prefill パスを保持し、prefill ファイルの内容は、初めて必要になったときにその保存済みパスから改めて読み込みます。ゲートウェイの起動に使われたエージェントでは、`.env` から削除した変数も、ゲートウェイ起動時に読み込まれた値に解決され続けます。見つからない場合はプロセス環境にフォールバックするためです。それを取り除くにはゲートウェイを再起動してください。
 
 Cursor スタイルの SecretRef 構文も使用できます: `${env:VAR_NAME}` は `${VAR_NAME}` とまったく同じように解決されます（`env:` プレフィックスは取り除かれます）。そのため、Cursor / Claude の設定からコピーした MCP やプロバイダーのスニペットは、`config.yaml` と `mcp_servers` ブロックの両方でそのまま機能します。その他の SecretRef ソース（`${file:...}`、`${vault:...}`、`${bitwarden:...}`）はインラインでは**解決されません** — 外部のシークレットバックエンドは `secrets:` ブロックを通じて起動時にその値を環境に注入するため、代わりに `${env:NAME}` として参照してください。未知のプレフィックスは 1 回だけ警告され、そのまま保持されます。
 
@@ -288,7 +324,7 @@ terminal:
 
 `terminal.temp_dir` とは独立して、すべての Hermes プロセス（CLI、TUI、ゲートウェイ、Desktop
 バックエンド、cron）とそれが起動するすべての子プロセスは、起動時に `TMPDIR`、`TMP`、`TEMP` が
-**`~/.hermes/cache/scratch`**（プロファイルごと）を指すように設定されます。そのため `tempfile.mkdtemp()`、
+**`~/.hermes/cache/scratch`**（エージェントごと）を指すように設定されます。そのため `tempfile.mkdtemp()`、
 `mktemp`、ブラウザプロファイル、プローブスクリプトはすべて、RAM ベースのシステム一時ディレクトリではなく
 実ストレージ上に置かれます。システムプロンプトはこのディレクトリをスクラッチディレクトリとして示します。
 Hermes がこれらを設定するのは、まだ設定されていない場合のみです — あなたや OS がエクスポートした `TMPDIR`
@@ -319,7 +355,7 @@ root 所有の出力）が、中身を把握できないまま部分的に削除
 
 `desktop.font_family` は、チャットおよび Hermes Desktop インターフェイスのその他の部分のフォントを設定します（ターミナルペインには上記の独自のキーがあります）。インストール済みのファミリー名を 1 つ（たとえば `OpenDyslexic` や `Atkinson Hyperlegible`）、または CSS のフォントスタックを指定します。Hermes はアクティブなテーマ自身のスタックをその後ろに保持するため、CJK や絵文字のグリフも引き続き解決されます。空の値の場合はテーマのフォントが使われます。**Settings → Appearance → Chat Font** で編集できます。
 
-`terminal.font_family` は、Hermes Desktop の組み込みターミナルを制御します。ローカルにインストールされたファミリー名を 1 つ（たとえば `MesloLGS NF`）、または CSS のフォントスタックを受け付けます。Hermes はフォールバックとして同梱の JetBrains Mono スタックを追加し、空の値ではデフォルトが維持されます。同じプロファイル単位の設定は **Settings → Appearance → Terminal Font** でも編集できます。Google Fonts のダウンロードやシステムフォントの権限は不要です。
+`terminal.font_family` は、Hermes Desktop の組み込みターミナルを制御します。ローカルにインストールされたファミリー名を 1 つ（たとえば `MesloLGS NF`）、または CSS のフォントスタックを受け付けます。Hermes はフォールバックとして同梱の JetBrains Mono スタックを追加し、空の値ではデフォルトが維持されます。同じエージェント単位の設定は **Settings → Appearance → Terminal Font** でも編集できます。Google Fonts のダウンロードやシステムフォントの権限は不要です。
 
 Modal、Daytona、Vercel Sandbox、Sprites などのクラウドサンドボックスでは、`container_persistent: true` を指定すると、Hermes はサンドボックスの再作成をまたいでファイルシステムの状態を保持しようとします。ただし、同じ稼働中のサンドボックス、PID 空間、またはバックグラウンドプロセスが後で実行され続けていることを保証するものではありません。
 
@@ -347,27 +383,134 @@ terminal:
 
 デフォルトでは、ローカルのツールサブプロセスはあなたの実際の OS ユーザーの `HOME` を保持します。これにより、
 `git`、`ssh`、`gh`、`az`、`npm`、Claude Code、Codex などの外部 CLI は、通常のシェルですでに使っている
-認証情報や設定を見つけられます。Hermes の状態は引き続き `HERMES_HOME` によってプロファイル単位に
-分けられます。プロファイルが設定、メモリ、セッション、スキルを選択する手段は `HOME` ではありません。
+認証情報や設定を見つけられます。Hermes の状態は引き続き `HERMES_HOME` によってエージェント単位に
+分けられます。エージェントが設定、メモリ、セッション、スキルを選択する手段は `HOME` ではありません。
 
 Hermes は、システム全体の `HOME`、シェルの起動ファイル、オペレーティングシステムのアカウントのホームを
 変更**しません**。この設定は、Hermes が `terminal`、バックグラウンドのターミナルプロセス、`execute_code`、
 ACP ヘルパープロセスなどのツールを通じて起動するサブプロセスに渡される環境のみを制御します。
+
+#### エージェントのコマンドは Hermes に CPU を譲る [#agent-commands-yield-the-cpu-to-hermes]
+
+Linux と macOS では、エージェントがこのマシン上で実行するコマンド（`terminal`、バックグラウンド
+コマンド、`execute_code`、ファイル検索、cron スクリプト）は `nice -n 10` で起動します。ビルドやテストが
+すべてのコアを使い続けているときは、チャットに応答するゲートウェイが先にスケジュールされます。
+これは割り当ての優先度を下げるものであり、上限ではありません: コマンドは引き続き、空いているコアをすべて使用します。
+
+- マシンが飽和している間は、あなたが通常の優先度で実行している他のプログラムも、エージェントのコマンドより
+  優先されます。
+- コマンドが自身の優先度を再び上げることはできません。そのため、Hermes のサーバー自体を実行する `terminal`
+  コマンド（`hermes gateway`、`update`、`serve`、`dashboard`、`proxy`、`worker dashboard` のような
+  プロファイルエイリアス、または `python -m gateway.run`）は、通常の優先度で起動します。
+- systemd または launchd のサービスとしてインストールされたゲートウェイは、コマンドではなくサービスマネージャーによって
+  起動されるため、低い優先度を引き継ぎません。
+- サービスがない場合、cron スクリプト、`execute_code` のセル、またはシェルスクリプト（`bash start.sh`）の
+  内部から起動または再起動されたゲートウェイは、次に別の方法で起動されるまで低い優先度のままになります。
+  サービスをインストールする（`hermes gateway install`）か、自分のシェルからゲートウェイを再起動してください。
+- コンテナとリモートバックエンドは影響を受けません。Windows も同様です。
+
+#### フォアグラウンドコマンドの分離（systemd ゲートウェイ） [#foreground-command-isolation-systemd-gateways]
+
+Linux でゲートウェイが systemd サービスとして実行され、ゲートウェイのユーザーにユーザー systemd セッションがある場合、
+各**フォアグラウンド** `terminal` コマンドは、それぞれ独自の一時的なユーザースコープ
+（`systemd-run --user --scope --unit hermes-fg-<gateway-pid>-<suffix>`）で起動されます。
+そのため、コマンド内で OOM、メモリ上限の超過、または `systemd-oomd` による cgroup の強制終了が発生しても、
+停止するのはゲートウェイではなくコマンド自身の cgroup であり、メッセージングのコントロールプレーンは
+サービスを提供し続けます。これは [cron ワーカー](features/cron.md#restart-safe-workers-under-systemd)と
+[Kanban ワーカー](features/kanban.md#workers-and-systemd-cgroups)がすでに受けているのと同じ分離であり、
+`terminal(background=true)` が使用するのと同じ仕組みです。
+
+知っておくべき影響が 2 つあります。
+
+- **フォアグラウンドコマンドは、ゲートウェイのユニットのメモリ上限に計上されなくなります。**
+  `agent.agent_cache.memory_high_mb: auto` の場合、予算はユニット自身の cgroup の計上量から導出されますが、
+  そこにこれらのコマンドは含まれなくなります（[ゲートウェイのエージェントキャッシュ](#gateway-agent-cache)）— 重いビルドが
+  ゲートウェイのメモリ圧迫として数えられることはなくなり、ゲートウェイ自身の `MemoryMax` もコマンドには
+  適用されなくなります。
+- **スコープにはユーザーセッションが必要です。** ユーザーセッションのないホスト（コンテナ、最小構成の LXC、linger のない
+  サービスユーザー）では従来の動作のままです: コマンドはラップされずにゲートウェイの cgroup で実行され、
+  障害範囲の分離が低下していることが見過ごされないよう、ゲートウェイはプロセスごとに 1 回警告をログに記録します。
+  対処方法は cron の場合と同じです: `sudo loginctl enable-linger <gateway-user>` を実行し
+  （システムレベルのインストールでは、加えてユニットに `XDG_RUNTIME_DIR` / `DBUS_SESSION_BUS_ADDRESS` を設定し）、
+  ゲートウェイを再起動してください。
+
+スコープ名にはゲートウェイの PID が含まれます。正常終了時、ゲートウェイは自身のスコープを停止します。
+SIGKILL された場合（OOM の犠牲、`TimeoutStopSec` によるエスカレーション、クラッシュ）は、
+`ExecStopPost` のリーパー（`gateway/cgroup_cleanup.py`）が、ロード済みの `hermes-fg-*` スコープを列挙し、
+PID がもう生存していないものをそれぞれ停止します。そのため、稼働中のゲートウェイのコマンドが対象になることはなく、
+クラッシュ後に PID ファイルが残っている必要もありません。これは保証ではなく、ベストエフォートの最終手段と考えてください:
+systemd マネージャーに到達できない場合やユニットの名前を特定できない場合、停止はまったく行われません。また、リーパーは停止を
+キューに入れるだけで、完了を待ちません。
+
+#### コマンドとワーカーのメモリ上限 [#memory-limits-for-commands-and-workers]
+
+バックグラウンドコマンド、cron ワーカー、Kanban ワーカーは、それぞれ、マシンの RAM から 2 GiB または 10% の
+いずれか大きいほうの予約分を引いた量まで使用できます。4 GiB 未満のホストでは、上限は RAM の半分です。
+これは 8 GiB のホストで約 6 GiB、16 GiB で 14 GiB、128 GiB で 115 GiB になります。ゲートウェイ自体、
+またはそれを囲むスライスやコンテナに、より低い cgroup v2 の `MemoryMax` がある場合は、その低いほうの上限が
+適用されます。フォアグラウンドコマンドには独自の上限はありません。
+
+上限はワーカー単位なので、複数のワーカーが同時に動くとマシンのメモリを使い切る可能性は残ります。その場合に備えて、
+独自のスコープで起動されたすべてのコマンドとワーカーには、カーネルが最初に終了すべきものとしての印が付けられ
+（`oom_score_adj` 1000。util-linux の `choom` で設定）、ゲートウェイは動き続けます。
+`choom` がない場合や拒否された場合、コマンドは通常どおり実行され、ゲートウェイは警告を 1 回ログに記録します。
+`tmux`、開発サーバー、ブラウザなど、コマンドが実行したまま残すプログラムには、その印が付いたままになります。
+そのいずれかで印を解除するには、`choom -n 200 -p <pid>` を実行します。
+
+バックグラウンドワーカーの割り当てを減らすには、`.env` ファイルで `TERMINAL_LOCAL_MEMORY_MAX_MB`（MiB 単位の整数、
+64 以上）を設定します。これは上限を下げることだけができ、上げることはできません。
+
+#### ゲートウェイが起動元のシェルから保持する変数 [#gateway-starting-shell]
+
+ゲートウェイが実行されておらず、サービスもインストールされていない場合、最初の `hermes chat` または
+`hermes --tui` がバックグラウンドでゲートウェイを起動します。そのゲートウェイは、起動元のシェルの環境の大部分を
+停止するまで保持し、メッセージング、cron、Desktop のセッションを含む**以降のすべてのセッション**のローカルコマンドは、
+その環境を起点とします。最初のシェルで `DEPLOY_TARGET=staging` がエクスポートされていた場合、別のシェルから開いた
+チャットでも、そのシェルが別の値を設定していたり何も設定していなかったりしても、`staging` が見えます。
+
+| 起動元のシェルの変数 | 以降のセッションの `terminal` コマンドからデフォルトで見えるもの |
+|---|---|
+| `PATH`、`VIRTUAL_ENV`、`GOPATH`、`GOROOT`、`CARGO_HOME`、`RUSTUP_HOME`、`JAVA_HOME`、`CONDA_*`、`NODE_*`、`NVM_*`、`PYENV_*` | 同じマシン上の CLI または TUI セッションは、自身のシェルの値を使用します。その他のセッションはゲートウェイの値を使用します。アクティベートされた virtualenv は `PATH` を通じて `terminal` に届きます。`VIRTUAL_ENV` と `CONDA_PREFIX` はそこでは設定されません。 |
+| プロバイダーのキー、ボットトークン、および Hermes が名前で認識しているその他の認証情報 | 削除されます（例外は[環境変数のパススルー](security.md#environment-variable-passthrough)を参照）。ゲートウェイ自体は引き続き使用できます。 |
+| `HERMES_YOLO_MODE` など、1 回の起動のための設定 | 保持されません。 |
+| `HTTPS_PROXY`、`SSH_AUTH_SOCK`、独自の `MYAPP_DB_PASSWORD` など、その他のほとんど | 起動元のシェルの値。`GIT_DIR` や `PYTHONHOME` など、コマンドを誤った方向に導くいくつかの変数は削除されます。 |
+
+Hermes はあなた独自のシークレットの名前を知らないため、起動元のシェルでエクスポートされたシークレットは、
+それらすべてのセッションの `terminal` コマンドから読み取れます。セッションから見えるものを制御するには:
+
+- **各シェル自身の値を使う:** `terminal.client_env_passthrough` に名前を列挙します。すると、同じマシン上の新しい CLI と
+  TUI のセッションは、開始したシェルからその値を取得します。そのシェルもエージェントの `.env` も設定していない場合は
+  未設定になります。認証情報のように見える名前（`KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`AUTH` などを含むもの）と
+  `HERMES_*` の名前は、このリストでは無視されます。
+- **エージェントに 1 つの固定値を使う:** そのエージェントの `.env`（デフォルトエージェントでは `~/.hermes/.env`）に
+  設定します。これは起動元のシェルより優先されます。設定後、ゲートウェイを再起動してください。
+- **起動元のシェルに依存しない:** systemd を使う Linux または macOS では、`hermes gateway install` でサービスを
+  インストールして起動します。サービスは、インストール時に記録される `PATH` などの検索パスを除き、ターミナルの環境を
+  コピーしません。コマンドは引き続き、あなたの[ログインシェルのプロファイル](#persistent-shell)を読み込みます。
+- **保持されたものを破棄する:** 作業が実行されていないときに `hermes gateway stop` を実行し、それらの変数がない
+  シェルから Hermes を起動します。この方法で起動したゲートウェイは、クライアントも作業もない状態が（デフォルトで）
+  10 分続くと、自動的に停止します。有効なメッセージングプラットフォームやスケジュール済みの cron ジョブがある場合は、
+  実行し続けます。
+
+```yaml
+terminal:
+  client_env_passthrough: ["DEPLOY_TARGET"]
+```
 
 #### `terminal.home_mode`
 
 | モード | ホストへのインストール | コンテナ | トレードオフ |
 |---|---|---|---|
 | `auto` | 実際の OS ユーザーの `HOME` を保持 | `{HERMES_HOME}/home` を使用 | 推奨のデフォルト。ホストの CLI は引き続き機能し、コンテナの状態は永続化されます。 |
-| `real` | 実際の OS ユーザーの `HOME` を強制 | 見える場合は実際の OS ユーザーの `HOME` を強制 | 親プロセスが誤って `HOME` をプロファイルのホームに向けた状態で起動した場合に便利です。 |
-| `profile` | 存在する場合は `{HERMES_HOME}/home` を使用 | 存在する場合は `{HERMES_HOME}/home` を使用 | プロファイルごとの CLI 設定を厳密に分離しますが、通常の `~/.ssh`、`~/.gitconfig`、`~/.azure`、`~/.config/gh`、Claude/Codex の認証、npm の状態などは、プロファイルのホーム内で初期化するかリンクしない限り見えません。 |
+| `real` | 実際の OS ユーザーの `HOME` を強制 | 見える場合は実際の OS ユーザーの `HOME` を強制 | 親プロセスが誤って `HOME` をエージェントのホームに向けた状態で起動した場合に便利です。 |
+| `profile` | 存在する場合は `{HERMES_HOME}/home` を使用 | 存在する場合は `{HERMES_HOME}/home` を使用 | エージェントごとの CLI 設定を厳密に分離しますが、通常の `~/.ssh`、`~/.gitconfig`、`~/.azure`、`~/.config/gh`、Claude/Codex の認証、npm の状態などは、エージェントのホーム内で初期化するかリンクしない限り見えません。 |
 
-デフォルトの欠点は、ホスト上のプロファイルが `~` 配下の同じ通常のユーザーレベルの CLI 認証情報/設定を
+デフォルトの欠点は、ホスト上のエージェントが `~` 配下の同じ通常のユーザーレベルの CLI 認証情報/設定を
 共有することです。別の git ID、SSH キー、GitHub CLI のログイン、npm 設定、クラウド CLI のログインを
-持つプロファイルが必要な場合は、`home_mode: profile` を使用し、そのプロファイルのホーム内でそれらの
+持つエージェントが必要な場合は、`home_mode: profile` を使用し、そのエージェントのホーム内でそれらの
 ツールを意図的に初期化してください。
 
-意図的にプロファイルごとのツール設定を厳密に分離したい場合は、次のように設定します。
+意図的にエージェントごとのツール設定を厳密に分離したい場合は、次のように設定します。
 
 ```yaml
 terminal:
@@ -379,7 +522,7 @@ terminal:
 コンテナバックエンドは、`auto` モードでも `{HERMES_HOME}/home` を使い続けます。このディレクトリは
 永続的な Hermes データボリューム上にあるためです。
 
-プロファイルの状態と実際のユーザーホームを区別する必要があるスクリプトは、Hermes のデータには
+エージェントの状態と実際のユーザーホームを区別する必要があるスクリプトは、Hermes のデータには
 `HERMES_HOME` を、アカウントのホームには `HERMES_REAL_HOME` を使うことを推奨します。
 
 ```python
@@ -398,15 +541,16 @@ real_home = Path(os.environ.get("HERMES_REAL_HOME", os.environ["HOME"]))
 
 セキュリティハードニング（すべてのケーパビリティを削除、特権昇格なし、PID 制限）を施した Docker コンテナ内でコマンドを実行します。
 
-**Hermes プロセス間で共有される永続コンテナ。** `container_persistent: true` かつ `docker_mount_cwd_to_workspace: false`（デフォルト）の場合、同じプロファイル内のセッションはそのプロファイル本来のサンドボックスを共有します。このモードでは、Desktop で作業ディレクトリを選択しても別のワークスペースサンドボックスは作成されないため、CLI と Desktop は同じファイルにアクセスし続けます。ホストのワークスペースのマウントを有効にすると、永続コンテナは代わりにプロファイルと選択したワークスペースの組み合わせで識別されます: 同じワークスペースのセッションはコンテナを共有し、異なるワークスペースは分離されたままです。`delegate_task` のサブエージェントは親のコンテナを使用します。
+**Hermes プロセス間で共有される永続コンテナ。** `container_persistent: true` かつ `docker_mount_cwd_to_workspace: false`（デフォルト）の場合、同じエージェント内のセッションはそのエージェント本来のサンドボックスを共有します。このモードでは、Desktop で作業ディレクトリを選択しても別のワークスペースサンドボックスは作成されないため、CLI と Desktop は同じファイルにアクセスし続けます。ホストのワークスペースのマウントを有効にすると、永続コンテナは代わりにエージェントと選択したワークスペースの組み合わせで識別されます: 同じワークスペースのセッションはコンテナを共有し、異なるワークスペースは分離されたままです。`delegate_task` のサブエージェントは親のコンテナを使用します。
 
-以前のビルドでは、マウントがオフでも Desktop のフォルダごとに独自のサンドボックスが与えられていました。それらのディレクトリ（`TERMINAL_SANDBOX_DIR/docker` 配下の `*_ws_*`。デフォルトはプロファイルの Hermes ホームの `sandboxes/docker`）は保持されますが、ターミナルやファイルパネルではもう使われません: まだ必要なものは、プロファイルのサンドボックスの `workspace` または `home` にコピーしてください。
+以前のビルドでは、マウントがオフでも Desktop のフォルダごとに独自のサンドボックスが与えられていました。それらのディレクトリ（`TERMINAL_SANDBOX_DIR/docker` 配下の `*_ws_*`。デフォルトはエージェントの Hermes ホームの `sandboxes/docker`）は保持されますが、ターミナルやファイルパネルではもう使われません: まだ必要なものは、エージェントのサンドボックスの `workspace` または `home` にコピーしてください。
 
-名前付きプロファイルでは、そのゲートウェイのチャット、Desktop セッション、cron ジョブ、Kanban ワーカーはすべて、プロファイルの 1 つのサンドボックス（`TERMINAL_SANDBOX_DIR/docker` 配下の `profile_<name>-*`）を使用します。以前のビルドでは、そのプロファイルとして起動したゲートウェイ（`hermes -p <name> gateway`）とその cron および Kanban の作業を、プロファイルのホーム配下の別の `default` サンドボックスに保持していました。そのディレクトリは保持されますが、もう使われません: まだ必要なものは同じ方法でコピーしてください。
+名前付きエージェントでは、そのゲートウェイのチャット、Desktop セッション、cron ジョブ、Kanban ワーカーはすべて、エージェントの 1 つのサンドボックス（`TERMINAL_SANDBOX_DIR/docker` 配下の `profile_<name>-*`）を使用します。以前のビルドでは、そのエージェントとして起動したゲートウェイ（`hermes -p <name> gateway`）とその cron および Kanban の作業を、エージェントのホーム配下の別の `default` サンドボックスに保持していました。そのディレクトリは保持されますが、もう使われません: まだ必要なものは同じ方法でコピーしてください。
 
 ターミナル、ファイル、`execute_code` の呼び出しは、選択されたコンテナ内で `docker exec` を使用します。インストールしたパッケージ、`/workspace` 内のファイル、**バックグラウンドプロセス**は、そのコンテナを使用する呼び出しや Hermes プロセスの間で引き継がれます。TUI セッションを閉じる、`/quit` を実行する、新しい `hermes` を起動する、といった操作自体でコンテナが削除されることはありません。次のプロセスはラベルを通じてそれを再利用できます。正確なティアダウンのルールは、後述の **コンテナのライフサイクル** を参照してください。
 
 **セッションごとの分離モード（`container_persistent: false`）。** Docker バックエンドで `container_persistent: false` を設定すると、**セッションごと**に 1 つのコンテナを使うモードに切り替わります: すべてのチャット（デスクトップアプリのセッション、ゲートウェイの会話、TUI セッション）は独自の新しいサンドボックスを取得します。これは最初のターミナル/ファイル呼び出しで作成され、セッションが閉じられるか `lifetime_seconds` を超えてアイドル状態になると削除されます。セッション間では何も引き継がれません — ファイルシステムの状態も、マウントも、バックグラウンドプロセスもです。`docker_mount_cwd_to_workspace: true` の場合、`/workspace` にマウントされるのは**そのセッションに紐付いた**ワークスペースだけです。ディレクトリが紐付いていない新しいセッションは、前のセッションのマウントを引き継ぐのではなく空のワークスペースを取得します。`delegate_task` のサブエージェントは引き続き親セッションのコンテナを共有します。サンドボックスを会話間のセキュリティ境界にしたい場合はこのモードを使用し、上述の長寿命の共有コンテナが必要な場合はデフォルトの `true` のままにしてください。
+Hermes は、アップロードされたファイルをセッションごとの Docker コンテナに自動的にマウントしません。
 
 ```yaml
 terminal:
@@ -464,10 +608,10 @@ Hermes が管理するコンテナにはラベルが付いており、後続の�
 
 - `hermes-agent=1` — Hermes 管理であることを示す
 - `hermes-task-id=<sanitized task_id>` — タスクごとの再利用プローブのキー
-- `hermes-profile=<sanitized profile name>` — デフォルトでは、再利用と回収をアクティブな Hermes プロファイルに限定する。`docker_shared_container_key` が設定されている場合は、代わりにそのサニタイズ済みの値が使われる
+- `hermes-profile=<sanitized profile name>` — デフォルトでは、再利用と回収をアクティブな Hermes エージェントに限定する。`docker_shared_container_key` が設定されている場合は、代わりにそのサニタイズ済みの値が使われる
 - `hermes-environment=<digest>` — 明示的な共有キーのないコンテナについて、再利用を要求されたイメージ、マウント引数、アクティブな `HERMES_HOME` に限定する。ホストのパスとボリュームのソースは、このラベルで露出されるのではなくハッシュ化される。プロセスごとの一時ディレクトリを元にしたマウント（シンボリックリンクに安全なスキルのコピー）は、ランダムなホスト一時ディレクトリではなく安定したコンテナパスでハッシュ化されるため、再利用を妨げない
 
-起動時、Hermes は `docker ps --filter label=hermes-task-id=<id> --filter label=hermes-profile=<identity>` を実行し、見つかった場合は**既存のコンテナにアタッチ**します。identity は、`docker_shared_container_key` によって信頼済みプロファイルを明示的に共通の値にオプトインしていない限り、アクティブなプロファイルです。コンテナが `exited` の場合（例: Docker デーモンの再起動後）は、`docker start` されて再利用されます — ファイルシステムの状態とインストール済みのパッケージは残りますが、コンテナ内のバックグラウンドプロセスは残りません。
+起動時、Hermes は `docker ps --filter label=hermes-task-id=<id> --filter label=hermes-profile=<identity>` を実行し、見つかった場合は**既存のコンテナにアタッチ**します。identity は、`docker_shared_container_key` によって信頼済みエージェントを明示的に共通の値にオプトインしていない限り、アクティブなエージェントです。コンテナが `exited` の場合（例: Docker デーモンの再起動後）は、`docker start` されて再利用されます — ファイルシステムの状態とインストール済みのパッケージは残りますが、コンテナ内のバックグラウンドプロセスは残りません。
 
 明示的な共有キーがない場合、再利用プローブは一致する `hermes-environment` ラベルも要求します。イメージ、マウント引数、`HERMES_HOME` を変更すると、別の設定を暗黙のうちに使うのではなく、新しいコンテナが起動します。このラベルが導入される前に作成されたコンテナは一致しないため、アップグレード後の最初のセッションでは新しいコンテナが起動します。既存の実行中のコンテナは削除されません。
 
@@ -479,14 +623,14 @@ Hermes プロセスが終了したとき — `/quit`、TUI セッションのク
 |---|---|
 | `docker_persist_across_processes: false` | 明示的なプロセスごとの分離。すべての `cleanup()` が `stop` + `rm -f` を行います。issue #20561 以前の動作と一致します。 |
 | アイドルリーパー（`lifetime_seconds`、デフォルト 300 秒） | 環境が `persist_across_processes=false` の場合のみ。永続モードの環境では何もせず、コンテナはアイドルスイープを生き延びます。 |
-| 次回起動時のオーファンリーパー | `2 × lifetime_seconds`（デフォルト 600 秒 = 10 分）より古い、hermes ラベル付きの **Exited** コンテナを、現在のプロファイルに限定して掃除します。**実行中のコンテナには決して触れません** — 兄弟プロセスの安全のためです。無効にするには `docker_orphan_reaper: false` を設定します。 |
+| 次回起動時のオーファンリーパー | `2 × lifetime_seconds`（デフォルト 600 秒 = 10 分）より古い、hermes ラベル付きの **Exited** コンテナを、現在のエージェントに限定して掃除します。**実行中のコンテナには決して触れません** — 兄弟プロセスの安全のためです。無効にするには `docker_orphan_reaper: false` を設定します。 |
 | ユーザーによる直接の操作 | `docker rm -f`、`docker system prune`、Docker Desktop の再起動。`--restart=always` は設定していないため、ホストを再起動するとコンテナは `Exited` のままになります（その CoW レイヤーは残り、次回起動時に再利用されますが、バックグラウンドプロセスは失われます）。 |
 
 知っておく価値のあるエッジケース:
 
 - **コンテナ内の PID 1 の OOM キル**によって、コンテナは `Exited` に遷移します。次の再利用時に `docker start` されます。ファイルシステムの状態は残りますが、バックグラウンドプロセスは残りません。
-- **プロファイルの切り替え**によって、コンテナは互いに分離されます — `hermes-profile=work` とラベル付けされたコンテナは、`hermes-profile=research` で実行されている Hermes プロセスからは見えません。オーファンリーパーもプロファイル単位であるため、他のプロファイルのコンテナが誤って回収されることはありませんが、元のプロファイルで Hermes を再び起動するまで自動的にクリーンアップされることもありません。
-- **明示的なプロファイル間の共有** — 1 つの信頼されたワークスペースで意図的に協働するプロファイルには、`terminal:` の下に同じ空でない `docker_shared_container_key` を設定します。これはコンテナの identity ラベルだけを置き換えます。タスク、送信、ネットワークの互換性チェックは引き続き適用されます。キーのないプロファイルは分離されたままです。identity ラベルはキーから短いダイジェストのサフィックス付きで導出されるため、似た見た目のキー（`team/workspace` と `team_workspace`）が 1 つのコンテナに衝突することはありません。**重要: 共有コンテナは、最初にそれを起動したプロファイルによって 1 回だけ作成されます** — そのプロファイルの `docker_image`、ボリューム、shm サイズ、その他の変更不可能な Docker 設定が採用され、後続のプロファイルはそのままアタッチします。それらの設定ファイルで異なる設定は、コンテナが削除されて再作成されるまで無視されます。キーを共有するプロファイルは、イメージとマウントについて合意しておくべきです。
+- **エージェントの切り替え**によって、コンテナは互いに分離されます — `hermes-profile=work` とラベル付けされたコンテナは、`hermes-profile=research` で実行されている Hermes プロセスからは見えません。オーファンリーパーもエージェント単位であるため、他のエージェントのコンテナが誤って回収されることはありませんが、元のエージェントで Hermes を再び起動するまで自動的にクリーンアップされることもありません。
+- **明示的なエージェント間の共有** — 1 つの信頼されたワークスペースで意図的に協働するエージェントには、`terminal:` の下に同じ空でない `docker_shared_container_key` を設定します。これはコンテナの identity ラベルだけを置き換えます。タスク、送信、ネットワークの互換性チェックは引き続き適用されます。キーのないエージェントは分離されたままです。identity ラベルはキーから短いダイジェストのサフィックス付きで導出されるため、似た見た目のキー（`team/workspace` と `team_workspace`）が 1 つのコンテナに衝突することはありません。**重要: 共有コンテナは、最初にそれを起動したエージェントによって 1 回だけ作成されます** — そのエージェントの `docker_image`、ボリューム、shm サイズ、その他の変更不可能な Docker 設定が採用され、後続のエージェントはそのままアタッチします。それらの設定ファイルで異なる設定は、コンテナが削除されて再作成されるまで無視されます。キーを共有するエージェントは、イメージとマウントについて合意しておくべきです。
 
 `delegate_task(tasks=[...])` で生成された並列サブエージェントは、この 1 つのコンテナを共有します — 同時に行われる `cd`、環境変数の変更、同じパスへの書き込みは衝突します。サブエージェントが分離されたサンドボックスを必要とする場合は、`register_task_env_overrides()` を介してタスクごとのイメージオーバーライドを登録する必要があります。RL やベンチマーク環境（TerminalBench2、HermesSweEnv など）は、タスクごとの Docker イメージに対してこれを自動的に行います。
 
@@ -514,7 +658,7 @@ Hermes プロセスが終了したとき — `/quit`、TUI セッションのク
 | `TERMINAL_DOCKER_SNAP_COMPAT` | `docker_snap_compat` | `true` / `false` — デフォルト `false` |
 | `TERMINAL_DOCKER_NETWORK` | `docker_network` | `true` / `false` — デフォルト `true`。`false` = `--network=none` |
 | `TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES` | `docker_persist_across_processes` | `true` / `false` — デフォルト `true` |
-| `TERMINAL_DOCKER_SHARED_CONTAINER_KEY` | `docker_shared_container_key` | 信頼済みプロファイル向けの明示的な共有 identity。デフォルトは空 |
+| `TERMINAL_DOCKER_SHARED_CONTAINER_KEY` | `docker_shared_container_key` | 信頼済みエージェント向けの明示的な共有 identity。デフォルトは空 |
 | `TERMINAL_DOCKER_ORPHAN_REAPER` | `docker_orphan_reaper` | `true` / `false` — デフォルト `true` |
 | `TERMINAL_CONTAINER_CPU` | `container_cpu` | CPU コア数 |
 | `TERMINAL_CONTAINER_MEMORY` | `container_memory` | MB |
@@ -522,7 +666,7 @@ Hermes プロセスが終了したとき — `/quit`、TUI セッションのク
 | `TERMINAL_CONTAINER_PERSISTENT` | `container_persistent` | `true` / `false` — bind マウントのワークスペースディレクトリを制御。`docker_persist_across_processes` とは別物 |
 | `TERMINAL_LIFETIME_SECONDS` | `lifetime_seconds` | アイドルリーパーの時間枠 |
 | `TERMINAL_TEMP_DIR` | `temp_dir` | セッションの一時ルート（local バックエンド） |
-| `TERMINAL_TIMEOUT` | `timeout` | コマンドごとのタイムアウト |
+| `TERMINAL_TIMEOUT` | `timeout` | コマンドごとのタイムアウト。フォアグラウンドコマンド（フォアグラウンドの上限 600 秒まで）と `process_manage` の待機は、ツール全般の期限（`timeouts.tools.sequential_call`、420 秒）を超える場合でもこの時間枠まで実行されるため、ツール自身のタイムアウトが発火し、部分的な出力を返します |
 | `HERMES_DOCKER_BINARY` | _なし_ | 特定の docker/podman バイナリのパスを強制 |
 
 ### SSH バックエンド [#ssh-backend]
@@ -542,17 +686,19 @@ TERMINAL_SSH_HOST=my-server.example.com
 TERMINAL_SSH_USER=ubuntu
 ```
 
-**オプション:**
-
-| 変数 | デフォルト | 説明 |
+| オプションの変数 | デフォルト | 説明 |
 |----------|---------|-------------|
 | `TERMINAL_SSH_PORT` | `22` | SSH ポート |
 | `TERMINAL_SSH_KEY` | （システムのデフォルト） | SSH 秘密鍵へのパス |
 | `TERMINAL_SSH_PERSISTENT` | `terminal.persistent_shell` に従う（`true`） | エクスポートされた環境変数をコマンド間で引き継ぐ |
 
+**ファイル同期:** デフォルト（`terminal.ssh_sync_files: true`）では、Hermes はスキルなどのファイルを SSH ホストにアップロードし、クリーンアップ時に変更を書き戻します。両方向の自動転送を止めるには、`config.yaml` で `terminal.ssh_sync_files: false` を設定します。
+
 **仕組み:** 初期化時に `BatchMode=yes` と `StrictHostKeyChecking=accept-new` で接続し、リモートのログインシェルの環境を一度だけスナップショットファイルに取り込みます。各コマンドは、そのスナップショットを source し、追跡している作業ディレクトリに `cd` してからコマンドを実行する、新しい `bash -c` として実行されます。
 
-**スキル / 設定の環境変数パススルー:** スキルが `required_environment_variables` で宣言した変数や、`terminal.env_passthrough` に列挙した変数は、OpenSSH の `SendEnv` で転送されます — 名前は `ssh` のコマンドラインに載り、値はクライアントの環境で運ばれ、リモートコマンドのテキストに含まれることはありません。リモートの `sshd` がそれらを受け入れる必要があります。サーバーの `/etc/ssh/sshd_config` に次を追加して sshd をリロードしてください。
+**遅いホストと踏み台ホスト:** `TERMINAL_SSH_HOST` には `~/.ssh/config` のエイリアスを指定できます。Hermes はホストへの接続を 10 秒待ちます（`hermes doctor` と `hermes setup terminal` の接続テストでは 5 秒）。遅い踏み台ホストの背後にある場合など、より長い時間が必要なときは、SSH 設定でそのホストの `ConnectTimeout` を設定してください。
+
+**スキル / 設定の環境変数パススルー:** ファイル同期とは独立して Hermes の環境変数の転送を無効にするには、`config.yaml` で `terminal.ssh_passthrough_env: false` を設定します。デフォルト（`true`）では、スキルが `required_environment_variables` で宣言した変数や、`terminal.env_passthrough` に列挙した変数は、OpenSSH の `SendEnv` で転送されます — 名前は `ssh` のコマンドラインに載り、値はクライアントの環境で運ばれ、リモートコマンドのテキストに含まれることはありません。リモートの `sshd` がそれらを受け入れる必要があります。サーバーの `/etc/ssh/sshd_config` に次を追加して sshd をリロードしてください。
 
 ```
 AcceptEnv NEXTCLOUD_URL NEXTCLOUD_*      # or the names your skills need
@@ -573,7 +719,7 @@ terminal:
   container_persistent: true       # Snapshot/restore filesystem
 ```
 
-**必須:** `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` 環境変数、または `~/.modal.toml` 設定ファイルのいずれか。
+**必須:** `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` 環境変数、または `~/.modal.toml` 設定ファイルのいずれか。これらは Modal に直接接続する場合のもので、Nous 管理のツールゲートウェイではどちらも不要です。`~/.modal.toml` のログインは、単一エージェントの Hermes でのみ使用されます: 多重化されたゲートウェイでは、ルーティングされたエージェントが Modal に直接接続するには、そのエージェント自身の `.env`（またはシークレットソース）に `MODAL_TOKEN_ID` と `MODAL_TOKEN_SECRET` の両方が必要で、ない場合は拒否されます。
 
 **永続化:** 有効にすると、クリーンアップ時にサンドボックスのファイルシステムがスナップショットされ、次のセッションで復元されます。スナップショットは `~/.hermes/modal_snapshots.json` で追跡され、削除するまで保持されます（Hermes は Modal SDK の 30 日のスナップショット有効期限をオプトアウトしています）。これはファイルシステムの状態を保持するもので、稼働中のプロセス、PID 空間、バックグラウンドジョブは保持しません。
 
@@ -598,7 +744,7 @@ terminal:
 
 **ディスク制限:** Daytona は最大 10 GiB を強制します。これを超えるリクエストは警告とともに上限に制限されます。
 
-### Vercel Sandbox バックエンド
+### Vercel Sandbox バックエンド [#vercel-sandbox-backend]
 
 [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox) のクラウド microVM 内でコマンドを実行します。Hermes は通常のターミナルおよびファイルツールのインターフェイスを使用します。Vercel 固有のモデル向けツールはありません。
 
@@ -633,6 +779,8 @@ VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
 
 OIDC トークンは短命であり、ドキュメント化されたデプロイ経路としては使用すべきではありません。
 
+**複数のプロファイル:** 1 つの Hermes プロセスが複数のプロファイルを提供する場合（マルチプロファイルゲートウェイ）、各プロファイルのサンドボックスはそのプロファイル自身の `VERCEL_TOKEN`、`VERCEL_PROJECT_ID`、`VERCEL_TEAM_ID` で実行されます。そのため、該当する各プロファイルは、3 つすべてを自身のシークレットスコープ（自身の `.env`、または設定されているシークレットソース）に設定する必要があります。これらのないプロファイルは Vercel サンドボックスを取得できません。別のプロファイルの認証情報にフォールバックすることはなく、`VERCEL_OIDC_TOKEN` は単一プロファイルの Hermes でのみ機能します。`hermes doctor` と `hermes status --full` は、そのプロファイルに対してゲートウェイのバックエンドがどう動作するかを報告します: ゲートウェイと同じ方法でプロファイル自身のシークレットスコープを読み取り（空の値は未設定とみなされます。デフォルトプロファイルでは、コマンドを実行した環境がゲートウェイ自身の環境の代わりになるため、ゲートウェイのサービス環境にのみ設定された認証情報は不足として表示されます）、ゲートウェイが提供していないプロファイル（`gateway.standalone: true`、停止中、またはプラグインによって別の場所で実行されているもの）はスキップし、デフォルトプロファイルの `config.yaml` を読み取れない場合は失敗ではなく警告を出します。
+
 **イメージ:** `terminal.vercel_image` は新しいサンドボックスのコンテナイメージを選択します: `vercel/sandbox/universal:latest`（デフォルト: Ubuntu、Node.js 24、Python 3.14）、`vercel/sandbox/node:26`、`vercel/sandbox/python:3.14` などの [Vercel マネージドイメージ](https://vercel.com/docs/sandbox/concepts/images)、またはプロジェクトの Vercel Container Registry のリポジトリ（名前だけの場合は `latest` に解決され、タグやダイジェストで固定できます）です。以前の `terminal.vercel_runtime` のプリセット（`node24`、`node22`、`python3.13`）は [Vercel によって非推奨になっています](https://vercel.com/docs/sandbox/concepts/runtimes)。固定されたランタイムは引き続き機能し、イメージをオーバーライドしますが、両者を組み合わせることはできません。スナップショットからの復元は独自のファイルシステムを持つため、どちらも送信しません。
 
 **永続化:** `container_persistent: true` のとき、Hermes はクリーンアップ中にサンドボックスのファイルシステムをスナップショットし、同じタスクの後続のサンドボックスをそのスナップショットから復元します。スナップショットの内容には、サンドボックスにコピーされた Hermes 同期の認証情報、スキル、キャッシュファイルが含まれることがあります。これはファイルシステムの状態のみを保持するもので、稼働中のサンドボックスのアイデンティティ、PID 空間、シェルの状態、実行中のバックグラウンドプロセスは保持しません。
@@ -641,9 +789,11 @@ OIDC トークンは短命であり、ドキュメント化されたデプロイ
 
 **ディスクサイズ設定:** 現時点で Vercel Sandbox は Hermes の `container_disk` リソースつまみをサポートしていません。`container_disk` は未設定のままにするか、共有のデフォルト `51200` のままにしてください。デフォルト以外の値は、暗黙のうちに無視されるのではなく、診断とバックエンド作成で失敗します。
 
+**CPU とメモリ:** Vercel はメモリを vCPU あたり 2048 MB に固定しているため、`container_cpu` がサンドボックスのサイズを決めます。値は Vercel が提供する数（1 または偶数、最大 32）に切り下げられ、最小は 1 です。`container_memory` が適用されるのは、`container_cpu` が `0` の場合のみです。
+
 ### Singularity/Apptainer バックエンド [#singularityapptainer-backend]
 
-[Singularity/Apptainer](https://apptainer.org) コンテナ内でコマンドを実行します。Docker が利用できない HPC クラスタや共有マシン向けに設計されています。これは公式の [`singularity` プラグイン](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)です（以前はコアに組み込まれていました。すでにこれを使っているプロファイルには `hermes update` がインストールします）。
+[Singularity/Apptainer](https://apptainer.org) コンテナ内でコマンドを実行します。Docker が利用できない HPC クラスタや共有マシン向けに設計されています。これは公式の [`singularity` プラグイン](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)です（以前はコアに組み込まれていました。すでにこれを使っているエージェントには `hermes update` がインストールします）。
 
 ```bash
 hermes plugins install singularity
@@ -685,12 +835,12 @@ terminal:
 
 **必須:** `~/.hermes/.env` の `SPRITES_TOKEN`。トークンは Fly.io ダッシュボードの組織の Sprites 設定で作成します。`sprite login` だけでは Hermes にトークンは渡されません。
 
-**永続化:** 永続的な Sprite はセッション後も稼働し続け、次回は名前で再開されます。名前はプロファイル単位です: デフォルトプロファイルでは `hermes-{task_id}`、名前付きプロファイルでは `hermes-{profile}-{task_id}-{digest}`（収まるように短縮）です。Sprite 自身のファイルシステムが正式なコピーであるため、ホストへは何も同期されません。`container_persistent: false` の場合、各実行は一意な名前の Sprite を取得し、クリーンアップ時に削除されます。
+**永続化:** 永続的な Sprite はセッション後も稼働し続け、次回は名前で再開されます。名前はエージェント単位です: デフォルトエージェントでは `hermes-{task_id}`、名前付きエージェントでは `hermes-{profile}-{task_id}-{digest}`（収まるように短縮）です。Sprite 自身のファイルシステムが正式なコピーであるため、ホストへは何も同期されません。`container_persistent: false` の場合、各実行は一意な名前の Sprite を取得し、クリーンアップ時に削除されます。
 
-**共有:** ゲートウェイと WebUI のセッションはそれぞれ独自の Sprite を取得し、`delegate_task` のサブエージェントは親のものを共有し、セッションのないフロー（CLI、cron）はプロファイルのデフォルトの Sprite を共有します。
+**共有:** ゲートウェイと WebUI のセッションはそれぞれ独自の Sprite を取得し、`delegate_task` のサブエージェントは親のものを共有し、セッションのないフロー（CLI、cron）はエージェントのデフォルトの Sprite を共有します。
 
 
-**オプション設定**は `plugins.entries.sprites.settings` の下にあります（Plugins ハブでも編集できます）: `name_prefix`（すべての Sprite 名の `hermes-` を置き換える）、`scope`（`session` または `instance`。プロファイルごとに 1 つの Sprite）、そして新しく作成される Sprite 向けの `image`、`max_cpus`、`max_ram_gb`、`max_disk_gb` です。無効な値があるとバックエンドは起動せず、`hermes doctor` がそれを示します。[プラグインの README](https://github.com/NousResearch/hermes-plugin-sprites#settings) を参照してください。
+**オプション設定**は `plugins.entries.sprites.settings` の下にあります（Plugins ハブでも編集できます）: `name_prefix`（すべての Sprite 名の `hermes-` を置き換える）、`scope`（`session` または `instance`。エージェントごとに 1 つの Sprite）、そして新しく作成される Sprite 向けの `image`、`max_cpus`、`max_ram_gb`、`max_disk_gb` です。無効な値があるとバックエンドは起動せず、`hermes doctor` がそれを示します。[プラグインの README](https://github.com/NousResearch/hermes-plugin-sprites#settings) を参照してください。
 
 ### ターミナルバックエンドのよくある問題
 
@@ -699,7 +849,7 @@ terminal:
 - **Local** — 特別な要件はありません。始める際の最も安全なデフォルトです。
 - **Docker** — `docker version` を実行して Docker が動作していることを確認してください。失敗する場合は、Docker を修正するか `hermes config set terminal.backend local` を実行してください。
 - **SSH** — `TERMINAL_SSH_HOST` と `TERMINAL_SSH_USER` の両方を設定する必要があります。いずれかが欠けている場合、Hermes は明確なエラーを記録します。
-- **Modal** — `MODAL_TOKEN_ID` 環境変数または `~/.modal.toml` が必要です。`hermes doctor` を実行して確認してください。
+- **Modal** — Modal への直接接続には、`MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`、または単一エージェントの Hermes では `~/.modal.toml` が必要です。多重化されたゲートウェイ上のルーティングされたエージェントでは、自身の `.env`（またはシークレットソース）に両方のトークンが必要です。マネージド Modal は、代わりに Nous のツールゲートウェイを使用します。`hermes doctor` を実行して確認してください。
 - **Daytona** — `DAYTONA_API_KEY` が必要です。Daytona SDK がサーバー URL の設定を処理します。
 - **Singularity** — `singularity` プラグイン（`hermes plugins install singularity`）と、`$PATH` 上の `apptainer` または `singularity` が必要です。HPC クラスタでは一般的です。
 - **Sprites** — `sprites` プラグインと `SPRITES_TOKEN` が必要です。`hermes doctor` がトークン、SDK、命名のチェック結果を表示します。
@@ -823,6 +973,8 @@ terminal:
 
 コンテナに稼働中のホストファイルで意図的に作業させたい場合にのみ、このオプトインを使用してください。
 
+マウントは書き込み可能なため、Hermes は、ホームディレクトリ、Hermes ホーム（アクティブなプロファイルのもの、Hermes の起動に使われたもの、すべてのプロファイルを保持するルート）、それらのいずれかを含むディレクトリ、および Hermes ホーム内のプロファイルの状態（`sessions/`、Kanban ボードのデータベース、`profiles/` 配下の別のプロファイルなど）のバインドを拒否します。シンボリックリンクは先に解決されます。Hermes がセッションを開始するいくつかの作業ツリーは、引き続きマウントできます: Kanban タスクのワークスペース、プロファイルの `workspace/`、Docker サンドボックスの `workspace` です。これらは場所によって信頼されるため、そこに置いたファイルも一緒にマウントされます。Hermes ホーム内の `hermes-agent` インストールのチェックアウト（デフォルトのインストール場所）も拒否されます: そうしないと、ホストが実行するコードをコンテナが書き換えられてしまうためです。サンドボックス内で Hermes 自体を開発する場合は、`docker_volumes` でマウントしてください。このフラグをオンにして `~` から起動すると、警告がログに記録され、コンテナは独自の `/workspace` を維持します。代わりにプロジェクトディレクトリでセッションを開始してください。`~/projects/my-app` のようなホーム内のディレクトリは、これまでどおりマウントされます。既存のコンテナを再利用する前には、そのマウントがチェックされます: 拒否対象のディレクトリをバインドしているコンテナや、マウントを読み取れないコンテナは再利用されず、そのまま残されます（コンテナキーを共有する別のセッションのものである可能性があるため）。Hermes は次の候補を試す（実行中のものが先、最大 5 つ）か、新しいコンテナを起動します。自身の要求とみなされるのは、このプロファイルが独立した `-v <source>:<destination>` のペアとして（`docker_volumes`、または `docker_extra_args` の `-v` で）要求したバインドのみです。同じバインドを `docker_extra_args` で別の書き方（`--volume`、`--volume=…`、`--mount`）にした場合は、他のバインドと同様に判定されるため、再利用時に受け入れさせたいバインドには `docker_volumes` を使用してください。スキップされたコンテナを手動で削除する（`docker rm -f <container>`）前に、どのプロファイルまたはセッションが作成したものか、またその中で何も実行されていないことを確認してください。
+
 `terminal.cwd` にあるホストのパス（たとえば Windows の `C:\Users\me\project` や、デスクトップ/TUI セッションのワークスペース）が、コンテナの作業ディレクトリになることはありません: それが `/workspace` にマウントされたディレクトリである場合、ファイルツールとターミナルコマンドは `/workspace` を使用します。そうでない場合、コンテナは独自の作業ディレクトリを維持します。それでもファイルツールが作業ディレクトリに入れない場合、エラーはシェルの生の `cd:` 行ではなく、アクティブなバックエンドに対して無効な `terminal.cwd` を示します。
 
 ### 永続シェル [#persistent-shell]
@@ -892,10 +1044,21 @@ hermes config set skills.config.myplugin.path ~/myplugin-data
 skills:
   auto_load:
     - my-workflow
-    - github-pr-workflow
+    - github
 ```
 
-システムプロンプトが最初に構築されるときにセッションごとに 1 回解決されます（そのためプロンプトはキャッシュが安定したまま保たれ、編集は次のセッションに適用されます）。存在しないスキルや無効なスキルは警告されてスキップされます。`--ignore-rules` / `HERMES_IGNORE_RULES=1` はこのリストを抑制します。プロファイル単位です。[CLI — 永続的な自動ロード](./cli.mdx#persistent-auto-load-via-config)を参照してください。
+システムプロンプトが最初に構築されるときにセッションごとに 1 回解決されます（そのためプロンプトはキャッシュが安定したまま保たれ、編集は次のセッションに適用されます）。存在しないスキルや無効なスキルは警告されてスキップされます。`--ignore-rules` / `HERMES_IGNORE_RULES=1` はこのリストを抑制します。エージェント単位です。[CLI — 永続的な自動ロード](./cli.mdx#persistent-auto-load-via-config)を参照してください。
+
+### スキルインデックスの説明の幅 [#skill-index-description-width]
+
+システムプロンプトには、すべてのスキルが `name: description` の形で一覧表示され、モデルはスキルを選ぶ際、主にこの説明を手がかりにします。デフォルトでは、各行に先頭の 60 文字が表示されます。スキルのトリガーとなる語句が 60 文字より後ろにある場合は、この値を引き上げてください。
+
+```yaml
+skills:
+  index_desc_limit: 200   # default: 60; accepted range 60–1024
+```
+
+行が長くなると、セッションごとにプロンプトのトークンを消費します（説明が 60 文字を超えるスキルごとに、追加の 4 文字あたり約 1 トークン）。`skill_manage`、`/learn`、キュレーターも同じ幅を使用するため、エージェントはその幅までの説明を書くことがあります。同梱のスキルは引き続き 60 文字の作成基準に従います。新しいセッションに適用され、エージェント単位です。
 
 ### エージェントが作成したスキル書き込みに対するガード [#guard-on-agent-created-skill-writes]
 
@@ -912,14 +1075,14 @@ skills:
 
 ### スキル書き込みの承認
 
-上記のコンテンツスキャナーとは独立して、`skills.write_approval` はエージェントの**すべての**スキル書き込み（作成 / 編集 / パッチ / 削除 / サポートファイル）を、あなたの明示的な承認の後ろに置きます — 危険なコマンドと同じ承認/拒否の仕組みです。
+上記のコンテンツスキャナーとは独立して、`skills.write_approval` は `skill_manage` ツールを通じて行われるすべてのスキル書き込み（作成 / 編集 / パッチ / 削除 / サポートファイル）を、あなたの明示的な承認の後ろに置きます — 危険なコマンドと同じ承認/拒否の仕組みです。
 
 ```yaml
 skills:
   write_approval: false   # false = write freely (default) | true = stage every write for review
 ```
 
-有効にすると、スキルの書き込みは `~/.hermes/pending/skills/` の下にステージングされ、CLI または任意のメッセージングプラットフォームから `/skills pending`、`/skills diff <id>`、`/skills approve <id>`、`/skills reject <id>` でレビューされます。実行時に `/skills approval on|off` で切り替えられます。メモリにも同じゲート（後述の `memory.write_approval`）があります。完全な手順: [エージェントのスキル書き込みのゲート](./features/skills.md#gating-agent-skill-writes-skillswrite_approval)。
+有効にすると、スキルの書き込みは `~/.hermes/pending/skills/` の下にステージングされ、CLI または任意のメッセージングプラットフォームから `/skills pending`、`/skills diff <id>`、`/skills approve <id>`、`/skills reject <id>` でレビューされます。実行時に `/skills approval on|off` で切り替えられます。メモリにも同じゲート（後述の `memory.write_approval`）があります。どちらのゲートも、汎用のファイルツールやターミナルによる直接の編集は対象外です。完全な手順: [エージェントのスキル書き込みのゲート](./features/skills.md#gating-agent-skill-writes-skillswrite_approval)。
 
 ## メモリ設定
 
@@ -929,10 +1092,10 @@ memory:
   user_profile_enabled: true
   memory_char_limit: 2200   # ~800 tokens
   user_char_limit: 1375     # ~500 tokens
-  write_approval: false     # true = require approval before any memory write
+  write_approval: false     # true = require approval for memory-tool writes
 ```
 
-`memory.write_approval: true` の場合、メモリへの書き込みは反映される前にあなたの承認が必要になります: 対話的な CLI のターンではインラインで確認されます。メッセージングのセッションとバックグラウンドの自己改善レビューは、書き込みをステージングし、`/memory pending` → `/memory approve <id>` / `/memory reject <id>` でレビューできるようにします。実行時に `/memory approval on|off` で切り替えられます。[メモリへの書き込みの制御](./features/memory.md#controlling-memory-writes-write_approval)を参照してください。
+`memory.write_approval: true` の場合、`memory` ツールを通じて行われる書き込みは反映される前にあなたの承認が必要になります: 対話的な CLI のターンではインラインで確認されます。メッセージングのセッションとバックグラウンドの自己改善レビューは、書き込みをステージングし、`/memory pending` → `/memory approve <id>` / `/memory reject <id>` でレビューできるようにします。実行時に `/memory approval on|off` で切り替えられます。[メモリへの書き込みの制御](./features/memory.md#controlling-memory-writes-write_approval)を参照してください。
 
 ## コンテキストファイルの切り詰め
 
@@ -1005,7 +1168,7 @@ tool_output:
 
 ### ツール結果の退避（スピルオーバー）予算
 
-切り詰めとは別に、大きすぎるツールの*結果*は切り捨てられるのではなくディスクに退避されます: 完全な出力は `$HERMES_HOME/cache/spillover/` の下に保存され、コンテキスト内のコンテンツはプレビューと保存されたファイルのパスに置き換えられます（`offset`/`limit` を指定した `read_file` で読むか、`execute_code` で処理できます）。結果ごとの汎用的な退避の閾値は 100,000 文字で、小さなコンテキストのモデルでは自動的に縮小されます。退避ファイルは、いずれかのセッションのトランスクリプトがまだそれを指している限り保持され、そのセッションが削除または整理されるとともに削除されます。ゲートウェイの 1 時間ごとのハウスキーピングと各プロセスの最初の退避は、セッションの保持期間（`sessions.retention_days`、デフォルト 90 日、24 時間未満にはならない）より古い、参照されていないファイルだけを掃除するため、後で再開されたセッションでもトランスクリプトが指すものが見つかります。
+切り詰めとは別に、大きすぎるツールの*結果*は切り捨てられるのではなくディスクに退避されます: 完全な出力は `$HERMES_HOME/cache/spillover/` の下に保存され、コンテキスト内のコンテンツはプレビューと保存されたファイルのパスに置き換えられます（`offset`/`limit` を指定した `read_file` で読むか、`execute_code` で処理できます）。結果ごとの汎用的な退避の閾値は 100,000 文字で、小さなコンテキストのモデルでは自動的に縮小されます。退避ファイルは、いずれかのセッションのトランスクリプトがまだそれを指している限り保持され、そのセッションが削除または整理されるとともに削除されます。ゲートウェイの 1 時間ごとのハウスキーピングと各プロセスの最初の退避は、セッションの保持期間（`sessions.retention_days`、デフォルト 90 日、24 時間未満にはならない）より古い、参照されていないファイルだけを掃除するため、後で再開されたセッションでもトランスクリプトが指すものが見つかります。先行的な整理によって短縮されたツール結果の元データ（`$HERMES_HOME/cache/pruned/`、後述）も、同じ方法で保持および掃除されます。
 
 MCP ツールの結果（`mcp_*` という名前のツール）は、より厳しい **50,000 文字**のデフォルトで退避されます: MCP サーバーは、ページネーションされていない大きなペイロード（ツール探索のカタログ、バッチ実行）を日常的に返すため、そうしないと汎用の閾値を下回ったまま、後続のターンのたびにコンテキストを肥大化させてしまいます。何も失われることはありません — 完全な結果はディスクに保存されています。閾値は次のようにオーバーライドします。
 
@@ -1062,6 +1225,12 @@ worktree_sync: true    # Default — branch from the fetched remote tip
 # worktree_sync: false # Branch from local HEAD (offline / pinned base)
 ```
 
+ディスクの空きがほとんどない場合、Hermes は新しいワークツリーの作成を拒否します: `.worktrees/` を置いているディスクには、`worktree_min_free_gb` にチェックアウトのサイズの 2 倍を加えた空き容量が残る必要があります（ループでワークツリーを作成するエージェントは、ディスクを使い切る原因としてよくあるものです）。拒否メッセージには、空き容量と、それを回避する方法が示されます: `hermes worktree prune --emergency` で空き容量を作る、余裕の幅を下げるかオフにする、または今回だけ続行する、のいずれかです（[Git ワークツリー](./git-worktrees.md#when-the-disk-is-nearly-full)を参照）。
+
+```yaml
+worktree_min_free_gb: 2   # Default; 0 turns the check off
+```
+
 `.worktreeinclude` をリポジトリのルートに置くことで、ワークツリーにコピーする gitignore 対象のファイルを列挙することもできます。
 
 ```
@@ -1089,17 +1258,17 @@ compression:
   tail_mode: lean                                   # Tail retention: "lean" (default — clamped 2.5% tail, 10K-25K, never above 20% of the window, with a detailed session log + anchor index + session_search recovery pointers in the summary, all from ONE auxiliary summarizer call; ~3x fewer retained tokens after compaction) or "legacy" (0.20×threshold verbatim tail)
   protect_last_n: 20                                # Min recent messages to keep uncompressed
   protect_first_n: 3                                # Non-system head messages pinned across compactions (0 = pin nothing)
-  in_place: true                                    # Compact on the same session id (no rotation) — see below
   idle_compact_after_seconds: 0                     # Opt-in idle compaction (0 = disabled) — see below
-  prepare_ahead: false                              # Opt-in: prepare the next summary in the background — see below
+  prepare_ahead: true                               # Prepare the next summary in the background — see below
   hygiene_hard_message_limit: 5000                  # Gateway safety valve — see below
   hygiene_timeout_seconds: 30                       # Max seconds of NO summary-model output before hygiene compression is cut off
   hygiene_total_ceiling_seconds: 600                # Absolute cap on the hygiene wait even while tokens are still streaming
   hygiene_max_turn_hold_seconds: 10                 # Max wall-clock the incoming turn waits on hygiene compression before proceeding uncompressed — see below
   hygiene_failure_cooldown_seconds: 300             # First rung of the per-session hygiene-failure backoff (x1/x3/x9, capped at 1h)
   context_timeout_seconds: 120                      # Inactivity budget for in-agent compress_context (loop /compress / preflight) — see below
-  context_total_ceiling_seconds: 600                # Absolute cap on the *pre-commit* in-agent compress_context wait even while tokens are still streaming (an already-started SessionDB commit is never abandoned; overruns are logged + surfaced)
-  proactive_prune_tokens: 0                         # Opt-in tokens trigger for the no-LLM tool-result prune (0 = off; see below)
+  context_total_ceiling_seconds: 600                # Absolute cap on the *pre-commit* in-agent compress_context wait even while tokens are still streaming (an already-started session-store commit is never abandoned; overruns are logged + surfaced)
+  context_hard_ceiling_seconds: 0                   # Opt-in outer limit on that wait that prompt reading cannot extend (0 = off) — see below
+  proactive_prune_tokens: 0                         # Tokens trigger for the no-LLM tool-result prune (0 = off; see below)
   proactive_prune_min_result_chars: 8000            # Prune's summarize pass only touches tool results larger than this (clamped >= 200)
   proactive_prune_min_reclaim_tokens: 4096          # Prune only commits when it reclaims at least this many tokens (0 = commit any)
 
@@ -1125,27 +1294,39 @@ auxiliary:
 
 `hygiene_total_ceiling_seconds`（デフォルト `600`）は、トークンがまだ流れている間でも合計の待ち時間を制限するため、少しずつしか流れない異常なストリームがターンを無期限に人質に取ることはありません。これは少なくとも `hygiene_timeout_seconds` に制限されます。llama.cpp サーバーがプロンプトの読み込みに費やす時間はこれに含まれません（`context_total_ceiling_seconds` を参照）。
 
-`hygiene_max_turn_hold_seconds`（デフォルト `10`）はゲートウェイの**ターン保持予算**です — ゲートウェイが待つのをやめて未圧縮のトランスクリプトで続行するまでに、受信したメッセージがハイジーン圧縮を待って保持される最大の実時間です。これが存在するのは、`hygiene_total_ceiling_seconds` だけでは、チャットのトランスポートのアイドルタイムアウトよりはるかに長く通信が無言のままになり得るためです: トークンをストリーミングし続ける要約モデルは非アクティブの区間をリセットし続けるため、ターン保持予算がないと、ユーザーに 1 バイトも届かないまま待ち時間が上限近くまで延びることがあります — すると Telegram（および同様のトランスポート）は接続を切断し、ターンは固まったように見えます。ターンの待ち時間をこの予算（一般的な約 30 秒のトランスポートのアイドルタイムアウトを十分に下回る）で制限することで、メッセージに速やかに応答することが保証されます。**予算が切れても圧縮は失われません**: ワーカーはデタッチされたまま実行を続け、そのコミットがウォーターマークで保護されている場合（セッション DB がある通常の場合）はコミットの許可を保持するため、完成した要約は次の安全な境界で採用され、待つのをやめた後に追加されたターンは並行する末尾としてそのまま残ります。これは特に、推論フェーズだけで予算を超えることがある**思考/推論型の要約モデル**（DeepSeek、QwQ など）で重要です: それらの要約は決して反映されないのではなく、1 ターン遅れて反映されます。コミットを安全に保護できない場合、遅れた結果は破棄され（`CompressionCommitFence`）、新しいターンを上書きすることはできません。同じターン内で圧縮を適用したく、トランスポートが待ち時間を許容する場合は予算を引き上げてください。非常に遅いバックエンドでより素早く回復させたい場合は下げてください。
+`hygiene_max_turn_hold_seconds` を未設定のままにすると、ゲートウェイがローカルのインプレース圧縮をバックグラウンドで完了させている間も、テキストのターンを進められます。そのためには、ゲートウェイは、同じフェンスで保護されたワーカーがまだセッションを所有していることを確認し、完全な履歴と応答が収まると見積もる必要があります。キューに入ったメッセージは、前のターンが保存された後に再び受け入れの判定を受けます。そのワーカーがアクティブな間は、ツールの実行とリクエストのオーバーライドの後に、各モデルリクエストが再度チェックされます。履歴が大きくなりすぎた場合、ゲートウェイは切り詰めた履歴を送信するのではなく、残りの予算内で待機し、再試行を求めることがあります。ワーカーが完了すると、通常のコンテキスト管理が再開されます。`10` を含む明示的な予算を設定すると、制限付きの待機が維持されます。出力の予約量が不明な場合や、ローテーションするセッションでも、制限付きの待機が維持されます。
+
+`hygiene_max_turn_hold_seconds`（デフォルト `10`）はゲートウェイの**ターン保持予算**です — ゲートウェイが待つのをやめて未圧縮のトランスクリプトで続行するまでに、受信したメッセージがハイジーン圧縮を待って保持される最大の実時間です。これが存在するのは、`hygiene_total_ceiling_seconds` だけでは、チャットのトランスポートのアイドルタイムアウトよりはるかに長く通信が無言のままになり得るためです: トークンをストリーミングし続ける要約モデルは非アクティブの区間をリセットし続けるため、ターン保持予算がないと、ユーザーに 1 バイトも届かないまま待ち時間が上限近くまで延びることがあります — すると Telegram（および同様のトランスポート）は接続を切断し、ターンは固まったように見えます。ターンの待ち時間をこの予算（一般的な約 30 秒のトランスポートのアイドルタイムアウトを十分に下回る）で制限することで、メッセージに速やかに応答することが保証されます。**予算が切れても圧縮は失われません**: ワーカーはデタッチされたまま実行を続け、そのコミットがウォーターマークで保護されている場合（セッション DB がある通常の場合）はコミットの許可を保持するため、完成した要約は次の安全な境界で採用され、待つのをやめた後に追加されたターンは並行する末尾としてそのまま残ります。これは特に、推論フェーズだけで予算を超えることがある**思考/推論型の要約モデル**（DeepSeek、QwQ など）で重要です: それらの要約は決して反映されないのではなく、1 ターン遅れて反映されます。コミットを安全に保護できない場合、遅れた結果は破棄され（`CompressionCommitFence`）、新しいターンを上書きすることはできません。同じターン内で圧縮を適用したく、トランスポートが待ち時間を許容する場合は予算を引き上げてください。非常に遅いバックエンドでより素早く回復させたい場合は下げてください。先行する圧縮を待つ必要があるメッセージにも、同じ予算が適用されます。待機中に圧縮がコミットされた場合、新しいターンは更新された履歴を読み込みます。
 
 `hygiene_failure_cooldown_seconds` は、ハイジーン圧縮のタイムアウトまたは中断後の、そのセッションごとのクールダウンを制御します。クールダウン中、ゲートウェイは同じ大きすぎるセッションに対するハイジーンの再試行をスキップするため、受信するすべてのメッセージが同じ壊れた補助バックエンドでブロックされることはありません。`/compress`、`/reset`、または後の健全なターンによって、引き続きセッションを回復できます。
 
 この値は固定の間隔ではなく、段階的に増える階段の**最初の段**です: 同じセッションで連続して失敗すると、この値の `1x`、`3x`、そして `9x` だけ待ち、上限は 1 時間です。そのため、要約モデルが恒久的に壊れているセッションは、固定の間隔で永遠に再試行するのではなく後退します。実際にトランスクリプトを縮小した実行は、最初の段にリセットします。段階の上昇はセッションごとかつプロセスローカルです — ゲートウェイを再起動すると最初の段にリセットされますが、クールダウンの期限自体は維持されます。
 
-`context_timeout_seconds`（デフォルト `120`）は、エージェント内の `compress_context` — 会話ループ、プリフライトの圧縮、手動の `/compress` — に対する同じ**非アクティブ予算**であり、ハングした要約モデルがセッションを無期限に止めることはありません。ストリーミングされた要約トークンは待ち時間を延長し、打ち切られるのは無言のワーカーだけです。この予算の下限は補助圧縮リクエスト自体のタイムアウト（`auxiliary.compression.timeout`、最小 300 秒）であるため、ホストがリクエスト自体よりも先に無言の要約器を見限ることはありません — 最初のトークンの前に思考する推論型の要約器や、ストリーミングできない経路も、プロバイダー呼び出しと同じ予算を得ます。タイムアウトすると、Hermes は `auxiliary.compression.fallback_chain` の最初のエントリに対して（そのエントリが独自の `timeout` を宣言していればそれを使って）要約を 1 回再試行します — 停滞した経路は例外を発生させないため、補助クライアント自身のフォールバック処理はそれを検知できません。その試行も失敗した場合、またはフォールバックチェーンが設定されていない場合、次に起こることはリクエストがまだモデルのコンテキストウィンドウに収まるかどうかによります: 収まるリクエストはこのターンでは未圧縮で送信されます（要約失敗のクールダウンにより、再試行が毎ターン繰り返されることはありません）。ウィンドウを超えるリクエストはまったく送信できないため、Hermes はターンを終了する代わりに、決定論的なフォールバック要約（古いツール結果を整理し、要約された中間部分の代わりに静的な引き継ぎを置いたもの）をコミットします — 「compression timed out」の復旧結果でターンを終了すること（メッセージングゲートウェイでは自動的なセッションのリセットも）は最後の手段であり、決定論的な処理でさえトランスクリプトを縮小できない場合にのみ到達します。無効にするには `0` を設定します。ウィンドウを超えたままのリクエストで何も回収できなかったプリフライトの処理は、モデルが受け付けられないリクエストを送信する代わりに、新しいセッション（`/new`）を開始するよう案内してターンを直ちに終了します。ゲートウェイのセッションハイジーンは独自の `hygiene_timeout_seconds` の経路を保持し、二重にラップされることはありません。
+`context_timeout_seconds`（デフォルト `120`）は、エージェント内の `compress_context` — 会話ループ、プリフライトの圧縮、手動の `/compress` — に対する同じ**非アクティブ予算**であり、ハングした要約モデルがセッションを無期限に止めることはありません。ストリーミングされた要約トークンは待ち時間を延長し、この非アクティブ予算が打ち切るのは無言のワーカーだけです（ストリーミング中のワーカーは、引き続き後述の `context_total_ceiling_seconds` で制限されます）。この予算の下限は補助圧縮リクエスト自体のタイムアウト（`auxiliary.compression.timeout`、最小 300 秒）であるため、ホストがリクエスト自体よりも先に無言の要約器を見限ることはありません — 最初のトークンの前に思考する推論型の要約器や、ストリーミングできない経路も、プロバイダー呼び出しと同じ予算を得ます。タイムアウトすると、共有のコミット前の上限にまだ時間が残っていて、ターンが中断されていなければ、Hermes は `auxiliary.compression.fallback_chain` の最初の使用可能なエントリに対して（そのエントリが独自の `timeout` を宣言していればそれを使い、残りのコミット前の予算を上限として）要約を 1 回再試行します — 停滞した経路は例外を発生させないため、補助クライアント自身のフォールバック処理はそれを検知できません。その試行も失敗した場合、またはフォールバックチェーンが設定されていない場合、次に起こることはリクエストがまだモデルのコンテキストウィンドウに収まるかどうかによります: 収まると見積もられたリクエストは、このターンでは未圧縮で送信されます。ただし、プロバイダーがすでに長すぎるとして拒否している場合は、ターンを終了します（要約失敗のクールダウンにより、再試行が毎ターン繰り返されることはありません）。ウィンドウを超えるリクエストはまったく送信できないため、Hermes はターンを終了する代わりに、決定論的なフォールバック要約（古いツール結果を整理し、要約された中間部分の代わりに静的な引き継ぎを置いたもの）のコミットを試みます（以前のタイムアウトまたは上限による失敗が、その後の圧縮の成功によってまだ解消されていない場合は、どのリクエストでも、収まるかどうかのチェックの前にその決定論的な処理を試みます）— それ以外の場合、「compression timed out」の復旧結果でターンを終了すること（メッセージングゲートウェイでは自動的なセッションのリセットも）は最後の手段であり、どの復旧でも要約をコミットできず、かつリクエストが収まると判明していないか、すでにプロバイダーに拒否されている場合に到達します: たとえば、ウィンドウが不明な状態での最初の停滞や、決定論的な処理が失敗した、タイムアウトした、またはトランスクリプトを縮小できなかった場合です。無効にするには `0` を設定します。ウィンドウを超えたままのリクエストで何も回収できなかったターン開始時のプリフライトの処理は（一時的なロックやクールダウンによるスキップ、または上記のように処理されるタイムアウトを除き）、モデルが受け付けられないリクエストを送信する代わりに、新しいセッション（`/new`）を開始するよう案内してターンを直ちに終了します。ゲートウェイのセッションハイジーンは独自の `hygiene_timeout_seconds` の経路を保持し、二重にラップされることはありません。
 
-`context_total_ceiling_seconds`（デフォルト `600`）は、トークンがまだ流れている間でも、エージェント内の**コミット前**の待ち時間（要約 / ストリームのフェーズ）を制限します。これは少なくとも `context_timeout_seconds` に制限されます。llama.cpp サーバーがプロンプトの読み込みに費やす時間はこれに含まれません: ノート PC の GPU では、150K トークンの会話を読み込むだけで上限より長くかかることがあります。サーバーは読み込みを進捗として報告し、新たに読み込んだトークンの各報告は、読み込みにかかった時間だけ期限を後ろにずらします。何も読み込まずに報告するサーバーには追加の時間は与えられず、報告の間にはアイドルタイムアウトが引き続き適用されます。すでにモデルのコンテキストウィンドウを超えているリクエストでは、コミット前の待ち時間はこの上限ではなく 1 回分の `context_timeout_seconds` の予算で制限されます: そのようなリクエストはいずれにせよ未圧縮では送信できず、何も回収しないままストリーミングを続ける要約は、そうしないと毎ターン上限いっぱいまでセッション（と Desktop の UI）を拘束してしまうためです — その場合は決定論的なフォールバック要約が圧縮を担います。要約器が正当に長い時間を必要とする場合は、`context_timeout_seconds` を引き上げてください。正確な保証は次のとおりです: **要約のフェーズはこの上限で制限され、コミットのフェーズはそれを超えた場合にログに記録されて表示されます。** ワーカーが圧縮のコミットフェンスに入り、SessionDB の変更が進行中になると、コミットが途中で放棄されることは決してありません — それはトランスクリプトの不整合を招くおそれがあるためです — が、待機はもはや無言ではありません: コミットが上限を超えて実行されると、Hermes は超過をログに記録し（WARNING、繰り返すと ERROR に格上げ）、ユーザーに見える警告チャンネルを通じて 1 回限りの警告を送信し、コミットが完了するまで制限された単位で待ち続けます。要約のフェーズ中に上限が切れると、要約モデルのストリームは、すべての補助ワイヤー（chat.completions、Codex Responses、Anthropic Messages）でその瞬間に閉じられます — 放棄された要約が、誰も待っていない接続で完了まで課金されることはなく、そのセッションのリースは次の試行のために解放されます。
+`context_total_ceiling_seconds`（デフォルト `600`）は、トークンがまだ流れている間でも、エージェント内の**コミット前**の待ち時間（要約 / ストリームのフェーズ）を制限します。これは少なくとも `context_timeout_seconds` に制限されます。llama.cpp サーバーがプロンプトの読み込みに費やす時間はこれに含まれません: ノート PC の GPU では、150K トークンの会話を読み込むだけで上限より長くかかることがあります。サーバーは読み込みを進捗として報告し、新たに読み込んだトークンの各報告は、読み込みにかかった時間だけ期限を後ろにずらします。何も読み込まずに報告するサーバーには追加の時間は与えられず、報告の間にはアイドルタイムアウトが引き続き適用されます。すでにモデルのコンテキストウィンドウを超えているリクエストでは、コミット前の待ち時間はこの上限ではなく 1 回分の `context_timeout_seconds` の予算で制限されます: そのようなリクエストはいずれにせよ未圧縮では送信できず、何も回収しないままストリーミングを続ける要約は、そうしないと毎ターン上限いっぱいまでセッション（と Desktop の UI）を拘束してしまうためです — その場合は決定論的なフォールバック要約が圧縮を担います。要約器が正当に長い時間を必要とする場合は、`context_timeout_seconds` を引き上げてください。正確な保証は次のとおりです: **要約のフェーズはこの上限で制限され、コミットのフェーズはそれを超えた場合にログに記録されて表示されます。** ワーカーが圧縮のコミットフェンスに入り、セッションストアの変更が進行中になると、コミットが途中で放棄されることは決してありません — それはトランスクリプトの不整合を招くおそれがあるためです — が、待機はもはや無言ではありません: コミットが上限を超えて実行されると、Hermes は超過をログに記録し（WARNING、繰り返すと ERROR に格上げ）、ユーザーに見える警告チャンネルを通じて 1 回限りの警告を送信し、コミットが完了するまで制限された単位で待ち続けます。要約のフェーズ中に上限が切れると、要約モデルのストリームは、すべての補助ワイヤー（chat.completions、Codex Responses、Anthropic Messages）でその瞬間に閉じられます — 放棄された要約が、誰も待っていない接続で完了まで課金されることはなく、そのセッションのリースは次の試行のために解放されます。
+
+`context_hard_ceiling_seconds`（デフォルト `0`、オフ）は、ローカルサーバーによるプロンプトの読み込みがどれほど遅くても、圧縮を決まった時間内に終わらせる必要があるユーザー向けの外側の上限です。圧縮が要求された瞬間から数えるため、セッションの圧縮リースの待機やリクエストの準備にもこの時間が使われ、プロンプトの読み込みの進捗によって後ろにずれることはありません。要約モデルのフォールバックによる再試行も同じ上限を共有します。上限が切れると圧縮は一度だけ停止し、その後に届いた要約はコミットされず、会話は以前のトランスクリプトを維持するため、次のターンまたは `/compress` で再び試せます。ローカルサーバーへの呼び出し中にマシンがスリープしていた時間は、引き続き数えません。決定論的なフォールバック要約（モデル呼び出しなし）はこの上限の対象ではなく、ゲートウェイのセッションハイジーンは独自の `hygiene_*` の上限を維持します。
 
 `protect_first_n` は、すべての圧縮をまたいでピン留めされる**システム以外の**先頭メッセージの数を制御します。デフォルト `3` — 冒頭のユーザー/アシスタントのやり取りはすべての要約処理を生き延びるため、元の目標が見えたままになります。冒頭のターンがもはや関係ない長時間のローリング圧縮セッションでは、`protect_first_n: 0` を設定すると、システムプロンプト + 要約 + 末尾以外は何もピン留めしません。システムプロンプト自体は、この設定にかかわらず常に保持されます。
 
-`in_place`（デフォルト `true`）は、圧縮が発火したときにセッションのアイデンティティがどうなるかを制御します。`true` の場合、圧縮はメッセージリストを書き換え、**セッション ID をローテーションせずに**システムプロンプトを再構築します — 会話はその生涯を通じて 1 つの永続的な ID を保持します（`parent_session_id` のチェーンはなく、セッション一覧での `name #2` / `#3` の番号の付け直しもありません）。圧縮は非破壊的です: ライブのコンテキストは圧縮されますが、圧縮前のターンは同じ ID の下でソフトアーカイブされ（非アクティブ/圧縮済みとしてマーク）、削除されずに `session_search` で検索・復元できます。フックは `session:compress` イベントの `in_place` フィールドでモードを確認できます。各圧縮で古い ID にリンクされた新しいセッション ID にローテーションするレガシーの動作に戻すには、`in_place: false` を設定します。
+圧縮は常に**インプレース**で実行されます: メッセージリストを書き換え、**セッション ID をローテーションせずに**システムプロンプトを再構築します — 会話はその生涯を通じて 1 つの永続的な ID を保持します（`parent_session_id` のチェーンはなく、セッション一覧で `name #2` / `#3` と番号が付け直されることもありません）。圧縮は非破壊的です: ライブのコンテキストは圧縮されますが、圧縮前のターンは同じ ID の下にソフトアーカイブされ（非アクティブ/圧縮済みとマークされ）、削除されるのではなく、引き続き `session_search` で検索でき、復元も可能です。`compression.in_place` キーは非推奨であり、無視されます: 既存の `in_place: false` も読み込まれますが、非推奨の警告を 1 回ログに記録し、インプレースで圧縮します。警告を出さないようにするには、このキーを削除してください。古いリリースでローテーションされたセッションは、引き続き読み取りと再開が可能です。
 
 `threshold_tokens` は、圧縮トリガーのオプションの**絶対トークン上限**を設定します。設定すると、圧縮は比率ベースの `threshold` とこの絶対数のうち低い方で発火するため、どのモデルがアクティブであっても、そのトークン数より後に圧縮が発火することはありません。呼び出しごとのコストの上限を固定したい場合に使います。たとえば `threshold_tokens: 256000` とすると、1M ウィンドウのモデルを 500K ではなく 256K で圧縮します。上限はモデルのコンテキスト長に制限されるため、ウィンドウを超える値は何もしません。デフォルト `null`（無効 — 比率ベースの閾値のみ）。この上限は、モデルの切り替えやフォールバックの有効化をまたいで維持されます。
 
 `idle_compact_after_seconds` は、サイズベースの `threshold` を補完する**オプトインの時間ベース**のトリガーです。デフォルト `0`（無効）。0 より大きく設定すると、少なくともその秒数の非アクティブの後に再開したセッションは、最初の返信の前に蓄積された履歴を先に圧縮します — そのため、長寿命のスレッド（たとえば数時間後に戻ってくる Telegram の会話）が、後続のターンのたびに古いコンテキスト全体を読み直すことはありません。コンテキストがすでに圧縮後の目標（`threshold × target_ratio`）以下の場合は発火せず、すべての自動圧縮と同じ失敗クールダウン、スラッシング防止、セッションごとのロックのガードを尊重します。例: `idle_compact_after_seconds: 1800` は 30 分のアイドルの後に圧縮します。
 
-`prepare_ahead`（デフォルト `false`）は、セッションがトリガーに近づいたら、ツールの実行中やターンの合間に、次の圧縮の要約をバックグラウンドで書いておきます。要約は圧縮ごとに 1 つ準備されます。自動圧縮が発火したとき、要約対象のメッセージがまだ同じメッセージであれば（プラグインによるテキストの編集は問題ありませんが、メッセージの削除や巻き戻しは不可）、その時点で要約を呼び出す代わりに準備された要約が使われ、それより新しいメッセージはすべてその外側の未圧縮の末尾に残ります。圧縮が発火したときに準備された要約がまだ書かれている途中であれば、圧縮はそれを書き直すのではなく（通常の圧縮の時間制限内で）それを待ちます。準備された要約がない、またはもう一致しない場合、圧縮はこのオプションがない場合とまったく同じように実行されます。使われない可能性のある補助の要約呼び出しを消費し、手動の `/compress`、プラグインのコンテキストエンジン、ネイティブ/アプリサーバーの圧縮には適用されません。圧縮の要約にコンテキストを追加するメモリプロバイダーがある場合は、準備した要約がすべて破棄されることになるため、最初の圧縮の後に自動的にオフになります。
+メッセージングゲートウェイでは、圧縮はあなたが戻ってくるのを待ちません: ゲートウェイのハウスキーピングのティック（5 分ごと）が、キャッシュされたチャットがその時間だけアイドル状態になった時点で、どのモデルの経路でも（ローカルモデルやカスタムエンドポイントを含む）圧縮するため、次のメッセージは圧縮済みの履歴から始まります。チャットには何も表示されず（結果はゲートウェイのログに記録されます）、アイドル期間ごとに最大 1 回だけ実行され、ターンの実行中またはメッセージの待機中のチャットはスキップされ、上記と同じゲートが適用されます。ゲートウェイがキャッシュ済みエージェントをすでに解放したチャット（エージェントキャッシュのアイドル TTL、デフォルトで 1 時間を超えてアイドル状態のもの）は、時期が来ていればその解放時に、そうでなければ再開時に圧縮されます。チャンネルは、`platforms.<platform>.channel_overrides.<channel_id>.idle_compact_after_seconds` によって値をオーバーライドするか、`0` でオフにできます（[チャンネルごとのオーバーライド](messaging/index.md#per-channel-model--system-prompt-overrides)を参照）。
 
-`proactive_prune_tokens` は、`threshold` とは独立して実行される、古いツール結果のペイロードの決定論的で LLM を使わない整理を有効にします。大きなウィンドウのモデルでは `threshold` による圧縮（ウィンドウの約 50%）はめったに発火しないため、かさばるツール出力（ターミナルのダンプ、ファイルの読み取り、Web の抽出）が履歴に乗ったまま、後続のターンのたびに再送されます。再送される履歴が `proactive_prune_tokens`（デフォルト `0` = オフ。有効にするには `48000` を試してください）を超えると、整理処理は同一の結果を重複排除し、古い大きすぎるツール結果を要約します。直近の `protect_last_n` 件のメッセージは保護され、モデルが呼び出されることはありません。ツール呼び出しの引数は実行記録であり、整理によって書き換えられることはありません。要約モデルには、そのプロンプトに含めるコピーのための別の制限付きシリアライザーがあります。プレッシャー処理も同様にツール結果の本文だけを降格させます。完全なセマンティック圧縮の間、引き継がれる先頭/末尾の行はそれらのツール結果の降格を保持し（そのため大きすぎる末尾も引き続き圧縮できます）、ツール呼び出しの引数はバイト単位で正確なままです。オプトインの先行的な整理は、対象となるツール結果本文の降格を引き続きコミットするため、`proactive_prune_min_reclaim_tokens`（デフォルト `4096`）によってキャッシュを壊すそれらのコミットを散発的なものに保ちます。`proactive_prune_min_result_chars`（デフォルト `8000`、200 以上に制限）は、それ未満のツール結果には手を付けないサイズを設定します。これは組み込みの `compressor` エンジンの下でのみ実行され、他のコンテキストエンジンは何もしない動作を継承します。
+**プロンプトキャッシュの期限切れ前の圧縮**は、プロンプトキャッシュのライフサイクルのステップ 2 です。後述の[プロンプトキャッシュを温かく保つ](#keeping-the-prompt-cache-warm)を参照してください。
+
+`prepare_ahead`（デフォルト `true`。圧縮の実行時に毎回要約を書かせるには `false` を設定）は、セッションがトリガーに近づいたら、ツールの実行中やターンの合間に、次の圧縮の要約をバックグラウンドで書いておきます。要約は圧縮ごとに 1 つ準備されます。自動圧縮が発火したとき、または引数なしの `/compress` を入力したときに、要約対象のメッセージがまだ同じメッセージであれば（プラグインによるテキストの編集は問題ありませんが、メッセージの削除や巻き戻しは不可）、その時点で要約を呼び出す代わりに準備された要約が使われ、それより新しいメッセージはすべてその外側の未圧縮の末尾に残ります。自動圧縮が発火したときに準備された要約がまだ書かれている途中であれば、次のリクエストが返信の余地を含めてまだコンテキストウィンドウに収まる限り、要約なしで送信されます。収まらない場合と、引数なしの `/compress` の場合は、圧縮は要約を書き直すのではなく、（通常の圧縮の時間制限内で）それを待ちます。準備された要約がない、またはもう一致しない場合、圧縮はこのオプションがない場合とまったく同じように実行されます。会話を小さくできない準備済みの要約も、同じようにスキップされます。完成した要約は、チャットを閉じたり別のチャットに切り替えたりしても残ります: セッションとともに保存され、戻ってきた後の次の圧縮で使われます。一方、`/new` と `/reset` では破棄されます。`/compress <focus>` と `/compress here [N]` は別の要約を求めるものなので、常に新しい要約を書きます。使われない可能性のある補助の要約呼び出しを消費し、プラグインのコンテキストエンジンやアプリサーバーの圧縮には適用されません。サーバーがチャットを凝縮する ChatGPT Codex サブスクリプションでは、`codex_responses_compact_threshold` を設定していない限り、Hermes は同じ方法でサーバーのチェックポイントをバックグラウンドで要求します。圧縮の要約にコンテキストを追加するメモリプロバイダーがある場合は、準備した要約がすべて破棄されることになるため、最初の圧縮の後に自動的にオフになります。
+
+`proactive_prune_tokens` は、`threshold` とは独立して実行される、古いツール結果のペイロードの決定論的で LLM を使わない整理を有効にします。大きなウィンドウのモデルでは `threshold` による圧縮（ウィンドウの約 50%）はめったに発火しないため、かさばるツール出力（ターミナルのダンプ、ファイルの読み取り、Web の抽出）が履歴に乗ったまま、後続のターンのたびに再送されます。再送される履歴が `proactive_prune_tokens`（デフォルト `0` = オフ）を超えると、整理処理は同一の結果を重複排除し、古い大きすぎるツール結果を要約します。直近の `protect_last_n` 件のメッセージは保護され、モデルが呼び出されることはありません。ツール呼び出しの引数は実行記録であり、整理によって書き換えられることはありません。要約モデルには、そのプロンプトに含めるコピーのための別の制限付きシリアライザーがあります。プレッシャー処理も同様にツール結果の本文だけを降格させます。完全なセマンティック圧縮の間、引き継がれる先頭/末尾の行はそれらのツール結果の降格を保持し（そのため大きすぎる末尾も引き続き圧縮できます）、ツール呼び出しの引数はバイト単位で正確なままです。コミットされた整理はいずれも、すでに送信された履歴を書き換えてプロンプトキャッシュを壊すため、`proactive_prune_min_reclaim_tokens`（デフォルト `4096`）によってそれらのコミットを散発的なものに保ちます。`proactive_prune_min_result_chars`（デフォルト `8000`、200 以上に制限）は、それ未満のツール結果には手を付けないサイズを設定します。
+
+**キャッシュがすでに期限切れの場合**（デフォルトでオン。独自の設定はありません）: セッションのプロンプトキャッシュの時計（`/context` が表示するのと同じ時間枠）が、キャッシュされたプロンプトはもうないと示したら、古い履歴を書き換えても追加のコストはかかりません。これに該当するのは、証明済みまたは宣言済みの時間枠の終わりを過ぎた場合（Claude の段階は最後のキャッシュヒットから TTL が経過した時点で終わります。その他のモデルはすべて、最後のキャッシュヒットから 30 分後、または Meta や Bedrock Mantle のようにリクエストが 24 時間の保持を求める場合は 24 時間後とみなされます。llama.cpp、vLLM、Ollama などのローカルまたはプライベートネットワークのエンドポイントは、時計の上では期限切れになりません）と、モデルまたはプロバイダーの切り替え（`/model`、フォールバック）の直後です。後者は、新しい経路がこのプロンプトを一度も見ていないためです。まだ温かい可能性のある時間枠や、時計が推定しているだけの時間枠（時計が存在する前に保存されたセッションなど）が、期限切れとして数えられることはありません。その場合、Hermes は古いツール出力を整理します: 次のターンの開始時、時間枠より長くかかったツールラウンドの後、そしてあなたが入力するチャットでは、チャットがアイドル状態のまま時間枠が過ぎ次第（そのため、戻ってきたときにはすでに小さくなっています）、またはアイドル状態のチャットがメモリから解放されるときです。これは `proactive_prune_tokens` がなくても実行され、少なくとも 16,000 トークン（または、温かい状態での整理がより低い値でオンになっている場合は `proactive_prune_min_reclaim_tokens`）を解放できる場合にのみ実行されます。温かい状態での整理の再増加の待機に影響を与えることはなく、解放した分は次の温かい状態でのゲートに算入されます。`compression.enabled` をオフにすると、これもオフになります。短縮された各結果は引き続き読み取れます: 結果が短縮される前に、完全な元データが `$HERMES_HOME/cache/pruned/<session>_<UTC time>_<tool>_<id>_<digest>.json`（出力が JSON でない場合は `.txt`）に書き込まれ、読み戻してバイト単位で比較されます。1 行の注記は `— full result: <path>` で終わるため、モデルはツールを再実行する代わりに、`read_file`（長い 1 行のアーカイブもページ分割できます）で正確な出力を読み戻せます。`local` バックエンドでは、このパスはホストのファイルです。組み込みのサンドボックスバックエンドからは、`cache/spillover` と同じようにこのフォルダーが見えます: docker は `/root/.hermes/cache/pruned` に読み取り専用でマウントし、modal、ssh、daytona、vercel_sandbox は同期します（modal では `/root/.hermes/...`、その他では `~/.hermes/...`）。そのため注記にはそのパスが示され、`read_file` は書き込まれたばかりのファイルを開く前にプッシュします。このフォルダーがマウントされるようになる前に作成された永続 docker コンテナは、次回の起動時に置き換えられます（マウントのリストは再利用のフィンガープリントの一部です）。ただし、明示的に共有されたコンテナは例外で、再作成されるまで元のマウントを維持します。その場合、`read_file` はアーカイブが見つからないと報告します。ファイルを書き込めない場合、またはバックエンドがこのフォルダーを公開しないもの（プラグインバックエンド、またはホスト型サンドボックス）である場合、結果はそのまま残されます。保護される直近の末尾が、1 つのアシスタントのステップの並列ツール結果の途中から始まることはなく（それより古い各結果は引き続き個別のサイズで判定されます）、進行中のターンの結果が短縮されることもありません。そのターンの開始位置を Hermes が判断できない場合、そのラウンドの整理はスキップされます。元データは `state.db` にも残ります（アーカイブされ、引き続き `session_search` で見つかります）。
+
+アーカイブファイルは退避のルールに従います: ファイルは、`state.db` のいずれかの行がまだそれを指している間は保持され、そうでなければ `sessions.retention_days` の経過後に掃除されます。圧縮後も行は（非アクティブな行として）ファイルを指し続けるため、参照されているアーカイブは、そのセッションが削除されるまでディスクに残ります。また、`sessions.auto_prune` はデフォルトでオフです: これをオンにしない限り、アーカイブが削除されることはありません。`compression.checkpoint_required` がオンの場合（稼働中の設定変更の後も含む）、またはセッションに元データをアーカイブするためのストアの行がない場合、整理が実行されることはありません。これは組み込みの `compressor` エンジンの下でのみ実行され、他のコンテキストエンジンは何もしない動作を継承します。
 
 :::tip[圧縮とコンテキスト長のゲートウェイのホットリロード]
 最近のリリースから、稼働中のゲートウェイで `config.yaml` の `model.context_length` または任意の `compression.*` キーを編集すると、次のメッセージで反映されます — ゲートウェイの再起動、`/reset`、セッションのローテーションは不要です。キャッシュされたエージェントのシグネチャにこれらのキーが含まれるため、ゲートウェイは変更を検知すると透過的にエージェントを再構築します。API キーやツール/スキル設定は、依然として通常のリロード経路が必要です。
@@ -1159,7 +1340,7 @@ compression:
   enabled: true
   threshold: 0.50
 ```
-メインのプロバイダーとメインのモデルを使用します。メインのチャットモデルより安価なモデルで圧縮したい場合は、タスクごとにオーバーライドしてください（例: `auxiliary.compression.provider: openrouter` + `model: google/gemini-2.5-flash`）。
+メインのプロバイダーとメインのモデルを使用します。メインのチャットモデルより安価なモデルで圧縮したい場合は、タスクごとにオーバーライドしてください（例: `auxiliary.compression.provider: openrouter` + `model: google/gemini-3.5-flash-lite`）。
 
 **特定のプロバイダーを強制**（OAuth または API キーベース）:
 ```yaml
@@ -1241,7 +1422,7 @@ gateway:
 `warn` は問題のある呼び出し箇所ごとにスタックとともに 1 回ログに記録します。`raise` はその呼び出しを
 失敗させます（開発や CI で便利です）。オフの場合はコストがかかりません: どのストレージメソッドも
 ラップされません。次回のゲートウェイ起動時に反映されます。ガードはプロセス全体に適用されるため、
-多重化の下では起動したプロファイルの `config.yaml` だけがこれを設定します。セカンダリプロファイルの値は無視されます。
+多重化の下では起動したエージェントの `config.yaml` だけがこれを設定します。セカンダリエージェントの値は無視されます。
 
 ## ゲートウェイの再起動時のドレイン [#gateway-restart-drain]
 
@@ -1253,7 +1434,7 @@ gateway:
 agent:
   restart_drain_timeout: 0          # default: interrupt in-flight chat turns at once
   cron_drain_timeout: 30            # floor for cron jobs and api_server (/v1) runs
-  restart_after_turn_timeout: 1800  # /restart and `gateway restart`: wait for turns BEFORE stopping
+  restart_after_turn_timeout: 1800  # /restart and `gateway restart` restart when idle; warn (never interrupt) every N s
 ```
 
 デフォルトの `0` では、再起動は実行中のターンを直ちに中断します。そのターンは中断として確定し、
@@ -1279,6 +1460,58 @@ agent:
 ドレインの途中でゲートウェイを SIGKILL します。launchd は停止タイムアウトの上限を 60 秒としているため、macOS では
 ドレインはその範囲に収まる長さに制限されます。
 :::
+
+### デタッチされたマネージドワーカー [#detached-managed-workers]
+
+`gateway.managed_workers: true` の場合、カスタムの OpenAI 互換プロバイダー（`--provider custom --base-url ...`）を
+使う CLI セッションは、各ターンをゲートウェイの内部ではなく独自のワーカープロセスで実行します。セーフモード、
+設定のみ、Kanban のセッションは、常にこの方法で実行されます。デフォルトでは、ワーカーはゲートウェイとともに終了します:
+ターンの途中で再起動やクラッシュが起きると、そのターンは終了します。
+`gateway.detached_workers: true` を設定すると、それらのターンは再起動後も存続します。
+
+```yaml
+gateway:
+  detached_workers: false   # default; true lets managed-worker turns survive a gateway restart
+```
+
+- **Linux のみ。** ワーカーとゲートウェイは `SO_PEERCRED` で互いの ID を確認します。macOS と Windows では、
+  この設定は無視されます。
+- **対象のセッション。** 新しいワーカーはそれぞれ、セッションの固定された起動ポリシーからこのオプションを読み取ります:
+  `config.yaml` を編集しても既存のセッションは変わらず、実行中のワーカーは開始時のモードを維持します。
+- **再起動時。** 正常な再起動は、ゲートウェイがアイドル状態になるのを待ちます。これらのターンはアクティブな作業として
+  数えられ、`agent.restart_after_turn_timeout` は警告を発するだけです。`agent.restart_drain_timeout` が適用されるのは
+  シャットダウンの開始後であり、アイドル状態になるのを待つ間ではありません。後継のあるゲートウェイが停止し、ドレインの後も
+  ターンがまだ実行中の場合、ゲートウェイはそのターンを引き渡します。ユーザーによる Stop は引き続きターンを停止します。
+  実行中のゲートウェイでプロファイルを取り除く、削除する、または停止状態にする場合も同様です。ターンに再接続する後継のゲートウェイが
+  ないためです。ワーカーは出力をバッファリングし、あなたのユーザーだけが接続できるプライベートな unix ソケットで待機します:
+  ソケットの場所は、プロファイルの `worker-outboxes/` ディレクトリ、またはそのパスが unix ソケットには長すぎる場合は、
+  待機中にのみ存在する、`XDG_RUNTIME_DIR`（または一時ディレクトリ）配下の独自のディレクトリです。ソケットのパスを収められる
+  書き込み可能なルートがない場合、ターンはデタッチなしで実行されます。次のゲートウェイは、API が起動するとワーカーに
+  再接続します: 同じワーカープロセス、同じターンであり、その後ターンは通常どおり確定します
+  （`gateway.log` に `Re-adopted managed worker` と記録されます）。
+- **systemd。** systemd サービスの下では、そのようなワーカーはそれぞれ独自の一時的なユーザースコープ
+  （`systemd-run --user --scope`、ユニットは `hermes-worker-mw-<id>`）で実行されるため、サービスの再起動によって
+  終了させられることはありません。これにはゲートウェイユーザーのセッションバス（`/run/user/<uid>/bus`）が必要です。
+  システムレベルのユニットでは `sudo loginctl enable-linger <user>` を実行してください。到達可能なバスがない場合、
+  ゲートウェイは警告をログに記録し、ワーカーをデタッチしません: この設定がない場合と同様に、再起動するとターンは終了します。
+- **最終結果。** 生存していて検証済みのワーカーは、すでに自身の完了を記録していても、以前のゲートウェイがまだターンを
+  確定していなかった場合、元の結果の引き渡しを完了することもできます。保存された完了の記録だけでは、ワーカーへの再接続の
+  代わりにはなりません。
+- **保留。** ワーカーがまだ生存しているかどうかをゲートウェイが判断できない場合（起動時、または再接続に失敗したときに、
+  そのプロセスやマシンのブート ID を読み取れない場合）、または再接続に失敗して、終了していないワーカーが残った場合、ゲートウェイは
+  その時点ではワーカーに再接続せず、ターンを諦めることもしません: セッションは保留されるため、そのターンと後ろに
+  キューされたすべてのメッセージは待機し、ワーカーがまだ実行中の可能性がある間は `/discard` が拒否されます。ゲートウェイは
+  30 秒間再確認を続け、判断できるようになり次第保留を解除します: 生存しているワーカーには再接続し、消滅したワーカーの場合は
+  下記のようにターンが `unknown` になります。その後、`gateway.log` にはセッションと記録された pid が示されます。その
+  プロセスを停止しないでください: pid は別のプログラムに再利用されている可能性があります。プロセスを検査できる状態に戻してから、
+  ゲートウェイを再起動してワーカーを再確認してください。
+- **ダウングレード。** デタッチされたワーカーに対応していないリリースは、引き渡されたターンに再接続せず、保留中のターンも
+  尊重しません: ダウングレードする前に、デタッチされたターンを Stop するか、終了するのを待ってください。そうしないと、
+  孤立したワーカーが古いゲートウェイと並行して最大 15 分間実行され続け、その間に古いゲートウェイがそのターンの破棄を許してしまう可能性があります。
+- **それでも `unknown` になる場合。** 15 分以内にワーカーに再接続するゲートウェイがない場合（その後ワーカーは自身と
+  プロセスグループを終了します）、先にワーカーがクラッシュしたか強制終了された場合、または ID の確認に失敗した場合、
+  この設定がないときと同様に、ターンは `unknown` と記録されます。待機中に強制終了されたワーカーは、ソケットのパス名と
+  ディレクトリを残すことがあります。
 
 ## セッションの停止ウォッチドッグ
 
@@ -1306,7 +1539,7 @@ agent:
 
 恒久的な失敗を可視化する仕組みが 2 つあります。
 
-- **終端的な分類。** 例外の*型*によって決して自己回復しないことが証明される失敗 — 拒否/取り消されたトークン（`telegram_auth_error`、`discord_auth_error`、`email_auth_error`）、特権インテントの欠如（`discord_intents_required`）、依存関係をインストールできない Photon サイドカー（`SIDECAR_DEPS_MISSING`）や node バイナリが欠けている Photon サイドカー（`SIDECAR_NODE_MISSING`）— は、再試行キューに入る代わりに致命的とマークされます。分類は厳密に型ベースであり、曖昧なエラーは常に再試行を続けます。
+- **終端的な分類。** 例外の*型*によって決して自己回復しないことが証明される失敗 — 拒否/取り消されたトークン（`telegram_auth_error`、`discord_auth_error`）、継続的な SMTP 5xx の認証拒否（最後に SMTP ログインに成功してから 5xx の応答を 5 回受け取ると `email_auth_error`。一時的な 4xx の応答では回数は変わらず、再試行が続きます）、特権インテントの欠如（`discord_intents_required`）、依存関係をインストールできない Photon サイドカー（`SIDECAR_DEPS_MISSING`）や node バイナリが欠けている Photon サイドカー（`SIDECAR_NODE_MISSING`）— は、再試行キューに入る代わりに致命的とマークされます。曖昧または一時的なエラーは常に再試行を続けます。
 - **要対応のエスカレーション。** `agent.reconnect_attention_after`（デフォルト `7200` 秒 = 2 時間、`0` で無効）を超えて再試行キューに入り続けているプラットフォームは、ゲートウェイの実行時ステータス（`hermes status`）で `needs_attention: true` と `retrying_since` のタイムスタンプを取得し、WARNING ログも出力されます。再試行は変わらず続きます — これはシグナルであって、サーキットブレーカーではありません。このフラグは再接続に成功するとクリアされます。
 
 ```yaml
@@ -1314,7 +1547,7 @@ agent:
   reconnect_attention_after: 7200   # seconds; 0 disables the escalation flag
 ```
 
-## ゲートウェイのエージェントキャッシュ
+## ゲートウェイのエージェントキャッシュ [#gateway-agent-cache]
 
 ゲートウェイはセッションごとに 1 つのエージェントを保持するため、会話は毎ターンシステムプロンプトを再構築するのではなく、キャッシュされたプロンプトのプレフィックスを再利用します。そのキャッシュされたエージェントはセッションの完全なトランスクリプトも保持します — ツールの出力も含まれ、ツール呼び出しが 100 回あるセッションでは数十 MB になります。そのため、ビジーなマルチプラットフォームのゲートウェイでは、キャッシュがプロセス内で単独で最大のメモリ消費元になります。
 
@@ -1330,7 +1563,7 @@ agent:
 
 `max_size` と `idle_ttl_secs` は、キャッシュを件数と時間で制限します。どちらも保持しているバイト数はわからないため、`memory_high_mb` が 3 つ目の制限を追加します: 匿名メモリが予算を超えると、最も長く使われていないトランスクリプトを手放します。それらは次のターンで保存済みのセッションから再読み込みされます。ゲートウェイが他のサービスとメモリを奪い合っている場合は下げてください。すべてのプレフィックスを温かいまま保ちたい場合は引き上げる（または `0` を設定してこの処理をオフにする）ことができます。
 
-`auto` は、ゲートウェイが実際に動作しているメモリ上限 — コンテナや systemd ユニットでは cgroup の上限、それ以外では総 RAM — から予算を導出するため、ユニットの `MemoryMax`/`MemoryHigh` は、同期を保つための 2 つ目の数値なしに尊重されます。そのような上限の下では、測定も同じ範囲で行われます: cgroup 自身の匿名メモリの課金（`memory.stat` の `anon`）であり、ユニットの上限に対してカウントされる `execute_code` のカーネルやターミナルコマンドなどの子プロセスも含まれます。上限がない場合は、ゲートウェイ自身の匿名 RSS が測定されます。
+`auto` は、ゲートウェイが実際に動作しているメモリ上限 — コンテナや systemd ユニットでは cgroup の上限、それ以外では総 RAM — から予算を導出するため、ユニットの `MemoryMax`/`MemoryHigh` は、同期を保つための 2 つ目の数値なしに尊重されます。そのような上限の下では、測定も同じ範囲で行われます: cgroup 自身の匿名メモリの課金（`memory.stat` の `anon`）であり、`execute_code` のカーネルなどの子プロセスも含まれます。ターミナルコマンドが含まれるのは、ユニットの内部で実行される場合だけです — ユーザーセッションのある systemd ゲートウェイでは、フォアグラウンドの `terminal` コマンドは独自の一時的なスコープで実行され、代わりにそちらに計上されます（[フォアグラウンドコマンドの分離](#foreground-command-isolation-systemd-gateways)）。上限がない場合は、ゲートウェイ自身の匿名 RSS が測定されます。
 
 ターンの途中にあるセッション、最も最近使われた `protect_recent` 件のセッション、そしてトランスクリプトのディスクへの書き込みが完了していないセッションが手放されることはありません。退避は、測定された RSS と破棄されたセッションとともに WARNING でログに記録されます。
 
@@ -1360,7 +1593,7 @@ context:
 
 ## イテレーション予算
 
-エージェントが多くのツール呼び出しを伴う複雑なタスクに取り組んでいるとき、イテレーション予算（デフォルト: 500 ターン）を使い切ってしまうことがあります。Hermes はタスクの途中でプレッシャーの警告を注入**しません** — 以前のビルドは予算の 70%/90% でモデルに警告していましたが、それによってモデルが複雑なタスクを早々に放棄してしまうため、2026 年 4 月に削除されました。
+エージェントが多くのツール呼び出しを伴う複雑なタスクに取り組んでいるとき、イテレーション予算を設定している場合（`agent.max_turns`。デフォルトは無制限）、それを使い切ってしまうことがあります。Hermes はタスクの途中でプレッシャーの警告を注入**しません** — 以前のビルドは予算の 70%/90% でモデルに警告していましたが、それによってモデルが複雑なタスクを早々に放棄してしまうため、2026 年 4 月に削除されました。
 
 代わりに、予算を実際に使い切ったとき（500/500）、Hermes はモデルに作業のまとめを求めるメッセージを 1 つ注入し、最終的なレスポンスを返せるように 1 回の**猶予呼び出し**を許可します。その猶予呼び出しでもテキストが生成されない場合、エージェントは達成した内容を要約するよう求められます。
 
@@ -1372,17 +1605,30 @@ agent:
   budget_warning_ratio: null   # Optional one-time checkpoint warning, e.g. 0.75
   api_max_retries: 3           # Retries per provider before fallback engages (default: 3)
   auto_recovery_cycles: 5      # Wait-and-retry cycles after retries + fallback are spent on an outage (0 = off)
+  offline_wait_minutes: 360    # No network to the provider: wait this long for it to return, then continue (0 = off)
 ```
 
 `agent.max_turns` は**デフォルトで無制限**です — ターン数の上限は、解決するよりも多くの問題（タスク途中の暗黙の打ち切り）を引き起こしていたため、そのままの状態では Hermes は会話のターンを完了まで実行します。上限を課すには、正の整数を設定します。「制限なし」を明示するには、大文字小文字を区別しない次のいずれかの表記が使えます: `"none"`、`"null"`、`"unlimited"`、`"infinite"`、`"infinity"`、`"inf"`、`0`、`-1`（これらは `sys.maxsize` の番兵値に解決されるため、ループがターン数で終了することはありません）。
+
+サブエージェントも同じルールに従います: `delegation.max_iterations` は**デフォルトで無制限**で、`agent.max_turns` とまったく同じ値を受け付けます（正の整数は各子に上限を課し、上記の表記は制限なしを意味します）。動かなくなった子は、代わりに非アクティブ状態のガード（ハートビートの停滞モニターと、オプトインしている場合は `delegation.child_timeout_seconds`）によって停止されます。[サブエージェント委譲 → 最大イテレーション数](features/delegation.md#max-iterations)を参照してください。
 
 `agent.budget_warning_ratio` は、通常の会話と委譲された会話ではデフォルトでオフです。有限の `max_turns` とともに `0` より大きく `1` より小さい値に設定すると、Hermes は閾値に達した後、最新のツール結果に、モデルから見えるチェックポイントの通知を 1 つ追加します。この通知は会話のターンごとに再設定され、各エージェント自身のイテレーション予算を使用します。追加されるのは現在のツール結果の末尾だけで、古いターンには追加されず、合成のユーザー/システムメッセージを追加したり、既存の使い切り時の猶予呼び出しを変更したりすることもありません。ディスパッチャーが所有する Kanban ワーカーは、ツールがまだ使える間に、デフォルトで 90% の時点で完了のチェックポイントを受け取ります（明示的な比率を指定するとその閾値が変わります）。このチェックポイントは、早まった成功ではなく、検証済みの完了または永続的な進捗コメントを求めます。
 
 `agent.api_max_retries` は、フォールバックプロバイダーへの切り替えが作動する **前** に、一時的なエラー（レート制限、接続切断、5xx）でプロバイダーの API 呼び出しを Hermes が何回リトライするかを制御します。デフォルトは `3` — 合計 4 回の試行です。[フォールバックプロバイダー](./features/fallback-providers.md)を設定していて、より早くフェイルオーバーしたい場合は、これを `0` に下げると、プライマリでの最初の一時的なエラーが、不安定なエンドポイントに対してリトライを繰り返すのではなく、すぐにフォールバックへ引き渡されます。
 
+`agent.codex_request_compression`（デフォルト `true`）は、Python 3.14 以降で、公式の Codex クライアントと同様に、公式の ChatGPT Codex の `/responses` エンドポイントに送信するリクエストボディを zstd で圧縮します。このエンドポイントは、有効な zstd のボディの一部を素の HTTP 400 `{"detail":"Bad Request"}` で拒否します。その場合、Hermes はそのリクエストを通常の JSON として 1 回再送するため、ターンは続行します。常に通常の JSON を送信するには、`false` に設定します。カスタムエンドポイント URL とその他のプロバイダーには、常に通常の JSON が送信されます。この設定を変更した後は、実行中のゲートウェイを含めて Hermes を再起動してください: 既存のクライアントは、構築時のエンコーディングを維持します。
+
+`agent.codex_websocket`（デフォルト `true`）は、ChatGPT のログインを通じて Codex モデルを使用する場合（公式エンドポイントの `provider: openai-codex`）に適用されます。各セッションは 1 つの WebSocket を開いたままにし、会話全体を新しい HTTP リクエストで送る代わりに、各ステップで新しいメッセージとツール結果だけを送信します。それより前の内容が変わった場合は、同じ接続で会話全体を送信します。WebSocket を開けない場合や、モデルが回答を始める前に切断された場合、Hermes はそのリクエストを HTTP で送信します。回答の途中での切断は、切断された他のストリームと同様に再試行されます。接続に 2 回失敗すると、セッションは以降 HTTP を使い続けます。SOCKS または HTTPS プロキシが設定されている場合や、プラグインが HTTP レスポンスを監視している場合（`llm_http_response`）も、Hermes は HTTP を使用します。常に HTTP を使用するには `false` に設定します。変更は次のリクエストから適用されます。API キーの経路、カスタムエンドポイント URL、その他のプロバイダー、補助タスクは影響を受けません。
+
 リセット時刻を示すレート制限（`Retry-After`、またはボディの `retry_after` フィールド）は、リトライごとに最大 600 秒まで待機されます。ライブのステータス行には、待ち時間と、プロバイダーが示している場合は制限がリセットされる時刻が表示されます。例外が 1 つあります: 無料の Nous ティア（サインインなし）では、誰かが見ているセッション（Desktop アプリ、TUI、`hermes` ターミナルチャット、ACP エディター）は 60 秒より長いクールダウンを待ちません。無料ティアの一時停止はサービス全体に及ぶため、リセット前のリトライは同じ拒否に遭うだけだからです。ターンは直ちに終了し、制限がいつ解除されるかを伝えます。フォールバックが設定されていれば、先にそれが実行されます。無人の実行（`hermes chat -q`、cron、メッセージングプラットフォーム、委譲されたサブエージェント）は待ち続けます。
 
 `agent.auto_recovery_cycles` は、リトライとフォールバックチェーンの両方を使い切った*後*のセーフティネットです。失敗が一時的な障害（HTTP 5xx、`overloaded`/529 のレスポンス、接続または読み取りのタイムアウト）で、まだ回答のテキストがあなたに届いていない場合、Hermes は「API failed after N retries」でターンを終了せず、待ってから再試行します。最大でこのサイクル数（デフォルト `5`）まで、ジッター付きの 15/30/60/60/60 秒のスケジュールで行います。プロバイダーの `Retry-After` ヘッダーはスケジュールより優先されます（最大 120 秒まで尊重）。待機中はすべてのサーフェスで同じ行が表示されます — CLI/TUI/Desktop では `⏳ Provider temporarily unavailable — retrying automatically in 30s (cycle 2/5); press Esc to stop`、メッセージングプラットフォームではステータスの吹き出し（`send /stop to cancel`）、API サーバーでは `hermes.status` の SSE イベント、cron ジョブではログ行です。Esc（または `/stop`）を押すと、待機は直ちにキャンセルされます。フォールバックが引き続き先に来ます: フォールバックチェーンが設定されている場合、使い切ると以前と同様に次のプロバイダーへ移り、この段階的な再試行はチェーンに何も残っていなくなって初めて作動します。認証、課金、リクエスト形式、利用資格、コンテンツポリシー、アカウントポリシーのエラーがこの段階的な再試行に入ることはありません。無効にするには `0` を設定します。
+
+これらのサイクルは障害ごとに 1 つの予算であり、チャットと経路（プロバイダー、ベース URL、モデル）ごとに、プロファイルの状態ストアに保存されます。1 つの障害には、最初のサイクルから 1 時間の実時間（ゲートウェイが実行されていなかった時間も数えます）と、設定された回数のサイクルが与えられます。そのチャットの後続のメッセージやゲートウェイの再起動では、新しい予算は始まらず、同じ予算が継続されます。1 時間またはサイクルを使い切ると、Hermes はその旨を伝えて待機をやめます。その経路でモデルが再び応答するか、諦めてから 1 時間が経過するまで、そのチャットのその経路でのリクエストは、復旧の待機なしに通常のリトライの後で終了します。あなたによる Stop は継続中の障害を終了させるため、次のメッセージは新しい予算で始まります。すでに使い切った予算の場合は、引き続き、経路が応答するか、諦めてから 1 時間が経過するのを待ちます。ゲートウェイのシャットダウンや再起動は Stop ではないため、再開されたステップは以前の予算を継続します。丸 1 時間サイクルが発生しなかった障害は終わったものとみなされ、次の失敗から新しい予算が始まります。別のチャットや、別のモデルまたはプロバイダーを使う同じチャットには、それぞれ独自の予算があります。1 つのリクエストの待機は、どのような失敗が混在しても、引き続き設定された回数のサイクルが上限です。HTTP の応答がない接続レベルの失敗（接続の拒否、リセット、切断、DNS の失敗、ネットワーク到達不能など）は、あなた自身のネットワークが原因の可能性があるため、経路の予算を消費しません。
+
+`agent.offline_wait_minutes`（デフォルト `360`）は別の種類の失敗を扱います: このマシンからプロバイダーにまったく到達できない場合です（Wi-Fi やネットワークカードの停止、DNS の消失、待ち受けをやめたプロキシ）。この場合、リトライや復旧のサイクルは役に立たないため、リトライを使い切り、失敗が HTTP レスポンスのない接続エラーである場合、Hermes は、リクエストの最初のホップ（該当する場合は `HTTPS_PROXY`/`HTTP_PROXY` のプロキシ、そうでなければ `base_url` のプロバイダーホスト）を 1 回の TCP 接続で確認します（名前解決を含めて最大 2 秒。`http+unix://` のような TCP 以外の経路がプローブされることはありません）。それも失敗した場合、ターンは終了せずに待機します: `🌐 Waiting for network — can't reach <host>:<port>. The turn continues by itself when it's back (up to 360 min); press Esc to stop` を 1 回表示し、約 5 秒後、10 秒後、その後は 15 秒ごとに再確認します（それぞれ ±20% の幅があるため、同じ障害で待機しているターンが一斉に確認することはありません。同じホストとポートを確認している同一プロセス内のターンは、確認を共有できます）。ホストが再び応答すると `🌐 Network back after Ns — continuing.` を表示し、同じリクエストを再送します。同時の再試行を分散させるため、Hermes は繰り返される 10 秒の時間枠の中で、ジッター付きの 0.5 秒単位のスロットを割り当てます。残りの待ち時間を使い切ってしまう遅延はスキップします。`fallback_providers` が設定されている場合、Hermes は各バックアップ自体のアドレスにも 1 回ずつ TCP 接続を試みます: 応答したバックアップが、直ちに、または待機中の後の時点で引き継ぎます。どれも応答しない場合にのみ、ターンはメインモデルに留まって待機します。最後の確認は上限に達した時点で実行されます: その時点でホストが応答すれば、リクエストは引き続き再開されます。この待機は、リトライも復旧サイクルも、上記のチャットの障害予算も消費しません。また、ターンを実行するすべての経路が対象です: チャット、サブエージェント、`/goal` と `/loop` の継続、バックグラウンド委譲の完了、cron ジョブ、`hermes chat -q` です。Esc（または `/stop`）は、確認の途中であっても待機を直ちに終了させ、他の Stop と同様に、チャットの継続中の障害も終了させます。プロバイダー側のエラー（5xx、429、4xx）でこの待機に入ることはありませんが、接続を拒否するプロバイダーのポートは、こちらからはネットワークがない場合と同じに見えるため、停止したローカルモデルサーバー（例: `http://localhost:11434`）の場合も、復帰するまで待機します。この待機はアクティビティとして数えられるため、ゲートウェイや cron の非アクティブの制限によって短縮されることはありません: あなたがターンを停止しない限り、上限は `offline_wait_minutes` です。上限に達すると、通常の復旧の仕組みが引き継ぎます。リトライの後に失敗する以前の動作に戻すには、`0` を設定します。
+
+**Telegram でネットワークの待機を確認する。** フォアグラウンドのターンがネットワークを待っている間に、同じチャットで `/status` を送信すると、待機が記録された時刻と元の制限時間を確認できます。再起動によってターンが未解決のまま残った場合も、`/status` には待機が記録された時刻が引き続き表示されます。表示されるのは記録された履歴であり、リアルタイムの接続状態ではありません。また、後片付けに失敗すると、経路が復旧した後も残ることがあります。ターンが停止した理由は示しません。ゲートウェイは、理由と時刻をターンとともにプロファイルの `state.db` に保存します。待機の記録には、プロンプト、エンドポイント、認証情報は含まれず、再試行を許可するものでもありません。
 
 ## 実時間の実行予算
 
@@ -1423,6 +1669,8 @@ agent:
 
 このガードに供給される証拠（どのテスト/lint/ビルドのコマンドが実行されたか、その後にどのファイルが編集されたか）は `~/.hermes/verification_evidence.db` にあります。この台帳は、ガードが有効な間にのみ書き込まれたり作成されたりします。`verify_on_stop: false` では何も記録されず、既存のファイルは自由に削除できます。
 
+git リポジトリでは、チェックはファイルの内容も記憶します。チェック済みの作業をコミットしても、合格は維持されます。その後にファイルを変更すると、シェルコマンドや別のプログラムによる変更であっても、合格は無効になります。git で無視されているファイルとサブモジュールは、この方法では比較されません。
+
 同じ地点でのユーザー/プラグインのポリシーゲート — 独自のチェックでエージェントに作業を続けさせる — については、[`pre_verify` フック](./features/hooks.md#pre_verify)を参照してください。
 
 ## 継続的な目標（`/goal`）
@@ -1431,7 +1679,7 @@ agent:
 
 ```yaml
 goals:
-  max_turns: 20   # Max continuation turns before Hermes auto-pauses the goal (default: 20)
+  max_turns: 250  # Max continuation turns before Hermes auto-pauses the goal (default: 250)
 ```
 
 `max_turns` は、Hermes が目標を自動的に一時停止してユーザーに `/goal resume` を求めるまでに、目標が駆動できる継続ターンの数を制限します。これは判定の偽陰性（目標は実際には達成されているのに判定が続行と言う）や、曖昧または達成不可能な目標に対するモデルの際限のない支出から保護します。機能の全体については[目標](./features/goals.md)を参照してください。
@@ -1454,7 +1702,7 @@ Hermes には、ストリーミング用に別々のタイムアウト層があ�
 
 **ソケット読み取りタイムアウト** は、httpx がプロバイダーからの次のデータチャンクをどれだけ待つかを制御します。ローカル LLM は、最初のトークンを生成する前に、大きなコンテキストのプリフィルに数分かかることがあるため、Hermes はローカルエンドポイントを検出すると、これを 30 分に引き上げます。`HERMES_STREAM_READ_TIMEOUT` を明示的に設定すると、エンドポイント検出にかかわらずその値が常に使用されます。
 
-**スタールストリーム検出** は、SSE のキープアライブ ping を受信するが実際のコンテンツがない接続を切断します。ローカルプロバイダー（プリフィル中にキープアライブ ping を送信しない）では、デフォルトは 180 秒の基本値ではなく有限の 900 秒の上限に引き上げられます — `agent.local_stream_stale_timeout` または `HERMES_LOCAL_STREAM_STALE_TIMEOUT` 環境変数で設定できます。
+**スタールストリーム検出** は、SSE のキープアライブ ping を受信するが実際のコンテンツがない接続を切断します。ping が届き続けている間、組み込みのデフォルトはリクエストごとに 1 回、4 倍の時間待ちます（180 秒が 12 分になります）。プロキシの背後のモデルがまだ思考している可能性があるためです。あなたが設定したタイムアウト、実行予算、ローカルの上限が延長されることはありません。ローカルプロバイダー（プリフィル中にキープアライブ ping を送信しない）では、デフォルトは 180 秒の基本値ではなく有限の 900 秒の上限に引き上げられます — `agent.local_stream_stale_timeout` または `HERMES_LOCAL_STREAM_STALE_TIMEOUT` 環境変数で設定できます。
 
 **Responses の最初のイベントのウォッチドッグ**（Codex / `codex_responses` トランスポート。Responses トランスポートで宣言されたカスタムプロバイダーを含む）は、接続を受け入れたものの 120 秒以内にストリームイベントを出さないリクエストを中断して再接続します。大きなコンテキストをプリフィルしているローカルサーバーは正当にそれより長く無言のままになるため、ローカルエンドポイントでは暗黙のデフォルトがスタールストリーム検出器と同じ上限（`agent.local_stream_stale_timeout` / `HERMES_LOCAL_STREAM_STALE_TIMEOUT`、900 秒）に引き上げられます。明示的な `HERMES_CODEX_TTFB_TIMEOUT_SECONDS` は常にそのまま使われます（`0` でウォッチドッグを無効化）。
 
@@ -1526,18 +1774,58 @@ Hermes は、アクティブなプロバイダーがサポートしている場�
 
 Qwen Cloud（Alibaba DashScope）の上流はキャッシュの TTL を 5 分に制限しているため、Hermes はそこでは代わりに 5 分のブレークポイント TTL を使います。その他のサードパーティ経由の Claude の経路（AWS Bedrock、Azure Foundry）は、プロバイダー自身のキャッシュのデフォルトにフォールバックします。xAI Grok は、別の、セッションに固定された会話 ID の仕組みを使います — [xAI のプロンプトキャッシュ](../integrations/providers.md#xai-grok--responses-api--prompt-caching)を参照してください。
 
-これを無効にするつまみはありません — キャッシュは常に有効で、システムプロンプトだけでも入力トークン数のかなりの割合を占めるため、単一ターンの会話でもコストを節約できます。
+オンのままにしてください: システムプロンプトだけでも入力トークン数のかなりの割合を占めるため、単一ターンの会話でもコストを節約できます。`cache_ttl: "off"`（または `false`、`none`、`disabled`、`no`）は、キャッシュを完全にオフにします。キャッシュ書き込みを追加使用量として課金する OAuth プランや、独自の `cache_control` を注入するプロキシ向けです。
 
 唯一の明示的なつまみは、Hermes が Anthropic 形式のブレークポイントで要求するキャッシュ TTL の段階です。
 
 ```yaml
 prompt_caching:
-  cache_ttl: "5m"   # "5m", "1h" (Anthropic-supported tiers) or "auto"; other values are ignored
+  cache_ttl: "auto"   # default; or pin "5m" / "1h"; "off" disables caching; any other value means "5m"
+  route_ttl_ceilings: {}   # per-provider cap, e.g. {nous: "5m"}; {<provider>: "1h"} lifts a shipped cap
 ```
 
-`cache_ttl` は、ネイティブの Anthropic API、OpenRouter、Nous Portal 経由の Claude に Hermes が付けるブレークポイントの TTL を選択します。2 つの Anthropic の段階（`"5m"`、`"1h"`）はそのまま送信され、それ以外の値は無視されます。独自の上限を持つプロバイダー（例: 最大 5 分の Qwen Cloud）は、引き続き上流が許す範囲に制限されます。
+`cache_ttl` は、ネイティブの Anthropic API、OpenRouter、Nous Portal 経由の Claude に Hermes が付けるブレークポイントの TTL を選択します。2 つの Anthropic の段階（`"5m"`、`"1h"`）はそのまま送信されます。オフの値（`"off"`、`false`、`none`）はプロンプトキャッシュを無効にし、それ以外の値は `"5m"` にフォールバックします。独自の上限を持つプロバイダー（例: 最大 5 分の Qwen Cloud）は、引き続き上流が許す範囲に制限されます。
 
-1h の段階は基本の入力料金の 2 倍で書き込まれ（5m の書き込みは 1.25 倍）、ターンの間隔が 5 分より長い場合にのみ元が取れます — そうでない場合、すべてのツール結果が、誰も使わない保持期間のために割高な料金で書き込まれます。`"auto"` は、セッションのペースを誰が決めるかによってセッションごとに段階を選びます: 人が入力するセッション（CLI、TUI、Desktop、Telegram/Discord/Slack などのメッセージングプラットフォーム）には `1h`、機械がペースを決めるセッション（サブエージェント、cron、`hermes -q` のワンショット、Webhook、Kanban ワーカー、API サーバー、ツールから呼び出される実行やバッチ実行）には `5m` です。対話的なセッションを 1 日を通じて中断・再開するインストールでは、`auto` によって対話的なキャッシュ書き込みの費用が約 40% 削減され、ファンアウトするサブエージェントの支出は変わりませんでした。委譲されたサブエージェントは、設定にかかわらず常に `5m` に制限されます。
+1h の段階は基本の入力料金の 2 倍で書き込まれ（5m の書き込みは 1.25 倍）、ターンの間隔が 5 分より長い場合にのみ元が取れます — そうでない場合、すべてのツール結果が、誰も使わない保持期間のために割高な料金で書き込まれます。`"auto"` は、セッションのペースを誰が決めるかによってセッションごとに段階を選びます。人が入力するセッション（CLI、TUI、Desktop、Telegram/Discord/Slack などのメッセージングプラットフォーム）は `5m` で始まり、アイドル時のキープアライブ（後述）も 5 分のキャッシュで実行されるため、それでカバーできる中断（3 回のキープアライブで約 17 分）では安価な段階が維持されます。チャットが `1h` に移るのは、5 分のキャッシュが初めて期限切れになった後、最初に送信したメッセージの時点です（キャッシュの期限間際にチャットが圧縮された後も同様です: どちらの場合も、圧縮されたプロンプトは新しく書き込まれます）。その後はセッションの残りの間ずっと `1h` のままです（圧縮後や、ゲートウェイがチャットを再読み込みした後も同様です。`/new` では再び `5m` から始まります）。別の段階を求めるリクエストはプロンプト全体を書き直すことになるため、5 分のキャッシュがまだ温かい間に段階が変わることはなく、中断のないチャットが 1 時間の割増料金を支払うことはありません。`/context` には `Tier: 5m until the 5-minute cache first expires, then 1h.` が追加されます。機械がペースを決めるセッションは `5m` のままです（サブエージェント、cron、`hermes -q` のワンショット、Webhook、Kanban ワーカー、API サーバー、スキルのキュレーター、ツールから呼び出される実行やバッチ実行）。`"auto"` がデフォルトです。すべてのセッションで 1 つの段階に固定するには、`"5m"` または `"1h"` を設定します。v54 の設定移行が `cache_ttl: "5m"` を削除するのは、古い設定テンプレートが書き込んだ行のまま（`# use "1h" for long sessions with pauses between turns` というコメント付き）の場合だけで、その設定は `"auto"` に従うようになります。それ以外の `"5m"` はあなたによる固定として維持され、移行時にその旨の通知が表示されます（`_config_version` のない設定は移行されません）。`"auto"` の場合、サイドエージェント（`/background`、`/btw`）と、別のモデルにルーティングされたバックグラウンドレビューは `5m` のままです。対話的なセッションを 1 日を通じて中断・再開するインストールでは、`auto` によって対話的なキャッシュ書き込みの費用が約 40% 削減され、ファンアウトするサブエージェントの支出は変わりませんでした。委譲されたサブエージェントは、設定にかかわらず常に `5m` に制限されます。
+
+`prompt_caching.route_ttl_ceilings` はプロバイダーごとに段階の上限を設けるため、求められた期間より短くしか保持しないことを明示しない経路に対して、割高な段階が要求される（課金される）ことはありません。プロバイダーのプロファイルに上限が同梱されている場合もあり、設定のエントリはそれをオーバーライドします。上限は、キャッシュの時計が想定する期間も制限します: `5m` に制限された経路は、リクエストが `1h` を求めた場合でも、5 分のスケジュールで温められ、期限切れになります。Nous Portal には `1h` が同梱されています（Claude の 1 時間の段階を保持し、その料金を課金します）。Nous Portal では、どのモデルにキャッシュマーカーを付けるかをモデルカタログが決めます: キャッシュ書き込みの料金（`/v1/models` の `input_cache_write`）が設定されているすべてのモデル（Claude、Qwen 3.7、Gemini、GPT-6 など）に、求められた段階でマーカーが付けられ、1 時間の書き込みはカタログ自体の料金（Claude は入力の 2 倍、Qwen は 1.25 倍）で課金されます。この料金のないモデルは自動的にキャッシュします。既知のプロバイダーのホストに向けた `custom` エンドポイントには、そのプロバイダーの上限が適用されます。
+
+`/context` は、時間枠に対してセッションがどの状態にあるかを、共有の 1 つのプロンプトキャッシュの時計に基づいて表示します。この時計は、実際に送信した段階、レスポンスが証明した段階、そしてキャッシュされたプロンプトが保持する各段階の期限を、リクエストごとに記録します。
+
+- `Prompt cache: warm until 14:32 (58m 10s left; 1h, proven).` この時刻までは、キャッシュされたプロンプト全体が温かいことが保証されます: 文書化された最小値または証明された段階を、キャッシュを最後に読み書きしたリクエストから数えます。1 つのレスポンスが 2 つの段階に書き込んだ場合（一部は 5m、一部は 1h）、保証は短いほうに従います。
+- `Prompt cache: may still be warm until 09:10 (…; 1h, assumed).` 時計には保証がなく、推定のみです（保存された時計のない、再開されたセッション）。
+- `… Keep-alives: off (missed twice).` が上記のいずれかに付加される場合: キープアライブが、キャッシュがすでに失われていることを 2 回連続で検出した（別の上流は数えません）ため、このセッションは再び温められません（`/model` やプロバイダーの切り替えで、新たに温め始めます）。
+- `Prompt cache: expired 15m ago (5m, declared); the next message re-processes the full prompt.` 時間枠が過ぎると表示されます。
+- `Prompt cache: unknown (…)` は、最後にキャッシュされたリクエスト以降にキャッシュが移った場合（`/model` の切り替え、フォールバック、別のエンドポイント URL、または圧縮）、またはランタイムが独自のキャッシュオプションを設定する場合（Codex app-server）に表示されます。
+
+キャッシュのルールは、ベンダーではなくリクエストの API 仕様に従います。キャッシュマーカー付きのリクエストは Anthropic 仕様です（任意のワイヤーまたはゲートウェイ上の Claude、および MiniMax、Kimi、z.ai などの Anthropic 互換エンドポイント）: 求めた 5m または 1h が信頼され、経路の上限で制限され、読み取りのたびに段階の期間が最初から始まります。マーカーのないすべてのリクエスト（すべての世代の OpenAI、DeepSeek、Qwen、GLM、その他の OpenAI 互換の経路、およびカタログにキャッシュ書き込みの価格がない Nous Portal のモデル）は自動的にキャッシュし、30 分として扱われ、読み取りのたびに少なくとも 30 分に更新されます。証明された 12 時間の書き込みは、書き込み時刻 + 12 時間の期限を維持します。`proven` は、レスポンスが段階を示したことを意味します（Anthropic の `ephemeral_5m/1h_input_tokens`、OpenAI Responses の `ttl_30m/12h_tokens`）。`declared` は、マーカー付きのリクエストが送信した段階（経路の上限で制限）、または 30 分の自動キャッシュです。`assumed` には保証がありません（保存された時計のない、再開されたセッション）。
+
+時計はセッションとともに保存される（`sessions.prompt_cache_clock`）ため、再開されたセッション（および実行中のエージェントがないセッションでの `/context`）でも同じ時間枠が表示されます。時計の保存以降に圧縮がコミットされた場合、再起動をまたいでも時計は不明になります。
+
+ステータスバーは、送信前に通常知りたい 1 つの疑問に答えます: キャッシュはまだ温かいのか、あとどれくらい続くのか、です。CLI と TUI は、上記の時間枠が終わるまで `● live 4m`（残り時間を分単位の整数で表示し、最後の 1 分は `<1m`）、その後は `○ cold` を表示します（TUI では 76 列から。フィールドは `cache_state`）。Desktop のステータスバーには **Cache live · 4m** / **Cache cold** が表示され（ホバーすると冷たくなる時刻が表示されます）、`/usage` には `Prompt cache: live, 3m 12s left (until 14:32)` または `Prompt cache: cold` が追加されます。メッセージの合間のキープアライブが期限を後ろにずらすため、キープアライブでカバーされる中断の間、表示は live のままです。Hermes 自身が実行するローカルモデルでは、残り時間はアイドル状態のモデルがアンロードされるまでの時間です: メッセージの送信時と各返信の完了時に、最初から数え直します。チャットを再び開くと（`--resume`、セッション一覧、ゲートウェイの再起動後）、何かを送信する前に、チャットとともに保存された時間枠に基づく状態が表示されます。圧縮、`/model` の切り替え、または `/new` の後は、次のメッセージがプロンプトを新しく書き込むため、cold と表示されます。時間枠が不明な間は非表示になります（キャッシュされたリクエストがまだない、有効期間が不明な経路、決して期限切れにならないローカルサーバー）。
+
+### プロンプトキャッシュを温かく保つ [#keeping-the-prompt-cache-warm]
+
+キャッシュエントリは、最後に使われてからしばらくすると期限切れになります。その後の次のリクエストでは、会話全体が全額の料金で再送されます。チャットごとに 1 つのコントローラーが上記のキャッシュの時計を監視し、エントリが期限切れになる直前に 1 つの判断を行います。設定するものはありません。
+
+キャッシュのルールは API 仕様に従います。**Anthropic 仕様**（リクエストにキャッシュマーカーが付くもの: Nous Portal、OpenRouter、その他のゲートウェイを含むあらゆる場所の Claude、および Anthropic 互換エンドポイント）は、リクエストが求める 5 分または 1 時間の有効期間を、経路の上限の範囲内で維持します。**OpenAI 仕様**（マーカーなし: OpenAI、DeepSeek、Qwen、GLM、その他の OpenAI 互換エンドポイント、および Nous Portal 上の Claude 以外のモデル）は自動的にキャッシュします。Hermes は、キャッシュヒットのたびに更新される 30 分を想定し、その想定が外れると（実際のミスが 2 回連続）、そのセッションを温めるのをやめます。どちらにも同じループが適用されます。キープアライブが送信されるのは Anthropic Messages と Chat Completions のワイヤーのみです。Responses API のセッション（`openai-codex`、OpenAI Responses、xAI）が温められることはないため、キャッシュの期限間際に圧縮されることもありません（冷たくなったセッションは引き続きオフロードされます）。
+
+30 分の期限がない経路が 2 つあります。24 時間の保持を求めるリクエスト（`prompt_cache_retention: "24h"`。例: Meta の `api.meta.ai` や Bedrock Mantle の GPT-5.x/4.1）も 30 分のスケジュールで温められますが、そのキャッシュは 24 時間有効とみなされるため、31 分の時点で冷たいものとして整理されることはありません（ChatGPT Codex はこのフィールドを受け付けないため、Hermes はそこでは取り除き、30 分が適用されます）。ローカルまたはセルフホストのエンドポイント（ループバック、プライベートネットワーク、または `.local` のホスト: llama.cpp、vLLM、Ollama）は、時計の上では期限切れになりません。その履歴がオフロードされるのは、モデルまたはプロバイダーの切り替え、あるいは圧縮のときだけです。
+
+1. **温める。** 有効期間の 5/6（5 分のキャッシュでは約 4 分 10 秒、30 分では 25 分、1 時間では 50 分）の時点で、Hermes は、モデルが受け付ける最小の出力上限（1 トークン。それ未満を拒否する OpenAI の GPT-5 と o シリーズでは 16）を指定して、最後のリクエストを再送します。1 回のキャッシュ読み取りで、エントリはもう 1 回分の有効期間だけ維持されます。チャットがアイドル状態の間、これは送信したメッセージごとに最大 3 回行われます。ツール呼び出しの実行中（ツールが戻ると、モデルが次のリクエストを送信することは確実です）は、ツールが戻るまで回数の制限なしに温め続けます: 制限するのは費用だけで、1 回のツール待機中のキープアライブの合計が、それによって避けられる 1 回の完全な再送のコストを超えることはありません（5 分の Claude キャッシュで約 12 回、1 時間で約 20 回、30 分の自動キャッシュで約 10 回）。これらは 3 回のアイドル時のキープアライブには数えません。返信がまだ生成されている間も同様です: キャッシュの有効期間より長くかかる返信（1 つの長いファイルを書いているサブエージェント、遅い上流）には、その返信自体のリクエストのキープアライブが送信されるため、次のリクエストはプロンプト全体を再送せずに、キャッシュから読み取ります。キャッシュマーカー付きのリクエスト（Claude）は最初の送信から対象になりますが、自動キャッシュ（OpenAI 形式）では、キャッシュすることを証明した以前の返信が必要です。キャッシュヒットなしで戻ったキープアライブは 1 回だけ再試行されます: Nous Portal は 1 つの Claude モデルを、それぞれ独自のキャッシュを持つ複数の上流から提供しています。そのため、プロンプトをキャッシュしたものとは別の上流から戻ったミス（レスポンス ID のファミリーが変わった、またはゲートウェイが上流を示している）や、システムプロンプトは読み取れたミスは、キャッシュの期限切れではなくルーティングによるものであり、数えません。実際のミスが 2 回連続する（または種類を問わずミスが 3 回になる）と、エントリが想定ほど長くは存続しないことを意味します: 会話の残りの間、温める処理は停止し（次のメッセージ、ゲートウェイによるチャットの再読み込み、圧縮では再開しません。別のキャッシュになる `/model` またはプロバイダーの切り替えでは再開し、`/new` は新しく始まります）、チャットは直接ステップ 2 または 3 に進みます。
+2. **圧縮する。** 一連のアイドル時のキープアライブは、次のいずれかが最初に起きた時点で終わります: 3 回すべてを使い切る、ミスによって温める処理が停止する、次の 1 回のコストがそれによって避けられる再送のコストを超える、または Hermes がアイドル状態のチャットをメモリから解放する（メッセージングゲートウェイは、1 時間アイドル状態のチャット、またはキャッシュサイズの上限を超えたチャットを退避します。TUI/Desktop のバックエンドは、アイドルの制限時間を過ぎたセッション、またはセッション数の上限を超えたセッションを閉じます）。その時点で、次の条件がすべて満たされていれば、Hermes はチャットを圧縮します（通常の圧縮モデルを使った通常の圧縮、または `compression.prepare_ahead` がすでに準備した要約）: キャッシュの時間枠が証明済みまたは宣言済みである（どの段階でもかまいません: 5 分のキャッシュでは、3 回のキープアライブの後、中断から約 17 分の時点です）、コンテキストが圧縮の閾値の半分以上である、そして前回の圧縮以降にチャットが増えている、の 3 つです。Hermes は 30 秒ごとに確認するため、圧縮は通常、最後のキープアライブのキャッシュが切れる前に始まります（同時に実行される要約は最大 3 つなので、複数のチャットが一度に期限を迎えると、後のチャットは他のチャットの後ろで待つことがあります）。チャットの圧縮が始まると、あなたが送信したメッセージはその完了を待ち、圧縮後のチャットで送信されます。要約自体は、キャッシュされたチャットを再び読み取ることのない別のリクエストです。圧縮後は何も送信されません: 維持すべき温かいキャッシュがないため、次のキープアライブはあなたの次のメッセージから始まります。これはアイドル期間ごとに最大 1 回だけ行われます。
+3. **期限切れにしてオフロードする。** それ以外の場合、Hermes はエントリが期限切れになるに任せ、時間枠が過ぎると、古いツール結果をディスクに保存してポインターに置き換えます（上記の整理のセクションを参照。30 秒ごとに確認されるため、通常は時間枠が過ぎてから約 30 秒以内に始まり、要約と同じ 3 つのスロットを共有します）。そのため、戻ってきたときにはチャットはすでに小さくなっています。時間枠を過ぎてからメモリから解放されるチャットは、解放される前にオフロードされます。
+4. **冷たい状態で戻る。** キャッシュが期限切れになったと時計が示した後に次のメッセージが送信され、チャットがまだオフロードされていない場合は、先に同じオフロードが実行されます。
+
+どれが何の対象になるか: あなたが入力するチャット（CLI、TUI、Desktop、メッセージング）には 4 つのステップすべてが適用され、長いツール呼び出しの間とチャットがアイドル状態の間に温められます。サブエージェント、cron ジョブ、ワンショット、`/background`、`/btw`、API サーバーは、ツールの実行中にのみ温められ（ターンが終わると温める処理も終わります）、キャッシュの期限間際に圧縮されることはなく、冷たい状態で戻ったときには引き続きツール結果をオフロードします。
+
+**Hermes は、各モデルがどのようにキャッシュするかを学習します。** すべてのレスポンスがすでに報告している使用量（通常の返信とキープアライブ。Hermes がプローブを送信することはありません）から、キャッシュがそもそも読み戻されるかどうか、ヒットによってプロンプト全体が書き直されるかどうか、エントリが実際にどれだけ存続するかを、プロバイダー、ホスト、モデル、マーカーの使用ごとに記録します。2 つの異なるセッションから一致するサンプルが 2 つ連続すると（単発のミスや、1 つのチャットでのルーティングの連続は決して数えません。別の上流からのミスがサンプルになることはなく、学習された有効期間が、確認された最長のキャッシュヒットより短くなることもありません）、次のようになります: まったく読み戻されないモデルにはキープアライブが送信されず、キャッシュマーカーを送っていた場合は付けるのをやめます（書き込みの割増料金がかかるだけであるため）。ヒットのたびにプロンプトを書き直すモデルには、キープアライブが送信されません。想定より早く消えるキャッシュは、学習された有効期間（段階より長くなることはありません）で温められるか、それが 1 分未満の場合はまったく温められません。自動キャッシュは早く消えるものの、マーカー付きのキャッシュは維持されるモデルには、マーカーが送信されます。学習した内容は 7 日後に失効し、再び学習されます。各エージェントは独自の小さなファイル（`cache/prompt_cache_routes.json`）を保持し、学習したルールが有効な場合、`/context` には 1 語が追加されます（`Learned: no-cache.`、`write-on-hit`、`short-lived`）。キープアライブのミスの後に停止するセッションごとの仕組みも、引き続きこれに加えて適用されます。
+
+ツール呼び出しがまだ実行中の間に送信されるキープアライブは、同じプロンプトを使う別のサイドリクエストです: 会話には何も追加されず、モデルがそれを目にすることはなく、ツール結果は通常どおり届きます。
+
+時計が時間枠を保証できない場合（`/context` で `unknown` または `assumed`）、キャッシュの期限間際に温められることも圧縮されることもありません。キープアライブが送信されるのは、キャッシュ読み取りに、生成される可能性のある出力（1 トークン、GPT-5/o シリーズでは 16）とリクエストごとの料金を加えたコストが、それによって避けられる完全な再送より安く、かつ、1 回のアイドル期間の一連の、または 1 回のツール待機中のキープアライブの合計がその再送のコストを超えない場合だけです。固定の最低金額はないため、安価なモデルも温められます。また、キャッシュの価格が既知であること（価格が設定されていない、またはサブスクリプションに含まれる経路が温められることはありません）と、キャッシュされたプロンプトが 1,024 トークン以上であること（それより小さいプロンプトはキャッシュされません）も必要です。経路の上限が適用されます: `5m` に制限された経路は、5 分のスケジュールで温められます。予算ベースの拡張思考を使うリクエストが温められることはありません。1 トークンの上限を指定すると、Anthropic がキャッシュのキーに使う予算が変わってしまうためです。キープアライブは、小さな上限を実際に送信するクライアントを通じてのみ送信されます: ネイティブの Gemini は、思考がオンの場合どのような上限も 65,535 トークンに引き上げるため、それらのチャットは温められません（思考がオフの場合は 1 トークンで温められます）。また、長いデコードの予算は再送から除かれます。停止はすべて INFO でログに記録されます（`agent.log` の `prompt cache warming stopped: <reason>`）。キープアライブはセッションの合計に数えられますが（`session_cache_warm_calls`、`task=cache_warm` の使用量の行）、会話に入ることはなく、キャッシュの期限間際の圧縮は `cache_expiry` の圧縮として記録されます。
+
+すべての圧縮（自動、準備済み、`/compress`、ゲートウェイのハイジーン、キャッシュの期限間際の圧縮）は、先に元のツール結果を要約するため、要約はツールが実際に返した内容を読み取ります。要約が書かれた後に初めて、削除または短縮した各ツール結果を `$HERMES_HOME/cache/pruned/` にバイト単位でそのまま 1 回だけ保存し、代わりに `— full result: <path>` のポインターを残すため、モデルは引き続き正確な出力にアクセスできます。要約によって取り除かれる短い結果や重複した結果も保存されます。圧縮するかどうかを検討するだけでは何も書き込まれず、失敗した要約も何も書き込みません。コミットされた要約の末尾には `Archived tool output` のリストが付き、そうしないとライブのコンテキストから消えてしまう保存済みファイル（残されるメッセージにも、生成された要約のどの部分にも名前が出てこないもの）がすべて記載されるため、最後の参照を失うファイルはありません（保持期間の掃除処理は、保存されたメッセージに名前があるファイルを残します）。以前の要約のリストは、その要約が `state.db` に保存されてそこに残るようになると、繰り返されません。短縮された結果のファイルを書き込めない場合（ディスクが満杯、ホームが読み取り専用）、その結果はそのまま残ります。要約が置き換える結果の場合は、要約と `state.db` の元の行だけに残り、警告がログに記録されます。組み込みのサンドボックスバックエンド（docker、modal、ssh、daytona、vercel_sandbox）は、サンドボックスが読み取るパスで同じアーカイブを取得します（上記を参照）。`cache/pruned` を公開しないバックエンド（プラグインバックエンド、ホスト型サンドボックス）では、ツール出力はアーカイブなしで要約・短縮されます: 削除されたテキストはライブのコンテキストから失われます（元の行は `state.db` に残ります）。
 
 ## 補助モデル [#auxiliary-models]
 
@@ -1574,9 +1862,19 @@ $ hermes model
 
 **Voice chat** のエントリは、音声モードの発話によるターン（ツールを含む）に応答するモデルを選びます。入力したターンはメインのモデルのままです。[音声チャットのモデル](features/voice-mode.md#voice-chat-model)を参照してください。
 
+`provider: auto`（または `main`）で model が空の場合、音声のターンは、セッション単位の `/model` の選択を含め、**ライブセッションのモデル**で実行されます。速度のため、思考はデフォルトで**オフ**です（`auxiliary.voice_chat.reasoning_effort: none`。推論をオフにできないモデルでは、受け付けられる最低のレベルになります）。セッションの労力は、次に入力したターンで元に戻ります。GPT-Live、Grok Voice、Gemini Live が Hermes にタスクを引き渡すライブボイスの委譲では、セッション自体のモデルで同じ労力が使われます。これらが音声チャットのモデルを使うことはありません。
+
+トレードオフとして、ネイティブの Anthropic では、思考の設定が異なると音声のターンと入力したターンが別々のメッセージキャッシュの名前空間に置かれるため、両者を切り替えると会話のプレフィックスが書き直されます。音声の返信が遅くなる代わりに 1 つの名前空間を維持するには、`reasoning_effort: ""` を設定します: 別の音声モデルが選択されている場合も含め、音声のターンと委譲はライブセッションの思考設定を継承します。
+
 最初のやり取りの後に Hermes にタイトルを自動生成させたくない場合は、
 `auxiliary.title_generation.enabled: false` を設定します。手動のタイトルは引き続き
 `/title` と `hermes sessions rename` で機能します。
+
+最初のメッセージが、リンクやスクリーンショットを付けた「これを調べて」のように何かを指し示すだけの場合、
+まだ名前を付けられる話題がありません。Hermes はチャットに一時的なタイトルを付け、そのターンの間に
+エージェントが述べた内容に基づいて名前を変更します: 最大 3 回の進捗の更新、そして最終的なタイトルを決める回答です。
+これらのリクエストでは、そのテキストの冒頭がタイトルモデルに送信されます。最初のメッセージが明確なチャットでは
+タイトルのリクエストは 1 回だけで、あなたが自分で設定したタイトルが置き換えられることはありません。
 
 即座に導出されるタイトル（最初のメッセージの 1 行目）は維持しつつ、それを改善するために
 モデル呼び出しを決して使わないようにするには、`auxiliary.title_generation.model_upgrade_enabled: false` を設定します。
@@ -1591,7 +1889,7 @@ OpenAI 互換サーバー）では、`auxiliary.title_generation` が別のプ�
 リクエストを受け取った単一スロットのローカルサーバーが、返信に `{"title": ...}` で応答してしまい、
 それがアシスタントのターンとして保存・再生されることがあるためです。
 
-Hermes Desktop では、3,000 文字を超えるプレーンテキストの貼り付けは、生成された `.txt` の
+Hermes Desktop では、10,000 文字を超えるプレーンテキストの貼り付けは、生成された `.txt` の
 添付ファイルになります。その貼り付けの最初の約 1,000 文字は、タイトル専用のヒントとしてタイトルの
 段階に渡されます（エージェントのターンには引き続き添付ファイルへの参照だけが見えます）。そのため、
 「これを要約して」と大きな貼り付けを組み合わせた場合、貼り付けた話題にちなんだ名前が付きます。自分で
@@ -1690,7 +1988,7 @@ auxiliary:
   # Image analysis (vision_analyze tool + browser screenshots)
   vision:
     provider: "auto"           # "auto", "openrouter", "nous", "codex", "main", etc.
-    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-2.5-flash"
+    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-3.5-flash-lite"
     base_url: ""               # Custom OpenAI-compatible endpoint (overrides provider)
     api_key: ""                # API key for base_url (OPENAI_API_KEY fallback: OpenAI hosts only)
     timeout: 120               # seconds — LLM API call timeout; vision payloads need generous timeout
@@ -1726,7 +2024,7 @@ auxiliary:
     #   - provider: nous
     #     model: deepseek/deepseek-chat
     #   - provider: openrouter
-    #     model: google/gemini-2.5-flash
+    #     model: google/gemini-3.5-flash-lite
     #     base_url: ""
     #     api_key: ""
     # max_concurrency: 2       # Optional: cap simultaneous compression LLM calls so
@@ -1795,7 +2093,7 @@ auxiliary:
       - provider: nous
         model: deepseek/deepseek-chat
       - provider: openrouter
-        model: google/gemini-2.5-flash
+        model: google/gemini-3.5-flash-lite
 ```
 
 プライマリの補助プロバイダー（`openrouter` / `openai/gpt-4o-mini`）がレート制限、接続タイムアウト、または支払いが必要というエラーを返すと、Hermes は `fallback_chain` を順に辿ります。すでに失敗したプロバイダーと一致するプロバイダーのエントリはスキップし、いずれかが成功するかチェーンを使い切るまで、残りの各エントリを試します。すべてのフォールバックが失敗した場合、Hermes は最終的なセーフティネットとしてメインのエージェントのモデルにフォールバックします。
@@ -1880,7 +2178,7 @@ AUXILIARY_VISION_MODEL=openai/gpt-4o
 | `"auto"` | 利用可能な最良（デフォルト）。ビジョンは OpenRouter → Nous → Codex を試す。 | — |
 | `"openrouter"` | OpenRouter を強制 — 任意のモデル（Gemini、GPT-4o、Claude など）にルーティング | `OPENROUTER_API_KEY` |
 | `"nous"` | Nous Portal を強制 | `hermes auth` |
-| `"codex"` | Codex OAuth（ChatGPT アカウント）を強制。`model` を明示的に設定する（例: `gpt-5.4`）。 | `hermes model` → ChatGPT or Codex Subscription |
+| `"codex"` | Codex OAuth（ChatGPT アカウント）を強制。`model` を明示的に設定する（例: `gpt-6-sol`）。 | `hermes model` → ChatGPT or Codex Subscription |
 | `"minimax-oauth"` | MiniMax OAuth（ブラウザログイン、API キー不要）を強制。補助タスクに MiniMax-M2.7-highspeed を使用。 | `hermes model` → MiniMax (OAuth) |
 | `"xai-oauth"` | xAI Grok OAuth（SuperGrok または X Premium+ の購読者向けのブラウザログイン、API キー不要）を強制。同じ OAuth トークンでチャット、TTS、画像、動画、文字起こしをカバー。 | `hermes model` → xAI Grok OAuth (SuperGrok / Premium+) |
 | `"main"` | アクティブなカスタム/メインのエンドポイントを使用。これは `OPENAI_BASE_URL` + `OPENAI_API_KEY` から、または `hermes model` / `config.yaml` で保存されたカスタムエンドポイントから来ます。OpenAI、ローカルモデル、任意の OpenAI 互換 API で動作します。**補助タスク専用 — `model.provider` には無効。** | カスタムエンドポイントの認証情報 + ベース URL |
@@ -1926,7 +2224,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "openrouter"
-    model: "openai/gpt-4o"      # or "google/gemini-2.5-flash", etc.
+    model: "openai/gpt-4o"      # or "google/gemini-3.5-flash-lite", etc.
 ```
 
 **Codex OAuth を使う**（ChatGPT Pro/Plus アカウント — API キー不要）:
@@ -1934,7 +2232,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "codex"     # uses your ChatGPT OAuth token
-    model: "gpt-5.4"      # no implicit default on the Codex route
+    model: "gpt-6-sol"    # no implicit default on the Codex route
 ```
 
 **MiniMax OAuth を使う**（ブラウザログイン、API キー不要）:
@@ -2013,7 +2311,7 @@ agent:
   daybreak: false   # true = request Daybreak Blue on models your account is approved for
 ```
 
-Desktop では、モデルメニューでモデルのオプションを開きます: **Daybreak** スイッチは **Fast** の隣に表示されますが、サインインしているアカウントの Codex カタログが Daybreak 向けに掲載しているモデルでのみ表示されます。Daybreak のないアカウントでは決して表示されません。このスイッチは Codex 自身のトグルと同様にプロファイル全体に適用され、次のターンから反映されます。
+Desktop では、モデルメニューでモデルのオプションを開きます: **Daybreak** スイッチは **Fast** の隣に表示されますが、サインインしているアカウントの Codex カタログが Daybreak 向けに掲載しているモデルでのみ表示されます。Daybreak のないアカウントでは決して表示されません。このスイッチは Codex 自身のトグルと同様にエージェント全体に適用され、次のターンから反映されます。
 
 すべてのリクエストでカタログが改めて確認されるため、`access_programs.cyber: daybreak_blue` が送信されるのは、スイッチがオン**かつ**そのリクエストのアカウントとモデルが掲載されている場合だけです。掲載されていないモデルへの切り替え、アクセス権のないアカウントへのローテーション、読み取れないカタログの場合は、標準のリクエストが送信されます。API キーの経路や、オプトインの `codex_app_server` ランタイムでは送信されず、これを使うのはあなた自身のチャットのターン（Desktop、TUI、CLI）だけです。メッセージングプラットフォームのチャット、ホストされたルーム、A2A のピア、サードパーティの `--source tool` 連携、エディター（ACP）のクライアント、cron ジョブ、サブエージェントは標準の安全策を使います: OpenAI は Daybreak にサードパーティや下流からのアクセスを認めておらず、それらのチャットの相手は他の人である可能性があるためです。この設定がアクセス権を付与することはありません: 承認は OpenAI から与えられます。
 
@@ -2164,7 +2462,7 @@ providers:
 
 ## ツール使用の強制
 
-一部のモデルは、ツール呼び出しを行う代わりに、意図したアクションをテキストとして説明することがあります（実際にターミナルを呼ぶ代わりに「テストを実行します……」）。ツール使用の強制は、モデルを実際にツールを呼ぶ方向へ導くシステムプロンプトのガイダンスを注入します。
+モデルは、同じような形で途中で止まってしまいがちです: 何かが壊れている理由を尋ねられると、原因を見つけた後、修正方法を説明するだけだったり、修正してよいかを尋ねたりします。Hermes は、最後までやり遂げるよう導く「Following through」ブロックを 1 つ、システムプロンプトに追加します。
 
 ```yaml
 agent:
@@ -2173,76 +2471,46 @@ agent:
 
 | 値 | 動作 |
 |-------|----------|
-| `"auto"`（デフォルト） | 次にマッチするモデルで有効: `gpt`、`codex`、`gemini`、`gemma`、`grok`、`glm`、`qwen`、`deepseek`、`muse`。それ以外（例: Claude）では無効。 |
-| `true` | モデルにかかわらず常に有効。現在のモデルがアクションを実行する代わりに説明していると気づいた場合に有用。 |
+| `"auto"`（デフォルト） | 次にマッチするモデルで有効: `gpt`、`codex`、`claude`、`gemini`、`gemma`、`grok`、`glm`、`qwen`、`deepseek`、`muse`、`kimi`、`minimax`、`mimo`、`mistral`。 |
+| `true` | モデルにかかわらず常に有効。 |
 | `false` | モデルにかかわらず常に無効。 |
 | `["gpt", "codex", "qwen", "llama"]` | モデル名が列挙された部分文字列のいずれかを含む場合にのみ有効（大文字小文字を区別しない）。 |
 
 ### 注入される内容
 
-有効にすると、2 つの層のガイダンスがシステムプロンプトに追加されることがあります。
+人が依頼しているセッションでは、このブロックはモデルに次のことを伝えます: 壊れているものについての質問は、それを修正してほしいという依頼であること、問題を調べることにはその修正も含まれること、完了したサブエージェントやバックグラウンドジョブに対応すること、そして日付と算術はツールから得ること、です。レビュー、意見、計画、仕組みについての質問には、引き続き何も変更せずに回答し、破壊的な手順、コストのかかる手順、公開される手順は、引き続きあなたの承認を待ちます。
 
-1. **一般的なツール使用の強制**（すべてのマッチしたモデル） — 意図を説明する代わりにすぐにツール呼び出しを行い、タスクが完了するまで作業を続け、将来のアクションの約束でターンを終えないようモデルに指示します。
+人が依頼していない場合、ブロックはより短くなります: タスクを終え、結果を確認し、範囲を広げないこと。そのため、保存されたチェックが修復作業に変わることはありません。これは cron ジョブ、Webhook、サブエージェント、Kanban カード、`hermes -z`、および Hermes 自身が起動した実行に適用されます。`"auto"` では、Claude はこの場合ブロックを受け取りません。`true` またはマッチするリストを指定すると有効になります。
 
-2. **Google の運用ガイダンス**（Gemini および Gemma モデルのみ） — 簡潔さ、絶対パス、並列ツール呼び出し、編集前検証のパターン。
+Gemini と Gemma は **Google の運用ガイダンス**も受け取ります: 簡潔さ、絶対パス、編集前検証のパターンです。
 
-これらはユーザーに対して透過的で、システムプロンプトにのみ影響します。すでにツールを確実に使うモデル（Claude など）にはこのガイダンスは不要であり、それが `"auto"` がそれらを除外している理由です。
+ブロックはセッションの開始時にモデル名に基づいて一度だけ選ばれるため、システムプロンプトは会話の生涯を通じてバイト単位で安定し、プロンプトキャッシュに優しいままです。
 
-### いつ有効にするか
+### `execution_guidance` [#execution_guidance]
 
-デフォルトの auto リストにないモデルを使用していて、実行する代わりに *やろうとしている* ことを頻繁に説明すると気づいた場合は、`tool_use_enforcement: true` を設定するか、モデルの部分文字列をリストに追加してください。
-
-```yaml
-agent:
-  tool_use_enforcement: ["gpt", "codex", "gemini", "grok", "my-custom-model"]
-```
-
-## 実行規律のガイダンス
-
-ツール使用の強制とは別に、Hermes は、評価のトレースで観察された一連のエージェント的な失敗モードを共有するモデルファミリーに対して、**実行規律**のブロックを注入します: コードではなく文章で計算する、外部への書き込みの後に読み返しによる検証を省く、不正な形式の識別子を「修復」する、件数が一致しないのに完全だと主張する、すべての受け入れ基準を検証せずに「完了」を宣言する、といったものです。
-
-```yaml
-agent:
-  execution_guidance: "auto"   # "auto" | true | false | ["model-substring", ...]
-```
-
-| 値 | 動作 |
-|-------|----------|
-| `"auto"`（デフォルト） | 次にマッチするモデルで有効: `gpt`、`codex`、`grok`、`deepseek`、`kimi`、`qwen`、`glm`、`minimax`、`mimo`、`mistral`、`muse`。 |
-| `true` | モデルにかかわらず常に有効。 |
-| `false` | モデルにかかわらず常に無効。 |
-| `["deepseek", "my-custom-model"]` | モデル名が列挙された部分文字列のいずれかを含む場合にのみ有効（大文字小文字を区別しない）。 |
-
-注入されるブロックは次の内容をカバーします。
-
-- **ツールの粘り強さ** — タスクが完了し、*かつ*検証されるまでツールを呼び続ける。空、部分的、または疑わしいほど狭い検索結果は、結論を出す前に、より広いクエリや別のクエリで再試行する。
-- **ツールの必須使用** — 算術、ハッシュ、日付、システムの状態、ファイルに関する事実は、暗算ではなく常にツールから得る。
-- **外部への書き込みの読み返し** — 外部システムへの状態を変える書き込みの後は、成功を主張する前に正確な対象を読み返す（ツールがすでに確認した内部のファイル編集は再検証しない）。
-- **件数の照合** — 宣言された合計（`total`、`reply_count`、`has_more`）は厳格なアサーションである。一致しない場合は、再取得するかプログラムで解析する。
-- **リテラルの保持** — 指定された形式に合わない識別子を正規化したり「修復」したりしない。検索が成功しても、不正な形式の元のトークンが正しいことにはならない。
-- **検証に基づく完了** — 「完了」とは、名前の挙がったすべての受け入れ基準が検証されたことを意味し、もっともらしい一部分ではない。
-
-このゲートは `tool_use_enforcement` とは独立しています — どちらか一方だけを有効にできます。ガイダンスはセッションの開始時にモデル名に基づいて一度だけ選ばれるため、システムプロンプトは会話の生涯を通じてバイト単位で安定したまま（プロンプトキャッシュに優しいまま）です。Gemini/Gemma は、より具体的な Google の運用ガイダンスを受け取るため、auto リストから除外されています。Claude は、これらの失敗モードを示さないため除外されています — 任意のモデルを `true` または部分文字列のリストでオプトインできます。
+`agent.execution_guidance` は、以前は 2 つ目の独立した「実行規律」のブロックを制御していました。上記のブロックがその両方を置き換えました。既存の設定は引き続き機能します: `true`、またはモデルにマッチするリストでは、引き続きガイダンスが有効になりますが、`"auto"` と `false` には効果がありません。ガイダンスを無効にするには、`tool_use_enforcement: false` を使ってください。
 
 ## ツールループのガードレール
 
-Hermes は、エージェントが非生産的なツール呼び出しのループにはまっていることを検出します — 同じツール呼び出しが繰り返し失敗する、同じツールが何度も失敗する、あるいは冪等な呼び出しが進捗なしに同じ結果を返す、といった場合です。デフォルトでは、モデルが自己修正できるよう、ツール結果に**警告**を注入します。対話的な CLI、TUI、Desktop、ACP のセッションは、人が介入できるため警告のみのままです。無人のゲートウェイと cron のセッションでは、デフォルトでハードストップが有効になります。
+Hermes は、エージェントが非生産的なツール呼び出しのループにはまっていることを検出します — 同じツール呼び出しが繰り返し失敗する、同じツールが何度も失敗する、あるいは冪等な呼び出しが進捗なしに同じ結果を返す、といった場合です。まず、モデルが自己修正できるよう、ツール結果に**警告**を注入します。
+
+`hard_stop_after` の閾値を超えて繰り返された**同一の**呼び出し（同じツール、同じ引数）は、すべてのサーフェス（CLI、TUI、Desktop、ACP、ゲートウェイ、cron、サブエージェント）で**ステア**され、停止されることはありません: その呼び出しは再び実行されず、ツール結果が、まったく同じ呼び出しを何回行って同じ結果になったか、そしてアプローチを変えるか回答しなければならないことをモデルに伝えます。ターンは続行されるため、モデルは自力で回復できます。ステアを無視するモデルに対しては、イテレーション予算（`agent.max_turns`）が最後の歯止めになります。ハードストップ（`hard_stop_enabled`）が制御するのは、現在では `same_tool_failure` による停止（同じツールが*異なる*引数で失敗し続ける場合）だけです: 対話的な CLI、TUI、Desktop、ACP のセッションでは、人が介入できるためオフのままです。無人のゲートウェイと cron のセッションでは、デフォルトで有効になります。
 
 このプラットフォームに応じたデフォルトは、無人のデプロイでは無効にでき、またすべてのプラットフォームでハードストップを明示的に有効にすることもできます。
 
 ```yaml
 tool_loop_guardrails:
   warnings_enabled: true       # inject warnings into tool results (default: true)
-  hard_stop_enabled: false     # also BLOCK the call past the hard-stop threshold (default: false)
-  non_interactive_hard_stop_enabled: true  # default hard stops for gateway/cron
+  hard_stop_enabled: false     # halt the turn at hard_stop_after.same_tool_failure (default: false)
+  non_interactive_hard_stop_enabled: true  # default same_tool_failure halt for gateway/cron
   warn_after:
     exact_failure: 2           # identical failing call repeated N times
     same_tool_failure: 3       # same tool failing N times (different args)
     idempotent_no_progress: 2  # same result, no progress, N times
   hard_stop_after:
-    exact_failure: 5
-    same_tool_failure: 8
-    idempotent_no_progress: 5
+    exact_failure: 5           # identical failing call: steer (not run again), every platform
+    same_tool_failure: 8       # same tool failing with N distinct args: halt the turn when hard stops are on
+    idempotent_no_progress: 5  # identical call, same result: steer, every platform
   loop_caps:
     max_web_searches: 50       # max web_search calls per turn (0 = unlimited)
     max_subagents: 50          # max subagents spawned per turn (0 = unlimited)
@@ -2250,11 +2518,15 @@ tool_loop_guardrails:
 
 `hard_stop_enabled` は、すべてのプラットフォームでハードストップを明示的に有効にします。これが `false` のままの場合でも、`non_interactive_hard_stop_enabled` は無人のゲートウェイ/cron 形式のプラットフォームでハードストップを有効にし、CLI、TUI、Desktop、ACP、サブエージェント、`api_server` の実行（稼働中の親やクライアントがある監督下のタスクループ）では警告のみの動作を維持します。無人のデプロイでこれをオプトアウトするには、`non_interactive_hard_stop_enabled: false` を設定してください。[Docker / 無人のデプロイ](docker.md)も参照してください。
 
-ハードストップは、正当な反復ではなく、**リプレイ** — 間に何も起きていない、変更のない同じ呼び出し — を捕捉するように設計されています。
+ステアとハードストップは、正当な反復ではなく、**リプレイ** — 間に何も起きていない、変更のない同じ呼び出し — を捕捉するように設計されています。
 
 - **編集 → 再実行は決してループではありません。** 成功した変更を伴う呼び出し（`write_file`、`patch`、成功した `terminal`/`execute_code`、ブラウザの操作、ジョブ/メッセージ/cron の変更）があると、まだカウントされているすべての失敗した呼び出しについて進捗があったとみなされます。次の同一の再試行（修正後に失敗したテストを再実行する、クリック後にスナップショットを取り直す）は、ブロックに向けて累積するのではなく、新しい連続として開始されます。
 - **異なる失敗コマンドはループではなく診断です。** ゼロ以外の終了が通常の出力であるツール（`terminal`、`execute_code`、プロセスのポーラー、`browser_exec`、`web_extract`）については、`same_tool_failure` の閾値は警告するだけで、停止させることはありません。それらを止められるのは、間に変更のない完全に同じ引数のリプレイ、または同一結果の連続だけです。
-- **停止はセッションではなくターンを終了させます。** エージェントは、どのガードレールがなぜ発火したかを返信します。「continue」と返信すると、ターンごとのカウンターをリセットして再開します。
+- **成功したアクションの繰り返しは、警告の後に制限されます。** 同じツールと引数で繰り返される状態を変える呼び出しは、その効果を重複させているだけの場合でも成功し続け、結果も毎回異なることがある（新しいコメントやリソースの ID）ため、同一結果のチェックでは検出できません。このチェックは、識別子のフィールド（`*_id`、`url`、`*_at` など）を除いて結果を比較するため、それ以外の部分で結果が変わる呼び出し（進捗が動くステータスのポーリング）は観測とみなされ、カウントされることはありません。3 回目の連続した同一の成功した呼び出しから、そのアクションはすでに完了しているとモデルに伝える通知が追加されます（同一呼び出しの通知と同様に、`agent.stall_guards` で制御されます）。そのような成功が `hard_stop_after.idempotent_no_progress`（デフォルト 5）回に達した後の呼び出しは実行されません（`repeated_successful_call_steer`）: その結果は、アクションがすでに完了していること、次のステップに進むか回答することをモデルに伝え、ターンは続行されます。観測は対象外です: 読み取り専用のツール（代わりに `idempotent_no_progress` が適用されます）、副作用のないライブの読み取りツール（`read_terminal`、`read_window_below`、`vision_analyze`、`kanban_show`、`kanban_list`）、失敗を許容する実行/ナビゲーションのツール（`terminal`、`execute_code`、`process_manage`、`process`、`browser_navigate`、`web_extract`）、ポーラー（`*_get_result`、`*_poll`）、ブラウザとデスクトップのドライバー（`browser_*`、`computer_use`: ページが動いている間、同じスクロールやページのスクリプトが繰り返されます）、そして `action` が読み取りだけを行う呼び出し（`list`、`status`、`get`、`show`、`poll`、`wait` など）です。失敗、別の呼び出し、または新しいターンがあると、カウントは最初からやり直しになります。
+- **遅延ツールの検索は読み取り専用とみなされます。** `tool_search` と `tool_describe` は `idempotent_no_progress` の対象であるため、回答が変わらないまま再発行されたブリッジのクエリは、繰り返しの間に別の検索が実行されていても、2 回目の繰り返しから警告され、閾値を超えるとステアされます（再び実行されません）。
+- **ステアの後もターンは続きます。** それ以降の同一の試行は、増えていく回数とともに毎回拒否されるため、モデルはステアを何度無視したかを確認できます。
+- **同一の失敗が停止につながることはありません。** `same_tool_failure` は、1 つのツールで失敗した*異なる*引数の組み合わせを数えます。そのため、失敗する 1 つの呼び出しの繰り返し（レート制限による再試行を含みます: `429`/スロットリングの結果では警告は省かれますが、ほかの同一の失敗と同様に `hard_stop_after.exact_failure` を超えるとステアされます）や、ステアに従って新しい引数を試すモデルが、ターンを終了させることはありません。
+- **停止はセッションではなくターンを終了させます。** `same_tool_failure` による停止（および以下のターンごとのループの上限）では、どのガードレールがなぜ発火したかを返信します。「continue」と返信すると、ターンごとのカウンターをリセットして再開します。
 
 ### ターンごとの暴走ループの上限
 
@@ -2266,7 +2538,7 @@ tool_loop_guardrails:
 
 ### 実行時の停滞防止ガード
 
-上記の失敗ベースのガードレールを補完するものとして、`agent.stall_guards`（デフォルト `true`）は、無駄なターンに対する 2 つの控えめな実行時のガードを有効にします。1 つ目は**同一呼び出しのループブレーカー**です: 同じツールが同一の引数で 3 回以上連続して呼び出され、*かつ*同一の結果を返した場合、その呼び出しを繰り返さないようモデルに伝える短い 1 行の通知が、そのツール結果に追加されます — 警告のみのセッションでは呼び出しをブロックすることはなく、正当に繰り返し可能なポーラー（`process_manage`、`*_get_result`、`*_poll`）は対象外です。ハードストップが有効な場合（明示的な `hard_stop_enabled`、または無人のゲートウェイ/cron のプラットフォーム）、同じ連続が `hard_stop_after.idempotent_no_progress` 回の連続した同一呼び出しに達すると、ハードストップにもなります — これは `idempotent_no_progress` のガードレールが追跡する読み取り専用のツールだけでなく、**あらゆる**ツールが対象です — そのため、同じ成功した `terminal` や `skill_view` の呼び出しを繰り返すモデルは、イテレーション予算を使い切るのではなく停止されます（`identical_call_streak_halt`）。2 つ目は**継続意図の回復**です: モデルがツール呼び出しなしでターンを終え、その短い返信がアクションを予告しながら途切れている場合（「では、ファイルを更新します…」）、Hermes は、意図の確認の回復に使われるのと同じ制限付きの継続の仕組みを通じて（ターンごとに最大 2 回の再プロンプト）、行動するよう再度促します。どちらもキャッシュに安全で（通知は結果の構築時に追加され、遡って追加されることはありません）、まとめて無効にできます。
+上記の失敗ベースのガードレールを補完するものとして、`agent.stall_guards`（デフォルト `true`）は、無駄なターンに対する 2 つの控えめな実行時のガードを有効にします。1 つ目は**同一呼び出しのループブレーカー**です: 同じツールが同一の引数で 3 回以上連続して呼び出され、*かつ*同一の結果を返した場合、その呼び出しを繰り返さないようモデルに伝える短い 1 行の通知が、そのツール結果に追加されます — 呼び出しをブロックすることはなく、正当に繰り返し可能なポーラー（`process_manage`、`*_get_result`、`*_poll`）は対象外です。連続が `hard_stop_after.idempotent_no_progress` 回の連続した同一呼び出しに達すると — これは `idempotent_no_progress` のガードレールが追跡する読み取り専用のツールだけでなく、**あらゆる**ツールが対象です — 通知はステア（`identical_call_streak_steer`、繰り返されるバッチでは `identical_cycle_steer`）になり、まったく同じ呼び出しを N 回行って同じ結果になったこと、そしてアプローチを変えるか回答しなければならないことをモデルに伝えます。ターンはすべてのサーフェスで続行されます。2 つ目は**継続意図の回復**です: モデルがツール呼び出しなしでターンを終え、その短い返信がアクションを予告しながら途切れている場合（「では、ファイルを更新します…」）、Hermes は、意図の確認の回復に使われるのと同じ制限付きの継続の仕組みを通じて（ターンごとに最大 2 回の再プロンプト）、行動するよう再度促します。あなたを待っている返信（質問をしている、または承認や開始の合図があれば続行すると述べているもの）は最終的なものであり、再度促されることはありません。どちらもキャッシュに安全で（通知は結果の構築時に追加され、遡って追加されることはありません）、まとめて無効にできます。
 
 ```yaml
 agent:
@@ -2288,6 +2560,10 @@ agent:
 
 正当に遅い作業がペナルティを受けることはありません: ストリーミングのレスポンス、ツールのハートビート（ツールの実行中は 30 秒ごと）、承認の待機はすべてクロックを更新し続けるため、ウォッチドッグが発火するのは、制限時間いっぱいの間*まったく*進捗のないターンだけです。無効な値（タイプミス、`NaN`、`Inf`、正でない `poll_s`）は警告をログに記録してデフォルトにフォールバックします — 起動をクラッシュさせたり、ウォッチドッグを暗黙のうちに無効にしたりすることはありません。発火した中断は、回復を開始する時点で停止を報告し、割り込みが実際にコミットされて初めて、中断/リース停止という確定した結果を公開します。
 
+停止する前のターンに、キューに入れたメッセージをステアとして送っていた場合、中断の通知は、一律に「メッセージを再試行してください」とするのではなく、それぞれをキューの ID で報告します: **モデルが読んだ**（送信後にモデルのレスポンスが返ってきました。再送しないでください）、**送信されたが応答がない**（レスポンスは返ってきませんでしたが、訂正はすでにチャットの履歴に入っている可能性があります。再送しないでください。続行する前に何が変わったかを確認してください）、**確認できなかった**（配信の証拠がありません。再送する前に確認してください）、または**まだ読まれていない**（キュー内の元の位置に戻り、単独で 1 回実行されます）です。「読んだ」が意味するのは、レスポンスが返ってきたことだけであり、モデルがそれに従って行動したことではありません。配信された訂正が再び実行されることはなく、再送が提案されるのは、ターンに訂正が含まれていなかった場合だけです。確認自体が失敗した場合、通知はその旨を伝え、再送は提案しません。
+
+ステアとして送ったキュー内のメッセージの確認応答を失ったクライアントは、再接続後に照合できます: その受付に対する `prompt.receipt` は、`outcome: "interrupted"` と、受付 ID ごとに永続的に保持されるオプションの `steer_evidence`（`consumed`、`needs_confirmation`、`unknown` のいずれか）を返します。それに対して `prompt.steer_queued` を再試行しても、引き続き `admission_started` で拒否されます。現在は `field: "admission_id"` と、同じ証拠を示す `detail`（`steer_evidence=<state>: ...`）が付くため、2 回実行されることはありません。
+
 
 ## TTS 設定
 
@@ -2304,7 +2580,7 @@ tts:
     model_id: "eleven_multilingual_v2"
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
+    voice: ""                   # unset: marin on gpt-*-tts (OpenAI/Nous), alloy on tts-1 / custom servers
     speed: 1.0                  # Speed multiplier (clamped to 0.25–4.0 by the API)
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate; overridden by the endpoint's X-Audio-Sample-Rate header
@@ -2315,10 +2591,11 @@ tts:
     model: "voxtral-mini-tts-2603"
     voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
   gemini:
-    model: "gemini-2.5-flash-preview-tts"   # or gemini-3.1-flash-tts-preview
+    model: "gemini-3.8-flash-tts"   # or gemini-3.8-flash-lite-tts
     voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, etc.
     audio_tags: false           # Hidden Gemini 3.1 TTS audio-tag insertion
     persona_prompt_file: ""      # Optional Markdown/text file with Gemini voice direction
+    style: ""                    # Gemini 3.8: optional speech_metadata.style; overrides persona file
   xai:
     voice_id: "eve"             # xAI TTS voice
     language: "en"              # ISO 639-1
@@ -2342,7 +2619,7 @@ tts:
 display:
   tool_progress: all      # off | new | all | verbose
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
-  focus_view: false       # CLI focus view (/focus) — reduced output, display-only
+  focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
   suppress_warning_notifications: false  # Opt-in: hide automatic warning/diagnostic notices, incl. the silence-marker notice (see messaging guide)
@@ -2353,14 +2630,21 @@ display:
   cli_multiline_shortcuts: true  # CLI: Ctrl+J, \ + Enter, and supported Shift+Enter insert newlines (false = legacy c-j submit fallback)
   resume_display: full    # full (show previous messages on resume) | minimal (one-liner only)
   bell_on_complete: false # Play terminal bell when agent finishes (great for long tasks)
+  prompt_suggestions: true  # Desktop, TUI, CLI: after a turn, ghost text in the empty composer guesses your next message; Tab fills it in (never sent for you). One extra request per turn on the session's own model, mostly read from its prompt cache; skipped on providers that report no caching and on a local server
   bell_on_prompt: false   # Play terminal bell when a blocking prompt opens (clarify, approval, sudo password, secret capture) — works over SSH
   # Both bell flags also emit an OSC 9 desktop notification (Ghostty, iTerm2, Kitty, WezTerm raise an OS
   # notification; other terminals ignore it) and, inside Warp (TERM_PROGRAM=WarpTerminal with the CLI-agent
   # protocol advertised), a warp://cli-agent OSC 777 event (`stop` on completion, `permission_request` on
   # blocking prompts) so Warp's tab status and notification mailbox track Hermes. No extra keys needed.
+  # Inside tmux the notification is sent through tmux's passthrough, which you allow in ~/.tmux.conf:
+  # `set -g allow-passthrough on` (tmux 3.3+) covers only the window you are looking at, `all` (tmux 3.4+)
+  # also covers background windows but lets every pane send raw codes to your terminal. The bell always works.
+  program_status: true    # CLI + TUI: OSC 7501 Program Status reports (idle, working, blocked on approval/question/credential,
+                          # done, error) so terminals that track them show each Hermes tab's state; others ignore it
+  program_resume: true    # CLI + TUI: OSC 7577 Program Resume reports (authenticated with OSC7577_TOKEN) so supporting
+                          # terminals can restore the active Hermes session across restarts; cleared on explicit exit
   show_reasoning: true    # Show model reasoning/thinking above each response (default: true; toggle with /reasoning show|hide). On a gateway reply that was streamed, it follows the answer as its own message
   streaming: false        # Stream tokens to terminal as they arrive (real-time output)
-  show_cost: false        # Show estimated $ cost in the CLI status bar
   vim_mode: false         # CLI only: vi/vim keybindings in the input composer (Esc → NORMAL, i → INSERT). The live NORMAL/INSERT/REPLACE mode shows at the right of the status bar. Config-only, read at startup.
   timestamps: false       # When true, prefixes user and assistant labels with timestamps in the CLI / TUI transcript
   timestamp_format: "%H:%M"  # strftime format for those timestamps (e.g. "%b-%d %H:%M" for month-day)
@@ -2372,7 +2656,6 @@ display:
     fields: ["model", "context_pct", "cwd"]
   status_bar:             # CLI/TUI: choose which status-bar fields are visible
     fields: []            # empty = show the default set; see below
-  file_mutation_verifier: true    # Append an advisory footer when write_file/patch calls failed this turn
   credits_notices: true   # Nous credits status-bar notices (usage bands, grant-spent, depleted). false = silence them; /usage still works
   cli_rebuild_scrollback_on_redraw: false  # Classic CLI: also wipe terminal scrollback (CSI 3J) on /redraw / Ctrl+L / width-change resize recovery. Enable when a terminal/tmux stack stamps stale prompt chrome into scrollback on maximize/restore.
   language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
@@ -2391,7 +2674,7 @@ display:
 - 実時間はターンの実際の所要時間です（1 分を超えると `2m05s`）。
 - ツール呼び出しは動詞（`edited`、`read`、`ran`、`searched` など）ごとに、正しい複数形でまとめられます。厳選された動詞を持たないプラグイン/MCP のツールは `called N tools` にまとめられます。
 - `+X -Y` の行の差分は、ツール結果がすでに差分を報告している場合（現在は `patch`）にのみ表示されます。Hermes がそれを計算するために git を実行することはないため、`write_file` による編集は差分なしでカウントされます。
-- **失敗したツール呼び出しはカウントされません** — 拒否された書き込みが成功した編集として表示されることはありません（補完的な警告については[ファイル変更の検証器](#file-mutation-verifier)を参照）。
+- **失敗したツール呼び出しはカウントされません** — 拒否された書き込みが成功した編集として表示されることはありません。
 - 長いターンは 4 つの動詞のセグメントと `+N more` の末尾までに制限されるため、行が折り返されることはありません。
 - ツール呼び出しのない速いターンでは、何も出力されません。
 
@@ -2405,36 +2688,6 @@ display:
 
 どちらのキーも表示専用かつ CLI 専用です: クワイエットモード、`display.tool_progress` が `off` の場合、単一クエリ/`-Q` のバッチ実行、そしてゲートウェイ/メッセージングのサーフェス（それらは代わりに `display.runtime_footer` を使います）では抑制されます。オフにするには、いずれかのキーを `false` に設定してください。
 
-### ファイル変更の検証器 [#file-mutation-verifier]
-
-`display.file_mutation_verifier` が `true`（デフォルト）の場合、ターン中に `write_file` または `patch` の呼び出しが失敗し、かつ対象のファイルがその後（パスのどの表記でも）正常に書き込まれず、ターンの終了前にディスク上でほかの方法でも変更されなかったときは、Hermes はアシスタントの最終レスポンスに 1 行の注意書きを追加します。これにより、編集のたびに手動で `git status` を実行しなくても、「並列のパッチの一括処理で半分が暗黙のうちに失敗したのに、モデルが成功として要約する」という種類の過大な主張を捕捉できます。
-
-フッターの例:
-
-```
-⚠️ File-mutation verifier: 3 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • concepts/automatic-organization.md — [patch] Could not find match for old_string
-  • concepts/lora.md — [patch] Could not find match for old_string
-  • concepts/rag-pipeline.md — [patch] Could not find match for old_string
-```
-
-フッターを抑制するには、`file_mutation_verifier: false`（または `HERMES_FILE_MUTATION_VERIFIER=0`）を設定します。検証器が発火するのは、ターンの終了時に実際の失敗が未解決のまま残っている場合だけです — 失敗したパッチを再試行して同じターン内で成功したモデルは、そのファイルについてこれを発火させません。
-
-**モデルの要約よりも検証器を信頼してください。** このフッターは、アシスタントの締めくくりのメッセージがタスクは完了したと言っていても、列挙された編集の呼び出しが**失敗**し、Hermes がその後それらのファイルへの変更を確認できなかったことを意味します。これが追跡するのは `write_file`/`patch` の受領記録と、ターン終了時の更新時刻のチェックだけなので、実際に何が反映されたかは `git status` または `read_file` で確認してください。よくある原因:
-
-- **書き込みの拒否** — パスが認証情報の拒否リストに含まれているか、`HERMES_WRITE_SAFE_ROOT` の外にある（[ファイル書き込みの安全性](./security.md#file-write-safety)を参照）
-- **パッチの不一致** — `old_string` がディスク上のファイルと一致しなかった
-- **構文のゲート** — 書き込みの前に、候補の内容が JSON/YAML/TOML の検証に失敗した
-
-書き込みがブロックされた場合のフッターの例:
-
-```
-⚠️ File-mutation verifier: 2 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • ~/.hermes/cron/jobs.json — [patch] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-  • ~/.hermes/scripts/monitor.py — [write_file] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-```
-
-Hermes の状態（cron ジョブ、スキル、`~/.hermes/` 配下のスクリプト）への書き込みが失敗している場合は、環境で `HERMES_WRITE_SAFE_ROOT` が設定されていないか確認してください。cron の変更には、`jobs.json` を直接パッチする代わりに、`cronjob_manage` ツールまたは `hermes cron edit` を使ってください。
 
 ### 静的メッセージの UI 言語
 
@@ -2465,13 +2718,13 @@ CLI では、`/verbose` でこれらのモードを切り替えられます。�
 
 `off` が隠すのはツール呼び出しの*装飾*だけです。Desktop アプリと TUI で独自の表示面を持つアプリケーションの状態 — タスクリスト（`todo_list`）、サブエージェントの進捗、確認の質問、MCP の同意カード — は、この設定にかかわらず流れ続けます。
 
-### フォーカスビュー（`/focus`、CLI + TUI）
+### フォーカスビュー（`/verbose focus`、CLI + TUI） [#focus-view-verbose-focus-cli--tui]
 
 `display.focus_view: true` は**フォーカスビュー**を有効にします — 逐一の実況ではなく回答だけが欲しいときのための、出力を減らした表示モードです。これは 2 つ目の抑制経路ではなく、同じ `tool_progress` の仕組みの上にある薄い層です。
 
 - オンにすると `tool_progress` が `off` に固定され、以前のモードは `display.focus_saved_tool_progress` に退避されます。
-- `/focus off` はそのモードを正確に復元するため、`/verbose verbose` の設定は往復しても維持されます。
-- 完了した各ターンの終わりには薄い色の復旧行 — `⋯ 7 tool lines hidden · /focus off to show` — が付きます。これは*フォーカス前*のモードを基準に数えられるため、すでにオフにしていた行を隠したと主張することはありません。
+- `/verbose focus off` はそのモードを正確に復元するため、`/verbose verbose` の設定は往復しても維持されます。
+- 完了した各ターンの終わりには薄い色の復旧行 — `⋯ 7 tool lines hidden · /verbose focus off to show` — が付きます。これは*フォーカス前*のモードを基準に数えられるため、すでにオフにしていた行を隠したと主張することはありません。
 - 永続的な `◉ focus` のバッジがステータスバー（prompt_toolkit の CLI と Ink の TUI の両方）に表示されるため、出力を減らしたモードが見えなくなることはありません。
 - フォーカスがオンの間に `/verbose` を切り替えると、モードは `/verbose` に戻され、バッジはクリアされます。
 
@@ -2487,7 +2740,7 @@ display:
     fields: ["model", "duration", "total_tokens"]   # visibility only; built-in order is preserved
 ```
 
-サポートされているフィールド: `model`、`context_detail`（使用/合計トークン）、`context_pct`（パーセント + メーター）、`cache_hit`（プロンプトキャッシュのヒット率 — モデルの切り替えと圧縮でリセット）、`latency`（API レイテンシの移動平均、直近 10 回の呼び出し）、`tps`（1 秒あたりの出力トークンの移動平均、直近 10 回の呼び出し）、`compressions`、`bg_tasks`、`bg_processes`、`bg_subagents`、`goal`、`git_branch`（⎇ 作業ディレクトリの現在の git ブランチ — オプトインのみで、デフォルトでは決して表示されません。detached HEAD の場合は短縮したコミットを表示）、`duration`、`prompt_elapsed`、`idle_since`、`focus`、`yolo`、`stash`、`battery`、`title`（右寄せのセッションのバッジ）、そして `total_tokens`（セッションの Σ — オプトインのみで、デフォルトでは決して表示されません）。
+サポートされているフィールド: `model`、`context_detail`（使用/合計トークン）、`context_pct`（パーセント + メーター）、`cache_hit`（プロンプトキャッシュのヒット率 — モデルの切り替えと圧縮でリセット）、`cache_state`（プロバイダーのプロンプトキャッシュがまだ温かい間は `● live`、期限切れになった後、または圧縮やモデルの切り替えの後に次のメッセージがキャッシュを書き直す必要がある場合は `○ cold`。バックグラウンドのキープアライブに追従し、キャッシュの有効期間が不明な間は非表示）、`latency`（API レイテンシの移動平均、直近 10 回の呼び出し）、`tps`（1 秒あたりの出力トークンの移動平均、直近 10 回の呼び出し）、`compressions`、`bg_tasks`、`bg_processes`、`bg_subagents`、`goal`、`git_branch`（⎇ 作業ディレクトリの現在の git ブランチ — オプトインのみで、デフォルトでは決して表示されません。detached HEAD の場合は短縮したコミットを表示）、`duration`、`prompt_elapsed`、`idle_since`、`focus`、`yolo`、`stash`、`battery`、`title`（右寄せのセッションのバッジ）、そして `total_tokens`（セッションの Σ — オプトインのみで、デフォルトでは決して表示されません）。
 
 注意:
 
@@ -2495,8 +2748,8 @@ display:
 - この設定が制御するのは**表示/非表示であって、順序ではありません**。フィールドは組み込みの位置に表示されます。
 - 幅の狭いターミナルでは、設定にかかわらず、広いモード専用のフィールド（`context_detail`、`cache_hit`、`latency`、`tps`、`prompt_elapsed`、`idle_since`）は引き続き省かれます（`cache_hit` は 52 列以上の中間の段階でも表示されます）。
 - `latency`/`tps` は、API 呼び出しが記録されるまで非表示のままです（例: Codex の app-server バックエンドはレイテンシを報告しません）。
-- ここでの `battery` と `title` の表示/非表示は、それぞれのトグル（`/battery`、`/title`）と組み合わさります — セグメントが表示されるには両方がオンである必要があります。
-- 同じキーは **Ink TUI** のステータス行（`hermes tui`）もフィルタリングします。そこでは `cache_hit`、`latency`、`tps` は、それぞれ 96/104/110 列以上のターミナルで、幅の予算に応じた末尾のセグメント（◎ / ◷ / ↑）として表示されます。
+- ここでの `battery` と `title` の表示/非表示は、それぞれのトグル（`/statusbar battery`、`/title`）と組み合わさります — セグメントが表示されるには両方がオンである必要があります。
+- 同じキーは **Ink TUI** のステータス行（`hermes tui`）もフィルタリングします。そこでは `cache_hit`、`latency`、`tps` は、それぞれ 96/104/110 列以上のターミナルで、幅の予算に応じた末尾のセグメント（◎ / ◷ / ↑）として表示され、`cache_state` は 76 列から表示されます。Desktop のステータスバーには同じ live/cold の状態が **Cache live** / **Cache cold** として表示され、`/usage` はすべてのサーフェスでそれを `Prompt cache:` の行として出力します。
 - 表示専用です: プロンプトキャッシュやリクエストのペイロードには影響しません。変更は次のセッションの開始時に反映されます。
 
 ### ランタイムメタデータのフッター（ゲートウェイのみ）
@@ -2530,7 +2783,7 @@ Telegram/Discord/Slack の返信に追加されるフッターの例:
 — claude-opus-4.7 · 12 tool calls · 2m 14s · $0.042
 ```
 
-フッターが付くのはターンの**最終**メッセージだけで、途中の更新はすっきりしたままです。その最終メッセージがフッターだけになってしまう場合（テキストがすでに画面に表示されているストリーミングされた返信や、`MEDIA:` の写真だけの返信）、写真のキャプションを持つプラットフォーム（Telegram）では、キャプションの上限（Telegram では 1,024 文字）に収まる場合に限り、フッターは代わりに最後の写真のキャプションに入ります。そうでない場合は、以前と同様に独立した短いメッセージとして送信されます。
+フッターが付くのはターンの**最終**メッセージだけで、途中の更新はすっきりしたままです。Desktop アプリと Webapp では、フッターは返信のテキストの外側、返信の下に表示され、チャットを再び開いても残っています。その最終メッセージがフッターだけになってしまう場合（テキストがすでに画面に表示されているストリーミングされた返信や、`MEDIA:` の写真だけの返信）、写真のキャプションを持つプラットフォーム（Telegram）では、キャプションの上限（Telegram では 1,024 文字）に収まる場合に限り、フッターは代わりに最後の写真のキャプションに入ります。そうでない場合は、以前と同様に独立した短いメッセージとして送信されます。
 
 ### プラットフォームごとの進捗オーバーライド
 
@@ -2550,7 +2803,7 @@ display:
 
 CLI からは、正規のパス — `hermes config set display.platforms.telegram.streaming false` — を使ってください。省略形の `hermes config set platforms.telegram.streaming false` も受け付けます: プラットフォームごとの*表示*設定（`streaming`、`show_reasoning`、`tool_progress` など）は `display.platforms` からしか読み込まれないため、`config set`/`get`/`unset` はその省略形を正規のキーにリダイレクトし、注記を表示します。トップレベルの `platforms.<name>` ブロックの下の接続用のキー（`token`、`enabled`、`reply_to_mode`、`extra`）はリダイレクトされません。それらを入れ子のプレフィックスの下に書き込むと（`hermes config set gateway.platforms.telegram.enabled true`）、注記とともにトップレベルの `platforms.telegram.enabled` にリダイレクトされます: ゲートウェイは両方のブロックを読み込みますが、共通のキーではトップレベルのものが優先されるため、入れ子への書き込みは既存のトップレベルの値によって暗黙のうちに隠されてしまうからです。
 
-オーバーライドのないプラットフォームは、グローバルな `tool_progress` の値にフォールバックします。有効なプラットフォームのキー: `telegram`、`discord`、`slack`、`signal`、`whatsapp`、`matrix`、`mattermost`、`email`、`sms`、`dingtalk`、`feishu`、`wecom`、`weixin`、`bluebubbles`、`qqbot`、加えて任意のプラグインのプラットフォームの名前（例: Home Assistant プラグインの `homeassistant`）。レガシーの `display.tool_progress_overrides` キーも後方互換性のために引き続き読み込まれますが、非推奨であり、初回ロード時に `display.platforms` へ移行されます。
+オーバーライドのないプラットフォームは、グローバルな `tool_progress` の値にフォールバックします。有効なプラットフォームのキー: `telegram`、`discord`、`slack`、`signal`、`whatsapp`、`matrix`、`mattermost`、`email`、`sms`、`feishu`、`wecom`、`weixin`、`bluebubbles`、`qqbot`、加えて任意のプラグインのプラットフォームの名前（例: Home Assistant プラグインの `homeassistant`、DingTalk プラグインの `dingtalk`）。レガシーの `display.tool_progress_overrides` キーも後方互換性のために引き続き読み込まれますが、非推奨であり、初回ロード時に `display.platforms` へ移行されます。
 
 設定はプラットフォームごとに保存できるため Signal も有効なプラットフォームのキーとして挙げられていますが、現在の Signal のアダプターは送信済みのメッセージを編集できず、ツールの進捗の吹き出しを表示しません。Signal の `tool_progress` は `off` のままにしてください。各ツール呼び出しをライブで見る必要がある場合は、CLI か、編集が可能なメッセージングプラットフォームを使ってください。
 
@@ -2563,7 +2816,10 @@ CLI からは、正規のパス — `hermes config set display.platforms.telegra
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  private_account_usage: false  # /usage and /billing account detail only in the owner's private chat (gateway only)
 ```
+
+`private_account_usage` が `true` の場合、ゲートウェイの `/usage` は、ボットの所有者との 1 対 1 のチャットでのみ、アカウントの詳細（プロバイダーのプランと制限、Nous のクレジットとプラン、リセットの時刻）を表示します。所有者とは、許可された任意のユーザー、または[スラッシュコマンドへのアクセス](./messaging/index.md)が制限されている場合は管理者です。グループ、チャンネル、スレッド、ブロードキャストのチャット、または管理者以外からの DM では、`/usage` は引き続きこのセッションのトークンの統計を表示しますが、アカウントのデータは取得せず、ダイレクトメッセージで `/usage` を送信するようユーザーに案内します。`/usage reset` はそこでは拒否されます。`/billing`（引数なし、`topup`、`upgrade`）と `/topup` も同じルールに従います: 所有者のプライベートチャットの外では、残高やプランを取得せず、代わりにダイレクトメッセージを案内します。所有者のプライベートチャットでは、アカウントのデータを報告しないプロバイダーは、省かれるのではなく `unknown` と表示されます。デフォルト（`false`）では以前の動作のままです: すべてのチャットでアカウントの詳細が表示されます。CLI と TUI の `/usage` は影響を受けず、Desktop のチャットはプライベートとみなされます。
 
 `redact_pii` が `true` の場合、サポートされているプラットフォームでは、ゲートウェイはシステムプロンプトを LLM に送信する前に、個人を特定できる情報を伏せます。
 
@@ -2594,17 +2850,18 @@ OpenAI は、サードパーティの Codex のハーネスに自らの身元を
 stt:
   enabled: true                # Auto-transcribe inbound voice messages (default: true)
   echo_transcripts: true       # Post raw transcripts back to the chat as 🎙️ "..." (default: true)
-  provider: "local"            # "local" | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | ...
+  provider: "local"            # "local" | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | "gemini" | ...
   language: "en"               # Global hint; a nonempty provider language wins. Blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   streaming: false             # live partial text while you speak (openai, xai, elevenlabs); see Voice Mode > Live transcription
   cloud_trim_silence: true     # trim long pauses with ffmpeg before uploading to a cloud provider (default: true)
-  cloud_trim_threshold_db: -40 # audio quieter than this counts as silence
+  cloud_trim_threshold_db: -40 # audio quieter than this counts as silence (lowered for quiet recordings)
   cloud_trim_keep_ms: 300      # how much of each pause survives the trim (keeps natural pacing)
   # prompt: "Hermes, Teknium, Nous Research, kanban"   # Static vocabulary hint (see below)
   local:
-    model: "base"              # tiny, base, small, medium, large-v3, turbo
-    language: ""               # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
-    initial_prompt: ""         # optional whisper prompt to bias vocabulary/script (e.g. Simplified Chinese)
+    model: "tinyasr"           # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""               # blank: detected per clip (Whisper inherits stt.language)
+    initial_prompt: ""         # optional names and terms to expect
+    # Whisper only, as is everything below:
     vad: true                  # Silero VAD filter (default on) — silence never reaches whisper; false = raw behavior (music/ambient)
     vad_min_silence_ms: 500    # min silence (ms) that splits speech chunks when vad is on
     no_speech_prob_threshold: 0.6  # drop a segment only when no_speech_prob > this...
@@ -2631,6 +2888,16 @@ stt.<provider>.language -> stt.language -> HERMES_LOCAL_STT_LANGUAGE -> no langu
 
 空の値は、「自動検出を強制する」ではなく、**次のソースに進む**という意味です。ElevenLabs は、プロバイダー固有のエイリアスとして `stt.elevenlabs.language_code` も受け付けます。**グローバルのデフォルトは `stt.language: "en"`** であるため、プロバイダーの言語だけを空にしても英語に解決されます。別の言語に固定するには、`"zh"`、`"es"`、`"uk"` などのプロバイダーまたはグローバルの言語コードを設定してください。
 
+デフォルトのローカルエンジンである TinyASR は例外です: すべてのクリップの言語を検出するため、出荷時の `stt.language: "en"` を「未設定」として扱います。そこにそれ以外の値を設定するか、`stt.local.language` に何らかの値（`"en"` を含む）を設定すると、言語が固定されます。
+
+**複数の言語を話す場合**は、コードをカンマで区切ります。例: `stt.language: "en, ko"`:
+
+- TinyASR はクリップごとにその中から選びます。短いクリップで最も役立ちます。
+- OpenAI の `gpt-transcribe` と `gpt-live-transcribe`、および Gemini は、リスト全体を受け取ります。
+- その他の組み込みプロバイダーはいずれも 1 つの言語しか受け付けないため、代わりに言語を検出します。
+- あなたのマシン上の `whisper` コマンド（`local_command`）は、最初の 1 つを受け取ります。
+- コマンドとプラグインのプロバイダーは、あなたが書いたとおりのテキストを受け取ります。
+
 リクエストレベルのプラグインのフックによるオーバーライドがない場合:
 
 | プロバイダーの言語 | グローバルの言語 | `HERMES_LOCAL_STT_LANGUAGE` | 解決されるヒント |
@@ -2640,13 +2907,14 @@ stt.<provider>.language -> stt.language -> HERMES_LOCAL_STT_LANGUAGE -> no langu
 | `""` | `""` | `en` | `en` |
 | `""` | `""` | 未設定 | なし |
 
-**ローカルの faster-whisper** で言語の自動検出を行うには、次を使います。
+あなたのマシン上の **Whisper モデル**で言語の自動検出を行うには、次を使います。
 
 ```yaml
 stt:
   provider: local
   language: ""
   local:
+    model: small
     language: ""
 ```
 
@@ -2654,7 +2922,7 @@ stt:
 
 ヒントが解決されない場合、faster-whisper とネイティブのクラウドのハンドラーは言語の引数を省略し、プラグインのプロバイダーは `None` を受け取ります。
 
-コマンドのバックエンドには追加の動作があります。`local_command` は、プロバイダーの設定として `stt.local.language` を使います。名前付きのコマンドプロバイダーは、まずそのコマンド設定（`stt.providers.<name>`、またはレガシーの `stt.<name>` ブロック）の `language` を使い、その後に共通のリゾルバーにフォールバックします。どちらの経路も、言語が解決されない場合は `{language}` プレースホルダーに `en` を使います。カスタムのテンプレートでは、そのプレースホルダーを省略したり、独自のエンジンの検出オプションを使ったりできます。faster-whisper が利用できないために `local` が Whisper CLI にフォールバックする場合、同じ空の設定でも、現時点では自動検出は保証されません。それらの設定については[コマンドプロバイダー](features/tts.md#stt-custom-command-providers)を参照してください。
+コマンドのバックエンドには追加の動作があります。`local_command` は、プロバイダーの設定として `stt.local.language` を使います。名前付きのコマンドプロバイダーは、まずそのコマンド設定（`stt.providers.<name>`、またはレガシーの `stt.<name>` ブロック）の `language` を使い、その後に共通のリゾルバーにフォールバックします。どちらの経路も、言語が解決されない場合は `{language}` プレースホルダーに `en` を使います。カスタムのテンプレートでは、そのプレースホルダーを省略したり、独自のエンジンの検出オプションを使ったりできます。ローカルのエンジンが利用できないために `local` が Whisper CLI にフォールバックする場合、同じ空の設定でも、現時点では自動検出は保証されません。それらの設定については[コマンドプロバイダー](features/tts.md#stt-custom-command-providers)を参照してください。
 
 `stt.openai.timeout` と `stt.openai.max_retries` は、`openai`、`groq`、`deepinfra` のプロバイダーが共有する OpenAI SDK の文字起こしクライアントの形を決めます（プロバイダーごとの同等のキーはまだなく、SDK はこれらについて環境変数を読み込みません）。デフォルトが以前の固定の 30 秒 / 再試行なしではなく `60` / `1` なのは、セルフホストの OpenAI 互換エンドポイントが最初のリクエストでモデルを読み込むのに 30 秒より長くかかることがあり、以前はその音声メッセージがそのまま失われていたためです。トレードオフとして、到達できないバックエンドは、Hermes が諦めるまで最大で 2 回の試行 × タイムアウトの間、音声メッセージを保持します。以前の形にするには、`timeout: 30` と `max_retries: 0` を設定してください。
 
@@ -2662,15 +2930,19 @@ stt:
 
 プロバイダーの動作:
 
-- `local` は、あなたのマシンで実行される `faster-whisper` を使います。`python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"` で別途インストールしてください。無音時の幻覚に対する強化はデフォルトで有効です: Silero VAD フィルターによって無音/ノイズが Whisper に届くことはなく、ウィンドウをまたぐ条件付けは無効化され、モデル自身がおそらく発話ではない*かつ*信頼度が低いとフラグを立てたセグメントは破棄されます。発話以外の音声（音楽、環境音）を生の動作で文字起こしするには、`stt.local.vad: false` を設定します。低レイテンシの文字起こしのため、モデルは音声メッセージの間もメモリに読み込まれたままです。アイドル時にモデルを自動的に解放するには、`stt.local.unload_after_idle_seconds`（例: 5 分なら `300`）を設定します。これにより CUDA のホストでは GPU メモリが解放されます（ローカルの LLM が GPU を共有している場合の主な利点です）。CPU ではメモリはプロセスが再利用できるようになりますが、プロセスが他の用途にその領域を必要とするまで、OS から見えるフットプリントは縮小しないことがあります。次の音声メッセージでモデルは透過的に再読み込みされます。
+- `local` は、あなたのマシンで実行されます。デフォルトのモデルである `tinyasr`（[hermes-asr](https://github.com/NousResearch/hermes-asr) を通じた [TinyASR](https://github.com/dkaraush/tinyasr)）は、75 の言語をカバーし、どの言語が話されているかを検出し、Hermes がサポートするすべてのプラットフォームで動作します。エンジンは Hermes に付属しており、言語のモデル（約 35 MB）は、その言語を初めて話したときにダウンロードされます。
+- `stt.local.model` に Whisper のサイズ（`tiny`、`base`、`small`、`medium`、`large-v3`、`turbo`）を指定した `local` は、代わりに、初回使用時にインストールされる `faster-whisper` を実行します。カタルーニャ語やスワヒリ語など、TinyASR がカバーしていない言語を設定した場合にも、Hermes は Whisper の `base` を使います。Whisper のモデルは Intel Mac では利用できず、Windows ARM64 では `base` のみ利用できます。無音時の幻覚に対する強化はデフォルトで有効です: Silero VAD フィルターによって無音/ノイズが Whisper に届くことはなく、ウィンドウをまたぐ条件付けは無効化され、モデル自身がおそらく発話ではない*かつ*信頼度が低いとフラグを立てたセグメントは破棄されます。発話以外の音声（音楽、環境音）を生の動作で文字起こしするには、`stt.local.vad: false` を設定します。低レイテンシの文字起こしのため、モデルは音声メッセージの間もメモリに読み込まれたままです。アイドル時にモデルを自動的に解放するには、`stt.local.unload_after_idle_seconds`（例: 5 分なら `300`）を設定します。これにより CUDA のホストでは GPU メモリが解放されます（ローカルの LLM が GPU を共有している場合の主な利点です）。CPU ではメモリはプロセスが再利用できるようになりますが、プロセスが他の用途にその領域を必要とするまで、OS から見えるフットプリントは縮小しないことがあります。次の音声メッセージでモデルは透過的に再読み込みされます。
 - `groq` は Groq の Whisper 互換エンドポイントを使い、`GROQ_API_KEY` を読み込みます。ヒントを固定するには `stt.groq.language` または `stt.language` を設定します。`HERMES_LOCAL_STT_LANGUAGE` は、両方が空の場合にのみ使われます。
 - `openai` は OpenAI の音声 API を使い、`VOICE_TOOLS_OPENAI_KEY` を読み込みます。
+- `gemini` は Gemini Transcribe 1（`stt.gemini.model`、デフォルト `gemini-transcribe-1`）を使い、`GEMINI_API_KEY` または `GOOGLE_API_KEY` を読み込みます。`stt.gemini.mode: smart` はフィラーを取り除き、話の中での言い直しを反映します。デフォルトの `verbatim` はすべての言葉を残します。`stt.gemini.language` は `stt.language` より優先され、空の場合は自動検出します。
 
-クラウドのプロバイダー（groq、openai、mistral、xai、elevenlabs、deepinfra）では、`ffmpeg` がインストールされている場合、デフォルトで**アップロード前の無音のトリミング**が行われます: 音声メモの長い間は、ファイルのアップロード前にクライアント側で詰められ、自然なテンポが保たれるよう各間の `cloud_trim_keep_ms` だけが残されます。音声が短くなるほど、アップロードが速くなり、音声 1 分あたりの課金が下がり、リモートのモデルによる無音時の幻覚が減ります。12 秒未満のクリップは、トリミングを完全にスキップします（そこでは節約が意味を持たず、いくつかのプロバイダーはいずれにせよリクエストごとの最低料金を課金するためです）。トリミングはベストエフォートです — ffmpeg がない、トリミングに失敗する、クリップのほとんどが無音である、あるいはトリミングによる節約が約 10% 未満である場合は、元のファイルがそのままアップロードされます。常に元のファイルをアップロードするには（例: クラウドのプロバイダーで音楽や環境音を文字起こしする場合）、`stt.cloud_trim_silence: false` を設定します。コマンド型やプラグインのプロバイダーが、トリミングされた音声を受け取ることはありません。
+クラウドのプロバイダー（groq、openai、mistral、xai、elevenlabs、deepinfra、gemini）では、`ffmpeg` がインストールされている場合、デフォルトで**アップロード前の無音のトリミング**が行われます: 音声メモの長い間は、ファイルのアップロード前にクライアント側で詰められ、自然なテンポが保たれるよう各間の `cloud_trim_keep_ms` だけが残されます。`cloud_trim_threshold_db` は通常の音量の録音を想定しています。それより静かな録音では、静かな分だけ閾値が下がるため、小さな声が無音として切り取られることはありません。音声が短くなるほど、アップロードが速くなり、音声 1 分あたりの課金が下がり、リモートのモデルによる無音時の幻覚が減ります。12 秒未満のクリップは、トリミングを完全にスキップします（そこでは節約が意味を持たず、いくつかのプロバイダーはいずれにせよリクエストごとの最低料金を課金するためです）。トリミングはベストエフォートです — ffmpeg がない、トリミングに失敗する、クリップのほとんどが無音である、あるいはトリミングによる節約が約 10% 未満である場合は、元のファイルがそのままアップロードされます。常に元のファイルをアップロードするには（例: クラウドのプロバイダーで音楽や環境音を文字起こしする場合）、`stt.cloud_trim_silence: false` を設定します。コマンド型やプラグインのプロバイダーが、トリミングされた音声を受け取ることはありません。
 
-プロバイダーのリクエストごとのアップロード上限（OpenAI/Groq/DeepInfra では 25 MB、Mistral と xAI では 500 MB、ElevenLabs では約 5 GB。加えて OpenAI の `gpt-4o-transcribe` ファミリーと `whisper-1` にはモデルごとの長さの上限があります）を超える録音は、コンパクトな AAC に再エンコードされ、それでも大きすぎる場合は間で分割され、1 つずつ文字起こしされます。[長い録音とアップロードの上限](features/voice-mode.md#long-recordings-and-upload-limits)を参照してください。
+プロバイダーのリクエストごとのアップロード上限（OpenAI/Groq/DeepInfra では 25 MB、Mistral と xAI では 500 MB、Gemini では 70 MB（インライン音声）、ElevenLabs では約 5 GB。加えて OpenAI の `gpt-4o-transcribe` ファミリーと `whisper-1` にはモデルごとの長さの上限があります）を超える録音は、コンパクトな AAC に再エンコードされ、それでも大きすぎる場合は間で分割され、1 つずつ文字起こしされます。[長い録音とアップロードの上限](features/voice-mode.md#long-recordings-and-upload-limits)を参照してください。
 
-明示的に選択された `stt.provider` は厳密に尊重されます — 利用できない場合、文字起こしはプロバイダーを切り替えるのではなく、`hermes tools` を実行するよう案内してエラーになります。プロバイダーが一度も選択されていない場合にのみ、Hermes は次の順序で自動検出します: `local` → `groq` → `openai`。
+明示的に選択された `stt.provider` は厳密に尊重されます — 利用できない場合、文字起こしはプロバイダーを切り替えるのではなく、`hermes tools` を実行するよう案内してエラーになります。プロバイダーが一度も選択されていない場合、Nous Portal にサインインしているかどうかにかかわらず、Hermes はあなたのマシンで文字起こしします。ローカルのエンジンを実行できない場合にのみ、プランに音声認識が含まれていれば、Nous Subscription の経路を使います。クラウドの API キー（Groq、OpenAI、Mistral、xAI、ElevenLabs、DeepInfra、Gemini）だけで、その有料プロバイダーが選択されることはありません: 使うには `stt.provider` を設定してください。
+
+以前のバージョンでは、サインインしているサブスクリプション契約者の音声認識は Nous Subscription に設定されていました。設定のバージョン 69 がその選択を一度だけ解除するため、それらのエージェントもあなたのマシンで文字起こしします。別の音声モデル（`gpt-4o-transcribe` など）、独自のエンドポイントやキーを選択している場合、音声認識がオフの場合、そして TinyASR を実行できない環境や、TinyASR が設定した言語を書き起こせない場合は、そのまま維持されます。再びサブスクリプションを使うには、Voice の設定または `hermes tools` で **Nous Subscription** を選ぶか、`hermes config set stt.provider nous` を実行します。その選択は維持されます。
 
 Groq と OpenAI のモデルのオーバーライドは環境変数で指定します。
 
@@ -2699,21 +2971,33 @@ stt:
 
 | プロバイダー | プロンプトのパラメータ | 動作 |
 |----------|-----------------|----------|
-| `local`（faster-whisper） | `initial_prompt` | ローカルのモデルにそのまま転送 |
+| `local` | コンテキスト（Whisper: `initial_prompt`） | 出現が見込まれる名前や用語としてローカルのモデルに渡される |
 | `openai` | `prompt` | 文字起こしのリクエストでそのまま転送 |
 | `groq` | `prompt` | 文字起こしのリクエストでそのまま転送 |
-| `mistral` | `prompt` | 文字起こしのリクエストでそのまま転送 |
 | `deepinfra` | `prompt` | OpenAI 互換の経路で、そのまま転送 |
+| `mistral` | サポートなし — 下記の `context_bias` を参照 | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
 | `xai` | サポートなし | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
 | `elevenlabs` | サポートなし | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
+| `gemini` | サポートなし | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
 | `local_command` | サポートなし | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
 | `type: command` の `stt.providers.<name>` | サポートなし | DEBUG でログに記録され、リクエストはプロンプトなしで続行 |
 | プラグインが登録したプロバイダー | `transcribe(**extra)` の kwargs の `prompt` | プロンプトが設定されている場合にのみ送信されるため、このキーより前からあるプロバイダーの呼び出しは変わらない |
 
-**長さ。** Whisper 系のモデルが条件付けに使うのは、プロンプトの最後の約 224 トークンだけです。Whisper 系のバックエンド（`local`、`openai`、`groq`、`deepinfra`）では、Hermes はその上限をクライアント側で強制します: 長すぎる最終的なプロンプトは、警告をログに記録したうえで末尾だけに切り詰められます — プロンプトの長さが原因でリクエストがエラーになることはありません。その他のバックエンド（`mistral`、プラグインのプロバイダー）はプロンプトをそのまま受け取り、独自に検証します。いずれにせよ、ヒントは短く具体的にしてください。
+**長さ。** Whisper 系のモデルが条件付けに使うのは、プロンプトの最後の約 224 トークンだけです。Whisper 系のバックエンド（`local`、`openai`、`groq`、`deepinfra`）では、Hermes はその上限をクライアント側で強制します: 長すぎる最終的なプロンプトは、警告をログに記録したうえで末尾だけに切り詰められます — プロンプトの長さが原因でリクエストがエラーになることはありません。プラグインのプロバイダーはプロンプトをそのまま受け取り、独自に検証します。いずれにせよ、ヒントは短く具体的にしてください。
+
+**Mistral（Voxtral）。** Voxtral には `prompt` パラメータがありません。その語彙のヒントは `context_bias` で、`stt.mistral.context_bias`、次に `stt.context_bias` から読み込まれる用語のリストです。
+
+```yaml
+stt:
+  provider: "mistral"
+  mistral:
+    context_bias: ["Hermes", "Teknium", "kanban"]
+```
+
+各用語は単一のトークンである必要があります — API はスペースやカンマを含むエントリを拒否するため、Hermes はそのようなエントリをトークンに分割し、一度だけ警告します。それでもサーバーがリストを拒否した場合、リクエストはリストなしで一度だけ再試行されます: 不適切な語彙によって失われるのは忠実度であり、文字起こしそのものではありません。
 
 :::warning[プロンプトは音声とともにアップロードされる]
-最終的なプロンプトは、音声ファイルとともに設定された STT プロバイダーに送信されます。特にプロバイダーがローカルの `faster-whisper` ではなくホストされた API である場合は、シークレットやセッションに由来するコンテキストを `stt.prompt` や `pre_transcription` フックが返す内容に含めないでください。
+最終的なプロンプトは、音声ファイルとともに設定された STT プロバイダーに送信されます。特にプロバイダーが `local` ではなくホストされた API である場合は、シークレットやセッションに由来するコンテキストを `stt.prompt` や `pre_transcription` フックが返す内容に含めないでください。
 :::
 
 ## 音声モード（CLI）
@@ -2721,15 +3005,28 @@ stt:
 ```yaml
 voice:
   record_key: "ctrl+b"         # Push-to-talk key inside the CLI
-  max_recording_seconds: 120    # Hard stop for long recordings
-  auto_tts: false               # Enable spoken replies automatically when /voice on
+  max_recording_seconds: 120    # Hard stop for long recordings (CLI, TUI, Desktop); 0 = no limit
+  auto_tts: false               # Enable automatic spoken replies in gateway chats
+  auto_tts_mode: "all"          # "all" (legacy default) | "voice_only"
+  concise_responses: true       # Brief, speakable replies on turns whose reply is heard
+  instructions: ""              # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true            # Play record start/stop beeps in CLI voice mode
   beep_volume: 0.3              # Beep amplitude (0.0-1.0); raise it on quiet systems / headphones
   silence_threshold: 200        # RMS threshold for speech detection
   silence_duration: 3.0         # Seconds of silence before auto-stop
+  streaming_stt: "auto"         # Desktop Voice Chat live STT: auto | on (also dictation) | off
+  endpoint_ms: 600              # Desktop Voice Chat end-of-turn hold for a finished-sounding turn
+  endpoint_max_ms: 1400         # ...and for one that trails off
 ```
 
-CLI で `/voice on` を使うとマイクモードが有効になり、`record_key` で録音を開始/停止し、`/voice tts` で音声による返信を切り替えます。エンドツーエンドのセットアップとプラットフォーム固有の動作については、[音声モード](./features/voice-mode.md)を参照してください。
+CLI で `/voice on` を使うとマイクモードが有効になり、`record_key` で録音を開始/停止し、`/voice tts` で音声による返信を切り替えます。返信が音声で聞かれるターン（CLI/TUI/Desktop の音声、`/voice` モードのメッセージングチャット）に Hermes が追加する、短い音声返信のためのガイダンスなしで、音声入力を入力したテキストと同じように扱いたい場合は、`concise_responses: false` を設定します。`voice.instructions` には、すべての音声会話（音声のターンと GPT-Live のペルソナ）に対するあなた自身の言葉を設定します。これによって文字起こしの言語、TTS、ツール、保存される会話履歴が変わることはありません。エンドツーエンドのセットアップとプラットフォーム固有の動作については、[音声モード](./features/voice-mode.md)を参照してください。Desktop のライブ音声エンジン（`voice.voice_chat_mode`、`auth: auto | subscription | api_key | nous` を指定する `voice.gpt_live.*`。`nous` は有料の Nous アカウントのクレジットで GPT-Live を実行し、`auto` は、ChatGPT のサインインと OpenAI キーの後、それらが通話を受けられない場合も含めて、最後にクレジットを使います）については、[Desktop: ライブ音声エンジン](./features/voice-mode.md#desktop-live-voice-engines-gpt-live-grok-voice-gemini-live-elevenlabs-realtime)で説明しています。
+
+チャットごとの明示的な `/voice` モードがないゲートウェイのチャットでは、`voice.auto_tts` が有効な場合に
+どの返信に音声を付けるかを `voice.auto_tts_mode` が制御します。デフォルトの
+`all` は既存の動作を維持します: テキストと音声のどちらの入力に対する返信にも
+音声が含まれます。きっかけとなったメッセージが音声入力の場合にのみ音声を含めるには、
+`voice_only` に設定します。明示的な `/voice off`、`/voice on`、
+`/voice tts` の選択は、引き続きそのチャットのグローバルなデフォルトをオーバーライドします。
 
 ## ストリーミング
 
@@ -2766,7 +3063,7 @@ streaming:
 **新しい最終メッセージ（Telegram）:** Telegram の `editMessageText` は元のメッセージのタイムスタンプを保持するため、長時間かかるストリーミングの返信は、完了後も最初のトークンのタイムスタンプのままになります。古いプレビューを、プレビューのベストエフォートの削除とともに真新しい最終メッセージとして届けるようオプトインするには、`fresh_final_after_seconds > 0` を設定します。デフォルトは `0` で、ストリーミングされた返信を常にその場で確定させ、両方の操作を表示するクライアントでの一瞬の重複メッセージ/削除の流れを避けます。
 
 :::note[プラットフォームごとのストリーミングのデフォルト]
-マスターの `streaming.enabled` スイッチはデフォルトで `false` です — 切り替えるまで何もストリーミングされません。有効にすると、ストリーミングは**プラットフォームごと**に決まります: Telegram は `display.platforms.telegram.streaming: true`（ストリーミングする）で、Discord は `display.platforms.discord.streaming: false`（しない）で出荷されています。そのため、ストリーミングを有効にした後、Telegram はそのままストリーミングし、Discord はトグルを変更するまでメッセージ全体での返信のままです。これらのプラットフォームごとのスイッチは、ダッシュボードの **Channels** のトグルから、または `~/.hermes/config.yaml` で直接調整できます。それらのプラットフォームごとのトグルはメッセージのたびに再読み込みされるため、再起動なしで適用されます。`streaming:` ブロック自体（`enabled`、`transport`、`edit_interval`、`buffer_threshold`、`cursor`、`fresh_final_after_seconds`）はゲートウェイの起動時に一度だけ取り込まれます: それらのキーを変更した後は、変更を反映させるためにゲートウェイを再起動してください。プラットフォームごとのスイッチはマスタースイッチを狭めることしかできず、単独でストリーミングを有効にすることはできない点に注意してください。`gateway.multiplex_profiles` の下では、提供される各プロファイルのターンは、ホストのプロファイルではなく、そのプロファイル自身の `config.yaml` の `streaming:` ブロック（`hermes -p <profile> config set streaming.enabled true`）を使います。独自の `streaming:` ブロックを持たない提供されるプロファイルはデフォルト（オフ）になります: ホストのプロファイルがストリーミングするからといって、それもストリーミングすることはもうありません。
+マスターの `streaming.enabled` スイッチはデフォルトで `false` です — 切り替えるまで何もストリーミングされません。有効にすると、ストリーミングは**プラットフォームごと**に決まります: Telegram は `display.platforms.telegram.streaming: true`（ストリーミングする）で、Discord は `display.platforms.discord.streaming: false`（しない）で出荷されています。そのため、ストリーミングを有効にした後、Telegram はそのままストリーミングし、Discord はトグルを変更するまでメッセージ全体での返信のままです。これらのプラットフォームごとのスイッチは、ダッシュボードの **Channels** のトグルから、または `~/.hermes/config.yaml` で直接調整できます。それらのプラットフォームごとのトグルはメッセージのたびに再読み込みされるため、再起動なしで適用されます。`streaming:` ブロック自体（`enabled`、`transport`、`edit_interval`、`buffer_threshold`、`cursor`、`fresh_final_after_seconds`）はゲートウェイの起動時に一度だけ取り込まれます: それらのキーを変更した後は、変更を反映させるためにゲートウェイを再起動してください。プラットフォームごとのスイッチはマスタースイッチを狭めることしかできず、単独でストリーミングを有効にすることはできない点に注意してください。`gateway.multiplex_profiles` の下では、提供される各エージェントのターンは、ホストのエージェントではなく、そのエージェント自身の `config.yaml` の `streaming:` ブロック（`hermes -p <profile> config set streaming.enabled true`）を使います。独自の `streaming:` ブロックを持たない提供されるエージェントはデフォルト（オフ）になります: ホストのエージェントがストリーミングするからといって、それもストリーミングすることはもうありません。
 :::
 
 ## グループチャットのセッション分離
@@ -2796,7 +3093,7 @@ max_concurrent_sessions: null  # null/0 = unlimited; positive integer = active s
 
 この上限はローカルの実行時のリースファイルで強制され、ベストエフォートです: レジストリを読み取れない、
 またはロックできない場合、ユーザーが立ち往生しないよう Hermes はフェイルオープンで動作します。
-これは単一のホスト/プロファイルの実行環境を想定したもので、複数のマシンにまたがってマウントされた共有の
+これは単一のホスト/エージェントの実行環境を想定したもので、複数のマシンにまたがってマウントされた共有の
 `$HERMES_HOME` 向けではありません。所有プロセスは存在するものの生存を証明できないリース（たとえば、
 `hermes update` がバックエンドを再起動した後のコンテナ内の読み取れない `/proc` のエントリ）は、引き続き
 上限に対してカウントされ、自身のセッション ID も引き続き保護しますが、別のセッションの取得や解放を
@@ -2836,7 +3133,7 @@ hosted_rooms:
 より大きくても上限のあるディスカッションの予算にするには `max_rounds: 6` と `max_messages: 30` を設定します
 （すると 5 人のメンバーがいるルームでも 10 件の返信での停止を超えられます）。
 
-これらのキーは、個々のルームメンバーのプロファイルの設定ではなく、ルームのストアを保持する Hermes の
+これらのキーは、個々のルームメンバー自身の設定ではなく、ルームのストアを保持する Hermes の
 ホーム（`shared-state.db` の隣にあるルートのホーム）の `config.yaml` に設定してください。これらは
 ゲートウェイが提供するルームにも、Desktop/TUI のバックエンドが提供するルームにも同様に適用されます。
 各サーバープロセスは起動時にこれらを一度だけ読み込みます: 変更した後は、そのルームのストアを
@@ -2921,7 +3218,7 @@ human_delay:
   max_ms: 2500                 # Maximum delay (custom mode)
 ```
 
-各プロファイル自身の `config.yaml` が読み込まれるため、多重化されたプロファイルはそれぞれ独立したペースを保ちます。プロセス環境によるオーバーライドはありません。`custom` モードでは、整数でない、負の、または大小が逆の `min_ms`/`max_ms` の組は、キーを示す警告とともに拒否され、代わりに `natural` の範囲（800〜2500 ms）が使われます。
+各エージェント自身の `config.yaml` が読み込まれるため、多重化されたエージェントはそれぞれ独立したペースを保ちます。プロセス環境によるオーバーライドはありません。`custom` モードでは、整数でない、負の、または大小が逆の `min_ms`/`max_ms` の組は、キーを示す警告とともに拒否され、代わりに `natural` の範囲（800〜2500 ms）が使われます。
 
 ## コード実行
 
@@ -3006,6 +3303,7 @@ browser:
   executable_path: ""            # Chromium binary override; "" = the packaged Chromium
   user_data_dir: ""              # Persistent profile shared by every session; "" = fresh profile per session
   chromium_args: []              # Extra Chromium command-line flags, e.g. ["--lang=de-DE"]
+                                 # (--disable-features entries are merged with Hermes' own into one switch)
   # Cloud browser selection (written by `hermes tools` → Browser Automation)
   cloud_provider: local          # local | browserbase | browser-use | firecrawl | nous | <provider plugin>; unset = autodetect from credentials
   auto_local_for_private_urls: true  # With a cloud provider, open LAN/localhost URLs in a local Chromium
@@ -3015,6 +3313,7 @@ browser:
   # Chromium-family browser (as /browser connect does) instead of launching one.
   cdp_url: ""
   use_real_profile: false        # Browse on a managed copy of your real browser profile (opt-in)
+                                 # (it can share logins with your browser; some sites may sign yours out)
   # Dialog supervisor — how native JS dialogs (alert / confirm / prompt / beforeunload) are handled
   dialog_policy: must_respond    # must_respond | auto_dismiss | auto_accept
   dialog_timeout_s: 300          # Safety auto-dismiss under must_respond (seconds)
@@ -3048,7 +3347,7 @@ Docker イメージ） → `PATH` 上のシステムの `chromium` / `chromium-b
 は削除された組み込みのブラウザツールに属していたもので、もう効果はありません。
 `browser.camofox.*` のキーは、コアではなく Camofox プラグイン（`hermes plugins install camofox`）が読み込みます。
 古い `AGENT_BROWSER_*` 環境変数はもう読み込まれません。アップデート時に、対応するキーが未設定であれば、
-それらの値がプロファイルの `.env` から対応するキーにコピーされます
+それらの値がエージェントの `.env` から対応するキーにコピーされます
 （`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`、`AGENT_BROWSER_PROFILE` → `user_data_dir`、
 `AGENT_BROWSER_ARGS` → `chromium_args`、`AGENT_BROWSER_HEADED` → `headed`、`AGENT_BROWSER_ENGINE` → `engine`）。
 以前は環境変数がそれらをオーバーライドしていたため、`engine: auto` と `headed: false` は未設定とみなされます。
@@ -3094,13 +3393,15 @@ discord:
 ```yaml
 security:
   redact_secrets: true           # Redact API key patterns in tool output and logs (on by default)
+  redact_phone_numbers: true     # Mask E.164 phone numbers in replies sent to chats (on by default)
   website_blocklist:             # See Website Blocklist section below
     enabled: false
     domains: []
     shared_files: []
 ```
 
-- `redact_secrets` — `true` の場合、ツールの出力が会話のコンテキストやログに入る前に、API キー、トークン、パスワードのように見えるパターンを自動的に検出して伏せ字にします。**デフォルトで有効**です。デバッグや伏せ字化処理の開発のために生の認証情報らしき文字列が必要な場合にのみ、明示的に `false` に設定してください。シークレットを含むファイル（`.env` 形式のファイル、シェルの rc/profile ファイル、`HERMES_HOME` 配下の Hermes の `config.yaml` とその `backups/config/` のコピー）を `read_file`、`search_files`、またはターミナルの `cat`/`grep` で読み取る場合も、値の見た目にかかわらず、認証情報の形をした代入（`SOME_API_TOKEN: …`）は再利用できない `«redacted-secret»` のマーカーで隠されます。通常のソースやプロジェクトの設定ファイルでは、`MAX_TOKENS: 100` のようなフィクスチャが損なわれないよう、ベンダーのプレフィックスのパターンだけが適用されます。
+- `redact_secrets` — `true` の場合、ツールの出力が会話のコンテキストやログに入る前に、API キー、トークン、パスワードのように見えるパターンを自動的に検出して伏せ字にします。**デフォルトで有効**です。デバッグや伏せ字化処理の開発のために生の認証情報らしき文字列が必要な場合にのみ、明示的に `false` に設定してください。MCP サーバー、Web とブラウザのツール、プラグインのツールの結果、Discord のメッセージ、Desktop のターミナルとプレビューのペイン、`computer_use`、画像や動画の説明にも、ベンダーのプレフィックスのパターンが適用されます（加えて、秘密鍵、認証ヘッダー、JWT、接続文字列や URL 内のログイン情報も対象です。リンクのクエリ内のトークンは残ります）。そのため、そのようなツールが、使用または保存するためのキーをエージェントに渡す構成では、`false` が必要です。それらの結果に含まれる電話番号と base64 のページカーソルは、そのまま残されます。シークレットを含むファイル（`.env` 形式のファイル、シェルの rc/profile ファイル、`~/.aws/credentials`、`~/.aws/config`、`.netrc`（`_netrc`）、`.pgpass`、`.npmrc`、`.pypirc`、`.git-credentials` などの認証情報ストア、`HERMES_HOME` 配下の Hermes の `config.yaml` とその `backups/config/` のコピー）を `read_file`、`search_files`、またはターミナルの `cat`/`grep` で読み取る場合も、値の見た目にかかわらず、認証情報の形をした代入（`SOME_API_TOKEN: …`）と、それらの認証情報ストアのパスワードフィールドは再利用できない `«redacted-secret»` のマーカーで隠されます。通常のソースやプロジェクトの設定ファイルでは、`MAX_TOKENS: 100` のようなフィクスチャが損なわれないよう、ベンダーのプレフィックスのパターンだけが適用されます。
+- `redact_phone_numbers` — `true`（デフォルト）の場合、`redact_secrets: false` のときでも、エージェントの返信とゲートウェイがチャットプラットフォームに送信するすべての内容で、E.164 形式の電話番号（`+15551234567`）が隠されます（`+155****4567`）。アシスタントが正確な電話番号（連絡先リスト、通話履歴）を表示する必要がある、信頼できる単一オペレーターの構成では、`false` に設定してください。影響を受けるのは E.164 の番号だけです: API キー、ボットトークン、ベアラートークン、パスワード、その他すべてのシークレットのパターンはチャットで隠されたままで、ログとツールの出力では引き続き電話番号が隠されます。`true` と `false` 以外の値では、番号は隠されたままになり、警告がログに記録されます。
 
 以前のリリースには、同梱のコマンドスキャナー用の `tirith_*` キーもありました。これは削除され、アップグレード時にそれらのキーは取り除かれます。コンテンツレベルのコマンドチェックについては、[コンテンツレベルのコマンドチェック](security.md#content-level-command-checks)で説明しています。
 
@@ -3121,7 +3422,7 @@ security:
       - "/etc/hermes/blocked-sites.txt"
 ```
 
-有効にすると、ブロックされたドメインのパターンに一致する URL は、Web またはブラウザのツールが実行される前に拒否されます。これは `web_search`、`web_extract`、ブラウザのナビゲーション、そして URL にアクセスするあらゆるツールに適用されます。
+有効にすると、ブロックされたドメインのパターンに一致する URL は、Web またはブラウザのツールが実行される前に拒否されます。これは `web_extract`、ブラウザのナビゲーション、`vision_analyze` と `video_analyze` の URL、そしてスキルハブのダウンロードに適用されます。ブロックされたホストへの `web_extract` のリダイレクトは、プロバイダーが取得した後に検出されます: ページはエージェントに渡されませんが、ブロックされたホストにはリクエストが届いています。`web_search` は URL ではなくクエリを受け取り、結果のリストをフィルタリングしません。その他の URL の取得（Kanban の URL 添付、cron の URL モニター、ゲートウェイのメディアのダウンロード）には、この拒否リストではなく、プライベートアドレスの SSRF チェックのみが適用されます。
 
 ドメインのルールがサポートするもの:
 - 完全なドメイン: `admin.example.com`
@@ -3155,7 +3456,7 @@ approvals:
 
 ### 拒否のサーキットブレーカー
 
-`approvals.denial_breaker_threshold`（デフォルト `3`）は、スマート承認のレビュアーが拒否し続けているコマンドの変形を、エージェントが再試行し続けることを防ぎます — 再試行のたびに、ガーディアン LLM の呼び出しがもう 1 回消費されるためです。セッション内でその回数だけ連続して拒否されると、拒否のメッセージは、停止してブロックされた操作を報告し、あなたに手動で実行するか `/approve` するよう求めるよう、エージェントに伝えるハードストップの指示にエスカレーションされます。承認があるとカウントはリセットされます。無効にするには `0` を設定します。
+`approvals.denial_breaker_threshold`（デフォルト `3`）は、スマート承認のレビュアーが拒否し続けているコマンドの変形を、エージェントが再試行し続けることを防ぎます — 再試行のたびに、ガーディアン LLM の呼び出しがもう 1 回消費されるためです。セッション内でその回数だけ連続して拒否されると、拒否のメッセージは、停止してブロックされた操作を報告し、あなたに手動で実行するか `/approve` するよう求めるよう、エージェントに伝えるハードストップの指示にエスカレーションされます。承認があるとカウントはリセットされます。`cron_mode`、`single_query_mode`、`unattended_mode`（`deny`）による拒否も、ターンごとにカウントされます: 承認する人がいないため、メッセージは、その操作なしで続行し、それを報告するようエージェントに伝えます。無効にするには `0` を設定します。
 
 ```yaml
 approvals:
@@ -3211,18 +3512,19 @@ delegation:
   # model: "google/gemini-3-flash-preview"  # Override model (empty = inherit parent)
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
-  # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
+  # api_key: "local-key"                    # API key for base_url (omitted = the parent agent's key on the parent's own origin, else the key resolved for that URL)
   # api_mode: ""                            # Wire protocol for base_url: "chat_completions", "codex_responses", or "anthropic_messages". Empty = auto-detect from URL (e.g. /anthropic suffix → anthropic_messages). Set explicitly for non-standard endpoints the heuristic can't detect.
   compression_threshold_tokens: 0          # Optional absolute cap on a subagent's compaction trigger (>= 16000); 0 = off, children use the ratio threshold
   # request_overrides:                      # Per-child request settings sent on every subagent API call (all resolution branches).
   #   extra_body:                           # Merged into the request's extra_body — e.g. OpenRouter routing hints:
   #     provider:
   #       sort: throughput
-  max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
-  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when the first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
+  max_iterations: null                      # Tool-calling turns per child; null = unlimited (default), same values as agent.max_turns, a positive int caps.
+  max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling).
+  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when their cache group's first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
-  max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
-  orchestrator_enabled: true                # Global kill switch. When false, role="orchestrator" is ignored and every child is forced to leaf regardless of max_spawn_depth.
+  max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
+  orchestrator_enabled: true                # Global kill switch. When false, every child is a leaf regardless of max_spawn_depth.
   oneshot_max_children: 2                   # Total subagents a one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited. Interactive and gateway sessions are never capped by this.
   resumable_ttl_hours: 48                   # A child stopped by a restart, crash or provider failure stays continuable (delegate_task action=continue) this long, and its worktree is kept from the startup sweep.
   max_resumable: 32                         # Per profile, how many such children keep their worktree pinned; the oldest beyond it loses its pin (the record stays).
@@ -3231,13 +3533,13 @@ delegation:
   gateway_mode: auto                        # Gateway sessions: auto | inline | background. auto = join children inside the turn (one answer) on a messaging chat whose display.interim_assistant_messages is off. See Subagent Delegation → Messaging chats without interim messages.
 ```
 
-**委譲の戦略（`backend`）:** `delegation.backend` は、各サブエージェントの経路を決める戦略プラグインを選びます。`default` は以下のキー（それらが空の場合は親の経路）に従います。`model_map`（タスクごとに名前付きのモデル）や `profile_routes`（タスクごとに Hermes のプロファイル）などのプラグインの戦略は、`delegation.backends.<backend name>` から設定を読み込みます。プラグインが存在しないか無効になっているバックエンドはフェイルクローズドで動作します: `delegate_task` は、子を別の経路で実行する代わりに、そのバックエンドと修正方法（`/delegation default`、または `hermes config set delegation.backend default`）を示すツールエラーを返します。独自の `fallback_providers` を持たないバックエンドの経路は、`delegation.fallback_providers` を使います。[サブエージェントの委譲 → 委譲の戦略](features/delegation.md#delegation-strategies-delegationbackend)を参照してください。
+**委譲の戦略（`backend`）:** `delegation.backend` は、各サブエージェントの経路を決める戦略プラグインを選びます。`default` は以下のキー（それらが空の場合は親の経路）に従います。`model_map`（タスクごとに名前付きのモデル）や `profile_routes`（タスクごとに Hermes のエージェント）などのプラグインの戦略は、`delegation.backends.<backend name>` から設定を読み込みます。プラグインが存在しないか無効になっているバックエンドはフェイルクローズドで動作します: `delegate_task` は、子を別の経路で実行する代わりに、そのバックエンドと修正方法（`/delegation default`、または `hermes config set delegation.backend default`）を示すツールエラーを返します。独自の `fallback_providers` を持たないバックエンドの経路は、`delegation.fallback_providers` を使います。[サブエージェントの委譲 → 委譲の戦略](features/delegation.md#delegation-strategies-delegationbackend)を参照してください。
 
 **サブエージェントの provider:model のオーバーライド:** デフォルトでは、サブエージェントは親エージェントのプロバイダーとモデルを継承します。サブエージェントを別の provider:model の組にルーティングするには、`delegation.provider` と `delegation.model` を設定します — たとえば、プライマリのエージェントが高価な推論モデルを実行している間、範囲の狭いサブタスクには安価/高速なモデルを使います。
 
 **サブエージェントのフォールバックチェーン:** ワーカーに独自のチェーンを与えるには、`delegation.fallback_providers` を設定します（エントリの形はトップレベルのリストと同じです）。明示的に固定された子（プロバイダー、エンドポイント、またはモデルによって）は、そのチェーンが宣言されている場合にのみそれを使います。そうでない場合は、親エージェントの経路を借りるのではなく、はっきりと失敗します。固定されていない子については、設定がないか `null` の場合は親のチェーンの継承が維持されます。子のフォールバックを完全に無効にするには、`delegation:` の下で `fallback_providers: []` を使います。
 
-**直接のエンドポイントのオーバーライド:** わかりやすいカスタムエンドポイントの経路が欲しい場合は、`delegation.base_url`、`delegation.api_key`、`delegation.model` を設定します。これにより、サブエージェントはその OpenAI 互換のエンドポイントに直接送られ、`delegation.provider` より優先されます。`delegation.api_key` が省略され、`delegation.provider` がプロバイダー（`custom`/`auto` 以外）を指定している場合、`delegation.base_url` はそのプロバイダーのエンドポイントのオーバーライド — メインのエージェントにおける `model.base_url` と同じもの — となり、サブエージェントは親エージェントのキーではなく、そのプロバイダー自身のキー（例: トークンプランの URL 上の `provider: xiaomi` には `XIAOMI_API_KEY`）を使います。名前付きのプロバイダーがない場合、省略された `delegation.api_key` は親エージェントのキーを継承します。`delegation.provider` が `delegation.base_url` と `delegation.api_key` と一緒に設定されている場合、明示的なエンドポイントとキーが優先されますが、そのプロバイダーのリクエスト設定（`custom_providers` のエントリにある `extra_body` のオーバーライドと最大出力トークン数）はサブエージェントに引き継がれます。
+**直接のエンドポイントのオーバーライド:** わかりやすいカスタムエンドポイントの経路が欲しい場合は、`delegation.base_url`、`delegation.api_key`、`delegation.model` を設定します。これにより、サブエージェントはその OpenAI 互換のエンドポイントに直接送られ、`delegation.provider` より優先されます。`delegation.api_key` が省略され、`delegation.provider` がプロバイダー（`custom`/`auto` 以外）を指定している場合、`delegation.base_url` はそのプロバイダーのエンドポイントのオーバーライド — メインのエージェントにおける `model.base_url` と同じもの — となり、サブエージェントは親エージェントのキーではなく、そのプロバイダー自身のキー（例: トークンプランの URL 上の `provider: xiaomi` には `XIAOMI_API_KEY`）を使います。名前付きのプロバイダーがない場合、省略された `delegation.api_key` は、`delegation.base_url` が親と同じオリジン（同じスキーム、ホスト、ポート）を持つ場合にのみ、親エージェントのキーを継承します。それ以外の URL には、メインのエージェントがそこで使うはずのキーが使われます: その URL に対する `providers:`/`custom_providers` のエントリの `api_key`、そのホストに限定された環境変数のキー、組み込みプロバイダー自身の認証情報（Codex、Anthropic）、またはキー不要のローカルサーバー向けの `no-key-required` プレースホルダーです。`delegation.provider` が `delegation.base_url` と `delegation.api_key` と一緒に設定されている場合、明示的なエンドポイントとキーが優先されますが、そのプロバイダーのリクエスト設定（`custom_providers` のエントリにある `extra_body` のオーバーライド）はサブエージェントに引き継がれます。
 
 **子ごとのリクエスト設定（`request_overrides`）:** `delegation.request_overrides` は、サブエージェントのすべての API 呼び出しで送信されるリクエスト設定の dict です。トップレベルのキーは API の kwargs（例: `service_tier`）で、`extra_body` のサブ dict はリクエストの `extra_body` にマージされます。これは**3 つすべての**解決の分岐 — 直接の `base_url`、名前付きの `provider`、純粋な継承 — で尊重されるため、このキーは常に効果を持ちます。優先順位: 明示的な `request_overrides` の値は、実行時や親から導出されたオーバーライドの**上に**マージされます — トップレベルの明示的なキーが優先され、`extra_body` は 1 段階だけ深くマージされるため、実行時の `extra_body` のキー（例: プロバイダーの `thinking: {type: disabled}` の性格付け）は、あなたのキーが再定義しない限り残ります。典型的な使い方は、委譲の子に対する OpenRouter のルーティングのヒントです。
 
@@ -3257,13 +3559,13 @@ delegation:
 
 **優先順位:** 設定の `delegation.base_url` → 設定の `delegation.provider` → 親のプロバイダー（継承）。設定の `delegation.model` → 親のモデル（継承）。`provider` なしで `model` だけを設定すると、親の認証情報を維持したままモデル名だけが変わります（OpenRouter のような同じプロバイダー内でモデルを切り替えるのに便利です）。
 
-**ワンショットの実行:** 有限の `hermes chat -q` / `--oneshot` のセッションには、委譲した結果を受け取る後のターンも、学習の対象となる後のセッションもないため、より小さなフットプリントで実行されます: スキルのプロンプトはプロセスのスキルではなくドメインのスキルだけを求め（`skill_manage` は引き続き利用できるため、実行中にスキルを作成することはできます）、`oneshot_max_children` は実行が生成できるサブエージェントの合計を制限します（デフォルト `2`、`0` = 無制限）。上限を超えると、`delegate_task` はインラインで作業を終えるようエージェントに伝えるツールエラーを返します。ワンショットには誰も答えたり舵取りしたりできないため、`clarify` ツールなし、システムプロンプトのターン途中の舵取りに関する注記なし、そしてライブ制御のパラメータ（`action` の list/steer/stop、`subagent_id`、`message`）を省いた `delegate_task` のスキーマでも実行されます: その子は呼び出しの中で合流されるため、制御すべき実行中の子が存在することはありません。
+**ワンショットの実行:** 有限の `hermes chat -q` / `--oneshot` のセッションには、委譲した結果を受け取る後のターンも、学習の対象となる後のセッションもないため、より小さなフットプリントで実行されます: スキルのプロンプトはプロセスのスキルではなくドメインのスキルだけを求め（`skill_manage` は引き続き利用できるため、実行中にスキルを作成することはできます）、`oneshot_max_children` は実行が生成できるサブエージェントの合計を制限します（デフォルト `2`、`0` = 無制限）。バッチが残りの許容数を超える場合、そのバッチの子は 1 つも開始されません。エラーは残りの枠の数を報告するため、エージェントはより小さなバッチを要求できます。枠がなくなると、エージェントはインラインで作業を終えます。ワンショットには誰も答えたり舵取りしたりできないため、`clarify` ツールなし、システムプロンプトのターン途中の舵取りに関する注記なし、そしてライブ制御のパラメータ（`action` の list/steer/stop、`subagent_id`、`message`）を省いた `delegate_task` のスキーマでも実行されます: その子は呼び出しの中で合流されるため、制御すべき実行中の子が存在することはありません。
 
-**幅と深さ:** `max_concurrent_children` は、バッチごとに並列に実行されるサブエージェントの数を制限します（デフォルト `3`、下限 1、上限なし）。`DELEGATION_MAX_CONCURRENT_CHILDREN` 環境変数でも設定できます。モデルが上限より長い `tasks` 配列を送信すると、`delegate_task` は暗黙のうちに切り詰めるのではなく、上限を説明するツールエラーを返します。`max_spawn_depth` は委譲のツリーの深さを制御します（1〜3 に制限）。デフォルトの `1` では委譲はフラットです: 子は孫を生成できず、`role="orchestrator"` を渡しても暗黙のうちに `leaf` に格下げされます。オーケストレーターの子が葉の孫を生成できるようにするには `2` に、3 階層のツリーにするには `3` に引き上げます。エージェントは呼び出しごとに `role="orchestrator"` でオーケストレーションにオプトインします。`orchestrator_enabled: false` は、それにかかわらずすべての子を葉に戻します。コストは乗算的に増えます — `max_spawn_depth: 3` で `max_concurrent_children: 3` の場合、ツリーは 3×3×3 = 27 の同時実行の葉のエージェントに達し得ます。使い方のパターンについては、[サブエージェントの委譲 → 深さの上限と入れ子のオーケストレーション](features/delegation.md#depth-limit-and-nested-orchestration)を参照してください。
+**幅と深さ:** `max_concurrent_children` は、バッチごとに並列に実行されるサブエージェントの数を制限します（デフォルト `10`、下限 1、上限なし）。モデルが上限より長い `tasks` 配列を送信すると、`delegate_task` は暗黙のうちに切り詰めるのではなく、上限を説明するツールエラーを返します。`max_spawn_depth` は委譲のツリーの深さを制御します（下限 1、上限なし）。デフォルトの `1` では委譲はフラットです: 子は孫を生成できません。子が葉の孫を生成できるようにするには `2` に、3 階層のツリーにするには `3` に引き上げます。どの子が委譲できるかは、ランタイムが深さに基づいて決めます（`delegate_task` に `role` パラメータはありません）。`orchestrator_enabled: false` は、それにかかわらずすべての子を葉にします。コストは乗算的に増えます — `max_spawn_depth: 3` で `max_concurrent_children: 3` の場合、ツリーは 3×3×3 = 27 の同時実行の葉のエージェントに達し得ます。使い方のパターンについては、[サブエージェントの委譲 → 深さの上限と入れ子のオーケストレーション](features/delegation.md#depth-limit-and-nested-orchestration)を参照してください。
 
 **子プロセスの通知:** サブエージェントが開始したバックグラウンドプロセスは、完了/監視の通知を親の会話にルーティングしますが、そこではデフォルトで**抑制**されます — 成果物は子の集約された結果だからです。それらを（サブエージェントの帰属情報付きで）届けるには、`delegation.surface_child_process_notifications: true` を設定します。委譲の結果自体が抑制されることはありません。[サブエージェントの委譲 → 子のバックグラウンドプロセスの通知](features/delegation.md#child-background-process-notifications)を参照してください。
 
-**バッチのためのプロンプトキャッシュのウォームアップ:** 1 つの `tasks` バッチ内の兄弟は、同じツールとシステムプロンプトの骨組みを送信し、異なるのは目標だけです（タスクが異なる `context` を持つ場合はシステムプロンプトの末尾も）。一緒に開始すると、各子の最初のリクエストはプロバイダーのプロンプトキャッシュに当たらず、プレフィックス全体の料金を支払うことになります。`prefix_stagger_seconds: N` を指定すると、最初の子は直ちに開始し、同じプロバイダー/モデルの兄弟は、その子の最初のレスポンスがストリーミングを始めるまで（その時点でそのリクエストはキャッシュを書き込んでいます）、その子が終了するまで、または N 秒のいずれか早い方まで待ちます。N はその 1 回の待機の上限であって、子どうしの間隔ではありません: N が何であれ、兄弟は通常、先頭の子から最初のトークンまでの時間 1 回分ほど後に開始します。コストはバッチに最初のトークンまでの時間がおよそ 1 回分加わることです。Hermes がプロンプトキャッシュを行わない経路（Anthropic 以外のほとんどのモデル）や、別のモデルにルーティングされた兄弟は待たずに開始します。先頭は常にバッチの最初のタスクです: タスク 0 がキャッシュされない経路または別の経路にある場合、後のタスクがキャッシュされる経路を共有していてもバッチは制御されず、1 タスクの単位（例: `independent_completions` の下）が待つことはありません。デフォルトではオフ（`0`）です。
+**バッチのためのプロンプトキャッシュのウォームアップ:** 1 つの `tasks` バッチ内の兄弟は、同じツールとシステムプロンプトの骨組みを送信し、異なるのは最初のユーザーメッセージだけです（各タスクの `context` と目標が含まれます）。一緒に開始すると、各子の最初のリクエストはプロバイダーのプロンプトキャッシュに当たらず、プレフィックス全体の料金を支払うことになります。`prefix_stagger_seconds: N` を指定すると、バッチはキャッシュを共有するグループに分割されます: プロバイダー、エンドポイント、モデル、API モード、プロファイル、認証情報、システムプロンプト、ツール名が同じ子のグループです（スケジューリングのためのヒューリスティックであり、2 つのリクエストが 1 つのキャッシュエントリに当たることを保証するものではありません）。トークンプロバイダーの認証情報（`key_cmd`、MiniMax OAuth）は、トークンを発行することなく、安定した識別情報（コマンド、またはプロファイルの MiniMax ログイン）で比較されます。その他の呼び出し可能な認証情報では、同じものを保持する子だけがグループになります。認証情報プールに複数のエントリがある子は、どのキーを使うかが開始時に初めて決まるため、どのグループにも入りません。各グループの最初の子は直ちに開始し、そのグループの残りは、最初の子の最初のレスポンスがストリーミングを始めるまで（その時点でそのリクエストはキャッシュを書き込んでいます）、その子が終了するまで、または N 秒のいずれか早い方まで待ちます。各グループが待つのは自分のグループの最初の子だけです。そのため、異なるモデルの 2 つのグループは同時に開始し、キャッシュされない最初のタスクがほかのタスクの制御を無効にすることはもうなく、別のプロファイルの子がこのプロファイルの子を待つこともありません。N はその 1 回の待機の上限であって、子どうしの間隔ではありません: N が何であれ、後続の子は通常、グループの最初の子から最初のトークンまでの時間 1 回分ほど後に開始します。Hermes がプロンプトキャッシュを行わない経路（Anthropic 以外のほとんどのモデル）と、子が 1 つだけのグループは、待たずに開始します。1 タスクの単位（例: `independent_completions` の下）が待つことはありません。リクエストは変わらず、変わるのは開始時刻だけです。デフォルトではオフ（`0`）です。
 
 ## 確認（Clarify）
 
@@ -3274,7 +3576,7 @@ agent:
   clarify_timeout: 90          # Seconds to wait for user clarification response (0 or less = unlimited)
 ```
 
-タイムアウトが切れると、エージェントは `"outcome": "timed_out"` でブロックを解除し（ユーザーがすでに確定させた回答は保持されます）、自力で作業を続けます。メッセージングプラットフォームでは、回答の代わりに別のメッセージを送ると質問は直ちにキャンセルされ、エージェントはそのメッセージで作業を続けます。確認のプロンプトが、ツールごとの汎用的な期限（`timeouts.tools.sequential_call`）によって打ち切られることはありません。待ち時間を制限するのは `agent.clarify_timeout` だけです。
+タイムアウトが切れると、エージェントは `"outcome": "timed_out"` でブロックを解除し（ユーザーがすでに確定させた回答は保持されます）、自力で作業を続けます。Hermes Desktop では、カードで選択肢を選んだり入力したりするとタイムアウトが最初から始まるため、回答中に質問がスキップされることはありません。メッセージングプラットフォームでは、回答の代わりに別のメッセージを送ると質問は直ちにキャンセルされ、エージェントはそのメッセージで作業を続けます。確認のプロンプトが、ツールごとの汎用的な期限（`timeouts.tools.sequential_call`）によって打ち切られることはありません。待ち時間を制限するのは `agent.clarify_timeout` だけです。
 
 ## コンテキストファイル（SOUL.md、AGENTS.md）
 
@@ -3337,47 +3639,67 @@ onboarding:
   profile_build: "ask"   # "ask" (default) | "off"
   seen: {}               # internal latch — leave empty
   run: null              # desktop first-run onboarding: null (fresh install) | true | false
+  step: null             # internal setup-guide progress: preferences | model | null
 ```
 
-- `profile_build` — TUI、デスクトップアプリ、メッセージングのダイレクトメッセージ（グループチャットでは決してありません）での、史上最初のメッセージにおける提案を制御します。`"ask"`（デフォルト）はユーザープロファイルの作成を提案します。この提案は**オプトインで同意が前提**です — エージェントは何かを調べる前に確認し、接続されたアカウントを黙って読むことは決してなく、確認された事実をユーザーメモリに保存します。`"off"` は提案だけを止めます。エージェントは引き続き簡単な自己紹介をします。提案はプロファイルごとに最大 1 回発火します。
+- `profile_build` — TUI、デスクトップアプリ、メッセージングのダイレクトメッセージ（グループチャットでは決してありません）での、史上最初のメッセージにおける提案を制御します。`"ask"`（デフォルト）はユーザープロファイルの作成を提案します。この提案は**オプトインで同意が前提**です — エージェントは何かを調べる前に確認し、接続されたアカウントを黙って読むことは決してなく、確認された事実をユーザーメモリに保存します。`"off"` は提案だけを止めます。エージェントは引き続き簡単な自己紹介をします。提案はエージェントごとに最大 1 回発火します。
 - `seen` — 内部の状態です。Hermes は表示した各ヒントをここに記録し、二度と発火しないようにします。最初のメッセージでの提案も、一度表示されるとここに記録されます。手で編集しないでください — すべてのヒントをもう一度見たい場合は、`onboarding` セクション全体を消去してください。
-- `run` — デスクトップアプリが次回の起動時に初回実行のオンボーディングのチャットを開くかどうか。未設定の場合は、新規インストール時（セッションもプロファイルもまだない）のみです。Hermes は、オンボーディングの開始時に `true` を、終了またはスキップ時に `false` を書き込みます。アプリがどのプロファイルを実行していても、これは常にデフォルトプロファイルの `config.yaml` にあります。決して表示しないようにするには `false` を設定します。管理されたインストールでは、管理された設定でこれを固定できます。
+- `run` — デスクトップアプリが次回の起動時に初回セットアップを開くかどうか: **Redesigned interface** が有効な場合はセッションを使わないガイド、それ以外の場合は従来のオンボーディングのチャットです。未設定の場合は、新規インストール時（セッションもエージェントもまだない）のみです。Hermes は、オンボーディングの開始時に `true` を、終了またはスキップ時に `false` を書き込みます。アプリがどのエージェントを実行していても、これは常にデフォルトエージェントの `config.yaml` にあります。自動セットアップを抑制するには `false` を設定します。管理されたインストールでは、これを `false` に固定して、手動での再実行も防止できます。
+- `step` — セッションを使わないガイドの内部的な再開位置。終了またはスキップするとクリアされます。手動で編集せず、アプリに任せてください。
 
 ## Webapp
 
-ゲートウェイは、[ブラウザで使う Desktop のワークスペース](./desktop.md#use-the-desktop-workspace-from-a-browser)を独自のリスナーで提供できます。オンにするまではオフです。
+ゲートウェイは、[ブラウザで使う Desktop のワークスペース](./desktop.md#use-the-desktop-workspace-from-a-browser)を独自の HTTP/WebSocket リスナーで提供できます。`hermes webapp` を実行すると自動的にオンになります。`config.yaml` を直接編集した場合は、変更を適用するためにゲートウェイを再起動してください（`hermes gateway restart`）。
 
 ```yaml
 webapp:
-  enabled: false     # true: the gateway serves the Webapp
-  host: 127.0.0.1    # 127.0.0.1, ::1 or localhost; or 0.0.0.0 / :: for other machines (dashboard sign-in required)
-  port: 9120         # fixed, so the browser's address stays the same across gateway restarts
-  public_url: ""     # the https:// address a reverse proxy or tunnel serves the Webapp at (sign-in required)
+  enabled: false     # true: the gateway serves the Webapp (set automatically by `hermes webapp`)
+  isolate_listener: false  # Linux, fixed 127.0.0.1 port only
+  host: 127.0.0.1    # 127.0.0.1, ::1, localhost, 0.0.0.0, ::, or one IP of this machine (remote binds require sign-in)
+  port: 9120         # fixed port so browser URLs stay stable across gateway restarts
+  public_url: ""     # external https:// URL served by a reverse proxy or tunnel (always requires sign-in)
 ```
 
-- `enabled` — ゲートウェイは起動時にこれを読み込みます。変更した後はゲートウェイを再起動してください（`hermes gateway restart`）。
-- `host` — `127.0.0.1`、`::1`、`localhost` では、Webapp はこのマシン上にとどまります。`0.0.0.0` または `::` では他のマシンから到達できるようになり、[ダッシュボードのサインインプロバイダー](./features/web-dashboard.md#authentication-gated-mode)が必要になります。それがない場合、ゲートウェイはネイティブのクライアントのみを提供し、`hermes webapp --status` がその理由を示します。プロバイダーを追加した後はゲートウェイを再起動してください。それ以外の値は、`127.0.0.2` のような別のループバックアドレスも含め、Webapp をオフのままにします。コンテナ内では `0.0.0.0` を使ってください: 公開されたポートや別のコンテナ内のプロキシは、コンテナのループバックに到達できないためです（[Docker → Webapp の実行](./docker.md#running-the-webapp)）。
-- `port` — スタンドアロンのプロファイルのゲートウェイには、デフォルトのゲートウェイとは別のポートが必要です。**Settings → Web Access → Start** は、ポートを設定していないスタンドアロンのプロファイルのために 1 つを選び（9120 より上で、他のどのプロファイルも使っていない最初の空きポート）、ここに保存します。あなたが設定したポートを置き換えることは決してありません。ポートが使用中の場合も同様に、ゲートウェイはネイティブのクライアントのみを提供し、`hermes webapp --status` がその理由を報告します。別のプログラムがそれを受け取った可能性があるため、Webapp のブラウザのサインインも置き換えられます。そのため、ポートが空いたら、開いているタブでは再度 `hermes webapp` が必要になります。
-- `public_url` — あなたが運用するリバースプロキシやトンネルが、独自のアドレスで Webapp を提供する場合（`host:port` に転送する場合）に設定します。これにより、ループバックの `host` でもダッシュボードのサインインが有効になり、そこでは Webapp がリクエストを受け付ける唯一の外部のホスト名にもなり、サインインのコールバックはこれをもとに構築されます。サインインプロバイダーがない場合、`0.0.0.0` の場合と同様に、ゲートウェイはネイティブのクライアントのみを提供します。これは認証情報、クエリ、フラグメントを含まない `http://` または `https://` のアドレスである必要があります。それ以外のものは Webapp をオフのままにします。`dashboard.public_url` は `hermes dashboard` 用であり、Webapp には決して適用されません。`dashboard.trusted_proxies` は適用されます: Webapp は、プロキシの `X-Forwarded-*` ヘッダーを、ループバックとそこに列挙されたアドレスからのみ受け付けます（[Docker → トンネルまたはリバースプロキシの背後](./docker.md#webapp-behind-a-proxy)）。
+- `enabled` — Webapp のリスナーをオンまたはオフにします。`hermes webapp` はこれを自動的に `true` に設定します。手動での編集は `hermes gateway restart` の後に反映されます。
+- `isolate_listener` — `host: 127.0.0.1` と固定ポートを使う Linux で、別のプロセスに新しい接続を受け付けさせます。有効にして、アイドル時にゲートウェイを一度再起動してください。その後は、`hermes gateway restart --listener-only` がそのプロセスだけを置き換えます。開いている接続、ターン、ジョブは同じゲートウェイに残ります。待ち受けソケットを保持するのは稼働中のリスナーだけです。それが停止すると、ゲートウェイが代わりを起動してポートを再バインドするまで、新しい接続は拒否されます。これはゲートウェイのコードを再読み込みするものではなく、ゲートウェイ自体の喪失から保護するものでもありません。
+  - 通常のソースのアップデートは、検出された分離ゲートウェイが作業を終えるのを待ちます。一時停止が確認されないか、待機が期限切れになると、アップデートはチェックアウトを移動する前に停止します。アイドル時に再試行してください。`--force` は作業を中断することがあり、`--no-gateway-restart` は一時停止を省きます。
+- `host` — ゲートウェイがバインドするネットワークインターフェースを制御します:
+  - **ループバック（`127.0.0.1`、`::1`、`localhost`）:** このマシンからのみ到達できます。`public_url` が設定されていない限り、サインインプロバイダーは必要ありません。
+  - **すべてのインターフェース（`0.0.0.0` または `::`）:** 他のマシンから到達でき、[Webapp のサインインプロバイダー](./features/webapp-auth.md)（`hermes webapp register` または `hermes webapp password`）が必要です。それがない場合、ゲートウェイはネイティブのクライアントのみを対象に稼働し続け、`hermes webapp --status` がその理由を説明します。Docker コンテナ内では常に `0.0.0.0` を使ってください（[Docker → Webapp の実行](./docker.md#running-the-webapp)）。
+  - **マシンの単一の IP（LAN または Tailscale。例: `192.168.1.20` や `100.101.102.103`。IPv4 または IPv6）:** 同じサインインゲートの背後で、そのアドレスで Webapp を提供します。また、ローカルの CLI、TUI、Desktop のクライアントが引き続き動作するよう、同じポートで補助的なループバックのリスナー（`127.0.0.1` または `::1`）も開きます。その IP がこのマシンのインターフェースに割り当てられていない場合、またはループバックのポートが使用中の場合、Webapp はオフのままになり、`hermes webapp --status` がその理由を報告します。Nous のサインインが別のアドレスで登録されている場合（`hermes webapp register` または **Web Access → Start**）、`hermes webapp` は、そこではサインインを完了できないことを警告します。
+  - **拒否されるアドレス:** ホスト名、標準以外のループバック（`127.0.0.2`）、ブロードキャスト/マルチキャスト/予約済みの範囲（`255.255.255.255`、`224.0.0.1`、`240.0.0.1`、`0.0.0.x`）、IPv6 リンクローカル（`fe80::1`、`fe80::1%eth0`）、IPv4 射影 IPv6 アドレスでは、Webapp はオフのままになります。使えるのはユニキャストのインターフェースアドレスだけです（IPv4 リンクローカルの `169.254.x.x` は許可されます）。
+- `port` — デフォルトは `9120` です。独自のゲートウェイを持つスタンドアロンのエージェントには、独自のポートが必要です。**Settings → Machines → Web access → Start** は、未設定の場合に `9120` より上の最初の空きポートを選び、明示的な値を上書きすることなくここに保存します。ポートがすでに使用中の場合、ゲートウェイはネイティブのクライアントのみを提供し、ブラウザセッションの認証情報をローテーションし（そのため、ポートが空いたら、開いているタブでは `hermes webapp` が必要になります）、競合を `hermes webapp --status` で報告します。
+- `public_url` — リバースプロキシやトンネルが提供する（`host:port` に転送する）外部の `http://` または `https://` のアドレス。設定すると、ループバックの `host` でも Webapp のサインインゲートが有効になり、そのホスト名が許可された `Host`/`Origin` のリストに追加され、OAuth のコールバックのベース URL（`<public_url>/auth/callback`）が設定されます。認証情報、クエリ文字列、フラグメントは拒否されます。`dashboard.public_url` は非推奨の `hermes dashboard` にのみ適用され、ここでは無視されますが、`dashboard.trusted_proxies` は*適用される*ため、Webapp はループバック以外のプロキシからの `X-Forwarded-*` ヘッダーを信頼します（[Docker → トンネルまたはリバースプロキシの背後](./docker.md#webapp-behind-a-proxy)）。
 
-サインインは、`host` が `0.0.0.0` または `::` の場合、あるいはホストにかかわらず `public_url` が設定されている場合に有効になります。その場合、`hermes webapp` は、ダッシュボードのアカウントでサインインできるよう Webapp のアドレス（設定されていれば、サインインが戻ってくる `public_url`）を開きます: その使い捨てのリンクで開けるのは、サインインを必要としない Webapp だけです。ネイティブのクライアント（CLI、TUI、Desktop アプリ）がサインインすることはありません: それら向けのゲートウェイのリスナーは、設定にかかわらずサインインを求めることはありません。
+サインインは、`host` がループバック以外の場合、または `public_url` が設定されている場合に常に有効になります。ゲートの背後では、`hermes webapp` は Webapp のアドレスを直接開きます（使い捨ての起動リンクは、認証なしのループバックのバインド専用です）。ローカルのネイティブのクライアント（CLI、TUI、Desktop アプリ）はゲートウェイのローカルソケットを通じて接続し、ブラウザのサインインを経由しません。
 
-Webapp の設定は、そのプロファイルを提供するゲートウェイの設定から読み込まれます: それが提供する名前付きプロファイルについてはデフォルトプロファイルの設定、それ以外の場合はスタンドアロンのプロファイル自身の設定です。
+### ネイティブのクライアント用のリスナーのポート [#native-clients-listener-port]
+
+Webapp がオフの場合（またはそのリスナーを起動できない場合）、ゲートウェイは、`127.0.0.1` 上のエフェメラルポートを使うプライベートなリスナーで CLI、TUI、Desktop にサービスを提供します。SSH の `PermitOpen` ルールや、既知のループバックポートのみを許可する OS のサンドボックス（macOS の `sandbox-exec`、ポートの許可リストを持つネットワーク名前空間）を通じて到達するには、そのポートを固定します。
+
+```yaml
+gateway:
+  api_port: 8098     # absent, null, 0, "0" or "" = ephemeral (default); 1-65535 pins the private listener
+```
+
+固定するポートは空いている必要があります: 別のプロセスが保持しているポートでは、ほかのバインドと同様に起動に失敗します。`webapp.port` とは別のポートを使ってください。`webapp.port` は影響を受けません。ポートではない値（数値以外のテキスト、展開されていない `${VAR}`、`false`、小数、1-65535 の範囲外の数値）では、`gateway.api_port` を示すエラーとともにゲートウェイの起動が停止します（終了ステータス 78。生成されたサービスユニットはこれを再起動しません）。この値は、`--replace` が実行中のゲートウェイを停止する前に確認されます。変更した後はゲートウェイを再起動してください。
+
+これらの設定は常に、そのエージェントを提供するゲートウェイの設定から読み込まれます: 多重化されたエージェントではデフォルトエージェントの `config.yaml`、スタンドアロンのエージェントではそのエージェント自身の `config.yaml` です。
 
 ## ダッシュボード
 
-[Web ダッシュボード](./features/web-dashboard.md)の設定 — 見た目のテーマ、公開 URL、認証プロバイダーです。認証プロバイダー（OAuth、基本パスワード、ドレイン）は Web ダッシュボードのページで詳しく説明しています。ここでは `config.yaml` での形を示します。
+非推奨の [Web ダッシュボード](./features/web-dashboard.md)の設定と、ゲートウェイの [Webapp](#webapp) が使う共有の認証プロバイダーの設定です。Webapp のサインインの完全なセットアップ（`hermes webapp register`、`hermes webapp password`、OAuth、OIDC、`dashboard.trusted_proxies`）については、[Webapp の認証](./features/webapp-auth.md)を参照してください。ここでは `config.yaml` での形を示します。
 
 ```yaml
 dashboard:
   theme: "default"            # "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
-  show_token_analytics: false # Re-enable the (local-estimate-only) token/cost analytics surfaces
-  public_url: ""              # Full public authority for OAuth redirect_uri (env: HERMES_DASHBOARD_PUBLIC_URL)
-  trusted_proxies: []         # Proxy IPs/CIDRs allowed to supply X-Forwarded-* headers
-  oauth:                      # Portal OAuth gate (engaged with --host and not --insecure)
+  show_token_analytics: false # Re-enable the (local-estimate-only) token analytics surfaces
+  public_url: ""              # Legacy dashboard-only public URL (env: HERMES_DASHBOARD_PUBLIC_URL); Webapp uses webapp.public_url
+  trusted_proxies: []         # Proxy IPs/CIDRs allowed to supply X-Forwarded-* headers (shared with Webapp)
+  oauth:                      # Portal / self-hosted OIDC gate (or run `hermes webapp register`)
     client_id: ""             # agent:{instance_id} — Portal provisions this
     portal_url: ""            # blank → plugin default (production Portal)
-  basic_auth:                 # Self-hosted username/password gate (dashboard_auth/basic plugin)
+  basic_auth:                 # Self-hosted username/password gate (set with `hermes webapp password`)
     username: ""              # blank → plugin no-op
     password_hash: ""         # scrypt$... (preferred — no plaintext at rest)
     password: ""              # plaintext fallback (hashed in-memory at load)
@@ -3386,20 +3708,24 @@ dashboard:
   drain_auth:                 # Drain-control service-credential gate (dashboard_auth/drain plugin)
     scope: "drain"            # capability label on the verified principal
     min_secret_chars: 43      # entropy bar (url-safe-b64 chars; 43 ≈ 256 bits)
-  ws_ping_interval: 20.0      # Non-loopback WebSocket keepalive ping interval (seconds)
-  ws_ping_timeout: 20.0       # Non-loopback WebSocket keepalive pong timeout (seconds)
+  ws_ping_interval: 20.0      # Non-loopback WebSocket keepalive ping interval (seconds); null or 0 = off
+  ws_ping_timeout: 20.0       # Non-loopback WebSocket keepalive pong timeout (seconds); null or 0 = off
+  replay_coalesce_deltas: true # Reconnect replay keeps one entry per streamed block, not per token
   ws_orphan_reap_grace_s: 20.0 # Grace before a WS-detached session is reaped (seconds)
   ssh_isolated_idle_grace_s: 900.0 # Desktop-over-SSH backend exits after this long with no client and no running turn
   ws_orphan_activity_stale_s: 600.0 # Activity idle bound before a detached RUNNING turn is interrupted (seconds)
   startup_orphan_sweep: true  # Close session rows orphaned by a dead gateway process at boot
+  sessions: gateway           # gateway (default) | legacy: who runs a standalone serve/dashboard's chats
 ```
 
 - `theme` — ダッシュボードの見た目のテーマ。
-- `show_token_analytics` — デフォルトではオフです。Analytics のページとトークン/コストの数値は**ローカルの下限の推定値**（補助呼び出し、再試行、フォールバック、キャッシュの書き込みを除く）であるため、プロバイダーの請求額を大きく下回ることがあります。それが請求額ではないことを理解している場合にのみ `true` を設定してください。
-- `public_url` — 設定すると、これは OAuth の `redirect_uri` を構築するもとになる完全な権限部分（スキーム + ホスト + オプションのパスのプレフィックス）になります。`X-Forwarded-*` ヘッダーを確実に転送しないリバースプロキシの背後にデプロイする場合に設定してください。プロキシのヘッダーからの再構築を使うには、空のままにします。
+- `sessions` — `gateway`（デフォルト。キーがない場合や空の場合も同様）では、スタンドアロンの `hermes serve` / `hermes dashboard` が受け取った各チャットを、同じエージェントのゲートウェイに引き渡し、実行中のゲートウェイがない場合は起動します。そのゲートウェイはエージェントのスケジュールされたジョブとメッセージングプラットフォームも実行し、そのような作業がある場合は、ダッシュボードの終了後も実行を続けます。`legacy`（または `false` / `off` / `no`）は以前の動作を維持し、serve が自身のプロセスでチャットを実行して、ゲートウェイを起動しません。それ以外の値も `legacy` として扱われます。serve の起動時に一度だけ読み込まれます。[ダッシュボードのチャットはゲートウェイで実行される](./features/web-dashboard.md#dashboard-chats-run-in-the-gateway-dashboardsessions)を参照してください。
+- `show_token_analytics` — デフォルトではオフです。Analytics のページとトークンの数値は**ローカルの下限の推定値**（補助呼び出し、再試行、フォールバック、キャッシュの書き込みを除く）であるため、プロバイダーの請求額を大きく下回ることがあります。それが請求額ではないことを理解している場合にのみ `true` を設定してください。
+- `public_url` — `hermes dashboard` / `hermes serve` 専用のレガシーな設定です。ゲートウェイの Webapp は代わりに `webapp.public_url` を読み込み、`dashboard.public_url` を無視します。
 - `trusted_proxies` — `X-Forwarded-Proto` と `X-Forwarded-For` を提供することが許可された IP アドレス、または範囲の限られた CIDR ネットワーク。ループバックは自動的に信頼されたままです。TLS のリバースプロキシが別のコンテナやホストから接続する場合に設定してください。プロキシの正確な IP を推奨します。アドレスが動的な場合にのみ、小さな専用ネットワークを使ってください。ワイルドカードと `/0` のネットワークは拒否されます。ゲートウェイの [Webapp](#webapp) のリスナーも同じリストを読み込みます。
-- `oauth` / `basic_auth` / `drain_auth` — 同梱のダッシュボード認証プラグインが読み込む、認証プロバイダーの設定。ドレインのシークレット自体はここでは設定**しません**。`HERMES_DASHBOARD_DRAIN_SECRET` 環境変数を通じて用意されます。認証の完全なセットアップについては [Web ダッシュボード](./features/web-dashboard.md)を参照してください。
-- `ws_ping_interval` / `ws_ping_timeout` — ループバック以外のバインドに対する WebSocket のキープアライブの調整（ループバックの接続が ping を送ることはありません）。20 秒のデフォルトが偽の 1006 切断を生み出し得る、高レイテンシのリンク（Tailscale、遠方の SSH トンネル）では引き上げてください。
+- `oauth` / `basic_auth` / `drain_auth` — 同梱のサインインプラグインが読み込む、認証プロバイダーの設定。対話的なサインインを設定するには `hermes webapp register` または `hermes webapp password` を使います。ドレインのシークレット自体は `HERMES_DASHBOARD_DRAIN_SECRET` 環境変数を通じて用意されます。認証の完全なセットアップについては [Webapp の認証](./features/webapp-auth.md)を参照してください。
+- `ws_ping_interval` / `ws_ping_timeout` — ループバック以外のバインドに対する WebSocket のキープアライブ。スタンドアロンの `hermes serve` / `hermes dashboard` のリスナーと、ゲートウェイの [Webapp](#webapp) のリスナーの両方で使われます（ループバックの接続が ping を送ることはありません）。OS によって一時停止されたクライアント（バックグラウンドになったデスクトップアプリ、スリープ中のノート PC）は pong を返さず、以前は 1 回 pong を逃しただけで、`interval + timeout`（デフォルトでは 40 秒）の時点でソケットが切断されていました。現在、逃した pong は決定的ではないものとして扱われます: サーバーが接続を失敗とみなすのは、pong を **2 回連続**で逃した後（`interval + 2 × timeout`、デフォルトでは 60 秒）だけなので、その時間枠の中で復帰したクライアントはソケットを維持します。2 回まで許容されるのは、`interval + 2 × timeout` が 100 秒以下の場合だけです。これにより、半開きの接続の検出は、引き続き Cloudflare Tunnel の約 100 秒のアイドル上限より先に行われます。それより遅い間隔では 1 回のサイクルのままです。本当にリモートのクライアント（Tailscale、遠方のトンネル）に推奨される値は、`ws_ping_interval: 60` と `ws_ping_timeout: 40` です: 100 秒のサイクル 1 回で、それでもプロキシの上限に間に合います。`0.0.0.0` にバインドしていても、接続するのがローカルのクライアントだけの場合は、いずれかのキーを `null` または `0` に設定すると、サーバーの ping が完全にオフになります（停止したローカルのクライアントの TCP 接続は、それでも閉じられます）。2 回までの許容には、デフォルトの WebSocket トランスポートが独自のキープアライブを持つ uvicorn が必要です。それより古い uvicorn では、サーバーは警告を 1 回ログに記録し、1 回で切断する動作を維持します。
+- `replay_coalesce_deltas`（デフォルト `true`） — 再接続する Desktop、ダッシュボード、TUI のクライアントは、逃したイベントを、セッションごとに 512 エントリのバッファからサーバーに要求します。1 つのテキストブロックの連続するチャンク（または、1 つのエージェントのターミナル出力では 1 つの連続につき最大 4 KiB。古いチャンクを捨てる代わりに追加の連続に分割されます）は 1 つのエントリを共有するため、クライアントは、そのブロックで逃したすべてを含む追いつき用のチャンクを 1 つ受け取り、長い返信が自身の冒頭をバッファから押し出すことはありません。ストリーミングされるトークンごとに独自のエントリを持たせるには、`false` を設定します: その場合、長い返信の途中で切断されたクライアントは、時間枠が切り詰められたことを伝えられ、トランスクリプトを再読み込みします。`hermes serve` / ゲートウェイのリスナーの起動時に読み込まれます。適用するには再起動してください。
 - `ssh_isolated_idle_grace_s`（デフォルト `900`） — SSH 経由で到達する、Desktop が所有する `hermes serve --isolated` のバックエンドは、接続中にスリープしたノート PC がそれを停止させられないよう、意図的に SSH セッションから切り離されています。以前は、ダークウェイクの再接続のたびに、`state.db` を保持する別のバックエンドが残されていました。現在、バックエンドは、クライアントの WebSocket がこの時間接続されておらず、エージェントのターンも実行されていない場合に、自ら退役します（ターンはそれを生かし続けます。読み取れないターンの状態もそれを生かし続けます）。ノート PC がスリープした後に、切り離されたバックエンドが長い作業を終えることに頼っている場合は、大きな値に設定してください。そのようなバックエンドは、半開きのトンネルに気づけるよう、ゆっくりとした WebSocket の ping（60 秒、タイムアウト 10 分）も送ります。この猶予とは独立して、リモートホスト上の Desktop の所有権ロックが同じ接続のより新しい起動を示すと、バックエンドは（ターンの合間に）退役するため、再接続の嵐で切り離されたバックエンドが積み重なることはありません。これは POSIX とネイティブの Windows の SSH ホストをカバーします。
 - `ws_orphan_reap_grace_s` — WS から切り離されたセッションが、オーファンリーパーに回収されるまで待つ時間。クライアントの再接続が遅い場合は、キープアライブの値とあわせて引き上げてください。定期的なセッションのメンテナンスは、閉じたソケットのクリーンアップも完了させ、欠けているオーファンのタイマーを再設定するため、切り離されたチャットが、最初のクリーンアップやタイマーが失われたというだけで所有権のリースを保持し続けることはありません。再接続するとそのタイマーはキャンセルされます。アクティブな委譲の作業と健全な実行中のターンは、通常のオーファンリーパーのチェックによって引き続き保護されます。（`HERMES_TUI_WS_ORPHAN_REAP_GRACE_S` は内部のオーバーライドとして残っています。）
 - `ws_orphan_activity_stale_s`（デフォルト `600`） — 切り離された**実行中**のターンのアクティビティクロック（`agent.turn_liveness` のウォッチドッグがサンプリングするのと同じクロック: API の待機、ストリームのトークン、ツールのハートビート）が、オーファンリーパーがそれを中断するまでにアイドルでなければならない時間。クライアントがいないものの、まだ活発に生成しているターンは、切り離されたまま完了まで実行され続けます — ノート PC を閉じる、モバイルアプリをバックグラウンドにする、デスクトップのアップデートといった操作で、健全な長いターンがキャンセルされることはもうありません。中断されるのは、本当に止まってしまったターンだけです。アクティビティにかかわらず猶予の時間枠で中断するには（以前の動作）、`0` を設定します。

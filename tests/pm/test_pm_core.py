@@ -394,6 +394,48 @@ def test_version_bump_selects_the_new_tool(pm_env):
     assert "faketool-2.0" in runner.env["PATH"]
 
 
+def test_install_names_and_sync_report_rollback_to_lock_pin(pm_env, monkeypatch, capsys):
+    """Regression for #164273: downgrading a newer installed tool to match a reverted
+    pm/lock.json must be announced, while upgrades and same-version installs stay quiet."""
+    import pm.client as pm_client
+    from pm.cli import _install_names
+    from pm.install import ensure
+
+    lockfile_path, _, docroot, _ = pm_env
+    _, digest_v1 = make_tar(docroot, "faketool-1.0.tar.gz", {"bin/faketool": "#!1"})
+    _, digest_v2 = make_tar(docroot, "faketool-2.0.tar.gz", {"bin/faketool": "#!2"})
+
+    # Upgrade 1.0 -> 2.0 stays quiet.
+    _pin(lockfile_path, "faketool", "1.0", digest_v1)
+    assert _install_names(["faketool"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "✓ faketool"
+
+    _pin(lockfile_path, "faketool", "2.0", digest_v2)
+    assert _install_names(["faketool"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "✓ faketool"
+
+    # Reverted pin 2.0 -> 1.0 announces the rollback in `pm install`.
+    _pin(lockfile_path, "faketool", "1.0", digest_v1)
+    assert _install_names(["faketool"]) == 0
+    assert "rolled back 2.0 → 1.0 to match pm/lock.json" in capsys.readouterr().out
+
+    # Same contract in `ensure_tools_for_sync` (used by `hermes update`).
+    import pm.install as pm_install
+    import pm.libatomic as pm_libatomic
+    import pm.registry as pm_registry
+
+    _pin(lockfile_path, "faketool", "2.0", digest_v2)
+    ensure("faketool", explicit=True, base_env={})
+    _pin(lockfile_path, "faketool", "1.0", digest_v1)
+    monkeypatch.setattr(pm_client, "is_runtime", lambda: True)
+    monkeypatch.setattr(pm_client, "ensure", lambda name, **kwargs: ensure(name, base_env={}, **kwargs))
+    monkeypatch.setattr(pm_install, "activate", lambda **_kwargs: [])
+    monkeypatch.setattr(pm_libatomic, "install_before_lock", lambda: None)
+    monkeypatch.setattr(pm_registry, "tool_roots", lambda _names: ["faketool"])
+    pm_client.ensure_tools_for_sync()
+    assert "→ faketool rolled back 2.0 → 1.0 to match pm/lock.json" in capsys.readouterr().out
+
+
 def test_lazy_installs_disabled(pm_env, monkeypatch):
     import importlib
 

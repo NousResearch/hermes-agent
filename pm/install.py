@@ -162,6 +162,29 @@ def installed_package(name: str, *, allow_outdated: bool = False) -> InstalledPa
                             Path(native(binary)) if binary is not None else None)
 
 
+def installed_tool_version(name: str) -> str | None:
+    """Currently selected store version for *name* (including outdated pins), or None."""
+    try:
+        package = get_package(name)
+    except KeyError:
+        return None
+    if package.internal or isinstance(package, StatePackage):
+        return None
+    installed = installed_package(name, allow_outdated=True)
+    return installed.version if installed is not None else None
+
+
+def rollback_notice(before: str | None, after: str | None) -> str | None:
+    """User-facing note when an install downgraded a tool's selected version to match pm/lock.json."""
+    from pm.update import version_key
+
+    if not before or not after or before == after:
+        return None
+    if version_key(after) >= version_key(before):
+        return None
+    return f"rolled back {before} → {after} to match pm/lock.json"
+
+
 def uv_launcher(name: str) -> Path | None:
     """PM's installed ``uv``/``uvx`` for a user-declared MCP stdio ``command:``, so a bare
     ``uvx`` server runs the packaged uv, never the user's. Read-only; Hermes's own Python

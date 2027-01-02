@@ -283,3 +283,77 @@ def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypat
     assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
     assert complete["runtime_footer"] == "m · 5%"
     assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here
+
+
+# ---------------------------------------------------------------------------
+# provider — the provider that served the turn (opt-in)
+# ---------------------------------------------------------------------------
+
+def test_provider_field_is_optin_and_skipped_when_missing():
+    assert format_runtime_footer(
+        model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
+        provider="openrouter") == "gpt-5.4 · /x"
+    assert format_runtime_footer(
+        model="openrouter/gpt-5.4", context_tokens=68, context_length=100,
+        provider="openrouter", fields=("provider", "model", "context_pct")) == "openrouter · gpt-5.4 · 68%"
+    # No provider on the result (or a blank one): the field is skipped, no empty slot.
+    assert format_runtime_footer(
+        model="gpt-5.4", context_tokens=0, context_length=None,
+        provider="  ", fields=("provider", "model")) == "gpt-5.4"
+
+
+def test_provider_label_maps_the_id_to_a_display_label():
+    user = {"display": {"runtime_footer": {
+        "enabled": True, "fields": ["provider", "model"],
+        "provider_labels": {"opencode-go": "OpenCode Go"},
+    }}}
+    out = build_footer_line(
+        user_config=user, platform_key=None, model="deepseek-v4.1-flash",
+        context_tokens=0, context_length=None, provider="opencode-go")
+    assert out == "OpenCode Go · deepseek-v4.1-flash"
+
+
+def test_provider_keeps_the_named_custom_entry_instead_of_generic_custom():
+    """agent.provider collapses every named custom provider to ``custom``; the configured
+    ``custom:<name>`` entry id is what the footer must show."""
+    user = {
+        "display": {"runtime_footer": {
+            "enabled": True, "fields": ["provider", "model"],
+            "provider_labels": {"custom:deepseek": "DeepSeek API"},
+        }},
+        "custom_providers": [{
+            "name": "deepseek", "base_url": "https://api.deepseek.com/v1",
+            "models": {"deepseek-chat": {}},
+        }],
+    }
+    out = build_footer_line(
+        user_config=user, platform_key=None, model="deepseek-chat",
+        context_tokens=0, context_length=None, provider="custom",
+        requested_provider="custom:deepseek", base_url="https://api.deepseek.com/v1")
+    assert out == "DeepSeek API · deepseek-chat"
+    # Without a label map the configured identity is still shown, not the bare adapter.
+    user["display"]["runtime_footer"].pop("provider_labels")
+    out = build_footer_line(
+        user_config=user, platform_key=None, model="deepseek-chat",
+        context_tokens=0, context_length=None, provider="custom",
+        requested_provider="custom:deepseek", base_url="https://api.deepseek.com/v1")
+    assert out == "custom:deepseek · deepseek-chat"
+
+
+def test_provider_label_of_a_fallback_is_the_provider_that_served():
+    user = {"display": {"runtime_footer": {"enabled": True, "fields": ["provider"]}}}
+    out = build_footer_line(
+        user_config=user, platform_key=None, model="qwen3.8-max", context_tokens=0,
+        context_length=None, provider="openrouter", requested_provider="openrouter")
+    assert out == "openrouter"
+
+
+def test_resolve_footer_config_merges_provider_labels_per_platform():
+    user = {
+        "display": {
+            "runtime_footer": {"enabled": True, "provider_labels": {"custom:deepseek": "DeepSeek API"}},
+            "platforms": {"telegram": {"runtime_footer": {
+                "provider_labels": {"custom:deepseek": "DeepSeek (TG)"}}}}},
+    }
+    assert resolve_footer_config(user, "telegram")["provider_labels"] == {"custom:deepseek": "DeepSeek (TG)"}
+    assert resolve_footer_config(user, "slack")["provider_labels"] == {"custom:deepseek": "DeepSeek API"}

@@ -914,8 +914,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "runtime_footer": {
             "enabled": False,
             # order shown; drop any to hide. Opt-in extras: latency, served_model (alias → the
-            # deployment a routing proxy reported / Hermes' fallback route).
+            # deployment a routing proxy reported / Hermes' fallback route), provider (the
+            # provider that served the turn).
             "fields": ["model", "context_pct", "cwd"],
+            # provider id → display label for the ``provider`` field (display-only alias, e.g.
+            # opencode-go → OpenCode Go). Unknown ids render as-is.
+            "provider_labels": {},
         },
         # CLI/TUI status bar fields. Non-empty = only listed fields show (built-in order kept,
         # config controls visibility not ordering); empty = default set. Available: model,

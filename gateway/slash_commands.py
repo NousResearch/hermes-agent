@@ -1487,7 +1487,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_footer_command(self, event: MessageEvent) -> str:
         """Handle /footer command — toggle the runtime-metadata footer."""
         from gateway.run import _load_gateway_config, _resolve_gateway_model
-        from gateway.runtime_footer import format_runtime_footer, resolve_footer_config
+        from gateway.runtime_footer import format_runtime_footer, provider_label, resolve_footer_config
         config_path, platform_key = self._display_config_target(event)
         arg = event.get_command_args().strip().lower()
         try:
@@ -1518,13 +1518,20 @@ class GatewaySlashCommandsMixin(
         if new_state:
             # Preview the model the next turn runs: the turn's own resolver (session /model >
             # channel_overrides > config.yaml); an unresolvable route still previews the config model.
+            preview_runtime: dict = {}
             try:
-                preview_model, _ = self._resolve_session_agent_runtime(source=event.source, user_config=user_config)
+                preview_model, preview_runtime = self._resolve_session_agent_runtime(source=event.source, user_config=user_config)
             except Exception:  # health: allow BLE001 -- a broken route must not break /footer on
                 logger.debug("Footer preview: session runtime unresolvable", exc_info=True)
                 preview_model = _resolve_gateway_model(user_config)
             preview = format_runtime_footer(
                 model=preview_model or None, context_tokens=0, context_length=None,
+                provider=provider_label(provider=(preview_runtime or {}).get("provider"),
+                                        requested_provider=(preview_runtime or {}).get("requested_provider"),
+                                        base_url=(preview_runtime or {}).get("base_url"),
+                                        model=preview_model or None,
+                                        labels=effective.get("provider_labels"),
+                                        user_config=user_config),
                 fields=effective.get("fields") or ["model", "context_pct", "cwd"])
             if preview:
                 example = t("gateway.footer.example_line", preview=preview)

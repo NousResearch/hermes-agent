@@ -1,8 +1,10 @@
 """Gateway runtime-metadata footer (model · context % · cwd), off by default to keep replies
 minimal. Config: ``display.runtime_footer: {enabled: bool, fields: [model, context_pct, cwd]}``
 (order shown; drop any to hide), per-platform override ``display.platforms.<p>.runtime_footer``,
-toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``context_pct`` (last-call
-occupancy), ``latency`` (turn wall-clock, opt-in — NOT in the default set so an unset ``fields``
+toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``provider`` (the provider
+that served the turn; named custom entries keep ``custom:<name>`` instead of collapsing to
+``custom``), ``context_pct`` (last-call occupancy), ``latency`` (turn wall-clock, opt-in — NOT in
+the default set so an unset ``fields``
 renders exactly as before), ``served_model`` (opt-in, ``alias → served``: the deployment a routing
 proxy reported via ``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback
 route; skipped when the served model is the requested one), ``cwd`` (home-relative). ``gateway/run.py`` appends the footer to the
@@ -57,7 +59,7 @@ def _env_cwd() -> str:
 def resolve_footer_config(user_config: dict[str, Any] | None, platform_key: str | None = None) -> dict[str, Any]:
     """Resolve effective footer config: defaults (enabled=False) <
     ``display.runtime_footer`` < ``display.platforms.<platform_key>.runtime_footer``."""
-    resolved = {"enabled": False, "fields": list(_DEFAULT_FIELDS)}
+    resolved: dict[str, Any] = {"enabled": False, "fields": list(_DEFAULT_FIELDS), "provider_labels": {}}
     cfg = (user_config or {}).get("display") or {}
     plat_cfg = (cfg.get("platforms") or {}).get(platform_key) if platform_key else None
     sections = [cfg.get("runtime_footer"), plat_cfg.get("runtime_footer") if isinstance(plat_cfg, dict) else None]
@@ -68,6 +70,10 @@ def resolve_footer_config(user_config: dict[str, Any] | None, platform_key: str 
             resolved["enabled"] = bool(section.get("enabled"))
         if isinstance(section.get("fields"), list) and section["fields"]:
             resolved["fields"] = [str(f) for f in section["fields"]]
+        if isinstance(section.get("provider_labels"), dict):
+            labels = dict(resolved.get("provider_labels") or {})
+            labels.update(section["provider_labels"])
+            resolved["provider_labels"] = labels
     return resolved
 
 
@@ -82,10 +88,57 @@ def _format_latency(seconds: float) -> str:
     return f"{m}m{sec:02d}s"
 
 
+def _normalize_provider_labels(labels: Any) -> dict[str, str]:
+    """``display.runtime_footer.provider_labels`` → ``{provider id (lowercased): display label}``."""
+    if not isinstance(labels, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in labels.items():
+        k, v = str(key).strip().lower(), str(value).strip()
+        if k and v:
+            out[k] = v
+    return out
+
+
+def provider_label(*, provider: Optional[str], requested_provider: Optional[str] = None,
+                   base_url: Optional[str] = None, model: Optional[str] = None,
+                   labels: Any = None, user_config: Optional[dict[str, Any]] = None) -> str:
+    """Display name for the provider that served the turn.
+
+    ``provider`` is the runtime adapter, which collapses every named custom provider to the
+    generic ``custom``; ``requested_provider`` keeps the configured identity (``custom:deepseek``).
+    Ask ``session_provider_identity`` for the session's identity so a named entry still owning
+    ``base_url`` wins, otherwise the endpoint's owner, otherwise the adapter. The optional
+    ``display.runtime_footer.provider_labels`` map then turns that id into a display label
+    (``opencode-go`` → ``OpenCode Go``). Display-only: routing and wire ids never change.
+    """
+    adapter = str(provider or "").strip()
+    requested = str(requested_provider or "").strip()
+    if not adapter and not requested:
+        return ""
+    identity = requested or adapter
+    if adapter.lower() == "custom":
+        try:
+            from hermes_cli.runtime_provider_custom import session_provider_identity
+            resolved = session_provider_identity(adapter, requested or None, base_url, model,
+                                                 config=user_config)
+            if resolved and resolved.lower() != "custom":
+                identity = resolved
+        except Exception:  # health: allow BLE001 -- a display label must never break a reply
+            pass
+    table = _normalize_provider_labels(labels)
+    for candidate in (identity, requested, adapter):
+        mapped = table.get(candidate.lower()) if candidate else None
+        if mapped:
+            return mapped
+    return identity
+
+
 def format_runtime_footer(*, model: Optional[str], context_tokens: int,
                           context_length: Optional[int], cwd: Optional[str] = None,
                           turn_seconds: Optional[float] = None,
                           requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                          provider: Optional[str] = None,
                           fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
     """Render the footer line, or "" if no fields have data. Fields whose data is missing (and
     unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
@@ -103,6 +156,7 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
 
     renderers = {
         "model": lambda: _model_short(model),
+        "provider": lambda: (provider or "").strip(),
         "served_model": served,
         "context_pct": context_pct,
         # Skipped when the caller did not measure (None) or the value is negative.
@@ -115,7 +169,9 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
 def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str | None,
                       model: Optional[str], context_tokens: int, context_length: Optional[int],
                       cwd: Optional[str] = None, turn_seconds: Optional[float] = None,
-                      requested_model: Optional[str] = None, served_model: Optional[str] = None) -> str:
+                      requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                      provider: Optional[str] = None, requested_provider: Optional[str] = None,
+                      base_url: Optional[str] = None) -> str:
     """Entry point for gateway/run.py: footer text, or "" when disabled / no data. Callers append it
     to the final response themselves, preserving a single blank line of separation.
     ``turn_seconds`` is the caller-measured (``time.monotonic()``) run duration; ``None`` skips the
@@ -126,6 +182,11 @@ def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str |
     return format_runtime_footer(model=model, context_tokens=context_tokens,
                                  context_length=context_length, cwd=cwd, turn_seconds=turn_seconds,
                                  requested_model=requested_model, served_model=served_model,
+                                 provider=provider_label(provider=provider,
+                                                         requested_provider=requested_provider,
+                                                         base_url=base_url, model=model,
+                                                         labels=cfg.get("provider_labels"),
+                                                         user_config=user_config),
                                  fields=cfg.get("fields") or _DEFAULT_FIELDS)
 
 

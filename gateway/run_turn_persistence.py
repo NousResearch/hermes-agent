@@ -321,6 +321,9 @@ class GatewayTurnPersistenceMixin:
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
                 requested_model=agent_result.get("requested_model"),
                 served_model=agent_result.get("served_model"),
+                provider=agent_result.get("provider"),
+                requested_provider=agent_result.get("requested_provider"),
+                base_url=agent_result.get("base_url"),
             )
         except Exception as _footer_err:
             logger.debug("runtime_footer build failed: %s", _footer_err)

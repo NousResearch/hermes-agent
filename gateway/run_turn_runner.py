@@ -1852,6 +1852,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "model": getattr(agent, "model", None) if agent else None,
             # Most failed results name no provider; the error card's sign-in / update-key action needs it.
             "provider": getattr(agent, "provider", None) if agent else None,
+            # The runtime adapter collapses named custom providers to "custom"; the requested id
+            # (``custom:<name>``) and its endpoint let the runtime footer name the entry that served.
+            "requested_provider": getattr(agent, "requested_provider", None) if agent else None,
+            "base_url": getattr(agent, "base_url", None) if agent else None,
             "context_length": snapshot.context_window if snapshot is not None else 0,
             # The rest of the `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS): a finite
             # viewer reads the committed result over `prompt.receipt`, so the projection must keep

@@ -1,6 +1,6 @@
 """The tool-run passes of ``session_rules.turns.repair_message_sequence``: pair every result with a call.
 
-Each pass reads the contiguous tool run that directly follows one assistant row. A result that answers
+Results that a message sent into the chat cut off from their call are first put back behind it. Each later pass reads the contiguous tool run that directly follows one assistant row. A result that answers
 no call of that row is dropped, a call the run does not answer is pruned, and a run whose results are
 out of call order is put back in call order.
 
@@ -18,6 +18,58 @@ passes share are imported inside each pass.
 from __future__ import annotations
 
 from typing import Any, Optional
+
+
+def _is_sent_row(msg: Any, is_codex_interim) -> bool:
+    """An assistant row the model did not write in this turn, e.g. a ``gateway.mirror`` copy of ``hermes send``.
+    Mirror metadata is not stored; what tells the row apart is plain assistant text with no finish reason."""
+    return (isinstance(msg, dict) and msg.get("role") == "assistant"
+            and not msg.get("tool_calls") and not msg.get("finish_reason")
+            and not is_codex_interim(msg) and isinstance(msg.get("content"), str))
+
+
+def rejoin_results_behind_sent_rows(messages: list[dict]) -> tuple[list[dict], int]:
+    """Pass 0: move the results a sent row cut off from their batch back in front of that row.
+
+    Another process can store a message while a batch still runs: ``calls(A, B), A, sent, B``. The later
+    passes read only the run directly behind the calls, so B would replay as UNKNOWN or vanish with its call.
+    The search ends at the first row that is neither a result nor a sent row, and only a result that answers
+    a still unanswered call moves. Runs before the batch projection, which would write B's notice."""
+    from session_rules.recovery import _run_ownership, is_projected_orphan, tool_run_end
+    from session_rules.turns import TOOL_CALL_UIDS, _is_codex_interim, ordered_tool_call_uids
+
+    rejoined: Optional[list[dict]] = None
+    repairs = 0
+    index = 0
+    while index < len(messages):
+        msg = messages[index]
+        index += 1
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
+            continue
+        start = index
+        run_end = index = tool_run_end(messages, start)
+        while index < len(messages) and _is_sent_row(messages[index], _is_codex_interim):
+            index = tool_run_end(messages, index + 1)
+        if not any(row["role"] == "tool" and not is_projected_orphan(row) for row in messages[run_end:index]):
+            continue  # nothing was cut off: the usual batch, followed by its reply
+        calls = msg["tool_calls"]
+        uids = ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))
+        run, behind = messages[start:run_end], []
+        answered = _run_ownership(calls, uids, run)[5]
+        for row in messages[run_end:index]:
+            is_real_tool = row["role"] == "tool" and not is_projected_orphan(row)
+            owned = _run_ownership(calls, uids, [*run, row])[5] if is_real_tool else answered
+            if len(owned) > len(answered):
+                run.append(row)
+                answered = owned
+            else:
+                behind.append(row)
+        moved = len(run) - (run_end - start)
+        if moved:
+            rejoined = list(messages) if rejoined is None else rejoined
+            rejoined[start:index] = [*run, *behind]
+            repairs += moved
+    return (messages if rejoined is None else rejoined), repairs
 
 
 def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:

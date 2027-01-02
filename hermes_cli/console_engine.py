@@ -48,10 +48,16 @@ class _ArgumentParser(argparse.ArgumentParser):
         raise ConsoleCommandError(f"{self.prog}: {message}")
 
 
+class _EmptyStdin(contextlib.redirect_stdout):
+    _stream = "stdin"
+
+
 def _capture_output(fn: Callable[[], object]) -> str:
     stdout, stderr = io.StringIO(), io.StringIO()
     code, message = 0, ""
-    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+    # A console command has no stdin of its own: "--secret -" would wait on the dashboard server's.
+    with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr),
+          _EmptyStdin(io.StringIO())):
         try:
             result = fn()
             if isinstance(result, int) and result:

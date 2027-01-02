@@ -61,6 +61,38 @@ def masked_secret_prompt(prompt: str, *, mask: str = "*") -> str:
         return getpass.getpass(prompt)
 
 
+STDIN_SECRET = "-"
+
+
+def resolve_secret_arg(value: str | None, prompt: str | None = None) -> str:
+    """Resolve a secret-taking CLI flag without forcing the secret onto the command line.
+
+    ``-`` reads the first line of stdin (``--key - < keyfile``, ``pass show x | hermes …``), so
+    the value never shows in ``ps`` or shell history. A literal value is still accepted for
+    scripts. With no value and a ``prompt``, an interactive terminal gets a masked prompt; off
+    a terminal the result is ``""`` and the caller reports the missing secret. ``-`` with
+    nothing piped in ends the command: read as "omitted", it would prompt, or store a new secret.
+    """
+    value = (value or "").strip()
+    if value == STDIN_SECRET:
+        # A terminal echoes what is typed, so it gets the masked prompt. A key file may start with a BOM.
+        piped = (_ask_masked(prompt or "Secret: ") if _stream_is_tty(sys.stdin)
+                 else sys.stdin.readline().lstrip("\ufeff").strip())
+        if not piped:
+            raise SystemExit("Nothing to read on stdin for '-'; no secret was changed.")
+        return piped
+    if value or not prompt or not _stream_is_tty(sys.stdin):
+        return value
+    return _ask_masked(prompt)
+
+
+def _ask_masked(prompt: str) -> str:
+    try:
+        return masked_secret_prompt(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("\nCancelled; no secret was changed.") from None
+
+
 def _stream_is_tty(stream) -> bool:
     try:
         return bool(stream.isatty())

@@ -48,7 +48,7 @@ from agent.redact_headers import (
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
-from agent.redact_pattern_shape import _pattern_structure
+from agent.redact_pattern_shape import _has_nested_unbounded_repeat, _split_top_level_alternation
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
@@ -1846,14 +1846,6 @@ def _extract_literal_prefix(pattern: str) -> str:
     return pattern
 
 
-def _has_top_level_alternation(pattern: str) -> bool:
-    return _pattern_structure(pattern)[0]
-
-
-def _has_nested_unbounded_repeat(pattern: str) -> bool:
-    return _pattern_structure(pattern)[1]
-
-
 _PREFIX_SUBSTRINGS = tuple(_extract_literal_prefix(p) for p in _PREFIX_PATTERNS)
 
 
@@ -1886,7 +1878,7 @@ _registry_lock = threading.Lock()
 
 
 def _plugin_patterns() -> list:
-    """All plugin-registered patterns in registration order."""
+    """All plugin-registered patterns in registration order, a top-level alternation as its branches."""
     return [p for patterns in _PLUGIN_PREFIX_PATTERNS.values() for p in patterns]
 
 
@@ -1905,15 +1897,12 @@ def _rebuild_prefix_matcher() -> None:
 # Structural validators for register_redaction_patterns, in check order:
 # (predicate -> reject when True, warning message with (source, pattern) args).
 _PATTERN_REJECT_RULES = (
-    (_has_top_level_alternation,
-     "%s: skipping redaction pattern %r — top-level alternation escapes the literal-prefix "
-     "guarantee (in 'ab|.*' the prefix binds only the first branch); wrap alternation in "
-     "a group after the prefix, e.g. 'ab(?:x|y)'"),
     (_has_nested_unbounded_repeat,
      "%s: skipping redaction pattern %r — nested unbounded quantifiers (e.g. '(a+)+') can "
      "backtrack catastrophically, and registered patterns run on every log line and tool output"),
-    (lambda pattern: len(_extract_literal_prefix(pattern)) < 2,
-     "%s: skipping redaction pattern %r — must start with at least 2 literal characters "
+    (lambda pattern: any(len(_extract_literal_prefix(branch)) < 2
+                         for branch in _split_top_level_alternation(pattern)),
+     "%s: skipping redaction pattern %r — every branch must start with at least 2 literal characters "
      "(needed for the pre-screen substring gate)"),
 )
 
@@ -1921,18 +1910,22 @@ _PATTERN_REJECT_RULES = (
 def register_redaction_patterns(patterns, source: str = "plugin") -> int:
     """Additively register credential-token regexes; returns the count accepted.
 
-    Invalid entries (non-compiling, top-level alternation, nested unbounded
-    quantifiers, < 2 literal prefix chars) and duplicates are warned/skipped,
-    never raised — a broken plugin must not break startup.
+    Invalid entries (non-compiling, ambiguous nested unbounded
+    quantifiers, < 2 literal prefix chars in any branch) and duplicates are warned/skipped,
+    never raised — a broken plugin must not break startup. Each branch of a top-level
+    alternation is stored on its own: the matchers and pre-screens work per literal prefix.
     """
-    accepted = []
+    accepted: list[str] = []
+    count = 0
     for pattern in patterns or []:
         if not isinstance(pattern, str) or not pattern.strip():
             logger.warning("%s: skipping empty/non-string redaction pattern", source)
             continue
         pattern = pattern.strip()
+        branches = _split_top_level_alternation(pattern)
         try:
-            re.compile(pattern)
+            for part in (pattern, *branches):
+                re.compile(part)
         except re.error as exc:
             logger.warning("%s: skipping invalid redaction pattern %r (%s)", source, pattern, exc)
             continue
@@ -1940,17 +1933,19 @@ def register_redaction_patterns(patterns, source: str = "plugin") -> int:
         if rejected:
             logger.warning(rejected, source, pattern)
             continue
-        if pattern in _PREFIX_PATTERNS or pattern in _plugin_patterns() or pattern in accepted:
+        known = {*_PREFIX_PATTERNS, *_plugin_patterns(), *accepted}
+        if known.issuperset(branches):
             logger.debug("%s: redaction pattern %r already registered", source, pattern)
             continue
-        accepted.append(pattern)
+        accepted.extend(branch for branch in branches if branch not in known)
+        count += 1
 
     if accepted:
         with _registry_lock:
             _PLUGIN_PREFIX_PATTERNS.setdefault(source, []).extend(accepted)
             _rebuild_prefix_matcher()
-        logger.info("%s: registered %d redaction pattern(s)", source, len(accepted))
-    return len(accepted)
+        logger.info("%s: registered %d redaction pattern(s)", source, count)
+    return count
 
 
 def _reset_plugin_redaction_patterns() -> None:

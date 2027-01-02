@@ -99,6 +99,7 @@ async def dispatch(adapter, update, message_cls):
         if adapter._is_sender_authorized(source.user_id, source.chat_type, source.chat_id, thread_id=source.thread_id) is not True:
             return
     event = adapter._build_message_event(msg, MessageType.TEXT, update_id=update.update_id)
+    event.allow_gateway_control = False  # A reaction is a reply, never a gateway approval or denial.
     # A reaction has no message to reply to or decorate with lifecycle reactions.
     event.message_id = event.source.message_id = None
     if not mr.user:

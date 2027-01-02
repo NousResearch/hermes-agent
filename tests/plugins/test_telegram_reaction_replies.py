@@ -160,3 +160,30 @@ async def test_typed_and_reaction_sender_parity(monkeypatch):
                 await app.process_update(item)
                 await asyncio.gather(*adapter._pending_text_batch_tasks.values())
         assert [(e.source.user_id, e.text) for e in delivered] == [("88", "👍"), ("88", "😘")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emoji", ["👍", "👎"])
+async def test_reaction_never_answers_unrelated_pending_approval(monkeypatch, emoji):
+    from approval.gate import _gateway_queues
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import has_required_approval
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+
+    async with connected(monkeypatch, extra={"reaction_triggers": True}) as (adapter, app, delivered):
+        draft = sent(app.bot, 42, caption="An earlier draft")
+        await adapter._send_media(AsyncMock(return_value=draft), "-42", None, None, "photo", photo="offline")
+        runner = GatewayRunner(config=GatewayConfig())
+        runner._handle_approve_command = AsyncMock(return_value=None)
+        runner._handle_deny_command = AsyncMock(return_value=None)
+        await app.process_update(reaction(app.bot, 110, emoji=emoji))
+        await asyncio.gather(*adapter._pending_text_batch_tasks.values())
+        event, = delivered
+        key = adapter._event_session_key(event)
+        monkeypatch.setitem(_gateway_queues, key, [_ApprovalEntry({"command": "inert test request"})])
+        assert has_required_approval(key) and event.reply_to_text == "An earlier draft"
+        assert not await runner._route_plaintext_approval_while_busy(event, key)
+        runner._handle_approve_command.assert_not_awaited()
+        runner._handle_deny_command.assert_not_awaited()
+        assert event.text == emoji and not event.allow_gateway_control and has_required_approval(key)

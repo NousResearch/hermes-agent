@@ -20,7 +20,8 @@ When it runs:
   child (:func:`spawn_install`) whenever the revision, live catalog cache, or default set needs a pass.
 
 Nothing is fetched where ``security.allow_lazy_installs`` is off, and a failed attempt backs the next
-one off (an hour, doubling to a week).
+one off (an hour, doubling to a week). The start preflight honours that too: when every pending default just
+failed for this revision and default set, a start goes on instead of waiting on the same installs again.
 """
 
 from __future__ import annotations
@@ -226,6 +227,45 @@ def _settled(home: Path, entry) -> bool:
 def _attempt(name: str) -> str:
     """Failure-stamp name of this home's automatic install of the default *name*."""
     return f"default-{name}"
+
+
+def _note_failed_pass(root: Path, names: set[str], entries: list) -> None:
+    """Back the next pass off and remember what failed, for which revision and default set."""
+    from hermes_cli.memory_provider_migration import _note_failure
+    from utils import atomic_write_text
+    _note_failure(root, _BACKOFF)
+    record = {"identity": _identity(), "defaults_hash": _defaults_hash(entries), "names": sorted(names)}
+    try:
+        atomic_write_text(_state(root, "failed"), json.dumps(record), tmp_prefix="default-plugins.failed.tmp-")
+    except OSError as exc:  # without the record a start repeats the pass, as it did before
+        logger.debug("default plugins: failure record not written: %s", exc)
+
+
+def _just_failed(root: Path, homes: list[Path], entries: list) -> list[str]:
+    """The pending defaults, when a pass now would only repeat installs that just failed; else ``[]``.
+
+    Every pending (home, plugin) must have its own live attempt stamp and be named by the failure record of
+    this revision and default set: a new profile, a new or re-pinned default, an app update, or an enable that
+    only lost a write race (never recorded as failed) is installed at once."""
+    from hermes_cli.memory_provider_migration import _failed_recently
+    if not _failed_recently(root, _BACKOFF):
+        return []
+    try:
+        record = json.loads(_state(root, "failed").read_text(encoding="utf-8-sig"))
+        same = record["identity"] == _identity() and record["defaults_hash"] == _defaults_hash(entries)
+        failed = set(record["names"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+    if not same:
+        return []
+    pending = [(home, name) for home in homes for name in _pending_names([home], entries)]
+    # Only platform defaults left: a start never waits on those, and their pass retries them as before.
+    waited = {entry.name for entry in entries if start_waits_for(entry)}
+    if not any(name in waited for _, name in pending):
+        return []
+    if not all(name in failed and _failed_recently(home, _attempt(name)) for home, name in pending):
+        return []
+    return list(dict.fromkeys(name for _, name in pending))
 
 
 def _placed(home: Path, entry) -> Path:
@@ -710,7 +750,14 @@ def refresh_in_background() -> bool:
     from hermes_cli.memory_provider_migration import _failed_recently
     from pm.environments import dependency_home_root
     root = Path(dependency_home_root())
-    if _failed_recently(root, _BACKOFF) or _pass_in_flight(root):
+    if _failed_recently(root, _BACKOFF):
+        return False
+    return _spawn_unwaited_pass(root)
+
+
+def _spawn_unwaited_pass(root: Path) -> bool:
+    """Start the detached all-homes pass unless one already runs. Never waits."""
+    if _pass_in_flight(root):
         return False
     reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     proc = _popen_detached(_child_argv())
@@ -779,7 +826,7 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
     attempt; a failed pass is never repeated here (the backoff decides when the next one runs).
     *on_start_ready*: see :func:`_install_defaults_for_homes` (first pass only)."""
     from contextlib import nullcontext
-    from hermes_cli.memory_provider_migration import _note_failure, _note_success
+    from hermes_cli.memory_provider_migration import _note_success
     from pm.environments import dependency_home_root
     from pm.plugins_state import dependency_homes
     root = Path(dependency_home_root())
@@ -809,7 +856,9 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
         outcome = {**outcome, "installed": installed}
         if outcome["owed"]:
             if failed:
-                _note_failure(root, _BACKOFF)
+                _note_failed_pass(root, failed, used_entries)
+            else:  # only lost write races are left: an older record must not make a start skip them
+                _state(root, "failed").unlink(missing_ok=True)
             # A later pass (a profile created after this revision settled) can fail too: owed again.
             _state(root, "settled").unlink(missing_ok=True)
             return outcome

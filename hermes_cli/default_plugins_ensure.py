@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -418,6 +419,34 @@ def _check_ensure_fast_path(
     return None
 
 
+def _answer_backed_off(root: Path, homes: list[Path], cached_entries: Optional[list],
+                       emit: Callable[[str], None], t0: float) -> Optional[tuple[int, dict]]:
+    """``owed`` at once when waiting on the installer would only repeat what just failed, else None.
+
+    With the catalog copy past its TTL the last download names the defaults, and a detached pass nobody waits
+    for reads the catalog again, so a default added or re-pinned since is not held back by the backoff."""
+    from hermes_cli import default_plugins as _dp
+
+    entries = cached_entries if cached_entries is not None else _dp._cached_default_entries(math.inf)
+    if not entries:
+        return None
+    failing = _dp._just_failed(root, homes, entries)
+    if not failing:
+        return None
+    # Other defaults may have settled since (a manual install): record them, as the skipped pass would have.
+    with contextlib.suppress(TimeoutError, OSError), _dp.installer_lock(0):
+        for home in homes:
+            _record_settled_home(home, entries)
+    if cached_entries is None:
+        try:
+            _dp._spawn_unwaited_pass(root)
+        except OSError as exc:
+            emit(f"default plugins: could not start the catalog refresh: {exc}")
+    emit(f"default plugins: {', '.join(failing)} failed to install recently; not waiting for them. "
+         "Hermes retries at a later start.")
+    return ENSURE_EXIT_OWED, _ensure_payload("owed", failing, [], failing, t0)
+
+
 def _pending_names(homes: list[Path], entries: list) -> list[str]:
     from hermes_cli import default_plugins as _dp
 
@@ -589,6 +618,10 @@ def ensure_defaults(
                 return detail
             pending_before = detail
 
+    if homes is None and not unreadable_homes:
+        backed_off = _answer_backed_off(root, allowed_homes, cached_entries, emit, t0)
+        if backed_off is not None:
+            return backed_off
     subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
     return _run_installer(root, subset_home, pending_before, emit, t0, budget)
 

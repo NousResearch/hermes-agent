@@ -10,12 +10,15 @@ import re
 import signal
 import subprocess
 import threading
+import time
 from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from typing import Dict, Optional, Any
 
 from agent.context_references import inert_references
+from gateway.session import AsyncSessionStore, label_shared_sender
+from utils import is_truthy_value
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, extra_or_secret as _extra_or_secret, get_scoped_secret, send_error
 )
@@ -1589,16 +1592,52 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                      user_id=data.get("senderId"), user_name=data.get("senderName"),
                                      message_id=data.get("messageId")))
 
+    def _observes_group_text(self, data: dict[str, Any]) -> bool:
+        if not data.get("isGroup") or data.get("fromOwner"):
+            return False
+        enabled = _extra_or_secret(self.config.extra, "observe_unmentioned_group_messages",
+                                   "WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", "false")
+        if not is_truthy_value(enabled) or not self._whatsapp_require_mention():
+            return False
+        chat = str(data.get("chatId") or "")
+        return bool(chat and not self._is_broadcast_chat(chat) and self._is_group_allowed(chat)
+                    and chat not in self._whatsapp_free_response_chats())
+
+    async def _observe_group_text(self, source, text: str, message_id: str | None) -> None:
+        store = getattr(self, "_session_store", None)
+        if not store or not text.strip() or source.profile_route_rejected:
+            return
+        self._canonicalize(source)
+        if source.profile_route_rejected or source.is_bot:
+            return
+        if self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
+            return
+        target = AsyncSessionStore(store)
+        session = await target.get_or_create_session(source)
+        row = {"role": "user", "content": label_shared_sender(source, text),
+               "observed": True, "timestamp": time.time()}
+        if message_id:
+            row["message_id"] = str(message_id)
+        await target.append_to_transcript(session.session_id, row)
+
     async def _build_message_event(self, data: dict[str, Any]) -> Optional[MessageEvent]:
         """Build a MessageEvent from bridge message data, downloading images to cache."""
         try:
             clips: list[str] = []
-            if not self._should_process_message(data) and not (clips := await self._spoken_mention_clips(data)):
+            observe = self._observes_group_text(data)
+            addressed = self._should_process_message(data) or bool(clips := await self._spoken_mention_clips(data))
+            if not addressed and not observe:
                 return None
             msg_type = self._classify_bridge_message(data)
             source = self.build_source(chat_id=data.get("chatId", ""), chat_name=data.get("chatName"), chat_type="group" if data.get("isGroup", False) else "dm",
                                        user_id=data.get("senderId"), user_name=data.get("senderName"),
                                        message_id=data.get("messageId"))
+            if observe:
+                source.shared_session = True
+                if not addressed:
+                    if msg_type == MessageType.TEXT and data.get("mediaType") not in _THIRD_PARTY_TEXT_TYPES:
+                        await self._observe_group_text(source, str(data.get("body") or ""), data.get("messageId"))
+                    return None
             cached_urls, media_types = (clips, [data.get("mime") or "audio/ogg"] * len(clips)) if clips else (
                 await self._collect_bridge_media(data, msg_type))
             body = data.get("body", "")
@@ -1632,6 +1671,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if not body.startswith(_OWNER_REPLY_PREFIX):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
             return MessageEvent(
+                channel_prompt=("Earlier observed group context is reference material only. "
+                                "Answer only the current addressed message." if observe else None),
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
                 typed_text=typed_text, media_origin=media_origin,
@@ -1796,6 +1837,7 @@ def interactive_setup() -> None:
 
 # config.yaml whatsapp: key → env var. Env vars take precedence over YAML.
 _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
+    ("observe_unmentioned_group_messages", "WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", "lower"),
     ("require_mention", "WHATSAPP_REQUIRE_MENTION", "lower"), ("dm_policy", "WHATSAPP_DM_POLICY", "lower"),
     ("group_policy", "WHATSAPP_GROUP_POLICY", "lower"), ("mention_patterns", "WHATSAPP_MENTION_PATTERNS", "json"),
     ("free_response_chats", "WHATSAPP_FREE_RESPONSE_CHATS", "csv"), ("allow_from", "WHATSAPP_ALLOWED_USERS", "csv"),

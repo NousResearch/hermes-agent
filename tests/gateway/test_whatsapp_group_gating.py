@@ -1,4 +1,6 @@
 import json
+
+import pytest
 from unittest.mock import AsyncMock
 
 from gateway.config import Platform, PlatformConfig, load_gateway_config
@@ -176,12 +178,14 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
         "whatsapp:\n"
         "  dm_policy: disabled\n"
         "  group_policy: allowlist\n"
+        "  observe_unmentioned_group_messages: true\n"
         "  group_allow_from:\n"
         "    - \"120363001234567890@g.us\"\n",
         encoding="utf-8",
     )
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", raising=False)
     monkeypatch.delenv("WHATSAPP_DM_POLICY", raising=False)
     monkeypatch.delenv("WHATSAPP_GROUP_POLICY", raising=False)
     monkeypatch.delenv("WHATSAPP_GROUP_ALLOWED_USERS", raising=False)
@@ -190,6 +194,7 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
 
     assert config is not None
     assert config.platforms[Platform.WHATSAPP].extra["dm_policy"] == "disabled"
+    assert config.platforms[Platform.WHATSAPP].extra["observe_unmentioned_group_messages"] is True
     assert config.platforms[Platform.WHATSAPP].extra["group_policy"] == "allowlist"
     assert config.platforms[Platform.WHATSAPP].extra["group_allow_from"] == ["120363001234567890@g.us"]
     assert __import__("os").environ["WHATSAPP_DM_POLICY"] == "disabled"
@@ -271,3 +276,54 @@ def test_bot_phone_digits_wake_only_as_a_typed_mention_token():
     for body in ("@15551230000 status", "Please (@+15551230000), help", "hi @15551230000.", "_@15551230000 help_",
                  "请@15551230000帮我看看", "Thanks.@15551230000", "@15551230000.please check"):
         assert adapter._should_process_message(_group_message(body)) is True, body
+
+
+@pytest.mark.asyncio
+async def test_observed_group_text_is_context_only_for_the_next_mention(tmp_path):
+    from gateway.config import GatewayConfig
+    from gateway.run import _build_gateway_agent_history, _wrap_current_message_with_observed_context
+    from gateway.session import SessionStore
+    from tests.fixtures.storage_read import transcript_rows
+
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    adapter.config.extra["observe_unmentioned_group_messages"] = True
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    adapter._session_store = store
+    adapter.set_authorization_check(lambda user, kind, chat: user == "alice")
+    try:
+        ignored = _group_message("not authorized", senderId="blocked", senderName="Unknown", messageId="msg-x")
+        assert await adapter._build_message_event(ignored) is None
+        skipped = _group_message("a background remark", senderId="alice", senderName="Alice", messageId="msg-a")
+        assert await adapter._build_message_event(skipped) is None
+        adapter._message_handler.assert_not_awaited()
+        asked = _group_message("@15551230000 please summarize", senderId="bob", senderName="Bob",
+                               mentionedIds=["15551230000@s.whatsapp.net"])
+        event = await adapter._build_message_event(asked)
+        assert event.source.shared_session and event.source.user_id == "bob"
+        sid = store.get_or_create_session(event.source).session_id
+        rows = transcript_rows(store.persistence, sid)
+        history, observed = _build_gateway_agent_history(rows, channel_prompt=event.channel_prompt)
+        assert history == [] and "[Alice] a background remark" in observed
+        assert "not authorized" not in observed
+        message = _wrap_current_message_with_observed_context(event.text, observed)
+        assert "context only" in message and message.endswith("please summarize")
+        command = await adapter._build_message_event(_group_message("/status", senderId="bob"))
+        assert command.get_command() == "status" and command.source.user_id == "bob"
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_observe_mode_respects_the_existing_group_policy_and_free_response_chats():
+    adapter = _make_adapter(require_mention=True, group_policy="disabled")
+    adapter.config.extra["observe_unmentioned_group_messages"] = True
+    adapter._observe_group_text = AsyncMock()
+    assert await adapter._build_message_event(_group_message("ignored")) is None
+    adapter._group_policy = "open"
+    assert await adapter._build_message_event(_group_message("ignored", chatId="status@broadcast")) is None
+    adapter._observe_group_text.assert_not_awaited()
+    data = _group_message("ordinary", senderId="bob")
+    adapter.config.extra["free_response_chats"] = [data["chatId"]]
+    event = await adapter._build_message_event(data)
+    assert event.source.user_id == "bob" and not event.source.shared_session
+    assert not event.channel_prompt and event.text == "ordinary"

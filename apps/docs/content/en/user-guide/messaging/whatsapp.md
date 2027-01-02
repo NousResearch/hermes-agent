@@ -253,6 +253,17 @@ A captionless voice note can only match them with `voice_mention_patterns: true`
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
 
+For a mention-only group, set `whatsapp.observe_unmentioned_group_messages: true` to keep earlier
+group text as context for a later direct question. This is off by default. It applies only to groups
+already admitted by the group policy and only stores text from authorized senders. It does not
+download unaddressed attachments, start a turn or
+send a read receipt for background messages. Direct messages and free-response chats keep their usual behavior.
+
+Enabling observation shares a session among group members. The local transcript retains unaddressed
+text and sender labels under normal session retention. The next addressed turn can send that context
+to the configured model. Enable this only with group members' consent. Turning it off stops further
+observation and leaves previously stored history intact.
+
 Then start the gateway:
 
 ```bash

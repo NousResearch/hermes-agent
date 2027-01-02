@@ -97,6 +97,81 @@ class TestResolveRealProfileBrowser:
         assert bc.resolve_real_profile_browser() == ("brave", None)
 
 
+class TestDirectoryPinInference:
+    """``real_profile_browser`` unset + ``real_profile_pin`` set: the pin names a profile directory,
+    and only installed browsers holding it are candidates; the OS default stays first when it is
+    one of them (#131589)."""
+
+    @staticmethod
+    def _installed(bc, tmp_path, monkeypatch, profiles, installed=("chrome", "edge")):
+        for key, dirs in profiles.items():
+            make_user_data_dir(tmp_path / f"{key}-data", profiles=dirs)
+        monkeypatch.setattr(bc, "real_profile_data_dir",
+                            lambda browser, system=None: str(tmp_path / f"{browser}-data"))
+        monkeypatch.setattr(bc, "chromium_executable",
+                            lambda browser, system=None: "/usr/bin/x" if browser in installed else None)
+
+    def test_pin_held_by_one_installed_browser_beats_a_non_chromium_default(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default", "Profile 2"), "edge": ("Default",)})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: None)  # Firefox
+
+        assert bc.resolve_real_profile_browser() == ("chrome", None)
+
+    def test_pin_held_by_one_browser_beats_a_chromium_default_lacking_it(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default", "Profile 2"), "edge": ("Default",)})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "edge")
+
+        assert bc.resolve_real_profile_browser() == ("chrome", None)
+
+    def test_default_browser_wins_when_it_holds_the_pin_too(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default",), "edge": ("Default", "Profile 2")})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Default"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "edge")
+
+        assert bc.resolve_real_profile_browser() == ("edge", None), "a working default is never overridden"
+
+    def test_ambiguous_pin_fails_closed_when_the_default_is_not_among_them(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default",), "edge": ("Default",)})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Default"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: None)  # Chrome + Edge, default Firefox
+
+        browser, err = bc.resolve_real_profile_browser()
+        assert browser is None
+        assert err and "real_profile_browser" in err and "Chrome" in err and "Edge" in err
+
+    def test_explicit_browser_beats_the_inference(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default", "Profile 2"), "edge": ("Default", "Profile 2")})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: ("edge", "Profile 2"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "chrome")
+
+        assert bc.resolve_real_profile_browser() == ("edge", None), "a directory name never overrides the browser"
+
+    def test_uninstalled_browser_holding_the_pin_is_not_inferred(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Profile 2",), "edge": ("Default",)}, installed=("edge",))
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: None)
+
+        assert bc.resolve_real_profile_browser() == (None, None), "a leftover data dir names no browser"
+
+    def test_non_directory_pin_is_not_inferred_from(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default",), "edge": ("Default",)})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "C:/Users/x/Google/Chrome/User Data/Default"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "edge")
+
+        assert bc.resolve_real_profile_browser() == ("edge", None)
+
+    def test_picker_reports_the_inferred_browser(self, bc, tmp_path, monkeypatch):
+        self._installed(bc, tmp_path, monkeypatch, {"chrome": ("Default", "Profile 2"), "edge": ("Default",)})
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: None)
+
+        info = bc.list_real_profile_candidates(system="Windows")
+
+        assert (info["resolved_browser"], info["resolved_profile"], info["error"]) == ("chrome", "Profile 2", None)
+
+
 class TestListProfilesInDataDir:
     def test_lists_directories_with_display_names(self, bc, tmp_path):
         src = make_user_data_dir(

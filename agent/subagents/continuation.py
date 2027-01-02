@@ -190,7 +190,7 @@ def _start(
     is handed back for a manual continue (or queued for retry) and left for the scheduler to settle for an automatic
     one unless a recorded stop ends it, so only the in-memory spec goes back here."""
     from agent.subagents.spawn import (
-        _build_children, _oneshot_spawn_budget, _parent_live_home,
+        _SpawnReservation, _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
     from agent.subagents.batch import _Batch, _capture_origin, _run_batch
     from agent.subagents.live_log import create_live_transcripts
@@ -216,17 +216,20 @@ def _start(
         err = _oneshot_spawn_budget(parent_agent, 1)
         if err:
             return None, err
+        reservation = _SpawnReservation(parent_agent, 1)  # released on every exit below where no child starts
         # The fence's owner is the parent's conversation (its compression-chain root), not its current segment: a
         # continue after the parent compacted, and the scheduler's stand-in on the dispatch-time segment, are one owner.
         from agent.subagents.owner_identity import durable_owner_id, profile_home
         try:
             owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
         except Exception as exc:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
+            reservation.release()
             err = "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
             return None, _StorageUnread(err) if isinstance(exc, _STORAGE_OUTAGE) else err
         try:
             message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
         except _STORAGE_OUTAGE as exc:  # only here: once the child is built below, an error may leave a run behind
+            reservation.release()
             return None, _storage_refusal(sid, exc)
         from agent.subagents.resumable import hold_claim, last_workspace
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
@@ -235,15 +238,20 @@ def _start(
             task_list, None, model=spec.get("model"), provider=route.creds.get("provider"), home=live_home,
         )
         origin = _capture_origin()  # before the build: child construction clobbers the session-id binding
-        children, err = _build_children(
-            [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
-            max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
-            live_deleg_id=live_id, live_writers=writers,
-            rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
-                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
-                      "delegated_from": delegated_from}],
-        )
+        try:
+            children, err = _build_children(
+                [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
+                max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
+                live_deleg_id=live_id, live_writers=writers,
+                rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
+                          "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
+                          "delegated_from": delegated_from}],
+            )
+        except BaseException:
+            reservation.release()
+            raise
         if err:
+            reservation.release()
             return None, err
         # Don't materialize an archive for a failed rebuild: a retry would see an occupied path.
         try:
@@ -252,6 +260,7 @@ def _start(
             from agent.subagents.child_run import _close_child, _detach_child
             _detach_child(parent_agent, children[0][2])
             _close_child(children[0][2], "Failed to close a child without its worktree")
+            reservation.release()
             raise
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
         children[0][2]._delegate_continue_history = history
@@ -274,6 +283,7 @@ def _start(
                 children[0][2]._delegate_claim = None
                 _detach_child(parent_agent, children[0][2])
                 _close_child(children[0][2], "Failed to close a cancelled continue's child")
+                reservation.release()
                 return None, cancelled
     batch = _Batch(
         task_list, [(0, task_list[0], children[0][2])], parent_agent, route.creds, None, "leaf",

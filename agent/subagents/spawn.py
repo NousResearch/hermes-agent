@@ -52,9 +52,9 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import (
     _CONTROL_ACTIONS, StoppedBeforeStart, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
-    _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
-    _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
-    steer_subagent,
+    _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _oneshot_budget_lock,
+    _owns_subagent_record, _register_subagent, _unregister_subagent, get_subagent_attribution, interrupt_subagent,
+    is_spawn_paused, list_active_subagents, set_spawn_paused, steer_subagent,
 )
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
@@ -656,14 +656,13 @@ def _build_children(
                 _ident_ref = getattr(child, "_progress_identity_ref", None)
                 if isinstance(_ident_ref, dict):
                     _ident_ref["delegation_id"] = live_deleg_id
-        except ValueError as exc:
-            # An owner refusal can land mid-batch: the siblings built so far hold reservations.
+        except BaseException as exc:
+            # An owner refusal (ValueError) can land mid-batch: the siblings built so far hold reservations.
+            # Any other mid-batch failure (a full disk reserving a transcript, a failed child build, a
+            # KeyboardInterrupt) leaves the same reservations behind; nothing runs, so release every sibling first.
             _discard_built_children(children, parent_agent)
-            return [], str(exc)
-        except Exception:
-            # Any other mid-batch failure (a full disk reserving a transcript, a failed child build)
-            # leaves the same reservations behind; nothing runs, so release every sibling first.
-            _discard_built_children(children, parent_agent)
+            if isinstance(exc, ValueError):
+                return [], str(exc)
             raise
     return children, None
 
@@ -691,21 +690,49 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
     cap = _get_oneshot_max_children()
     if cap <= 0:
         return None
-    spent = getattr(parent_agent, "_oneshot_children_spawned", 0)
-    if spent + requested > cap:
-        if spent < cap:
+    with _oneshot_budget_lock:
+        spent = getattr(parent_agent, "_oneshot_children_spawned", 0)
+        if spent + requested > cap:
+            if spent < cap:
+                return (
+                    f"This batch exceeds the one-shot delegation budget ({requested} runnable, "
+                    f"{cap - spent} remaining; delegation.oneshot_max_children). No subagents started. "
+                    "Use a smaller batch and do the remaining work yourself."
+                )
             return (
-                f"This batch exceeds the one-shot delegation budget ({requested} runnable, "
-                f"{cap - spent} remaining; delegation.oneshot_max_children). No subagents started. "
-                "Use a smaller batch and do the remaining work yourself."
+                f"Delegation budget for this one-shot run is exhausted ({spent}/{cap} subagents used; "
+                f"delegation.oneshot_max_children). Do the remaining work yourself in this session — reviewing "
+                f"your own diff and running the tests inline is expected here, not a delegated review."
             )
-        return (
-            f"Delegation budget for this one-shot run is exhausted ({spent}/{cap} subagents used; "
-            f"delegation.oneshot_max_children). Do the remaining work yourself in this session — reviewing "
-            f"your own diff and running the tests inline is expected here, not a delegated review."
-        )
-    parent_agent._oneshot_children_spawned = spent + requested
-    return None
+        parent_agent._oneshot_children_spawned = spent + requested
+        return None
+
+
+def _refund_oneshot_spawn_budget(parent_agent: Any, requested: int) -> None:
+    """Give back a charged-but-never-run spawn count. The budget is charged up front (atomic check-and-charge
+    against concurrent delegate_task calls); when batch construction fails before any child runs, the charge
+    must be rolled back or a failed spawn permanently eats the one-shot run's delegation budget. Sessions that
+    are never charged carry no count: nothing to give back."""
+    with _oneshot_budget_lock:
+        spent = getattr(parent_agent, "_oneshot_children_spawned", None)
+        if isinstance(spent, int) and spent >= requested:
+            parent_agent._oneshot_children_spawned = spent - requested
+
+
+class _SpawnReservation:
+    """A one-shot spawn charge held by one call until a child is handed to a runner. ``release()`` refunds it
+    exactly once, on every exit where no child can have started (a failed or cancelled build); once the batch
+    runs the charge is real spend and the reservation is simply dropped."""
+
+    def __init__(self, parent_agent: Any, requested: int) -> None:
+        self._parent_agent = parent_agent
+        self._requested = requested
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            _refund_oneshot_spawn_budget(self._parent_agent, self._requested)
 
 
 def delegate_task(
@@ -815,6 +842,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     err = _oneshot_spawn_budget(parent_agent, len(runnable))
     if err:
         return tool_error(err)
+    # Until a batch runs, every exit below starts no child: the charge is a reservation to release, not spend.
+    reservation = _SpawnReservation(parent_agent, len(runnable))
 
     overall_start = time.monotonic()
     # Live transcripts: cache/delegation/live/<id>/task-<n>.log per task, a side channel with zero effect on message
@@ -840,11 +869,17 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
     origin = _capture_origin()
 
-    children, err = _build_children(
-        task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, sender_id=sender_id,
-    )
+    try:
+        children, err = _build_children(
+            task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
+            live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, sender_id=sender_id,
+        )
+    except BaseException:
+        # A raised construction failure (a full disk, a KeyboardInterrupt) never reached a runner either.
+        reservation.release()
+        raise
     if err:
+        reservation.release()
         return tool_error(err)
     if admission is not None:  # from here on children may start: a lost reply must not respawn them
         try:
@@ -857,6 +892,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
                 entries.append(entry)
             _discard_built_children(children, parent_agent)
             _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
+            reservation.release()
             raise
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,

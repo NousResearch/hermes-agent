@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import type { ProfileScope } from '@/hermes'
+import { probeKey } from '@/lib/mcp-probe-cache'
 import { isToolEnabled } from '@/lib/mcp-tool-filter'
 
 import { okProbe } from '../mcp/mcp-status'
@@ -114,7 +115,16 @@ export function LocalToolsPanel({ card, controller, onRemove, readOnly = false }
             ? null
             : 'unavailable'
 
-  const discovered = useMemo(() => okProbe(probe)?.tools.map(tool => tool.name) ?? [], [probe])
+  // A refresh temporarily has no tools. That is not a change to the saved switches.
+  // The panel remounts on a profile switch; discard the snapshot on connection edits too.
+  const editorKey = probeKey(name, entry, '')
+  const ready = okProbe(probe)
+  const [last, setLast] = useState({ editorKey, ready })
+  if (last.editorKey !== editorKey || (ready && ready !== last.ready)) {
+    setLast({ editorKey, ready })
+  }
+  const snapshot = ready ?? (last.editorKey === editorKey ? last.ready : undefined)
+  const discovered = useMemo(() => snapshot?.tools.map(tool => tool.name) ?? [], [snapshot])
 
   const inputs = useMemo<ToolInput[]>(
     () =>
@@ -140,7 +150,7 @@ export function LocalToolsPanel({ card, controller, onRemove, readOnly = false }
   const onSave = async (disabled: string[]): Promise<SaveResult> =>
     (await controller.setServerTools(name, disabled, discovered)) ? 'saved' : 'failed'
 
-  const editor = useToolsEditor({ editorKey: name, onSave, savedDisabled, status, tools: rows })
+  const editor = useToolsEditor({ editorKey, onSave, savedDisabled, status, tools: rows })
 
   return (
     <ToolsList

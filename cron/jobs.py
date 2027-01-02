@@ -2522,6 +2522,7 @@ def mark_job_run(
     execution_id: Optional[str] = None,
     model_unreachable: bool = False,
     storage_busy: bool = False,
+    compression_deferred: bool = False,
     ladder_rung: bool = False,
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
@@ -2536,12 +2537,11 @@ def mark_job_run(
     explicit ``status`` (e.g. "blocked_config") overrides the derived value. False when the fence
     can't be taken, the job is missing, or ``expected_fire_owner`` no longer holds the fire claim.
 
-    ``model_unreachable`` / ``storage_busy``: this failed run is proven pre-tool (the model was
-    never reached, or session storage stayed locked before any tool ran). Recurring jobs then
-    get a bounded automatic re-run — ``next_run_at`` is pulled earlier per the cause's ladder in
-    cron/unreachable_retry.py — instead of waiting a full period. ``ladder_rung``: this run IS
-    one of those re-runs (``is_retry_run``); its occurrence already counted, so
-    ``repeat.completed`` is not bumped again.
+    ``model_unreachable`` / ``storage_busy`` / ``compression_deferred``: this failed run is proven pre-tool (the model
+    was never reached, session storage stayed locked before any tool ran, or a concurrent compression deferred the
+    turn before any model call). Recurring jobs then get a bounded automatic re-run — ``next_run_at`` is pulled earlier
+    per the cause's ladder in cron/unreachable_retry.py — instead of waiting a full period. ``ladder_rung``: this run IS
+    one of those re-runs (``is_retry_run``); its occurrence already counted, so ``repeat.completed`` is not bumped again.
 
     ``quota_hold_seconds``: the provider said it stays closed for this long (a quota 429 with
     ``retry after <N>s``). Recurring jobs are parked through the window instead of re-firing into
@@ -2560,7 +2560,7 @@ def mark_job_run(
                     job_id)
                 return False
         now = _hermes_now().isoformat()
-        from cron.unreachable_retry import clear_state, drop_retry, keep_retry, plan_retry
+        from cron.unreachable_retry import clear_state, drop_retry, keep_retry, plan_retry, retry_cause_of
 
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
@@ -2577,8 +2577,8 @@ def mark_job_run(
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
 
-        if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
-            plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
+        if not success and (model_unreachable or storage_busy or compression_deferred) and not is_terminal_job(job):
+            plan_retry(job, cause=retry_cause_of(storage_busy, model_unreachable, compression_deferred))
         elif success or not extra or not keep_retry(job, now, extra):  # a failed run-now keeps the parked re-run
             # Any other run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)

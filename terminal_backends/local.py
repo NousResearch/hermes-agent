@@ -44,7 +44,7 @@ from terminal_backends.local_env_policy import (
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
-from terminal_backends.plugin_secret_env import plugin_secret_env
+from terminal_backends.plugin_secret_env import plugin_env_names
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -337,6 +337,14 @@ def _inject_session_context_env(env: dict) -> None:
                 env[name] = value
 
 
+def _withheld_plugin_env() -> frozenset[str]:
+    """The upper-folded names withheld for the installed plugins. Hermes itself uses the variable an
+    ``mcp.json`` header names, so its ``<NAME>_<PROFILE>`` spelling goes with it; the suffixed spelling of
+    a secret a plugin only declares is an ordinary name."""
+    declared, headers = plugin_env_names()
+    return declared | headers | _profile_suffixed(headers)
+
+
 def _filter_secret_env(
     items: Mapping[str, str], out: dict, *, unwrap_force: bool,
     plugin_strip: frozenset = frozenset()) -> None:
@@ -353,7 +361,7 @@ def _filter_secret_env(
     registered = _per_call_secret_env()
     lookups = _profile_alias_lookups()
     # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
-    plugin_secrets = plugin_secret_env()
+    plugin_secrets = _withheld_plugin_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -1586,7 +1594,7 @@ class HostEnvShell(BaseEnvironment):
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
         withheld = _plugin_terminal_env_strip_folded() | numbered
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
-        return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
+        return withheld | _profile_suffixed(withheld) | _withheld_plugin_env(), numbered
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus

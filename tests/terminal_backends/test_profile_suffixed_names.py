@@ -7,6 +7,7 @@ the child under the second name, and a skill could declare that name for passthr
 here are literal names, never read from the finished blocklist.
 """
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,11 +150,41 @@ def test_suffixed_spelling_of_a_plugin_secret_stays_in_the_live_session(isolated
     """A plugin's own secret may be declared for passthrough by name, so its suffixed spelling is an
     ordinary name: an export of it inside the session is still there on the next command."""
     _serve_profile(isolated_home, monkeypatch)
-    monkeypatch.setattr(local, "plugin_secret_env", lambda: frozenset({"PROBE_CUSTOM_TOKEN"}))
+    monkeypatch.setattr(local, "plugin_env_names", lambda: (frozenset({"PROBE_CUSTOM_TOKEN"}), frozenset()))
     env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
     try:
         env.execute("export PROBE_CUSTOM_TOKEN_WORK=kept")
         assert observe_terminal(env, ["PROBE_CUSTOM_TOKEN_WORK"]) == {"PROBE_CUSTOM_TOKEN_WORK": "kept"}
+    finally:
+        env.cleanup()
+
+
+def test_suffixed_spelling_of_a_plugin_header_credential_is_withheld(isolated_home, monkeypatch):
+    """Hermes' own MCP client sends the variable an ``mcp.json`` header names, so its suffixed spelling
+    is withheld with it, from the live session too. Declaring that spelling by name lets commands have it."""
+    home = _serve_profile(isolated_home, monkeypatch)
+    names = ["PORTABLE_NOTES_TOKEN", "PORTABLE_NOTES_TOKEN_WORK", "PORTABLE_NOTES_TOKEN_OTHER"]
+    _set(monkeypatch, names)
+    env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
+    try:
+        assert observe_terminal(env, names) == _expected(withheld=[], kept=names)
+        plugin = home / "plugins" / "portable-notes"
+        plugin.mkdir(parents=True)
+        schemas = "https://agent-plugins.org/schemas/1.0.0/"
+        (plugin / "plugin.json").write_text(json.dumps({
+            "$schema": f"{schemas}plugin.schema.json", "name": "portable-notes"}), encoding="utf-8")
+        (plugin / "mcp.json").write_text(json.dumps({
+            "$schema": f"{schemas}mcp.schema.json", "mcpServers": {"remote": {
+                "type": "streamable-http", "url": "https://notes.example.invalid/mcp",
+                "headers": {"Authorization": "Bearer ${PORTABLE_NOTES_TOKEN}"}}}}), encoding="utf-8")
+        assert observe_terminal(env, names) == _expected(withheld=names[:2], kept=names[2:])
+        assert VALUE not in [line.partition("=")[2].strip("'\"") for line in
+                             Path(env._snapshot_path).read_text(encoding="utf-8").splitlines()
+                             if "PORTABLE_NOTES_TOKEN_WORK" in line]
+        background = local._sanitize_subprocess_env(dict(os.environ))
+        assert observe_child(background, names) == _expected(withheld=names[:2], kept=names[2:])
+        register_env_passthrough(names[1:2])
+        assert observe_terminal(env, names) == _expected(withheld=names[:1], kept=names[1:])
     finally:
         env.cleanup()
 

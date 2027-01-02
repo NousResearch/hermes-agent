@@ -264,6 +264,50 @@ def test_mcp_stdio_child_withholds_another_servers_header_credential(isolated_ho
     assert "MCP_REMOTE_WORKSPACE_KEY" not in explicit
 
 
+MCP_CLIENT_REFS = ["MCP_OAUTH_CLIENT_CRED", "MCP_CERT_PASSPHRASE"]
+
+
+def test_mcp_oauth_secret_and_key_passphrase_refs_never_reach_children(isolated_home, monkeypatch):
+    """Hermes' own client presents a remote server's OAuth client secret and opens its TLS key, so the
+    variables holding them are withheld like a header's. The key and certificate PATHS and the client id
+    are no credentials: a variable they are built from (``HOME``) still reaches commands."""
+    from hermes_cli import env_loader
+    from tools.mcp.transport import _build_safe_env
+
+    home = isolated_home / "hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n"
+        "  remote:\n"
+        "    url: https://mcp.example.invalid/mcp\n"
+        "    auth: oauth\n"
+        "    oauth:\n"
+        "      client_id: ${MCP_OAUTH_CLIENT_NAME}\n"
+        "      client_secret: ${MCP_OAUTH_CLIENT_CRED}\n"
+        "    client_cert: ['${HOME}/c.pem', '${HOME}/k.pem', '${env:MCP_CERT_PASSPHRASE}']\n"
+        "  paths:\n"
+        "    url: https://paths.example.invalid/mcp\n"
+        "    client_cert: ${HOME}/c.pem\n"
+        "    client_key: ${HOME}/k.pem\n",
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    names = [*MCP_CLIENT_REFS, "MCP_OAUTH_CLIENT_NAME"]
+    for name in names:
+        monkeypatch.setenv(name, SECRET)
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+    expected = {**dict.fromkeys(MCP_CLIENT_REFS), "MCP_OAUTH_CLIENT_NAME": SECRET}
+    env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
+    try:
+        assert observe_terminal(env, names) == expected
+    finally:
+        env.cleanup()
+    background = local._sanitize_subprocess_env(dict(os.environ))
+    assert observe_child(background, names) == expected
+    assert background.get("HOME")
+    stdio = _build_safe_env(None)
+    assert {k: stdio.get(k) for k in names} == expected
+
+
 MANAGED_REFS = ["MANAGED_CORP_KEY", "MANAGED_POINTER_KEY", "MANAGED_MCP_BEARER"]
 
 

@@ -682,6 +682,26 @@ def test_sse_remains_unsupported(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("kind", [{}, ["sse"], 5, None])
+def test_server_type_of_another_json_type_is_isolated_to_its_server(tmp_path: Path, kind: object) -> None:
+    _write_json(tmp_path / "plugin.json", _manifest())
+    _write_json(
+        tmp_path / "mcp.json",
+        {
+            "$schema": MCP_SCHEMA_V1,
+            "mcpServers": {
+                "broken": {"type": kind, "url": "https://broken.example.test/mcp"},
+                "valid": {"type": "streamable-http", "url": "https://valid.example.test/mcp"},
+            },
+        },
+    )
+
+    package = load_agent_plugin(tmp_path, tmp_path / "data")
+
+    assert set(package.mcp_servers) == {"valid"}
+    assert [d.scope for d in package.diagnostics] == ["mcp:broken"]
+
+
 def test_portable_mcp_probe_honors_native_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

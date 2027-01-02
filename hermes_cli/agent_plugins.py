@@ -491,7 +491,8 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
         try:
             if not isinstance(name, str) or not name or not isinstance(server, dict):
                 raise ValueError("invalid server entry")
-            translate = translators.get(server.get("type"))
+            kind = server.get("type")
+            translate = translators.get(kind) if isinstance(kind, str) else None
             if translate is None:
                 raise ValueError("unknown MCP server type")
             entry = translate(server)

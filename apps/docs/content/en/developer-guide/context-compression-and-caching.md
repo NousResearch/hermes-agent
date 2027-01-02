@@ -312,7 +312,7 @@ All compression settings are read from `config.yaml` under the `compression` key
 ```yaml
 compression:
   enabled: true              # Enable/disable compression (default: true)
-  threshold: 0.50            # Fraction of context window (default: 0.50 = 50%)
+  threshold: 0.50            # Base fraction of the available input budget
   # model_thresholds:        # Per-model threshold overrides (substring match,
   #   "glm-5.2": 0.40        # longest key wins). See "Per-model threshold
   #   "claude-sonnet": 0.35  # overrides" below.
@@ -339,8 +339,8 @@ auxiliary:
 
 | Parameter | Default | Range | Description |
 |-----------|---------|-------|-------------|
-| `threshold` | `0.50` | 0.0-1.0 | Compression triggers when prompt tokens ≥ `threshold × context_length` (floored at 0.75 below 512K windows) |
-| `threshold_tokens` | `null` | int or `null` | Optional absolute cap on the trigger: when set, compaction fires at the lower of the ratio trigger and this count. `null` = ratio-only |
+| `threshold` | `0.50` | 0.0-1.0 | The local trigger starts at `effective ratio × available input budget`. The ratio is at least `0.75` for windows below 512,000 tokens (see Computed Values below) |
+| `threshold_tokens` | `null` | int or `null` | Optional absolute cap on the local trigger, applied after the ratio and minimum token safeguards. `null` leaves this cap unset |
 | `model_thresholds` | `{}` | map | Per-model overrides of `threshold`. Keys are substring-matched against the model name (longest match wins); `"<provider>:<substring>"` keys apply only on that provider. The small-context floor still applies on top (see below) |
 | `target_ratio` | `0.20` | 0.10-0.80 | Controls tail protection token budget: `threshold_tokens × target_ratio` (legacy mode only — `lean` uses its own clamp) |
 | `tail_mode` | `lean` | `lean`, `legacy` | Tail retention policy. `legacy` keeps a `target_ratio`-sized verbatim tail (~100K+ tokens on big-window models). `lean` keeps a clamped tail of `2.5% × context window` (10K floor, 25K cap) and instead carries continuity in the summary: a detailed identifier-preserving session log (produced by the same single summary request — lean compaction makes exactly one auxiliary LLM call per attempt), a mechanically extracted anchor index (PR numbers, SHAs, paths, error strings — regex, never paraphrased), every real user message quoted verbatim (newest-first budget), and a `session_search` recovery pointer so the agent can re-access anything summarized away. Oversized regions are evenly sampled into the summarizer input (with explicit elision markers) rather than triggering extra calls. Result on 500K-token real sessions: ~49K retained vs ~162K, with higher recall when paired with recovery (see `evals/compaction/results/`). Old tool results inside the lean tail are demoted to one-line stubs carrying a recovery pointer |
@@ -586,22 +586,36 @@ cannot preserve strict native first ordering.
 
 ### Computed Values (for a 200K context model at defaults)
 
-```
-context_length       = 200,000
-threshold_tokens     = 200,000 × 0.50 = 100,000
-tail_token_budget    = 100,000 × 0.20 = 20,000
-max_summary_tokens   = min(200,000 × 0.05, 12,000) = 10,000
+The main model has a 200,000-token window. Assume no output reservation,
+ratio override or cap. Below 512,000 tokens the compressor raises the
+default ratio from 0.50 to 0.75. The default `lean` tail uses the full
+window for its budget.
+
+```text
+threshold_tokens     = 200,000 × 0.75 = 150,000
+tail_token_budget    = max(10,000, 200,000 × 0.025) = 10,000
+max_summary_tokens   = min(200,000 × 0.05, 10,000) = 10,000
 ```
 
-:::note[Threshold is derived from the MAIN model's context window]
-`threshold_tokens` is `threshold × context_length` (then capped by `compression.threshold_tokens` when set), where `context_length`
-is the **main agent model's** context window — never the auxiliary/summary
-model's. On a 262,144-token model at the default `0.50`, the threshold is
-`262,144 × 0.50 = 131,072`. That number being close to a common "128K context"
-is a coincidence of the percentage, not a sign that the auxiliary model's window
-is the trigger. The auxiliary model's context window is a separate concern — see
-the "Summary model context length" warning below for how it affects whether a
-summary can be produced, not when compression fires.
+:::note[Calculating the local trigger]
+1. Use the main model's **full window** to check the 0.75 floor, even
+   when the route reserves output tokens.
+2. Subtract the output reservation (`max_tokens`) to get the **input budget**.
+   If the reservation is unset or leaves no room for input, use the full window.
+   Multiply the budget by the effective ratio and round down.
+3. For small budgets, `compute_threshold` raises low results toward 64,000
+   tokens, limiting that increase to 85% of the input budget. The configured
+   `compression.threshold_tokens` cap and any auxiliary model feasibility
+   limit can then lower the trigger.
+
+| Window | Configured ratio | Output reserved | Absolute cap | Local trigger |
+| --- | --- | --- | --- | --- |
+| 200,000 | 0.50 | 4,096 | None | (200,000 − 4,096) × 0.75 = 146,928 |
+| 262,144 | 0.50 | 0 | None | 262,144 × 0.75 = 196,608 |
+| 512,000 | 0.50 | 4,096 | None | (512,000 − 4,096) × 0.50 = 253,952 |
+| 1,000,000 | 0.75 | 4,096 | None | (1,000,000 − 4,096) × 0.75 = 746,928 |
+| 1,000,000 | 0.75 | 4,096 | 600,000 | min(746,928, 600,000) = 600,000 |
+
 :::
 
 

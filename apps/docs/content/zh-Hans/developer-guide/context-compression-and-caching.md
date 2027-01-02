@@ -78,9 +78,9 @@ Gateway 清理阈值有意高于 agent 压缩器的阈值。将其设置为 50%�
 ```yaml
 compression:
   enabled: true              # Enable/disable compression (default: true)
-  threshold: 0.50            # Fraction of context window (default: 0.50 = 50%)
-  target_ratio: 0.20         # How much of threshold to keep as tail (default: 0.20)
-  tail_mode: legacy          # 尾部保留策略：legacy | lean（默认 legacy）
+  threshold: 0.50            # 可用输入预算的基础比例
+  target_ratio: 0.20         # 仅在 legacy 模式下按触发点的比例计算尾部预算
+  tail_mode: lean            # 尾部保留策略，可选 lean（默认）或 legacy
   protect_last_n: 20         # Minimum protected tail messages (default: 20)
 
 # Summarization model/provider configured under auxiliary:
@@ -95,20 +95,37 @@ auxiliary:
 
 | 参数 | 默认值 | 范围 | 描述 |
 |-----------|---------|-------|-------------|
-| `threshold` | `0.50` | 0.0-1.0 | 当 prompt token 数 ≥ `threshold × context_length` 时触发压缩 |
-| `target_ratio` | `0.20` | 0.10-0.80 | 控制尾部保护 token 预算：`threshold_tokens × target_ratio` |
-| `tail_mode` | `legacy` | `legacy`、`lean` | 尾部保留策略。`legacy` 保留 `target_ratio` 大小的逐字尾部（大窗口模型约 100K+ token）。`lean` 保留截取后的尾部（窗口的 2.5%，下限 10K、上限 25K），并将连续性移入摘要：压缩区域的分块保标识符摘录、机械提取的锚点索引（PR 编号、SHA、路径、报错文本 — 正则提取，绝不改写）、逐字引用的全部真实用户消息，以及 `session_search` 恢复指引。在 500K token 的真实会话上：保留约 49K（对比 162K）。压缩边界会多出数次摘要模型调用。lean 尾部中较旧的工具输出会降级为带恢复指引的单行占位 |
+| `threshold` | `0.50` | 0.0-1.0 | 本地压缩触发点按 `生效比例 × 可用输入预算` 计算。窗口小于 512,000 token 时，生效比例至少为 `0.75`，详见下方示例 |
+| `threshold_tokens` | `null` | 整数或 `null` | 在计算比例和应用最低 token 数保护后，限制本地触发点的绝对上限。`null` 表示不设置此上限 |
+| `target_ratio` | `0.20` | 0.10-0.80 | 仅在 `legacy` 模式下按 `threshold_tokens × target_ratio` 计算尾部预算 |
+| `tail_mode` | `lean` | `lean`、`legacy` | 尾部保留策略。`legacy` 保留 `target_ratio` 大小的逐字尾部（大窗口模型约 100K+ token）。`lean` 保留截取后的尾部（窗口的 2.5%，下限 10K、上限 25K），并将连续性移入摘要：保留标识符的会话记录、机械提取的锚点索引（PR 编号、SHA、路径、报错文本 — 正则提取，绝不改写）、逐字引用的全部真实用户消息，以及 `session_search` 恢复指引。在 500K token 的真实会话上：保留约 49K（对比 162K）。`lean` 尾部中较旧的工具输出会降级为带恢复指引的单行占位 |
 | `protect_last_n` | `20` | ≥1 | 始终保留的最近消息最小数量 |
 | `protect_first_n` | `3` | （硬编码）| 系统提示词 + 首次交互始终保留 |
 
 ### 计算值（200K 上下文模型，默认参数）
 
+以主模型的 200,000 token 窗口为例。假设未预留输出空间，未覆盖默认比例，也没有额外的触发上限。窗口小于 512,000 token，压缩器会将默认比例从 0.50 提高到 0.75。默认的 `lean` 模式按完整窗口计算尾部预算。
+
+```text
+threshold_tokens     = 200,000 × 0.75 = 150,000
+tail_token_budget    = max(10,000, 200,000 × 0.025) = 10,000
+max_summary_tokens   = min(200,000 × 0.05, 10,000) = 10,000
 ```
-context_length       = 200,000
-threshold_tokens     = 200,000 × 0.50 = 100,000
-tail_token_budget    = 100,000 × 0.20 = 20,000
-max_summary_tokens   = min(200,000 × 0.05, 12,000) = 10,000
-```
+
+:::note[本地压缩触发点的计算方法]
+1. 根据主模型的**完整窗口**判断是否应用 0.75 的比例下限。预留输出空间不影响这一步。
+2. 从完整窗口减去预留的输出 token 数（`max_tokens`），得到**输入预算**。若未设置预留量或扣除后没有输入空间，则使用完整窗口。将输入预算乘以生效比例，向下取整。
+3. 对于较小的输入预算，`compute_threshold` 会尝试将偏低的结果提高到 64,000 token，这一步最多提高到输入预算的 85%。然后，`compression.threshold_tokens` 设置的绝对上限和辅助摘要模型的窗口限制都可能降低触发点。
+
+| 窗口大小 | 配置比例 | 预留输出 | 绝对上限 | 本地触发点 |
+| --- | --- | --- | --- | --- |
+| 200,000 | 0.50 | 4,096 | 无 | (200,000 − 4,096) × 0.75 = 146,928 |
+| 262,144 | 0.50 | 0 | 无 | 262,144 × 0.75 = 196,608 |
+| 512,000 | 0.50 | 4,096 | 无 | (512,000 − 4,096) × 0.50 = 253,952 |
+| 1,000,000 | 0.75 | 4,096 | 无 | (1,000,000 − 4,096) × 0.75 = 746,928 |
+| 1,000,000 | 0.75 | 4,096 | 600,000 | min(746,928, 600,000) = 600,000 |
+
+:::
 
 
 ## 压缩算法

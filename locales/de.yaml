@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} gestartet. Ordner: {folder}"
   follow_hint: "Der Lauf arbeitet selbstständig. `hermes swarm status {id}` zeigt den Fortschritt, `hermes swarm wait {id}` gibt am Ende einen kurzen Bericht aus."
+  if_cut_off: "Falls der Lauf abgebrochen wird, weiter mit: {command}"
   not_found: "Es gibt keinen Schwarmlauf namens {id}. `hermes swarm status` listet sie auf."
   none: "Noch keine Schwarmläufe. Starte einen mit `hermes swarm run FILE`."
   no_script: "Skript nicht gefunden: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "Erster Unterschied: „{label}“ wurde geändert. Dieser Schritt und alles danach liefen erneut."
     list: "Erster Unterschied: Die Liste von „{label}“ wurde geändert. Nur neue oder geänderte Elemente liefen, danach alles Folgende."
     new: "Erster Unterschied: „{label}“ ist neu. Alles danach lief erneut."
+    removed: "Erster Unterschied: „{label}“ wurde entfernt. Alles danach lief erneut."
     unfinished: "„{label}“ war zuvor nicht fertig geworden, daher lief alles danach erneut."
   cut_off: "Beim letzten Mal abgebrochen und erneut ausgeführt ({count}); diese Schritte haben eventuell schon etwas geändert: {labels}"
   more_failures: "- und {count} weitere"

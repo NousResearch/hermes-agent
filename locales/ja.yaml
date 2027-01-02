@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} を開始しました。フォルダー: {folder}"
   follow_hint: "バックグラウンドで動作します。`hermes swarm status {id}` で進捗を表示し、`hermes swarm wait {id}` で終了時に短いレポートを表示します。"
+  if_cut_off: "中断された場合の再開: {command}"
   not_found: "{id} というスウォーム実行はありません。`hermes swarm status` で一覧を表示できます。"
   none: "スウォーム実行はまだありません。`hermes swarm run FILE` で開始してください。"
   no_script: "スクリプトが見つかりません: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "最初の相違点: 「{label}」が変更されました。このステップ以降をすべて再実行しました。"
     list: "最初の相違点: 「{label}」のリストが変更されました。新規または変更された項目だけを実行し、その後をすべて実行しました。"
     new: "最初の相違点: 「{label}」は新しいステップです。それ以降をすべて再実行しました。"
+    removed: "最初の相違点: 「{label}」が削除されました。それ以降をすべて再実行しました。"
     unfinished: "「{label}」は前回完了していなかったため、それ以降をすべて再実行しました。"
   cut_off: "前回中断され、再実行したステップ({count} 件)。すでに何かを変更している可能性があります: {labels}"
   more_failures: "- ほか {count} 件"

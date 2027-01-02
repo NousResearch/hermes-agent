@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} başlatıldı. Klasör: {folder}"
   follow_hint: "Kendi başına çalışır. `hermes swarm status {id}` ilerlemeyi gösterir, `hermes swarm wait {id}` bittiğinde kısa bir rapor yazdırır."
+  if_cut_off: "Yarıda kesilirse devam etmek için: {command}"
   not_found: "{id} adlı bir sürü çalıştırması yok. `hermes swarm status` hepsini listeler."
   none: "Henüz sürü çalıştırması yok. `hermes swarm run FILE` ile bir tane başlatın."
   no_script: "Betik bulunamadı: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "İlk fark: \"{label}\" değişti. Bu adım ve sonrasındaki her şey yeniden çalıştı."
     list: "İlk fark: \"{label}\" listesi değişti. Yalnızca yeni veya değişen öğeler, ardından sonraki her şey çalıştı."
     new: "İlk fark: \"{label}\" yeni. Sonrasındaki her şey yeniden çalıştı."
+    removed: "İlk fark: \"{label}\" kaldırıldı. Sonrasındaki her şey yeniden çalıştı."
     unfinished: "\"{label}\" daha önce bitmemişti, bu yüzden sonrasındaki her şey yeniden çalıştı."
   cut_off: "Geçen sefer yarıda kesilip yeniden çalıştırılanlar ({count}); bir şeyi zaten değiştirmiş olabilirler: {labels}"
   more_failures: "- ve {count} tane daha"

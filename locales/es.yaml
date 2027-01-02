@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} iniciado. Carpeta: {folder}"
   follow_hint: "Se ejecuta por su cuenta. `hermes swarm status {id}` muestra el progreso; `hermes swarm wait {id}` muestra un informe breve al terminar."
+  if_cut_off: "Si se interrumpe, continúa con: {command}"
   not_found: "No hay ninguna ejecución de enjambre llamada {id}. `hermes swarm status` las enumera."
   none: "Aún no hay ejecuciones de enjambre. Inicia una con `hermes swarm run FILE`."
   no_script: "Script no encontrado: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "Primera diferencia: «{label}» cambió. Ese paso y todo lo posterior se ejecutó de nuevo."
     list: "Primera diferencia: la lista de «{label}» cambió. Solo se ejecutaron sus elementos nuevos o modificados y después todo lo posterior."
     new: "Primera diferencia: «{label}» es nuevo. Todo lo posterior se ejecutó de nuevo."
+    removed: "Primera diferencia: «{label}» se eliminó. Todo lo posterior se ejecutó de nuevo."
     unfinished: "«{label}» no había terminado antes, así que todo lo posterior se ejecutó de nuevo."
   cut_off: "Interrumpidos la última vez y ejecutados de nuevo ({count}); puede que ya hayan cambiado algo: {labels}"
   more_failures: "- y {count} más"

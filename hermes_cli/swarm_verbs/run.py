@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from agent.i18n import t
-from hermes_cli.swarm_verbs._shared import fail, launch, refusal, started
+from hermes_cli.swarm_verbs._shared import announce, fail, launch, refusal, started
 
 
 def register(subparsers) -> None:
@@ -29,6 +29,8 @@ def run(args) -> int:
     except (SyntaxError, ValueError) as exc:
         return fail(f"{script}: {exc}")
     new = create(script, args.args, os.getcwd())
+    if args.wait:
+        announce(new)
     if not launch(new):
         return fail(t("swarm.start_failed", log=new.folder / "worker.log"))
     return started(new, wait=args.wait)

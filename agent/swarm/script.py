@@ -22,7 +22,9 @@ from typing import Any, Callable, Iterable, Optional
 
 from agent.i18n import t
 from agent.swarm.journal import Journal, digest
-from agent.swarm.runtime import AgentRun, HermesPaused, agent_slot, max_agents, run_agent, stop_requested
+from agent.swarm.runtime import (
+    AgentRun, HermesPaused, agent_slot, max_agents, run_agent, stop_requested, working_folder,
+)
 
 PILOT = 3
 
@@ -97,9 +99,15 @@ def agent(
     folder it works in, *toolsets* narrows its tools, *label* names it in ``status`` and in the results folder.
     """
     execution, scope = _current()
-    options = {"schema": schema, "cwd": os.fspath(cwd) if cwd else None, "toolsets": toolsets}
+    options = {"schema": schema, "cwd": working_folder(cwd), "toolsets": toolsets}
     pos = scope.next()
     return _step(execution, pos, prompt, label or _short(prompt), options, file=pos)
+
+
+def _item_step(prompt: str, label: str, options: dict[str, Any], *, file: str) -> AgentRun:
+    """The one step of a ``map_items`` branch."""
+    execution, scope = _current()
+    return _step(execution, scope.next(), prompt, label, options, file=file)
 
 
 def _step(execution: Execution, pos: str, prompt: str, label: str, options: dict[str, Any], *, file: str) -> AgentRun:
@@ -141,8 +149,8 @@ def parallel(calls: Iterable[Callable[[], Any]], *, limit: Optional[int] = None)
     """Call every function at once, at most *limit* at a time, and return their results in order.
 
     Each function may run several agents one after another, so a slow item never holds the others back. One that
-    raises gives an ``AgentRun`` with status ``error`` in its place. Agents never exceed
-    ``delegation.max_concurrent_children``, whatever *limit* says.
+    raises gives an ``AgentRun`` with status ``error`` in its place. *limit* cannot raise
+    ``delegation.max_concurrent_children``. That counts the script's own agents, not the subagents they start.
     """
     execution, scope = _current()
     calls = list(calls)
@@ -163,7 +171,7 @@ def map_items(
     fails, the run pauses for the user instead of spending the rest of the list (``0`` turns this off).
     """
     execution, scope = _current()
-    options = {"schema": schema, "cwd": os.fspath(cwd) if cwd else None, "toolsets": toolsets}
+    options = {"schema": schema, "cwd": working_folder(cwd), "toolsets": toolsets}
     pos = scope.next()
     tags: list[str] = []
     branches: list[tuple[str, Callable[[], AgentRun]]] = []
@@ -175,7 +183,7 @@ def map_items(
         tags.append(f"k{content}-{seen[content]}")
         shown = " ".join(map(_text, item.values())) if isinstance(item, dict) else _text(item)
         name = f"{label or 'item'} {i + 1}: {_short(shown, 30)}"
-        step = functools.partial(_step, execution, f"{pos}.{tags[-1]}.1", prompt, name, options, file=f"{pos}.{i + 1}")
+        step = functools.partial(_item_step, prompt, name, options, file=f"{pos}.{i + 1}")
         branches.append((f"{pos}.{tags[-1]}.", step))
     execution.journal.group(pos, tags, label or "map")
     first = 0 if execution.skip_pilot or pilot >= len(branches) else max(0, pilot)
@@ -198,9 +206,10 @@ def _fan_out(execution: Execution, branches: list[tuple[str, Callable[[], Any]]]
     def run(prefix: str, call: Callable[[], Any]) -> Any:
         if halted.is_set():
             return None
-        _scope.set(_Scope(prefix))
+        scope = _Scope(prefix)
+        _scope.set(scope)
         try:
-            return call()
+            result = call()
         except SwarmHalt:
             halted.set()
             raise
@@ -208,7 +217,9 @@ def _fan_out(execution: Execution, branches: list[tuple[str, Callable[[], Any]]]
             traceback.print_exc()
             with execution.lock:
                 execution.branch_errors.append(f"{prefix.rstrip('.')}: {type(exc).__name__}: {exc}")
-            return AgentRun("", None, "error", None, "", f"{type(exc).__name__}: {exc}")
+            result = AgentRun("", None, "error", None, "", f"{type(exc).__name__}: {exc}")
+        execution.journal.branch_ended(prefix, scope.taken)
+        return result
 
     workers = min(limit or len(branches), max_agents(), len(branches))
     with DaemonThreadPoolExecutor(max_workers=workers, thread_name_prefix="swarm") as pool:

@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} avviato. Cartella: {folder}"
   follow_hint: "Procede da solo. `hermes swarm status {id}` mostra l'avanzamento, `hermes swarm wait {id}` stampa un breve resoconto alla fine."
+  if_cut_off: "Se viene interrotta, continua con: {command}"
   not_found: "Nessuna esecuzione di sciame si chiama {id}. `hermes swarm status` le elenca."
   none: "Ancora nessuna esecuzione di sciame. Avviane una con `hermes swarm run FILE`."
   no_script: "Script non trovato: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "Prima differenza: «{label}» è cambiato. Questo passaggio e tutti i successivi sono stati rieseguiti."
     list: "Prima differenza: la lista di «{label}» è cambiata. Sono stati eseguiti solo gli elementi nuovi o modificati, poi tutto il resto."
     new: "Prima differenza: «{label}» è nuovo. Tutto ciò che segue è stato rieseguito."
+    removed: "Prima differenza: «{label}» è stato rimosso. Tutto ciò che segue è stato rieseguito."
     unfinished: "«{label}» non era stato completato, quindi tutto ciò che segue è stato rieseguito."
   cut_off: "Interrotti l'ultima volta e rieseguiti ({count}); potrebbero aver già modificato qualcosa: {labels}"
   more_failures: "- e altri {count}"

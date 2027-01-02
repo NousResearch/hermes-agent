@@ -1,8 +1,8 @@
 """The parent agent a swarm's children hang from, in a process that is not a chat.
 
 Subagents inherit their model, credentials and tools from a parent agent, and a stop reaches them through it. A
-swarm process has no chat, so this builds that parent from the profile's own settings, the way a new CLI chat
-would. It never runs a turn.
+swarm process has no chat, so this builds that parent from the profile's own settings, with the tools of the surface
+(terminal, messaging platform, cron) that started the swarm. It never runs a turn.
 """
 
 from __future__ import annotations
@@ -17,10 +17,27 @@ logger = logging.getLogger(__name__)
 # Chat identity a swarm process must not inherit from the chat whose terminal started it: with it, results and
 # approval cards would be addressed to that chat. ``HERMES_CRON_SESSION`` stays: its stricter approval rules apply.
 _CHAT_ENV_PREFIXES = ("HERMES_SESSION_", "HERMES_UI_SESSION_")
+# What is kept of it: whose ``platform_toolsets`` the agents get.
+PLATFORM_ENV = "HERMES_SWARM_PLATFORM"
+
+
+def starting_platform(env: Mapping[str, str]) -> str:
+    """The tool settings (a ``platform_toolsets`` key) that hold where a swarm is started from *env*."""
+    from utils import is_truthy_value
+    if carried := env.get(PLATFORM_ENV):
+        return carried
+    if is_truthy_value(env.get("HERMES_CRON_SESSION", "")):
+        return "cron"
+    platform = env.get("HERMES_SESSION_PLATFORM", "").strip().lower()
+    if platform in ("", "local"):  # a terminal, the TUI or Desktop; an editor has settings of its own
+        return "acp" if env.get("HERMES_SESSION_SOURCE", "").strip().lower() == "acp" else "cli"
+    return platform
 
 
 def process_env(base: Mapping[str, str]) -> dict[str, str]:
     """The environment of a process that will run swarm agents, from the starting shell's *base*.
+
+    The chat identity is dropped; :func:`starting_platform` is read from it first and carried along.
 
     ``HERMES_INTERACTIVE`` makes a dangerous command reach the subagent approval callback
     (``delegation.subagent_auto_approve``, deny by default). Without it a headless process approves the command.
@@ -31,6 +48,7 @@ def process_env(base: Mapping[str, str]) -> dict[str, str]:
     dropped = {*DAEMON_STRIPPED_ENV, "HERMES_EXEC_ASK"}
     env = {k: v for k, v in base.items() if k not in dropped and not k.startswith(_CHAT_ENV_PREFIXES)}
     env.update(HERMES_HOME=str(get_hermes_home()), HERMES_INTERACTIVE="1")
+    env[PLATFORM_ENV] = starting_platform(base)
     return env
 
 
@@ -50,7 +68,7 @@ def prepare_process() -> None:
 
 
 def build_host(cwd: str) -> Any:
-    """A parent agent on the profile's default model and CLI tools, whose children start in *cwd*."""
+    """A parent agent on the profile's default model and the starting surface's tools; its children start in *cwd*."""
     from agent.custom_entry_pool import load_route_pool
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from hermes_cli.config import load_config_readonly
@@ -87,7 +105,7 @@ def build_host(cwd: str) -> Any:
             provider_require_parameters=routing.get("require_parameters", False),
             provider_data_collection=routing.get("data_collection"),
             openrouter_min_coding_score=(cfg.get("openrouter") or {}).get("min_coding_score"),
-            enabled_toolsets=sorted(_get_platform_tools(cfg, "cli")),
+            enabled_toolsets=sorted(_get_platform_tools(cfg, starting_platform(os.environ))),
             disabled_toolsets=(cfg.get("agent") or {}).get("disabled_toolsets"),
             quiet_mode=True, platform="subagent", skip_context_files=True, skip_memory=True,
             session_id=f"swarm_{uuid.uuid4().hex[:12]}", session_db=store, persistence=store,

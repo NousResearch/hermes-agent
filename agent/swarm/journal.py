@@ -125,6 +125,20 @@ class Journal:
             else:
                 self._begin({"e": "group", "pos": pos, "key": key, "branches": branches, "label": label})
 
+    def branch_ended(self, prefix: str, taken: int) -> None:
+        """The branch at *prefix* (``3.b0.``) is over after *taken* steps. If an earlier version of the script took
+        more there, those leave the record, and so does everything after the group: it was built on them."""
+        with self._lock:
+            gone = [pos for pos in self.records
+                    if pos.startswith(prefix) and int(pos[len(prefix):].split(".")[0]) > taken]
+            if not gone:
+                return
+            group = prefix.split(".")[:-2]
+            label = self.records[min(gone, key=lambda pos: int(pos[len(prefix):].split(".")[0]))]["label"]
+            self._write({"e": "drop", "steps": gone + [p for p in self.records if _after(group, p.split("."))]})
+            if self.difference is None:
+                self.difference = {"label": label, "why": "removed"}
+
     def forget_unreached(self) -> None:
         """The script ended: steps of an earlier version that it no longer takes leave the record."""
         with self._lock:

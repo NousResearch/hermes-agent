@@ -38,6 +38,8 @@ and multi-wave campaigns that integrate dozens of worker branches. It does not
 make `delegate_task` durable across restarts; that is the kanban swarm's job. For hundreds of
 steps that must resume after a crash, write a swarm script (`hermes swarm --help`, docs: Swarm Scripts)
 and start it with `terminal(background=true, notify_on_complete=true)` as `hermes swarm run FILE --wait`.
+Read its first lines once with `process_manage(action="log")` and give the user the resume command it prints:
+a gateway restart or `/new` ends the run without a notice.
 
 ## When to Use
 

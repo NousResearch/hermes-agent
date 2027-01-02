@@ -29,6 +29,7 @@ def model(tmp_path, monkeypatch):
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            server.tools = {tool["function"]["name"] for tool in request.get("tools") or []}
             message = server.reply(request["messages"])
             finish = "tool_calls" if message.get("tool_calls") else "stop"
             base = {"id": "x", "created": 1, "model": "fake", "usage": {
@@ -46,7 +47,8 @@ def model(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home
     (get_hermes_home() / "config.yaml").write_text(json.dumps({
         "model": {"provider": "custom", "base_url": f"http://127.0.0.1:{server.server_port}/v1", "default": "fake",
-                  "context_length": 200000}}), encoding="utf-8")
+                  "context_length": 200000},
+        "platform_toolsets": {"cli": ["terminal", "file"], "telegram": ["terminal"]}}), encoding="utf-8")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
     monkeypatch.setattr(runtime, "_hosts", {})
     monkeypatch.setattr(runtime, "_slots", None)
@@ -107,3 +109,44 @@ def test_a_subagent_cannot_start_a_swarm(tmp_path, monkeypatch, capsys):
     script = tmp_path / "s.py"
     script.write_text("pass", encoding="utf-8")
     assert verb.run(type("Args", (), {"file": str(script), "args": [], "wait": False})) == 1
+
+
+@pytest.mark.parametrize("shell, has_file_tools", [
+    ({}, True), ({"HERMES_SESSION_PLATFORM": "local"}, True), ({"HERMES_SESSION_PLATFORM": "telegram"}, False)])
+def test_the_agents_get_the_tools_of_the_surface_that_started_the_swarm(
+        model, tmp_path, monkeypatch, shell, has_file_tools):
+    for name, value in host.process_env(shell).items():
+        monkeypatch.setenv(name, value)
+    model.reply = lambda _messages: {"role": "assistant", "content": "done"}
+    assert runtime.run_agent("look", cwd=tmp_path).ok
+    assert "terminal" in model.tools
+    assert ("read_file" in model.tools) is has_file_tools
+
+
+def test_a_resume_from_a_terminal_keeps_the_tools_of_the_chat_that_started_the_run(tmp_path, monkeypatch):
+    from agent.swarm.runs import create
+    from hermes_cli import _subprocess_compat
+    from hermes_cli.swarm_verbs import _shared
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    run = create(tmp_path / "audit.py", [], str(tmp_path))
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM")
+    started = {}
+
+    def popen(_argv, *, env, **_):
+        started.update(env)
+        run.set_state("done")
+
+    monkeypatch.setattr(_subprocess_compat, "popen_detached", popen)
+    assert _shared.launch(run)
+    assert host.starting_platform(started) == "telegram"
+
+
+def test_waiting_for_a_run_says_how_to_go_on_before_it_starts(tmp_path, monkeypatch, capsys):
+    from hermes_cli.swarm_verbs import run as verb
+    printed = []
+    monkeypatch.setattr(verb, "launch", lambda run, **_: printed.append((run.id, capsys.readouterr().out)))
+    script = tmp_path / "s.py"
+    script.write_text("pass", encoding="utf-8")
+    verb.run(type("Args", (), {"file": str(script), "args": [], "wait": True}))
+    [(run_id, text)] = printed
+    assert f"hermes swarm resume {run_id}" in text

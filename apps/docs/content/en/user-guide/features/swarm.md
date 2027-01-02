@@ -36,9 +36,13 @@ print(report.text)
 hermes swarm run audit.py
 ```
 
-Or ask in a chat: *"Write a swarm script that audits every file in src and run it with
-`hermes swarm run audit.py --wait` in the background."* The agent uses its terminal tool. With `--wait` and a notice
-on exit, the chat gets one message when the run ends.
+Or ask in a chat: *"Write a swarm script that audits every file in src. Run it with
+`hermes swarm run audit.py --wait` in the background with a notice, then read its first lines and tell me the resume
+command."* The agent uses its terminal tool. The chat gets one message when the run ends.
+
+Ask for the resume command at the start, because a background command does not show its output in the chat until it
+ends. If the gateway restarts or you start a new chat with `/new`, the background command ends, and with it the run.
+Hermes sends no message about that. Finished steps are kept, and the resume command goes on from there.
 
 ## Functions
 
@@ -72,8 +76,8 @@ A failed agent does not raise an error and does not stop the others. Check `ok` 
 `run --wait` and `wait` exit with 0 only when the script reached its end. Failed items are listed in the report and do
 not change the exit code.
 
-Closing the chat does not end a run. Ctrl+C during `--wait` in your shell ends only the waiting. `/stop` in the chat
-ends a run that the agent started with `--wait` in the background, because it ends the chat's background processes.
+Closing the CLI or TUI does not end a run. Ctrl+C during `--wait` in your shell ends only the waiting. `/stop` or `/new` in the chat
+ends a run that the agent started with `--wait` in the background, because both end the chat's background processes.
 
 ## Resume
 
@@ -82,13 +86,14 @@ that failed, were cut off, or never started run now.
 
 - **If you changed the script or its input**, the first step that differs runs again, and so does everything after it.
   The report names that step.
+- **If you removed a step** inside a `parallel`, everything after that `parallel` runs again.
 - **If you changed a list** given to `map_items`, the items that are still in it keep their results. Only new or
   changed items run, then everything after the list.
 - **A failed step counts as not finished.** It runs again, and so does everything after it.
 - **A step that was cut off may already have changed files.** The report lists those steps.
 - **Keep the code between steps repeatable.** It runs again on every resume. A prompt that contains the current time
   or a random number is a different prompt each time, so that step and everything after it run again.
-- **Only the prompt and the options are compared.** If an agent read a file that has changed since, its recorded
+- **Only the prompt, the options and the working folder are compared.** If an agent read a file that has changed since, its recorded
   answer is still used. Start a new run to read everything afresh.
 
 ## The pilot
@@ -101,9 +106,14 @@ the whole list anyway. Set the size with `pilot=`; `pilot=0` turns it off.
 
 Your [delegation settings](delegation.md) apply, because every agent in a run is an ordinary subagent:
 
-- `delegation.max_concurrent_children` is the most agents one run has working at a time. Longer lists wait their
-  turn. `limit=` in the script can only lower it. Each run counts its own agents, so two runs at once can use twice
-  the number.
+- `delegation.max_concurrent_children` is the most agents the script itself has working at a time. Longer lists wait
+  their turn. `limit=` in the script can only lower it.
+- That number is not a limit for everything under the run. As for any subagent, it counts per parent: if your settings
+  let the agents delegate, each of them can start that many subagents of its own. Two runs at once also count
+  separately. Keep `delegation.max_spawn_depth` at 1 if agents must not start others.
+- The agents get the tools of the place the run was started from: the `platform_toolsets` of that messaging platform
+  for a chat there, of `cli` for a terminal, the TUI or Desktop. A resume keeps them, wherever you resume. A chat or
+  channel with fewer tools than its platform's setting is not recognized: its run gets the platform's tools.
 - `delegation.subagent_auto_approve` decides about dangerous commands. By default they are denied. Nobody is asked,
   because a run has no chat to ask in.
 - `delegation.model` and `delegation.provider` choose the model, if you set them.

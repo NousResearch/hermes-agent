@@ -40,7 +40,7 @@ def refusal() -> Optional[str]:
 
 def launch(run: Any, *, skip_pilot: bool = False) -> bool:
     """Start the run's own process, which outlives this one; True once it took the run."""
-    from agent.swarm.host import process_env
+    from agent.swarm.host import PLATFORM_ENV, process_env
     from hermes_cli._launchers import runtime_command
     from hermes_cli._subprocess_compat import popen_detached
     from agent.swarm.runs import START_TIMEOUT_S
@@ -48,10 +48,12 @@ def launch(run: Any, *, skip_pilot: bool = False) -> bool:
     run.stop_file.unlink(missing_ok=True)
     run.set_state("starting", **{k: v for k, v in run.state().items() if k == "script_sha"})
     argv = runtime_command(install_root(), ["swarm", "_work", run.id, *(["--skip-pilot"] if skip_pilot else [])])
+    # A resume keeps the tools of the surface that started the run, wherever it is resumed from.
+    env = {**process_env(os.environ), PLATFORM_ENV: run.request["platform"]}
     with open(run.folder / "worker.log", "ab") as log:
         # detached-spawn: ok -- a run must survive the chat or shell that started it; `hermes swarm stop` ends it
         process = popen_detached(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=run.request["cwd"],
-                                 env=process_env(os.environ), close_fds=True)
+                                 env=env, close_fds=True)
     deadline = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < deadline:
         if run.state()["state"] != "starting":
@@ -63,6 +65,12 @@ def launch(run: Any, *, skip_pilot: bool = False) -> bool:
         return True
     run.set_state("crashed")
     return False
+
+
+def announce(run: Any) -> None:
+    """Before a ``--wait``: the id and how to go on, out at once, in case nothing after this line is ever read."""
+    print(t("swarm.started", id=run.id, folder=run.folder))
+    print(t("swarm.if_cut_off", command=f"hermes swarm resume {run.id}"), flush=True)
 
 
 def started(run: Any, *, wait: bool) -> int:

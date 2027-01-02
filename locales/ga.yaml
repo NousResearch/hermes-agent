@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "Tosaíodh {id}. Fillteán: {folder}"
   follow_hint: "Ritheann sé leis féin. Taispeánann `hermes swarm status {id}` an dul chun cinn, agus priontálann `hermes swarm wait {id}` tuairisc ghearr nuair a chríochnaíonn sé."
+  if_cut_off: "Má ghearrtar é, lean ar aghaidh le: {command}"
   not_found: "Níl aon rith saithe darb ainm {id}. Liostaíonn `hermes swarm status` iad."
   none: "Níl aon rith saithe ann fós. Tosaigh ceann le `hermes swarm run FILE`."
   no_script: "Níor aimsíodh an script: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "An chéad difríocht: d'athraigh \"{label}\". Ritheadh é agus gach rud ina dhiaidh arís."
     list: "An chéad difríocht: d'athraigh liosta \"{label}\". Níor ritheadh ach na míreanna nua nó athraithe, ansin gach rud ina dhiaidh."
     new: "An chéad difríocht: tá \"{label}\" nua. Ritheadh gach rud ina dhiaidh arís."
+    removed: "An chéad difríocht: baineadh \"{label}\". Ritheadh gach rud ina dhiaidh arís."
     unfinished: "Níor críochnaíodh \"{label}\" roimhe seo, mar sin ritheadh gach rud ina dhiaidh arís."
   cut_off: "Gearradh iad an uair dheireanach agus ritheadh arís iad ({count}); seans gur athraigh siad rud éigin cheana: {labels}"
   more_failures: "- agus {count} eile"

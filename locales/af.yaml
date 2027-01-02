@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id} het begin. Lêergids: {folder}"
   follow_hint: "Dit loop vanself. `hermes swarm status {id}` wys die vordering, `hermes swarm wait {id}` druk 'n kort verslag wanneer dit klaar is."
+  if_cut_off: "As dit onderbreek word, gaan voort met: {command}"
   not_found: "Geen swermlopie heet {id} nie. `hermes swarm status` lys hulle."
   none: "Nog geen swermlopies nie. Begin een met `hermes swarm run FILE`."
   no_script: "Skrip nie gevind nie: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "Eerste verskil: \"{label}\" het verander. Dit en alles daarna het weer geloop."
     list: "Eerste verskil: die lys van \"{label}\" het verander. Net nuwe of veranderde items het geloop, en toe alles daarna."
     new: "Eerste verskil: \"{label}\" is nuut. Alles daarna het weer geloop."
+    removed: "Eerste verskil: \"{label}\" is verwyder. Alles daarna het weer geloop."
     unfinished: "\"{label}\" was nie voorheen klaar nie, so alles daarna het weer geloop."
   cut_off: "Laas afgesny en weer geloop ({count}); hulle het dalk reeds iets verander: {labels}"
   more_failures: "- en nog {count}"

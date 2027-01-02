@@ -89,12 +89,14 @@ def _root() -> Path:
 
 
 def create(script: Path, args: list[str], cwd: str) -> Run:
+    from agent.swarm.host import starting_platform
     name = re.sub(r"[^\w-]+", "-", script.stem).strip("-")[:30] or "swarm"
     folder = _root() / f"{name}-{secrets.token_hex(3)}"
     folder.mkdir(parents=True, mode=0o700)
     run = Run(folder)
     run.results.mkdir()
-    run._write("run.json", {"script": str(script), "args": args, "cwd": cwd, "created": time.time()})
+    run._write("run.json", {"script": str(script), "args": args, "cwd": cwd, "created": time.time(),
+                            "platform": starting_platform(os.environ)})
     run.set_state("starting")
     return run
 

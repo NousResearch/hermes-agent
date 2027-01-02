@@ -1,7 +1,8 @@
 """Run one agent from code and wait for its answer: :func:`run_agent`.
 
 The agent is an ordinary subagent. It is built, run, checked and cleaned up by ``agent.subagents``, so the user's
-``delegation`` settings (model route, approvals, worktree isolation, how many run at once) apply unchanged.
+``delegation`` settings (model route, approvals, worktree isolation, how many run at once) apply unchanged. As for
+any subagent, the limit on how many run at once counts per parent: agents that delegate have their own.
 """
 
 from __future__ import annotations
@@ -70,7 +71,8 @@ _holding = threading.local()
 
 
 def max_agents() -> int:
-    """How many agents this process runs at once: ``delegation.max_concurrent_children``."""
+    """How many agents this process starts at once: ``delegation.max_concurrent_children``. Subagents that those
+    agents start themselves are counted by their own parent, not here."""
     from agent.subagents.config import _get_max_concurrent_children
     return _get_max_concurrent_children()
 
@@ -118,6 +120,11 @@ def close_hosts() -> None:
             host.close()
 
 
+def working_folder(cwd: str | os.PathLike[str] | None) -> str:
+    """The folder an agent given *cwd* really works in, as of now."""
+    return os.path.realpath(os.path.expanduser(os.fspath(cwd)) if cwd else os.getcwd())
+
+
 def _host(cwd: str) -> Any:
     """The parent for *cwd*. Call with ``_BUILD_LOCK`` held."""
     from agent.swarm.host import build_host, prepare_process
@@ -135,9 +142,9 @@ def run_agent(
     """Run one agent on *prompt* and return when it ends. Safe to call from several threads.
 
     *schema*: a JSON Schema the answer must meet (one correction turn is allowed). *cwd*: the folder it starts in,
-    default this process's. *toolsets*: narrows its tools; it never gets one the CLI chat lacks. An agent that fails
-    is returned with its status, not raised. ``ValueError`` means the call itself is wrong; :class:`HermesPaused`
-    that the user paused Hermes.
+    default this process's. *toolsets*: narrows its tools; it never gets one that the tool settings of the surface
+    this process was started from leave out. An agent that fails is returned with its status, not raised.
+    ``ValueError`` means the call itself is wrong; :class:`HermesPaused` that the user paused Hermes.
     """
     from agent.estop import is_engaged
     from agent.subagents.output_schema import coerce_output_schema
@@ -146,7 +153,7 @@ def run_agent(
     schema, error = coerce_output_schema(schema)
     if error:
         raise ValueError(error)
-    folder = os.path.realpath(os.path.expanduser(os.fspath(cwd)) if cwd else os.getcwd())
+    folder = working_folder(cwd)
     if not os.path.isdir(folder):
         raise ValueError(f"cwd is not a folder: {folder}")
     with agent_slot():

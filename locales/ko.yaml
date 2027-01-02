@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "{id}을(를) 시작했습니다. 폴더: {folder}"
   follow_hint: "스스로 실행됩니다. `hermes swarm status {id}`는 진행 상황을 보여 주고, `hermes swarm wait {id}`는 끝나면 짧은 보고서를 출력합니다."
+  if_cut_off: "중단되면 다음으로 계속하세요: {command}"
   not_found: "{id}(이)라는 스웜 실행이 없습니다. `hermes swarm status`로 목록을 볼 수 있습니다."
   none: "아직 스웜 실행이 없습니다. `hermes swarm run FILE`로 시작하세요."
   no_script: "스크립트를 찾을 수 없습니다: {path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "첫 번째 차이: \"{label}\"이(가) 변경되었습니다. 이 단계와 이후 모든 단계를 다시 실행했습니다."
     list: "첫 번째 차이: \"{label}\"의 목록이 변경되었습니다. 새 항목이나 변경된 항목만 실행한 뒤 이후 모든 단계를 실행했습니다."
     new: "첫 번째 차이: \"{label}\"은(는) 새 단계입니다. 이후 모든 단계를 다시 실행했습니다."
+    removed: "첫 번째 차이: \"{label}\"이(가) 제거되었습니다. 이후 모든 단계를 다시 실행했습니다."
     unfinished: "\"{label}\"이(가) 이전에 완료되지 않아 이후 모든 단계를 다시 실행했습니다."
   cut_off: "지난번에 중단되어 다시 실행한 단계({count}개)입니다. 이미 무언가를 변경했을 수 있습니다: {labels}"
   more_failures: "- 외 {count}개"

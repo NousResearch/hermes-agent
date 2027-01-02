@@ -4201,6 +4201,7 @@ local_models:
 swarm:
   started: "{id} elindult. Mappa: {folder}"
   follow_hint: "Magától fut. A `hermes swarm status {id}` mutatja az állást, a `hermes swarm wait {id}` rövid jelentést ír ki, amikor véget ér."
+  if_cut_off: "Ha félbeszakad, folytatás: {command}"
   not_found: "Nincs {id} nevű rajfuttatás. A `hermes swarm status` felsorolja őket."
   none: "Még nincs rajfuttatás. Indíts egyet: `hermes swarm run FILE`."
   no_script: "A szkript nem található: {path}"
@@ -4232,6 +4233,7 @@ swarm:
     changed: "Első eltérés: „{label}” megváltozott. Ez és minden utána következő újra lefutott."
     list: "Első eltérés: „{label}” listája megváltozott. Csak az új vagy módosult elemek futottak le, majd minden utánuk következő."
     new: "Első eltérés: „{label}” új. Minden utána következő újra lefutott."
+    removed: "Első eltérés: „{label}” törölve lett. Minden utána következő újra lefutott."
     unfinished: "„{label}” korábban nem fejeződött be, ezért minden utána következő újra lefutott."
   cut_off: "Legutóbb félbeszakadt és újra lefutott ({count}); lehet, hogy már módosítottak valamit: {labels}"
   more_failures: "- és még {count}"

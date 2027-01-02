@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent.i18n import t
-from hermes_cli.swarm_verbs._shared import fail, launch, refusal, started, with_run
+from hermes_cli.swarm_verbs._shared import announce, fail, launch, refusal, started, with_run
 
 
 def register(subparsers) -> None:
@@ -28,6 +28,8 @@ def resume(args, run) -> int:
         return fail(t("swarm.already_running", id=run.id))
     if not Path(run.request["script"]).is_file():
         return fail(t("swarm.no_script", path=run.request["script"]))
+    if args.wait:
+        announce(run)
     if not launch(run, skip_pilot=args.skip_pilot):
         return fail(t("swarm.start_failed", log=run.folder / "worker.log"))
     return started(run, wait=args.wait)

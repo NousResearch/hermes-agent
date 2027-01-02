@@ -4184,6 +4184,7 @@ local_models:
 swarm:
   started: "已啟動 {id}。資料夾:{folder}"
   follow_hint: "它會自行執行。`hermes swarm status {id}` 顯示進度,`hermes swarm wait {id}` 在結束時輸出簡短報告。"
+  if_cut_off: "如果執行被中斷,繼續:{command}"
   not_found: "沒有名為 {id} 的叢集執行。`hermes swarm status` 可列出全部。"
   none: "還沒有叢集執行。用 `hermes swarm run FILE` 啟動一個。"
   no_script: "找不到指令碼:{path}"
@@ -4215,6 +4216,7 @@ swarm:
     changed: "第一處差異:「{label}」已變更。該步驟及其後的所有步驟都已重新執行。"
     list: "第一處差異:「{label}」的清單已變更。只執行了新增或變更的項目,然後執行其後的所有步驟。"
     new: "第一處差異:「{label}」是新步驟。其後的所有步驟都已重新執行。"
+    removed: "第一處差異:「{label}」已被移除。其後的所有步驟都已重新執行。"
     unfinished: "「{label}」之前沒有完成,因此其後的所有步驟都已重新執行。"
   cut_off: "上次被中斷並已重新執行({count} 個);它們可能已經變更了某些內容:{labels}"
   more_failures: "- 還有 {count} 個"

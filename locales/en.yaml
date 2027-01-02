@@ -4296,6 +4296,7 @@ local_models:
 swarm:
   started: "Started {id}. Folder: {folder}"
   follow_hint: "It runs on its own. `hermes swarm status {id}` shows progress, `hermes swarm wait {id}` prints a short report when it ends."
+  if_cut_off: "If it is cut off, go on with: {command}"
   not_found: "No swarm run is called {id}. `hermes swarm status` lists them."
   none: "No swarm runs yet. Start one with `hermes swarm run FILE`."
   no_script: "Script not found: {path}"
@@ -4327,6 +4328,7 @@ swarm:
     changed: "First difference: \"{label}\" changed. It and everything after it ran again."
     list: "First difference: the list of \"{label}\" changed. Only its new or changed items ran, then everything after it."
     new: "First difference: \"{label}\" is new. Everything after it ran again."
+    removed: "First difference: \"{label}\" was removed. Everything after it ran again."
     unfinished: "\"{label}\" had not finished before, so everything after it ran again."
   cut_off: "Cut off last time and run again ({count}); they may already have changed something: {labels}"
   more_failures: "- and {count} more"

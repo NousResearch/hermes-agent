@@ -4497,6 +4497,7 @@ local_models:
 swarm:
   started: "{id} démarré. Dossier : {folder}"
   follow_hint: "L'exécution se poursuit seule. `hermes swarm status {id}` affiche la progression, `hermes swarm wait {id}` affiche un court rapport à la fin."
+  if_cut_off: "En cas d'interruption, reprenez avec : {command}"
   not_found: "Aucune exécution d'essaim ne s'appelle {id}. `hermes swarm status` les liste."
   none: "Aucune exécution d'essaim pour l'instant. Lancez-en une avec `hermes swarm run FILE`."
   no_script: "Script introuvable : {path}"
@@ -4528,6 +4529,7 @@ swarm:
     changed: "Première différence : « {label} » a changé. Cette étape et toutes les suivantes ont été relancées."
     list: "Première différence : la liste de « {label} » a changé. Seuls ses éléments nouveaux ou modifiés ont été lancés, puis tout ce qui suit."
     new: "Première différence : « {label} » est nouveau. Tout ce qui suit a été relancé."
+    removed: "Première différence : « {label} » a été supprimé. Tout ce qui suit a été relancé."
     unfinished: "« {label} » n'était pas terminé auparavant, tout ce qui suit a donc été relancé."
   cut_off: "Interrompues la dernière fois et relancées ({count}) ; elles ont peut-être déjà modifié quelque chose : {labels}"
   more_failures: "- et {count} de plus"

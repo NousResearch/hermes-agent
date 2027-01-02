@@ -1,5 +1,6 @@
 """A swarm script's steps: recorded, replayed on resume, and rerun from the first one that differs."""
 
+import os
 import threading
 
 import pytest
@@ -134,3 +135,57 @@ def test_a_stop_ends_the_script_and_records_no_failure(swarm, monkeypatch):
         swarm(body)
     counts = Journal(swarm.folder / "journal.jsonl").counts()
     assert counts["failed"] == 0 and counts["finished"] == 0
+
+
+def _reviews(*branches):
+    """A parallel of branches that each run their steps in a row, and a last step whose own prompt never changes."""
+    def body():
+        script.parallel([lambda steps=steps: [script.agent(step) for step in steps] for steps in branches])
+        script.agent("count")
+    return body
+
+
+@pytest.mark.parametrize("edited, asked_again, difference", [
+    ([["ui", "a11y"], ["api"]], ["count"], ("text", "removed")),
+    ([["ui", "text"], ["api"]], ["count", "text"], ("text", "changed")),  # it moved up to the removed one's place
+    ([["ui", "a11y", "text"], []], ["count"], ("api", "removed")),
+    ([["ui", "a11y", "text"]], ["count"], ("parallel", "list")),
+    ([["api"]], ["api", "count"], ("parallel", "list")),
+    ([["ui", "a11y", "text"], ["api"]], [], None),
+], ids=["last-step", "middle-step", "every-step-of-a-branch", "last-branch", "first-branch", "unchanged"])
+def test_a_shorter_parallel_reruns_what_was_built_on_it(swarm, edited, asked_again, difference):
+    swarm(_reviews(["ui", "a11y", "text"], ["api"]))
+    asked, journal = swarm(_reviews(*edited))
+    assert asked == asked_again
+    assert journal.difference == (difference and dict(zip(("label", "why"), difference)))
+    assert swarm(_reviews(*edited))[0] == []
+
+
+def test_a_shorter_nested_branch_reruns_the_steps_after_every_level(swarm):
+    def body(inner):
+        def outer():
+            script.parallel([lambda: [script.agent(step) for step in inner]])
+            script.agent("after the inner one")
+        return lambda: (script.parallel([outer, lambda: script.agent("sibling")]), script.agent("last"))
+
+    swarm(body(["a", "b"]))
+    assert swarm(body(["a"]))[0] == ["after the inner one", "last"]
+
+
+def test_a_step_belongs_to_the_folder_it_really_works_in(swarm, monkeypatch):
+    for name in ("one", "two"):
+        (swarm.folder / name).mkdir()
+
+    def body(folder):
+        def run():
+            monkeypatch.chdir(swarm.folder / folder)
+            script.agent("here")
+            script.agent("dot", cwd=".")
+            script.map_items("item {item}", ["x"])
+        return run
+
+    swarm(body("one"))
+    assert swarm(body("one"))[0] == []
+    assert swarm(body("two"))[0] == ["dot", "here", "item x"]
+    os.symlink(swarm.folder / "two", swarm.folder / "link")
+    assert swarm(body("link"))[0] == []  # the same folder under another name

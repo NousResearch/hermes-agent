@@ -7,7 +7,9 @@ tick: unchanged → agent run suppressed (silent ``no_change`` run); changed/fir
 CHANGE DETECTED" block (unified diff + new output) is injected into the prompt; source
 failure → an ERROR, never a change, and the stored hash is left untouched. State:
 ``job["monitor_state"]`` in jobs.json (hash + last_changed_at) and
-``OUTPUT_DIR/<job_id>/monitor_last_output.txt`` (for the diff).
+``OUTPUT_DIR/<job_id>/monitor_last_output.txt`` (for the diff). A change whose run failed before it did
+anything is held (``monitor_state["held"]`` = failed tries, text in ``monitor_held_change.txt``) and
+handed to the next run, whatever the source says by then.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ MAX_URL_BYTES = 262_144  # 256 KiB
 MAX_URL_REDIRECTS = 5
 
 _SNAPSHOT_FILENAME = "monitor_last_output.txt"
+_HELD_FILENAME = "monitor_held_change.txt"
 
 
 @dataclass
@@ -91,10 +94,10 @@ def _change_block(diff: Optional[str], output: str) -> str:
     return f"{block(diff, output)}\n\n[cut from {len(whole):,} chars; {rest}]"
 
 
-def _snapshot_path(job_id: str):
+def _snapshot_path(job_id: str, filename: str = _SNAPSHOT_FILENAME):
     from cron.jobs import _job_output_dir
 
-    return _job_output_dir(job_id) / _SNAPSHOT_FILENAME
+    return _job_output_dir(job_id) / filename
 
 
 def _read_last_output(job_id: str) -> str:
@@ -189,7 +192,7 @@ def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
     time is the state boundary, so a failed agent run doesn't re-alert on the same content forever.
-    On failure nothing is persisted.
+    On failure nothing is persisted. A held change (``hold_change``) comes first in the block.
     """
     job_id = str(job.get("id") or "")
     ok, output = _run_monitor_source(job)
@@ -199,19 +202,60 @@ def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     new_hash = hash_monitor_output(output)
     raw_state = job.get("monitor_state")
     last_hash = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
-
-    if last_hash is not None and new_hash == last_hash:
-        return MonitorOutcome(ok=True, changed=False)
+    held = _held_tries(raw_state)
+    blocks = [block] if held and (block := _read_held_change(job_id)) else []
 
     first_run = last_hash is None
-    diff = None if first_run else build_monitor_diff(_read_last_output(job_id), output)
-    context_block = _change_block(diff, output)
+    if new_hash != last_hash:
+        diff = None if first_run else build_monitor_diff(_read_last_output(job_id), output)
+        blocks.append(_change_block(diff, output))
+    if not blocks:
+        return MonitorOutcome(ok=True, changed=False)
 
+    context_block = "\n\n".join(blocks)
+    staged = {"hash": new_hash, "output": output, "baseline": last_hash, "held": held}
     if not commit:  # a pure observation: the owner commits it when it accepts the run
-        return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block,
-                              staged={"hash": new_hash, "output": output, "baseline": last_hash})
+        return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block, staged=staged)
     _persist_monitor_state(job_id, new_hash, output)
+    note_run_change(job, staged, context_block)
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
+
+
+def _held_tries(state: object) -> int:
+    return int(state.get("held") or 0) if isinstance(state, dict) else 0
+
+
+def _read_held_change(job_id: str) -> str:
+    try:
+        return _snapshot_path(job_id, _HELD_FILENAME).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        logger.warning("Monitor: failed to read the held change for %r: %s", job_id, exc)
+        return ""
+
+
+def note_run_change(job: dict, staged: dict, context_block: str) -> None:
+    """Keep the change this run took on the running owner's job dict, for ``hold_change``."""
+    job["_monitor_change"] = {"hash": staged["hash"], "held": int(staged.get("held") or 0), "block": context_block}
+
+
+def hold_change(job: dict, max_tries: int) -> bool:
+    """This run failed before it did anything: hand the change it took to the next run, which shows it
+    instead of trusting the source to still differ. False once *max_tries* runs in a row lost it, or when
+    a newer run already published another state; the change then ends with this run's failure notice."""
+    from cron.jobs import _ensure_cron_dir, _jobs_lock, get_job, update_job
+
+    change, job_id = job.pop("_monitor_change", None), str(job.get("id") or "")
+    if not change or change["held"] >= max_tries:
+        return False
+    with _jobs_lock():
+        state = (get_job(job_id) or {}).get("monitor_state")
+        if not isinstance(state, dict) or state.get("last_output_hash") != change["hash"] or _held_tries(state):
+            return False
+        path = _snapshot_path(job_id, _HELD_FILENAME)
+        _ensure_cron_dir(path.parent)
+        path.write_text(change["block"], encoding="utf-8")
+        update_job(job_id, {"monitor_state": {**state, "held": change["held"] + 1}})
+    return True
 
 
 def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[str] = None) -> bool:
@@ -245,7 +289,8 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
             owner = claim.get("by") if isinstance(claim, dict) else None
             raw_state = job.get("monitor_state")
             current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
-            if (claim_by is None or owner == claim_by) and current == staged["baseline"]:
+            if ((claim_by is None or owner == claim_by) and current == staged["baseline"]
+                    and _held_tries(raw_state) == int(staged.get("held") or 0)):
                 published = True
                 if temp is not None:
                     try:

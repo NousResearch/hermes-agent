@@ -681,12 +681,16 @@ that tool's effects.
 Jobs with a pre-run `script` are never re-run this way: the script already ran
 before the failure and may have consumed its trigger (for example deleted a
 readiness file), so a re-run could see `wakeAgent: false` and report a silent
-success that did none of the work. The same goes for monitor jobs
-(`monitor_script` / `monitor_url`), which record the changed output before the
-agent runs, so a re-run would see "no change" and stay silent, and for manual
-run-nows (`cronjob run`, dashboard Run), whose one-off prompt is used up by the
-failed run and whose pending scheduled slot must stay in place. Their failure
-alerts as usual.
+success that did none of the work. The same goes for manual run-nows
+(`cronjob run`, dashboard Run), whose one-off prompt is used up by the failed
+run and whose pending scheduled slot must stay in place. Their failure alerts as
+usual.
+
+A monitor job (`monitor_script` / `monitor_url`) that fails this way keeps the
+change it detected and hands it to its next run, even when the source no longer
+shows a difference by then. That also holds when the job's own schedule comes
+before the re-run, and after a failed run-now. After three failed re-runs (two
+for a locked session store) the change is dropped and the failure alerts.
 
 A one-time job gets the same 5, 15 and 30 minute re-runs when the provider was
 down, but only if it may run late (`--catch-up on`), and only for that cause.

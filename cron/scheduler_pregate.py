@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from cron.executions import FIRER_FINISHED_STATES, get_execution
 from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
-from cron.monitor import commit_staged_monitor_state, job_has_monitor
+from cron.monitor import commit_staged_monitor_state, job_has_monitor, note_run_change
 from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
 from hermes_constants import get_hermes_home
@@ -78,6 +78,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
             s.note_cron_skipped(job)
             return (True, "", s.SILENT_MARKER, None), None, None
+        note_run_change(job, to_commit, monitor_context or "")
     prerun_script = None
     if prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])

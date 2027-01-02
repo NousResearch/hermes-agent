@@ -88,3 +88,37 @@ export function assertNotPassiveSpawn(passive: boolean, poolKey: string): void {
     throw new Error(`Passive read: no warm backend for "${poolKey}"`)
   }
 }
+
+interface WarmPoolEntry {
+  connectionPromise: null | Promise<unknown>
+}
+
+/**
+ * The descriptor a passive read of one agent on a saved machine may use, or the refusal above.
+ *
+ * The pool is keyed by machine AND agent (`conn:studio::research`), so a machine that is up and
+ * warm for `default` would refuse a passive read of every other agent. A URL or Cloud machine is
+ * one gateway that serves all its agents, scoped per request by `?profile=` (`sharedRemote`): any
+ * warm connection of that machine answers for the agent asked. Nothing is dialed: a machine with
+ * nothing warm is still refused. An SSH connection owns one tunnel per agent and is not shared here.
+ */
+export async function passiveSiblingOrRefuse<T extends { sharedRemote?: boolean }>(
+  pool: ReadonlyMap<string, WarmPoolEntry>,
+  machinePrefix: string,
+  profile: string,
+  poolKey: string
+): Promise<T & { profile: string }> {
+  for (const [key, entry] of pool) {
+    if (!key.startsWith(machinePrefix) || !entry.connectionPromise) {
+      continue
+    }
+
+    const warm = (await entry.connectionPromise.catch(() => null)) as null | T
+
+    if (warm?.sharedRemote) {
+      return { ...warm, profile }
+    }
+  }
+
+  return assertNotPassiveSpawn(true, poolKey) as never
+}

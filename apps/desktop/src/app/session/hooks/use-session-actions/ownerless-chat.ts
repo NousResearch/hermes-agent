@@ -185,12 +185,13 @@ const WITHOUT_STARTING_IT = { passive: true }
  * machine's, not the roster's: an SSH or Cloud machine the roster never listed shows one `default` there.
  */
 async function askMachine(storedSessionId: string, connectionId: string): Promise<StoredSessionProbe> {
-  const pinned = sshRemoteProfile(connectionId)
   let agents: string[]
 
   try {
-    agents = pinned
-      ? [pinned]
+    // A managed SSH connection pinned to one agent answers as `default`, the name the app lists it
+    // under and dials it by: Electron sends the pinned name on the wire.
+    agents = sshRemoteProfile(connectionId)
+      ? ['default']
       : (await getProfiles({ connectionId }, WITHOUT_STARTING_IT)).profiles.map(profile => profile.name)
   } catch {
     return UNANSWERED

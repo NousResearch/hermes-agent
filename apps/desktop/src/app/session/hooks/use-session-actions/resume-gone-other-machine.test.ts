@@ -187,6 +187,29 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
     )
   })
 
+  it('asks a managed SSH machine pinned to one agent as `default`, the name its connection is kept under', async () => {
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device' },
+        { id: 'studio', kind: 'ssh', label: 'Studio', remoteProfile: 'research' }
+      ]
+    } as never)
+    mockGetSession.mockImplementation(async (id, scope) => {
+      // Electron has the pinned machine's connection under `default` and refuses any other name.
+      if (askedMachine(scope) === 'studio' && (scope as { profile: string }).profile === 'default') {
+        return { id } as SessionInfo
+      }
+
+      throw askedMachine(scope) === 'studio' ? new Error('Passive read: no warm backend') : NOT_HERE
+    })
+
+    expect(await probeStoredSession('studio-chat')).toMatchObject({
+      session: { connection_id: 'studio', profile: 'default' },
+      status: 'found'
+    })
+    expect(mockGetProfiles).not.toHaveBeenCalled()
+  })
+
   it('does not ask a machine saved for agent tools only, which has no chats', async () => {
     $connectionsRegistry.set({
       connections: [

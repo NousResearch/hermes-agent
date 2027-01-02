@@ -301,6 +301,12 @@ def client_login(client: Any) -> Any:
         return None
 
 
+def routed_client_login(client: Any) -> Any:
+    """``client_login(client)``, falling back to ``client.api_key`` if the remembered pool row is gone."""
+    login = client_login(client)
+    return getattr(client, "api_key", None) if login is None else login
+
+
 def _expiry_skew_ms(provider: str) -> int:
     try:
         from providers import get_provider_profile

@@ -27,8 +27,8 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "ended", "event", "expired", "identity", "include",
-                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only", "typed_number")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "covered", "data", "ended", "event", "expired", "grant",
+                 "identity", "include", "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only", "typed_number")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -68,6 +68,11 @@ class _ApprovalEntry:
         self.cancelled: str | None = None
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
+        # What a session/always answer saves: (grant scope, approval keys). Set by the waiter; None when
+        # no other prompt's answer may decide this one (``coalesce=False``).
+        self.grant: tuple[object, frozenset] | None = None
+        # Released by another prompt's session/always answer, not by its own ``once``.
+        self.covered = False
 
 
 def live_entries(queue: list) -> list:
@@ -153,6 +158,31 @@ def _hook_choice(resolved: bool, choice: str | None, extra: dict) -> str:
     return (choice or "timeout") if resolved else "timeout"
 
 
+def release_covered_waiters(session_key: str, saved_keys: list[str]) -> None:
+    """Release the prompts still waiting that the session/always grant just saved for *saved_keys*
+    covers: the same check, run now, would pass, but they would stay on screen and time out as a refusal.
+    Runs on the answered request's own thread, after the save, because an answer can still be refused
+    (a connector account that changed). Covered means the same grant scope (a routed child's profile
+    keeps its own), no key the grant lacks, the session choice offered, and the same people answering."""
+    from approval import gate as _approval
+    from approval.notify_lease import current
+    scope, owner, authority = _approval._session_grant_key(session_key), current(session_key), _ctx.exec_prompt_authority()
+    with _approval._lock:
+        queue = _approval._gateway_queues.get(session_key, [])
+        covered = [e for e in queue
+                   if e.owner is owner and e.data.get("allow_session") is True
+                   and e.grant and e.grant[0] == scope and e.grant[1] and e.grant[1] <= set(saved_keys)
+                   and _same_answerers(authority, e.authority)]
+        for e in covered:
+            queue.remove(e)
+            e.result, e.covered = "once", True  # for its own run: the answered request saved the grant
+            e.event.set()
+        if not queue:
+            _approval._gateway_queues.pop(session_key, None)
+    if covered:
+        logger.info("Session grant settled %d waiting approval(s) it covers (session=%s)", len(covered), session_key)
+
+
 def _await_coalesced_leader(session_key: str, leader, payload: dict):
     """Wait on an already-pending identical approval instead of re-prompting.
     Adopts the leader's decision: ``session``/``always`` → approval (same dict
@@ -160,8 +190,10 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     idempotent across leader and followers); ``deny`` → denial carrying the
     leader's reason; leader timeout / our own deadline → unresolved. ``once``
     returns ``None``: single-use consent covers only the leader's execution,
-    so the caller must issue a fresh prompt. Hooks fire with ``coalesced=True``
+    so the caller must issue a fresh prompt, unless another prompt's saved grant released the
+    leader and holds in this follower's profile too. Hooks fire with ``coalesced=True``
     so observers see the follower's lifecycle without a duplicate prompt."""
+    from approval import gate as _approval
     _ctx._fire_approval_hook("pre_approval_request", **payload, coalesced=True)
     # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first.
     state = _poll_event(leader.event, session_key, timeout_s=leader.data.get("timeout_s"),
@@ -178,7 +210,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     else:
         choice = leader.result
         resolved = choice is not None
-    if choice == "once":
+    if choice == "once" and not (leader.covered and leader.grant[0] == _approval._session_grant_key(session_key)):
         # The post hook fires for the fresh prompt's own lifecycle, not here.
         return None
     extra = {"cancelled": cancelled} if cancelled else {}
@@ -186,7 +218,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None, coalesce: bool = True,
+                            identity: str | None = None, coalesce: bool = True, grant_keys: list[str] | None = None,
                             ended: Callable[[], bool] | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
@@ -204,6 +236,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
     card could not fully name) is consent for this one call, so neither a parallel call nor any
     answer to another prompt may decide it.
+
+    *grant_keys* are the approval keys the caller saves on session/always, when they are not the
+    card's ``pattern_keys``: they decide which other prompt's saved answer also releases this one.
 
     *ended* turns true when whoever asked stopped waiting: the prompt then takes no answer and expires, so
     a later bare ``/approve`` answers a live request; already true, nothing is asked. Pass it only with ``coalesce=False``: a follower's own
@@ -233,6 +268,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if not coalesce:
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
+    else:
+        entry.grant = (_approval._session_grant_key(session_key), frozenset(keys if grant_keys is None else grant_keys))
     entry.owner, entry.ended = owner, ended
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.

@@ -298,7 +298,7 @@ progress is still killed.
 
 | Command | Description |
 |---------|-------------|
-| `/new` or `/reset` | Start a fresh conversation |
+| `/new` or `/reset` | Start a fresh conversation. `/new <title>` names it; text on the lines below the title is sent as the first message of the new session |
 | `/model [provider:model]` | Show or change the model (supports `provider:model` syntax) |
 | `/personality [name]` | Set a personality (`none` to reset) |
 | `/retry` | Retry the last message |
@@ -311,7 +311,7 @@ progress is still killed.
 | `/sethome` | Set this chat as the home channel |
 | `/compress` | Manually compress conversation context |
 | `/title [name]` | Set or show the session title |
-| `/resume [name]` | Resume a previously named session |
+| `/resume [name]` | Resume a previously named session; text on the lines below the name is sent as the next message in that session |
 | `/resume [all] [full] [search <query>]` | List previous sessions; `/resume <number, name or id>` resumes one; `search <query>` filters by title or id |
 | `/usage` | Show token usage for this session (`/usage reset [--force]` redeems a banked Codex limit reset) |
 | `/insights [days]` | Show usage insights and analytics |

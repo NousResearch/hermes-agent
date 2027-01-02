@@ -42,7 +42,8 @@ async def _press_telegram_card(request_id):
     from plugins.platforms.telegram.adapter import TelegramAdapter
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t"))
     adapter._bot, adapter._app = AsyncMock(), MagicMock()
-    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=42))
+    adapter._bot.send_message = AsyncMock(side_effect=lambda **kw: SimpleNamespace(
+        message_id=42, reply_markup=kw["reply_markup"]))
     await adapter.send_exec_approval(chat_id="1", command="rm -rf build", session_key=SESSION, request_id=request_id)
     query = AsyncMock()
     query.data = f"ea:once:{next(iter(adapter._approval_state))}"
@@ -164,3 +165,36 @@ async def test_matrix_settled_card_reports_expiry(newer_request_pending):
 
     assert send.await_args_list[-1].args[:2] == ("!room:x", t("platform.matrix.approval.expired"))
     assert "$card" not in adapter._approval_prompts_by_event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["once", "deny"])
+async def test_telegram_tap_before_send_receipt_answers_only_its_request(newer_request_pending, monkeypatch, choice):
+    from plugins.platforms.telegram import adapter as telegram
+    from tests.gateway.test_telegram_approval_buttons import _make_adapter
+
+    adapter = _make_adapter()
+    monkeypatch.setattr(telegram, "InlineKeyboardButton", lambda label, callback_data: callback_data)
+    monkeypatch.setattr(telegram, "InlineKeyboardMarkup", lambda rows: SimpleNamespace(inline_keyboard=rows))
+    first = _ApprovalEntry({"command": "another request"})
+    approval._gateway_queues[SESSION].insert(0, first)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "1")
+
+    async def send(**kwargs):
+        # Telegram displayed the card, but sendMessage has not returned to the adapter.
+        data = next(button for row in kwargs["reply_markup"].inline_keyboard for button in row
+                    if button.startswith(f"ea:{choice}:"))
+        query = AsyncMock(data=data)
+        query.message = MagicMock(chat_id=1, message_id=42, text_html=kwargs["text"])
+        for actor in (2, 1):
+            query.from_user = SimpleNamespace(id=actor, first_name="Alice")
+            await adapter._handle_callback_query(SimpleNamespace(callback_query=query), MagicMock())
+            assert newer_request_pending.event.is_set() is (actor == 1)
+        return SimpleNamespace(message_id=42, chat_id=1, reply_markup=kwargs["reply_markup"])
+
+    adapter._bot.send_message.side_effect = send
+    result = await adapter.send_exec_approval(chat_id="1", command="rm -rf build", session_key=SESSION, request_id="req-new")
+    assert result.success and newer_request_pending.result == choice
+    assert not first.event.is_set()
+    assert not (adapter._approval_state or adapter._approval_request_ids or adapter._approval_kinds)
+    assert not newer_request_pending.observers  # a late ACK must not put an answered card back in service

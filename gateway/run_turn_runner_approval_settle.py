@@ -33,7 +33,7 @@ _CARD_EDIT_RETRY_DELAYS_S = (5.0, 30.0)  # a busy chat's flood limit outlasts on
 
 
 def watch_card(adapter, prompt: ExecApprovalPrompt, chat_id: str, message_id: Optional[str],
-               live: Callable[[], bool]) -> None:
+               live: Callable[[], bool], *, on_retire: Optional[Callable[[], None]] = None) -> None:
     """Retire a delivered button card once its request ends without a tap. ``live`` is false once a tap has the
     card: that tap draws the outcome. Runs on the adapter's loop. A timeout is left to
     ``register_timeout_notice``, which names the window that passed."""
@@ -56,6 +56,8 @@ def watch_card(adapter, prompt: ExecApprovalPrompt, chat_id: str, message_id: Op
             else:
                 return  # the buttons are still there: a later tap draws the outcome
         WATCHED_REQUESTS.pop(request_id, None)
+        if on_retire is not None:
+            on_retire()
 
     def settled(reason: str) -> None:
         safe_schedule_threadsafe(with_approval_kind(prompt.kind, retire(reason)), loop, logger=logger)
@@ -66,7 +68,7 @@ def watch_card(adapter, prompt: ExecApprovalPrompt, chat_id: str, message_id: Op
 
 
 def register_timeout_notice(
-    runner, approval_data: dict, *, command: str, card_message_id: Optional[str]) -> None:
+    runner, approval_data: dict, *, command: str, card_message_id: Optional[str], card_future=None) -> None:
     """Arm a settle hook that posts the timed-out notice for ``approval_data['request_id']``.
 
     ``runner`` is the ``TurnRunner`` (for ``_ctx`` and ``_schedule``); ``card_message_id`` is the
@@ -100,9 +102,18 @@ def register_timeout_notice(
         if callable(still_current) and not still_current():
             return
         early = time.monotonic() - armed < full_wait_s
+        message_id = card_message_id
+        if card_future is not None:
+            # A late ACK lets us close the actual card. Never block settlement or resend the prompt.
+            try:
+                receipt = card_future.result(timeout=0)
+                if getattr(receipt, "success", False):
+                    message_id = getattr(receipt, "message_id", None)
+            except Exception:
+                logger.debug("Approval receipt unavailable at expiry", exc_info=True)
         runner._schedule(
             with_approval_kind(kind, _post_timeout_notice(
-                runner._ctx, command, card_message_id, timeout_s, flagged, early=early)),
+                runner._ctx, command, message_id, timeout_s, flagged, early=early)),
             "Approval timeout notice scheduling error")
 
     register_gateway_settle(session_key, request_id, settle)

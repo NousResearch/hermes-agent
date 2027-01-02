@@ -177,11 +177,12 @@ class ExecApprovalPrompt:
     def choices(self) -> list[str]:
         return [choice for _, choice, _ in self.actions]
 
-    def watch(self, adapter: Any, chat_id: str, message_id: Optional[str], live: Callable[[], bool]) -> None:
+    def watch(self, adapter: Any, chat_id: str, message_id: Optional[str], live: Callable[[], bool], *,
+              on_retire: Optional[Callable[[], None]] = None) -> None:
         """After delivery, on the adapter's loop: retire this card once its request ends without a tap."""
         from gateway.run_turn_runner_approval_settle import watch_card  # health: allow PLC0415 -- it imports this module
 
-        watch_card(adapter, self, chat_id, message_id, live)
+        watch_card(adapter, self, chat_id, message_id, live, on_retire=on_retire)
 
 
 # request_id -> the pending approval behind a live card (``ExecApprovalPrompt.watch``).

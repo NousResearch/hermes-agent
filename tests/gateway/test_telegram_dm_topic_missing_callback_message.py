@@ -27,12 +27,13 @@ def adapter(monkeypatch):
     a = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
     ids = iter(range(500, 600))
 
-    def card(chat_id, message_id, text="Prompt"):
-        return SimpleNamespace(chat_id=chat_id, message_id=message_id, message_thread_id=486133, text=text,
+    def card(chat_id, message_id, text="Prompt", reply_markup=None):
+        return SimpleNamespace(chat_id=chat_id, message_id=message_id, message_thread_id=486133, text=text, reply_markup=reply_markup,
                                text_html=text, chat=SimpleNamespace(id=chat_id, type="private" if chat_id > 0 else "supergroup"))
 
     a._bot = AsyncMock()
-    a._bot.send_message = AsyncMock(side_effect=lambda **kw: card(int(kw["chat_id"]), next(ids), kw.get("text", "")))
+    a._bot.send_message = AsyncMock(side_effect=lambda **kw: card(
+        int(kw["chat_id"]), next(ids), kw.get("text", ""), kw.get("reply_markup")))
     a._bot.edit_message_text = AsyncMock(side_effect=lambda **kw: card(int(kw["chat_id"]), int(kw["message_id"])))
     a._bot.edit_message_reply_markup = AsyncMock(side_effect=lambda **kw: card(int(kw["chat_id"]), int(kw["message_id"])))
     a._app = MagicMock()

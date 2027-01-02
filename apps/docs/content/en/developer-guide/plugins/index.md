@@ -2978,7 +2978,7 @@ def register(ctx):
     ctx.register_command("acme-watch", handler=start_watch, description="Watch Acme events")
 ```
 
-- `ctx.on_unload(callback)` registers a no-argument callable that runs when the plugin is unloaded or reloaded. Callbacks run in reverse order of registration, interleaved with the teardown of the plugin's other registrations; an exception is logged and does not stop the rest of the teardown.
+- `ctx.on_unload(callback)` registers a no-argument callable that runs when the plugin is unloaded, reloaded, or the gateway shuts down. Callbacks run in reverse order of registration, interleaved with the teardown of the plugin's other registrations; an exception is logged and does not stop the rest of the teardown.
 - `ctx.spawn_task(coro, *, name=None)` starts `coro` as an asyncio task that Hermes cancels on unload or forced reload, and returns the task. It needs a running event loop (for example a gateway hook or an async slash-command handler); called without one it raises `RuntimeError`.
 
 ### Add an `@` context reference

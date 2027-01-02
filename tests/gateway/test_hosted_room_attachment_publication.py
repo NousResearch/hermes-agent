@@ -10,6 +10,7 @@ from gateway.hosted_room_attachments import (
     HostedRoomAttachmentStore,
     UNCOMMITTED_TTL_SECONDS,
 )
+from persistence import CorruptStoreError
 from persistence.gateway.hosted_rooms import EventCursorConflictError
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -218,6 +219,22 @@ def test_receipt_rollback_releases_only_files_absent_from_durable_manifest(tmp_p
     assert _read(store, manifest) == b"exact output"
     with pytest.raises(AttachmentNotFoundError):
         _read(store, extended[1:])
+
+
+@pytest.mark.parametrize("payload", ['{"attachments": [', '[]', '{"attachments": null}'])
+def test_receipt_rollback_preserves_a_commitment_when_ownership_is_unreadable(tmp_path, payload):
+    db, store, manifest, args = _staged(tmp_path)
+    hosted_rooms.append_event(db, **args)
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        stored_payload = conn.execute("SELECT payload_json FROM hosted_room_events").fetchone()[0]
+        conn.execute("UPDATE hosted_room_events SET payload_json = ?", (payload,))
+
+    with pytest.raises(CorruptStoreError, match="attachment ownership"):
+        _abort(store, manifest)
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("UPDATE hosted_room_events SET payload_json = ?", (stored_payload,))
+    assert _read(store, manifest) == b"exact output"
 
 
 @pytest.mark.parametrize("viewer", [False, True])

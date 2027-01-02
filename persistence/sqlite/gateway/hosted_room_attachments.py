@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from hermes_dir_acl import make_user_dir
-from persistence import JsonValue, PermanentStoreError
+from persistence import CorruptStoreError, JsonValue, PermanentStoreError
 from persistence.gateway.hosted_rooms import (
     AttachmentConflictError,
     AttachmentData,
@@ -813,14 +813,21 @@ class SQLiteHostedRoomAttachmentRepository:
             ids = attachment_ids
             owner = _owner_event(conn, room_id, event_id)
             if owner is not None:
-                published_ids = {
-                    item.get("attachment_id")
-                    for item in json.loads(owner["payload_json"]).get("attachments", [])
-                    if isinstance(item, Mapping)
-                }
-                ids = [
-                    value for value in ids if value not in published_ids
-                ]
+                # A corrupt event may already own these files. Leave the commitments in place
+                # until their ownership can be verified rather than letting the upload TTL prune them.
+                error = "Cannot verify attachment ownership from a malformed room event"
+                try:
+                    payload = json.loads(owner["payload_json"])
+                except (ValueError, TypeError, RecursionError) as exc:
+                    raise CorruptStoreError(error) from exc
+                published = payload.get("attachments", []) if isinstance(payload, Mapping) else None
+                if not isinstance(published, list) or any(
+                    not isinstance(item, Mapping) or not isinstance(item.get("attachment_id"), str)
+                    for item in published
+                ):
+                    raise CorruptStoreError(error)
+                published_ids = {item["attachment_id"] for item in published}
+                ids = [value for value in ids if value not in published_ids]
             if not ids:
                 return 0
             placeholders = ",".join("?" for _ in ids)

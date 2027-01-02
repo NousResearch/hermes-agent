@@ -18,6 +18,7 @@ Also hosts what ``tools.code_kernel_remote`` shares: owner resolution, registry,
 from __future__ import annotations
 
 import atexit
+import contextlib
 import glob
 import json
 import logging
@@ -873,6 +874,25 @@ def _stderr_reader(kernel: SessionKernel) -> None:
     kernel.stderr_ended.set()
 
 
+def _bind_private_unix_socket(kernel: SessionKernel, sock_dir: str) -> socket.socket:
+    """Bind a fresh 0600 AF_UNIX socket in ``sock_dir``; OSError, and no file left, if it cannot be private."""
+    sock_path = os.path.join(sock_dir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
+    server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server_sock.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        mode = stat.S_IMODE(os.lstat(sock_path).st_mode)
+        if mode & 0o077:  # a shared mount can also accept the chmod and ignore it
+            raise PermissionError(f"socket mode stays {mode:o}")
+    except OSError:
+        server_sock.close()
+        with contextlib.suppress(OSError):
+            os.unlink(sock_path)
+        raise
+    kernel.sock_path = sock_path
+    return server_sock
+
+
 def _bind_rpc_socket(kernel: SessionKernel) -> str:
     """Bind the tool-RPC listener: loopback TCP on Windows, 0600 UDS elsewhere."""
     if _IS_WINDOWS:
@@ -884,10 +904,17 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
     else:
         from hermes_constants import socket_safe_tmpdir
         sock_tmpdir = socket_safe_tmpdir()
-        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
-        server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server_sock.bind(kernel.sock_path)
-        os.chmod(kernel.sock_path, 0o600)
+        try:
+            server_sock = _bind_private_unix_socket(kernel, sock_tmpdir)
+        except OSError as exc:
+            # A host folder shared into a container (Docker Desktop, virtiofs) can refuse bind() or
+            # chmod() on a socket; the OS default root is the container's own filesystem.
+            fallback = "/tmp"  # no-tmp: ok — AF_UNIX listener fallback, as in socket_safe_tmpdir
+            if os.path.realpath(sock_tmpdir) == os.path.realpath(fallback) or not os.path.isdir(fallback):
+                raise
+            logger.warning("execute_code RPC socket cannot live in %s (%s); using %s", sock_tmpdir, exc, fallback)
+            server_sock = _bind_private_unix_socket(kernel, fallback)
+        rpc_endpoint = kernel.sock_path
     server_sock.listen(1)
     kernel.server_sock = server_sock
     return rpc_endpoint

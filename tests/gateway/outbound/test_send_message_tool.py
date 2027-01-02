@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from types import ModuleType, SimpleNamespace
@@ -186,7 +187,7 @@ def _install_telegram_mock(monkeypatch, bot):
     # MessageEntity needed by #27865 mention-detection path; tests don't
     # inspect it but the import must succeed.
     _MessageEntity = lambda **_kw: SimpleNamespace(**_kw)
-    telegram_mod = SimpleNamespace(Bot=lambda token: bot, MessageEntity=_MessageEntity, constants=constants_mod)
+    telegram_mod = SimpleNamespace(Bot=lambda token, **_kw: bot, MessageEntity=_MessageEntity, constants=constants_mod)
     monkeypatch.setitem(sys.modules, "telegram", telegram_mod)
     monkeypatch.setitem(sys.modules, "telegram.constants", constants_mod)
 
@@ -1563,3 +1564,75 @@ def test_not_configured_error_names_default_root_gateway_and_secret_sources(tmp_
     assert str(os.getpid()) in err and str(profile) in err
     assert "bitwarden" in err
     assert "SECRET-VALUE" not in err
+
+
+class TestTelegramSilentAndChunkModes:
+    """``silent`` / ``chunk_indicators`` kwargs on the standalone Telegram sender."""
+
+    def test_silent_adds_disable_notification(self, monkeypatch):
+        bot = MagicMock()
+        bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+        _install_telegram_mock(monkeypatch, bot)
+
+        result = asyncio.run(_send_telegram("token", "12345", "Hello", silent=True))
+
+        assert result["success"] is True
+        assert bot.send_message.await_args.kwargs.get("disable_notification") is True
+
+    def test_not_silent_by_default(self, monkeypatch):
+        # Upstream default notifications mode is "important" (silent); pin "all"
+        # so this asserts the silent kwarg itself, not the notifications mode.
+        monkeypatch.setenv("HERMES_TELEGRAM_NOTIFICATIONS", "all")
+        bot = MagicMock()
+        bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+        _install_telegram_mock(monkeypatch, bot)
+
+        asyncio.run(_send_telegram("token", "12345", "Hello"))
+
+        assert "disable_notification" not in bot.send_message.await_args.kwargs
+
+    def test_silent_media_also_suppresses_notification(self, monkeypatch, tmp_path):
+        image = tmp_path / "photo.png"
+        image.write_bytes(b"x")
+        bot = MagicMock()
+        bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+        bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=2))
+        _install_telegram_mock(monkeypatch, bot)
+
+        asyncio.run(_send_telegram("token", "12345", "Hello",
+                                   media_files=[(str(image), False)], silent=True))
+
+        call = bot.send_photo.await_args
+        assert call is not None and call.kwargs.get("disable_notification") is True
+
+    def test_split_messages_drop_page_markers(self, monkeypatch):
+        sent = []
+
+        async def capture(**kwargs):
+            sent.append(kwargs.get("text") or "")
+            return SimpleNamespace(message_id=len(sent))
+
+        bot = MagicMock()
+        bot.send_message = AsyncMock(side_effect=capture)
+        _install_telegram_mock(monkeypatch, bot)
+
+        asyncio.run(_send_telegram("token", "12345", "word " * 2200, chunk_indicators=False))
+
+        assert len(sent) >= 2
+        assert not any(re.search(r" \\?\(\d+/\\?\d+\\?\)$", text) for text in sent)
+
+    def test_pagination_markers_kept_by_default(self, monkeypatch):
+        sent = []
+
+        async def capture(**kwargs):
+            sent.append(kwargs.get("text") or "")
+            return SimpleNamespace(message_id=len(sent))
+
+        bot = MagicMock()
+        bot.send_message = AsyncMock(side_effect=capture)
+        _install_telegram_mock(monkeypatch, bot)
+
+        asyncio.run(_send_telegram("token", "12345", "word " * 2200))
+
+        assert len(sent) >= 2
+        assert any(re.search(r" \\?\(\d+/\\?\d+\\?\)$", text) for text in sent)

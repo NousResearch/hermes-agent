@@ -18,7 +18,7 @@ from typing import List
 from wcwidth import wcswidth
 
 __all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_breaks", "realign_markdown_tables",
-           "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
+           "render_literal_table", "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
 
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
@@ -279,6 +279,24 @@ def _render_block(rows: list[list[str]], available_width: int | None = None) -> 
     out = [_row(rows[0]), "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
     out.extend(_row(r) for r in rows[1:])
     return out
+
+
+def render_literal_table(rows: list[list[str]], max_width: int) -> list[str] | None:
+    """Aligned lines for *rows* (header first, raw cells) shown where Markdown is literal, such as a
+    code block: bold markers go and ``\\|`` reads ``|``; code spans and operators stay as written.
+    None when wider than *max_width*, measured before padding: one long row would widen all of them."""
+    ncols = max(len(row) for row in rows)
+    if ncols * (_MIN_COL_WIDTH + 3) + 1 > max_width:
+        return None
+    plain = [[
+        mark_line_breaks(_CODE_OR_BOLD_RE.sub(lambda m: m[0] if m[1] else m[2], cell), _CELL_BREAK).replace("\\|", "|")
+        for cell in row] for row in rows]
+    widths = [_MIN_COL_WIDTH] * ncols
+    for i, row in enumerate(plain):
+        for k, cell in enumerate(row):
+            lines = _marked_lines(cell)
+            widths[k] = max(widths[k], *map(_disp_width, lines if i else [" ".join(lines)]))
+    return _render_block(plain) if sum(widths) + 3 * ncols + 1 <= max_width else None
 
 
 def _hard_break(word: str, w: int) -> list[str]:

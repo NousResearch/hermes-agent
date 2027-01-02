@@ -303,7 +303,7 @@ from gateway.config import Platform, PlatformConfig, discord_channel_id_from_lin
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_code_block, inline_document_text,
     is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
 from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
@@ -3797,10 +3797,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             print(f"[{self.name}] Updated DISCORD_ALLOWED_USERS with {len(self._username_resolved_ids)} resolved ID(s)")
 
     def format_message(self, content: str) -> str:
-        """Format for Discord: GFM tables become bullet lists (Discord doesn't render pipe tables)."""
+        """Format for Discord, which has no pipe tables: aligned code blocks, or bullets for wide ones."""
         if not content:
             return content
-        return convert_table_to_bullets(content)
+        return convert_table_to_code_block(content)
 
     async def _defer_unless_expired(self, interaction: discord.Interaction, warn_fmt: str, *warn_args) -> bool:
         """Ephemeral defer(); False (after a warning) when the interaction token already expired

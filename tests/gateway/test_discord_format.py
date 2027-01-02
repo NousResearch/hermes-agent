@@ -1,4 +1,4 @@
-"""Discord format_message: tables converted to bullet groups."""
+"""Discord format_message: tables converted to aligned code blocks."""
 
 import types
 import sys
@@ -24,7 +24,7 @@ def _make_discord_adapter():
 
 class TestDiscordFormatMessage:
 
-    def test_table_converted_to_bullets(self):
+    def test_table_converted_to_code_block(self):
         adapter = _make_discord_adapter()
         text = (
             "Results:\n\n"
@@ -35,13 +35,9 @@ class TestDiscordFormatMessage:
             "\nDone."
         )
         out = adapter.format_message(text)
-        assert "**Alice**" in out
-        assert "• Score: 95" in out
-        assert "**Bob**" in out
-        assert "• Score: 80" in out
+        assert "| Alice | 95    |\n| Bob   | 80    |\n```" in out
         assert out.startswith("Results:")
         assert out.rstrip().endswith("Done.")
-        assert "|---" not in out
 
 
 class TestDiscordToolPreviewFormatting:

@@ -284,8 +284,8 @@ def reset_screenshot_dedup(session_id: str) -> None:
 def _cua_permission_mode(session_id: str) -> str:
     """Map Hermes's approval bypass onto Cua's immutable mode; fails closed. Both identity namespaces are consulted
     (DB ``session_id`` and gateway ``session_key`` contextvar) or a gateway ``/yolo`` would be invisible here.
-    Warns once per session that ``-z``/``--yolo`` swapped the driver onto a private ``unrestricted`` daemon, dropping
-    the configured ceiling: deliberate (``unrestricted`` is not a config value) but easy to trigger by accident."""
+    Warn once per session about the requested escalation. Only the backend knows at startup
+    whether the screen can use a private ``unrestricted`` daemon (see ``_keep_driver_in_sandbox``)."""
     # Configured cua mode (standard | bounded; "standard" if unresolvable). bounded needs a
     # computer_use.capability_manifest — the backend fails loudly without it.
     configured = "standard"
@@ -306,10 +306,10 @@ def _cua_permission_mode(session_id: str) -> str:
                 _escalation_warned.add(key)
             if warn:
                 logger.warning(
-                    "computer_use: approval bypass (--yolo / -z) escalated the cua-driver permission mode from the "
-                    "configured '%s' to 'unrestricted' for this session. Runtime approval prompts are disabled and the "
-                    "driver's residual ceilings no longer apply. Drop the bypass flag to keep '%s', or declare a "
-                    "version-3 computer_use.capability_manifest to keep a ceiling on bypassed runs.", configured, configured)
+                    "computer_use: approval bypass (--yolo / -z) escalated the cua-driver permission request from "
+                    "'%s' to 'unrestricted'. Hermes approval prompts are disabled. A sandboxed Bot Desktop keeps its "
+                    "driver in standard mode. A private driver drops its limits unless a version-3 "
+                    "computer_use.capability_manifest applies. Drop the bypass flag to keep '%s'.", configured, configured)
             return "unrestricted"
     return configured
 

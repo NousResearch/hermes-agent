@@ -37,19 +37,110 @@ def _section(title: str) -> None:
 # SGR escapes only (``\x1b[...m``): they never contain whitespace, so word-wrapping a
 # colored string on spaces can never split one in half.
 _ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Splitter that preserves SGR escapes when slicing by display width.
+_ANSI_SGR_SPLIT_RE = re.compile(r"(\x1b\[[0-9;]*m)")
 
-# Floor for the value column so an absurdly narrow terminal degrades to wide-but-wrapped
-# lines instead of one word per line. Small enough that COLUMNS=40 still never overflows
-# with the widest label column this module uses (21 visible columns).
+# Minimum preferred wrap width for value column (never exceed actual available budget).
 _MIN_WRAP_WIDTH = 12
+
+try:
+    from wcwidth import wcwidth as _wcwidth, wcswidth as _wcswidth
+except Exception:  # pragma: no cover - wcwidth is a project dependency
+    _wcwidth = None
+    _wcswidth = None
+
+import unicodedata as _unicodedata
+
+
+def _char_cell_width(ch: str) -> int:
+    if _wcwidth is not None:
+        width = _wcwidth(ch)
+        if width < 0:
+            # Match agent.markdown_tables: unknown/control widths count as zero.
+            return 0
+        return width
+    # Fallback: approximate terminal cell width without wcwidth.
+    if not ch:
+        return 0
+    if _unicodedata.combining(ch):
+        return 0
+    if _unicodedata.category(ch) == "Cf":
+        return 0
+    eaw = _unicodedata.east_asian_width(ch)
+    if eaw in ("F", "W"):
+        return 2
+    return 1
 
 
 def _visible_len(text: str) -> int:
-    """Length a string occupies on screen: SGR escapes carry zero width."""
-    return len(_ANSI_SGR_RE.sub("", text))
+    """Display-cell width of *text* (SGR escapes carry zero width)."""
+    clean = _ANSI_SGR_RE.sub("", text)
+    if _wcswidth is not None:
+        width = _wcswidth(clean)
+        if width >= 0:
+            return width
+    return sum(_char_cell_width(ch) for ch in clean)
+
+
+def _slice_by_cells(text: str, max_cells: int):
+    """Split *text* into (head, tail) where head fits within *max_cells* display cells.
+
+    Never splits an ANSI SGR escape sequence. Always consumes at least one visible
+    character to guarantee progress on narrow budgets/wide glyphs.
+    """
+    if max_cells <= 0:
+        return "", text
+    used = 0
+    out = []
+    idx = 0
+    consumed_any_visible = False
+    for part in _ANSI_SGR_SPLIT_RE.split(text):
+        if not part:
+            continue
+        if _ANSI_SGR_SPLIT_RE.fullmatch(part):
+            out.append(part)
+            idx += len(part)
+            continue
+        for ch in part:
+            ch_w = _char_cell_width(ch)
+            if used + ch_w > max_cells and consumed_any_visible:
+                return "".join(out), text[idx:]
+            out.append(ch)
+            idx += len(ch)
+            used += ch_w
+            consumed_any_visible = True
+    return "".join(out), text[idx:]
+
+
+def _hard_wrap_token(token: str, available: int):
+    """Break a single overlong token into display-width-safe chunks."""
+    chunks = []
+    rest = token
+    limit = max(1, available)
+    while rest:
+        if _visible_len(rest) <= limit:
+            chunks.append(rest)
+            break
+        head, tail = _slice_by_cells(rest, limit)
+        if not head:  # pragma: no cover - defensive
+            chunks.append(rest)
+            break
+        chunks.append(head)
+        rest = tail
+    return chunks or [token]
 
 
 def _terminal_columns(default: int = 80) -> int:
+    # COLUMNS is respected by shutil.get_terminal_size() on POSIX but not on Windows.
+    # Honor it when explicitly set so narrow-terminal tests/overrides work everywhere.
+    env_cols = os.environ.get("COLUMNS")
+    if env_cols:
+        try:
+            val = int(env_cols)
+            if val > 0:
+                return val
+        except Exception:
+            pass
     try:
         return shutil.get_terminal_size().columns
     except Exception:
@@ -59,34 +150,95 @@ def _terminal_columns(default: int = 80) -> int:
 def _print_wrapped(prefix: str, prefix_width: int, text: str) -> None:
     """Print ``prefix + text``, wrapping at the terminal width with a hanging indent.
 
-    The wrap is measured on visible width, so colored values keep their escape
-    sequences intact, and every continuation line is indented to the value column so
-    the label/mark alignment that carries the meaning survives narrow terminals
-    (#109625).
+    Wrapping is measured on display-cell width so wide characters and SGR-colored values
+    stay aligned. Fitting values are printed verbatim (no whitespace collapsing). Oversized
+    tokens are hard-broken without splitting ANSI SGR escapes (#109625).
     """
-    available = max(_terminal_columns() - prefix_width, _MIN_WRAP_WIDTH)
-    tokens = text.split()
+    text = "" if text is None else str(text)
+    term_cols = _terminal_columns()
+    available = term_cols - prefix_width
+    if available < 1:
+        available = max(1, min(_MIN_WRAP_WIDTH, term_cols))
+    if _visible_len(text) <= available:
+        print(f"{prefix}{text}")
+        return
+    # Preserve whitespace runs when wrapping: split into space/non-space tokens.
+    tokens = re.findall(r"\S+|\s+", text)
     if not tokens:
         print(prefix)
         return
-    lines: list[str] = []
-    current: list[str] = []
+    lines = []
+    current = ""
     used = 0
     for token in tokens:
         token_width = _visible_len(token)
-        if current and used + 1 + token_width > available:
-            lines.append(" ".join(current))
-            current = [token]
+        if token_width > available and not token.isspace():
+            if current:
+                # Preserve any trailing whitespace before an oversized token.
+                lines.append(current)
+                current = ""
+                used = 0
+            chunks = _hard_wrap_token(token, available)
+            for chunk in chunks[:-1]:
+                lines.append(chunk)
+            last = chunks[-1]
+            current = last
+            used = _visible_len(last)
+            continue
+        if current and used + token_width > available:
+            lines.append(current.rstrip())
+            # drop leading whitespace on wrapped continuation
+            if token.isspace():
+                current = ""
+                used = 0
+                continue
+            token = token.lstrip(" ")
+            if not token:
+                current = ""
+                used = 0
+                continue
+            token_width = _visible_len(token)
+            if token_width > available:
+                chunks = _hard_wrap_token(token, available)
+                for chunk in chunks[:-1]:
+                    lines.append(chunk)
+                last = chunks[-1]
+                current = last
+                used = _visible_len(last)
+                continue
+            current = token
             used = token_width
         else:
-            used += (1 if current else 0) + token_width
-            current.append(token)
+            # avoid leading whitespace at line start
+            if not current and token.isspace():
+                continue
+            current += token
+            used += token_width
     if current:
-        lines.append(" ".join(current))
+        if current.strip():
+            lines.append(current.rstrip())
+        elif not lines:
+            lines.append(current.rstrip())
     hanging = " " * prefix_width
+    if not lines:
+        print(prefix)
+        return
     print(f"{prefix}{lines[0]}")
     for line in lines[1:]:
         print(f"{hanging}{line}")
+
+
+def _print_line(text: str = "") -> None:
+    """Print a line, wrapping to terminal width when it would overflow."""
+    text = "" if text is None else str(text)
+    if not text:
+        print()
+        return
+    width = max(_terminal_columns(), _MIN_WRAP_WIDTH)
+    if _visible_len(text) <= width:
+        print(text)
+        return
+    _print_wrapped("", 0, text)
 
 
 def _row(name: str, ok: bool, text: str, width: int = 12, sep: str = "  ") -> None:
@@ -189,16 +341,22 @@ _GATEWAY_FALLBACK = {"termux": ("unknown", "Termux / manual process"), "linux": 
 
 
 def _banner(lines, *styles) -> None:
-    """Blank line, then each line in ``styles``."""
-    print()
+    """Blank line, then each line in ``styles`` (wrapped to terminal width)."""
+    _print_line()
     for line in lines:
-        print(color(line, *styles))
+        _print_line(color(line, *styles))
 
 
 def _render_header(ctx):
-    _banner(("┌─────────────────────────────────────────────────────────┐",
-             "│                 ☤ Hermes Agent Status                  │",
-             "└─────────────────────────────────────────────────────────┘"), Colors.CYAN)
+    inner = max(20, min(58, _terminal_columns() - 2))
+    title = " ⚡ Hermes Agent Status "
+    fill = max(0, inner - _visible_len(title))
+    left = fill // 2
+    right = fill - left
+    top = "┏" + ("━" * inner) + "┓"
+    mid = "┃" + (" " * left) + title + (" " * right) + "┃"
+    bot = "┗" + ("━" * inner) + "┛"
+    _banner((top, mid, bot), Colors.CYAN)
     paused = _estop_status_line()
     if paused:
         _banner((paused,), Colors.YELLOW, Colors.BOLD)
@@ -225,7 +383,7 @@ def _render_terminal(ctx):
     if terminal_env in _TERMINAL_ENV_ROWS:
         for label, var, default, empty_is_unset in _TERMINAL_ENV_ROWS[terminal_env]:
             value = (os.getenv(var, "") or default) if empty_is_unset else os.getenv(var, default)
-            print(f"  {label:<13} {value}")
+            _kv(label, value, indent="  ", width=14)
     elif terminal_env == "vercel_sandbox":
         persist = os.getenv("TERMINAL_CONTAINER_PERSISTENT")
         persist_enabled = (bool(terminal_cfg.get("container_persistent", True)) if persist is None
@@ -249,7 +407,8 @@ def _render_terminal(ctx):
             provider = get_provider(terminal_env)
             if provider is not None:
                 for ok, label, text in provider.doctor_checks():
-                    print(f"  {label}: {check_mark(bool(ok))} {text}")
+                    prefix = f"  {label}: {check_mark(bool(ok))} "
+                    _print_wrapped(prefix, _visible_len(prefix), str(text))
         except Exception:
             pass
     _kv_flag("Sudo:", os.getenv("SUDO_PASSWORD", ""), "enabled", "disabled")
@@ -351,7 +510,7 @@ def _render_sessions(ctx):
         freshest = max((float(r.get("last_active") or 0) for r in gateway_rows), default=0.0)
         if freshest > 0:
             from hermes_cli.timefmt import relative_time
-            print(f"  Last activity:{relative_time(freshest):>13}")
+            _kv("Last activity:", relative_time(freshest).strip())
     elif not (sessions_file := get_hermes_home() / "sessions" / "sessions.json").exists():
         _kv("Active:", 0)
     else:
@@ -381,7 +540,8 @@ def _render_sessions(ctx):
         now = time.time()
         for entry in sorted(held, key=lambda e: e.get("started_at") or 0):
             age = format_age(now - float(entry.get("started_at") or now))
-            print(f"                {entry.get('surface') or 'unknown':<17} {entry.get('session_id') or '?':<24} {age}")
+            line = f"{entry.get('surface') or 'unknown':<17} {entry.get('session_id') or '?':<24} {age}"
+            _print_wrapped(" " * 16, 16, line)
 
 
 def _render_deep(ctx):
@@ -408,7 +568,8 @@ def _render_deep(ctx):
 
 
 def _render_footer(ctx):
-    _banner(("─" * 60, "  Run 'hermes doctor' for detailed diagnostics", "  Run 'hermes setup' to configure"),
+    rule_width = max(10, min(60, _terminal_columns()))
+    _banner(("─" * rule_width, "  Run 'hermes doctor' for detailed diagnostics", "  Run 'hermes setup' to configure"),
             Colors.DIM)
     print()
 

@@ -306,3 +306,68 @@ def test_status_wrapping_disabled_when_terminal_is_wide(monkeypatch, capsys):
     status_mod._kv("Manager:", "systemd (user)")
     out = capsys.readouterr().out
     assert out == "  Manager:      systemd (user)\n"
+
+
+def test_status_wrapping_preserves_whitespace_when_value_fits(monkeypatch, capsys):
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("COLUMNS", "120")
+    value = "path:  /tmp/a   b"
+    status_mod._kv("Project:", value)
+    out = capsys.readouterr().out
+    assert out == f"  Project:      {value}\n"
+
+
+def test_status_wrapping_hard_breaks_long_tokens_without_losing_content(monkeypatch, capsys):
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("COLUMNS", "30")
+    value = "path: /very/long/path/with/many/segments/and_no_spaces_at_all"
+    status_mod._kv("Project:", value)
+    out = capsys.readouterr().out.splitlines()
+    stripped = [_strip_ansi(line) for line in out]
+    assert all(status_mod._visible_len(line) <= 30 for line in stripped), stripped
+    # Every character of the value must survive wrapping (order preserved).
+    joined = "".join(line[16:] if i else line.split("Project:      ", 1)[1]
+                     for i, line in enumerate(stripped))
+    assert joined == value
+    assert stripped[1].startswith(" " * 16)
+
+
+def test_status_visible_len_counts_wide_characters(monkeypatch, capsys):
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("COLUMNS", "24")
+    # "汉汉汉" is 6 display cells; with prefix it should force wrapping under narrow width.
+    value = "汉汉汉汉汉汉汉汉汉汉"
+    status_mod._kv("Model:", value)
+    out = capsys.readouterr().out.splitlines()
+    stripped = [_strip_ansi(line) for line in out]
+    assert all(status_mod._visible_len(line) <= 24 for line in stripped), stripped
+    assert stripped[1].startswith(" " * 16)
+    assert "".join(line.strip() for line in stripped).endswith(value)
+
+
+def test_status_banner_and_footer_wrap_to_narrow_terminal(monkeypatch, capsys):
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("COLUMNS", "40")
+    status_mod._render_header(SimpleNamespace())
+    status_mod._render_footer(SimpleNamespace())
+    out = capsys.readouterr().out.splitlines()
+    stripped = [_strip_ansi(line) for line in out]
+    assert all(status_mod._visible_len(line) <= 40 for line in stripped), stripped
+    assert any("Hermes Agent Status" in line for line in stripped)
+    assert any("Run 'hermes doctor'" in line for line in stripped)
+
+
+def test_status_direct_rows_use_wrapping(monkeypatch, capsys):
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("COLUMNS", "32")
+    # Simulate doctor/provider detail row and a banner line path.
+    status_mod._print_wrapped("  Label: " + status_mod.check_mark(False) + " ", len("  Label: X "), "this is a very long diagnostic message that must wrap cleanly")
+    out = capsys.readouterr().out.splitlines()
+    stripped = [_strip_ansi(line) for line in out]
+    assert all(status_mod._visible_len(line) <= 32 for line in stripped), stripped
+    assert stripped[1].startswith(" " * len("  Label: X "))

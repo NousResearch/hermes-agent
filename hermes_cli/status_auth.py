@@ -161,8 +161,8 @@ def _render_nous_gateway(ctx):
     if managed_nous_tools_enabled():
         features = get_nous_subscription_features(ctx.config)
         _status._section("Nous Tool Gateway")
-        print("  Nous Portal   ✓ managed tools available" if features.nous_auth_present
-              else "  Nous Portal   ✗ not logged in")
+        _status._print_line("  Nous Portal   ✓ managed tools available" if features.nous_auth_present
+                            else "  Nous Portal   ✗ not logged in")
         for f in features.items():
             state = next((text(f) for match, text in _FEATURE_STATES if match(f, features.nous_auth_present)),
                          "not configured")
@@ -175,7 +175,7 @@ def _render_nous_gateway(ctx):
             ctx.nous_account_info, capability="managed web, image, TTS, STT, browser, and Modal tools"
         )
         for line in (message or "").splitlines():
-            print(f"  {line}")
+            _status._print_line(f"  {line}")
 
 
 def _render_apikey_providers(ctx):

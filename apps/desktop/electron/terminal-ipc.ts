@@ -93,6 +93,17 @@ export function registerTerminalIpc({
     }
   }
 
+  // winget and the Microsoft Store install PowerShell 7 only as an "app execution
+  // alias", a link that findOnPath reports as missing because fs.stat cannot
+  // follow it. Callers rely on that (the python.exe alias is a Store stub), so
+  // only the terminal looks here; fs.access checks the link itself.
+  function windowsAppAlias(command: string): null | string {
+    const name = command.toLowerCase().endsWith('.exe') ? command : `${command}.exe`
+    const alias = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', name)
+
+    return isExecutableFile(alias) ? alias : null
+  }
+
   function posixShellSpec(shellPath) {
     const shellName = path.basename(shellPath)
     const interactiveArgs = shellName.includes('zsh') || shellName.includes('bash') ? ['-il'] : ['-i']
@@ -127,18 +138,20 @@ export function registerTerminalIpc({
     return posixShellSpec(shellPath)
   }
 
-  // Best installed Windows shell: PowerShell 7+ (`pwsh`), then Windows PowerShell
-  // 5.1, then comspec/cmd.exe as the universal fallback.
-  function windowsShellSpec() {
-    const command =
-      findOnPath('pwsh.exe') || findOnPath('pwsh') || windowsPowerShellPath() || process.env.COMSPEC || 'cmd.exe'
-
-    return shellSpecFor(command)
+  // Installed Windows shells, best first: PowerShell 7+ (`pwsh`), then Windows
+  // PowerShell 5.1, then comspec/cmd.exe as the universal fallback.
+  function windowsShells(): string[] {
+    return [
+      findOnPath('pwsh.exe') || findOnPath('pwsh') || windowsAppAlias('pwsh.exe'),
+      windowsPowerShellPath(),
+      process.env.COMSPEC || 'cmd.exe'
+    ].filter(shell => shell !== null)
   }
 
-  // Resolve the interactive shell for the embedded terminal: an explicit user
-  // override wins, otherwise auto-detect the best one installed for the platform.
-  function terminalShellCommand() {
+  // Resolve the interactive shells for the embedded terminal, in the order to
+  // try them: an explicit user override wins, otherwise auto-detect the best one
+  // installed for the platform.
+  function terminalShellCommands() {
     // HERMES_DESKTOP_SHELL is the cross-platform escape hatch (a path or a bare
     // name on PATH); $SHELL is honored on POSIX, where it's the user's canonical
     // choice, but ignored on Windows, where it's usually a stray MSYS/Git path
@@ -146,20 +159,39 @@ export function registerTerminalIpc({
     const override = (process.env.HERMES_DESKTOP_SHELL || (isWindows ? '' : process.env.SHELL) || '').trim()
 
     if (override) {
-      const resolved = isExecutableFile(override) ? override : findOnPath(override)
+      const resolved = isExecutableFile(override)
+        ? override
+        : findOnPath(override) || (isWindows ? windowsAppAlias(override) : null)
 
       if (resolved) {
-        return shellSpecFor(resolved)
+        return [resolved, ...(isWindows ? windowsShells() : [])].map(shellSpecFor)
       }
     }
 
     if (isWindows) {
-      return windowsShellSpec()
+      return windowsShells().map(shellSpecFor)
     }
 
     const shellPath = ['/bin/zsh', '/bin/bash', '/bin/sh'].find(candidate => isExecutableFile(candidate))
 
-    return posixShellSpec(shellPath || '/bin/sh')
+    return [posixShellSpec(shellPath || '/bin/sh')]
+  }
+
+  // Start the first shell that can run. An alias outlives a broken or removed
+  // package, and Windows refuses it only at launch.
+  function spawnShell(options: { cols: number; conptyInheritCursor: boolean; cwd: string; name: string; rows: number }) {
+    let failure: unknown
+
+    for (const { args, command, name } of terminalShellCommands()) {
+      try {
+        return { name, pty: nodePty.spawn(command, args, { ...options, env: terminalShellEnv(command) }) }
+      } catch (error) {
+        failure = error
+        rememberLog(`[terminal] could not start ${command}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    throw failure
   }
 
   async function safeTerminalCwd(cwd) {
@@ -395,7 +427,6 @@ export function registerTerminalIpc({
     ensureNodePtySpawnHelper()
 
     const id = crypto.randomUUID()
-    const { args, command, name } = terminalShellCommand()
     const cwd = await safeTerminalCwd(payload?.cwd)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
@@ -422,18 +453,20 @@ export function registerTerminalIpc({
     const ptyOptions = {
       cols,
       conptyInheritCursor: isWindows,
-      env: terminalShellEnv(command),
       name: 'xterm-256color',
       rows
     }
 
-    const ptyProcess = sshTarget
-      ? nodePty.spawn(
-          sshBinary(),
-          buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { ...ptyOptions, cwd: app.getPath('home') }
-        )
-      : nodePty.spawn(command, args, { ...ptyOptions, cwd })
+    const { name, pty: ptyProcess } = sshTarget
+      ? {
+          name: 'ssh',
+          pty: nodePty.spawn(
+            sshBinary(),
+            buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
+            { ...ptyOptions, cwd: app.getPath('home'), env: terminalShellEnv(sshBinary()) }
+          )
+        }
+      : spawnShell({ ...ptyOptions, cwd })
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {
@@ -475,7 +508,7 @@ export function registerTerminalIpc({
     })
     event.sender.once('destroyed', () => disposeTerminalSession(id))
 
-    return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: sshTarget ? 'ssh' : name }
+    return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: name }
   })
 
   ipcMain.handle('hermes:terminal:attach', (event, id) => {

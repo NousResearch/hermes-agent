@@ -117,6 +117,29 @@ hermes kanban boards rm atm10-server --delete
 
 Slug 经过验证：小写字母数字 + 连字符 + 下划线，1-64 个字符，必须以字母数字开头。大写输入会自动转为小写。其他任何内容（斜杠、空格、点、`..`）在 CLI 层被拒绝，以防止路径遍历技巧命名看板。
 
+#### 看板默认工作区类型
+
+看板可以声明其新任务默认使用的工作区类型，这样就不必在每次创建卡片时重复 `--workspace`：
+
+```bash
+# 声明（或重新指定）类型：scratch | worktree | dir。
+hermes kanban boards set-default-workdir atm10-server /srv/atm10   # worktree 需要是 git 仓库
+hermes kanban boards set-default-workspace atm10-server worktree
+
+# 省略类型即清除声明。
+hermes kanban boards set-default-workspace atm10-server
+```
+
+`worktree` 和 `dir` 会把任务锚定在看板的项目目录（`set-default-workdir` / 仪表盘的 **设置**）上：`worktree` 要求该目录位于 git 仓库内（每个任务得到 `<repo>/.worktrees/<id>`），`dir` 接受任意绝对路径目录。调度无法使用的锚点会在写入时被拒绝，而不是等到任务调度失败时才暴露。与其它看板设置一样，被委派的子代理（delegated child）无法更改该声明。
+
+新卡片工作区的优先级（从高到低）：
+
+1. 任务上的显式设置（`--workspace`、任务创建对话框）。
+2. 看板声明的类型 —— 包括声明的 `scratch`，它与显式 `scratch` 一样表示退出已绑定的 Project。
+3. 否则没有任何固定值：绑定了 Project 的看板继承 Project 的仓库作为 worktree；创建表单会根据项目目录预填一个非破坏性的推荐值（git 仓库 → worktree，普通目录 → dir），只有你保留该推荐值时才会提交；两者都没有时，任务得到一次性的 scratch 工作区。
+
+清除声明后看板回到第 3 步 —— 不一定是 scratch。
+
 ### 通过仪表盘管理看板
 
 `hermes dashboard` → Kanban 标签页在存在多个看板（或任何看板有任务）时，顶部会显示看板切换器。单看板用户只看到一个小的 `+ New board` 按钮；切换器在需要时才显示。

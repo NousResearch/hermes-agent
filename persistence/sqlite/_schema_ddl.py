@@ -727,8 +727,9 @@ BEGIN
     WHERE session_id = new.session_id AND id <> new.id AND (active = 1 OR compacted = 1)
       AND display_identity = new.display_identity
       AND (new.active = 1 OR new.compacted = 1);
+    -- INDEXED BY: unhinted, the planner reads the session through idx_messages_session_id, so the cost follows its length.
     UPDATE messages SET display_order = (
-        SELECT MIN(peer.id) FROM messages AS peer
+        SELECT MIN(peer.id) FROM messages AS peer INDEXED BY idx_messages_display_identity
         WHERE peer.session_id = old.session_id AND (peer.active = 1 OR peer.compacted = 1)
           AND peer.display_identity = old.display_identity
     ) WHERE session_id = old.session_id AND (active = 1 OR compacted = 1)
@@ -758,8 +759,9 @@ DROP TRIGGER IF EXISTS messages_display_identity_delete;
 CREATE TRIGGER IF NOT EXISTS messages_display_identity_delete
 AFTER DELETE ON messages WHEN old.active = 1 OR old.compacted = 1
 BEGIN
+    -- INDEXED BY: see messages_display_visibility_update.
     UPDATE messages SET display_order = (
-        SELECT MIN(peer.id) FROM messages AS peer
+        SELECT MIN(peer.id) FROM messages AS peer INDEXED BY idx_messages_display_identity
         WHERE peer.session_id = old.session_id AND (peer.active = 1 OR peer.compacted = 1)
           AND peer.display_identity = old.display_identity
     ) WHERE session_id = old.session_id AND (active = 1 OR compacted = 1)

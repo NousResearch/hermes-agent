@@ -187,7 +187,11 @@ def test_archive_list_keeps_the_transcript_newest_when_names_share_a_timestamp(o
     expected = [*in_transcript[mentions:], *in_transcript[:mentions]]
     assert ordered_pruned_archive_refs(rows) == expected
     block = archive_list_for_summary(ordered_pruned_archive_refs(rows), [])
-    listed = [line.rsplit("/", 1)[-1] for line in block.split("\n") if line.startswith("- ") and "cache/pruned/" in line]
+    assert len(block) <= ARCHIVE_LIST_MAX_CHARS
+    assert "; full index: " in block
+    assert strip_archive_list("summary" + block) == "summary"
+    listed = [line.rsplit("/", 1)[-1] for line in block.splitlines() if line.startswith("- ") and not line.startswith("- ... ")]
+    assert listed
     assert listed == [ref.rsplit("/", 1)[-1] for ref in expected[len(expected) - len(listed):]]
 
 

@@ -35,12 +35,13 @@ import math
 import os
 import re
 import shlex
+import stat
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
@@ -55,6 +56,7 @@ from session_rules.media import (
 )
 from session_rules.tool_result_pairing import calls_for_rows
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
+from utils.files import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +325,57 @@ def _spillover_retention_hours() -> int:
 _ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(?:spillover|hermes-results|pruned)[/\\][^/\\]+$")
 
 
+_ARCHIVE_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+_ARCHIVE_MANIFEST_RE = re.compile(r"^cache/pruned/manifest-[0-9a-f]{16}\.txt$")
+
+
+def _expand_archive_manifests(home, refs: set, *, retiring: bool = False) -> set | None:
+    """Include every archive named by a referenced compaction manifest, so a capped list still
+    keeps its older files alive. Return None rather than sweep with partial references."""
+    # A tool result can itself quote a previous full-index path. Visit each index once.
+    expanded = set(refs)
+    pending = [ref for ref in refs if isinstance(ref, str) and _ARCHIVE_MANIFEST_RE.fullmatch(ref)]
+    while pending:
+        ref = pending.pop()
+        try:
+            path = Path(home) / ref
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _ARCHIVE_MANIFEST_MAX_BYTES:
+                return None
+            payload = path.read_text(encoding="utf-8-sig")
+            # A contended replace can fall back to an in-place write. Never trust a partial index.
+            if path.name != _manifest_name(payload.encode("utf-8")):
+                return None
+            children = archive_refs_in_text(payload) - expanded
+            pending.extend(child for child in children if _ARCHIVE_MANIFEST_RE.fullmatch(child))
+            expanded.update(children)
+        except FileNotFoundError:
+            # A sibling retirement or earlier unlink attempt may already have removed
+            # this index. A live scan must defer cleanup if any index is missing.
+            if not retiring:
+                return None
+        except (OSError, UnicodeDecodeError):
+            return None
+    return expanded
+
+
+def retired_archive_names(archive_dir, name: str, referenced: set[str]) -> list[str] | None:
+    """Unlink a retired manifest last so a failed read or unlink can retry from the same candidate."""
+    if name in referenced:
+        return []
+    ref = f"cache/{archive_dir.name}/{name}"
+    if not _ARCHIVE_MANIFEST_RE.fullmatch(ref):
+        return [name]
+    refs = _expand_archive_manifests(archive_dir.parent.parent, {ref}, retiring=True)
+    if refs is None:
+        return None
+    prefix = PRUNED_SUBDIR + "/"
+    members = [r[len(prefix):] for r in refs - {ref} if r.startswith(prefix)]
+    # Keep every index until its originals are gone, even if an unlink has to be retried.
+    members.sort(key=lambda member: bool(_ARCHIVE_MANIFEST_RE.fullmatch(prefix + member)))
+    return [member for member in members if member not in referenced] + [name]
+
+
 def expired_archive_fields(path: str) -> dict:
     """Extra read_file not-found fields for a persisted-tool-result path: the archive was pruned,
     so the model gets "expired" instead of a generic miss it might take for a typo (#126351)."""
@@ -366,7 +419,7 @@ def referenced_archive_refs(home) -> set | None:
     """``cache/<dir>/<name>`` archive references held by any message in *home*'s ``state.db``.
 
     ``set()`` when no database exists (no sessions → nothing references anything), ``None``
-    when the reference set is UNKNOWN (unreadable database/query) so callers fail closed
+    when the reference set is UNKNOWN (unreadable database/query or manifest) so callers fail closed
     and keep the files; a read-only handle is enough, the write path owns the locks."""
     from persistence.core.errors import STORE_FAILURES
     from persistence_assembly import open_persistence_reader
@@ -381,7 +434,7 @@ def referenced_archive_refs(home) -> set | None:
                 refs.update(archive_refs_in_text(content, api_content))
     except (OSError, *STORE_FAILURES):
         return None
-    return refs
+    return _expand_archive_manifests(home, refs)
 
 
 def cleanup_spillover_cache(max_age_hours: int | None = None) -> int:
@@ -892,11 +945,32 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
-def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
+def _manifest_name(data: bytes) -> str:
+    return f"manifest-{hashlib.sha256(data).hexdigest()[:16]}.txt"
+
+
+def _write_archive_manifest(paths: list[str]) -> str | None:
+    """Index read_file-visible paths, including the sandbox prefix, not paths relative to the host home."""
+    payload = "\n".join(paths) + "\n"
+    data = payload.encode("utf-8")
+    if len(data) > _ARCHIVE_MANIFEST_MAX_BYTES:
+        return None
+    ref = f"{PRUNED_SUBDIR}/{_manifest_name(data)}"
+    path = hermes_constants.get_hermes_home() / ref
+    try:
+        atomic_write_bytes(path, data)
+        if path.stat().st_size != len(data) or path.read_bytes() != data:
+            return None
+    except OSError as exc:
+        logger.warning("Cannot publish archive manifest %s: %s", ref, exc)
+        return None
+    return _archive_stub_path(str(path))
+
+
+def bounded_archive_list(paths: list[str], max_chars: int | None = None, *, index_on_overflow: bool = False) -> str:
     """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
     ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
-    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
-    from stays in session history."""
+    Without a readable index, omitted files may expire but their rows stay in session history."""
     if not paths:
         return ""
     max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
@@ -904,8 +978,14 @@ def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
     lines = [f"\n- {path}" for path in paths]
     if len(lead) + sum(map(len, lines)) <= max_chars:
         return lead + "".join(lines)
+    suffix = ""
+    if index_on_overflow and (index := _write_archive_manifest(paths)):
+        pointer = f"; full index: {index}"
+        overflow = _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - 1)
+        if len(lead) + len(lines[-1]) + 1 + len(overflow) + len(pointer) <= max_chars:
+            suffix = pointer
     kept: list[str] = []
-    size = len(lead)
+    size = len(lead) + len(suffix)
     for line in reversed(lines):
         overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
         if size + len(line) + len(overflow) > max_chars:
@@ -914,7 +994,7 @@ def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
         size += len(line)
     if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
         return ""
-    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept)) + suffix
 
 
 def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -> str:
@@ -935,7 +1015,7 @@ def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -
         paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
     else:
         paths = _sandbox_archive_paths(home, missing)
-    return bounded_archive_list(paths)
+    return bounded_archive_list(paths, index_on_overflow=True)
 
 
 def discard_archives(paths: list[str]) -> None:

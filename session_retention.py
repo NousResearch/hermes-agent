@@ -70,7 +70,7 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
 def collect_retired_spillover(store, store_home) -> None:
     """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. A collected prune original also retires the spills it links to. Unknown reference set for a directory: keep its files and candidates."""
     from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
-    from tools.results import referenced_spillover_names, spills_linked_from
+    from tools.results import referenced_spillover_names, retired_archive_names, spills_linked_from
     by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
     for key, ref in store.admissions.retired_candidates("spillover"):
         subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
@@ -83,10 +83,13 @@ def collect_retired_spillover(store, store_home) -> None:
         if (referenced := referenced_spillover_names(archive_dir)) is None:
             continue
         for key, name in rows:
+            candidates = retired_archive_names(archive_dir, name, referenced)
+            if candidates is None:
+                continue  # unreadable manifest: retry with its original candidate
             try:
-                if name not in referenced:
-                    linked = spills_linked_from(archive_dir / name) if subdir == PRUNED_SUBDIR else ()
-                    (archive_dir / name).unlink(missing_ok=True)
+                for candidate in candidates:
+                    linked = spills_linked_from(archive_dir / candidate) if subdir == PRUNED_SUBDIR else ()
+                    (archive_dir / candidate).unlink(missing_ok=True)
                     by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
             except OSError:
                 continue  # stays a candidate for the next delete/prune pass

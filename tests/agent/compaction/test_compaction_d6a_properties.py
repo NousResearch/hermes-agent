@@ -142,7 +142,10 @@ from tests.fixtures.storage_read import conversation, session_row, transcript_ro
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.results import (
     ARCHIVE_LIST_HEADING,
+    ARCHIVE_LIST_MAX_CHARS,
     ARCHIVE_POINTER_SEP,
+    _expand_archive_manifests,
+    archive_list_for_summary,
     cleanup_spillover_cache,
     has_archive_pointer,
     pruned_archive_refs,
@@ -428,6 +431,26 @@ def test_g1_a_stored_handoff_keeps_its_own_archive_list_and_an_unstored_one_carr
             if stored:
                 summary_row[_DB_PERSISTED_MARKER] = True  # what the commit stamps on the live handoff
             msgs = msgs + _g1_next_batch(rnd + 1, *shape)
+
+
+def test_repeated_unstored_handoffs_keep_a_bounded_recovery_path(llm):
+    msgs = _g1_tool_transcript(10, 12_000)
+    with _g1_home(llm, aux=_g1_aux_summary(_g1_NO_POINTER_SUMMARY)) as home:
+        refs = [f"cache/pruned/prior_{i:04d}.txt" for i in range(180)]
+        c = _g1_compressor()
+        msgs = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
+        (prior,) = _g1_summary_rows(msgs)
+        prior["content"] = strip_archive_list(prior["content"]) + archive_list_for_summary(refs, [])
+        msgs += _g1_next_batch(0, 10, 12_000)
+        for rnd in range(3):
+            c = _g1_compressor()
+            msgs = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
+            (row,) = _g1_summary_rows(msgs)
+            text = row["content"]
+            assert text.count(ARCHIVE_LIST_HEADING) == 1
+            assert len(text) - len(strip_archive_list(text)) <= ARCHIVE_LIST_MAX_CHARS
+            assert set(refs) <= _expand_archive_manifests(home, pruned_archive_refs([row]))
+            msgs += _g1_next_batch(rnd + 1, 10, 12_000)
 
 
 # Word-built text: a drawn alphabet makes Hypothesis filter every string constant in the loaded modules per draw.

@@ -180,7 +180,7 @@ def _archive_list_block(committed: str) -> tuple[list[str], str]:
     end = start + 1
     while end < len(lines):
         line = lines[end]
-        if line.startswith("- ") and "cache/pruned/" in line:
+        if line.startswith("- ") and not line.startswith("- ... ") and "cache/pruned/" in line:
             names.append("cache/pruned/" + line.split("cache/pruned/", 1)[1])
         elif "older archived output(s) not listed" in line:
             end += 1
@@ -733,11 +733,15 @@ def test_archive_list_cap_keeps_the_newest_suffix_and_counts_the_rest(llm, herme
     assert _flagged(compressed)
     committed = _text(compressed)
     files = _archives(home)
+    index, = [f for f in files if f.name.startswith("manifest-")]
+    files.remove(index)
     expected = _unlisted_archives(files, msgs, committed)
     missing = _archive_list_is_bounded(committed, expected)
     assert missing > 0  # the cap triggered; a short temp dir would list every pointer and prove nothing
     by_ref = {f"cache/pruned/{f.name}": f for f in files}
     omitted = [by_ref[ref] for ref in expected[:missing]]  # the OLDEST pointers are the ones dropped
+    indexed = index.read_text(encoding="utf-8")
+    assert all(f.name in indexed for f in omitted)
     assert {f.read_bytes() for f in omitted} <= {str(m["content"]).encode("utf-8") for m in msgs
                                                  if m.get("role") == "tool"}
 

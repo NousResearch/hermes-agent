@@ -13,7 +13,8 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName, reconcileTitle, titleSource } from './labels'
-import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
+import { keepOwnMentionForms, mentionedBot } from './mention-match'
+import { mentionNameForms } from './mention-names'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
 import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
@@ -1491,28 +1492,7 @@ export function claimDefaultHandles<T extends Partial<RosterRow>>(rows: T[]): T[
   )
 }
 
-/** Taggable @-forms derived from a bot's friendly names — the core profile
- *  display name (`hermes profile rename`) and the Bot Mode title. Free text
- *  reduces to the mention charset two ways: slugified ("Research Buddy" →
- *  research-buddy, the form autocomplete inserts) and collapsed
- *  (researchbuddy). Reserved tokens are dropped so a bot renamed "Hermes"
- *  can never hijack the primary profile's @hermes alias. */
-export function mentionNameForms(value: null | string | undefined): string[] {
-  const name = String(value || '')
-    .trim()
-    .toLowerCase()
-
-  if (!name) {
-    return []
-  }
-
-  const slug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
-  const collapsed = name.replace(/[^a-z0-9_-]+/g, '')
-
-  return [...new Set([slug, collapsed])].filter(
-    form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !['all', 'everyone', 'user', 'default', 'hermes'].includes(form)
-  )
-}
+export { mentionNameForms }
 
 /** Every friendly (renameable) name a roster row carries: the Bot Mode title
  *  (server-synced via ui_meta, locally stored, or persisted on a durable
@@ -1744,9 +1724,7 @@ export function resolveRosterMentions(
       token = byForm.has('hermes') ? 'hermes' : token
     }
 
-    const bot = connection
-      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
-      : byForm.get(token)
+    const bot = mentionedBot(byForm, formsByBot, own, connection, token)
 
     if (!bot) {
       continue

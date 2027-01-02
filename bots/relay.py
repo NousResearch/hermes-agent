@@ -28,7 +28,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
-from bots.roster_probe import _default_home, alias_forms
+from bots.roster_probe import _default_home, alias_forms, folded_alias_forms, mention_tag
 from hermes_cli.active_sessions import _FileLock
 from utils import atomic_json_write, unlink_files_older_than
 
@@ -266,19 +266,21 @@ def _target_aliases(row: dict) -> set[str]:
     """Every lower-cased bare form that addresses ``row``: routing ids plus the Bot Mode title's
     mention slugs (``"CoS Bot"`` → ``cos-bot``/``cosbot``, what the Desktop picker inserts). A remote
     ``default`` is ``@hermes`` on every gateway, so its title is the only bare form that can single it out."""
-    return _target_ids(row) | alias_forms(row.get("title") or "")
+    return _target_ids(row) | alias_forms(row.get("title") or "") | folded_alias_forms(row.get("title") or "")
 
 
-def remote_target_matches(raw_target: str, roster: list[dict]) -> list[dict]:
+def remote_target_matches(raw_target: str, roster: list[dict], *, folded: bool = True) -> list[dict]:
     """Every row a bare handle/profile/title slug, or ``<that>@<connection-id>``, names. An exact
     handle/profile match beats a title slug, so a title colliding with another row's handle never
-    steals it."""
+    steals it, and a title as spelled beats one that matches only with accents *folded*."""
     want, at, conn = (p.strip() for p in str(raw_target or "").strip().lstrip("@").partition("@"))
     if not want or (at and not conn):
         return []
     want = want.lower()
     rows = [row for row in roster if not conn or row["connection_id"].lower() == conn.lower()]
-    return [row for row in rows if want in _target_ids(row)] or [row for row in rows if want in _target_aliases(row)]
+    return ([row for row in rows if want in _target_ids(row)]
+            or [row for row in rows if want in alias_forms(row.get("title") or "")]
+            or [row for row in rows if folded and want in folded_alias_forms(row.get("title") or "")])
 
 
 def resolve_remote_target(raw_target: str, roster: list[dict]) -> Any:
@@ -292,9 +294,7 @@ def resolve_remote_target(raw_target: str, roster: list[dict]) -> Any:
 def _title_slug(row: dict) -> str:
     """The Bot Mode title's slug form (``"CoS Bot"`` → ``cos-bot``, what the picker inserts); "" when the
     title is empty, reserved (a bot titled "Hermes") or not a valid handle."""
-    title = str(row.get("title") or "")
-    slug = re.sub(r"[^a-z0-9_-]+", "-", title.strip().lower()).strip("-")
-    return slug if slug in alias_forms(title) else ""
+    return mention_tag(row.get("title") or "")
 
 
 def remote_target_forms(roster: list[dict], local_taken: set[str] | frozenset[str] = frozenset()) -> list[str]:

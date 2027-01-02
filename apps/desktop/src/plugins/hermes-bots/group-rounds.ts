@@ -31,6 +31,8 @@ import { type GroupRoundMemberContext, runGroupContinuationMembers, runGroupRoun
 import { rejectGroupSlashCommand } from './group-slash'
 import { GROUP_TURN_HARD_CAP_MS, harvestStrandedGroupReply } from './group-turns'
 import { botsText } from './i18n'
+import { pickerMentionTag } from './mention-match'
+import { foldedMentionOwner } from './mention-names'
 import { requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupMessage } from './types'
 
@@ -46,6 +48,20 @@ import type { Attachment, GroupMember, GroupMessage } from './types'
 // which everyone passed means the conversation settled. Each member runs its
 // turn in its OWN persistent per-group Hermes session and is fed only the
 // room messages that are NEW since it last saw the room.
+
+/** The member `@handle` names: as spelled, without separators, and last with accents folded. The handle
+ *  can carry the punctuation of its sentence ("ask @gozcu."). */
+function mentionedMemberKey(handle: string, handles: Map<string, string>, members: GroupMember[]): string | undefined {
+  const spelled = handles.get(handle) || handles.get(handle.replace(/[._-]+/g, ''))
+
+  if (spelled) {
+    return spelled
+  }
+
+  const member = foldedMentionOwner(handle.replace(/[._-]+$/, ''), members, row => [row.title, ...botFriendlyNames(row)])
+
+  return member && groupMemberKey(member)
+}
 
 /** Deterministic @mention parse. Handles @name, @"two words" via display
  *  titles, and @everyone/@all. Names match case-insensitively against member
@@ -131,7 +147,7 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
       continue
     }
 
-    const resolved = handles.get(handle) || handles.get(handle.replace(/[._-]+/g, ''))
+    const resolved = mentionedMemberKey(handle, handles, members)
 
     if (resolved) {
       mentioned.add(resolved)
@@ -152,7 +168,7 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
 export function groupReplyMentionTag(member: GroupMember, members: GroupMember[]): string {
   const key = groupMemberKey(member)
 
-  const candidates = [botMentionTag(member), botHandle(member.name, member), `${member.name}-local`]
+  const candidates = [pickerMentionTag(member), botMentionTag(member), botHandle(member.name, member), `${member.name}-local`]
     .map(tag => String(tag || '').trim())
     .filter(Boolean)
 
@@ -162,8 +178,7 @@ export function groupReplyMentionTag(member: GroupMember, members: GroupMember[]
 
       return mentioned.size === 1 && mentioned.has(key)
     }) ||
-    candidates[0] ||
-    ''
+    botMentionTag(member)
   )
 }
 

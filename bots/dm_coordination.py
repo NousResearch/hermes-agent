@@ -56,7 +56,8 @@ def split_targets(target: str, sender: Any) -> list[str]:
 def _destination(name: str, sender: Any) -> tuple[str, str]:
     """``(transport, recipient)`` for ``name``, resolved in ``_dispatch``'s order: a peer target
     first, then a connection-qualified relay name, then a local bot (folder id or friendly name)."""
-    from bots.dm_delivery import _PEER_TARGET_RE, _resolve_local_name
+    # health: allow PLC0415 -- dm_delivery also runs as a script and stays stdlib-only at import
+    from bots.dm_delivery import _PEER_TARGET_RE, _resolve_teammate
 
     peer = _PEER_TARGET_RE.match(name)
     if peer or name.lower() in sender.peers:
@@ -64,7 +65,7 @@ def _destination(name: str, sender: Any) -> tuple[str, str]:
         return "peer", f"{peer_name}/{peer_profile or ''}".lower()
     if "@" in name:
         return "relay", name.lower()
-    local = _resolve_local_name(name, list(sender.roster_homes), sender.root)
+    local = _resolve_teammate(name, sender)
     return ("local", local) if local is not None else ("unresolved", name.lower())
 
 

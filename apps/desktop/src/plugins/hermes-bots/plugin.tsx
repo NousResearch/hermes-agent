@@ -188,8 +188,8 @@ export default {
           // Two rows tagging alike (two remote defaults both titled "CoS Bot")
           // cannot share a bare tag — it would resolve to neither. Pin the
           // ambiguous ones to their connection (#103731).
-          const { tagCounts, tagFor } = buildOfferMentionTags(offered)
           const own = profiles.find(profile => profile?.name && isActiveRosterBot(profile, live))
+          const { tagCounts, tagFor } = buildOfferMentionTags(offered, own)
           const ownForms = own ? ownMentionForms(own) : []
 
           for (const profile of offered) {

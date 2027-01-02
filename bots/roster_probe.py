@@ -16,7 +16,8 @@ import json
 import os
 import re
 import threading
-from collections.abc import Collection
+import unicodedata
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from hermes_constants import profile_layout_name, profile_layout_root
@@ -196,18 +197,45 @@ def _display_name(name: str, profile_dir: Path, names: Collection[str]) -> str:
 _RESERVED_ALIASES = frozenset({"all", "everyone", "user", "default", "hermes"})
 
 
+# Letters with no NFD decomposition that still have a plain ASCII spelling.
+_NON_DECOMPOSING_LETTERS = str.maketrans(
+    {"æ": "ae", "ß": "ss", "ð": "d", "đ": "d", "ł": "l", "ø": "o", "œ": "oe", "þ": "th", "ı": "i"})
+
+
+def _fold_mention_name(name: str) -> str:
+    """Fold accents to their base letters ("gözcü" → "gozcu"), like the Desktop's ``foldMentionName``."""
+    return re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFD", name)).translate(_NON_DECOMPOSING_LETTERS)
+
+
+def _charset_forms(name: str) -> tuple[str, ...]:
+    forms = (re.sub(r"[^a-z0-9_-]+", "-", name).strip("-"), re.sub(r"[^a-z0-9_-]+", "", name))
+    return tuple(f for f in forms if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES)
+
+
 def alias_forms(value: str) -> set[str]:
     """Lower-cased mention forms of a friendly name, mirroring the Desktop's
-    ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``, what autocomplete inserts)
-    and collapsed (``drfoo``). Reserved tokens and empty forms are dropped."""
-    name = str(value or "").strip().lower()
-    slug = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")
-    collapsed = re.sub(r"[^a-z0-9_-]+", "", name)
-    return {f for f in (slug, collapsed)
-            if f and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES}
+    ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``) and collapsed (``drfoo``). Accented
+    letters drop out (``g-zc`` for "Gözcü"). Reserved tokens and empty forms are dropped."""
+    return set(_charset_forms(str(value or "").strip().lower()))
 
 
-def local_alias_map(root: Path) -> dict[str, set[str]]:
+def folded_alias_forms(value: str) -> set[str]:
+    """The same forms with accents read as their base letters (``gozcu``). Resolvers try these only after
+    everything ``alias_forms`` and the relay roster can name: "José" never takes ``jose`` from "Jose"."""
+    return set(_charset_forms(_fold_mention_name(str(value or "").strip().lower())))
+
+
+def mention_tag(value: str) -> str:
+    """The form the Desktop picker inserts for a friendly name; "" when letters would be lost
+    ("Иван Bot" is not ``bot``) or nothing usable is left."""
+    name = _fold_mention_name(str(value or "").strip().lower())
+    # An emoji's invisible variation selector or keycap ("Scout ✈️") is a mark too, but no lost letter.
+    if any(unicodedata.category(ch)[0] in "LMN" and not ch.isascii() and ch not in "\ufe0e\ufe0f\u20e3" for ch in name):
+        return ""
+    return next(iter(_charset_forms(name)), "")
+
+
+def local_alias_map(root: Path, forms_of: Callable[[str], set[str]] = alias_forms) -> dict[str, set[str]]:
     """``alias form → {folder ids}`` for every local profile's friendly names (profile.yaml
     ``display_name`` and the Bot Mode title). Folder ids themselves are not aliases: the
     caller matches those first, so a target that is an exact folder id always addresses that
@@ -216,7 +244,7 @@ def local_alias_map(root: Path) -> dict[str, set[str]]:
     def _build() -> dict[str, set[str]]:
         aliases: dict[str, set[str]] = {}
         for name, profile_dir in _roster(root):
-            for form in set().union(*(alias_forms(f) for f in _friendly_names(profile_dir))):
+            for form in set().union(*(forms_of(f) for f in _friendly_names(profile_dir))):
                 aliases.setdefault(form, set()).add(name)
         return aliases
 
@@ -246,13 +274,14 @@ def _remote_roster(root: Path) -> list[dict]:
 
 
 def local_taken_forms(home: Path) -> set[str]:
-    """Bare forms this install's own profiles answer to: folder ids, @handles and friendly-name
-    slugs. A remote row must not be offered under any of them, since local resolution wins
+    """Bare forms this install answers to itself: its profiles' folder ids, @handles and friendly-name
+    slugs, and its registered peers. A remote row must not be offered under any of them, since local resolution wins
     (``_resolve_local_name`` accepts the folder id ``default`` even while the default shows as
     @hermes). Read from the install root, so a named profile's home sees its siblings too."""
     root = _hermes_root(home)
     names = [name for name, _d in _roster(root)]
-    return set(names) | {_handle(name, names) for name in names} | set(local_alias_map(root))
+    return (set(names) | {_handle(name, names) for name in names} | set(_peers(root))
+            | set(local_alias_map(root)) | set(local_alias_map(root, folded_alias_forms)))
 
 
 def _remote_paragraph(root: Path) -> str:

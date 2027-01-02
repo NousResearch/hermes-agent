@@ -29,6 +29,7 @@ import {
   preferReachableSameNameRows,
   resolveRosterMentions
 } from './data'
+import { buildOfferMentionTags } from './mention-match'
 import { indexAliasRoutes } from './routing'
 import type { RosterRow } from './types'
 
@@ -87,6 +88,47 @@ describe('renamed bots stay taggable', () => {
     expect(mentionNameForms('Hermes')).toEqual([])
     expect(mentionNameForms('@everyone')).toEqual([])
     expect(mentionNameForms('')).toEqual([])
+  })
+
+  it('offers every bot a tag that reaches exactly that bot, and keeps saved old forms working', () => {
+    const roster = [
+      row({ name: 'alpha', title: 'Jose' }),
+      row({ name: 'beta', title: 'José' }),
+      row({ name: 'gamma', title: 'Gözcü' }),
+      row({ name: 'delta', title: 'Şirket Takibi ✈️' }),
+      row({ name: 'ivan', title: 'Иван Bot' }),
+      row({ name: 'maria', title: 'Мария Bot' }),
+      row({ name: 'eleni', title: 'Ελένη' }),
+      row({ name: 'zeta', title: 'Hermès' })
+    ]
+
+    const onM1 = (rows: RosterRow[]) => rows.map(bot => ({ ...bot, connectionId: 'm1' }))
+
+    for (const order of [roster, [...roster].reverse()]) {
+      const { tagFor } = buildOfferMentionTags(order)
+
+      for (const bot of order) {
+        expect(resolveRosterMentions(`@${tagFor(bot)} ping`, order)).toEqual([bot])
+      }
+
+      expect(order.map(tagFor).sort()).toEqual(
+        ['alpha', 'beta', 'eleni', 'gozcu', 'ivan', 'maria', 'sirket-takibi', 'zeta'].sort()
+      )
+
+      for (const [old, name] of [['jose', 'alpha'], ['jos', 'beta'], ['g-zc', 'gamma'], ['herm-s', 'zeta']]) {
+        expect(resolveRosterMentions(`@${old} ping`, order).map(bot => bot.name)).toEqual([name])
+        expect(resolveRosterMentions(`@${old}@m1 ping`, onM1(order)).map(bot => bot.name)).toEqual([name])
+      }
+    }
+
+    // A name folding would share stays with whoever answered to it before: the chat's own agent, or a renamed one.
+    const jose = row({ name: 'beta', title: 'José' })
+    const renamed = row({ name: 'alpha', previous_names: ['jose'] })
+    expect(resolveRosterMentions('@jose ping', [jose, roster[0]], { name: 'alpha' })).toEqual([])
+    expect(buildOfferMentionTags([jose], roster[0]).tagFor(jose)).toBe('beta')
+    expect(resolveRosterMentions('@jose ping', [jose, renamed])).toEqual([renamed])
+    expect(buildOfferMentionTags([jose, renamed]).tagFor(jose)).toBe('beta')
+    expect(resolveRosterMentions('@jose ping', [jose])).toEqual([jose])
   })
 
   it('inserts the renamed slug, falling back to the profile handle', () => {

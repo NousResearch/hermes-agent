@@ -13,9 +13,10 @@ import type { ClipboardEvent, Ref, RefObject } from 'react'
 import { useId, useImperativeHandle, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
-import { $botMeta, botHandle, botMentionTag } from './data'
+import { $botMeta, botHandle } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
+import { groupReplyMentionTag } from './group-rounds'
 import { answerGroupClarify, touchGroupClarify } from './group-turns'
 import { useBots } from './i18n'
 import { displayName } from './labels'
@@ -218,7 +219,7 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
       const handle = String(botHandle(member.name, member) || '').trim()
       const display = labelFor?.(member) || displayName(member, botRosterMeta(member, allMeta))
       // Renamed members complete on their friendly tag; parser resolves both.
-      const tag = String(handleFor?.(member) ?? (botMentionTag(member) || handle)).trim()
+      const tag = String(handleFor?.(member) ?? (groupReplyMentionTag(member, members) || handle)).trim()
 
       if (!tag) {
         continue

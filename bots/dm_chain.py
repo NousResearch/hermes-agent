@@ -19,7 +19,8 @@ def recipient_key(raw_target: str, sender: Any) -> str:
     order: a registered peer, then a connection-qualified relay row, then a local bot (folder id,
     ``hermes``, friendly name), then any relay row."""
     from agent.turn_author import bot_author_id
-    from bots.dm_delivery import _PEER_TARGET_RE, _resolve_local_name
+    # health: allow PLC0415 -- dm_delivery also runs as a script and stays stdlib-only at import
+    from bots.dm_delivery import _PEER_TARGET_RE, _resolve_teammate
 
     name = raw_target.strip().lstrip("@")
     peer = _PEER_TARGET_RE.match(name)
@@ -27,7 +28,7 @@ def recipient_key(raw_target: str, sender: Any) -> str:
         peer_name, peer_profile = peer.groups() if peer else (name.lower(), None)
         return _peer_key(peer_name, peer_profile or "default", sender)
     row = _relay_row(name, sender) if "@" in name else None
-    local = None if row is not None else _resolve_local_name(name, list(sender.roster_homes), sender.root)
+    local = None if row is not None else _resolve_teammate(name, sender)
     if local is not None and local != sender.me:
         return bot_author_id(local)
     row = row or _relay_row(name, sender)

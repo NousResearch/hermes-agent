@@ -362,6 +362,10 @@ class SQLiteStore:
         """Whether ``other`` reads and writes through this handle's holder: the same file and generation."""
         return isinstance(other, SQLiteStore) and self.holder() is other.holder()
 
+    def has_open_writer(self) -> bool:
+        """Whether a writable holder for this store already exists, so asking ``holder`` for it opens nothing."""
+        return not self._backend.read_only and self.scope.hermes_home_key in self._backend._holders
+
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once the backend has closed, as a verb through ``holder`` does; touches no file."""
         self._backend._require_open()

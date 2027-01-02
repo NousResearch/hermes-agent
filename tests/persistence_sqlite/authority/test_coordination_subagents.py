@@ -7,7 +7,8 @@ import sqlite3
 
 from hermes_constants import get_hermes_home, profile_tombstone_path
 from persistence.authority.subagents import SubagentState, SubagentWrite
-from persistence.sqlite import SQLiteBackend
+from persistence.sqlite import SQLiteBackend, _holder
+from persistence_assembly import open_persistence_reader
 from tests.contracts._scopes import profile_scope
 from tests.persistence_sqlite.conftest import store_for
 
@@ -54,3 +55,18 @@ def test_a_store_without_the_table_gains_it_on_open(backend, scope_a):
             assert columns and _columns(conn) == columns
     finally:
         reopened.close()
+
+
+def test_an_owed_probe_opens_no_store_holder(backend, scope_a, monkeypatch):
+    backend.open(scope_a).ready()
+    opened = []
+    init = _holder.StoreHolder.__init__
+    monkeypatch.setattr(_holder.StoreHolder, "__init__", lambda self, *a, **k: (opened.append(1), init(self, *a, **k))[1])
+    lazy = SQLiteBackend({scope_a.hermes_home_key: store_for(scope_a)})
+    try:
+        with open_persistence_reader(store_for(scope_a)) as reader:
+            assert reader.coordination.has_owed_subagents() is False
+        assert lazy.open(scope_a).coordination.has_owed_subagents() is False
+    finally:
+        lazy.close()
+    assert not opened

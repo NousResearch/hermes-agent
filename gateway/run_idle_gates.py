@@ -1,10 +1,12 @@
-"""Idle gates for the gateway's per-profile pollers (heartbeat restore, handoff watcher, idle wakeups).
+"""Idle gates for the gateway's per-profile pollers (heartbeat restore, handoff watcher, idle wakeups,
+subagent auto-resume).
 
 Entering ``_profile_runtime_scope`` costs a config.yaml load, a ``.env`` parse, secret hydration and a
 terminal-policy build; on a multiplex gateway the pollers paid that per profile per tick with nothing
 to do. Each gate answers "does this profile's store hold work?" from the goals-cached store handle with
-ONLY the HERMES_HOME contextvar installed. Every gate fails OPEN: an unavailable store, a failing
-read or a corrupt row is "cannot prove emptiness", never "idle".
+ONLY the HERMES_HOME contextvar installed; the subagent auto-resume gate first reads the profile's unexpanded
+config and the process's pending hand-backs. Every gate fails OPEN: an unavailable store, a failing read or a
+corrupt row is "cannot prove emptiness", never "idle".
 """
 from __future__ import annotations
 
@@ -102,6 +104,35 @@ def profile_has_idle_wakeup_work(profile_home: Path) -> bool:
 
 def profile_has_pending_handoff(profile_home: Path) -> bool:
     return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs())
+
+
+def _auto_resume_is_off(profile_home: Path) -> bool:
+    """True only when the profile's unexpanded config proves ``delegation.auto_resume`` off. A ``${VAR}`` ref needs
+    the profile's secrets to read, so it, any other spelling and an unreadable config all answer False."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
+
+    try:
+        config_path = Path(profile_home) / "config.yaml"
+        user = read_config_doc_readonly(config_path) if config_exists(config_path) else None
+        managed = managed_scope.apply_managed_overlay({}, strict=True, expand=False)
+        for doc in (user or {}, managed):
+            section = doc.get("delegation")
+            if section is not None and section.get("auto_resume", False) is not False:
+                return False
+        return True
+    except Exception:
+        logger.debug("auto-resume setting unreadable for %s; keeping the full pass", profile_home, exc_info=True)
+        return False
+
+
+def profile_may_resume_subagents(profile_home: Path) -> bool:
+    """False only when ``auto_resume.nothing_to_do()`` is certain without binding the profile's scope."""
+    from agent.subagents.auto_resume import hand_backs_pending
+
+    if hand_backs_pending() or not _auto_resume_is_off(profile_home):
+        return True
+    return _gate(profile_home, lambda store: store.coordination.has_owed_subagents())
 
 
 def watched_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:

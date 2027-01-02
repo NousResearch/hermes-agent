@@ -167,6 +167,42 @@ class TestSweep:
 class TestRuntimeFailedSweep:
     """A live gateway may reclaim only its own transient reconnect failures."""
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"status": 200, "data": {"guid": "row", "error": 22}},
+        {"status": 400, "message": "failed"},
+        {"status": 429, "data": {"guid": "row", "error": "22"}},
+    ])
+    async def test_bluebubbles_rejection_is_not_redelivered_by_timer_or_restart(self, body):
+        import httpx
+
+        from gateway.config import PlatformConfig
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+
+        chat = "iMessage;-;test@example.org"
+        adapter = BlueBubblesAdapter(PlatformConfig(enabled=True, extra={
+            "server_url": "http://localhost:1234", "password": "fixture",
+        }))
+        _record(platform="bluebubbles", chat_id=chat)
+        dl.mark_attempting("ob-1")
+        requests = []
+
+        def reject(request):
+            requests.append(request.url.path)
+            return httpx.Response(200, json=body)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reject)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry(chat, "the final answer")
+            assert not result.success
+            await adapter._finalize_delivery_obligation("ob-1", result, None, adapter)
+
+        assert requests == ["/api/v1/message/text"]
+        assert dl.sweep_failed_for_runtime("bluebubbles", now=time.time() + 600) == []
+        _orphan("ob-1")
+        assert dl.sweep_recoverable() == []
+        assert _row("ob-1")["state"] == "abandoned"
+
     def test_claims_current_process_send_path_degraded_row(self):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")

@@ -87,6 +87,24 @@ def _safe_error(exc: BaseException, server_url: Optional[str]) -> str:
             or redact_sensitive_text(str(exc), force=True, redact_url_credentials=True) or type(exc).__name__)
 
 
+def _send_rejection(response: dict[str, Any]) -> Optional[SendResult]:
+    """Only explicit negative acknowledgements fail. Delivery receipts may arrive later."""
+    status = str(response.get("status"))
+    data = response.get("data")
+    error = str(data.get("error")) if isinstance(data, dict) else ""
+    if re.fullmatch(r"[0-9]{3}", status) and not 200 <= int(status) < 300:
+        reason = f"status {status}"
+    elif re.fullmatch(r"-?[0-9]{1,10}", error) and int(error) != 0:
+        reason = f"message error {error}"
+    else:
+        return None
+    # Only a bare rate limit proves there was no submitted message. A row with an
+    # error (including 22) needs reconciliation, not a blind ledger replay.
+    limited = status == "429" and not data
+    return SendResult(success=False, error=f"BlueBubbles rejected send ({reason})",
+                      raw_response={"no_resend": True, "permanent": not limited})
+
+
 def check_bluebubbles_requirements() -> bool:
     try:
         import aiohttp
@@ -235,6 +253,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         """POST a message payload and wrap the outcome as a SendResult."""
         try:
             res = await self._api_post(path, payload)
+            if rejected := _send_rejection(res):
+                return rejected
             data = res.get("data") or {}
             msg_id = str(data.get("guid") or data.get("messageGuid") or "ok")
             return SendResult(success=True, message_id=msg_id, raw_response=res)
@@ -476,6 +496,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     # --- Text sending ---
 
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        return isinstance(result.raw_response, dict) and result.raw_response.get("no_resend") is True
+
     @staticmethod
     def truncate_message(content: str, max_length: int = MAX_TEXT_LENGTH) -> list[str]:
         # Base splitter minus "(1/3)" pagination suffixes — iMessage bubbles flow naturally.
@@ -528,9 +551,11 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                                          files={"attachment": (fname, payload, "application/octet-stream")})
             res.raise_for_status()
             result = res.json()
-            if caption:
-                await self.send(chat_id, caption)
+            if rejected := _send_rejection(result):
+                return rejected
             if result.get("status") == 200:
+                if caption:
+                    await self.send(chat_id, caption)
                 rdata = result.get("data") or {}
                 return SendResult(success=True, message_id=rdata.get("guid") if isinstance(rdata, dict) else None,
                                   raw_response=result)

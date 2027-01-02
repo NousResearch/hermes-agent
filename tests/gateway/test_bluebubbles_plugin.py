@@ -255,6 +255,59 @@ class TestBlueBubblesAttachmentDownload:
         assert seen == ([expected_path] if expected_path else [])
 
 
+class TestBlueBubblesAcknowledgements:
+    @pytest.mark.asyncio
+    async def test_bare_rate_limit_leaves_backoff_to_the_ledger(self, monkeypatch):
+        from gateway.dead_targets import refused_for_good
+
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(return_value={"status": 429})
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry("iMessage;-;chat", "hello")
+        assert not result.success and not refused_for_good(result)
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"status": 400, "message": "failed"},
+        {"status": 200, "data": {"guid": "row", "error": 22}},
+        {"data": {"messageGuid": "row", "error": "22"}},
+    ])
+    async def test_rejected_message_is_not_success_or_plain_text_retry(self, monkeypatch, body):
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(return_value=body)
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry("iMessage;-;chat", "hello")
+        assert not result.success and result.error and not result.retryable
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("body", "guid"), [
+        ({"status": 200, "data": {"guid": "accepted", "error": 0, "isDelivered": False}}, "accepted"),
+        ({"data": {"messageGuid": "old", "error": "0"}}, "old"),
+        ({"status": 200}, "ok"),
+    ])
+    async def test_acceptance_does_not_require_delivery_receipt(self, monkeypatch, body, guid):
+        adapter = _make_adapter(monkeypatch)
+        monkeypatch.setattr(adapter, "_api_post", AsyncMock(return_value=body))
+        result = await adapter.send("iMessage;-;chat", "hello")
+        assert result.success and result.message_id == guid
+
+    @pytest.mark.asyncio
+    async def test_rejected_upload_does_not_send_orphan_caption(self, monkeypatch, tmp_path):
+        adapter = _make_adapter(monkeypatch)
+        adapter.client = AsyncMock()
+        adapter.client.post.return_value = httpx.Response(
+            200, json={"status": 200, "data": {"error": 22}}, request=httpx.Request("POST", "http://localhost"))
+        path = tmp_path / "document.txt"
+        path.write_text("hello")
+        send = AsyncMock()
+        monkeypatch.setattr(adapter, "send", send)
+        result = await adapter.send_document("iMessage;-;chat", str(path), caption="caption")
+        assert not result.success and result.error
+        send.assert_not_awaited()
+
+
 class TestBlueBubblesAttachmentSend:
     @pytest.mark.asyncio
     async def test_attachment_payload_is_read_before_async_upload(self, monkeypatch, tmp_path):

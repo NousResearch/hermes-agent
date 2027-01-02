@@ -976,16 +976,23 @@ async def test_retire_sibling_skips_close_on_retired_authority_and_queue_request
 
     # queue_request removes _received_at entry if bounded_park raises.
     lanes = ws_mod._WSDispatchLanes('peer-test')
+    while not lanes.pending.full():
+        lanes.pending.put_nowait(object())
+    req = {'jsonrpc': '2.0', 'id': 1, 'method': 'prompt.submit', 'params': {'session_id': 's1'}}
+    recorded_at_park = []
 
     async def fail_park(aw, stage):
         aw.close()
+        recorded_at_park.append(lanes._received_at.get(id(req)))
         raise ws_mod._SendFailed
 
     monkeypatch.setattr(lanes, 'bounded_park', fail_park)
-    req = {'jsonrpc': '2.0', 'id': 1, 'method': 'prompt.submit', 'params': {'session_id': 's1'}}
+    assert lanes.pending.full()
     with pytest.raises(ws_mod._SendFailed):
         await lanes.queue_request(req, received_at=42.0)
+    assert recorded_at_park and recorded_at_park[0] is not None
     assert id(req) not in lanes._received_at
+    assert lanes.pending.qsize() == lanes.pending.maxsize
 
 
 @pytest.mark.asyncio

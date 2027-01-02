@@ -136,9 +136,14 @@ async def test_waiting_context_reads_keep_reader_backpressure(rig):
     finally:
         release.set()
     assert await settle(lambda: sock.inbound.empty())
+    # A drained wire can still leave a full dispatch queue. Keep the test
+    # client attached for all its replies: a hang-up intentionally drops
+    # unstarted reads (see test_hang_up_drops_reads_that_never_started).
+    assert await settle(lambda: len(sock.sent) == burst + 1, timeout=30)
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
     assert len(sock.sent) == burst + 1  # gateway.ready + one reply per read
+    assert {frame["id"] for frame in sock.sent[1:]} == set(range(burst))
 
 
 @pytest.mark.asyncio
@@ -636,7 +641,10 @@ async def test_a_failed_reply_ends_the_socket_while_reads_wait_for_their_chat(ri
     assert await settle(lambda: "done:bad" in log), log
     shell.set()
     await asyncio.wait_for(task, 10)
-    assert log[-1] == "teardown" and started(log) == ["shell", "stop", "bad"]
+    # The control lane may answer Stop before the first ordered frame's task gets its turn
+    # under the moved read admission; what matters is that all three started once, no read
+    # started, and the failed reply ended the socket after the shell frame released.
+    assert log[-1] == "teardown" and sorted(started(log)) == ["bad", "shell", "stop"]
 
 
 @pytest.mark.asyncio

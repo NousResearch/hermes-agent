@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,197 @@ def _verdict(repo: Path, base: str, files: dict[str, str | None], capsys) -> tup
     out = capsys.readouterr().out
     _git(repo, "reset", "-q", "--hard", base)
     return code, out
+
+
+def _require_nul_batch(repo: Path) -> None:
+    probe = subprocess.run(["git", "cat-file", "--batch", "-Z"], cwd=repo, input=b"",
+                           capture_output=True, timeout=10, check=False, env={**os.environ, "LC_ALL": "C"})
+    if probe.returncode and any(message in probe.stderr for message in (
+        b"unknown switch 'Z'", b"unknown option '-Z'", b"unknown option 'Z'"
+    )):
+        pytest.skip("NUL-delimited Git batch unavailable; fallback tested separately")
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_historical_measure_batches_git_reads_without_changing_content(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    _require_nul_batch(repo)
+    sources = {f"pkg/item {i}.py": f"VALUE = {i}\n" for i in range(24)}
+    sources["pkg/bom.py"] = "\ufeffVALUE = 1\n"
+    sources["pkg/empty.py"] = ""
+    base = _commit(repo, sources)
+    paths = [*sources, "pkg/missing.py", "outside.txt"]
+    expected = {path: gitio.read_file(repo, base, path) for path in sources}
+
+    real_run = subprocess.run
+    reads = []
+
+    def traced_run(argv, *args, **kwargs):
+        if argv[0] == "git" and argv[1] in ("show", "cat-file"):
+            reads.append(argv[1])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", traced_run)
+    measurer = Measurer(repo, [], set(), frozenset())
+    monkeypatch.setattr(measurer, "_measure_in", lambda root, contents, applies: contents)
+    assert measurer.measure_base(base, paths) == expected
+    assert len(reads) == 1, reads  # one bounded batch, not one process per historical file
+
+
+def test_historical_batch_preserves_bounds_and_fails_closed(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    _require_nul_batch(repo)
+    base = _commit(repo, {"pkg/first.py": "A = 1\r\n", "pkg/empty.py": ""})
+    paths = ["pkg/first.py", "pkg/empty.py", "pkg/missing.py"]
+    expected = {"pkg/first.py": gitio.read_file(repo, base, paths[0]), "pkg/empty.py": ""}
+
+    monkeypatch.setattr(gitio, "_BLOB_BATCH_SIZE", 2)
+    real_run = subprocess.run
+    batches = []
+
+    def traced_run(argv, *args, **kwargs):
+        if argv[:2] == ["git", "cat-file"]:
+            assert "input" not in kwargs, "batch requests must not block while writing a pipe"
+            assert "capture_output" not in kwargs, "raw batch output must be file-backed"
+            assert kwargs["stdout"].seekable()
+            request_file = kwargs["stdin"]
+            assert request_file.seekable()
+            batches.append(request_file.read())
+            request_file.seek(0)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", traced_run)
+    assert gitio.read_files(repo, base, paths) == expected
+    assert [part.count(b"\0") for part in batches] == [2, 1]
+
+    def truncated_run(argv, *args, **kwargs):
+        kwargs["stdout"].write(b"bad")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(subprocess, "run", truncated_run)
+    with pytest.raises(RuntimeError, match="truncated header"):
+        gitio.read_files(repo, base, paths)
+
+
+@pytest.mark.parametrize("header,payload", [
+    (b"x" * 40 + b" blob 1", b"A"),
+    (b"a" * 40 + b" blob +1", b"A"),
+    (b"a" * 40 + b" blob 01", b"A"),
+    (b"a" * 40 + b" weird 1", b"A"),
+])
+def test_historical_batch_rejects_complete_malformed_headers(tmp_path, monkeypatch, header, payload):
+    def malformed(argv, *args, **kwargs):
+        kwargs["stdout"].write(header + b"\0" + payload + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
+    monkeypatch.setattr(subprocess, "run", malformed)
+    with pytest.raises(RuntimeError, match="malformed object header"):
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+
+
+def test_historical_batch_rejects_oversized_decimal_size(tmp_path, monkeypatch):
+    header = b"a" * 40 + b" blob " + b"9" * 4301
+
+    def malformed(argv, *args, **kwargs):
+        kwargs["stdout"].write(header + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(subprocess, "run", malformed)
+    old_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(4300)
+        with pytest.raises(RuntimeError, match="malformed object header"):
+            gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+    finally:
+        sys.set_int_max_str_digits(old_limit)
+
+
+def test_historical_batch_declared_size_cannot_exceed_spool(tmp_path, monkeypatch):
+    # A canonical but enormous declared size must fail before any allocation.
+    header = b"a" * 40 + b" blob " + b"9" * 400
+
+    def truncated(argv, *args, **kwargs):
+        kwargs["stdout"].write(header + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(subprocess, "run", truncated)
+    with pytest.raises(RuntimeError, match="truncated object"):
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+
+
+def test_historical_batch_timeout_falls_back_only_for_timed_out_group(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    _require_nul_batch(repo)
+    sources = {f"pkg/item {i}.py": f"VALUE = {i}\n" for i in range(5)}
+    base = _commit(repo, sources)
+    paths = [*sources, "pkg/missing.py"]
+    expected = {path: gitio.read_file(repo, base, path) for path in sources}
+
+    monkeypatch.setattr(gitio, "_BLOB_BATCH_SIZE", 2)
+    real_run = subprocess.run
+    batches = 0
+    fallback_reads = []
+
+    def delayed_batch(argv, *args, **kwargs):
+        nonlocal batches
+        if argv[:2] == ["git", "cat-file"]:
+            batches += 1
+            if batches == 2:
+                # A timed-out batch can leave partial data, which must not be consumed.
+                kwargs["stdout"].write(b"partial")
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        elif argv[:2] == ["git", "show"]:
+            assert kwargs["timeout"] == 60
+            fallback_reads.append(argv[2])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", delayed_batch)
+    assert gitio.read_files(repo, base, paths) == expected
+    assert batches == 3
+    assert fallback_reads == [f"{base}:{path}" for path in paths[2:4]]
+
+
+def test_historical_batch_fallback_preserves_individual_timeout(tmp_path, monkeypatch):
+    def timed_out(argv, *args, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+    assert exc.value.cmd == ["git", "show", "HEAD:pkg/a.py"]
+    assert exc.value.timeout == 60
+
+
+def test_historical_batch_non_timeout_error_does_not_fall_back(tmp_path, monkeypatch):
+    def failed_batch(argv, *args, **kwargs):
+        assert argv[:2] == ["git", "cat-file"], "unexpected fallback"
+        return subprocess.CompletedProcess(argv, 128, None, b"fatal: corrupt object")
+
+    monkeypatch.setattr(subprocess, "run", failed_batch)
+    with pytest.raises(RuntimeError, match="corrupt object"):
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+
+
+def test_historical_batch_older_git_fallback_is_locale_stable(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path)
+    expected = gitio.read_file(repo, base, "pkg/a.py")
+    real_run = subprocess.run
+
+    def older_git(argv, *args, **kwargs):
+        if argv[:2] == ["git", "cat-file"]:
+            assert kwargs.get("env", {}).get("LC_ALL") == "C"
+            return subprocess.CompletedProcess(argv, 129, b"", b"error: unknown switch 'Z'")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", older_git)
+    assert gitio.read_files(repo, base, ["pkg/a.py", "pkg/missing.py"]) == {"pkg/a.py": expected}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filename byte preservation")
+def test_historical_batch_preserves_non_utf8_path(tmp_path):
+    repo, _ = _repo(tmp_path)
+    path = os.fsdecode(b"pkg/bad-\xff.py")
+    base = _commit(repo, {path: "VALUE = 7\n"})
+    assert gitio.read_files(repo, base, [path]) == {path: gitio.read_file(repo, base, path)}
 
 
 def test_ratchet_blocks_growth_new_and_swapped_violations(tmp_path, capsys):

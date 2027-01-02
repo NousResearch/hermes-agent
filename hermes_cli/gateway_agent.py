@@ -1195,7 +1195,8 @@ class GatewayAgent:
                 continue
             kind, payload = params.get("type"), params.get("payload") or {}
             admission = params.get("admission_id") or (payload.get("admission_id") if isinstance(payload, dict) else None)
-            if self._admission and admission and admission != self._admission:
+            batch_ids = params.get("batch_ids") or (payload.get("batch_ids") if isinstance(payload, dict) else None) or ()
+            if self._admission and admission and admission != self._admission and self._admission not in batch_ids:
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
                 self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now

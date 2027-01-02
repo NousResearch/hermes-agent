@@ -782,3 +782,36 @@ def test_typing_stays_responsive_when_the_owner_queue_is_paused(pending, running
         assert state.queued_inputs == {"adm-q": TEXT}
     finally:
         conn.close()
+
+
+def test_batched_follower_admission_completes_in_gateway_agent_pump():
+    """When the gateway coalesces an automation head admission with a CLI follower admission
+    into one execution generation, the CLI waiting on the follower's admission_id must match
+    frames stamped with ``batch_ids`` instead of dropping ``message.complete`` forever."""
+    from hermes_cli.gateway_agent import GatewayAgent
+    from tests.hermes_cli.test_gateway_agent import SID, frame
+    from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli, _play
+
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        state = conn.state(SID)
+        state.queued_inputs["adm-follower"] = TEXT
+        start_f = frame("message.start", {}, admission="adm-head")
+        start_f["params"]["batch_ids"] = ["adm-follower"]
+        delta_f = frame("message.delta", {"text": "batched reply"}, admission="adm-head")
+        delta_f["params"]["batch_ids"] = ["adm-follower"]
+        complete_f = frame(
+            "message.complete",
+            {"text": "batched reply", "status": "complete", "admission_id": "adm-head", "batch_ids": ["adm-follower"]},
+            admission="adm-head",
+        )
+        complete_f["params"]["batch_ids"] = ["adm-follower"]
+        _play(conn, client, [start_f, delta_f, complete_f])
+        cli._drain_process_notifications("cli-idle")
+        result = _run_adopted(cli, conn)
+        assert result["final_response"] == "batched reply"
+        assert state.queued_inputs == {}
+    finally:
+        conn.close()
+

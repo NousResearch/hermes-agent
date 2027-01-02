@@ -96,6 +96,8 @@ def completion_payload(row, settled, response, captured):
         'outcome': 'cancelled' if settled['outcome'] == 'interrupted' else settled['outcome'],
         'status': {'completed': 'complete', 'interrupted': 'interrupted'}.get(
             settled['outcome'], 'error')}
+    if row.get('batch_ids'):
+        complete['batch_ids'] = list(row['batch_ids'])
     # Only the agent's reuse site sets this (never inferred from equal text): the
     # final repeats a reply the viewer already painted, so it settles in place.
     captured_result = (captured or {}).get('result') or {}

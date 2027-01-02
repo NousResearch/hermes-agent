@@ -1,0 +1,43 @@
+name: ai-visibility-checker
+version: 1.0.0
+description: See whether AI assistants mention your site. Needs a free meraGEO account.
+maintainer: Sandeep85Das
+tier: community
+repo: https://github.com/Sandeep85Das/hermes-agents
+subdir: agents/ai-visibility-checker
+sha: 6f0da69e5a9b8f827d204f1e839532cee91a7d8c
+plugins:
+- name: merageo
+  ref: 11b855915cb065f9ffc2763f6c36313ef684aa89
+  required: true
+requires_hermes: '>=0.21.6'
+title: AI Visibility Checker
+category: marketing
+tags:
+- geo
+- seo
+- ai-search
+toolsets:
+- skills
+- clarify
+- cronjob
+job: I show how often sampled AI answers mention your website, and the problems the scan found.
+not_my_job: I don't edit your site, promise rankings or traffic, or start a scan without asking.
+instructions: Connect meraGEO, then give me your domain. A new scan's result page is public.
+starters:
+- label: Check my site
+  prompt: Show the latest AI visibility report for my site. Ask me for the domain.
+- label: Run a new scan
+  prompt: I want a fresh scan of my site. Tell me what it does first, then ask for the domain.
+- label: What should I fix?
+  prompt: Turn my site's latest report into a short list of fixes. Ask me for the domain.
+playbooks:
+- name: visibility-review
+  title: Review a site
+  description: Read the report, ask before any new scan and list the fixes it supports.
+routines:
+- id: weekly-visibility
+  description: Read the latest stored report for one domain you choose. Starts no scans.
+  name: Weekly visibility report
+  schedule: 0 9 * * 1
+  deliver: inbox

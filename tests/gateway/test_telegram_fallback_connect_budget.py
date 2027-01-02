@@ -54,8 +54,8 @@ def _stock_send_request():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("which", [0, 1], ids=["general", "getUpdates"])
 async def test_built_transports_walk_every_path_within_the_send_deadline(monkeypatch, which):
-    """Every path (two seed IPs plus the hostname) is tried, and the walk ends with the underlying
-    ConnectTimeout. It must not run into the send deadline."""
+    """Every path in the first walk (the stock two-seed window plus the hostname) is tried, and the
+    walk ends with the underlying ConnectTimeout. It must not run into the send deadline."""
     clock = _Clock()
     monkeypatch.setattr(tnet.time, "monotonic", clock.monotonic)
     calls = []
@@ -67,10 +67,59 @@ async def test_built_transports_walk_every_path_within_the_send_deadline(monkeyp
     with pytest.raises(httpx.ConnectTimeout):
         await transport.handle_async_request(_stock_send_request())
 
-    assert [host for host, _ in calls] == [*tnet.SEED_FALLBACK_IPS, "api.telegram.org"]
+    assert [host for host, _ in calls] == [*tnet.SEED_FALLBACK_IPS[:2], "api.telegram.org"]
     # The sticky/first path keeps the stock 10s connect; the walk total stays well inside 30s.
     assert calls[0][1] == 10.0
     assert sum(connect for _, connect in calls) == 15.0
+
+
+@pytest.mark.asyncio
+async def test_wider_seed_pool_rotates_two_seeds_per_walk_and_keeps_stock_shares(monkeypatch):
+    """The expanded seed pool must not stretch one walk: each walk still takes only the stock two
+    seeds (then the hostname), so connects keep the stock 10s/2.5s/2.5s slices of the 15s budget.
+    Successive walks rotate through the rest of the pool, so every seed is reached across retries."""
+    assert len(tnet.SEED_FALLBACK_IPS) > 2
+    clock = _Clock()
+    monkeypatch.setattr(tnet.time, "monotonic", clock.monotonic)
+    calls = []
+    monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", lambda **kw: _HangingConnect(calls, clock))
+    transport = tnet.TelegramFallbackTransport(list(tnet.SEED_FALLBACK_IPS), connect_budget=15.0)
+    request = _stock_send_request()
+    walks = []
+    step = tnet._SEED_FALLBACKS_PER_WALK
+    for _ in range(len(tnet.SEED_FALLBACK_IPS) // step):
+        calls.clear()
+        clock.now = 1000.0
+        with pytest.raises(httpx.ConnectTimeout):
+            await transport.handle_async_request(request)
+        walks.append(list(calls))
+
+    seen = []
+    for index, walk in enumerate(walks):
+        start = (index * step) % len(tnet.SEED_FALLBACK_IPS)
+        expected = [tnet.SEED_FALLBACK_IPS[(start + offset) % len(tnet.SEED_FALLBACK_IPS)] for offset in range(step)]
+        assert [host for host, _ in walk] == [*expected, "api.telegram.org"]
+        assert [connect for _, connect in walk] == [10.0, 2.5, 2.5]
+        seen.extend(expected)
+    assert set(seen) == set(tnet.SEED_FALLBACK_IPS)
+
+
+@pytest.mark.asyncio
+async def test_sticky_seed_walk_stays_at_stock_three_paths(monkeypatch):
+    """A sticky seed counts toward the two-seed window, so re-walking after the sticky path fails
+    keeps the stock 3-path geometry (sticky + one other seed + hostname) and its connect slices."""
+    clock = _Clock()
+    monkeypatch.setattr(tnet.time, "monotonic", clock.monotonic)
+    calls = []
+    monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", lambda **kw: _HangingConnect(calls, clock))
+    transport = tnet.TelegramFallbackTransport(list(tnet.SEED_FALLBACK_IPS), connect_budget=15.0)
+    transport._sticky_ip = tnet.SEED_FALLBACK_IPS[0]
+
+    with pytest.raises(httpx.ConnectTimeout):
+        await transport.handle_async_request(_stock_send_request())
+
+    assert [host for host, _ in calls] == [tnet.SEED_FALLBACK_IPS[0], tnet.SEED_FALLBACK_IPS[1], "api.telegram.org"]
+    assert [connect for _, connect in calls] == [10.0, 2.5, 2.5]
 
 
 @pytest.mark.asyncio
@@ -88,9 +137,9 @@ async def test_tighter_configured_connect_is_never_widened(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_capped_walk_keeps_both_seed_ips_at_the_tail_after_many_doh_answers(monkeypatch):
+async def test_capped_walk_keeps_the_seed_window_at_the_tail_after_many_doh_answers(monkeypatch):
     """Discovery appends the seed IPs after the DoH answers. With more DoH answers than the FD cap,
-    the walk still ends with both seeds and then the hostname: the cap trims DoH answers only."""
+    the walk still ends with the seed window and then the hostname: the cap trims DoH answers only."""
     clock = _Clock()
     monkeypatch.setattr(tnet.time, "monotonic", clock.monotonic)
     calls = []
@@ -104,4 +153,4 @@ async def test_capped_walk_keeps_both_seed_ips_at_the_tail_after_many_doh_answer
         await transport.handle_async_request(_stock_send_request())
 
     attempted = [host for host, _ in calls]
-    assert attempted == [*doh[:tnet.MAX_FALLBACK_IPS], *tnet.SEED_FALLBACK_IPS, "api.telegram.org"]
+    assert attempted == [*doh[:tnet.MAX_FALLBACK_IPS], *tnet.SEED_FALLBACK_IPS[:2], "api.telegram.org"]

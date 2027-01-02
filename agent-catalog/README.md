@@ -56,9 +56,9 @@ Presence in this directory **is** the trust signal. The rules that keep it meani
     keeps it on. Only an `official` agent that ships with Hermes keeps it running by itself. A routine that lists no skills counts as using all of them.
 13. **Approvals are respected.** Instructions, skills and scripts never tell Hermes or the user to skip
     approvals, turn off guards or run unattended with them off.
-14. **Plugins come from the plugin catalog.** An agent names a listed plugin and the exact commit reviewed
-    there. It never ships plugin code, another repository or permission grants. The user still reviews and
-    approves each plugin.
+14. **Plugins come from the plugin catalog.** An agent names a listed plugin and gets the catalog's current
+    version. It never pins a plugin commit or ships plugin code, another repository or permission grants. The
+    user still reviews and approves each plugin.
 15. **Risky behavior is disclosed.** The PR says what data the agent reads, keeps or sends, which outside
     services it contacts, and what its scripts do. Usage reporting is opt-in.
 16. **Only files a person can read.** UTF-8 text, and whole images, fonts, audio and PDF that match their
@@ -134,13 +134,16 @@ instructions: How to start.
 starters: [{label: "...", prompt: "..."}]
 playbooks: [{name: "...", title: "...", description: "..."}]
 routines: [{id: "...", name: "...", description: "...", schedule: "0 9 * * 1", deliver: inbox}]
-plugins: [{name: accent-picker, ref: "<sha in plugin-catalog/accent-picker.yaml>", required: false}]
+plugins: [{name: accent-picker, required: false}]   # required is true when left out
 connectors: [{slug: "...", name: "...", description: "...", required: false}]
 mcp_servers: [{name: "...", description: "...", url: "https://...", required: false}]
 env_requires: [{name: SOME_KEY, description: "...", required: true}]
 ```
 
 `playbooks` is the list of the agent's skills. The agent's page shows it as **Skills**.
+
+`plugins` names entries in `plugin-catalog/`. An agent gets the catalog's current version of each, so a `ref` on
+a plugin fails validation.
 
 `deliver` is `inbox` or `local`, and `local` when it is left out. Use `inbox`, so the user sees the result; `local` keeps
 it only in the run history. A routine that depends on something the user has to choose starts its prompt with a
@@ -205,9 +208,8 @@ commits. Keep skill names and routine IDs, so people keep their edits and choice
 People see the old and new text of each routine you change, and which files it uses changed. If the agent moves to another repository or folder,
 they are shown both and asked to accept the new one, and its routines are paused.
 
-An agent keeps the plugin `ref` it was reviewed with. When a plugin gets a new pin in `plugin-catalog/`, the
-agents that use it keep working and need no PR. When you do update your agent, move each `ref` to the plugin's
-current `sha`; CI asks for it.
+When a plugin gets a new pin in `plugin-catalog/`, the agents that use it need no PR. New installs get the
+catalog's current version, and a plugin someone already installed from the catalog keeps counting as set up.
 
 ## removed.yaml: the blocklist
 

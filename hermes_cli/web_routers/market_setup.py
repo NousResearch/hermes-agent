@@ -186,20 +186,17 @@ def _show_servers(
             row["enabled"] = mcp_server_enabled(entry) if held else starts
 
 
-def _plugins(items: list[dict], profile: str, *, catalog_only: bool = False):
+def _plugins(
+    items: list[dict], profile: str, *, catalog_only: bool = False, verified: bool = True
+):
     from hermes_cli.marketplace.dependencies import Dependency, inspect_dependencies
 
-    pins = [
-        {k: p[k] for k in ("name", "ref", "required")} for p in items if p.get("ref")
-    ]
-    checked = iter(
-        inspect_dependencies(pins, profile=profile, catalog_only=catalog_only)
-    )
-    # Old declarations disclose a name but carry no authority to resolve an install pin.
+    if verified:
+        declared = [{k: p[k] for k in ("name", "required")} for p in items]
+        return inspect_dependencies(declared, profile=profile, catalog_only=catalog_only)
+    # Without a receipt the names are disclosed, but carry no authority to install.
     return [
-        next(checked)
-        if p.get("ref")
-        else Dependency(
+        Dependency(
             profile,
             p["name"],
             "",
@@ -365,7 +362,7 @@ def agent_setup(request: Request, id: str, name: str | None = None):
             return _browse(id)
         with _copy(id, name) as (home, legacy_version):
             version, data, verified = _installed(home, id, legacy_version)
-            plugins = _plugins(data.get("plugins", []), name)
+            plugins = _plugins(data.get("plugins", []), name, verified=verified)
             requirements = _requirements(data, installed=verified)
             # As written: a filled-in ${NAME} would hide which variable is sent.
             written = read_user_config_raw(home / "config.yaml")
@@ -421,7 +418,9 @@ def _review(body: ProfileCatalogSetup, home: Path, version: str):
         items = data.get("plugins", [])
     for plugin in _plugins(items, body.name):
         if plugin.name == body.plugin:
-            if plugin.ref != body.ref:
+            # Only an install is bound to the catalog's commit. Afterwards the catalog can move, and
+            # approval is bound to the commit that is installed.
+            if body.phase == "prepare" and plugin.ref != body.ref:
                 raise ReviewChanged()
             return plugin
     raise HTTPException(404, detail="Plugin not declared by this agent.")

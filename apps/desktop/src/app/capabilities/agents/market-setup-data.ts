@@ -22,15 +22,20 @@ export function validateSetup(data: CatalogSetup, recipe: AgentRecipe, profile?:
     }
   } else if (
     (recipe.version && recipe.version !== data.version) ||
-    recipe.plugins.some(decl => decl.ref && !data.plugins.some(row => samePlugin(row, decl)))
+    recipe.plugins.some(decl => !data.plugins.some(row => sameRequirement(row, decl)))
   ) {
     throw new Error('Agent preview changed')
   }
   return data
 }
 
+/** The catalog can move between two reads. What an agent asks for is the name and whether it needs it. */
+export function sameRequirement(row: CatalogPluginReport, item: { name: string; required?: boolean }) {
+  return row.name === item.name && row.required === (item.required !== false)
+}
+
 export function samePlugin(row: CatalogPluginReport, item: { name: string; ref?: string; required?: boolean }) {
-  return row.name === item.name && row.ref === item.ref && row.required === (item.required !== false)
+  return sameRequirement(row, item) && row.ref === item.ref
 }
 
 function requirement(row: CatalogRequirement, installed: boolean): AppPackDependency {

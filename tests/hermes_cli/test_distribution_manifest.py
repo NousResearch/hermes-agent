@@ -50,7 +50,11 @@ def _ship(package, **extra):
 def test_round_trip_dependencies_and_marketplace(package):
     data = _ship(
         package,
-        plugins=[PLUGIN, {"name": "export", "ref": "1" * 40, "required": False}],
+        plugins=[
+            PLUGIN,
+            {"name": "export", "ref": "1" * 40, "required": False},
+            {"name": "notes", "required": True},
+        ],
         connectors=[
             {
                 "slug": "gmail",
@@ -112,7 +116,7 @@ def test_round_trip_dependencies_and_marketplace(package):
     [
         {"plugins": {"studio": PIN}},
         {"plugins": ["studio"], "marketplace": {}},
-        {"plugins": [{"name": "studio"}]},
+        {"plugins": [{"name": "studio", "ref": ""}]},
         {"plugins": [{**PLUGIN, "ref": "main"}]},
         {"plugins": [{**PLUGIN, "ref": " " + PIN}]},
         {"plugins": [{**PLUGIN, "required": "false"}]},
@@ -140,14 +144,19 @@ def test_invalid_declarations_never_disappear(bad):
         dist.DistributionManifest.from_dict({"name": "desk", **bad}, catalog=True)
 
 
-def test_generic_compatibility_and_required_plugin_refusal(package):
+@pytest.mark.parametrize(
+    "plugin, extra",
+    [(PLUGIN, {}), ({"name": "studio"}, {"marketplace": {"title": "Desk"}})],
+    ids=["older-ref", "name-only-agent"],
+)
+def test_generic_compatibility_and_required_plugin_refusal(package, plugin, extra):
     _ship(package, env_requires=[{"name": "REGION", "default": "west"}])
     (package / "notes.txt").write_text("old", encoding="utf-8")
     installed = dist.install_distribution(str(package), "copy", False, False)
     assert "marketplace" not in dist.describe_distribution("copy")
     assert installed.manifest.source == str(package.resolve())
     assert installed.manifest.env_requires[0].default == "west"
-    _ship(package, plugins=[PLUGIN])
+    _ship(package, plugins=[plugin], **extra)
     (package / "notes.txt").write_text("new", encoding="utf-8")
     with pytest.raises(dist.DistributionError, match="studio"):
         dist.update_distribution("copy", True)
@@ -155,10 +164,12 @@ def test_generic_compatibility_and_required_plugin_refusal(package):
     with pytest.raises(dist.DistributionError, match="studio"):
         dist.install_distribution(str(package))
     assert not (installed.target_dir.parent / "desk").exists()
-    _ship(package, plugins=[{**PLUGIN, "required": False}])
+    _ship(package, plugins=[{**plugin, "required": False}], **extra)
     dist.update_distribution("copy")
     assert (installed.target_dir / "notes.txt").read_text(encoding="utf-8") == "new"
-    assert dist.describe_distribution("copy")["plugins"][0]["required"] is False
+    assert dist.describe_distribution("copy")["plugins"] == [
+        {**plugin, "required": False}
+    ]
 
 
 def test_stage_and_publish_without_second_fetch(package, tmp_path, monkeypatch):
@@ -339,18 +350,13 @@ def test_stage_in_fresh_prepared_profile(package):
         )
 
 
-def test_pack_parser_refusal_is_typed_and_does_not_echo_input(monkeypatch):
-    from hermes_cli import plugin_packs
-
-    def refuse(text):
-        raise plugin_packs.PackError("private diagnostic")
-
-    monkeypatch.setattr(plugin_packs, "parse_pack", refuse)
+def test_ref_refusal_is_typed_and_does_not_echo_input():
     with pytest.raises(dist.DistributionManifestError, match="plugins") as error:
         dist.DistributionManifest.from_dict(
-            {"name": "desk", "plugins": [PLUGIN]}, catalog=True
+            {"name": "desk", "plugins": [{**PLUGIN, "ref": "private-value"}]},
+            catalog=True,
         )
-    assert "private diagnostic" not in str(error.value)
+    assert "private-value" not in str(error.value)
 
 
 @pytest.mark.parametrize(

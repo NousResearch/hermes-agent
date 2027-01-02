@@ -298,19 +298,19 @@ it('lists the machine’s own release of a bundled agent and the hosted release 
   expect(unknown.id).toBe('newest')
 })
 
-it('keeps the plugin pin the machine will install when only a bundled agent’s pin moved', async () => {
-  const pinned = (ref: string): AgentCatalogRow => ({
+it('keeps the machine’s plugin declaration when only a bundled agent’s plugins differ', async () => {
+  const listing = (required: boolean): AgentCatalogRow => ({
     ...paper,
     version: '1.0',
-    plugins: [{ name: 'art', ref, required: true }]
+    plugins: [{ name: 'art', required }]
   })
-  fetchCatalog.mockResolvedValueOnce(Response.json([pinned('b'.repeat(40))]))
-  const entries = [pinned('a'.repeat(40))]
+  fetchCatalog.mockResolvedValueOnce(Response.json([listing(false)]))
+  const entries = [listing(true)]
   const { result } = renderHook(() => useAgentCatalog(entries, []), {
     wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   })
   await waitFor(() => expect(result.current.cards).toHaveLength(1))
-  expect(result.current.cards[0].plugins).toEqual([{ name: 'art', ref: 'a'.repeat(40), required: true }])
+  expect(result.current.cards[0].plugins).toEqual([{ name: 'art', ref: '', required: true }])
 })
 
 it('shows what each MCP server runs, contacts and is sent, and who wrote the agent, before it is added', async () => {

@@ -146,7 +146,7 @@ _COMPARATOR_RE = re.compile(r"^(>=|<=|==|!=|>|<)\s*\d+(\.\d+)*\Z")
 
 _RECORD_FIELDS = {
     "connectors": {"slug", "name", "description", "required"},
-    "plugins": {"name", "ref", "required"},
+    "plugins": {"name", "required"},
     "env_requires": {"name", "description", "required"},
     "mcp_servers": {
         "name",
@@ -309,17 +309,18 @@ def _check_record(
         allowed = allowed | {"prompt"}
     if legacy and key == "plugins":
         allowed = allowed | {"description"}
-    for extra in sorted(item.keys() - allowed, key=str):
+    extra_fields = item.keys() - allowed
+    if key == "plugins" and "ref" in extra_fields:
+        extra_fields.remove("ref")
+        errors.append(
+            f"{label}: remove ref, an agent gets the plugin catalog's current version"
+        )
+    for extra in sorted(extra_fields, key=str):
         errors.append(f"{label}: unexpected field {extra!r}")
     if key == "routines":
         _check_routine(item, label, errors, legacy=legacy)
     if "required" in allowed and not isinstance(item.get("required", False), bool):
         errors.append(f"{label}.required must be true or false")
-    if key == "plugins" and (not legacy or "ref" in item):
-        if not isinstance(item.get("ref"), str) or not SHA_RE.fullmatch(item["ref"]):
-            errors.append(
-                f"{label}.ref must be the exact 40 lowercase hex SHA from plugin-catalog (quote it)"
-            )
     if key == "mcp_servers":
         _check_server(item, label, errors)
     for field in ("description", *_OPTIONAL_TEXT_FIELDS.get(key, ())):

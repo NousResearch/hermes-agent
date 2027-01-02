@@ -132,6 +132,9 @@ def _declarations(data: dict, *, catalog: bool) -> dict[str, Any]:
         for key, value in raw.items():
             with contextlib.suppress(ValidationError):
                 groups[key] = getattr(DistributionDeclarations.model_validate({key: value}), key)
+        # Bare names are an author's notes, unless the package is written as an agent.
+        if not groups.get("marketplace") and not all(p.ref for p in groups.get("plugins", ())):
+            del groups["plugins"]
         return groups
 
     if data.keys() & {"pack", "plugin_pack", "plugin_packs"}:

@@ -636,7 +636,8 @@ def _render_market_update(name: str, review: dict) -> None:
         print("  Plugins for this version (this update does not install, enable or grant permissions):")
     for row in review["plugins"]:
         need = "required" if row["required"] else "optional"
-        print(f"    {row['name']} @ {row['ref']} ({need}, {row['status']})")
+        at = f" @ {row['ref']}" if row["ref"] else ""
+        print(f"    {row['name']}{at} ({need}, {row['status']})")
         if row["installed"]:
             print(f"      Installed: {row['installed_ref'] or 'unknown revision'}; enabled: {'yes' if row['enabled'] else 'no'}")
         if row["pending_capabilities"]:

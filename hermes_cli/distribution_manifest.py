@@ -9,9 +9,6 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-import hermes_yaml as yaml
-from hermes_cli import plugin_packs
-
 Slug = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")]
 Text = Annotated[str, Field(pattern=r"\S")]
 
@@ -77,7 +74,10 @@ class _Declaration(BaseModel):
 class PluginRequirement(_Declaration):
     # A distribution refers to a catalog entry, never a pack's alternate repo or inline config.
     name: Annotated[Slug, Field(max_length=64)]
-    ref: str
+    # Kept as written in older packages, but never installed: the plugin catalog decides the commit.
+    ref: str = Field(
+        default="", pattern=r"^[0-9a-fA-F]{40}$", exclude_if=lambda ref: not ref
+    )
     required: bool = True
 
 
@@ -186,27 +186,10 @@ class DistributionDeclarations(_Declaration):
 
     @field_validator("plugins")
     @classmethod
-    def _validate_pack(
+    def _unique_plugins(
         cls, plugins: list[PluginRequirement]
     ) -> list[PluginRequirement]:
-        if not plugins:
-            return plugins
         _unique([plugin.name for plugin in plugins])
-        entries = [plugin.model_dump(exclude={"required"}) for plugin in plugins]
-        try:
-            pack = plugin_packs.parse_pack(
-                yaml.safe_dump({"name": "distribution", "plugins": entries})
-            )
-        except plugin_packs.PackError:
-            # Pack errors can include the original (invalid) value. Don't echo it to CLI/API callers.
-            raise ValueError(
-                "Plugins require exact 40-character commit SHAs in ref"
-            ) from None
-        # Pack parsing trims and case-folds refs. Retain the authored spelling and required bit,
-        # but don't allow an inexact value (e.g. a trailing space) to become a different pin.
-        for plugin, entry in zip(plugins, pack.plugins, strict=True):
-            if plugin.ref.lower() != entry.ref:
-                raise ValueError("Plugin ref must match the exact commit SHA")
         return plugins
 
     @model_validator(mode="after")

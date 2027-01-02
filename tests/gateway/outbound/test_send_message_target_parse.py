@@ -9,6 +9,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from gateway.config import Platform
 from gateway.outbound.send import _resolve_tool_target, _send_to_platform, send_message_tool
 from gateway.outbound.targets import _parse_target_ref
@@ -369,34 +371,17 @@ def test_send_message_routes_whatsapp_group_jid_without_home_fallback() -> None:
     )
 
 
-def test_signal_prefixed_group_id_is_explicit() -> None:
-    chat_id, thread_id, is_explicit = _parse_target_ref(
-        "signal", f"group:{_SIGNAL_GROUP_ID}"
-    )
-
-    assert chat_id == f"group:{_SIGNAL_GROUP_ID}"
-    assert thread_id is None
-    assert is_explicit is True
-
-
-def test_signal_prefixed_group_id_strips_inner_whitespace() -> None:
-    chat_id, thread_id, is_explicit = _parse_target_ref(
-        "signal", f"group:  {_SIGNAL_GROUP_ID}  "
-    )
-
-    assert chat_id == f"group:{_SIGNAL_GROUP_ID}"
-    assert thread_id is None
-    assert is_explicit is True
-
-
-def test_signal_group_prefix_accepts_future_id_forms() -> None:
-    chat_id, thread_id, is_explicit = _parse_target_ref(
-        "signal", "group:abc-def_123"
-    )
-
-    assert chat_id == "group:abc-def_123"
-    assert thread_id is None
-    assert is_explicit is True
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        (f"group:{_SIGNAL_GROUP_ID}", f"group:{_SIGNAL_GROUP_ID}"),
+        (f"group:  {_SIGNAL_GROUP_ID}  ", f"group:{_SIGNAL_GROUP_ID}"),
+        ("group:abc-def_123", "group:abc-def_123"),
+    ],
+    ids=["gv2", "inner-whitespace", "opaque-id"],
+)
+def test_signal_prefixed_group_id_is_explicit(target: str, expected: str) -> None:
+    assert _parse_target_ref("signal", target) == (expected, None, True)
 
 
 def test_signal_bare_gv2_group_id_is_explicit() -> None:

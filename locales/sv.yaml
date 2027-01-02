@@ -4164,7 +4164,7 @@
   "empty_response": "{model} gav inget svar den här gången, inte heller efter nya försök. Skicka `continue` för\
     \ att försöka igen eller byt modell med /model."
   "exit":
-    "all_retries_exhausted_no_response": "modellleverantören svarade inte efter alla nya försök. Skicka /retry eller\
+    "all_retries_exhausted_no_response": "modellens leverantör svarade inte efter alla nya försök. Skicka /retry eller\
       \ byt modell med /model."
     "partial_stream_recovery": "strömningen stoppade tidigt och bara ett delsvar kunde återställas. Skicka `continue`\
       \ för att fortsätta där den slutade."
@@ -4783,7 +4783,7 @@
   "then_wait": "endast gratismodeller tills dess"
   "then_wait_large": "stora modeller är pausade tills dess"
 "shared":
-  "no_provider_for_profile": "Profilen '{profile}' saknar modellleverantör. Leverantören väljs per profil. Kör `hermes\
+  "no_provider_for_profile": "Profilen '{profile}' saknar leverantör av modellen. Leverantören väljs per profil. Kör `hermes\
     \ -p {profile} model` eller ange model.provider i {config_path}."
   "undo_rollback":
     "list": "↶ Filer som ändrades under de ångrade turerna: {files}. Kör /rollback för att se återställningspunkter\

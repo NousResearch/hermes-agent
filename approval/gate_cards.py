@@ -6,6 +6,17 @@ def _kind_field(kind: str, jobs: list | None = None) -> dict:
     return {**({} if kind == "command" else {"kind": kind}), **({"jobs": jobs} if jobs else {})}
 
 
+def _with_offered_scope(noun: str, tool: str, description: str, *, one_shot: bool, allow_permanent: bool) -> str:
+    """*description* as the prompt shows it: a whole-script prompt also says what the answers it offers cover.
+    Session and Always are saved under the tool's name, not the script, so they cover its later scripts too."""
+    if noun != "code":
+        return description
+    if one_shot:
+        return f"{description}; approval is one-shot for this run"
+    answers = "Session or Always" if allow_permanent else "Session"
+    return f"{description}; a {answers} answer covers every later {tool} script too"
+
+
 def _kept_jobs(result: dict, jobs: list | None, include) -> dict:
     """An approved result, with the 1-based jobs a batched card's answer kept (``include``)."""
     if jobs and include is not None:

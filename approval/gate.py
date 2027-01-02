@@ -56,7 +56,7 @@ from approval.floors import (
     _allowlist_advice,
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
-from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
+from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field, _with_offered_scope
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -930,7 +930,7 @@ def _gateway_notify_cb(session_key: str):
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], body: str | None,
-                    smart_denied: bool, gateway: bool = False, one_shot: bool = False) -> dict:
+                    smart_denied: bool, gateway: bool, one_shot: bool, allow_permanent: bool) -> dict:
     """Return the result for an approval nobody can answer right now (no gateway notifier, no
     CLI panel): a refusal when the scanners could not read the command to the end (only a human
     may approve it), a fail-closed denial for a gateway background child no chat can prompt for
@@ -943,6 +943,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         return _disk_wipe_block(description)
     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
         return denied
+    description = _with_offered_scope(spec.noun, pattern_key, description, one_shot=one_shot, allow_permanent=allow_permanent)
     if not spec.pending_keys:
         return {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",
@@ -1383,6 +1384,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
+    asked = _with_offered_scope(spec.noun, pattern_key, description, one_shot=one_shot, allow_permanent=allow_permanent)
     # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode
     # never ran the review and is not in Manual mode either: no policy line rather than a false one.
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
@@ -1426,7 +1428,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 
     if spec.transport:
         attempt = _present_with_selected_transport(
-            command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
+            command=command, description=asked, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
             is_command=spec.noun == "command",
@@ -1450,7 +1452,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
             data = _gateway_command_prompt(
-                display_command, display_description, pattern_key, pattern_keys,
+                display_command, redact_approval_display(asked), pattern_key, pattern_keys,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
@@ -1499,14 +1501,14 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             return _pending_result(
                 spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
-                one_shot=one_shot,
+                one_shot=one_shot, allow_permanent=allow_permanent,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
-    prompt_command, prompt_description = command, description
+    prompt_command, prompt_description = command, asked
     if spec.redact_cli:
         prompt_command = redact_approval_display(command)
-        prompt_description = redact_approval_display(description)
+        prompt_description = redact_approval_display(asked)
     hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
@@ -1870,14 +1872,13 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
 _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
-    "mutate files without passing through terminal command approval; approval is one-shot for this run."
+    "mutate files without passing through terminal command approval"
 )
 _CODE_GATES = {
     "execute_code": (_EXECUTE_CODE_GATE, _EXECUTE_CODE_DESCRIPTION),
     "browser_exec": (_BROWSER_EXEC_GATE, (
         "browser_exec script execution. The script runs as Python on this host (never inside the "
-        "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
-        "command approval; approval is one-shot for this run.")),
+        "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal command approval")),
 }
 
 
@@ -1943,7 +1944,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if contexts:
         return _approved()
 
-    # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
+    # Only gateway/ask contexts get the whole-script approval. In an interactive CLI the script's terminal()
     # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
     # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the

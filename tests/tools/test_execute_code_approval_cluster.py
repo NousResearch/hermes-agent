@@ -281,6 +281,63 @@ def test_guard_session_approval_short_circuits_prompt(gw_session):
             s.discard("execute_code")
 
 
+@pytest.mark.parametrize("tool", ["execute_code", "browser_exec"])
+def test_card_says_what_a_session_answer_covers(gw_session, tool):
+    """A Session answer lets a different script run without a card, so the card that offers it says so (#127956)."""
+    seen = _register_capturing_resolver(gw_session, "session")
+    try:
+        assert A.check_execute_code_guard("print(1)", "local", tool=tool)["approved"] is True
+        card = seen.pop("approval_data")
+        assert A.check_execute_code_guard("print(2)", "local", tool=tool)["approved"] is True
+        assert not seen  # no second card
+        assert f"covers every later {tool} script" in card["description"]
+    finally:
+        with A._lock:
+            A._session_approved.get(gw_session, set()).discard(tool)
+
+
+_ONE_SHOT = "approval is one-shot for this run"
+
+
+@pytest.mark.parametrize("tool", ["execute_code", "browser_exec"])
+@pytest.mark.parametrize("surface", ["gateway", "transport", "pending", "cli"])
+@pytest.mark.parametrize("verdict, always_withheld, scope", [
+    ("escalate", False, "a Session or Always answer covers every later {tool} script too"),
+    ("escalate", True, "a Session answer covers every later {tool} script too"),
+    ("deny", False, _ONE_SHOT),
+])
+def test_prompt_names_only_the_answers_it_offers(gw_session, monkeypatch, tool, surface, verdict, always_withheld, scope):
+    """Every prompt states the scope of the answers it offers; the smart reviewer and the refusal get the hazard only."""
+    reviewed, shown = [], []
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _command, text: reviewed.append(text) or verdict)
+    monkeypatch.setattr(A, "_shared_chat_withholds_always", lambda: always_withheld)
+    if surface == "gateway":
+        card = _register_capturing_resolver(gw_session, "deny")
+    elif surface == "transport":
+        monkeypatch.setattr(A, "_present_with_selected_transport", lambda **request: shown.append(
+            request["description"]) or {"selected": True, "choice": "deny"})
+    elif surface == "cli":  # ask mode inside an interactive CLI, no notifier
+        monkeypatch.setattr(A, "_should_fall_through_to_cli_approval", lambda **_kwargs: True)
+        monkeypatch.setattr(A, "prompt_dangerous_approval", lambda _command, text, **_kwargs: shown.append(text) or "deny")
+
+    result = A.check_execute_code_guard("print(1)", "local", tool=tool)
+
+    assert result["approved"] is False
+    if surface == "gateway":
+        shown.append(card["approval_data"]["description"])
+        offered = (card["approval_data"]["allow_session"], card["approval_data"]["allow_permanent"])
+        assert offered == (verdict != "deny", verdict != "deny" and not always_withheld)
+    elif surface == "pending":
+        assert result["status"] == "pending_approval"
+        shown.append(result["description"])
+    assert [text.partition("; ")[2] for text in shown] == [scope.format(tool=tool)]
+    hazard = shown[0].partition("; ")[0]
+    assert reviewed == [hazard]
+    if surface != "pending":
+        assert result["description"] == hazard
+
+
 def test_guard_gateway_missing_notify_is_pending(gw_session):
     # No notify callback registered → backward-compat pending approval.
     res = A.check_execute_code_guard("import os", "local")

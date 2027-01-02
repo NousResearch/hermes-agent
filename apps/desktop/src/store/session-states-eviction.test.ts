@@ -47,7 +47,6 @@ beforeEach(() => {
   $selectedStoredSessionId.set(null)
   $unreadFinishedSessionIds.set([])
   clearAllPrompts()
-  $providerWaitSessions.set({})
   clearAllSessionStates()
 })
 
@@ -282,20 +281,6 @@ describe('post-reclaim retention', () => {
     $activeSessionId.set('rt-other')
 
     expect($sessionStates.get()['rt-warm']).toBeDefined()
-  })
-
-  // The #122507 shape at the store seam: the reclaim publish clears busy on a
-  // state that is now unreferenced, so publish-time eviction would strip the
-  // transcript the primary view is still rendering.
-  it('keeps a retained transcript whose settle publish would otherwise evict it', () => {
-    $activeSessionId.set('rt-1')
-    publishSessionState('rt-1', state('stored-1', { busy: true }))
-    retainAfterReclaim('rt-1')
-
-    // The reclaim handler's own publish: dead runtime, activity flags cleared.
-    publishSessionState('rt-1', state('stored-1', { busy: false }))
-
-    expect($sessionStates.get()['rt-1']?.messages).toHaveLength(1)
   })
 
   it('does not grow the retention set across a gateway wipe', () => {

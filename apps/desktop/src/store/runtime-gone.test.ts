@@ -129,6 +129,14 @@ describe('markRuntimeGone', () => {
     expect($sessionResumeRequest.get()?.sessionId).toBe('stored-from-payload')
   })
 
+  it('keeps the tile identity over a conflicting payload when no cache resolves', () => {
+    $sessionTiles.set([tile(STORED, RUNTIME)])
+    $activeSessionId.set(RUNTIME)
+
+    expect(markRuntimeGone(RUNTIME, 'stored-conflict')).toBe(true)
+    expect($sessionResumeRequest.get()?.sessionId).toBe(STORED)
+  })
+
   it('caps consecutive heals so a reap-on-sight backend cannot become a resume loop', () => {
     $activeSessionId.set(null)
 

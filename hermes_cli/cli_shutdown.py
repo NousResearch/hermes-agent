@@ -106,6 +106,11 @@ def _shutdown_agent_memory_provider(agent) -> None:
     # A /new shortly before exit leaves an LLM-bound boundary task queued; shutdown_all()'s
     # ~5s drain would cancel it, so give it a bounded head start (watchdog is the backstop).
     _mm = getattr(agent, '_memory_manager', None)
+    if getattr(agent, "session_id", None) in _cli()._handed_off_session_ids:
+        agent._memory_provider_shutdown = True
+        if _mm is not None:
+            _mm.release_soft()
+        return
     if _mm is not None and hasattr(_mm, 'flush_pending'):
         with suppress(Exception):
             _mm.flush_pending(timeout=10)

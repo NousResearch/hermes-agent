@@ -58,6 +58,8 @@ export interface PreflightBackend {
   ticketCommand?: string
   /** Bundled payload PYTHONPATH / PYTHONPYCACHEPREFIX paired with `ticketCommand`. */
   ticketEnv?: NodeJS.ProcessEnv
+  /** `command` is a Windows app alias, which takes `--run-module` like an installation launcher. */
+  viaAlias?: boolean
   /** Optional connection mode; any non-'local' value skips preflight. */
   mode?: string
 }
@@ -159,7 +161,7 @@ export function buildDefaultPluginsPreflightInvocation(
   const isWindows = options.isWindows ?? process.platform === 'win32'
 
   const useBundledPython = Boolean(backend.ticketCommand)
-  const useDirectPython = !useBundledPython && backend.kind === 'python' && !backend.shell
+  const useDirectPython = !useBundledPython && !backend.viaAlias && backend.kind === 'python' && !backend.shell
 
   const rawCommand = useBundledPython ? backend.ticketCommand! : backend.command!
   const shell = !useBundledPython && !useDirectPython && Boolean(backend.shell)

@@ -211,3 +211,19 @@ def test_rendered_wrapper_dispatches_to_the_entry_module(tmp_path):
     python = Path(sys.base_prefix) / "python.exe" if sys.platform == "win32" else sys.executable
     proc = subprocess.run([str(python), str(wrapper), "--version"], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 7, proc.stderr
+
+
+@pytest.mark.platforms("posix")
+def test_rendered_wrapper_runs_a_module_and_code_like_the_posix_launcher(tmp_path):
+    """Hermes Light reaches an agent it may not start the Python of through this launcher alone."""
+    wrapper = _render(tmp_path)
+    (tmp_path / "repo" / "hermes_cli").mkdir(parents=True)
+    (tmp_path / "repo" / "hermes_bootstrap.py").touch()
+    (tmp_path / "repo" / "hermes_cli" / "__init__.py").touch()
+    (tmp_path / "repo" / "hermes_cli" / "run_code.py").write_bytes(
+        (_REPO / "hermes_cli" / "run_code.py").read_bytes())
+    (tmp_path / "venv" / "Lib" / "site-packages").mkdir(parents=True)
+    done = subprocess.run(
+        [sys.executable, str(wrapper), "--run-module", "hermes_cli.run_code", "import sys; print(sys.argv[1:])", "a b"],
+        capture_output=True, text=True, check=False, env={"HOME": str(tmp_path)})
+    assert (done.returncode, done.stdout.strip()) == (0, "['a b']"), done.stderr

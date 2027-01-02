@@ -5,20 +5,11 @@ import path from 'node:path'
 
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 
-import {
-  gatewayUnitDirs,
-  holdBorrowedPayloadCopy,
-  listCompletedAppImageBuilds,
-  payloadCopiesRoot,
-  payloadDirInUse,
-  releasePayloadCopy,
-  removeSupersededPayloadCopy
-} from '../appimage-payload'
 import { buildDesktopBackendEnv, profileBackendParentEnv } from '../backend-env'
 import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from '../backend-resolution'
 import { ensureBundledCliLinks } from '../bundle-launch-handoff'
-import { provisionCliLinks, removeBundleCliLinks } from '../cli-provision'
 import { type ConnectionRegistry, LOCAL_CONNECTION_ID } from '../connection-registry'
+import { releaseTagVersion } from '../feature-flags'
 import { createGatewayService, gatewayServiceRunner } from '../gateway-service'
 import { INSTALL_STAMP, localAgentSupported, setAddedLocalAgent } from '../install-stamp'
 import { runGatewayEnsure } from '../local-gateway'
@@ -35,9 +26,10 @@ import { checkPayloadStateCompat, formatStateCompatBlockSummary } from '../state
 import { readUpdatesFeedBaseFromConfig } from '../updater/feed-config'
 
 import { DAMAGED, type LifecycleResult, LocalAgent } from './manager'
-import { fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
+import { agentPlatform } from './platform'
+import { currentReleaseTag, fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
 import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, openAsPrimary } from './routing'
-import { agentStoreRoot, linkedInPlace, linkedPayloads, readPayload } from './store'
+import { agentStoreRoot } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
 const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
@@ -57,6 +49,8 @@ export interface LocalAgentDeps {
 interface Active {
   agent: LocalAgent
   held: boolean
+  /** The release full Desktop is at, on this app's channel. */
+  currentTag: () => Promise<null | string>
 }
 
 let active: Active | null = null
@@ -81,19 +75,6 @@ function parseLifecycle({ code, stdout, stderr }: { code: number; stdout: string
   return { status: 'broken', detail: stderr.trim().slice(-500) || `The helper exited with ${code}` }
 }
 
-async function otherBundle(root: string, skip: readonly string[]): Promise<null | string> {
-  const builds = await listCompletedAppImageBuilds(root)
-  const usable = builds.find(
-    build =>
-      !build.staged &&
-      !skip.includes(build.dir) &&
-      (!build.appImagePath || fs.existsSync(build.appImagePath)) &&
-      readPayload(build.dir)
-  )
-
-  return usable?.dir ?? null
-}
-
 function handle(channel: string, run: (value: unknown) => Promise<unknown>): void {
   ipcMain.handle(channel, (event: IpcMainInvokeEvent, value: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender)
@@ -116,9 +97,9 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
 
   const { hermesHome, log, routing } = deps
   const home = os.homedir()
-  const root = agentStoreRoot(process.env, home, hermesHome)
-  const binDir = path.join(home, '.local', 'bin')
-  const unitDirs = gatewayUnitDirs(process.env, home)
+  const root = agentStoreRoot(process.env, home, hermesHome, tag)
+  const platform = agentPlatform({ root, home, hermesHome, env: process.env, log })
+  const target = { platform: process.platform, arch: process.arch }
   const origin = () =>
     releaseOrigin(readUpdatesFeedBaseFromConfig(path.join(hermesHome, 'config.yaml')), process.resourcesPath)
   const parentEnv = () => profileBackendParentEnv({ hermesHome, profile: 'default' })
@@ -128,7 +109,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
 
   const releaseBorrowed = () => {
     if (borrowed) {
-      releasePayloadCopy(borrowed)
+      platform.release(borrowed)
       borrowed = ''
     }
   }
@@ -137,7 +118,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
     Boolean(
       (await gate.resolve(activeRoot, () =>
         resolveSourceInstallationBackend(activeRoot, [], { hermesHome, onProbeTimeout: 'accept', log })
-      )) ?? (await resolvePublishedLauncherInstall(gate, [], { activeRoot, hermesHome, isWindows: false, log }))
+      )) ?? (await resolvePublishedLauncherInstall(gate, [], { activeRoot, hermesHome, isWindows: process.platform === 'win32', log }))
     )
 
   const agent: LocalAgent = new LocalAgent({
@@ -148,22 +129,14 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
     findRelease: async () => {
       const base = origin()
 
-      return base ? findAgentRelease(base, tag, process.arch) : null
+      return base ? findAgentRelease(base, tag, target) : null
     },
     releaseFor: async next => {
       const base = origin()
 
-      return base ? fetchAgentRelease(base, next, process.arch) : null
+      return base ? fetchAgentRelease(base, next, target) : null
     },
-    findExisting: async (skip = []) => {
-      const cache = payloadCopiesRoot(process.env, home)
-      const inPlace = linkedInPlace(binDir, cache)
-
-      return (
-        (await otherBundle(cache, skip)) ??
-        (inPlace && !skip.includes(inPlace) ? inPlace : (await hasSourceInstall()) ? '' : null)
-      )
-    },
+    findExisting: async (skip = []) => (await platform.otherApp(skip)) ?? ((await hasSourceInstall()) ? '' : null),
     hasSourceInstall,
     holdBorrowed: dir => {
       if (borrowed !== dir) {
@@ -171,7 +144,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
         borrowed = dir
       }
 
-      return holdBorrowedPayloadCopy(dir)
+      return platform.hold(dir)
     },
     checkCompatible: async payload => {
       const result = await checkPayloadStateCompat(payload, { hermesHome })
@@ -193,14 +166,10 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
           { label: `local agent ${command}`, timeoutMs: LIFECYCLE_TIMEOUT_MS }
         ).catch(error => ({ code: 1, stdout: '', stderr: String(error) }))
       ),
-    storeInUse: () => payloadDirInUse(root, unitDirs),
-    discardUnused: key =>
-      removeSupersededPayloadCopy(
-        { plan: { appimage: '', source: '', root, key: '' }, binDir, log, serviceUnitDirs: unitDirs },
-        key
-      ),
-    linkCli: payload => provisionCliLinks(payload.commands, binDir, log),
-    unlinkCli: () => linkedPayloads(root, binDir).forEach(payload => removeBundleCliLinks(payload, binDir)),
+    storeInUse: () => platform.inUse(root),
+    discardUnused: platform.discardUnused,
+    linkCli: platform.linkCli,
+    unlinkCli: platform.unlinkCli,
     freeBytes: async dir => {
       const stats = await fs.promises.statfs(dir)
 
@@ -227,7 +196,15 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
     changed: next => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:local-agent:changed', next),
     log
   })
-  const state: Active = { agent, held: false }
+  const state: Active = {
+    agent,
+    held: false,
+    currentTag: async () => {
+      const base = origin()
+
+      return base ? currentReleaseTag(base, tag, target) : null
+    }
+  }
   active = state
 
   const service = createGatewayService({
@@ -336,11 +313,36 @@ export function localAgentUsed(registry: ConnectionRegistry): ConnectionRegistry
 
 export const localAgentDefaultChosen = () => active?.agent.chose('default')
 
-export const prepareLocalAgentUpdate = async (version: string, onProgress: (percent: number) => void) => {
+/** Before the app updates: have the matching agent ready, or throw so that both stay as they are. */
+export async function prepareLocalAgentUpdate(
+  version: string | (() => Promise<null | string>),
+  onProgress: (percent: number) => void
+): Promise<void> {
+  if (!active) {
+    return
+  }
+
   try {
-    await active?.agent.prepareUpdate(version, onProgress)
+    const next = typeof version === 'string' ? version : await version()
+
+    if (next) {
+      await active.agent.prepareUpdate(next, onProgress)
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     throw new Error(`Hermes on this computer could not be updated, so the app was not updated either. ${reason}`)
   }
 }
+
+/** The same for a Windows package, whose own version says nothing about the release: its download address does, or the
+ *  channel's current release. */
+export const prepareLocalAgentPackageUpdate = (url: string, onProgress: (percent: number) => void): Promise<void> =>
+  prepareLocalAgentUpdate(async () => {
+    if (!active?.agent.ownsAgent) {
+      return null
+    }
+
+    const named = /\/releases\/tag\/(?:rc\.\d+-)?([^/]+)\//.exec(url)?.[1]
+
+    return releaseTagVersion(named) ?? releaseTagVersion(await active.currentTag())
+  }, onProgress)

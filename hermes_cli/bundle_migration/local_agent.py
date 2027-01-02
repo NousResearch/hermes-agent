@@ -13,10 +13,8 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
-from typing import Literal
 
 import psutil
 
@@ -25,31 +23,21 @@ from gateway.control_socket import (
     UPDATE_PAUSE_CLIENT_TIMEOUT, cancel_gateway_update_pause, pause_gateway_for_update, query_gateway_control,
 )
 from gateway.status import _pid_exists, get_process_start_time, live_gateway_pid_for_home
-from hermes_cli import gateway as gw
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.bundle_migration._paths import _profile_homes
+from hermes_cli.bundle_migration.local_agent_services import (
+    PAYLOAD, Refused, ServiceManager, Status, Unit, service_manager,
+)
 from hermes_cli.bundle_migration.profile_wrappers import _inside, _parse_generated, _render, _replace_atomically
-from hermes_cli.bundle_migration.services import _parse_systemd_hermes_home, _service_belongs_to_home
 from hermes_cli.data_cleanup_holders import _refuse_cron_writers
-from hermes_cli.gateway_bundled_env import systemd_literal, systemd_quoted
-from hermes_cli.gateway_systemd_unit_text import unit_text_values
 from hermes_cli.update_cmd_drain_report import describe_active_work_unit
 from hermes_constants import get_default_hermes_root, get_real_home
 from terminal_backends.local import build_subprocess_env
-from utils.files import atomic_write_text
 
-Status = Literal["ok", "busy", "in-use", "failed"]
-_PAYLOAD = "agent-payload"
 _IDLE_WAIT_S = 10.0
 _EXIT_WAIT_S = 60.0
 # Children of a stopped gateway and short-lived CLI probes take a moment to go.
 _SETTLE_S = 6.0
-
-
-class Refused(Exception):
-    def __init__(self, status: Status, detail: str):
-        super().__init__(detail)
-        self.status = status
 
 
 @dataclass(frozen=True)
@@ -61,13 +49,6 @@ class Gateway:
 
     def gone(self) -> bool:
         return not _pid_exists(self.pid) or get_process_start_time(self.pid) != self.born
-
-
-@dataclass(frozen=True)
-class Unit:
-    path: Path
-    text: str
-    home: Path | None
 
 
 def _exe(pid: int) -> Path | None:
@@ -84,38 +65,6 @@ def _gateways(root: Path, under: Path) -> list[Gateway]:
         if pid and exe and pid not in found and _inside(exe, under):
             found[pid] = Gateway(profile, home, pid, get_process_start_time(pid))
     return list(found.values())
-
-
-def _runs_from(text: str, under: Path) -> bool:
-    return any(value.startswith("/") and _inside(Path(value), under) for value in unit_text_values(text))
-
-
-def _units(directory: Path, under: Path, root: Path) -> list[Unit]:
-    units = []
-    for path in sorted(directory.glob("hermes-gateway*.service")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        if not _runs_from(text, under):
-            continue
-        home = _parse_systemd_hermes_home(text)
-        if not _service_belongs_to_home(home, root, platform="linux"):
-            raise Refused("in-use", f"{path} runs this agent for another Hermes home ({home})")
-        units.append(Unit(path, text, home))
-    return units
-
-
-def _systemctl(*args: str, timeout: float = 30.0) -> str:
-    try:
-        done = gw._run_systemctl(list(args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                 stdin=subprocess.DEVNULL, timeout=timeout, check=False)
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-        raise Refused("failed", f"systemctl {' '.join(args)}: {error}") from error
-    result = done.stdout.strip()
-    # is-enabled returns a nonzero exit status for an installed but disabled service.
-    if done.returncode != 0 and not (args[0] == "is-enabled" and result == "disabled"):
-        raise Refused("failed", f"systemctl {' '.join(args)}: {done.stderr.strip() or done.returncode}")
-    return result
 
 
 def _work(gateway: Gateway) -> list[str]:
@@ -144,13 +93,23 @@ def _refuse_cron(root: Path) -> None:
             raise Refused("busy", str(error)) from error
 
 
+def _own_processes(pid: int, store: Path) -> set[int]:
+    """*pid*, what it started, and the launchers in *store* that wait for it (``hermes.exe`` on Windows)."""
+    found = {pid}
+    with suppress(psutil.Error):
+        proc = psutil.Process(pid)
+        found.update(child.pid for child in proc.children(recursive=True))
+        for parent in proc.parents():
+            exe = _exe(parent.pid)
+            if not exe or not _inside(exe, store):
+                break
+            found.add(parent.pid)
+    return found
+
+
 def _holders(store: Path, gateways: list[Gateway]) -> list[str]:
     """Processes running from *store* that stopping *gateways* would not end."""
-    expected = {os.getpid()}
-    for gateway in gateways:
-        expected.add(gateway.pid)
-        with suppress(psutil.Error):
-            expected.update(child.pid for child in psutil.Process(gateway.pid).children(recursive=True))
+    expected = {os.getpid()}.union(*(_own_processes(pid, store) for pid in (os.getpid(), *(g.pid for g in gateways))))
     held = []
     for proc in psutil.process_iter():
         exe = None if proc.pid in expected else _exe(proc.pid)
@@ -211,107 +170,79 @@ def _wrappers(store: Path) -> list[tuple[Path, str, Path, str]]:
     return found
 
 
-def _remove_launchers(units: list[Unit], store: Path) -> None:
-    disabled: list[tuple[str, ...]] = []
+def _remove_launchers(services: ServiceManager, units: list[Unit], store: Path) -> None:
+    disabled: list[tuple[Unit, str]] = []
     removed: list[tuple[Path, bytes, int]] = []
     try:
         # Keep every service definition until all disables have succeeded. A failed
         # disable can itself have removed the links before systemd refused to reload.
         for unit in units:
-            name = unit.path.name
-            state = _systemctl("is-enabled", name)
-            if state in ("enabled", "enabled-runtime"):
-                args = ("--runtime", name) if state == "enabled-runtime" else (name,)
-                disabled.append(args)
-                _systemctl("disable", *args)
-        paths = [unit.path for unit in units]
+            if login_start := services.login_start(unit):
+                disabled.append((unit, login_start))
+                services.disable(unit, login_start)
+        paths = [path for unit in units for path in unit.files]
         paths.extend(path for path, *_ in _wrappers(store))
         for path in paths:
             content, mode = path.read_bytes(), path.stat().st_mode & 0o777
             path.unlink()
             removed.append((path, content, mode))
         if units:
-            _systemctl("daemon-reload")
+            services.reload()
         # Commit removal here, while a read-only store can still trigger rollback.
         (store / "agent.json").unlink(missing_ok=True)
     except (Refused, OSError):
         for path, content, mode in removed:
-            with suppress(OSError), path.open("xb") as file:
-                os.fchmod(file.fileno(), mode)
-                file.write(content)
+            with suppress(OSError):
+                with path.open("xb") as file:
+                    file.write(content)
+                path.chmod(mode)
         if removed and units:
             with suppress(Refused):
-                _systemctl("daemon-reload")
-        for args in disabled:
-            with suppress(Refused):
-                if _systemctl("is-enabled", args[-1]) == "disabled":
-                    _systemctl("enable", *args)
+                services.reload()
+        for unit, login_start in disabled:
+            with suppress(Refused, OSError):
+                services.enable(unit, login_start)
         raise
 
 
 def retire(store: Path, root: Path) -> None:
     """Stop every gateway and remove every service that runs from *store*, or refuse and keep them."""
-    if system := _units(gw._SYSTEM_UNIT_DIR, store, root):
-        raise Refused("in-use", f"The system service {system[0].path} runs this agent; remove it with sudo first")
-    units = _units(gw.user_systemd_unit_dir(), store, root)
+    services = service_manager()
+    services.refuse_system_service(store, root)
+    units = services.find(store, root)
     _refuse_holders(store, root)
     gateways = _gateways(root, store)
     _refuse_work(gateways)
     _refuse_cron(root)
-    stopped: list[Unit] = []
-    exited: list[Gateway] = []
+    stopped: list[Gateway] = []
     try:
         for gateway in gateways:
             _exit_when_idle(gateway)
-            own = [unit for unit in units if (unit.home or root).resolve() == gateway.home.resolve()]
-            if not own:
-                exited.append(gateway)
-            for unit in own:
-                stopped.append(unit)
-                _systemctl("stop", unit.path.name, timeout=90.0)  # before systemd relaunches it
+            stopped.append(gateway)
+            for unit in units:
+                if unit.serves(gateway.home, root):
+                    services.stop(unit)  # before its manager relaunches the gateway
         for unit in units:
-            if unit not in stopped:
-                _systemctl("stop", unit.path.name, timeout=90.0)
+            if not any(unit.serves(gateway.home, root) for gateway in stopped):
+                services.stop(unit)
         _refuse_holders(store)  # nothing is deleted yet
-        _remove_launchers(units, store)
+        _remove_launchers(services, units, store)
     except (Refused, OSError):
-        for unit in stopped:
-            with suppress(Refused):  # the refusal is what the user needs to hear
-                _systemctl("start", unit.path.name, timeout=90.0)
-        for gateway in exited:
-            with suppress(Refused, OSError):
-                if not live_gateway_pid_for_home(gateway.home):
-                    _ensure(gateway, root)
+        for gateway in stopped:
+            _start_again(services, gateway, units, root)
         raise
 
 
-def _spellings(path: str) -> list[str]:
-    quoted = systemd_quoted(path)[1:-1]
-    return list(dict.fromkeys([quoted.replace("$", "$$"), quoted, systemd_literal(path), path]))
-
-
-def moved_unit(text: str, store: Path, build: str) -> str:
-    """*text* with every path into another build of *store* pointed at *build*."""
-    for spelling in dict.fromkeys(s for at in (store, store.resolve()) for s in _spellings(str(at))):
-        text = re.sub(re.escape(spelling) + rf"/[^/\s\"':]+/{_PAYLOAD}", lambda _m, s=spelling: f"{s}/{build}/{_PAYLOAD}",
-                      text)
-    return text
-
-
-def _move_units(store: Path, root: Path, build: str) -> None:
-    units = [(unit, moved_unit(unit.text, store, build)) for unit in _units(gw.user_systemd_unit_dir(), store, root)]
-    units = [(unit, text) for unit, text in units if text != unit.text]
-    if not units:
-        return
-    gw._prepare_service_launcher()  # a fresh build has no private launcher yet
-    for unit, text in units:
-        atomic_write_text(unit.path, text, preserve_mode=True)
-    try:
-        _systemctl("daemon-reload")
-    except Refused:
-        for unit, _text in units:  # the next attempt must see the move as still owed
-            atomic_write_text(unit.path, unit.text, preserve_mode=True)
-        raise
+def _start_again(services: ServiceManager, gateway: Gateway, units: list[Unit], root: Path) -> None:
+    """Bring back what a refused removal stopped. The refusal is what the user needs to hear."""
+    started = False
+    for unit in units:
+        if unit.serves(gateway.home, root):
+            with suppress(Refused):
+                started = services.start(unit) or started
+    with suppress(Refused, OSError):
+        if not started and not live_gateway_pid_for_home(gateway.home):
+            _ensure(gateway, root)
 
 
 def _restart_when_idle(gateway: Gateway, root: Path) -> None:
@@ -340,16 +271,15 @@ def _gateway_cli(gateway: Gateway, root: Path, *verb: str) -> None:
 
 def adopt(store: Path, root: Path, current: Path) -> None:
     """Move services, aliases and running gateways from other builds in *store* to *current*."""
-    build = current.parent.name
-    _move_units(store, root, build)
+    build, services = current.parent.name, service_manager()
+    old = [gateway for gateway in _gateways(root, store) if (exe := _exe(gateway.pid)) and not _inside(exe, current)]
+    services.move(services.find(store, root), store, build, {gateway.home.resolve() for gateway in old})
     for path, text, exe, profile in _wrappers(store):
         relative = exe.resolve().relative_to(store.resolve()).parts
         if relative[0] != build:
             _replace_atomically(path, text, _render(str(store / build / Path(*relative[1:])), profile))
-    for gateway in _gateways(root, store):
-        exe = _exe(gateway.pid)
-        if exe and not _inside(exe, current):
-            _restart_when_idle(gateway, root)
+    for gateway in old:
+        _restart_when_idle(gateway, root)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -363,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     status: Status = "ok"
     detail = ""
     try:
-        if current.name != _PAYLOAD or current.parent.parent != store.resolve():
+        if current.name != PAYLOAD or current.parent.parent != store.resolve():
             raise Refused("failed", f"{current} is not a build in {store}")
         with redirect_stdout(sys.stderr):
             if args.command == "retire":

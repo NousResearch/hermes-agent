@@ -391,7 +391,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
+import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentPackageUpdate, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
@@ -3302,7 +3302,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
-          emitUpdateProgress, activeWork: handoff.activeWork
+          emitUpdateProgress, activeWork: handoff.activeWork, prepareCompanion: prepareLocalAgentPackageUpdate
         },
         target
       )
@@ -4777,6 +4777,7 @@ interface ResolvedHermesBackend {
   root?: string
   ticketCommand?: string
   ticketEnv?: NodeJS.ProcessEnv
+  viaAlias?: boolean
   installStamp?: Readonly<InstallStamp> | null
   activeRoot?: string
   isPackaged?: boolean

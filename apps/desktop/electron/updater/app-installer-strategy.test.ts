@@ -56,6 +56,19 @@ function makeDeps(over: Partial<AppInstallerStrategyDeps> = {}): StrategyFixture
 }
 
 describe('AppInstallerStrategy.apply', () => {
+  it('stops nothing until the companion of the update is ready', async () => {
+    const { deps, calls } = makeDeps({ light: true })
+    const prepareCompanion = vi.fn(async (file: string) => void calls.push(`companion of ${file}`))
+    const strategy = new AppInstallerStrategy({ ...deps, prepareCompanion })
+    prepareCompanion.mockRejectedValueOnce(new Error('offline'))
+    await expect(strategy.apply()).rejects.toThrow('offline')
+    expect(calls).not.toContain('teardown')
+
+    await strategy.apply()
+    expect(calls.indexOf('companion of update.appinstaller')).toBeGreaterThan(-1)
+    expect(calls.indexOf('companion of update.appinstaller')).toBeLessThan(calls.indexOf('teardown'))
+  })
+
   it('fails open: a marker-write failure never blocks the update', async () => {
     const progress: string[] = []
 

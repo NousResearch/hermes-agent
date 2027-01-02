@@ -25,6 +25,8 @@ export interface MacStrategyDeps {
   verifyDownload?: (files: string[]) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check on downloaded bundled ZIP before teardown/install. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
+  /** Fetch what must be in place before `version` is installed. Rejects to keep the running app. */
+  prepareCompanion?: (version: string, onProgress: (percent: number) => void) => Promise<void>
   appVersion: string
   relaunchApp?: Pick<App, 'getPath'>
   /** Squirrel verifies the signed app before any backend is stopped. */
@@ -242,6 +244,10 @@ export class MacStrategy implements UpdaterStrategy {
           if (outcome.kind === 'up-to-date') {
             return { ok: true, mechanism: this.mechanism }
           }
+
+          await this.deps.prepareCompanion?.(outcome.version, percent =>
+            this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update for this computer.', percent })
+          )
 
           if (!this.deps.light) {
             this.deps.emitProgress({

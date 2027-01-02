@@ -6,8 +6,8 @@ import { releaseTagVersion } from '../feature-flags'
 import type { LocalChoice } from '../install-stamp'
 import type { PayloadInfo } from '../payload-backend'
 
-import { downloadAgent, downloadedBytes, keepOnlyDownload, unpackAgent } from './download'
-import { type AgentRelease, canaryTagForVersion, isNewerRelease, LocalAgentFailure } from './release'
+import { downloadAgent, downloadedBytes, keepOnlyDownload } from './download'
+import { type AgentRelease, isNewerRelease, LocalAgentFailure, tagForVersion } from './release'
 import {
   addBuild,
   type AgentBuild,
@@ -26,6 +26,7 @@ import {
   writeRecord
 } from './store'
 import type { LocalAgentAction, LocalAgentError, LocalAgentState, LocalAgentStatus } from './types'
+import { unpackAgent } from './unpack'
 
 const RESERVE_BYTES = 512 * 1024 ** 2
 const PROGRESS_EVERY_MS = 250
@@ -56,8 +57,8 @@ export interface LocalAgentHost {
   /** For a store with no working build left to ask. */
   storeInUse: () => Promise<boolean>
   discardUnused: (key: string) => Promise<boolean>
-  linkCli: (payload: PayloadInfo) => void
-  unlinkCli: () => void
+  linkCli: (payload: PayloadInfo) => Promise<void> | void
+  unlinkCli: () => Promise<void> | void
   freeBytes: (dir: string) => Promise<number>
   /** The remote Light opens now, or ''. */
   currentRemote: () => string
@@ -482,7 +483,7 @@ export class LocalAgent {
     })
     this.save({ ...kept(), build: build.key, borrowed: null })
     this.host.forget()
-    this.host.linkCli(build.payload)
+    await this.host.linkCli(build.payload)
     this.host.added()
     void this.startSettling()
   }
@@ -611,7 +612,7 @@ export class LocalAgent {
     const { root } = this.host
 
     try {
-      this.host.unlinkCli()
+      await this.host.unlinkCli()
 
       for (const key of buildKeys(root)) {
         await discardBuild(root, key)
@@ -689,7 +690,7 @@ export class LocalAgent {
 
   /** Before the app updates: have the matching agent ready, or throw so that the working pair stays. */
   async prepareUpdate(version: string, onProgress: (percent: number) => void): Promise<void> {
-    const tag = canaryTagForVersion(version)
+    const tag = tagForVersion(version)
 
     if (this.job || this.preparingUpdate) {
       throw new Error('Hermes is being installed or removed on this computer. Try the update again afterwards.')
@@ -723,7 +724,7 @@ export class LocalAgent {
     const release = await this.host.releaseFor(tag)
 
     if (!release) {
-      // That day's Linux agent was not published. Holding the app back for it would strand every user.
+      // That release's agent was not published for this system. Holding the app back for it would strand every user.
       this.host.log(`[local-agent] ${tag} has no agent; keeping the installed one`)
 
       return
@@ -826,7 +827,7 @@ export class LocalAgent {
         return
       }
 
-      this.host.linkCli(current.payload)
+      await this.host.linkCli(current.payload)
       const result = await this.host.lifecycle(current.payload, 'adopt')
 
       if (result.status !== 'ok') {

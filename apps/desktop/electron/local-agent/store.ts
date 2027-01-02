@@ -1,16 +1,18 @@
-/** `<XDG data>/hermes/light-agent/`: one `<build>/agent-payload` per build, apart from full Desktop's
+/** `<app data>/hermes/light-agent/`: one `<build>/agent-payload` per build, apart from full Desktop's
  *  copies so that neither app's cleanup removes the other's. */
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { payloadCopiesRoot } from '../appimage-payload'
 import { platformDefaultHermesHome } from '../data-paths'
-import { releaseTagVersion } from '../feature-flags'
+import { isCanaryTag, releaseTagVersion } from '../feature-flags'
 import type { InstallStamp, LocalChoice, PayloadRuntime } from '../install-stamp'
 import { bundledPayload, type PayloadInfo } from '../payload-backend'
 import { writeSettingFile, writeSettingFileIfChanged } from '../setting-file'
 import { readPayloadInstallStamp } from '../stable-bundle-guard'
+import { aliasedPayload, isPackagedApp } from '../windows-package-alias'
 
 import { isNewerRelease, LocalAgentFailure } from './release'
 
@@ -41,14 +43,33 @@ export interface AgentRecord {
   chosen?: LocalChoice[]
 }
 
-/** One store per Hermes home and overridden app data folder, each of which has its own app lock. */
-export function agentStoreRoot(env: NodeJS.ProcessEnv, home: string, hermesHome: string): string {
-  const data = path.dirname(path.dirname(payloadCopiesRoot(env, home)))
+/** Outside the app: a signed .app must not change, and Windows lets no other program start one inside a
+ *  package. On Windows also outside the Hermes home, which is in the same folder. */
+function appDataRoot(env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'HermesLight')
+  }
+
+  return platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support')
+    : path.dirname(path.dirname(payloadCopiesRoot(env, home)))
+}
+
+/** One store per channel, Hermes home and overridden app data folder, each of which has its own app lock. */
+export function agentStoreRoot(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  hermesHome: string,
+  tag: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const channel = isCanaryTag(tag) ? '' : 'stable'
+  const data = path.join(appDataRoot(env, home, platform), ...(channel ? ['hermes', channel] : []))
   const userData = env.HERMES_DESKTOP_USER_DATA_DIR
     ? path.resolve(env.HERMES_DESKTOP_USER_DATA_DIR)
     : env.HERMES_DATA_DIR_SUFFIX || ''
 
-  if (!userData && path.resolve(hermesHome) === platformDefaultHermesHome(home, {}, 'linux')) {
+  if (!userData && path.resolve(hermesHome) === path.resolve(platformDefaultHermesHome(home, env, platform))) {
     return path.join(data, 'hermes', 'light-agent')
   }
 
@@ -158,6 +179,12 @@ export function readPayload(dir: string): null | { payload: PayloadInfo; stamp: 
       return null
     }
 
+    if (isPackagedApp(dir)) {
+      const aliased = aliasedPayload(payload)
+
+      return aliased && { payload: aliased, stamp }
+    }
+
     fs.accessSync(payload.shim, fs.constants.X_OK)
     fs.accessSync(payload.storePython, fs.constants.X_OK)
 
@@ -236,18 +263,36 @@ export function markBuild(
 ): void {
   writeSettingFileIfChanged(path.join(dir, MARKER), {
     key,
-    channel: 'canary',
+    channel: isCanaryTag(readPayloadInstallStamp(path.join(dir, PAYLOAD))?.tag) ? 'canary' : 'stable',
     ...(appImage ? { appImagePath: appImage } : {}),
     ...(staged ? { staged: true } : {})
   })
 }
+
+/** An antivirus scan on Windows can hold a new folder for a moment. A folder in use stays refused. */
+async function moveFolder(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.promises.rename(from, to)
+    } catch (error) {
+      if (process.platform !== 'win32' || attempt >= 40 || (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw error
+      }
+
+      await sleep(250)
+    }
+  }
+}
+
+const deleteFolder = (dir: string) =>
+  fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 
 /** Under a partial name first, so an interrupted delete never leaves half a build that looks complete. */
 export async function discardBuild(root: string, key: string): Promise<void> {
   const doomed = path.join(root, `${PARTIAL}${randomUUID()}`)
 
   try {
-    await fs.promises.rename(path.join(root, key), doomed)
+    await moveFolder(path.join(root, key), doomed)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return
@@ -256,12 +301,12 @@ export async function discardBuild(root: string, key: string): Promise<void> {
     throw error
   }
 
-  await fs.promises.rm(doomed, { recursive: true, force: true })
+  await deleteFolder(doomed)
 }
 
 export async function discardPartials(root: string): Promise<void> {
   for (const name of entries(root).filter(entry => entry.startsWith(PARTIAL))) {
-    await fs.promises.rm(path.join(root, name), { recursive: true, force: true })
+    await deleteFolder(path.join(root, name))
   }
 }
 
@@ -296,7 +341,8 @@ export interface NewBuild {
 export async function addBuild(root: string, build: NewBuild): Promise<AgentBuild> {
   const id = randomUUID().slice(0, 8)
   const partial = path.join(root, `${PARTIAL}${id}`)
-  const key = `${build.tag}-${id}`
+  // Short on Windows: some programs in a payload cannot open paths longer than 260 characters.
+  const key = process.platform === 'win32' ? id : `${build.tag}-${id}`
   await fs.promises.mkdir(partial, { recursive: true, mode: 0o700 })
 
   try {
@@ -309,9 +355,9 @@ export async function addBuild(root: string, build: NewBuild): Promise<AgentBuil
 
     await build.accept(found.payload)
     markBuild(partial, key, build)
-    await fs.promises.rename(partial, path.join(root, key))
+    await moveFolder(partial, path.join(root, key))
   } catch (error) {
-    await fs.promises.rm(partial, { recursive: true, force: true }).catch(() => undefined)
+    await deleteFolder(partial).catch(() => undefined)
     throw error
   }
 

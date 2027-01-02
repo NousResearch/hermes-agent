@@ -56,6 +56,8 @@ export interface AppInstallerStrategyDeps {
     descriptorUrl: string,
     onProgress: (progress: StageMsixProgress) => void
   ) => Promise<StagedMsixResult | null>
+  /** Fetch what must be in place before the package in `descriptorFile` is installed. Rejects to keep the running app. */
+  prepareCompanion?: (descriptorFile: string, onProgress: (percent: number) => void) => Promise<void>
   /** What the gateways running from this package are doing; Windows waits for them to exit. */
   activeWork?: () => Promise<readonly unknown[]>
   /** Graceful backend teardown before the package swap. */
@@ -431,6 +433,14 @@ export class AppInstallerStrategy {
           }
 
         }
+
+        await this.deps.prepareCompanion?.(file, percent =>
+          this.deps.emitUpdateProgress({
+            stage: 'fetch',
+            message: 'Downloading the Hermes update for this computer.',
+            percent
+          })
+        )
 
         const refusal = await this.askAgain(downloading || performance.now() - asked > WORK_ANSWER_HOLDS_MS, opts)
 

@@ -12,7 +12,6 @@ import importlib.util
 import inspect
 import logging
 import os
-import platform
 import subprocess
 import sys
 import threading
@@ -28,6 +27,7 @@ from home_retirement import per_home
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
+from hermes_platform.host import facts
 
 if TYPE_CHECKING:
     from nemo_relay.plugin import DynamicPluginKind, DynamicPluginValidationReport
@@ -1410,12 +1410,42 @@ def _load_nemo_relay() -> Any:
     return importlib.import_module("nemo_relay")
 
 
-def _is_expected_missing_relay(exc: ModuleNotFoundError) -> bool:
-    """Return whether Relay is intentionally unavailable on this platform."""
+def _relay_host_platform() -> tuple[str, str]:
+    """Return the host facts that decide binding availability: OS family and process architecture."""
+    return facts.os_family(), facts.process_arch()
+
+
+def _relay_binding_discoverable() -> bool:
+    """Return whether a ``nemo_relay`` package is installed, regardless of whether it imports."""
+    return importlib.util.find_spec("nemo_relay") is not None
+
+
+def relay_platform_has_no_binding(*, os_family: str, arch: str) -> bool:
+    """Return whether Relay ships no native binding for this host (Intel macOS)."""
+    return os_family == "darwin" and arch == "amd64"
+
+
+def is_expected_missing_relay(
+    exc: ModuleNotFoundError, *, os_family: str, arch: str, discoverable: bool
+) -> bool:
+    """Return whether the binding is genuinely absent on a host that ships no binding.
+
+    ``_load_nemo_relay`` also raises ``ModuleNotFoundError(name="nemo_relay")`` when an
+    installed binding crashed the native import probe, so a discoverable package is never
+    an expected absence: that failure keeps its warning.
+    """
     return (
         exc.name == "nemo_relay"
-        and sys.platform == "darwin"
-        and platform.machine() == "x86_64"
+        and not discoverable
+        and relay_platform_has_no_binding(os_family=os_family, arch=arch)
+    )
+
+
+def _is_expected_missing_relay(exc: ModuleNotFoundError) -> bool:
+    """Host-wired form of ``is_expected_missing_relay``."""
+    os_family, arch = _relay_host_platform()
+    return is_expected_missing_relay(
+        exc, os_family=os_family, arch=arch, discoverable=_relay_binding_discoverable()
     )
 
 

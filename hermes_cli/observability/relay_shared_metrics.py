@@ -1813,14 +1813,16 @@ def _get_runtime(
             if host is None or runtime.host is host:
                 return runtime
             runtime.deactivate()
-        elif runtime is _RUNTIME_EXPECTED_ABSENT:
-            return None
-        elif runtime is _RUNTIME_FAILED and not retry_failed:
+        elif runtime is _RUNTIME_EXPECTED_ABSENT or (
+            runtime is _RUNTIME_FAILED and not retry_failed
+        ):
+            # An expected absence is permanent (no retry even with retry_failed=True);
+            # a genuine failure is retried only when the caller asks for it.
             return None
         try:
             _RUNTIMES[profile_key] = runtime = _Runtime(host=host)
         except Exception:
-            if host is None and relay_runtime.core_runtime_absence_expected():
+            if host is None and relay_runtime.core_runtime_absence_expected(profile_key=profile_key):
                 # The core host itself is the platform-expected Noop fallback (issue
                 # #129451): downgrade to the same reduced-capability path and never
                 # re-attempt — retry_failed=True re-warned this once per agent turn.

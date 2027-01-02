@@ -1,12 +1,5 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import {
-  type ChatMessage,
-  type ChatMessagePart,
-  chatMessageText,
-  heldSubmissionIds,
-  isTurnPrompt,
-  normalizeWs
-} from '@/lib/chat-messages'
+import { type ChatMessage, type ChatMessagePart, heldSubmissionIds, isTurnPrompt, normalizeWs } from '@/lib/chat-messages'
 import { sameToolCall } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
@@ -16,7 +9,12 @@ type ToolCall = Extract<ChatMessagePart, { type: 'tool-call' }>
 const isLiveBubble = (message: ChatMessage): boolean =>
   message.role === 'assistant' && message.rowId === undefined && isLiveTailReplyId(message.id)
 
-const callsOf = (message: ChatMessage): ToolCall[] => message.parts.filter(part => part.type === 'tool-call')
+const sameProviderCall = (stored: ChatMessagePart, live: ToolCall): boolean =>
+  stored.type === 'tool-call' &&
+  !stored.unpairedStoredToolResult &&
+  Boolean(live.toolCallId) &&
+  (stored.originalToolCallId ?? stored.toolCallId) === (live.originalToolCallId ?? live.toolCallId) &&
+  (!stored.toolName || !live.toolName || stored.toolName === live.toolName)
 
 const hasWholeLines = (haystack: string, needle: string) => `\n${haystack}\n`.includes(`\n${needle}\n`)
 
@@ -53,76 +51,161 @@ function holdsProse(response: ChatMessagePart[], shown: ChatMessagePart[], part:
   return holding(response) > holding(shown)
 }
 
-const samePrompt = (left: ChatMessage | undefined, right: ChatMessage | undefined): boolean =>
-  Boolean(left && right) &&
-  (left!.id === right!.id ||
-    (left!.rowId !== undefined && left!.rowId === right!.rowId) ||
-    (Boolean(left!.messageUid) && left!.messageUid === right!.messageUid) ||
-    heldSubmissionIds(left!).some(id => heldSubmissionIds(right!).includes(id)) ||
-    (left!.role === right!.role && chatMessageText(left!).trim() === chatMessageText(right!).trim()))
+const startsTurn = (message: ChatMessage): boolean => isTurnPrompt(message) || Boolean(message.afterHiddenPrompt)
 
-/** The stored assistant parts in order, and the prompt each call answers. */
-function storedSteps(messages: ChatMessage[]) {
-  const parts: ChatMessagePart[] = []
-  const prompts = new Map<ChatMessagePart, ChatMessage>()
-  let prompt: ChatMessage | undefined
+const samePrompt = (local: ChatMessage, stored: ChatMessage): boolean => {
+  if (local.role !== stored.role || !isTurnPrompt(stored)) {
+    return false
+  }
 
-  for (const message of messages) {
-    if (isTurnPrompt(message)) {
-      prompt = message
-    } else if (message.role === 'assistant' && !isLiveBubble(message)) {
-      parts.push(...message.parts)
+  return (
+    (local.rowId !== undefined && local.rowId === stored.rowId) ||
+    (Boolean(local.messageUid) && local.messageUid === stored.messageUid) ||
+    heldSubmissionIds(stored).some(id => heldSubmissionIds(local).includes(id) || local.id === `user-${id}`)
+  )
+}
 
-      if (prompt) {
-        callsOf(message).forEach(call => prompts.set(call, prompt!))
+const differentSourceSessions = (left: ToolCall, right: ToolCall): boolean =>
+  Boolean(left.sourceSessionId && right.sourceSessionId && left.sourceSessionId !== right.sourceSessionId)
+
+function sameCallSource(local: ToolCall, stored: ToolCall): boolean {
+  if (differentSourceSessions(local, stored)) {
+    return false
+  }
+  if (local.sourceRowId !== undefined && stored.sourceRowId !== undefined) {
+    return local.sourceRowId === stored.sourceRowId
+  }
+
+  return Boolean(local.sourceSessionId && local.sourceSessionId === stored.sourceSessionId &&
+    local.sourceMessageUid && local.sourceMessageUid === stored.sourceMessageUid)
+}
+
+const hasCallSource = (call: ToolCall): boolean => call.sourceRowId !== undefined || Boolean(call.sourceMessageUid)
+
+const hasFullResult = (call: ToolCall): boolean => call.result !== undefined && !call.resultTruncated
+
+function keepRicherResult(results: Map<ChatMessagePart, ToolCall>, stored: ToolCall, live: ToolCall): void {
+  const shown = results.get(stored) ?? stored
+  if (live.result !== undefined && (shown.result === undefined || (shown.resultTruncated && hasFullResult(live)))) {
+    results.set(stored, live)
+  }
+}
+
+/** A result that moved into a durable card must survive the next preview-only refresh too. */
+function rememberFullResults(previous: ChatMessage[], messages: ChatMessage[]): Map<ChatMessagePart, ToolCall> {
+  const full = new Map<number, ToolCall>()
+  for (const { parts } of previous) {
+    for (const part of parts) {
+      if (part.type === 'tool-call' && part.storedResultRowId !== undefined && hasFullResult(part)) {
+        full.set(part.storedResultRowId, part)
       }
     }
   }
 
-  return { parts, prompts }
+  const results = new Map<ChatMessagePart, ToolCall>()
+  for (const { parts } of messages) {
+    for (const part of parts) {
+      if (part.type !== 'tool-call' || !part.resultTruncated || part.storedResultRowId === undefined) {
+        continue
+      }
+      const shown = full.get(part.storedResultRowId)
+      if (shown && sameProviderCall(part, shown)) {
+        results.set(part, shown)
+      }
+    }
+  }
+  return results
 }
 
-type StoredSteps = ReturnType<typeof storedSteps>
+/** Match occurrences only inside a proven turn. A partial page can omit the turn's prompt: in that
+ *  case, only exact part provenance can prove an occurrence, not provider ids or equal prompt text. */
+function storedCallPositions(stored: ChatMessagePart[], local: ChatMessagePart[], anchored: boolean) {
+  const positions = new Map<ChatMessagePart, number>()
+  const previous = new Map<string, number>()
+  const claimed = new Set<number>()
 
-/** Where a live call sits in the stored parts, or -1 while its step has no row. Ids can repeat across
- *  turns, so the rows must hold more calls of that id than the screen drew for earlier steps, and the
- *  stored one must answer a prompt the screen shows above the bubble. */
-function storedCallAt({ parts, prompts }: StoredSteps, call: ToolCall, above: ChatMessage[]): number {
-  const turn = above.findLastIndex(isTurnPrompt)
+  for (const call of local) {
+    if (call.type !== 'tool-call') {
+      continue
+    }
 
-  const earlier = above
-    .filter((row, index) => index < turn || isLiveBubble(row))
-    .flatMap(callsOf)
-    .filter(other => sameToolCall(other, call)).length
+    const key = call.originalToolCallId ?? call.toolCallId
+    if (!key) {
+      continue
+    }
 
-  const at = parts.findLastIndex(part => sameToolCall(part, call))
-  const prompt = prompts.get(parts[at])
+    const after = previous.get(key) ?? -1
+    const matches = (part: ChatMessagePart, index: number): part is ToolCall =>
+      !claimed.has(index) && sameProviderCall(part, call)
+    let at = -1
 
-  return parts.filter(part => sameToolCall(part, call)).length > earlier &&
-    (!prompt || above.some(row => isTurnPrompt(row) && samePrompt(row, prompt)))
-    ? at
-    : -1
+    if (hasCallSource(call)) {
+      const exact = stored.flatMap((part, index) => (matches(part, index) && sameCallSource(call, part) ? [index] : []))
+      at = exact.length === 1 ? exact[0] : -1
+    } else if (anchored) {
+      const candidates = stored.flatMap((part, index) => {
+        if (index <= after || !matches(part, index)) {
+          return []
+        }
+
+        const savedArgs = part.argsText
+        const liveArgs = call.argsText
+        return !savedArgs || !liveArgs || savedArgs === liveArgs ? [index] : []
+      })
+      // A partial live tail can omit a call even when its opening prompt is present.
+      at = candidates.length === 1 ? candidates[0] : -1
+    }
+
+    if (at >= 0) {
+      positions.set(call, at)
+      claimed.add(at)
+    }
+
+    // Don't shift a later unproven occurrence into the slot of one the page missed.
+    previous.set(key, at >= 0 ? at : stored.length)
+  }
+
+  return positions
 }
 
 /** The parts of a live bubble that stored rows draw. */
-function storedParts(live: ChatMessage, above: ChatMessage[], steps: StoredSteps): ChatMessagePart[] {
-  const stored = steps.parts
-
-  const positions = new Map<ChatMessagePart, number>(
-    callsOf(live).map(call => [call, storedCallAt(steps, call, above)])
+function storedParts(
+  live: ChatMessage,
+  above: ChatMessage[],
+  messages: ChatMessage[],
+  results: Map<ChatMessagePart, ToolCall>,
+  matchedCalls: Map<ChatMessagePart, ToolCall>
+): ChatMessagePart[] {
+  const turn = above.findLastIndex(startsTurn)
+  const prompt = above[turn]
+  const userRowId = live.persistedTurn?.user_row_id
+  const anchors = messages.flatMap((message, index) =>
+    isTurnPrompt(message) &&
+    (userRowId != null ? message.rowId === userRowId : prompt && samePrompt(prompt, message)) ? [index] : []
   )
-
-  const partsAbove = above.slice(above.findLastIndex(isTurnPrompt) + 1).flatMap(message => message.parts)
+  const anchored = anchors.length === 1 && !live.afterHiddenPrompt
+  const end = anchored ? messages.findIndex((message, index) => index > anchors[0] && startsTurn(message)) : -1
+  const stored = messages.slice(anchored ? anchors[0] + 1 : 0, end < 0 ? undefined : end)
+    .flatMap(message => message.role === 'assistant' && !isLiveBubble(message) ? message.parts : [])
+  const partsAbove = (live.afterHiddenPrompt ? [] : above.slice(turn + (prompt?.afterHiddenPrompt ? 0 : 1)))
+    .flatMap(message => message.role === 'assistant' ? message.parts : [])
+  const positions = storedCallPositions(stored, [...partsAbove, ...live.parts], anchored)
   const lastAbove = partsAbove.findLast(part => part.type === 'tool-call')
 
   // The stored call the prose being looked at follows.
-  let after = lastAbove ? stored.findLastIndex(part => sameToolCall(part, lastAbove)) : -1
+  let after = lastAbove ? (positions.get(lastAbove) ?? -1) : -1
   let shown = responseAfter(partsAbove, lastAbove ? partsAbove.lastIndexOf(lastAbove) : -1)
 
   return live.parts.filter((part, index) => {
     if (part.type === 'tool-call') {
       after = positions.get(part) ?? -1
       shown = []
+
+      const saved = stored[after]
+      if (saved?.type === 'tool-call') {
+        matchedCalls.set(part, saved)
+        keepRicherResult(results, saved, part)
+      }
 
       return after >= 0
     }
@@ -136,53 +219,36 @@ function storedParts(live: ChatMessage, above: ChatMessage[], steps: StoredSteps
     // Prose ahead of a stored call sits in that call's own row.
     const from = before >= 0 ? stored.findLastIndex((other, at) => at < before && other.type === 'tool-call') : after
 
-    return (before >= 0 || after >= 0) && holdsProse(responseAfter(stored, from), earlier, part)
+    return anchored && (before >= 0 || after >= 0) && holdsProse(responseAfter(stored, from), earlier, part)
   })
 }
 
 /** Parallel calls are stored when the last one ends, so the screen can hold a result the rows lack. */
-function withShownResults(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const shownFrom = previous.findLastIndex(isTurnPrompt)
-  const storedFrom = messages.findLastIndex(isTurnPrompt)
-
-  const answered = previous
-    .slice(shownFrom + 1)
-    .flatMap(callsOf)
-    .filter(call => call.result !== undefined)
-
-  if (!answered.length || !samePrompt(previous[shownFrom], messages[storedFrom])) {
+function withShownResults(messages: ChatMessage[], results: Map<ChatMessagePart, ToolCall>): ChatMessage[] {
+  if (!results.size) {
     return messages
   }
 
-  let changed = false
-
-  const next = messages.map((message, index) => {
-    if (index < storedFrom || message.role !== 'assistant') {
+  return messages.map(message => {
+    if (message.role !== 'assistant') {
       return message
     }
 
     let patched = false
-
     const parts = message.parts.map(part => {
-      const shown = part.type === 'tool-call' && part.result === undefined && answered.find(call => sameToolCall(call, part))
-
-      if (!shown) {
+      const shown = results.get(part)
+      if (part.type !== 'tool-call' || !shown) {
         return part
       }
 
       patched = true
+      const { completedAt, isError, result, resultRowId, resultTruncated, resultBytes, resultChars, toolResultMetadata } = shown
 
-      const { completedAt, isError, result, toolResultMetadata } = shown
-
-      return { ...part, completedAt, isError, result, toolResultMetadata } as ChatMessagePart
+      return { ...part, completedAt, isError, result, resultRowId, resultTruncated, resultBytes, resultChars, toolResultMetadata }
     })
-
-    changed ||= patched
 
     return patched ? { ...message, parts } : message
   })
-
-  return changed ? next : messages
 }
 
 /**
@@ -199,18 +265,43 @@ function withShownResults(messages: ChatMessage[], previous: ChatMessage[]): Cha
  * owner's unsaved text in its place, and neither is a second copy of a step.
  */
 export function withoutStoredLiveSteps(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const steps = storedSteps(messages)
-
-  if (!steps.parts.some(part => part.type === 'tool-call')) {
+  if (!messages.some(message => !isLiveBubble(message) && message.parts.some(part => part.type === 'tool-call'))) {
     return messages
   }
 
   let changed = false
+  const results = rememberFullResults(previous, messages)
 
   const next = messages.flatMap(message => {
     const index = isLiveBubble(message) ? previous.findIndex(row => row.id === message.id) : -1
-    const drawn = index < 0 ? [] : storedParts(previous[index], previous.slice(0, index), steps)
-    const parts = message.parts.filter(part => !drawn.some(other => other === part || sameToolCall(other, part)))
+    if (index < 0) {
+      return [message]
+    }
+
+    const live = previous[index]
+    const matchedCalls = new Map<ChatMessagePart, ToolCall>()
+    const covered = new Set(storedParts(live, previous.slice(0, index), messages, results, matchedCalls))
+    const parts = message.parts.filter(part => {
+      let match = part
+      if (!live.parts.includes(part) && part.type === 'tool-call' && part.timestamp !== undefined) {
+        const copies = live.parts.filter(other =>
+          other.type === 'tool-call' && sameToolCall(other, part) && other.timestamp === part.timestamp && other.argsText === part.argsText
+        )
+        if (copies.length === 1) {
+          match = copies[0]
+        }
+      }
+
+      if (!covered.delete(match)) {
+        return true
+      }
+
+      const stored = matchedCalls.get(match)
+      if (stored && part.type === 'tool-call') {
+        keepRicherResult(results, stored, part)
+      }
+      return false
+    })
 
     if (parts.length === message.parts.length) {
       return [message]
@@ -223,5 +314,5 @@ export function withoutStoredLiveSteps(messages: ChatMessage[], previous: ChatMe
     return empty && !message.error ? [] : [{ ...message, parts }]
   })
 
-  return withShownResults(changed ? next : messages, previous)
+  return withShownResults(changed ? next : messages, results)
 }

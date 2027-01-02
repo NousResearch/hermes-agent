@@ -1333,7 +1333,7 @@ export function withUniqueToolCallIds(messages: ChatMessage[]): ChatMessage[] {
       const uniqueId = `${id}-${message.id}-${index}`
       seen.add(uniqueId)
 
-      return { ...part, toolCallId: uniqueId } as ChatMessagePart
+      return { ...part, originalToolCallId: part.originalToolCallId ?? id, toolCallId: uniqueId } as ChatMessagePart
     })
 
     return changed ? { ...message, parts } : message

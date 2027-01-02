@@ -652,17 +652,13 @@ class GatewayGoalsMixin:
 
     @staticmethod
     def _final_text_for_post_turn_hooks(agent_result, event=None) -> str:
-        """Text for /goal and /loop after a gateway turn. Streamed turns return None from
-        _handle_message_with_agent (already_sent); the delivered reply is stashed on the event."""
-        text = ""
-        if isinstance(agent_result, dict):
-            text = str(agent_result.get("final_response") or "")
-        elif isinstance(agent_result, str):
-            text = agent_result
-        if text.strip():
-            return text
+        """A streamed turn can return only a delivery correction. Judge the full answer instead."""
         streamed = getattr(event, "_streamed_final_response", None)
-        return streamed if isinstance(streamed, str) and streamed.strip() else text
+        if isinstance(streamed, str) and streamed.strip():
+            return streamed
+        if isinstance(agent_result, dict):
+            return str(agent_result.get("final_response") or "")
+        return agent_result if isinstance(agent_result, str) else ""
 
     async def _post_turn_loop_completion(
         self, *, session_entry: Any, source: Any, final_response: str,

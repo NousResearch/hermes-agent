@@ -61,16 +61,24 @@ def _open_link_bracket(text: str) -> int:
     return open_at
 
 
+def _record_source_end(source_ends: Optional[list[int]], end: int) -> None:
+    if source_ends is not None:
+        source_ends.append(end)
+
+
 def chunk_markdown_message(content: str, max_length: int = 4096,
-                           len_fn: Optional[Callable[[str], int]] = None) -> list[str]:
+                           len_fn: Optional[Callable[[str], int]] = None, *,
+                           source_ends: Optional[list[int]] = None) -> list[str]:
     """Split *content* into chunks of at most *max_length* ``len_fn`` units (``utf16_len`` for
     Telegram). A split inside a fence closes it and reopens it (same language tag) in the next
     chunk; splits retreat out of inline code spans and Markdown links; a pipe table moves whole
     to the next chunk when it fits, else splits between rows and repeats its header. Multi-chunk
-    output gets ``(1/3)`` indicators."""
+    output gets ``(1/3)`` indicators. If requested, append each chunk's cumulative source
+    offset (Python characters, including consumed whitespace) to ``source_ends``."""
     from gateway.platforms.base import _custom_unit_to_cp  # base imports this module lazily
     _len = len_fn or len
     if _len(content) <= max_length:
+        _record_source_end(source_ends, len(content))
         return [content]
     INDICATOR_RESERVE = 12   # room for " (XXX/XXX)" once MarkdownV2-escaped to " \(XXX/XXX\)"
     CLOSE_RESERVE = 1 + longest_fence_run(content)  # "\n" + the longest run a chunk may have to close
@@ -93,6 +101,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
             close = f"\n{fence_run(still_open)}" if still_open is not None else ""
             if not close or _len(prefix) + _len(remaining) + len(close) <= max_length - INDICATOR_RESERVE:
                 chunks.append(prefix + remaining + close)
+                _record_source_end(source_ends, len(content))
                 break
         # Natural split (newline, then space); a custom _len budget maps to a codepoint offset.
         _cp_limit = (
@@ -151,10 +160,11 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         split_at = _before_trailing_opener(remaining, split_at, carry)
         chunk_body = remaining[:split_at]
         rest = remaining[split_at:]
-        remaining = rest.lstrip()
         full_chunk = prefix + chunk_body
         # Walk only chunk_body (not the prepended prefix) for the fence state.
         carry = fence_opener_after(chunk_body, carry)
+        # A newline split consumes one separator, never the indentation of the next code line.
+        remaining = rest.removeprefix("\n") if carry is not None else rest.lstrip()
         # A blank line ends the table, even when the split falls between its two newlines.
         boundary = rest[:len(rest) - len(remaining)]
         breaks = boundary.count("\n") + chunk_body.endswith("\n")
@@ -164,6 +174,9 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         # Close the orphaned fence (with its own backtick run) so the chunk stands alone.
         chunks.append(f"{full_chunk}\n{fence_run(carry)}" if carry is not None else full_chunk)
         carry, remaining = _skip_carried_closer(carry, remaining, mid_line)
+        _record_source_end(source_ends, len(content) - len(remaining))
     if len(chunks) > 1:
-        chunks = [f"{chunk} ({i + 1}/{len(chunks)})" for i, chunk in enumerate(chunks)]
+        # Source-mapped posts render independently: a counter on a closing fence turns it into code.
+        chunks = [chunk if source_ends is not None and chunk.endswith("```") else f"{chunk} ({i + 1}/{len(chunks)})"
+                  for i, chunk in enumerate(chunks)]
     return chunks

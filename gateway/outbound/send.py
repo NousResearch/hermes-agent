@@ -444,6 +444,12 @@ def _bounded_send_error(detail, max_chars=900):
     return text if len(text) <= max_chars else f"{text[: max_chars - 3]}..."
 
 
+def _adapter_message_ids(result):
+    """All acknowledged posts of one adapter send, oldest first (message_id is the last)."""
+    return [str(i) for i in (*(getattr(result, "continuation_message_ids", None) or ()),
+                             getattr(result, "message_id", None)) if i and isinstance(i, (str, int))]
+
+
 async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, thread_id=None, metadata=None,
                                    force_document=False):
     """Deliver text and every media descriptor through adapter media APIs; adapters that only
@@ -487,12 +493,19 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
                     unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
+            # A caption is one logical send, but its earlier posts can already be visible.
+            raw = getattr(last_result, "raw_response", None)
+            if caption and isinstance(raw, dict) and raw.get("delivery") == PARTIAL:
+                return {"error": f"Adapter media send failed after {index}/{total} files: {detail}",
+                        "delivery": PARTIAL, "delivered_message_ids": _adapter_message_ids(last_result)}
         landed = is_peer_wait(detail) and (index or (separate_text and separate_text.strip()))
         return {"error": f"Adapter media send failed after {index}/{total} files: {detail}",
                 **({"delivery": PARTIAL} if landed else {})}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
     result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    if caption and len(ids := _adapter_message_ids(last_result)) > 1:
+        result["delivered_message_ids"] = ids
     if unconfirmed:
         # Frame sent, ack lost: possibly delivered. A failure here would invite a duplicate re-send.
         result["delivery_unconfirmed"] = (
@@ -552,9 +565,25 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
             return {"error": f"Plugin platform send failed: {_bounded_send_error(e)}"}
         if isinstance(result, dict):
             return result
+        # An adapter that split the text acknowledges several messages (``message_id`` is the last):
+        # keep every one, also on a failure after some landed (``gateway.platforms._shared`` contract).
+        ids = _adapter_message_ids(result)
         if result.success:
-            return {"success": True, "message_id": result.message_id}
-        return {"error": f"Adapter send failed: {_bounded_send_error(result.error)}"}
+            return {"success": True, "message_id": result.message_id,
+                    **({"delivered_message_ids": ids} if len(ids) > 1 else {})}
+        from gateway.platforms._shared import NONE, PARTIAL, UNCERTAIN, DeliveryOutcome  # health: allow PLC0415 -- lazy like _send_chunks: importing send_message must not load gateway.platforms
+        # An adapter that classified its own acknowledgement (``raw_response["delivery"]``) is projected
+        # like a standalone sender's result, so a known-not-sent send stays replayable and an uncertain one never.
+        raw = getattr(result, "raw_response", None)
+        known = raw.get("delivery") if isinstance(raw, dict) else None
+        error = {"error": f"Adapter send failed: {_bounded_send_error(result.error)}",
+                 **({"delivery": known} if known in (NONE, PARTIAL, UNCERTAIN) else {})}
+        if not ids and "delivery" not in error:
+            return error
+        outcome = DeliveryOutcome()
+        for message_id in ids:
+            outcome.landed(message_id)
+        return outcome.failure(error)
     try:
         # Discover first: a fresh process (cron/CLI) has not registered plugin platforms yet.
         sender, _ = _plugin_standalone_sender(platform_name)

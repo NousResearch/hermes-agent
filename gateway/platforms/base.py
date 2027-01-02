@@ -4520,9 +4520,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
 
     @staticmethod
     def truncate_message(content: str, max_length: int = 4096,
-                         len_fn: Optional[Callable[[str], int]] = None) -> list[str]:
-        """Split a long message into Markdown-safe chunks with ``(1/3)`` indicators: fences
-        close/reopen, inline code and links stay whole, pipe tables repeat their header.
-        ``len_fn`` overrides ``len`` (``utf16_len`` for Telegram). See ``base_chunking``."""
+                         len_fn: Optional[Callable[[str], int]] = None, *,
+                         source_ends: Optional[list[int]] = None) -> list[str]:
+        """Split Markdown into numbered chunks measured by ``len_fn`` (default ``len``).
+        ``source_ends`` collects source offsets before decorations. See ``base_chunking``."""
         from gateway.platforms.base_chunking import chunk_markdown_message
-        return chunk_markdown_message(content, max_length, len_fn)
+        return chunk_markdown_message(content, max_length, len_fn, source_ends=source_ends)

@@ -22,7 +22,7 @@ from agent.model_metadata_cache import (
     _write_context_cache, context_cache_key as _context_cache_key, context_cache_rows as _context_cache_rows, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
-from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
+from agent.model_metadata_llamacpp import _apply_llamacpp_props, llama_swap_context, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
@@ -1563,7 +1563,7 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: obj
     typed = {
         "ollama": _ollama_ctx,
         "lm-studio": lambda client: _lmstudio_context(client, lmstudio_url, model),
-        "llamacpp": lambda client: llamacpp_context(client, server_url, model),
+        "llamacpp": lambda client: llamacpp_context(client, server_url, model), None: lambda client: llama_swap_context(client, server_url, model),
     }.get(server_type)
     probes = ([typed] if typed else []) + [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
     try:

@@ -418,6 +418,41 @@ describe('StatusRule idle-since read-out', () => {
 
     expect(findComponentByName(element, 'IdleSince')).toBeNull()
   })
+
+  it.each([
+    [['idle_since'], true],
+    [['model', 'context_detail', 'tps', 'ttft', 'git_branch'], false],
+    [['duration'], false]
+  ])('follows display.status_bar.fields %j (shown: %s)', (fields, shown) => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 160,
+      lastTurnEndedAt: Date.now() - 42_000,
+      statusBarFields: new Set(fields)
+    })
+
+    expect(findComponentByName(element, 'IdleSince') !== null).toBe(shown)
+  })
+
+  it('leaves its tail room to cache_state when display.status_bar.fields omits idle_since', () => {
+    // 80 columns minus this 40-column cwd leave tail room for one pause segment, not both.
+    const props = {
+      ...baseProps,
+      cols: 80,
+      cwdLabel: '~/src/hermes-agent/ui-tui/src/components',
+      lastTurnEndedAt: Date.now() - 42_000,
+      usage: { ...baseProps.usage, cache_warm_until: Date.now() / 1000 + 300 }
+    }
+
+    const both = StatusRule({ ...props, statusBarFields: new Set(['cache_state', 'idle_since']) })
+
+    expect(findComponentByName(both, 'IdleSince')).not.toBeNull()
+    expect(findComponentByName(both, 'PromptCacheState')).toBeNull()
+
+    const cacheOnly = StatusRule({ ...props, statusBarFields: new Set(['cache_state']) })
+
+    expect(findComponentByName(cacheOnly, 'PromptCacheState')).not.toBeNull()
+  })
 })
 
 describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {

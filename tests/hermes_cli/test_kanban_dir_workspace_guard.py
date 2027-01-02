@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from hermes_cli import kanban
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 
 
@@ -179,3 +182,34 @@ def test_dir_workspace_allows_main_checkout_by_default(kanban_home, tmp_path, co
     with kbc.connect() as conn:
         task = _create_workspace_task(conn, kind="dir", path=str(repo), title="shared")
         assert kbw.resolve_workspace(task) == repo
+
+
+def _claim_manually(conn, task_id: str) -> None:
+    assert kanban._cmd_claim(argparse.Namespace(task_id=task_id, ttl=None)) == 1
+
+
+def _claim_by_dispatcher(conn, task_id: str) -> None:
+    def spawn(*_args, **_kwargs):
+        pytest.fail("a refused card must not spawn a worker")
+
+    kbd.dispatch_once(conn, spawn_fn=spawn)
+
+
+@pytest.mark.parametrize("claim", [_claim_manually, _claim_by_dispatcher])
+def test_refused_workspace_leaves_no_running_card_or_open_run(
+    kanban_home, tmp_path, monkeypatch, claim,
+):
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda _name: True)
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="refused", assignee="worker", workspace_kind="dir", workspace_path=str(repo),
+        )
+        claim(conn, tid)
+        task = kb.get_task(conn, tid)
+        runs = kb.list_runs(conn, tid)
+    assert task is not None
+    assert (task.status, task.claim_lock, task.current_run_id) == ("ready", None, None)
+    assert "main checkout of git repo" in (task.last_failure_error or "")
+    assert [(run.outcome, run.ended_at is not None) for run in runs] == [("spawn_failed", True)]

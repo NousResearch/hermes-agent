@@ -26,17 +26,23 @@ _HERMES_PROGRAM = (
     r'|--?[\w-]++(?:=[^\s]++)?))*)'  # global options before the subcommand
 )
 
+# `env` with options of its own in front of the program: `env -u NAME`, `env -i`, `env -C DIR`. The plain
+# `env VAR=value` form is part of the shared command prefix. Atomic, so a long option run stays linear.
+_ENV_OPTIONS = (
+    r'(?>(?:env[ \t]++(?:(?:-[i0v]*+[uca][ \t]*+|--(?:unset|chdir|argv0)[= \t][ \t]*+)' + _SHELL_WORD + r'[ \t]++'
+    r'|-[^\s]*+[ \t]++)*+)?)'
+)
+
 # `hermes inbox answer`: answers approvals and questions in the user's name.
-# `env` options first: `env -u HERMES_TURN_LINEAGE` would hide from the command that an agent runs it.
 _HERMES_INBOX_ANSWER = (
-    r'(?>(?:env[ \t]+(?>(?:(?:-u[ \t]*|--unset[= \t])[^\s]++[ \t]+|-[^\s]*+[ \t]+)*))?)' + _HERMES_PROGRAM + r'[ \t]+inbox(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)[ \t]+(?:answer|dismiss)\b'
+    _ENV_OPTIONS + _HERMES_PROGRAM + r'[ \t]+inbox(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)[ \t]+(?:answer|dismiss)\b'
 )
 
 # `hermes config set|unset <key>` — the invocations that rewrite the agent's own approval
 # policy. Anchored to the INVOCATION (program word, `config set|unset`, policy key), so a read of
 # the text (`grep -r 'hermes config set' docs`) stays ungated.
 _HERMES_CONFIG_SET_APPROVAL_POLICY = (
-    _HERMES_PROGRAM +
+    _ENV_OPTIONS + _HERMES_PROGRAM +
     r'[ \t]+config(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)'  # `-p` also parses after a subcommand
     r'[ \t]+(?:set|unset)\b[ \t]*'  # the `config set` / `config unset` subcommand
     r'(?>(?:(?:' + _HERMES_PROFILE_OPTION + r'|--?[\w-]++)[ \t]+)*)'  # `--force`, `-p work`

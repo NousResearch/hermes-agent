@@ -4455,6 +4455,15 @@ export interface ProcessKillResult {
   [key: string]: unknown
 }
 export type ProcessKillStatus = 'killed' | 'already_exited' | 'not_found' | 'error'
+export interface PromptSuggestionFeedbackParams {
+  session_id: string
+  action: 'accept' | 'dismiss'
+  text: string
+  turn_id?: string | null
+}
+export interface PromptSuggestionFeedbackResult {
+  ok: boolean
+}
 export interface ShellExecParams {
   command: string
   profile?: string | null
@@ -7768,6 +7777,8 @@ export interface RpcMethods {
   'prompt.btw': { params: SideAgentParams; result: TaskIdResult }
   /** Send a user turn to a live session; busy sessions queue / steer / redirect instead of refusing. */
   'prompt.submit': { params: PromptSubmitParams; result: PromptSubmitResult }
+  /** Report an explicit composer accept (Tab/Right) or dismiss (Esc) for the session's active prompt suggestion. */
+  'prompt_suggestion.feedback': { params: PromptSuggestionFeedbackParams; result: PromptSuggestionFeedbackResult }
   /** Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health. */
   'provider.auth.refresh': { params: ProviderAuthRefreshParams; result: ProviderAuthRefreshResult }
   /** Current OAuth auth-health snapshots for watched providers in the active profile. */
@@ -8150,6 +8161,7 @@ export const RPC_METHODS = [
   'prompt.background',
   'prompt.btw',
   'prompt.submit',
+  'prompt_suggestion.feedback',
   'provider.auth.refresh',
   'provider.auth.status',
   'reload.env',

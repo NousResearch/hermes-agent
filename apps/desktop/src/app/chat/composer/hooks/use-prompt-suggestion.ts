@@ -14,16 +14,22 @@ interface UsePromptSuggestionOptions {
   busy: boolean
   draftRef: RefObject<string>
   editorRef: RefObject<HTMLDivElement | null>
+  /** Optional gateway handle for reporting accept / Esc dismiss to the owning session. */
+  gateway?: { request: (method: string, params?: Record<string, unknown>) => Promise<unknown> } | null
   /** The draft engine's insert: on an empty draft it becomes the text, caret at its end. */
   insertText: (text: string) => void
   /** A completion menu owns Tab and the arrows. */
   menuOpen: boolean
+  /** Optional fire-and-forget callback to report accept / Esc dismiss to the owning session. */
+  onFeedback?: (action: 'accept' | 'dismiss', text: string, turnId: null | string) => void
   recordUndoPoint: () => void
   sessionId: null | string | undefined
 }
 
 export interface PromptSuggestion {
   accept: () => void
+  /** Report an inline HistoryGhost accept of the active suggestion. */
+  acceptInline: () => void
   /** Dismiss the current turn's suggestion until the next turn arrives. */
   dismiss: () => void
   /** Overrides for the editor's placeholder attributes while an empty-composer suggestion is painted. */
@@ -48,8 +54,10 @@ export function usePromptSuggestion({
   busy,
   draftRef,
   editorRef,
+  gateway,
   insertText,
   menuOpen,
+  onFeedback,
   recordUndoPoint,
   sessionId
 }: UsePromptSuggestionOptions): PromptSuggestion {
@@ -62,12 +70,35 @@ export function usePromptSuggestion({
   // The store's text lags a fast keystroke by a frame; the live editor is the truth here.
   const painted = () => Boolean(text) && !liveComposerDraft(editorRef.current, draftRef.current ?? '').trim()
 
-  const dismiss = () => dismissSessionPromptSuggestion(sessionId)
+  const emitFeedback = (action: 'accept' | 'dismiss', offered: string, turnId: null | string) => {
+    onFeedback?.(action, offered, turnId)
+    if (gateway && sessionId) {
+      void gateway
+        .request('prompt_suggestion.feedback', { action, session_id: sessionId, text: offered, turn_id: turnId })
+        .catch(() => {})
+    }
+  }
+
+  const dismiss = () => {
+    const offered = track.text
+    const turnId = track.turnId
+    dismissSessionPromptSuggestion(sessionId)
+    if (offered) {
+      emitFeedback('dismiss', offered, turnId)
+    }
+  }
+
+  const acceptInline = () => {
+    if (track.text) {
+      emitFeedback('accept', track.text, track.turnId)
+    }
+  }
 
   const accept = () => {
     if (text && painted()) {
       recordUndoPoint()
       insertText(text)
+      emitFeedback('accept', text, track.turnId)
     }
   }
 
@@ -106,5 +137,5 @@ export function usePromptSuggestion({
     ? { 'aria-placeholder': text, 'data-placeholder': text, 'data-prompt-suggestion': '' }
     : {}
 
-  return { accept, dismiss, editorProps, inlineOffer, text, withKeys }
+  return { accept, acceptInline, dismiss, editorProps, inlineOffer, text, withKeys }
 }

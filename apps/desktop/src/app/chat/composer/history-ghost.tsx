@@ -164,6 +164,7 @@ export function HistoryGhost({
   candidates,
   disabled,
   editorRef,
+  onAcceptPriority,
   onBeforeAccept,
   onDismissPriority,
   prioritySuggestion,
@@ -172,6 +173,8 @@ export function HistoryGhost({
   candidates: () => readonly string[]
   disabled: boolean
   editorRef: RefObject<HTMLDivElement | null>
+  /** Called when Tab/Right/End accepts a painted prioritySuggestion. */
+  onAcceptPriority?: () => void
   /** Banks the pre-accept draft so Undo takes the accepted text back out. */
   onBeforeAccept: () => void
   /** Called when Esc dismisses a painted prioritySuggestion. */
@@ -186,6 +189,8 @@ export function HistoryGhost({
   // The suffix the user can actually see; only that is taken.
   const paintedRef = useRef<null | string>(null)
   const suppressed = disabled || Boolean(trigger)
+  const acceptPriorityRef = useRef(onAcceptPriority)
+  acceptPriorityRef.current = onAcceptPriority
   const beforeAcceptRef = useRef(onBeforeAccept)
   beforeAcceptRef.current = onBeforeAccept
   const dismissPriorityRef = useRef(onDismissPriority)
@@ -270,6 +275,9 @@ export function HistoryGhost({
       beforeAcceptRef.current()
       clearPainted()
       insertComposerContentsAtCaret(editor, current.suffix)
+      if (current.fromPriority) {
+        acceptPriorityRef.current?.()
+      }
       // The composer's input path syncs the draft from the editor.
       editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
     }

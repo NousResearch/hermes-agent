@@ -297,6 +297,17 @@ def _(rid, params: dict, session) -> dict:
     return _ok(rid, registry.kill_process(proc_id))
 
 
+@_rpc("prompt_suggestion.feedback", live_session=True, fail_code=5010)
+def _(rid, params: dict, session) -> dict:
+    action, text = str(params.get("action") or ""), str(params.get("text") or "").strip()
+    if action not in ("accept", "dismiss") or not text:
+        return _err(rid, 4012, "action ('accept'|'dismiss') and non-empty text required")  # ty: ignore[unresolved-reference]  # bound by server.py
+    tid, agent = params.get("turn_id"), (session.get("agent") if isinstance(session, dict) else getattr(session, "agent", None))
+    ok = _tools_mod("agent.prompt_suggestion").note_feedback(
+        agent, action=action, text=text, turn_id=str(tid) if tid is not None else None)
+    return _ok(rid, {"ok": bool(ok)})  # ty: ignore[unresolved-reference]  # bound by server.py
+
+
 def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
                            plugin_note: tuple[str, str] | None = None) -> None:
     """Rebuild live sessions' cached tool snapshots from the registry and push session.info (agents

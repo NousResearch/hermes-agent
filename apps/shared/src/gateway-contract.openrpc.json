@@ -3301,6 +3301,24 @@
       }
     },
     {
+      "name": "prompt_suggestion.feedback",
+      "summary": "Report an explicit composer accept (Tab/Right) or dismiss (Esc) for the session's active prompt suggestion.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptSuggestionFeedbackParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptSuggestionFeedbackResult"
+        }
+      }
+    },
+    {
       "name": "provider.auth.refresh",
       "summary": "Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health.",
       "params": [
@@ -40298,6 +40316,60 @@
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
+      },
+      "PromptSuggestionFeedbackParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "accept",
+              "dismiss"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "action",
+          "text"
+        ],
+        "title": "PromptSuggestionFeedbackParams",
+        "type": "object"
+      },
+      "PromptSuggestionFeedbackResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PromptSuggestionFeedbackResult",
+        "type": "object"
       },
       "PromptSuggestionPayload": {
         "additionalProperties": false,

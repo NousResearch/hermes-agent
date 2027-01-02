@@ -213,3 +213,29 @@ def test_match_as_you_type_esc_dismisses_inline_suffix(cli):
         await _until(lambda: prompt_suggestion.inline_suffix_at_end(cli, editor.buffer) is None)
         assert editor.text == prefix
     _drive(cli, script)
+
+
+def test_cli_dismiss_and_accept_route_feedback_through_gateway_rpc(cli):
+    import threading
+
+    seen = []
+    done = threading.Event()
+
+    class _Conn:
+        def call(self, method, **kwargs):
+            seen.append((method, kwargs))
+            done.set()
+            return {"ok": True}
+
+    from types import SimpleNamespace
+
+    cli.agent = SimpleNamespace(connection=_Conn(), session_id="sess-1")
+
+    assert prompt_suggestion.dismiss(cli) is True
+    assert done.wait(timeout=2.0)
+    assert seen == [
+        (
+            "prompt_suggestion.feedback",
+            {"session_id": "sess-1", "action": "dismiss", "text": SUGGESTED, "turn_id": "t1"},
+        )
+    ]

@@ -8,6 +8,8 @@ known to emit plus ``extra="allow"`` so a new upstream key never trips the stric
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -152,6 +154,25 @@ class ProcessKillResult(_Open):
 
 method("process.kill", params=ProcessKillParams, result=ProcessKillResult,
        doc="Kill one background process the caller's session owns and return its output snapshot.")
+
+
+# ── prompt_suggestion.feedback ────────────────────────────────────────────────────────────────
+
+
+class PromptSuggestionFeedbackParams(Params):
+    session_id: str
+    action: Literal["accept", "dismiss"]
+    text: str
+    turn_id: str | None = None
+
+
+class PromptSuggestionFeedbackResult(Result):
+    ok: bool
+
+
+method("prompt_suggestion.feedback", params=PromptSuggestionFeedbackParams,
+       result=PromptSuggestionFeedbackResult,
+       doc="Report an explicit composer accept (Tab/Right) or dismiss (Esc) for the session's active prompt suggestion.")
 
 
 # ── shell.exec / cli.exec ─────────────────────────────────────────────────────────────────────

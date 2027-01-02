@@ -522,6 +522,62 @@ def test_rate_limited_park_wakes_at_its_retry_after_without_counting_a_probe(mon
         assert timeouts[0] == mcp_models._PARKED_RETRY_INTERVAL and failures == 1
 
 
+def test_park_backoff_counts_only_failed_self_probes(monkeypatch) -> None:
+    """A requested wake that fails must not lengthen the unattended self-probe wait; failed probes still do."""
+    import asyncio
+
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"down": {"url": "https://h/mcp"}})
+    outcomes = ["reconnect", "reconnect"] + ["self-probe"] * 5
+    timeouts: list = []
+
+    async def run() -> None:
+        server = MCPServerTask("down")
+        server._config = {"url": "https://h/mcp"}
+        wakes = iter(outcomes)
+
+        async def wait(timeout=None):
+            timeouts.append(timeout)
+            return next(wakes)
+
+        server._wait_for_reconnect_or_shutdown = wait
+        for _ in outcomes:
+            assert not await server._park("after initial connection failures")
+
+    asyncio.run(run())
+    assert timeouts == [300, 300, 300, 600, 1200, 2400, 3600]
+
+
+def test_discovery_wakes_a_parked_server_only_until_a_revival_has_failed(monkeypatch) -> None:
+    """Every new session runs discovery: after one failed revival it must leave the server to the backoff."""
+    import asyncio
+
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    config = {"url": "https://h/mcp"}
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"down": config})
+    woken: list = []
+    monkeypatch.setattr(mcp_runtime, "_signal_reconnect", woken.append)
+    server = MCPServerTask("down")
+    server._config = config
+    get_runtime_store().servers[mcp_manager._server_key("down")] = server
+
+    async def wait(timeout=None):
+        return "reconnect"
+
+    server._wait_for_reconnect_or_shutdown = wait
+    mcp_manager._select_new_servers({"down": config})
+    assert woken == [server]
+    assert not asyncio.run(server._park("after initial connection failures"))
+    mcp_manager._select_new_servers({"down": config})
+    assert woken == [server]
+
+
 def test_retry_after_cooldown_does_not_hold_a_changed_endpoint() -> None:
     """The extended connect cooldown a 429 set belongs to the endpoint that sent it: once config.yaml
     names another endpoint, discovery and the startup wait pick the server up again. The same endpoint

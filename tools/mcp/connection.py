@@ -180,6 +180,7 @@ class MCPServerTask:
         self._resolved_identity: Optional[str] = None
         self._single_instance: bool = False
         self._parked_probe_failures: int = 0
+        self._park_wake_spent: bool = False
         self._park_quiet: bool = False
         self._inflight_tasks: set = set()
         self._teardown_reasons: dict = {}
@@ -428,6 +429,7 @@ class MCPServerTask:
         self._reconnect_retries = 0
         self._park_reason = None
         self._parked_probe_failures = 0
+        self._park_wake_spent = False
         if self._was_parked:
             self._was_parked = False
             logger.warning(
@@ -644,6 +646,9 @@ class MCPServerTask:
             if not await self._wait_out_rate_limit():
                 return True
             if not (scheduled and outcome == "self-probe"):
+                self._park_wake_spent = True
+            # A requested wake is extra: only a failed unattended probe lengthens the next one.
+            if outcome == "self-probe" and not scheduled:
                 self._parked_probe_failures += 1
             self._park_quiet = False
             logger.debug(

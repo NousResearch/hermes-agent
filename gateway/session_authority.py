@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- route-key recovery adds its one contract-pinned boot backfill wiring line (the repair lives in gateway/session_backfills/legacy_rows.py); this god file sits at its line cap
 """Gateway-owned live sessions and canonical durable FIFO scheduling.
 
 Only the runtime bootstrap holding profile ownership may initialize this service.
@@ -22,7 +23,7 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot, generation_refusal, stale_generation)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
-from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
+from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners, backfill_route_evidence_keys
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold, session_queued_controls
 from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
@@ -1973,6 +1974,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
+    await persistence.aio.call(backfill_route_evidence_keys, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
     await release_handed_off_receipts(persistence, epoch=epoch)  # lanes off the store pool, the write on it
     from gateway.session_bot import release_superseded_bot_chat_at_boot

@@ -47,7 +47,7 @@ class _Mic:
         record["stopped"] = True
         return None
 
-    def transcribe_recording(self, path, model=None):
+    def transcribe_recording(self, path, model=None, **_kw):
         if self.transcribe_gate is not None:
             self.transcribe_gate.wait(5)
         home = get_hermes_home()

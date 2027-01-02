@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -106,6 +106,9 @@ class SessionSource:
     # The adapter declares this chat's session shared by every participant even though the
     # sender id is kept (Telegram observe mode: commands keep user_id for slash access checks).
     shared_session: bool = False
+    # Wire-INVISIBLE: ``shared_session`` is the adapter's cautious guess for this message (a member
+    # lookup failed), not a fact about the chat, so it is never saved on a route.
+    shared_session_assumed: bool = field(default=False, repr=False, compare=False)
     # Wire-INVISIBLE trust signal (never in to_dict/from_dict, so a peer cannot forge it): came
     # over the authenticated relay WebSocket. ``platform`` is the UNDERLYING platform, not
     # ``relay``, so authz must key upstream trust off THIS flag.
@@ -166,7 +169,7 @@ class SessionSource:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionSource":
-        plain = {
+        plain: dict[str, Any] = {
             name: data.get(name)
             for name in cls._ALWAYS_FIELDS[1:] + cls._OPTIONAL_PRE_SCOPE + cls._OPTIONAL_POST_SCOPE + cls._OPTIONAL_TAIL
             if name != "chat_type"
@@ -291,7 +294,8 @@ _MAX_PROMPT_METADATA_CHARS = 240
 
 def _format_untrusted_prompt_value(value: Any, *, max_chars: int = _MAX_PROMPT_METADATA_CHARS) -> str:
     """Render untrusted gateway metadata as an inert quoted string."""
-    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    # json.dumps(ensure_ascii=False) writes the Unicode line breaks as they are; as "\n" they are escaped too.
+    text = re.sub("\r\n|[\r\x85\u2028\u2029]", "\n", str(value)).strip()
     text = "".join(ch if ch >= " " or ch in "\n\t" else " " for ch in text)
     if max_chars and len(text) > max_chars:
         text = text[: max_chars - 3] + "..."
@@ -484,7 +488,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
 
 
 # /model override keys safe to persist; ``api_key``/``api_mode`` must NEVER reach sessions.json.
-PERSISTABLE_MODEL_OVERRIDE_KEYS = ("model", "provider", "base_url")
+PERSISTABLE_MODEL_OVERRIDE_KEYS = ("model", "provider", "base_url", "route_origin")
 
 
 def sanitize_model_override(override: Optional[dict[str, Any]]) -> Optional[dict[str, str]]:
@@ -543,6 +547,7 @@ class SessionEntry:
     resume_pending: bool = False
     resume_reason: Optional[str] = None  # e.g. "restart_timeout"
     last_resume_marked_at: Optional[datetime] = None
+    resume_turn_started_at: Optional[datetime] = None  # start of the interrupted turn (None: not recorded)
     # Durable marker of the executing turn; CAS-cleared on normal unwind, left behind by
     # SIGKILL/OOM so unclean startup recovers the exact session instead of guessing.
     active_turn_token: Optional[str] = None
@@ -587,6 +592,7 @@ class SessionEntry:
         # ``yolo`` keeps the pre-tri-state meaning (ON only) for older readers; ``yolo_toggle`` is authoritative.
         result["yolo"], result["yolo_toggle"] = self.yolo is True, self.yolo
         result["last_resume_marked_at"] = _iso(self.last_resume_marked_at)
+        result["resume_turn_started_at"] = _iso(self.resume_turn_started_at)
         result["active_turn_token"] = self.active_turn_token
         result["active_turn_started_at"] = _iso(self.active_turn_started_at)
         result.update((name, getattr(self, name)) for name in self._RESET_FIELDS)
@@ -640,6 +646,7 @@ class SessionEntry:
             display_name=data.get("display_name"), platform=platform,
             chat_type=data.get("chat_type", "dm"), metadata=dict(data.get("metadata") or {}),
             last_resume_marked_at=_parse_iso(data.get("last_resume_marked_at")),
+            resume_turn_started_at=_parse_iso(data.get("resume_turn_started_at")),
             active_turn_token=token, active_turn_started_at=started_at,
             model_override=sanitize_model_override(data.get("model_override")),
             prompt_pin=sanitize_prompt_pin(data.get("prompt_pin")),
@@ -1093,6 +1100,9 @@ class SessionStore(
         only ``_entries`` / ``_loaded`` mutations."""
         session_key = self._generate_session_key(source)
         now = _now()
+        # Everything below saves *source*; a guess would outlive the message it was made for.
+        if source.shared_session_assumed:
+            source = replace_source(source, shared_session=False, shared_session_assumed=False)
         if not force_new:
             self._adopt_legacy_slack_entry(source, session_key)
 
@@ -1217,6 +1227,13 @@ class SessionStore(
                 # inbound turn on this very route fills it.
                 if touch_activity and entry.origin is None:
                     entry.origin = source
+                # A "dm" key says nothing about how many people share the chat: only the adapter's flag
+                # does, and it can arrive after the route was saved (an adapter that starts to set it,
+                # a direct room that grew). Turns rebuilt from the origin must see it too. A new object,
+                # or the comparison below misses the change and the route is not saved.
+                elif (touch_activity and (origin := entry.origin) is not None and source.chat_type == "dm"
+                      and source.shared_session and not origin.shared_session):
+                    entry.origin = replace_source(origin, shared_session=True)
                 decision.entry = entry
                 decision.needs_save = touch_activity or healed
                 decision.metadata_only_save = touch_activity and not healed
@@ -1436,7 +1453,7 @@ class SessionStore(
             return 0
         old_ns, new_ns = _session_key_namespace(old) + ":", _session_key_namespace(new) + ":"
         self._ensure_loaded()
-        with self._lock:
+        with self._get_transcript_drain_lock(), self._lock:
             held = self._state.unparsed_routes
             moving = [key for key in self._entries if key.startswith(old_ns)]
             moving_held = [key for key in held if key.startswith(old_ns)]
@@ -1461,6 +1478,9 @@ class SessionStore(
                 held[new_key] = {**data, "session_key": new_key,
                                  "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
             self._state.drop_routes_locked([*moving, *moving_held])
+            hints = self._state.session_owner_hints
+            hints.update({sid: new_ns + key[len(old_ns):] for sid, key in list(hints.items()) if key.startswith(old_ns)})
+            self._move_transcript_state(old, new)
             save = self._routing_save_locked(*(new_ns + key[len(old_ns):] for key in moving)) if moving or moving_held else None
         if save is not None:
             self._persist_routing_data(*save)
@@ -1479,11 +1499,15 @@ class SessionStore(
             return 0
         ns = _session_key_namespace(name) + ":"
         self._ensure_loaded()
-        with self._lock:
+        with self._get_transcript_drain_lock(), self._lock:
             held = self._state.unparsed_routes
             dropped = [key for key in self._entries if key.startswith(ns)]
             dropped += [key for key in held if key.startswith(ns) and key not in self._entries]
             self._state.drop_routes_locked(dropped)
+            hints = self._state.session_owner_hints
+            for sid in [sid for sid, key in list(hints.items()) if key.startswith(ns)]:
+                hints.pop(sid, None)
+            self._move_transcript_state(name, None)
             save = self._routing_save_locked() if dropped else None
         if save is not None:
             self._persist_routing_data(*save)
@@ -1648,6 +1672,14 @@ class SessionStore(
         self._ensure_loaded()
         with self._lock:
             return next((e for e in self._entries.values() if e.session_id == session_id), None)
+
+    def session_keys_for(self, session_id: str) -> list[str]:
+        """Every session key routed to *session_id*: ``/resume`` can put several chats on one conversation."""
+        if not session_id:
+            return []
+        self._ensure_loaded()
+        with self._lock:
+            return [e.session_key for e in self._entries.values() if e.session_id == session_id]
 
     def lookup_by_session_key(self, session_key: str) -> Optional[SessionEntry]:
         """Return the persisted routing entry for an exact session key."""

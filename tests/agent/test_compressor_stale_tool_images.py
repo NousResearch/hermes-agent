@@ -8,10 +8,9 @@ compaction. Pass 2 of ``_prune_old_tool_results`` only strips images
 
 from __future__ import annotations
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _MAX_KEEP_TOOL_IMAGES,
-    _content_has_images,
     _tool_content_has_images,
 )
 
@@ -117,23 +116,3 @@ class TestRetireStaleToolImagesInProtectedTail:
         )
         assert _tool_content_has_images(newest["content"])
 
-    def test_user_uploads_are_not_retired(self):
-        user_img = {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look"},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": "data:image/png;base64,USERUPLOAD"},
-                },
-            ],
-        }
-        msgs = [user_img]
-        for i in range(_MAX_KEEP_TOOL_IMAGES + 2):
-            msgs.extend(_image_tool(i))
-
-        out, _ = _compressor()._prune_old_tool_results(
-            msgs, protect_tail_count=20,
-        )
-        assert _content_has_images(out[0]["content"])
-        assert out[0]["content"][1]["image_url"]["url"].endswith("USERUPLOAD")

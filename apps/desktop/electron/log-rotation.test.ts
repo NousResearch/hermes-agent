@@ -43,27 +43,37 @@ test('a boot-loop log past the discard ceiling is reclaimed, not stranded in .1'
   assert.ok(ops.some(([, src]) => src === base))
 })
 
-test('a log a live process keeps appending to is reclaimed in place, not renamed', () => {
+test('a log a live process keeps appending to is reclaimed in place, not renamed', async () => {
   const truncated: string[] = []
-  const io = { size: () => LOG_MAX_BYTES, truncate: (f: string) => truncated.push(f) }
+  const io = {
+    size: async () => LOG_MAX_BYTES,
+    truncate: async (f: string) => {
+      truncated.push(f)
+    }
+  }
 
   // Chromium holds --log-file open in append mode for the life of the shell:
   // renaming it would leave the writer on the renamed inode and the cap would
   // silently stop applying, so the only reclamation is truncating in place.
-  assert.equal(reclaimActiveLogIfOversized('/logs/desktop-chromium.log', io), true)
+  assert.equal(await reclaimActiveLogIfOversized('/logs/desktop-chromium.log', io), true)
   assert.deepEqual(truncated, ['/logs/desktop-chromium.log'])
 })
 
-test('an under-cap or absent active log is left alone', () => {
+test('an under-cap or absent active log is left alone', async () => {
   const touched: string[] = []
-  const truncate = (f: string) => touched.push(f)
+  const truncate = async (f: string) => {
+    touched.push(f)
+  }
 
-  assert.equal(reclaimActiveLogIfOversized('/logs/x.log', { size: () => LOG_MAX_BYTES - 1, truncate }), false)
-  assert.equal(reclaimActiveLogIfOversized('/logs/x.log', { size: () => null, truncate }), false)
+  assert.equal(
+    await reclaimActiveLogIfOversized('/logs/x.log', { size: async () => LOG_MAX_BYTES - 1, truncate }),
+    false
+  )
+  assert.equal(await reclaimActiveLogIfOversized('/logs/x.log', { size: async () => null, truncate }), false)
   assert.deepEqual(touched, [])
 })
 
-test('truncation really frees the file, and an append-mode writer restarts at 0', () => {
+test('truncation really frees the file, and an append-mode writer restarts at 0', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-log-bound-'))
   const file = path.join(dir, 'desktop-chromium.log')
 
@@ -75,9 +85,9 @@ test('truncation really frees the file, and an append-mode writer restarts at 0'
       fs.ftruncateSync(handle, LOG_MAX_BYTES + 1) // Grow without writing GBs.
 
       assert.equal(
-        reclaimActiveLogIfOversized(file, {
-          size: f => fs.statSync(f).size,
-          truncate: f => fs.truncateSync(f, 0)
+        await reclaimActiveLogIfOversized(file, {
+          size: async f => (await fs.promises.stat(f)).size,
+          truncate: f => fs.promises.truncate(f, 0)
         }),
         true
       )
@@ -90,4 +100,17 @@ test('truncation really frees the file, and an append-mode writer restarts at 0'
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('a delayed size below the limit never triggers truncation', async () => {
+  const truncated: string[] = []
+  const reclaimed = await reclaimActiveLogIfOversized('/logs/x.log', {
+    size: async () => LOG_MAX_BYTES - 1,
+    truncate: async file => {
+      truncated.push(file)
+    }
+  })
+
+  assert.equal(reclaimed, false)
+  assert.deepEqual(truncated, [])
 })

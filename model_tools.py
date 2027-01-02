@@ -1,4 +1,4 @@
-"""The old module name of the tool list and the call path, kept for releases and plugins until v0.27.0.
+"""The old module name of the tool list and the call path, kept for releases and plugins until v1.3.0.
 
 The code is ``tools/schemas.py`` (loading the tools and the tool list sent to the model) and
 ``tools/calls.py`` (one model tool call). Importing this module still loads the built-in and plugin

@@ -136,3 +136,46 @@ test.each(controls.flatMap(control => [
     await shut(client, server)
   }
 })
+
+// #175877: an edit fenced by the chat's revision, on a chat this socket never attached (a tab restored by an
+// app restart) and again after a redial, where the previous socket's revision is stale.
+test.each([
+  ['session.cwd.set', { cwd: '/work/site' }, { operation: 'workspace', payload: { cwd: '/work/site' } }],
+  ['session.title', { title: 'Site' }, { operation: 'rename', payload: { title: 'Site' } }],
+  ['session.compress', {}, { operation: 'compress', payload: {} }],
+  ['session.branch', {}, { operation: 'branch' }],
+  ['session.model', { payload: { model: 'm', provider: 'p' } }, { operation: 'model' }],
+  ['config.set', { key: 'model', value: 'm --provider p' }, { operation: 'model', payload: { model: 'm', provider: 'p' } }],
+  ['config.set', { key: 'reasoning', value: 'high' }, { operation: 'reasoning', payload: { effort: 'high' } }],
+  ['slash.exec', { command: '/model m --provider p' }, { operation: 'model', payload: { model: 'm', provider: 'p' } }]
+] as const)('%s %o attaches the chat before editing it', async (method, params, edit) => {
+  const server = await listen()
+  const frames: FixtureFrame[] = []
+  let revision = 4
+  server.on('connection', (socket: FixtureSocket) => {
+    socket.on('message', bytes => {
+      const frame: FixtureFrame = JSON.parse(bytes.toString())
+
+      if (frame.method === 'session.resume' || frame.method === 'session.mutate') { frames.push(frame) }
+      reply(socket, frame, {
+        session_id: 'chat', stored_session_id: 'chat', revision, execution_generation: revision,
+        running: false, messages: [], prompts: [], info: { desktop_protocol: 'hermes-gateway-v1' }
+      })
+    })
+    socket.send(readyFrame())
+  })
+  const client = new HermesGateway()
+
+  try {
+    for (revision of [4, 9]) {
+      frames.length = 0
+      await client.connect(publicUrl(server))
+      await client.request(method, { session_id: 'chat', ...params })
+      expect(frames.slice(0, 2).map(frame => frame.method)).toEqual(['session.resume', 'session.mutate'])
+      expect(frames[1].params).toMatchObject({ session_id: 'chat', expected_revision: revision, ...edit })
+      client.close()
+    }
+  } finally {
+    await shut(client, server)
+  }
+})

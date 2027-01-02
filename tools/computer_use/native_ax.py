@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tools.computer_use.backend import CaptureResult, UIElement
-from tools.computer_use.cua_backend_parse import _parse_elements_from_structured
+from tools.computer_use.cua_backend_parse import _parse_elements_from_structured, _positive_int
 
 
 @dataclass(frozen=True)
@@ -67,5 +67,6 @@ def parse_read(sc: dict[str, Any], args: dict[str, Any]) -> AXRead:
                    for e in elements)):
         raise ValueError("Invalid or stale AX projection")
     return AXRead(snapshot, "query" if "query" in args else "full", {}, CaptureResult(
-        mode="ax", width=0, height=0, elements=elements, app=sc.get("app_name") or "",
+        mode="ax", width=_positive_int(sc.get("screenshot_width")) or 0,
+        height=_positive_int(sc.get("screenshot_height")) or 0, elements=elements, app=sc.get("app_name") or "",
         window_title=sc.get("window_title") or "", ax_max_elements=args.get("max_elements", 0)))

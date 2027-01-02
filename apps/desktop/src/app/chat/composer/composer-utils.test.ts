@@ -58,6 +58,8 @@ describe('acceptsTriggerCompletion', () => {
     expect(press('Enter')).toBe(true)
     expect(press('Tab')).toBe(true)
     expect(press(' ')).toBe(true)
+    // A second space dismisses the list instead of picking its first row.
+    expect(press(' ', { query: 'personality ' })).toBe(false)
   })
 
   it('ignores keys that are neither navigation nor acceptance', () => {

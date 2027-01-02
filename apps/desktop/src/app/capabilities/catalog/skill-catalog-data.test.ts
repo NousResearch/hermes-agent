@@ -4,6 +4,7 @@ import type { SkillHubUpdatesResponse } from '@/api/skills'
 import type { SkillInfo } from '@/types/hermes'
 import type { CatalogSource } from '@/types/skill-catalog'
 
+import type { CatalogEntry } from './catalog-data'
 import official from './provider-fixtures/official-ready.json'
 import search from './provider-fixtures/search-first-page.json'
 import updatesReadyFixture from './provider-fixtures/updates-ready.json'
@@ -166,5 +167,50 @@ describe('buildSkillCatalog provider update offers', () => {
 
     expect(catalog.entries[0].updateAvailable).toBe(true)
     expect(buildSkillCatalog([hub], undefined, undefined, { updates: [] }, []).entries[0].updateAvailable).toBe(false)
+  })
+
+  const hubUpdates = {
+    updates: ['notes', 'weather'].map(name => ({ name, identifier: `o/${name}`, source: 'github' }))
+  }
+
+  const row = (name: string, hub_name: null | string | undefined, path: string) =>
+    ({ name, hub_name, path, description: '', category: '', enabled: true, provenance: 'hub' }) as SkillInfo
+
+  it('keeps a skill apart from the hub install whose folder has its name', () => {
+    const project = row('notes', null, '/project/notes')
+    const journal = row('Journal', 'notes', '/home/skills/notes')
+
+    for (const skills of [[project, journal], [journal, project]]) {
+      const catalog = buildSkillCatalog(skills, undefined, undefined, hubUpdates, [])
+      const [first, second] = catalog.entries
+
+      expect(first.id).not.toBe(second.id)
+      expect(catalog.entries.every(entry => entry.id.startsWith('installed:'))).toBe(true)
+
+      const shown = catalog.entries.map(entry => [
+        catalog.skillsById.get(entry.id)?.path,
+        entry.name,
+        entry.updateAvailable,
+        catalog.hubInstalls.get(entry.id)
+      ])
+
+      expect(shown).toContainEqual(['/project/notes', 'notes', false, undefined])
+      expect(shown).toContainEqual([
+        '/home/skills/notes',
+        'Journal',
+        true,
+        { name: 'notes', updateIdentifier: 'o/notes' }
+      ])
+    }
+  })
+
+  it('offers nothing to act on where an older gateway calls a skill a hub install by name alone', () => {
+    const listed = { installed: { 'o/weather': { name: 'weather' } } } as never
+    const catalog = buildSkillCatalog([row('weather', undefined, '/project/weather')], listed, undefined, hubUpdates, [])
+
+    expect(catalog.hubInstalls.size).toBe(0)
+    // The card's mark and its tie to the library entry stay as they were.
+    expect(catalog.entries[0].updateAvailable).toBe(true)
+    expect(catalog.matchInstalled({ identifier: 'o/weather' } as CatalogEntry)).toBe(catalog.entries[0])
   })
 })

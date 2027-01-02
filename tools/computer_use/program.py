@@ -61,7 +61,7 @@ def _request(code: str | None, elements: list[dict], state: dict, windows: list[
         raise ValueError("expected a list of windows")
     if target is not None and not isinstance(target, dict):
         raise ValueError("expected a window target or null")
-    fields = ("index", "role", "label", "bounds", "center", "description", "value", "parent_index", "depth")
+    fields = ("index", "role", "label", "bounds", "center", "description", "value", "parent_index", "depth", "enabled")
     rows = [{k: row[k] for k in fields if k in row} for row in elements]
     payload = dict(code=code, elements=rows, state=state, windows=windows, target=target, resume=resume)
     return _json(payload, 1 << 20, "request").encode() + b"\n"

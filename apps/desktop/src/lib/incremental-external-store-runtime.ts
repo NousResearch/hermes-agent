@@ -13,7 +13,8 @@ import {
   type ThreadMessage,
   useRuntimeAdapters
 } from '@assistant-ui/react'
-import { useEffect, useMemo, useState } from 'react'
+import { flushTapSync } from '@assistant-ui/tap'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 const EMPTY_ARRAY = Object.freeze([])
 
@@ -122,6 +123,13 @@ export function syncRepositoryIncrementally(
   repository.resetHead(headId)
 
   return repository.getMessages()
+}
+
+const submissionOf = (message: ThreadMessage | undefined) => message?.metadata.custom?.submissionId
+
+interface OpenEdit {
+  setText: (value: string) => void
+  text: string
 }
 
 class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRuntimeCore {
@@ -234,8 +242,38 @@ class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRunti
     }
 
     this.repository.resetHead(self._assistantOptimisticId ?? messages.at(-1)?.id ?? null)
+    const previous = self._messages
     self._messages = this.repository.getMessages()
+    carryOpenEdits(this, previous, self._messages)
     self._notifySubscribers()
+  }
+}
+
+/**
+ * A sent prompt changes its id when its stored copy replaces the live one (its reply ended). Open
+ * edits are kept by message id, so without this the text being typed vanished at that moment.
+ */
+function carryOpenEdits(
+  thread: ExternalStoreThreadRuntimeCore,
+  previous: readonly ThreadMessage[],
+  current: readonly ThreadMessage[]
+): void {
+  const edits = (thread as unknown as { _editComposers: Map<string, OpenEdit> })._editComposers
+
+  for (const [id, edit] of [...edits]) {
+    const sent = current.some(message => message.id === id)
+      ? undefined
+      : submissionOf(previous.find(message => message.id === id))
+
+    const stored = sent
+      ? current.find(message => message.role === 'user' && submissionOf(message) === sent)
+      : undefined
+
+    if (stored && !edits.has(stored.id)) {
+      edits.delete(id)
+      thread.beginEdit(stored.id)
+      edits.get(stored.id)?.setText(edit.text)
+    }
   }
 }
 
@@ -266,8 +304,22 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   // on EVERY render of the chat surface. `__internal_setAdapter` early-exits
   // when the store is unchanged, so gating on [runtime, store] is behavior-
   // preserving while skipping the per-render call entirely.
-  useEffect(() => {
-    runtime.setAdapter(store as ExternalStoreAdapter)
+  // A layout effect: the chat shell reads "has messages" from the store in this same commit and drops its loading
+  // placeholder, so a passive hand-off painted one frame (longer on a busy thread) with neither placeholder nor rows.
+  // assistant-ui re-renders its own store from a queued task, which is the same gap again, so a transcript that starts
+  // on a different message (opened, switched, cleared) is flushed: the frame never shows the outgoing chat's rows.
+  // Streaming never moves the first message, so it keeps the batched path.
+  useLayoutEffect(() => {
+    const sync = () => runtime.setAdapter(store as ExternalStoreAdapter)
+
+    const shown = runtime.threads.getMainThreadRuntimeCore().messages[0]?.id
+    const next = store.messageRepository ? store.messageRepository.messages[0]?.message.id : store.messages?.[0]?.id
+
+    if (shown !== next) {
+      flushTapSync(sync)
+    } else {
+      sync()
+    }
   }, [runtime, store])
 
   const { modelContext } = useRuntimeAdapters() ?? {}

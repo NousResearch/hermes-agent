@@ -19,7 +19,7 @@ def _make_agent(fallback_model=None):
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
-        patch("agent.context_compressor.get_model_context_length", return_value=200_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000),
         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(

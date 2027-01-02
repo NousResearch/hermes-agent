@@ -1,5 +1,7 @@
 import type { ServerRequest } from '@hermes/shared'
 
+import { $userRequest } from './session-card-wait'
+
 /**
  * Live server→client requests (`tui_gateway/server_requests.py`) keyed by
  * request id: clarify / approval / sudo / secret / vault / MCP-setup cards.
@@ -16,7 +18,12 @@ import type { ServerRequest } from '@hermes/shared'
 const open = new Map<string, ServerRequest>()
 
 export function rememberServerRequest(request: ServerRequest): void {
+  const known = open.has(request.id)
   open.set(request.id, request)
+
+  if (!known && request.params.session_id) {
+    $userRequest.set({ sessionId: request.params.session_id })
+  }
 }
 
 export function forgetServerRequest(id: string): void {
@@ -36,6 +43,19 @@ export function respondToServerRequest(id: string | undefined, result: Record<st
   }
 
   open.delete(id!)
+
+  return true
+}
+
+/** The same, with an error: the client could not do what was asked. */
+export function failServerRequest(id: string, code: number, message: string): boolean {
+  const request = open.get(id)
+
+  if (!request || request.fail(code, message) === false) {
+    return false
+  }
+
+  open.delete(id)
 
   return true
 }

@@ -50,18 +50,6 @@ export function FloatingComposerSurface({ children, overlay, suppressOverlay }: 
   const overlayKey = useStore(useSessionView().$storedId)
 
   useLayoutEffect(() => {
-    const surface = anchorRef.current?.closest<HTMLElement>('[data-chat-surface]')
-
-    if (!surface || !paneVisible) {
-      return undefined
-    }
-
-    return registerFloatingComposer(id, { groupId, target })
-    // Re-register when Fast Refresh replaces the module-local recipient registry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupId, id, paneVisible, registerFloatingComposer, target])
-
-  useLayoutEffect(() => {
     host.dataset.composerOwner = id
     host.dataset.treeGroup = groupId
 
@@ -81,6 +69,19 @@ export function FloatingComposerSurface({ children, overlay, suppressOverlay }: 
       parent.appendChild(host)
     }
   }, [floating, groupId, host, id, target, visible])
+
+  // After the host is in the page: registering may hand this composer the keyboard.
+  useLayoutEffect(() => {
+    const surface = anchorRef.current?.closest<HTMLElement>('[data-chat-surface]')
+
+    if (!surface || !paneVisible) {
+      return undefined
+    }
+
+    return registerFloatingComposer(id, { groupId, target })
+    // Re-register when Fast Refresh replaces the module-local recipient registry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupId, id, paneVisible, registerFloatingComposer, target])
 
   useLayoutEffect(() => () => host.remove(), [host])
 

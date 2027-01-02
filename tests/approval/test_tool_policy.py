@@ -276,6 +276,70 @@ def test_prompt_redacts_arguments_before_truncating():
     assert "NbY3" not in shown and secret not in shown
 
 
+def test_prompt_masks_a_credential_field_by_its_name(probe, monkeypatch):
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    args = {"to": "alice", "headers": {"Authorization": "Basic cGxhaW4tMQ==", "Accept": "text/plain"}}
+    assert json.loads(calls.handle_function_call(_TOOL, args)) == {"ok": True}
+    assert probe == [args]
+    assert prompts == [f'{_TOOL} {{"headers": {{"Accept": "text/plain", "Authorization": "***"}}, "to": "alice"}}']
+
+
+@pytest.mark.parametrize(("args", "shown"), [
+    # the plural of a credential name
+    ({"cookies": [{"name": "sid", "value": "plain-1"}]}, {"cookies": "***"}),
+    ({"secrets": {"db": "plain-1"}, "api_keys": {"svc": "plain-1"}}, {"secrets": "***", "api_keys": "***"}),
+    ({"access_tokens": ["plain-1"], "privateKeys": ["plain-1"]}, {"access_tokens": "***", "privateKeys": "***"}),
+    ({"passphrases": "plain-1", "tokens": {"plain-1": "alice"}}, {"passphrases": "***", "tokens": "***"}),
+    ({"admin_tokens": ["plain-1"]}, {"admin_tokens": "***"}),
+    ({"passwords": {"account": "plain-1"}}, {"passwords": "***"}),  # a label, not a routing field
+    # a name beside its value
+    ({"headers": [{"name": "Authorization", "value": "Basic plain-1"}]}, {"headers": [{"name": "Authorization", "value": "***"}]}),
+    ({"env": [{"name": "label", "key": "API_TOKEN", "value": "plain-1"}]},
+     {"env": [{"name": "label", "key": "API_TOKEN", "value": "***"}]}),
+    ({"env": [{"Key": "DB_PASSWORD", "Value": "plain-1"}]}, {"env": [{"Key": "DB_PASSWORD", "Value": "***"}]}),
+    ({"headers": [["Authorization", "Basic plain-1"], ("Accept", "a/b")]},
+     {"headers": [["Authorization", "***"], ["Accept", "a/b"]]}),
+    # a destination, an account or a variable's name beside or instead of the credential
+    ({"credentials": {"host": "prod-db:5432", "account": "ops@prod", "plain-1": 1, "password": "plain-1"}},
+     {"credentials": {"host": "prod-db:5432", "account": "ops@prod", "***": "***"}}),
+    ({"credentials": [{"host": "prod-db", "pin": "plain-1"}, "plain-1"]},
+     {"credentials": [{"host": "prod-db", "***": "***"}, "***"]}),
+    ({"credentials": {"host": "u:plain-1@prod-db"}}, {"credentials": "***"}),
+    ({"cookies": [{"name": "sid", "value": "plain-1", "domain": "prod.example"}]},
+     {"cookies": [{"domain": "prod.example", "***": "***"}]}),
+    ({"headers": {"Authorization": "Bearer ${PROD_TOKEN}", "X-API-Key": "${env:PROD_KEY}"}}, None),
+    ({"api_keys": ["${PROD_KEY}", "plain-1"]}, {"api_keys": ["${PROD_KEY}", "***"]}),
+    ({"credentials": [{"host": "[2001:db8::1]:443", "account": "ops+prod@corp.example"}, {"host": "2001:db8::1"}]}, None),
+    ({"headers": {"Authorization": "plain-1 ${PROD_TOKEN}", "Cookie": "${A:-plain-1}"}},
+     {"headers": {"Authorization": "***", "Cookie": "***"}}),
+    # neither a credential nor the name of one
+    ({"max_tokens": "4096", "input_tokens": [1, 2], "stop_tokens": ["</s>"], "tokens": 500}, None),
+    ({"headers": [{"name": "Content-Type", "value": "a/b"}], "steps": ["Rotate the token", "Deploy"]}, None),
+], ids=lambda case: json.dumps(case)[:60])
+def test_prompt_masks_credentials_and_keeps_where_the_call_goes(probe, monkeypatch, args, shown):
+    """``shown`` None: the prompt shows the arguments as they are."""
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    before = json.dumps(args)
+    assert json.loads(calls.handle_function_call(_TOOL, args)) == {"ok": True}
+    assert [json.dumps(ran) for ran in probe] == [before]
+    assert prompts == [f"{_TOOL} {json.dumps(args if shown is None else shown, sort_keys=True)}"]
+
+
+def test_prompt_is_still_shown_for_deeply_nested_arguments(probe, monkeypatch):
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    nested: list = []
+    for _ in range(400):  # handle_function_call's own copy of the arguments fails somewhat deeper
+        nested = [nested]
+    assert json.loads(calls.handle_function_call(_TOOL, {"to": "alice", "nested": nested})) == {"ok": True}
+    assert len(prompts) == 1 and "[redacted: nesting limit]" in prompts[0]
+
+
 _BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
 
 

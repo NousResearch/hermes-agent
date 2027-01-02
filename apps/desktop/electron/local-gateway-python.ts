@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 
-import type { GatewayTicketPurpose } from './local-gateway'
+import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE } from './local-gateway'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 interface TicketEndpoint {
@@ -17,37 +17,46 @@ interface TicketEndpoint {
 // Windows pipe server PID/SID validation have one canonical implementation.
 // Profile-blind: `home` comes from each request's endpoint, never HERMES_HOME, so one
 // helper process can serve every local profile.
+// Several mints run at once, so a gateway slow to answer for one profile holds up no other. One that
+// is busy is asked again inside the caller's own 10 s: giving up on it runs its whole start again (#170866).
 const TICKET_SCRIPT = `
-import json, os, sys
-from contextlib import redirect_stdout
+import json, os, sys, threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-with redirect_stdout(sys.stderr):
-    from hermes_cli.gateway_client import _session_ticket
-    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node
-while True:
-    line = sys.stdin.buffer.readline(65537)
-    if not line:
-        break
-    if len(line) > 65536 or not line.endswith(b'\\n'):
-        break
-    request = json.loads(line)
+replies, sys.stdout = sys.stdout, sys.stderr
+from hermes_cli.gateway_client import _session_ticket
+from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node
+lock = threading.Lock()
+def mint(request):
+    endpoint = SimpleNamespace(**{'control_home': None, **request['endpoint']})
+    home = Path(endpoint.profile_id)
+    if str(home.resolve()) != endpoint.profile_id or endpoint.runtime_protocol != 1:
+        raise ValueError('invalid ticket endpoint')
+    if os.name != 'nt':
+        _private_node(home, kind='directory', home=True)
+    ask = lambda: _session_ticket(home, endpoint, purpose=request['purpose'],
+                                  scope='host' if request['purpose'] == 'interactive' else None)
     try:
-        with redirect_stdout(sys.stderr):
-            endpoint = SimpleNamespace(**{'control_home': None, **request['endpoint']})
-            home = Path(endpoint.profile_id)
-            if str(home.resolve()) != endpoint.profile_id or endpoint.runtime_protocol != 1:
-                raise ValueError('invalid ticket endpoint')
-            if os.name != 'nt':
-                _private_node(home, kind='directory', home=True)
-            ticket = _session_ticket(home, endpoint, purpose=request['purpose'],
-                                     scope='host' if request['purpose'] == 'interactive' else None)
-        reply = {'id': request['id'], 'ticket': ticket}
+        return ask()
+    except TimeoutError:
+        return ask()
+def answer(request):
+    try:
+        reply = {'id': request['id'], 'ticket': mint(request)}
     except DiscoveryError as exc:
         reply = {'id': request['id'], 'error': exc.reason}
     except Exception:
         reply = {'id': request['id'], 'error': 'ticket_failed'}
-    print(json.dumps(reply), flush=True)
+    with lock:
+        print(json.dumps(reply), file=replies, flush=True)
+workers = ThreadPoolExecutor(4)
+while True:
+    line = sys.stdin.buffer.readline(65537)
+    if len(line) > 65536 or not line.endswith(b'\\n'):
+        break
+    workers.submit(answer, json.loads(line))
+os._exit(0)
 `
 
 interface PendingTicket {
@@ -58,6 +67,7 @@ interface PendingTicket {
 
 const bridges = new Map<string, TicketBridge>()
 let bridgeGeneration = 0
+let bridgesHeld = false
 
 /**
  * Reuse one private helper per runtime + shared env, whichever profile asks: the profile travels
@@ -96,8 +106,8 @@ class TicketBridge {
 
     // One caller's deadline, never a bridge teardown: the helper is shared by every profile, so
     // a slow mint must not SIGKILL the concurrent mints beside it and force a fresh Windows
-    // CreateProcessW. TICKET_SCRIPT mints one line at a time and _session_ticket bounds its own
-    // control-socket call at 5 s, so a wedged owner cannot hold the helper forever; exit, EOF,
+    // CreateProcessW. TICKET_SCRIPT asks at most twice and _session_ticket bounds each ask at
+    // 5 s, so a wedged owner cannot hold one of its workers forever; exit, EOF,
     // spawn failure or protocol drift stay fatal below.
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     const timer = setTimeout(() => {
@@ -175,6 +185,16 @@ export function closeGatewayTicketBridges(): void {
   for (const bridge of bridges.values()) { bridge.dispose() }
 }
 
+/** Close the helpers and start none until released: a retried request would otherwise start one again. */
+export function holdGatewayTicketBridges(): void {
+  bridgesHeld = true
+  closeGatewayTicketBridges()
+}
+
+export function releaseGatewayTicketBridges(): void {
+  bridgesHeld = false
+}
+
 interface ResolvedTicketBackend {
   command: string | null
   kind: string
@@ -188,10 +208,12 @@ interface ResolvedTicketBackend {
 
 const RUNTIME_COMMAND_TIMEOUT_MS = 30_000
 
+const runtimeUnavailable = (message: string) => Object.assign(new Error(message), { reason: TICKET_RUNTIME_UNAVAILABLE })
+
 /** Ask an installation launcher for its interpreter; it owns ABI and store selection. */
 function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const fail = (detail: string) => reject(new Error(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
+    const fail = (detail: string) => reject(runtimeUnavailable(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
 
     if (!backend.command) {
       return fail('missing launcher command')
@@ -266,20 +288,32 @@ export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<
     return { command: python, env: { ...backend.env, PYTHONPATH: backend.root } }
   }
 
-  throw new Error('Gateway ticket bootstrap requires the installed Hermes Python runtime')
+  throw runtimeUnavailable('Gateway ticket bootstrap requires the installed Hermes Python runtime')
 }
 
+/** Mints through the installed runtime, resolved once per bridge generation. `reuse` hands it the backend a
+ *  start just resolved, so the first ticket does not repeat that start's runtime probes: on a cold Windows
+ *  machine they can outlast the first connection's time limit (#175814). */
 export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string) {
   let cached: Promise<{ command: string; env?: NodeJS.ProcessEnv }> | undefined
   let cachedGeneration = -1
+  let started: undefined | { backend: ResolvedTicketBackend; generation: number }
 
-  return async (endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> => {
+  const mint = async (endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> => {
+    // "Gateway ticket" marks the endpoint stale, so the caller's redial waits for the update to end.
+    if (bridgesHeld) { throw new Error('Gateway ticket helper is stopped for an update') }
+
     const generation = bridgeGeneration
 
     if (!cached || cachedGeneration !== generation) {
       cachedGeneration = generation
 
-      const flight = resolveBackend().then(ticketRuntimeFor).catch(error => {
+      const resolved = started?.generation === generation ? Promise.resolve(started.backend) : resolveBackend()
+
+      const flight = resolved.then(ticketRuntimeFor).catch(error => {
+        // Whichever backend that was, the next ticket resolves one afresh.
+        started = undefined
+
         if (cached === flight) { cached = undefined }
         throw error
       })
@@ -293,6 +327,10 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
 
     return mintGatewayTicketWithPython(backend, cwd(), endpoint, purpose)
   }
+
+  return Object.assign(mint, {
+    reuse: (backend: ResolvedTicketBackend): void => { started = { backend, generation: bridgeGeneration } }
+  })
 }
 
 export function mintGatewayTicketWithPython(

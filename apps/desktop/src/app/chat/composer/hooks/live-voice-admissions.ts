@@ -5,16 +5,19 @@ import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
 import type { GatewayRequester } from '@/app/contrib/types'
 import type { ClientSessionState } from '@/app/types'
 import { type ChatMessage, chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
-import { assistantTurnKey, markAssistantIdSpoken, resolveSpokenReply } from '@/lib/spoken-reply'
+import { assistantTurnKey, markAssistantIdSpoken, resolveSpokenReply, spokenUid, unspokenParts } from '@/lib/spoken-reply'
 import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
 /** Where a turn begins: the last message on screen when its `message.start` arrived. `rowId` is that
  *  message's durable row, learned as soon as it is bound, so the boundary survives the chat being
- *  re-read from the transcript (new message ids, same rows). */
+ *  re-read from the transcript (new message ids, same rows). A compaction during the call stores
+ *  the rows it keeps again as new rows: `messageUid` and a prompt's `submissionId` still name them. */
 export interface TurnAnchor {
   id: string
+  messageUid?: string
   rowId?: number
+  submissionId?: string
 }
 
 /** A turn the chat's owner started: the admission stamped on its `message.start` and its anchor
@@ -62,25 +65,38 @@ export function admissionTurn(
 const sourceRows = (message: ChatMessage) =>
   message.parts.map(part => (part as { sourceRowId?: number }).sourceRowId).filter(row => row !== undefined)
 
-/** `anchor`'s index in `messages` (by id, else by its durable row), or null when it is not there. */
+/** What names `message` across a re-read of the chat. */
+const storedIdentity = (message: ChatMessage | undefined): Omit<TurnAnchor, 'id'> => ({
+  ...(message?.rowId !== undefined && { rowId: message.rowId }),
+  ...(spokenUid(message) && { messageUid: spokenUid(message) }),
+  ...(message?.submissionId && { submissionId: message.submissionId })
+})
+
+/** `anchor`'s index in `messages` (by id, else by its stored identity), or null when it is not there. */
 function locate(messages: ChatMessage[], anchor: TurnAnchor): null | number {
   const byId = messages.findIndex(message => message.id === anchor.id)
 
   if (byId >= 0) {
-    anchor.rowId ??= messages[byId].rowId
+    Object.assign(anchor, { ...storedIdentity(messages[byId]), ...anchor })
 
     return byId
   }
 
-  const row = anchor.rowId
+  const { messageUid: uid, rowId: row, submissionId: send } = anchor
 
-  if (row === undefined) {
-    return null
-  }
+  const byRow =
+    row === undefined
+      ? -1
+      : messages.findLastIndex(message => message.rowId === row || sourceRows(message).includes(row))
 
-  const byRow = messages.findLastIndex(message => message.rowId === row || sourceRows(message).includes(row))
+  const found =
+    byRow >= 0
+      ? byRow
+      : messages.findLastIndex(
+          message => (uid && spokenUid(message) === uid) || (send && message.submissionId === send)
+        )
 
-  return byRow < 0 ? null : byRow
+  return found < 0 ? null : found
 }
 
 /** `messages` inside `window` (absent: the whole chat, a legacy gateway's read). A boundary that can
@@ -137,7 +153,7 @@ export function watchTurnStarts(sessionId: string, starts: TurnStart[]): () => v
   const anchorOf = (state: ClientSessionState | undefined): null | TurnAnchor => {
     const id = state?.turnAnchorId
 
-    return id ? { id, rowId: state?.messages.find(message => message.id === id)?.rowId } : null
+    return id ? { id, ...storedIdentity(state?.messages.find(message => message.id === id)) } : null
   }
 
   const current = $sessionStates.get()[sessionId]
@@ -253,11 +269,11 @@ export function voiceReplyReaders(
     const last = all.findLast(m => m.role === 'assistant' && !m.hidden)
     const spoken = resolveSpokenReply(sessionId, all)
 
-    if (!last || last.id === spoken?.id) {
+    if (!last) {
       return null
     }
 
-    const text = chatMessageText(last).trim()
+    const text = chatMessageText({ ...last, parts: unspokenParts(spoken, last) }).trim()
 
     if (!text) {
       return null

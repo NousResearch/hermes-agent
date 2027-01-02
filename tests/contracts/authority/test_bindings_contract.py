@@ -140,19 +140,28 @@ def test_a_source_that_is_no_surface_stores_no_created_source(backend, scope_a):
 
 
 
-def test_acp_session_ids_lists_acp_peer_refreshed_and_open_legacy_rows(backend, scope_a):
-    # CONTRACT: ``acp_session_ids`` lists rows stored as ``source='acp'``, rows stored as ``source='local'``
-    # whose ``created_source`` is ``acp`` (a peer refresh's relabel), and open legacy ``local`` rows with no
-    # ``created_source`` that hold a receipt (their receipt decides); any other row is not a candidate (#145396).
+def test_acp_session_targets_pairs_only_acp_receipts_with_the_target_they_name(backend, scope_a):
+    # CONTRACT: ``acp_session_targets`` reads the ACP candidates' receipts and pairs each
+    # ``(logical_id, target_id)``: rows stored as ``source='acp'``, a peer refresh's relabel
+    # (``source='local'`` with ``created_source='acp'``), and open legacy ``local`` rows with no
+    # ``created_source`` holding a receipt. The receipt's own policy source still decides, a relabelled
+    # legacy row that ended is no candidate, and a candidate without a receipt is skipped (#180415).
     store_a = backend.open(scope_a)
     epoch = begin(store_a)
-    rows = {"s-acp": ("acp", "acp"), "s-refreshed": ("local", "acp"), "s-cli": ("cli", "cli"),
-            "s-local-cli": ("local", "cli"), "s-none": ("local", None)}
+    rows = {"s-acp": ("acp", "acp"), "s-refreshed": ("acp", "acp"), "s-legacy": ("acp", None),
+            "s-closed": ("acp", None), "s-policy": ("local", "acp"), "s-cli": ("cli", "cli")}
     for n, (sid, (source, created)) in enumerate(rows.items()):
         binding = make_binding(sid, route=f"route-acp-{n}", request_id=f"req-acp-{n}", policy={"source": source},
                                created_source=created)
         assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
-    assert sorted(store_a.bindings.acp_session_ids()) == ["s-acp", "s-none", "s-refreshed"]
+    # A peer refresh rewrites the routing peer's source and leaves the receipt (and ``created_source``) alone.
+    for sid in ("s-refreshed", "s-legacy", "s-closed"):
+        store_a.routing.record_session_peer(sid, source="local", session_key=f"route-{sid}")
+    store_a.sessions.end(SessionId("s-closed"), "acp_disconnect")
+    store_a.sessions.create(NewSession(session_id=SessionId("s-acp-noreceipt"), source="acp"))
+    assert sorted(store_a.bindings.acp_session_targets()) == [
+        ("s-acp", "s-acp"), ("s-legacy", "s-legacy"), ("s-refreshed", "s-refreshed")]
+
 
 def test_row_cwd_follows_the_create_request(backend, scope_a):
     # CONTRACT: the request's ``row_cwd`` names the row cwd ("" = none); the policy cwd otherwise.

@@ -55,6 +55,42 @@ def test_build_cli_parser_defers_heavy_subcommand_modules():
     _run_probe(probe)
 
 
+def _run_command_without(argv: list[str], module: str) -> None:
+    """Run the real ``hermes`` command in a fresh process and assert it ended without loading ``module``."""
+    _run_probe("\n".join([
+        "import runpy, sys",
+        f"sys.argv = ['hermes', *{argv!r}]",
+        "try:",
+        "    runpy.run_module('hermes_cli.main', run_name='__main__')",
+        "except SystemExit as exc:",
+        "    assert not exc.code, exc.code",
+        f"assert {module!r} not in sys.modules, 'loaded {module}'",
+    ]))
+
+
+def test_cron_list_does_not_load_the_turn_loop():
+    """Listing jobs imports the transcript store, which needs one row reader and not the turn prologue."""
+    _run_command_without(["cron", "list"], "agent.turn_context")
+
+
+def test_skills_list_does_not_load_the_terminal_environment():
+    """Listing skills reads two light ``terminal_backends`` modules; no command runs in an environment."""
+    _run_command_without(["skills", "list"], "terminal_backends.environment")
+
+
+def test_terminal_backends_package_still_offers_its_environment_module():
+    """A plain package import stays light, and ``terminal_backends.environment`` is still there on first use."""
+    _run_probe("\n".join([
+        "import sys",
+        "import terminal_backends",
+        "import terminal_backends.terminal_scope",
+        "assert 'terminal_backends.environment' not in sys.modules, 'loaded eagerly'",
+        "module = terminal_backends.environment",
+        "assert module is sys.modules['terminal_backends.environment']",
+        "assert terminal_backends.BaseEnvironment is module.BaseEnvironment",
+    ]))
+
+
 def test_single_subcommand_parser_only_imports_target_subcommand():
     """Importing ``hermes_cli.main`` and building a single-subcommand parser must
     only load that subcommand's module — never unrelated subcommand builders."""

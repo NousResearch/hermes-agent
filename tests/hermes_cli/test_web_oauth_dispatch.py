@@ -846,3 +846,49 @@ def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_p
         _web_server_oauth._oauth_sessions.pop(sid, None)
 
     assert saved_into == ([] if event == "cancel" else [str(coder_home)])
+
+
+def _oauth_cards(profile=None):
+    response = client.get("/api/providers/oauth", params={"profile": profile} if profile else {}, headers=HEADERS)
+    assert response.status_code == 200
+    return {card["id"]: card for card in response.json()["providers"]}
+
+
+@pytest.mark.parametrize("profile", [None, "coder"])
+def test_unreadable_login_is_reported_as_a_failed_check_not_a_sign_out(tmp_path, monkeypatch, profile):
+    """#172611: the saved login may be fine, so only a status that was read says signed out. The
+    store really can't be read here: every card, and its command, goes through that failure."""
+    home = _make_profile_home(tmp_path, monkeypatch, "coder") if profile else tmp_path
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    readable = _oauth_cards(profile)
+    assert readable["openai-codex"]["status"]["logged_in"] is False
+    assert not any("check_failed" in card["status"] for card in readable.values())
+
+    (home / "auth.json").mkdir()  # exists, but reading it is an OSError on every OS, root included
+    cards = _oauth_cards(profile)
+    assert cards.keys() == readable.keys()
+    status = cards["openai-codex"]["status"]
+    assert status["check_failed"] is True and status["error"]
+    assert status["logged_in"] is False  # what an app that predates check_failed reads
+    assert cards["openai-codex"]["cli_command"] == "hermes auth add openai-codex"
+
+    (home / "auth.json").rmdir()
+    assert _oauth_cards(profile) == readable
+
+
+def test_sign_in_command_names_the_profile_whose_login_it_renews(tmp_path, monkeypatch):
+    """#177252: the expired agent is named only when the dead login is its own. One it inherits is
+    renewed on the default profile, or the agent would get a second grant shadowing root's."""
+    coder_home = _make_profile_home(tmp_path, monkeypatch, "coder")
+    dead = json.dumps({"version": 1, "credential_pool": {"anthropic": [
+        {"id": "a", "auth_type": "oauth", "source": "manual:hermes_pkce", "last_status": "dead"}]}})
+
+    (tmp_path / "auth.json").write_text(dead)
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes auth add anthropic"
+    (tmp_path / "active_profile").write_text("coder")  # a bare ``hermes`` would now sign in coder
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p default auth add anthropic"
+
+    (tmp_path / "auth.json").unlink()
+    (coder_home / "auth.json").write_text(dead)
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p coder auth add anthropic"
+    assert _oauth_cards("coder")["qwen-oauth"]["cli_command"].count("-p coder") == 1

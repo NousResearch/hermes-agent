@@ -115,7 +115,7 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
         sign_in = _leg_failure(exc) in (NOT_SET_UP, SIGN_IN_EXPIRED)
         raise ConnectorReadError(exc.code, _SIGN_IN if sign_in else str(exc), sign_in=sign_in) from exc
     result = results[0] if results else {"error": {"code": "INVALID_RESPONSE", "message": "The gateway returned no result."}}
-    if error := result.get("error"):
+    if error := result.get("error") or result.get("notice"):
         if error["code"] in ("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"):
             again = " --reconnect" if error["code"] == "CONNECTION_EXPIRED" else ""
             raise ConnectorReadError(error["code"], f"Run `hermes connectors connect {connector}{again}` to sign in "
@@ -185,9 +185,8 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
 
     if not manager._conn._ensure_mcp_sdk():
         raise ConnectorReadError("MCP_UNAVAILABLE", "The MCP client is not installed.")
-    runtime._ensure_mcp_loop()
     try:
-        with suppress_interactive_oauth():
+        with runtime.borrowed_mcp_loop(), suppress_interactive_oauth():
             result = runtime._run_on_mcp_loop(call, timeout=READ_TIMEOUT_SECONDS)
     except ConnectorReadError:
         raise
@@ -201,8 +200,6 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
         if isinstance(exc, TimeoutError):
             raise ConnectorReadError("TIMEOUT", f"MCP server {name} did not answer in time.") from exc
         raise ConnectorReadError("MCP_ERROR", errors._sanitize_error(f"{type(exc).__name__}: {exc}")) from exc
-    finally:
-        runtime._stop_mcp_loop_if_idle()
     data = result.model_dump(mode="json", by_alias=True, exclude_none=True)
     if data.get("isError"):
         text = " ".join(block["text"] for block in data.get("content", []) if block.get("text"))

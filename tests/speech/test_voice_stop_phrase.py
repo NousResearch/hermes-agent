@@ -1,14 +1,16 @@
 """Tests for the voice-chat stop phrase (say "stop" and nothing else to end).
 
 Contract:
-  - `is_voice_stop_phrase` matches ONLY when the whole utterance equals a
-    configured phrase (case-insensitive, surrounding punctuation stripped).
+  - `is_voice_stop_phrase` matches ONLY when the whole utterance is a configured
+    phrase, said once or repeated (case and punctuation ignored).
   - Default phrase list is ("stop",); `voice.stop_phrases` in config.yaml
     customizes it; `[]` disables the feature.
   - In the shared continuous loop, a stop phrase halts the loop (like the
     silent-cycle limit) and is NEVER delivered to the agent.
 """
 
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +21,10 @@ from speech.voice_mode_transcript import (
     is_voice_stop_phrase,
     voice_stop_hint,
 )
+
+
+SHARED_CASES = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "voice_stop_phrases.json").read_text(encoding="utf-8"))
 
 
 class TestVoiceStopHint:
@@ -32,12 +38,18 @@ class TestVoiceStopHint:
 
 
 class TestIsVoiceStopPhrase:
-    @pytest.mark.parametrize("utterance", [
-        "STOP", " stop ", '"Stop."',
-    ])
-    def test_bare_stop_matches(self, utterance):
-        assert is_voice_stop_phrase(utterance, ("stop",)) is True
+    @pytest.mark.parametrize("case", SHARED_CASES, ids=lambda case: f"{case['phrases']}-{case['said']}")
+    def test_shared_cases(self, case, monkeypatch):
+        """Desktop runs the same table (voice-stop-word.test.ts). The made-up-words filter keeps exactly
+        what ends the chat: here it would drop everything else."""
+        from speech.voice import mode
 
+        monkeypatch.setattr("speech.voice_mode_transcript._load_voice_stop_phrases", lambda: tuple(case["phrases"]))
+        monkeypatch.setattr(mode, "is_whisper_hallucination", lambda *_a: True)
+        monkeypatch.setattr(mode, "_live_result", lambda *_a: {"success": True, "transcript": case["said"]})
+
+        assert is_voice_stop_phrase(case["said"]) is case["stop"]
+        assert mode.transcribe_recording("take.wav")["transcript"] == (case["said"] if case["stop"] else "")
 
     def test_uses_config_when_phrases_omitted(self):
         with patch("speech.voice_mode_transcript._load_voice_stop_phrases", return_value=("halt",)):

@@ -15,6 +15,11 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'Vous avez une clé API ?',
   chooseLater: 'Je choisirai un fournisseur plus tard',
   recommended: 'Recommandé',
+  otherProvider: {
+    title: provider => `${provider} est inutilisable pour le moment`,
+    message: other => `${other} est toujours connecté. Choisissez l’un de ses modèles pour continuer à discuter.`,
+    chooseModel: 'Choisir un modèle'
+  },
   connected: 'Connecté',
   featuredPitch: 'Un abonnement, 300+ modèles de pointe — la méthode recommandée pour exécuter Hermes',
   fireworksPitch: 'API de modèles directe — modèles de pointe hébergés par Fireworks',
@@ -83,6 +88,7 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: "Coller le code d'autorisation ou l'URL de rappel",
   reopenAuthPage: "Rouvrir la page d'autorisation",
   waitingAuthorize: 'En attente de votre autorisation...',
+  runOnMachine: machine => `Exécutez-la sur ${machine}, pas sur cet ordinateur.`,
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
   qwenOAuthDiscontinued:
@@ -92,6 +98,8 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Rouvrir la page de vérification',
   copy: 'Copier',
   defaultModel: 'Modèle par défaut',
+  defaultReadyDesc: 'Vous pouvez modifier votre modèle par défaut maintenant ou à tout moment depuis le compositeur.',
+  defaultUnchangedDesc: "Votre modèle par défaut n'a pas été modifié. Les nouveaux modèles sont prêts dans le sélecteur.",
   freeTier: 'Gratuit',
   pro: 'Pro',
   free: 'Gratuit',

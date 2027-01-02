@@ -66,3 +66,81 @@ async def test_physical_holders_and_uncertain_stat_deny_collection(tmp_path, mon
             assert Path(first_ref['path']).exists()
         else:
             assert Path(media.restore_native_media([other_ref])[0]).stat().st_size == 2048
+
+
+class _StaleSize:
+    """The attr a FUSE mount can serve right after a hardlink publish: real bytes, stale size."""
+
+    def __init__(self, saved, reported):
+        self._saved, self.st_size = saved, reported
+
+    def __getattr__(self, name):
+        return getattr(self._saved, name)
+
+
+def _published(tmp_path, name='screenshot.png', size=4096):
+    """A captured image after ``short_media_path(publish=True)`` hardlinked its short alias."""
+    staged = Path(_staged(tmp_path, name, size)['path'])
+    reference = media.capture_native_media([staged])[0]
+    retained = Path(reference['path'])
+    os.link(retained, retained.with_name('shared-link.png'))
+    return retained, reference
+
+
+def _counted_reads(monkeypatch, reads):
+    """Record how many bytes each verification read pulls from a retained file."""
+    opened = media._open_regular
+
+    class _Counted:
+        def __init__(self, source):
+            self._source = source
+
+        def read(self, size=-1):
+            chunk = self._source.read(size)
+            reads.append(len(chunk))
+            return chunk
+
+        def __getattr__(self, name):
+            return getattr(self._source, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._source.__exit__(*exc)
+
+    monkeypatch.setattr(media, '_open_regular', lambda path: _Counted(opened(path)))
+
+
+def test_publish_with_a_stale_stat_size_still_restores_the_committed_bytes(tmp_path, monkeypatch):
+    """gocryptfs reports the backing ciphertext file's size for ~1 s after ``os.link`` (#181482)."""
+    retained, reference = _published(tmp_path)
+    committed = retained.read_bytes()
+    real_fstat = os.fstat
+
+    def stale_size(fd):
+        saved = real_fstat(fd)
+        return _StaleSize(saved, saved.st_size + 378)  # 36267 plaintext -> 36645 ciphertext
+
+    monkeypatch.setattr(os, 'fstat', stale_size)
+    assert media.restore_native_media([reference]) == [str(retained)]
+    assert retained.read_bytes() == committed
+
+
+@pytest.mark.parametrize('tamper', ['truncated', 'appended', 'rewritten', 'reference-size-raised'])
+def test_bytes_off_the_committed_digest_or_length_are_still_refused(tmp_path, monkeypatch, tamper):
+    retained, reference = _published(tmp_path)
+    committed = retained.read_bytes()
+    if tamper == 'truncated':
+        retained.write_bytes(committed[:-1])
+    elif tamper == 'appended':
+        retained.write_bytes(committed + bytes(8 * 1024 * 1024))
+    elif tamper == 'rewritten':
+        retained.write_bytes(bytes(len(committed)))
+    else:
+        reference = {**reference, 'size': reference['size'] + 1}
+    reads = []
+    _counted_reads(monkeypatch, reads)
+    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+        media.restore_native_media([reference])
+    assert sum(reads) <= len(committed) + 1  # a file grown after commit is not hashed to EOF

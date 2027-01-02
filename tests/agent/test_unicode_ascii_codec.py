@@ -145,7 +145,7 @@ class TestSanitizeMessagesPersistMarker:
     corrupt bytes while the live transcript holds the repaired ones."""
 
     def test_surrogate_repair_pops_marker(self):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
         msg = {"role": "user", "content": "test \ud800 end", _DB_PERSISTED_MARKER: True}
         assert _sanitize_messages_surrogates([msg]) is True
@@ -154,14 +154,14 @@ class TestSanitizeMessagesPersistMarker:
 
 
     def test_unchanged_dict_keeps_marker(self):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
         msg = {"role": "user", "content": "clean ascii", _DB_PERSISTED_MARKER: True}
         assert _sanitize_messages_non_ascii([msg]) is False
         assert msg[_DB_PERSISTED_MARKER] is True
 
     def test_ascii_recovery_sanitizes_detached_request_not_canonical_history(self, monkeypatch):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from agent.turn_recovery import _recover_unicode_encode_error
 
         monkeypatch.setattr("agent.turn_recovery._runtime_uses_ascii_encoding", lambda: True)

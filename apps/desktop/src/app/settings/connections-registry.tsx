@@ -34,6 +34,7 @@ import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { sshFailureCopy } from './ssh-failure-copy'
 
 const NO_CONNECTIONS: readonly DesktopRegistryConnection[] = []
 
@@ -46,6 +47,7 @@ export interface EditorState {
   keyPath: string
   remoteHermesPath: string
   agentExec: boolean
+  description: string
   // ssh remote profile, hydrated on edit so the duplicate key matches the
   // main-process one (user@host:port + profile); the editor doesn't expose it.
   remoteProfile: string
@@ -71,6 +73,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     keyPath: conn.keyPath || '',
     remoteHermesPath: conn.remoteHermesPath || '',
     agentExec: Boolean(conn.agentExec),
+    description: conn.description || '',
     remoteProfile: conn.remoteProfile || '',
     headers: (conn.headerNames || []).map(name => ({ name, stored: true, value: '' }))
   }
@@ -85,6 +88,7 @@ function emptyEditor(kind: DesktopConnectionKind): EditorState {
     keyPath: '',
     remoteHermesPath: '',
     agentExec: false,
+    description: '',
     remoteProfile: '',
     headers: []
   }
@@ -431,6 +435,7 @@ export function ConnectionsRegistrySection({
           payload.keyPath = editor.keyPath || undefined
           payload.remoteHermesPath = editor.remoteHermesPath.trim()
           payload.agentExec = editor.agentExec
+          payload.description = editor.description.trim()
         }
 
         const result = await bridge.save(payload)
@@ -553,7 +558,13 @@ export function ConnectionsRegistrySection({
           // roster missed; explicit recovery should bypass its cache window.
           void refreshFleetRoster({ force: true })
         } else {
-          notifyError(new Error(result.error || conn.label), s.testFailed)
+          const reason = sshFailureCopy(t.settings.gateway, result.sshError)
+
+          if (reason) {
+            notify({ kind: 'error', title: s.testFailed, message: reason, detail: result.error ?? undefined })
+          } else {
+            notifyError(new Error(result.error || conn.label), s.testFailed)
+          }
         }
       } catch (err) {
         notifyError(err, s.testFailed)
@@ -561,7 +572,7 @@ export function ConnectionsRegistrySection({
         setTestingId(null)
       }
     },
-    [bridge, s.testFailed, s.testOk]
+    [bridge, s.testFailed, s.testOk, t.settings.gateway]
   )
 
   const kindMeta = useMemo<ConnectionKindMeta>(

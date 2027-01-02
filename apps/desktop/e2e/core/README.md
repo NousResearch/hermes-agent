@@ -48,6 +48,11 @@ A small, deterministic Electron suite that guards three issue classes end to end
   child → zero sandbox processes (/proc census on the sandbox `HERMES_HOME`,
   so orphans reparented to init are counted); relaunch the same home 3× → one
   backend per boot, zero after each quit, transcript cold-hydrates once.
+  `linux-session-end.spec.ts`: a system shutdown or a logout mid-reply closes
+  the app without the active-work question and leaves a clean run state. A signal
+  to the Wayland launcher alone, or one Ctrl-C in a terminal, also quits cleanly.
+  `windows-session-end.spec.ts` (Windows Desktop lane only): the window messages of a
+  Windows shutdown leave a clean run state, a killed process does not.
 
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3
@@ -59,6 +64,10 @@ A small, deterministic Electron suite that guards three issue classes end to end
   cold relaunch (#121148). `lineage-compaction-prompt.spec.ts`: a redirect
   prompt acknowledged mid-turn whose turn then compacts; the refresh passes
   through `preserveLocalPendingTurnMessages` (#121088).
+- **Quit and close questions** — `quit-questions.spec.ts`: quitting mid-reply asks
+  nothing and the reply is there on the next launch; an unsaved file edit or Browser
+  page holds a quit or a close in Hermes's own dialog, which a reload key cannot take
+  away; a hung window falls back to the native box.
 - **Remote topology** — `remote-topology.spec.ts`: the whole app on a remote
   `hermes serve` (`HERMES_DESKTOP_REMOTE_URL` + token): a client-only image is
   shipped as bytes, never as a client path (#120730, env-remote shape); remote

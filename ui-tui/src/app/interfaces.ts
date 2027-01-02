@@ -292,6 +292,7 @@ export interface OverlayState {
   /** Modal widget app — owns input, blocks the composer. */
   widget: ActiveWidget | null
   journey: boolean
+  mail: boolean
   modelPicker: boolean | { refresh?: boolean }
   pager: null | PagerState
   petPicker: boolean
@@ -475,6 +476,8 @@ export interface ComposerRefs {
 }
 
 export interface ComposerState {
+  /** The input the held completion rows answer; differs from the typed text while a refresh is in flight. */
+  compFor: string
   compIdx: number
   compReplace: number
   completions: CompletionItem[]
@@ -600,6 +603,8 @@ export interface GatewayEventHandlerContext {
 export interface SlashSubmission {
   attachments: Array<{ path: string; mime: string }>
   expand: (text: string) => string
+  /** Puts the images (not the command) back in the composer, for a command that did not use them. */
+  restoreImages?: () => void
 }
 
 /** `typed` is false for programmatic calls (a picker re-issuing `/model <x>`, the backend's alias
@@ -659,7 +664,7 @@ export interface SlashHandlerContext {
 }
 
 export interface AppLayoutActions {
-  answerApproval: (choice: string) => void
+  answerApproval: (choice: string, include?: number[]) => void
   answerApprovalTell: (text: string) => void
   answerClarifyQuestion: (qid: string, answer: string) => void
   answerSecret: (value: string) => void
@@ -737,8 +742,10 @@ export interface AppOverlaysProps {
   cols: number
   compIdx: number
   completions: CompletionItem[]
-  onApprovalChoice: (choice: string) => void
+  onApprovalChoice: (choice: string, include?: number[]) => void
   onApprovalTell: (text: string) => void
+  /** Text typed while a job suggestion has the keys: it goes to the composer. */
+  onApprovalType: (text: string) => void
   onClarifyCancel: () => void
   onClarifyQuestionAnswer: (qid: string, value: string) => void
   onActiveSessionSelect: (sessionId: string) => void

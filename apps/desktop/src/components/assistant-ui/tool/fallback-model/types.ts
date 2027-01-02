@@ -10,6 +10,8 @@ export interface ToolPart {
   innerToolName?: string
   interrupted?: boolean
   isError?: boolean
+  /** What a bridged call was about, in the gateway's words. Undefined: its label came without the field. */
+  labelPreview?: string
   result?: unknown
   resultBytes?: number
   resultChars?: number
@@ -76,6 +78,7 @@ export interface ToolView {
 
 export interface ToolMeta {
   done: string
+  failed?: string
   icon?: string
   pending: string
   pendingAction: string
@@ -83,6 +86,8 @@ export interface ToolMeta {
 }
 
 export interface ToolMetaSpec {
+  /** Copy for a row whose call failed; without it the done title stands. */
+  failedKey?: string
   icon?: string
   tone: ToolTone
 }

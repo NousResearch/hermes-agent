@@ -529,6 +529,10 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
                   {**new, "lanes": "windows"}, {**old, "lanes": ["docker"]}):
         with pytest.raises(ValueError, match="metadata is invalid"):
             validate_claim(wrong, version="0.21.7", attempt=11, commit=commit)
+    # A lane stable can never run is refused at admission, not silently dropped from the run.
+    with pytest.raises(ValueError, match="stable claim cannot run light"):
+        validate_claim({**new, "lanes": ["docker", "light"], "lanesRevision": lane_set.LANES_REVISION},
+                       version="0.21.7", attempt=11, commit=commit)
 
 
 def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
@@ -536,14 +540,14 @@ def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
     from scripts.releases import stable
 
     # A stable release never runs the canary or commit publication jobs.
-    off = {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
-           "publish-canary", "publish-commit"}
+    # Light has only canary feeds, so a stable claim never builds it, even asked for every lane.
+    never = {"publish-canary", "publish-commit", "candidates-light"}
+    off = {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64", *never}
     required = ["admit", *lane_set.JOB_LANES]
     default = stable.gate_expectations(required, lane_set.DEFAULT)
     assert {name for name, result in default.items() if result == "skipped"} == off
     everything = stable.gate_expectations(required, lane_set.NAMES)
-    assert {name for name, result in everything.items() if result == "skipped"} == {
-        "publish-canary", "publish-commit"}
+    assert {name for name, result in everything.items() if result == "skipped"} == never
     # A lane that is off removes its jobs even when its test lane is on.
     assert stable.gate_expectations(["candidates-termux", "termux-checks"],
                                     lane_set.select(without=["termux"])) == \
@@ -1462,7 +1466,7 @@ def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(
     _stage_windows_handoff(built, "arm64")
     _stage_universal_bundle(built)
     _stage_termux_handoff(built)
-    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.select(only=lane_set.NAMES, without=["smoke"])))
+    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.select(only=set(lane_set.NAMES) - {"light"}, without=["smoke"])))
     calls = _calls()
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(calls)}
     # A build call that failed still leaves no manifest, even with the smokes off.

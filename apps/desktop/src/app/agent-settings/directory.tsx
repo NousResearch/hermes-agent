@@ -3,7 +3,7 @@ import './agent-settings.css'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
@@ -37,8 +37,10 @@ import { Panel, PanelEmpty } from '../overlays/panel'
 import { UnfinishedDeletesNotice } from '../profiles/unfinished-deletes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
-import { SETTINGS_ROUTE } from '../routes'
+import { CAPABILITIES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
+import { AgentCardChat } from './agent-card-chat'
+import { useMachineOffline } from './agent-chat'
 import { isDefaultAgent } from './default-agent'
 import { useAgentDirectoryCopy } from './directory-copy'
 import { agentMachine } from './landing'
@@ -188,25 +190,26 @@ interface AgentDirectoryGridProps extends Omit<AgentRowsProps, 'selected'> {
 }
 
 /** Full-page Agents card grid (Figma 2663:15013): 2-column surface with 50px orbs, machine subtitle,
- *  plain "Default · " prefix, and trailing chevron. */
+ *  plain "Default · " prefix, Chat, and trailing chevron. */
 function AgentDirectoryGrid({ agents, isDefault, onNewSection }: AgentDirectoryGridProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { search } = useLocation()
+  const machineOffline = useMachineOffline()
 
   return (
     <PageCard>
       <div className="agent-directory-grid">
         {agents.map(agent => {
           const defaultAgent = isDefault(agent)
-          const subtitle = defaultAgent ? `${t.profiles.defaultBadge} · ${agent.gateway}` : agent.gateway
+          const offline = machineOffline(agent.connectionId) ? t.shell.gatewayMenu.offline : ''
+          const subtitle = [defaultAgent && t.profiles.defaultBadge, agent.gateway, offline].filter(Boolean).join(' · ')
 
           const card = (
             <button
-              aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
+              aria-label={[qualifiedAgentLabel(agent.label, agent.gateway), offline].filter(Boolean).join(' · ')}
               className="agent-directory-card"
               draggable={onNewSection ? true : undefined}
-              key={agent.id}
               onClick={() => navigate(agentTabHref(agent, search))}
               onDragStart={
                 onNewSection
@@ -223,19 +226,25 @@ function AgentDirectoryGrid({ agents, isDefault, onNewSection }: AgentDirectoryG
                 <span className="agent-directory-card-name">{agent.label}</span>
                 <span className="agent-directory-card-meta">{subtitle}</span>
               </span>
-              <Codicon aria-hidden className="agent-directory-card-chevron" name="chevron-right" />
             </button>
           )
 
-          return onNewSection ? (
-            <ContextMenu key={agent.id}>
-              <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
-              <ContextMenuContent className="portal-agent-menu">
-                <AgentSectionSubmenu agent={agent} kit={CONTEXT_AGENT_MENU_KIT} onNewSection={onNewSection} />
-              </ContextMenuContent>
-            </ContextMenu>
-          ) : (
-            card
+          return (
+            <div className="agent-directory-item" key={agent.id}>
+              {onNewSection ? (
+                <ContextMenu>
+                  <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
+                  <ContextMenuContent className="portal-agent-menu">
+                    <AgentSectionSubmenu agent={agent} kit={CONTEXT_AGENT_MENU_KIT} onNewSection={onNewSection} />
+                  </ContextMenuContent>
+                </ContextMenu>
+              ) : (
+                card
+              )}
+              {/* As on the agent's own page, an offline machine offers no chat. */}
+              {!offline && <AgentCardChat agent={agent} />}
+              <Codicon aria-hidden className="agent-directory-card-chevron" name="chevron-right" />
+            </div>
           )
         })}
       </div>
@@ -439,7 +448,15 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           />
         )}
         <div className="agent-directory-sections">
-          <PageSection meta={visible.length} title="Your agents">
+          <PageSection
+            action={
+              <Link className="agent-directory-settings-link" to={`${CAPABILITIES_ROUTE}?tab=agents`}>
+                {t.simplifiedAgents.browseMarket}
+              </Link>
+            }
+            meta={visible.length}
+            title="Your agents"
+          >
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
             ) : sectionsOf ? (
@@ -453,7 +470,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               <div className="agent-directory-shared-row">
                 <div className="agent-directory-card-copy">
                   <span className="agent-directory-card-name">AI accounts &amp; keys</span>
-                  <span className="agent-directory-card-meta">Shared by all your agents. Managed in Settings.</span>
+                  <span className="agent-directory-card-meta">{copy.providersMeta}</span>
                 </div>
                 <button
                   className="agent-directory-settings-link"

@@ -142,6 +142,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_remove = plugins_subparsers.add_parser(
         "remove", aliases=["rm", "uninstall"], help="Remove an installed plugin")
     plugins_remove.add_argument("name", help="Plugin directory name to remove")
+    plugins_remove.add_argument(
+        "--force", "-f", action="store_true", help="Remove it even while it is running a profile elsewhere")
 
     plugins_list = plugins_subparsers.add_parser(
         "list", aliases=["ls"], help="List installed plugins")
@@ -169,6 +171,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_disable = plugins_subparsers.add_parser(
         "disable", help="Disable a plugin without removing it")
     plugins_disable.add_argument("name", help="Plugin name to disable")
+    plugins_disable.add_argument(
+        "--force", "-f", action="store_true", help="Disable it even while it is running a profile elsewhere")
 
     plugins_capabilities = plugins_subparsers.add_parser(
         "capabilities", help="Show declared vs granted capabilities per plugin",

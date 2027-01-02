@@ -149,6 +149,7 @@ export const de: Translations = {
     noMatch: "Keine Sitzungen entsprechen deiner Suche",
     startConversation: "Starte eine Unterhaltung, um sie hier zu sehen",
     noMessages: "Keine Nachrichten",
+    showEarlier: "Frühere Nachrichten anzeigen",
     untitledSession: "Sitzung ohne Titel",
     deleteSession: "Sitzung löschen",
     confirmDeleteTitle: "Sitzung löschen?",
@@ -217,7 +218,6 @@ export const de: Translations = {
 
   models: {
     modelsUsed: "Verwendete Modelle",
-    estimatedCost: "Gesch. Kosten",
     tokens: "Tokens",
     sessions: "Sitzungen",
     avgPerSession: "Ø/Sitzung",
@@ -798,6 +798,12 @@ export const de: Translations = {
     logTruncated: "(zeige die letzten 100 KB — vollständiges Log unter ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Ihre bisherige Anmeldung bei ${name} wird weiter verwendet.`,
+    keep: "Behalten",
+    signOut: "Abmelden",
+    signedOut: (name: string) => `Von ${name} abgemeldet.`,
+  },
   channelsCatalog: {
     title: "Zur Installation verfügbar",
     hint: "Messaging-Plattformen aus dem Hermes-Plugin-Katalog. Bei der Installation wird das Plugin hinzugefügt und aktiviert, danach öffnet sich die Einrichtung.",
@@ -805,6 +811,8 @@ export const de: Translations = {
     badgeVerified: "Verifiziert",
     disclosure: "Offenlegung:",
     lazyInstallsOff: "Automatische Plugin-Installationen sind aus (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Dieses Plugin benötigt das Python-Paket ${module}, das nicht installiert ist. Aktualisieren oder installieren Sie das Plugin neu und starten Sie dann das Gateway neu.`,
+    pluginNotLoaded: "Dieses Plugin konnte nicht geladen werden. Die Ursache steht im Gateway-Log.",
     run: "Ausführen:",
     install: "Installieren",
     installing: "Wird installiert…",

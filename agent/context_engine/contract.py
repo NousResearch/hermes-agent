@@ -15,10 +15,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeAlias
 
-from agent.compression_marker import elide_middle
+from agent.compaction.stubs import elide_middle
 from agent.redact import redact_sensitive_text
+
+if TYPE_CHECKING:
+    from agent.compaction.session import CompactionSession
 
 
 MEMORY_CONTEXT_MAX_CHARS = 6_000
@@ -194,6 +197,9 @@ class ContextEngine(ABC):
     threshold_tokens: int = 0
     context_length: int = 0
     compression_count: int = 0
+    # Host-owned: armed after a completed compaction and consumed by the host on the next accepted response,
+    # so turn gates wait for a real reading. Engines may read it but need not maintain it.
+    awaiting_real_usage_after_compression: bool = False
     # Compaction parameters (read by run_agent.py for preflight). protect_first_n counts
     # non-system head messages kept verbatim IN ADDITION to the always-protected system
     # prompt (3 keeps the historical head shape).
@@ -319,8 +325,8 @@ class ContextEngine(ABC):
     def bind_host(self, host: EngineHost) -> None:
         """Receive the owning agent's host handles once, after construction and before ``on_session_start``.
 
-        ``host.owner()`` reads the agent now; its lineage and role can change after construction, so read it
-        when needed. ``host.stock_compressor()`` builds a new built-in compressor configured from
+        ``host.owner()`` reads the agent now. A delegated child's or fork's role and depth are bound at construction,
+        so the owner read here is the owner its turns see. ``host.stock_compressor()`` builds a new built-in compressor configured from
         ``compression.*`` for the agent's current model, for engines that delegate to the built-in compaction.
         """
 
@@ -339,6 +345,38 @@ class ContextEngine(ABC):
 
     def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn."""
+
+    # Host-owned: the session behind ``compaction_session``, built on first read.
+    _compaction_session: "CompactionSession | None" = None
+    # Members that stay on the Hermes side of a plugin-host proxy (``plugins.isolation: host``): the session
+    # is Hermes state that cannot cross back from the plugin host, so the proxy runs these itself (#176903).
+    _host_owned_members: ClassVar[frozenset[str]] = frozenset({"compaction_session", "reset_compaction_session"})
+
+    @property
+    def compaction_session(self) -> "CompactionSession":
+        """Host-owned ``CompactionSession`` for this engine: its window follows ``context_length`` and
+        ``threshold_tokens`` (``agent.compaction.turn.runtime_bridge.engine_policy``); the host reads it for
+        provider-stated window clamping and resets it at session boundaries. Engines need not touch it."""
+        from agent.compaction.session import CompactionSession
+        from agent.compaction.turn.runtime_bridge import engine_policy
+
+        policy = engine_policy(self)
+        session = self._compaction_session
+        if session is None:
+            session = self._compaction_session = CompactionSession(policy)
+        else:
+            session.rebase(policy)
+        return session
+
+    def reset_compaction_session(self) -> None:
+        """Host-called at a session boundary: clear the ``compaction_session`` latches and window clamp."""
+        if self._compaction_session is not None:
+            self._compaction_session.reset()
+
+    def discard_pending_compaction_verdict(self) -> None:
+        """Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or
+        provider change, session reset): the pending verdict (``awaiting_real_usage_after_compression``) goes."""
+        self.awaiting_real_usage_after_compression = False
 
     def on_session_reset(self) -> None:
         """/new or /reset: reset per-session state (default: counters and token tracking)."""
@@ -397,7 +435,7 @@ class ContextEngine(ABC):
         value, not the previous model's override.
         """
         self.context_length = context_length
-        from agent.context_compressor import resolve_model_threshold
+        from agent.compaction.context_compressor import resolve_model_threshold
         if not hasattr(self, "_config_threshold_percent"):
             self._config_threshold_percent = self.threshold_percent
         self._base_threshold_percent = resolve_model_threshold(

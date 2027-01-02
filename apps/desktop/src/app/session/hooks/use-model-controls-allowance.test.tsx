@@ -66,7 +66,6 @@ function setup(sid: string) {
       useChatBarState({
         activeGatewayProfile: 'beta',
         activeSessionId: active,
-        contextSuggestions: [],
         currentModel: A.model,
         currentProvider: A.provider,
         gateway: null,

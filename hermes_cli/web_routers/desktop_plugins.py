@@ -20,7 +20,7 @@ import os
 import stat
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from hermes_cli.desktop_plugin_halves import (
@@ -152,5 +152,9 @@ async def list_desktop_plugins(path: str) -> dict:
 
 
 @router.get("/api/desktop-plugins/read")
-async def read_desktop_plugin_file(path: str) -> dict:
-    return await asyncio.to_thread(_read, path)
+async def read_desktop_plugin_file(path: str, request: Request) -> Response:
+    """The file, with a validator over its exact content: the browser keeps its copy and asks again on every
+    load, so an unchanged plugin costs a 304 and an edited one is never served stale."""
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    return await asyncio.to_thread(lambda: _conditional_list_response(request, _read(path)))

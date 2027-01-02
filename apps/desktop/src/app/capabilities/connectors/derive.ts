@@ -158,6 +158,20 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
   }
 }
 
+/** Draws a flipped switch at its new value while the save is still on its way. */
+export function showSwitching(
+  servers: readonly LocalServerInput[],
+  switching: Readonly<Record<string, boolean>>
+): LocalServerInput[] {
+  return servers.map(server => {
+    const enabled = switching[server.name]
+
+    return enabled === undefined || enabled === server.enabled
+      ? server
+      : { ...server, enabled, status: enabled ? 'probing' : 'off' }
+  })
+}
+
 export function hostedStateWord(way: ConnectorWayHosted): ConnectorStateWord {
   return way.offBy === 'org' ? 'offByYourOrganisation' : HOSTED_WORDS[way.state]
 }
@@ -303,4 +317,26 @@ export function hostedPhase({ available, errored, pending, reason }: HostedPhase
   }
 
   return available === false ? 'unavailable' : 'ready'
+}
+
+interface CatalogRead {
+  errored: boolean
+  /** The account list brought rows of its own. */
+  listed: boolean
+  pending: boolean
+  reason: null | string
+}
+
+/** The page's phase from both reads. The account list answers a signed-out caller from this machine, with no
+ *  apps and no network, so on its own it cannot say that there are none: the catalog has to answer too. */
+export function catalogPhase(list: HostedPhase, { errored, listed, pending, reason }: CatalogRead): HostedPhase {
+  if (list !== 'ready' || reason === 'CONNECTORS_UNAVAILABLE') {
+    return list
+  }
+
+  if (errored) {
+    return reason === 'NEEDS_NOUS_AUTH' && !listed ? 'signedOut' : 'failed'
+  }
+
+  return pending ? 'loading' : 'ready'
 }

@@ -23,12 +23,14 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from agent.redaction.tool_results import mask_key_shapes
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.registry import registry
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -125,7 +127,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:
@@ -176,7 +179,8 @@ def _worker_abandoned() -> bool:
 def _bound_post_claim(claim: _TerminalPostClaim):
     token = _worker_post_claim.set(claim)
     try:
-        yield
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
     finally:
         _worker_post_claim.reset(token)
 
@@ -209,6 +213,15 @@ def _release_post_claim() -> bool:
         return False
     _worker_post_claim.set(None)
     return True
+
+
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
 
 
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
@@ -357,10 +370,10 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
         return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
 
     name, args = _peel_bridge_call(tool_name, function_args)
-    # A registry name's parallel safety does not transfer to a context engine
-    # that supplied its own schema. Only sequential dispatch passes live history.
-    from agent.inline_tool_executors import is_context_engine_tool
-    if is_context_engine_tool(agent, name):
+    # A registry name's parallel safety does not transfer to a context engine or memory
+    # provider that serves the name on this agent (the same route both executors run).
+    from agent.inline_tool_executors import PROVIDER_ROUTES, tool_route
+    if tool_route(agent, name) in PROVIDER_ROUTES:
         return BatchAdmission(name, barrier=SERIAL_NOT_PARALLEL_SAFE)
     if name in _NEVER_PARALLEL_TOOLS:
         return BatchAdmission(name, barrier=SERIAL_INTERACTIVE_BARRIER)
@@ -587,15 +600,34 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-def _redact_secret_source_content(content: Any) -> Any:
+def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> Any:
     """Scrub applied secret-source values from a result's text before it becomes provider context:
-    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools)."""
+    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools).
+    ``key_shapes`` also masks known key formats there (``agent/redaction/tool_results.py``)."""
+    def scrub(text: str) -> str:
+        text = redact_secret_source_values(text)
+        return mask_key_shapes(text) if key_shapes else text
+
     if isinstance(content, str):
-        return redact_secret_source_values(content)
+        return scrub(content)
     if isinstance(content, list):
-        return [{**item, "text": redact_secret_source_values(item["text"])} if _is_text_item(item) else item
-                for item in content]
+        return [{**item, "text": scrub(item["text"])} if _is_text_item(item) else item for item in content]
     return content
+
+
+# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, a page in the preview, a
+# window's controls, what an image shows) without running the redactor. Its other tools mask their output themselves,
+# or return the agent's own words and skills, which it edits by quoting them and so has to see unchanged.
+_UNMASKED_SHIPPED_TOOLS = frozenset({
+    "computer_use", "desktop_preview", "discord", "discord_admin", "drive_preview", "read_terminal", "read_window_below",
+    "video_analyze", "vision_analyze"})
+
+
+def _needs_key_masking(name: str) -> bool:
+    """Whether a result of *name* is text no redactor has seen: from an MCP server's tool, a plugin's, a name the
+    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``."""
+    entry = registry.get_entry(name) if name else None
+    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or not registry.is_builtin(entry)
 
 
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
@@ -625,7 +657,7 @@ def make_tool_result_message(
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
-    content = _redact_secret_source_content(content)
+    content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

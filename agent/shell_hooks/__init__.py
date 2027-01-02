@@ -25,11 +25,13 @@ from agent.shell_hooks.consent import (
     record_approval,
     revoke,
     save_allowlist,
+    script_change_since_approval,
     script_is_executable,
     script_mtime_iso,
 )
 from agent.shell_hooks.registry import (
     accept_for_launch,
+    arm_routed_home,
     re_register_config_hooks,
     record_consent_from_config,
     register_from_config,
@@ -38,7 +40,7 @@ from agent.shell_hooks.registry import (
 )
 from agent.shell_hooks.rewake import cancel_session, stop_all
 from agent.shell_hooks.runner import run_once
-from agent.shell_hooks.spec import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, ShellHookSpec, iter_configured_hooks
+from agent.shell_hooks.spec import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, ShellHookSpec, hook_config_problems, iter_configured_hooks
 
 __all__ = [
     "ALLOWLIST_FILENAME",
@@ -50,7 +52,9 @@ __all__ = [
     "allowlist_entry_for",
     "allowlist_path",
     "allowlisted_pairs",
+    "arm_routed_home",
     "cancel_session",
+    "hook_config_problems",
     "iter_configured_hooks",
     "load_allowlist",
     "re_register_config_hooks",
@@ -61,6 +65,7 @@ __all__ = [
     "revoke",
     "run_once",
     "save_allowlist",
+    "script_change_since_approval",
     "script_is_executable",
     "script_mtime_iso",
     "stop_all",

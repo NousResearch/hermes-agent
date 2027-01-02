@@ -19,6 +19,7 @@ import logging
 import shlex
 import subprocess
 import threading
+import time
 import uuid
 from typing import Any, Optional
 
@@ -30,27 +31,42 @@ logger = logging.getLogger("terminal_backends")
 class LongLivedProcessMixin:
     """``start_process`` / ``attach_process`` / ``stop_process`` for a :class:`BaseEnvironment`."""
 
-    def _long_lived(self) -> dict[str, subprocess.Popen]:
+    # Seconds stop_all_processes waits for a start still holding the table; -1 waits it out.
+    _long_lived_lock_wait_s: float = -1
+    # Seconds stop_all_processes waits for stops other threads have in progress before it kills their clients itself;
+    # None leaves them to those threads.
+    _long_lived_stop_wait_s: Optional[float] = None
+
+    def _long_lived_owned(self) -> dict[str, Any]:
         state = self.__dict__.get("_long_lived_state")
         if state is None:
             # One owned state object, installed by a single setdefault: a concurrent first start
             # can never see the table without the lock, and no fallback lock can differ from
-            # the starter's.
+            # the starter's. ``stopping``: out of the table, not reaped yet.
             state = self.__dict__.setdefault(
-                "_long_lived_state", {"table": {}, "lock": threading.Lock()})
-        return state["table"]
+                "_long_lived_state", {"table": {}, "lock": threading.Lock(), "stopping": {}})
+        return state
+
+    def _long_lived(self) -> dict[str, subprocess.Popen]:
+        return self._long_lived_owned()["table"]
 
     def _long_lived_lock(self) -> threading.Lock:
-        state = self.__dict__.get("_long_lived_state")
-        if state is None:
-            state = self.__dict__.setdefault(
-                "_long_lived_state", {"table": {}, "lock": threading.Lock()})
-        return state["lock"]
+        return self._long_lived_owned()["lock"]
+
+    def _long_lived_stopping(self) -> dict[subprocess.Popen, threading.Event]:
+        return self._long_lived_owned()["stopping"]
+
+    def _check_launch_allowed(self) -> None:
+        """Raise to refuse a service whose exec prefix is resolved: nothing asks the backend again before the spawn."""
 
     def _spawn_long_lived(self, argv: list[str], child_env: Optional[dict]) -> subprocess.Popen:
         from terminal_backends.streams import exec_prefix, open_stream, sandbox_temp_dir
         try:
             prefix = exec_prefix(self)  # type: ignore[arg-type]  # a BaseEnvironment at runtime, the mixin in isolation
+        except RuntimeError as exc:
+            raise NotImplementedError(str(exc)) from exc
+        self._check_launch_allowed()
+        try:
             if prefix is None:
                 return open_stream(self, argv, child_env=child_env)  # type: ignore[arg-type]
             # A backend with an exec prefix (docker exec -i, ssh, a plugin prefix) runs the service
@@ -69,7 +85,7 @@ class LongLivedProcessMixin:
                       f" > {shlex.quote(pidfile)} 2>/dev/null")
             wrapper = ["/bin/sh", "-c", f"{record}; exec \"$@\"", "sh", *(str(word) for word in argv)]
             exports = {key: str(value) for key, value in (child_env or {}).items()}
-            proc = open_stream(self, wrapper, child_env=exports)  # type: ignore[arg-type]
+            proc = open_stream(self, wrapper, child_env=exports, prefix=prefix)  # type: ignore[arg-type]
             proc._hermes_remote_pidfile = pidfile  # type: ignore[attr-defined]  # teardown metadata, not a pipe
             return proc
         except RuntimeError as exc:
@@ -96,8 +112,10 @@ class LongLivedProcessMixin:
                 if stale is not None:
                     table[name] = stale
                 raise
+            if stale is not None:
+                self._long_lived_stopping()[stale] = threading.Event()
         if stale is not None:
-            self._reap_long_lived(stale, scope)
+            self._finish_stop(stale, scope)
         return self._stream(name, proc)
 
     def attach_process(self, name: str, *, scope: Any = None) -> Optional[ProcessStream]:
@@ -112,19 +130,51 @@ class LongLivedProcessMixin:
         stopped too, and the record goes only once that is done."""
         with self._long_lived_lock():
             proc = self._long_lived().pop(name, None)
+            if proc is not None:
+                self._long_lived_stopping()[proc] = threading.Event()
         if proc is None:
             return False
         was_running = proc.poll() is None
-        self._reap_long_lived(proc, scope)
+        self._finish_stop(proc, scope)
         return was_running
+
+    def _finish_stop(self, proc: subprocess.Popen, scope: Any) -> None:
+        """Reap a process entered in ``stopping`` as it left the table, so a cleanup can still wait for it."""
+        try:
+            self._reap_long_lived(proc, scope)
+        finally:
+            self._long_lived_stopping().pop(proc).set()  # no lock: a stalled start may hold it
 
     def stop_all_processes(self, *, scope: Any = None) -> None:
         """Stop and reap every long-lived process this environment started (environment cleanup)."""
-        with self._long_lived_lock():
+        lock = self._long_lived_lock()
+        held = lock.acquire(timeout=self._long_lived_lock_wait_s)
+        try:
             procs = list(self._long_lived().values())
-            self._long_lived().clear()
+            stopping = list(self._long_lived_stopping().items())
+            if held:
+                self._long_lived().clear()
+        finally:
+            if held:
+                lock.release()
         for proc in procs:
             self._reap_long_lived(proc, scope)
+        if self._long_lived_stop_wait_s is None:
+            return
+        deadline = time.monotonic() + self._long_lived_stop_wait_s
+        for proc, reaped in stopping:
+            if not reaped.wait(max(0.0, deadline - time.monotonic())) and proc.poll() is None:
+                self._kill_process(proc)  # ty: ignore[missing-attribute]  # a BaseEnvironment at runtime
+
+    @staticmethod
+    def _service_stop_script(pidfile: str) -> str:
+        """POSIX sh that stops the service recorded in *pidfile* (see :meth:`_stop_remote_service`)."""
+        return (f"(set +e; f={shlex.quote(pidfile)}; p=; t=; {{ read -r p t < \"$f\"; }} 2>/dev/null; "
+                "case \"$p\" in \"\"|*[!0-9]*) p=;; esac; [ -n \"$p\" ] && [ \"$p\" -gt 1 ] 2>/dev/null || p=; "
+                "if [ -n \"$p\" ] && [ -n \"$t\" ]; then c=$(cat /proc/\"$p\"/stat 2>/dev/null); "
+                "c=${c##*\\)}; set -- $c; [ \"${20:-}\" = \"$t\" ] || p=; fi; "
+                "if [ -n \"$p\" ]; then pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null; fi; "
+                "rm -f \"$f\")")
 
     def _stop_remote_service(self, proc: subprocess.Popen, scope: Any) -> None:
         """Best-effort stop of a service that runs inside a backend (docker exec / ssh / a plugin
@@ -138,12 +188,7 @@ class LongLivedProcessMixin:
         execute = getattr(self, "execute", None)
         if pidfile is None or not callable(execute):
             return
-        command = (f"(set +e; f={shlex.quote(pidfile)}; p=; t=; {{ read -r p t < \"$f\"; }} 2>/dev/null; "
-                   "case \"$p\" in \"\"|*[!0-9]*) p=;; esac; [ -n \"$p\" ] && [ \"$p\" -gt 1 ] 2>/dev/null || p=; "
-                   "if [ -n \"$p\" ] && [ -n \"$t\" ]; then c=$(cat /proc/\"$p\"/stat 2>/dev/null); "
-                   "c=${c##*\\)}; set -- $c; [ \"${20:-}\" = \"$t\" ] || p=; fi; "
-                   "if [ -n \"$p\" ]; then pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null; fi; "
-                   "rm -f \"$f\")")
+        command = self._service_stop_script(pidfile)
         try:
             from terminal_backends.hosted_scope import accepts_scope
             if scope is not None and accepts_scope(execute):

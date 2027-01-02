@@ -9,11 +9,14 @@ description: "The Hermes modules and names a plugin may import; hermes plugins v
 
 # Public plugin API
 
-:::caution[New Python plugins: import only `hermes_sdk`]
+:::caution[Python plugins: import only `hermes_sdk`]
 Import Hermes code only from `hermes_sdk` and its public submodules (see the
 [Python SDK guide](./sdk-guide.md)). The `agent.*`, `hermes_cli.*`, `providers.*` and other module rows
-stay listed for existing `register(ctx)` plugins and for cases
-[outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
+stay listed for legacy `register(ctx)` plugins that have not moved yet.
+
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`.
+[Migrate now](./sdk-guide.md#migrate-a-native-plugin). If the SDK lacks something you need,
+[ask for a seam](./sdk-guide.md#outside-the-current-sdk) early.
 :::
 
 These are the Hermes modules and names a plugin may import. `hermes plugins validate` reads the same
@@ -69,6 +72,7 @@ with a name allows that one name only.
 | `hermes_sdk` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.commands` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.context` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.gemini` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.hooks` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.memory` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.middleware` | whole module | developer-guide / plugins docs |
@@ -182,6 +186,7 @@ with a name allows that one name only.
 | `tools.url_safety` | `is_safe_url` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `tools.url_safety` | `create_ssrf_safe_async_client` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `tools.url_safety` | `create_ssrf_safe_client` | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.url_safety` | `create_ssrf_safe_aiohttp_session` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.platforms._http_client_limits` | `platform_httpx_limits` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `hermes_cli.gateway_setup_wizard` | `print_setup_header` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `hermes_cli.gateway_setup_wizard` | `confirm_reconfigure` | adding-platform-adapters.md § Public helpers for platform plugins |

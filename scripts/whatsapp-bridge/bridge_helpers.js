@@ -23,20 +23,54 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
-function unwrapMessageEnvelopes(content) {
-  let cur = content;
-  // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel
-  // until an inner message is reached so nested quotes resolve too.
-  for (let i = 0; i < 8 && cur; i++) {
-    const next =
-      cur.ephemeralMessage?.message ??
-      cur.viewOnceMessage?.message ??
-      cur.viewOnceMessageV2?.message ??
-      cur.documentWithCaptionMessage?.message;
-    if (next === undefined) break;
-    cur = next;
+// Wrappers around an ordinary message, outermost first when one message carries several.
+// View-once voice notes (viewOnceMessageV2Extension) are left out on purpose: peeling one saves
+// a recording meant to disappear.
+const MESSAGE_WRAPPERS = [
+  'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage',
+  'associatedChildMessage', 'groupMentionedMessage', 'botInvokeMessage', 'questionMessage',
+  'lottieStickerMessage', 'pollCreationMessageV4',
+];
+
+// messageAssociation types whose child someone sent: album items, HD and HEVC copies, motion photos.
+// The others (an event's cover, a poll's picture, a sticker's note) only belong to another message.
+const SENT_CHILD_ASSOCIATIONS = new Set([1, 5, 10, 12, 19]);
+
+const associationType = (layer) => layer?.messageContextInfo?.messageAssociation?.associationType;
+
+// The message and every layer inside its wrappers, outermost first. They nest; a decoded
+// wrapper with nothing inside holds null and stays as it came.
+function messageLayers(content) {
+  const layers = [content];
+  for (let i = 0; i < 8; i++) {
+    const outer = layers.at(-1);
+    const wrapper = MESSAGE_WRAPPERS.find((key) => outer?.[key]?.message);
+    if (!wrapper) break;
+    const inner = outer[wrapper].message;
+    if (wrapper === 'associatedChildMessage') {
+      const type = [...layers, inner].map(associationType).find(Boolean);
+      if (type && !SENT_CHILD_ASSOCIATIONS.has(type)) break;
+    }
+    layers.push(inner);
   }
-  return cur;
+  return layers;
+}
+
+function unwrapMessageEnvelopes(content) {
+  return messageLayers(content).at(-1);
+}
+
+// messageAssociation types whose child is a better copy of the parent's own photo or video:
+// HD_VIDEO_DUAL_UPLOAD, HD_IMAGE_DUAL_UPLOAD, HEVC_VIDEO_DUAL_UPLOAD.
+const SAME_MEDIA_ASSOCIATIONS = new Set([5, 10, 19]);
+
+/** Id of the message this one is only a higher-quality copy of, or null. */
+export function duplicateMediaParentId(msg) {
+  for (const layer of messageLayers(msg?.message)) {
+    const association = layer?.messageContextInfo?.messageAssociation;
+    if (SAME_MEDIA_ASSOCIATIONS.has(association?.associationType)) return association.parentMessageKey?.id || null;
+  }
+  return null;
 }
 
 export function getMessageContent(msg) {
@@ -267,7 +301,8 @@ function textFromQuotedMessage(quotedMessage) {
   if (content.documentMessage?.fileName) return `[Document: ${content.documentMessage.fileName}]`;
   if (content.locationMessage) return formatLocationText(content.locationMessage, false);
   if (content.contactMessage) return formatContactText(content.contactMessage);
-  if (content.pollCreationMessage) return formatPollText(content.pollCreationMessage);
+  const pollKey = pollCreationKey(content);
+  if (pollKey) return formatPollText(content[pollKey]);
   return '';
 }
 
@@ -278,6 +313,7 @@ function mediaExtForMime(mime, fallback) {
     'image/png': '.png',
     'image/webp': '.webp',
     'image/gif': '.gif',
+    'application/was': '.was', // animated (Lottie) sticker: a zip, not a picture
     'video/mp4': '.mp4',
     'video/quicktime': '.mov',
     'video/x-matroska': '.mkv',
@@ -336,6 +372,10 @@ function formatReactionText(reaction) {
   return `[Reaction: ${emoji}${target ? ` to ${target}` : ''}]`;
 }
 
+function pollCreationKey(content) {
+  return Object.keys(content).find(key => /^pollCreationMessage(V\d+)?$/.test(key) && content[key]);
+}
+
 function pollOptions(poll) {
   return (poll.options || [])
     .map(option => option.optionName || option.name)
@@ -378,6 +418,7 @@ export async function extractBridgeEvent({
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
+  const pollKey = pollCreationKey(messageContent);
   const mentionedIds = Array.from(new Set((contextInfo?.mentionedJid || []).map(normalizeWhatsAppId).filter(Boolean)));
   const quotedMessageId = contextInfo?.stanzaId || null;
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
@@ -430,7 +471,9 @@ export async function extractBridgeEvent({
   const saveMedia = async ({ mediaMessage, dir, prefix, fallbackExt, fileName: name, type }) => {
     if (!downloadMedia) return;
     try {
-      const buf = await downloadMedia(msg);
+      // Only the media the event describes: Baileys peels fewer wrappers than we do and finds
+      // no media in the rest.
+      const buf = await downloadMedia({ key: msg.key, message: { [nativeType]: mediaMessage } });
       const ext = mediaExtForMime(mediaMessage?.mimetype, fallbackExt);
       const writer = writeMediaFile || defaultWriteMediaFile;
       const saved = await writer({ buffer: buf, dir, prefix, ext, fileName: name });
@@ -463,8 +506,9 @@ export async function extractBridgeEvent({
     nativeType = 'imageMessage';
     mime = item.mimetype || 'image/jpeg';
     await saveMedia({ mediaMessage: item, dir: cacheDirs.image, prefix: 'img', fallbackExt: '.jpg', type: 'image' });
-  } else if (messageContent.videoMessage) {
-    const item = messageContent.videoMessage;
+  } else if (messageContent.videoMessage || messageContent.ptvMessage) {
+    // ptvMessage: a round video note, the same VideoMessage under another key.
+    const item = messageContent.videoMessage || messageContent.ptvMessage;
     body = item.caption || '';
     hasMedia = true;
     mediaType = item.gifPlayback ? 'gif' : 'video';
@@ -534,10 +578,10 @@ export async function extractBridgeEvent({
       remoteJid: normalizeWhatsAppId(messageContent.reactionMessage.key?.remoteJid || ''),
       participant: normalizeWhatsAppId(messageContent.reactionMessage.key?.participant || ''),
     };
-  } else if (messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3) {
-    const item = messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3;
+  } else if (pollKey) {
+    const item = messageContent[pollKey];
     mediaType = 'poll';
-    nativeType = messageContent.pollCreationMessage ? 'pollCreationMessage' : messageContent.pollCreationMessageV2 ? 'pollCreationMessageV2' : 'pollCreationMessageV3';
+    nativeType = pollKey;
     body = formatPollText(item);
     nativeMetadata.poll = {
       question: item.name || item.title || '',
@@ -584,6 +628,7 @@ export async function extractBridgeEvent({
     quotedMediaUrls,
     quotedMediaType,
     hasQuotedMessage,
+    isForwarded: !!contextInfo?.isForwarded,
     botIds,
     readReceiptKey: {
       remoteJid: msg.key.remoteJid || chatId,
@@ -647,6 +692,15 @@ export function deliveryStatusEvent({ key, update, receipt, isOwnSend }) {
   const error = status === 'error' ? update?.messageStubParameters?.[0] : undefined;
   if (error) event.error = String(error);
   return event;
+}
+
+// True only for Ogg whose first page carries the Opus identification header: an Ogg
+// container (or a .ogg/.opus name) can hold Vorbis or FLAC, which WhatsApp cannot play as
+// a voice note even when labelled codecs=opus.
+export function isOggOpus(buffer) {
+  if (!buffer || buffer.length < 28 || buffer.toString('latin1', 0, 4) !== 'OggS') return false;
+  const payloadStart = 27 + buffer[26];
+  return buffer.toString('latin1', payloadStart, payloadStart + 8) === 'OpusHead';
 }
 
 export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, fileName }) {

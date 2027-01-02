@@ -33,27 +33,32 @@ TTS_WIRE_ELEVENLABS = "elevenlabs-tts"
 def _client_direct_enabled() -> bool:
     try:
         from hermes_cli.config import load_config
-        voice_cfg = load_config().get("voice") or {}
+        from hermes_cli.config_read_errors import FailedConfigRead
+        config = load_config()
+        # A file that could not be read is served from an older copy or the defaults: what it
+        # says about the switch is unknown, and relay always works.
+        if isinstance(config, FailedConfigRead):
+            return False
+        voice_cfg = config.get("voice")
+        if voice_cfg is None:
+            voice_cfg = {}
         if not isinstance(voice_cfg, dict):
-            return True
+            return False
         value = voice_cfg.get("client_direct", True)
     except Exception:
+        return False
+    if value is None:  # ``client_direct:`` with nothing after it is an unset key: the default
         return True
-    if isinstance(value, bool):
-        return value
+    if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
+        return bool(value)
     if isinstance(value, str):
         return value.strip().lower() not in {"0", "false", "no", "off"}
-    return True
+    return False
 
 
 # The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
 # bearer is the profile's rotating Nous token: the host speaks and transcribes through it instead.
 MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
-
-
-def _is_managed_audio_gateway(base_url: Any) -> bool:
-    from tools.managed_tool_gateway import build_vendor_gateway_url
-    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
 
 
 def _relay(reason: str) -> dict[str, Any]:
@@ -77,14 +82,12 @@ def stt_hallucination_filter() -> dict[str, Any]:
     (``transcribe_recording`` → ``is_whisper_hallucination``), shipped to the
     client so a client-direct transcription agrees with a relayed one instead
     of submitting "thank you" on silence as a real turn."""
-    from speech.voice_mode_transcript import WHISPER_HALLUCINATIONS
+    from speech.voice_mode_transcript import (
+        _HALLUCINATION_REPEAT_RE, WHISPER_HALLUCINATIONS, _load_voice_stop_phrases)
 
-    return {
-        "phrases": sorted(WHISPER_HALLUCINATIONS),
-        # Python's _HALLUCINATION_REPEAT_RE (IGNORECASE) for repetitive filler
-        # like "OK. OK. OK." — a JS regex source, so a single backslash.
-        "repeat_regex": "^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$",
-    }
+    # ``keep``: a configured stop phrase ("bye") is a command, never silence.
+    return {"phrases": sorted(WHISPER_HALLUCINATIONS), "repeat_regex": _HALLUCINATION_REPEAT_RE.pattern,
+            "keep": list(_load_voice_stop_phrases())}
 
 
 def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
@@ -95,7 +98,7 @@ def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
 
 # ── STT ──
 # provider -> (env var, default-model attr on transcription_common, base_url).
-# ``base_url`` is a transcription_common attr name or a literal URL.
+# ``base_url`` is the env var that overrides the vendor's address, or a literal URL.
 _STT_KEYED: dict[str, tuple[str, str, str]] = {
     "groq": ("GROQ_API_KEY", "DEFAULT_GROQ_STT_MODEL", "GROQ_BASE_URL"),
     "mistral": ("MISTRAL_API_KEY", "DEFAULT_MISTRAL_STT_MODEL", "https://api.mistral.ai/v1"),
@@ -125,22 +128,36 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     # slow endpoint fails the Desktop's direct request instead of hanging it.
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
-    def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
+    def direct(wire: str, base_url: Any, api_key: str, model: Any, fields: dict[str, str]) -> dict[str, Any]:
+        # ``extra_fields``: form fields the desktop sends as they are, built by the relay's own functions.
+        # Only these models take several languages; the desktop sends any other hint as one code.
+        hint = language if model in tc.OPENAI_LANGUAGE_LIST_MODELS else tc.single_language(language)
         # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
-        return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
+        return _direct(wire, provider, base_url, api_key, model, language=hint, timeout_s=timeout_s, extra_fields=fields,
                        hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:
         from hermes_cli.config import get_env_value
         return str(section.get("base_url") or get_env_value(env_var) or default).strip().rstrip("/")
 
+    # The relay's static ``stt.prompt``; Mistral's API has no such field.
+    prompt = stt_config.get("prompt")
+    prompt = tt._enforce_prompt_length_limit(prompt, provider) if isinstance(prompt, str) and prompt.strip() else None
+    prompt_field = {"prompt": prompt} if prompt else {}
+
     if provider in _STT_KEYED:
         env_var, default_model, base = _STT_KEYED[provider]
+        if provider == "mistral":
+            from speech.transcription.cloud import _resolve_mistral_context_bias
+            if _resolve_mistral_context_bias():
+                return _relay("mistral context_bias (sent by the server)")
         api_key = tt._resolve_provider_key(env_var, provider)
         if not api_key:
             return _relay("no credentials")
-        return direct(STT_WIRE_OPENAI, getattr(tc, base, base), api_key,
-                      section.get("model") or getattr(tc, default_model))
+        base_url = tc.env_base_url(base, tc.GROQ_BASE_URL) if provider == "groq" else base
+        return direct(STT_WIRE_OPENAI, base_url, api_key,
+                      tc.served_stt_model(provider, section.get("model") or getattr(tc, default_model), base_url),
+                      {} if provider == "mistral" else prompt_field)
     if provider == "openai":
         # Covers the Nous-managed selection too: the resolver returns the user's
         # own gateway token + managed base URL — exactly what the client should use.
@@ -148,25 +165,34 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             api_key, base_url = tt._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
-        if _is_managed_audio_gateway(base_url):
+        if tc.is_managed_audio_gateway(base_url):
             return _relay(MANAGED_GATEWAY_RELAY)
-        return direct(STT_WIRE_OPENAI, base_url, api_key, section.get("model") or tc.DEFAULT_STT_MODEL)
+        from speech.transcription.cloud import served_openai_model
+        model = tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url)
+        return direct(STT_WIRE_OPENAI, base_url, api_key, served_openai_model(api_key, model, base_url),
+                      prompt_field)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and
         # would strand the client on the first 401.
+        from hermes_cli.auth_xai import _xai_validate_inference_base_url
         from hermes_cli.config import get_env_value
         api_key = str(get_env_value("XAI_API_KEY") or "").strip()
         if not api_key:
             return _relay("xai oauth (server-managed) or no credentials")
-        return direct(STT_WIRE_XAI, env_base_url("XAI_STT_BASE_URL", tc.XAI_STT_BASE_URL), api_key,
-                      tc.normalize_xai_stt_model(section.get("model")))
+        shared_base = _xai_validate_inference_base_url(
+            str(get_env_value("HERMES_XAI_BASE_URL") or get_env_value("XAI_BASE_URL") or ""),
+            fallback=tc.XAI_STT_BASE_URL, allow_grok_proxy=False)
+        return direct(STT_WIRE_XAI, env_base_url("XAI_STT_BASE_URL", shared_base), api_key,
+                      tc.normalize_xai_stt_model(section.get("model")),
+                      tc.xai_request_fields(section, tc.single_language(language)))
     if provider == "elevenlabs":
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return _relay("no credentials")
         # ElevenLabs keys this ``model_id``, not ``model``: the same key the relay path reads.
         return direct(STT_WIRE_ELEVENLABS, env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL),
-                      api_key, section.get("model_id") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
+                      api_key, section.get("model_id") or tc.DEFAULT_ELEVENLABS_STT_MODEL,
+                      tc.elevenlabs_request_fields(section))
     if provider == "deepinfra":
         api_key = tt._resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")
         if not api_key:
@@ -175,14 +201,14 @@ def _resolve_stt_client_config() -> dict[str, Any]:
         model = _deepinfra_model(section, "stt")
         if not model:
             return _relay("no deepinfra stt model")
-        return direct(STT_WIRE_OPENAI, deepinfra_base_url(section), api_key, model)
+        return direct(STT_WIRE_OPENAI, deepinfra_base_url(section), api_key, model, prompt_field)
     return _relay(f"provider {provider!r} has no client wire")
 
 
 # ── TTS ──
 def _resolve_tts_client_config() -> dict[str, Any]:
     from tools import tts_tool as tts
-    from speech.synthesis import openai_compatible as tts_tool_openai, providers as tts_tool_providers
+    from speech.synthesis import openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers
 
     tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
@@ -209,6 +235,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         # coercion text_to_speech applies server-side.
         if is_managed and not config_base and model not in tts_tool_openai.MANAGED_OPENAI_TTS_MODELS:
             model = tts_tool_openai.DEFAULT_OPENAI_MODEL
+        if openai_realtime.realtime_model_for(model, api_key, base_url):
+            return _relay("realtime speech is synthesized on the host")
         speed_default = tts_config.get("speed", 1.0) if isinstance(tts_config, dict) else 1.0
         try:
             speed = float(oai.get("speed", speed_default))
@@ -279,10 +307,15 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
-    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies.
+    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies. A client
+    # that relays a direct entry after all reads `relay_available`: whether this host can synthesize.
     from tools.tts_tool import check_tts_requirements
+    host_field = "available"
+    if out["tts"]["mode"] == "direct":
+        out["tts"]["available"] = True
+        host_field = "relay_available"
     try:
-        out["tts"]["available"] = out["tts"]["mode"] == "direct" or bool(check_tts_requirements())
+        out["tts"][host_field] = bool(check_tts_requirements())
     except Exception:
         logger.debug("TTS availability probe failed", exc_info=True)
     try:

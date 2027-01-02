@@ -38,7 +38,7 @@ const state: ChatBarState = {
   voice: { enabled: false, active: false }
 }
 
-function Harness() {
+function Harness({ onAttachPastedText }: { onAttachPastedText?: (text: string) => Promise<boolean> } = {}) {
   // The adapter's message generic infers to `never` from an empty array, so the
   // empty store is typed explicitly. The runtime itself is only here to satisfy
   // ChatBar's provider; nothing in this test reads it.
@@ -57,6 +57,7 @@ function Harness() {
             busy={false}
             disabled={false}
             gateway={null}
+            onAttachPastedText={onAttachPastedText}
             onCancel={vi.fn()}
             onSubmit={vi.fn(async () => true)}
             state={state}
@@ -68,7 +69,7 @@ function Harness() {
 }
 
 /** Focus `editor` and fire the paste event a ⌘V into the composer produces. */
-function pasteInto(editor: HTMLElement, text: string) {
+function pasteInto(editor: HTMLElement, text: string, onRead?: (type: string) => void) {
   // jsdom does not implement isContentEditable, so the app's window-level paste
   // router would treat this target as page chrome and insert through the
   // composer bus instead of the editor's own handler. Pin it.
@@ -79,7 +80,11 @@ function pasteInto(editor: HTMLElement, text: string) {
 
   Object.defineProperty(event, 'clipboardData', {
     value: {
-      getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+      getData: (type: string) => {
+        onRead?.(type)
+
+        return type === 'text' || type === 'text/plain' ? text : ''
+      },
       files: [],
       items: []
     }
@@ -109,5 +114,37 @@ describe('a pasted URL survives the paste', () => {
     // …and nothing was attached above the composer.
     expect(mainComposerScope.$attachments.get()).toEqual([])
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('reads the clipboard text once per paste', () => {
+    const { container } = render(<Harness />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    const reads: string[] = []
+
+    pasteInto(editor, `  ${PR_COMMENT_URL}\n`, type => reads.push(type))
+
+    expect(reads).toEqual(['text'])
+    expect(composerPlainText(editor)).toContain(`@url:\`${PR_COMMENT_URL}\``)
+  })
+
+  it('keeps a 9,900-character paste as text with its links and file refs chipped; 10,100 is attached', () => {
+    const attach = vi.fn(async () => true)
+    const { container } = render(<Harness onAttachPastedText={attach} />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    const link = 'https://example.com/long-paste'
+    const head = `See ${link} and @file:src/app.ts now\n`
+    const paste = (length: number) => head + 'plain words '.repeat(1_000).slice(0, length - head.length - 1) + '.'
+
+    pasteInto(editor, paste(9_900))
+
+    expect(attach).not.toHaveBeenCalled()
+    expect(composerPlainText(editor)).toContain(paste(9_900).slice(head.length))
+    expect([...editor.querySelectorAll('[data-ref-text]')].map(chip => chip.getAttribute('data-ref-text'))).toEqual(
+      expect.arrayContaining([`@url:\`${link}\``, '@file:`src/app.ts`'])
+    )
+
+    pasteInto(editor, paste(10_100))
+
+    expect(attach).toHaveBeenCalledExactlyOnceWith(paste(10_100))
   })
 })

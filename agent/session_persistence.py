@@ -1,20 +1,17 @@
 """Durable transcript persistence for ``AIAgent`` (mixin; MRO-resolved from ``run_agent``): SQLite flush
 with intrinsic ``_DB_PERSISTED_MARKER`` dedup, ephemeral-scaffolding filtering, explicit
 trajectory export."""
-import hashlib
-
 import logging
-import re
 from contextlib import nullcontext
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor,
     _strip_persistence_markers, drop_shadowed_checkpoints,
 )
 from session_rules.checkpoints import newest_checkpoint_carrier
-from session_rules.turns import user_originated_turn_view, sanitize_context
+from session_rules.turns import restates_inflight_request, sanitize_context, turn_row_index, user_originated_turn_view
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
@@ -23,12 +20,12 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turn_spans import splice_turn_constituent
+from session_rules.turn_spans import holds_only_durable_turns, splice_turn_constituent
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
 from agent.transcript_repair import sync_flushed_message_markers
-from persistence.conversation.messages import NewMessage, RowDisposition
+from persistence.conversation.messages import NewMessage, RowDisposition, batch_progress
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
 
 
@@ -39,20 +36,10 @@ _ROW_REASONING_KEYS = ("reasoning", "reasoning_content", "reasoning_details", "c
 _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
 
 
-# `_DB_PERSISTED_MARKER` (agent.context_compressor) is the intrinsic "already written to SQLite" marker: an
+# `_DB_PERSISTED_MARKER` (agent.compaction.context_compressor) is the intrinsic "already written to SQLite" marker: an
 # id(msg) set can alias a freed dict's address onto a new message, a key on the dict cannot. The `_` prefix is
 # mandatory (wire sanitizers strip `_` keys). CONTRACT: the marker asserts the dict's CONTENT is durable as
 # written — any in-place mutation that must persist MUST pop it (turn_finalizer, context_compressor).
-
-
-def _safe_session_filename_component(session_id: str) -> str:
-    """Path-safe component for a (possibly untrusted ``X-Hermes-Session-Id``) ID: non ``[A-Za-z0-9_-]`` → ``_``,
-    capped, plus a content hash when changed so distinct IDs cannot collide."""
-    raw = str(session_id or "").strip()
-    sanitized = re.sub(r"[^\w-]", "_", raw).strip("._")[:96] or "session"
-    if raw and sanitized == raw:
-        return sanitized
-    return f"{sanitized}_{hashlib.sha256(raw.encode('utf-8', errors='surrogatepass')).hexdigest()[:12]}"
 
 
 def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
@@ -86,17 +73,58 @@ def _content_with_turn_override(msg: dict, content: Any, override: Any, turn_uid
     return override
 
 
+def turn_override(agent, content: Any) -> Any:
+    """The current turn's persist override for live ``content``. A list override is the clean multimodal
+    payload as staged; parts Hermes appended to the live list since (todo snapshot, plugin context, recalled
+    memory, gateway and plugin notes) are durable and ride along, while API-only parts framed in front of the
+    staged list (a quoted-reply note) stay out."""
+    override = getattr(agent, "_persist_user_message_override", None)
+    staged = getattr(agent, "_persist_user_message_live_parts", None)
+    if isinstance(override, list) and isinstance(content, list) and isinstance(staged, int) and 0 <= staged <= len(content):
+        return [*override, *content[staged:]]
+    return override
+
+
 def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -> tuple[Any, Any]:
     """``(content, api_content)`` as the current turn's user row is written: the persist override is the
     clean transcript, the live content is what the wire sent — so when they differ and nothing else was
     injected, the live bytes ARE the sidecar. Shared by the flush and the turn-start stamp so the stamp
     matches the row the flush wrote."""
-    override = getattr(agent, "_persist_user_message_override", None)
+    override = turn_override(agent, content)
     if _override_replaces_content(msg, content, override):
         if api_content is None and isinstance(content, str) and content != override:
             api_content = content
         content = _content_with_turn_override(msg, content, override, getattr(agent, "_current_turn_message_uid", None))
     return content, api_content
+
+
+def durable_turn_row_fields(agent, msg: dict) -> tuple[Any, Any, Any]:
+    """``(content, api_content, timestamp)`` the current turn's user row is stored with, from its live dict."""
+    api_content = msg.get("api_content") if isinstance(msg.get("api_content"), str) else None
+    content, api_content = durable_user_row_content(agent, msg, msg.get("content"), api_content)
+    ov_timestamp = getattr(agent, "_persist_user_message_timestamp", None)
+    return content, api_content, msg.get("timestamp") if ov_timestamp is None else ov_timestamp
+
+
+def durable_turn_view(agent, messages: list) -> Any:
+    """Row view for a write that takes live dicts whole (the compaction commit): the current turn's user
+    dict, found by its staged uid, becomes a copy holding the fields the flush stores; others pass through.
+    A summary carrier or a compressor restatement holds the uid but is a new row with its own text and time.
+    Between turns (manual /compress, gateway hygiene) the override state is the finished turn's: no row takes it."""
+    in_turn = getattr(agent, "_active_session_turn_lease_holder", None) is not None
+    idx = turn_row_index(messages, getattr(agent, "_current_turn_message_uid", None)) if in_turn else -1
+    turn = messages[idx] if idx >= 0 else None
+    if turn is not None and (turn.get(COMPRESSED_SUMMARY_METADATA_KEY) or restates_inflight_request(turn)):
+        turn = None
+
+    def view(msg: dict) -> dict:
+        if msg is not turn:
+            return msg
+        content, api_content, timestamp = durable_turn_row_fields(agent, msg)
+        api_content = None if api_content == content else api_content
+        fields = {"content": content, "api_content": api_content, "timestamp": timestamp}
+        return msg if all(msg.get(k) == v for k, v in fields.items()) else {**msg, **fields}
+    return view
 
 
 def _summary_display_kind(msg: dict) -> Any:
@@ -209,14 +237,31 @@ def _db_flush_seed_ids(agent) -> set:
     return seed_ids if isinstance(seed_ids, set) else set()
 
 
-def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
-    """``message_uid``s seen durable in this session or reserved for a batch (a reservation is not proof of
-    commit), and the subset awaiting acknowledgement of a tool batch."""
+def _db_uid_scope(agent) -> tuple[set[str], set[str], set[str], set[str]]:
+    """This session's uid bookkeeping: ``message_uid``s seen durable or reserved for a batch (a reservation is
+    not proof of commit), the subset still awaiting its acknowledgement, the caller-supplied uids whose batch
+    write went unacknowledged, and every caller-supplied uid the session has written. The last set is the
+    turn's own never: a caller's uid never reads as durable evidence, so the same words under it in a later
+    turn are new rows, not a copy of the stored one. Keyed to the session (a rollover starts empty) and
+    carried over with it on compression-tip adoption."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
-    if not (isinstance(scope, tuple) and scope[0] == session_id):
-        scope = agent._db_store_uid_scope = (session_id, set(), set())
-    return scope[1], scope[2]
+    if not (isinstance(scope, tuple) and len(scope) == 5 and scope[0] == session_id):
+        scope = agent._db_store_uid_scope = (session_id, set(), set(), set(), set())
+    return scope[1], scope[2], scope[3], scope[4]
+
+
+def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
+    """``message_uid``s seen durable in this session or reserved for a batch (a reservation is not proof of
+    commit), and the subset whose write still awaits its acknowledgement."""
+    issued, pending, _supplied, _caller_uids = _db_uid_scope(agent)
+    return issued, pending
+
+
+def issued_turn_user_uid(agent) -> Optional[tuple[str, str]]:
+    """``(session_id, message_uid)`` of the prompt row this turn issued and owns; None when it owns none. Turn
+    staging assigns it; an agent shell that never ran init owns no prompt uid and still writes its prompt."""
+    return getattr(agent, "_issued_turn_user_uid", None)
 
 
 def _db_flush_scan_start(agent, messages: list[dict]) -> int:
@@ -237,9 +282,7 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     api_content = msg.get("api_content") if isinstance(msg.get("api_content"), str) else None
     timestamp = msg.get("timestamp")
     if is_current_turn_user and role == "user":
-        content, api_content = durable_user_row_content(agent, msg, content, api_content)
-        ov_timestamp = getattr(agent, "_persist_user_message_timestamp", None)
-        timestamp = timestamp if ov_timestamp is None else ov_timestamp
+        content, api_content, timestamp = durable_turn_row_fields(agent, msg)
     if api_content == content:
         api_content = None
     # get_messages_as_conversation replays rows through sanitize_context().strip(); capture the sent bytes
@@ -305,7 +348,7 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     try:
         with _persist_lock(agent):
             if store is not None:
-                from agent.conversation_compression_archive import held_message
+                from agent.compaction.persistence.store import held_message
                 from persistence.conversation.messages import PrunedRowChange
                 result = store.messages.rewrite_pruned_rows(session_id, [
                     PrunedRowChange(held_message(original), NewMessage.from_live(replacement),
@@ -345,7 +388,7 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
     tool_uid_owners: dict = {}  # tool_call_uid_from_history memo; the scanned dicts outlive this loop
     # Uids proven ours (durable, or reserved for a batch) let the writer skip a re-sent copy; it skips only an
     # ACTIVE row with the same replay payload, checked inside the write transaction.
-    store_uids, pending = _db_flush_uid_sets(agent)
+    store_uids, pending, supplied, caller_uids = _db_uid_scope(agent)
     for msg_idx in range(_db_flush_scan_start(agent, messages), len(messages)):
         msg = messages[msg_idx]
         # Append-only flush: a mid-turn persist of scaffolding would commit a synthetic turn the end-of-turn
@@ -354,8 +397,9 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
         if not isinstance(msg, dict) or _is_ephemeral_scaffolding(msg) or msg.get("_projected_orphan"):
             continue
         uid = message_uid_or_none(msg)
+        # A caller-supplied uid never counts as durable evidence: a later turn may reuse it for new words.
         if msg.get(_DB_PERSISTED_MARKER):
-            if uid is not None:
+            if uid is not None and uid not in caller_uids:
                 store_uids.add(uid)
             continue
         # Already durable (history copy or caller-seeded): stamp so future flushes skip it.
@@ -364,8 +408,12 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             (is_history and not replay_history) or id(msg) in seed_ids
         ) and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT):
             msg[_DB_PERSISTED_MARKER] = True
-            if uid is not None:
+            if uid is not None and uid not in caller_uids:
                 store_uids.add(uid)
+            continue
+        # The alternation repair folded turns that each have their own row. Writing the fold over the first one's row
+        # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
+        if not replay_history and holds_only_durable_turns(msg):
             continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
                 and msg.get("role") == "assistant" and msg.get("display_kind") is None):
@@ -387,9 +435,11 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if (tool_uid := tool_call_uid_from_history(messages, msg_idx, tool_uid_owners)) is not None:
                 msg[TOOL_CALL_UID] = tool_uid
         row = _db_flush_row(agent, msg, ov_idx == msg_idx or msg is pending_cli_message)
-        if uid is not None and uid in store_uids:
+        # A caller-supplied uid whose batch write went unacknowledged is retry evidence too: the store then
+        # compares the row it holds, so a genuinely different message still inserts.
+        if uid is not None and (uid in store_uids or uid in supplied):
             row[RESTORED_FROM_STORE] = True
-            if uid in pending:
+            if uid in pending or uid in supplied:
                 row[TOOL_WRITE_RETRY] = True
         batch_rows.append(row)
         batch_msgs.append(msg)
@@ -411,31 +461,62 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         restored_from_store=row.get(RESTORED_FROM_STORE) is True, tool_write_retry=row.get(TOOL_WRITE_RETRY) is True)
 
 
-def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
-    # A commit can outlive its acknowledgement. The request is written alone before its tools run, or
-    # together with its results; a retry that does not carry the IDs of that first write inserts a
-    # second request, and later results pair with only one of the two.
-    tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
-    staged_user = getattr(agent, "_issued_turn_user_uid", None)
-    # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own: a caller-supplied uid alone does not establish a retry.
-    for row, msg in zip(rows, messages):
+def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> set[str]:
+    # A commit can outlive its acknowledgement, whatever the batch holds: a retry that does not carry the
+    # IDs of that first write inserts every row again (a second request whose later results pair with only
+    # one of the two, or a second input and answer on a tool-free turn). Every new reservation awaits its
+    # acknowledgement: that commit may have pruned an older row's compaction checkpoint in any batch.
+    staged_user = issued_turn_user_uid(agent)
+    issued, pending, supplied, caller_uids = _db_uid_scope(agent)
+    # Only uids we mint or own may mark a retry: a user row's supplied uid counts when the turn adopted
+    # it from ``persist_user_message_uid``. Any other caller-supplied uid still names a row this batch is
+    # writing, so the attempt is kept as unacknowledged retry evidence — a retry of the same batch must be
+    # recognised — while the uid stays the caller's, never this turn's. A row that names a stored row
+    # (``_row_id`` / snapshot) repairs it and writes no copy, so its uid proves nothing either way. The
+    # evidence this attempt adds is returned for a refusal to back out.
+    added: set[str] = set()
+    for row in rows:
         uid = row.get(MESSAGE_UID)
-        owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
-        if not tool_batch and not (owned_user or (row["role"] == "user" and msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT))):
-            return
-        if uid and not row.get(RESTORED_FROM_STORE) and not owned_user:
-            return
-    issued, pending = _db_flush_uid_sets(agent)
+        if (not uid or uid in issued or "_row_id" in row or DB_ROW_SNAPSHOT in row
+                or (row["role"] == "user" and staged_user == (agent.session_id, uid))):
+            continue
+        caller_uids.add(uid)
+        if not row.get(RESTORED_FROM_STORE):
+            if uid not in supplied:
+                added.add(uid)
+            supplied.add(uid)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
-            if row["role"] == "assistant" and not row.get(MESSAGE_UID) and row["tool_calls"]:
+            # The request's call uids are minted even when the caller supplied its row uid, and a map an earlier
+            # fold left partial is completed: the result that lands in a later flush pairs through it, and a
+            # retry keeps the uids it already has.
+            if row["role"] == "assistant" and row["tool_calls"] and not row.get(RESTORED_FROM_STORE):
                 if uids := tool_call_uid_map(msg.get(TOOL_CALL_UIDS), row["tool_calls"]):
                     msg[TOOL_CALL_UIDS] = uids
             row.update(message_identity(msg, with_tool_uids=True))
-            if tool_batch and not row.get(RESTORED_FROM_STORE):
+            if row[MESSAGE_UID] in caller_uids:
+                continue  # the caller's uid: retry evidence only, never one this turn owns
+            if not row.get(RESTORED_FROM_STORE):
                 pending.add(row[MESSAGE_UID])
             issued.add(row[MESSAGE_UID])
+    return added
+
+
+def _back_out_refused_retry_evidence(agent, added: set[str], exc: BaseException) -> None:
+    """The store refused this write without committing any of it: a rotation, a lost turn lease, a dead handle,
+    or a writer lock that timed out (a lock error reaches the caller only after the store rolled the attempt
+    back, so nothing of it is on disk). This batch's caller-supplied uids are no evidence then — a row the
+    store already holds under one of them would read as the batch's commit and the message would be dropped.
+    Only what THIS attempt added goes; earlier unacknowledged evidence survives for its own retry."""
+    from persistence import CompressionClosed, StoreContention, StoreQuarantined, StoreReplaced, TurnLeaseLost
+    if not added or not isinstance(
+            exc, (CompressionClosed, StoreContention, StoreQuarantined, StoreReplaced, TurnLeaseLost)):
+        return
+    progress = batch_progress(exc)
+    if progress is not None and progress.outcomes:
+        return  # a chunked batch committed a prefix: the evidence of those rows is real
+    _issued, _pending, supplied, _caller_uids = _db_uid_scope(agent)
+    supplied.difference_update(added)
 
 
 def _record_turn_output_uids(agent, batch_msgs: list) -> None:
@@ -450,7 +531,8 @@ def _record_turn_output_uids(agent, batch_msgs: list) -> None:
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
     """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
     may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
-    the retry sends the same ids."""
+    the retry sends the same ids. A refusal that committed nothing gives back the caller-supplied evidence it
+    added (``_back_out_refused_retry_evidence``)."""
     if not batch_rows:
         return
     from agent.agent_init_session import agent_interface
@@ -459,8 +541,13 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
     if (store := agent_interface(agent)) is not None:
-        _reserve_batch_uids(agent, batch_rows, batch_msgs)
-        result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
+        added = _reserve_batch_uids(agent, batch_rows, batch_msgs)
+        try:
+            result = store.messages.append_batch(
+                agent.session_id, [_new_message(row) for row in batch_rows], **guards)
+        except BaseException as exc:
+            _back_out_refused_retry_evidence(agent, added, exc)
+            raise
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.
         for row, outcome in zip(batch_rows, result.outcomes):
@@ -473,19 +560,50 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
             session_id=agent.session_id, messages=batch_rows,
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
     sync_flushed_message_markers(batch_msgs, batch_rows)
-    issued, pending = _db_flush_uid_sets(agent)
+    issued, pending, supplied, caller_uids = _db_uid_scope(agent)
     for msg in batch_msgs:
         # Only the first acknowledged write may bypass the history guard. A later
         # repair can fold a separately stored follow-up into this live row.
         msg.pop(_PERSIST_AFTER_ADMISSION_INTERRUPT, None)
         if (uid := message_uid_or_none(msg)) is not None:
-            issued.add(uid)
             pending.discard(uid)
+            if uid in caller_uids:
+                supplied.discard(uid)  # acknowledged; the uid stays the caller's, not one this turn owns
+            else:
+                issued.add(uid)
     if newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
         # The insert already rewrote the older rows (SessionDB._drop_shadowed_checkpoint_rows); mirror it on
         # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
         # the rows are durable exactly as the dicts now read.
         drop_shadowed_checkpoints(messages)
+
+
+def _settle_unacknowledged_input(agent) -> bool:
+    """Learn what became of an early input write that raised (``save_input_before_compaction``) before anything
+    is written over it. The row may be there without its acknowledgement, and by now the live dict may carry
+    injected context, so a plain retry would no longer match it and would add a second row. Reads only: a row
+    under the input's uid is adopted by address, so the flush that follows rewrites it in place; no such row
+    means the flush inserts it. False while the store cannot answer: the outcome is unknown, write nothing."""
+    pending = getattr(agent, "_unsettled_input", None)
+    if pending is None:
+        return True
+    from agent.agent_init_session import agent_interface
+    (session_id, msg), store = pending, agent_interface(agent)
+    if store is not None and session_id == agent.session_id and not msg.get(_DB_PERSISTED_MARKER):
+        uid = message_uid_or_none(msg)
+        try:
+            row_id = next((int(r.id) for r in store.messages.read_transcript(session_id)
+                           if r.role == "user" and r.message_uid == uid), None)
+            if row_id is not None:
+                msg["_row_id"] = row_id
+                # Addressed but without a version: the store hands back the row's snapshot and writes nothing.
+                _db_flush_write(agent, [_db_flush_row(agent, msg, True)], [msg], [msg])
+                msg.pop(_DB_PERSISTED_MARKER, None)  # the flush compares it with the row and carries what changed
+        except Exception as exc:  # health: allow BLE001 -- unknown stays unknown; the next flush asks again
+            logger.warning("outcome of the input write is still unknown for session=%s: %s", session_id, exc)
+            return False
+    agent._unsettled_input = None
+    return True
 
 
 def _db_flush_adopt_compression_tip(agent) -> bool:
@@ -507,6 +625,16 @@ def _db_flush_adopt_compression_tip(agent) -> bool:
     if tip_row is None or (tip_row.ended_at if store is not None else tip_row.get("ended_at")) is not None:
         return False
     logger.warning("Adopted live compression tip %s for closed session %s; retrying flush once", tip, old_id)
+    # The tip continues this conversation: the ids this agent reserved stay its own there, or a retry whose
+    # write to the tip lost its acknowledgement would insert the turn again. The refused write already gave
+    # back the caller-supplied evidence IT added (``_back_out_refused_retry_evidence``); what an earlier
+    # unacknowledged attempt added carries over, so a row the tip already holds under that uid is not written
+    # twice, while a fresh message under a uid only this refused attempt named still inserts.
+    scope, staged_user = getattr(agent, "_db_store_uid_scope", None), issued_turn_user_uid(agent)
+    if isinstance(scope, tuple) and len(scope) == 5 and scope[0] == old_id:
+        agent._db_store_uid_scope = (tip, *scope[1:])
+    if isinstance(staged_user, tuple) and staged_user[0] == old_id:
+        agent._issued_turn_user_uid = (tip, staged_user[1])
     agent.session_id, agent._flushed_db_message_ids, agent._last_flushed_db_idx = tip, set(), 0
     agent._compression_adoption_failed = False
     return True
@@ -605,13 +733,13 @@ class SessionPersistenceMixin:
         """Rewrite the current-turn user message in place: some paths send an API-only variant that must not
         leak into transcripts or resumed history."""
         idx = getattr(self, "_persist_user_message_idx", None)
-        override = getattr(self, "_persist_user_message_override", None)
+        msg = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
+        override = turn_override(self, msg.get("content") if isinstance(msg, dict) else None)
         timestamp = getattr(self, "_persist_user_message_timestamp", None)
         platform_id = getattr(self, "_persist_user_message_platform_id", None)
-        if idx is None or (override is None and timestamp is None and platform_id is None):
+        if not isinstance(msg, dict) or (override is None and timestamp is None and platform_id is None):
             return
-        msg = messages[idx] if 0 <= idx < len(messages) else None
-        if not (isinstance(msg, dict) and msg.get("role") == "user"):
+        if msg.get("role") != "user":
             return
         if _override_replaces_content(msg, msg.get("content"), override):
             msg["content"], spans = _turn_override(
@@ -620,6 +748,8 @@ class SessionPersistenceMixin:
                 msg[MERGED_TURN_SPANS] = spans
             else:
                 msg.pop(MERGED_TURN_SPANS, None)
+            if isinstance(clean := getattr(self, "_persist_user_message_override", None), list):
+                self._persist_user_message_live_parts = len(clean)  # the live list now starts with the clean parts
         if timestamp is not None:
             msg["timestamp"] = timestamp
         if platform_id is not None:  # load-bearing for restart drain-window recovery dedup (has_platform_message_id)
@@ -693,6 +823,8 @@ class SessionPersistenceMixin:
         try:
             if not self._session_db_created:  # retry row creation if the earlier attempt failed transiently
                 self._ensure_db_session()
+            if not _settle_unacknowledged_input(self):
+                return False
             # getattr: object.__new__ test agents flush without running AIAgent init.
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)

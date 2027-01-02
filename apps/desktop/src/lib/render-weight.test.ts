@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { messagePaintWeight, messageStoreWeight, RENDER_WEIGHT_CHARS } from './render-weight'
+import {
+  messageHeightEntry,
+  messagePaintWeight,
+  messageStoreWeight,
+  RENDER_WEIGHT_CHARS,
+  turnHeightWeight
+} from './render-weight'
 
 const bigResult = (chars: number) => ({
   type: 'tool-call',
@@ -109,5 +115,64 @@ describe('messagePaintWeight', () => {
 
     // One ceiling for the whole message — not one per part.
     expect(messagePaintWeight(parts)).toBeLessThanOrEqual(350)
+  })
+})
+
+describe('turnHeightWeight', () => {
+  const turn = (...messages: unknown[]) => turnHeightWeight(messages.map(messageHeightEntry))
+  const call = (toolName: string, result: unknown = { ok: true }) => ({ args: {}, result, toolName, type: 'tool-call' })
+  const many = (count: number, part: unknown) => Array.from({ length: count }, () => part)
+
+  it('prices folded file edits as collapsed rows without altering messagePaintWeight', () => {
+    const write = [
+      {
+        args: { content: 'x'.repeat(89_000), path: '/tmp/big.ts' },
+        result: { ok: true },
+        toolCallId: 'c1',
+        toolName: 'write_file',
+        type: 'tool-call'
+      }
+    ]
+    const patch = [{ args: { new_string: 'y'.repeat(89_000) }, toolName: 'patch', type: 'tool-call' }]
+    const edit = [{ args: { content: 'z'.repeat(89_000) }, toolName: 'edit_file', type: 'tool-call' }]
+
+    expect(messagePaintWeight(write)).toBeGreaterThan(100)
+    expect(turn(write)).toBe(1)
+    expect(turn(patch)).toBe(1)
+    expect(turn(edit)).toBe(1)
+  })
+
+  it('prices image/file parts as fixed cards and ignores inline base64 data URLs while keeping prose weight', () => {
+    const bigB64 = 'A'.repeat(89_000)
+    const image = [{ image: `data:image/png;base64,${bigB64}`, type: 'image' }]
+    const file = [{ data: `data:application/pdf;base64,${bigB64}`, type: 'file' }]
+    const inlineText = [{ text: `![shot](data:image/png;base64,${bigB64})`, type: 'text' }]
+    const prose = [{ text: 'word '.repeat(2000), type: 'text' }]
+
+    expect(turn(image)).toBe(6)
+    expect(turn(file)).toBe(6)
+    expect(turn(inlineText)).toBe(2)
+    expect(turn(prose)).toBe(messagePaintWeight(prose))
+  })
+  it('prices everything that folds into the work line as one row, however the turn is split into messages', () => {
+    const thought = { text: 'x'.repeat(4000), type: 'reasoning' }
+    const answer = { text: 'Done.', type: 'text' }
+
+    expect(turn(many(100, call('read_file')))).toBe(1)
+    expect(turn(many(20, thought))).toBe(1)
+    expect(turn(many(5, call('delegate_task')))).toBe(1)
+    expect(turn([call('clarify'), call('manage_connections'), thought])).toBe(1)
+    // One bubble from history, or one per step while the chat was live.
+    expect(turn([...many(30, call('terminal')), answer])).toBe(3)
+    expect(turn(...many(30, [call('terminal')]), [answer])).toBe(3)
+  })
+
+  it('keeps the height of what the fold leaves on screen', () => {
+    expect(turn([call('read_file'), call('image_generate')])).toBe(7)
+    // An unanswered Connect card stays out of the fold.
+    expect(turn([{ args: {}, toolName: 'manage_connections', type: 'tool-call' }])).toBe(6)
+    // Text-only turns are the sum of their messages, as before.
+    expect(turn([{ text: 'hi', type: 'text' }], [{ text: 'x'.repeat(1024), type: 'text' }])).toBe(5)
+    expect(turn([], undefined)).toBe(2)
   })
 })

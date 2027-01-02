@@ -3,6 +3,7 @@ import type { CanonicalDetachedHold } from '@hermes/shared'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 import { noteListedSubmissions } from './admitted-submissions'
+import type { ComposerAttachment } from './composer'
 import {
   getQueuedPrompts,
   type QueuedPromptEntry,
@@ -25,14 +26,35 @@ interface PendingSubmission {
   text: string
   displayText?: string
   status?: string
+  /** The socket closed before the submit reply. Read the owner once, without assuming admission. */
+  unconfirmed?: boolean
   detachedHold?: QueuedPromptEntry['detachedHold']
   /** Where in the session's event order the owner last listed this admission as pending. */
   seen?: PendingSnapshotFence
   /** The snapshot's queued-row controls; carried to the card only, never journaled. */
   controls?: string[]
+  /** The snapshot's `automation` flag; carried to the card only, never journaled. */
+  automatic?: boolean
   /** When this record was last tracked or retired (ms); a record nothing waits on expires by it. */
   at?: number
+  sentAttachments?: SentAttachment[]
 }
+
+/** A sent file as its queued card shows it. No picture data: the card reads the saved file, so a
+ *  record stays small however many sends fail. */
+export type SentAttachment = Pick<ComposerAttachment, 'id' | 'kind' | 'label' | 'path'>
+
+/** The owner's listing carries only text, so its card keeps what this Desktop sent with it. For
+ *  showing only: `attachments` is what an edit loads as chips and a local drain sends. */
+interface OwnerQueueCard extends QueuedPromptEntry {
+  sentAttachments?: SentAttachment[]
+}
+
+export const sentCardAttachments = (entry: QueuedPromptEntry): SentAttachment[] =>
+  (entry as OwnerQueueCard).sentAttachments ?? []
+
+export const toSentAttachments = (attachments: ComposerAttachment[]): SentAttachment[] | undefined =>
+  attachments.length ? attachments.map(({ id, kind, label, path }) => ({ id, kind, label, path })) : undefined
 
 /** A canonical pending snapshot's place in its session's event order: the replay epoch and the
  *  event sequence it reflects (a live `session.info` frame's own seq, or a resume snapshot's
@@ -122,20 +144,21 @@ export function dropPendingSubmissions(sessions: readonly (null | string | undef
   }
 }
 
-/** Sessions the journal still holds an unsettled admission for (queued, started or unknown when
- *  last observed): the ones whose owner may have moved on while no window was watching. */
+const needsResume = (entry: null | PendingSubmission) => entry?.unconfirmed || isUnsettled(entry)
+
+/** Sessions with an unsettled admission or a lost submit receipt. */
 export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
 
   for (const [session, entries] of Object.entries(parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
-    if (Object.values(entries ?? {}).some(isUnsettled)) { sessions.add(session) }
+    if (Object.values(entries ?? {}).some(needsResume)) { sessions.add(session) }
   }
 
   for (const key of submissionJournal.keys()) {
     if (!key?.startsWith(ENTRY_PREFIX)) { continue }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && isUnsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
+    if (typeof owner === 'string' && needsResume(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
   }
 
   return [...sessions]
@@ -311,6 +334,7 @@ function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmis
       text: typeof raw.user === 'string' ? raw.user : (known[id]?.text ?? ''),
       status: stale ? known[id].status : raw.status,
       detachedHold: stale ? known[id].detachedHold : checkWindow(raw.detached_hold, known[id]),
+      automatic: raw.automation,
       ...(Array.isArray(raw.controls) ? { controls: raw.controls.filter((c: unknown) => typeof c === 'string') } : {})
     })
   }
@@ -331,11 +355,11 @@ function projectQueue(
   receipts: Map<string, PendingSubmission>,
   admissionByInput: Map<string, string>,
   stillPending: Set<string>
-): QueuedPromptEntry[] {
+): OwnerQueueCard[] {
   // The owner lists its admissions in FIFO order: a card it lists is shown in that order, so an
   // admission back in its queue place (a steer that never reached the turn) is not shown last.
   const order = new Map([...receipts.keys()].map((id, index) => [id, index]))
-  const next: QueuedPromptEntry[] = []
+  const next: OwnerQueueCard[] = []
 
   for (const entry of current) {
     const submissionId = queuedSubmissionId(entry)
@@ -343,7 +367,8 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, detachedHold: receipt.detachedHold })
+        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, automatic: receipt.automatic, detachedHold: receipt.detachedHold,
+          ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments }) })
       }
 
       receipts.delete(receipt.id)
@@ -362,7 +387,9 @@ function projectQueue(
         queuedAt: Date.now(),
         detachedHold: receipt.detachedHold,
         serverStatus: receipt.status,
-        serverControls: receipt.controls
+        serverControls: receipt.controls,
+        automatic: receipt.automatic,
+        ...(receipt.sentAttachments && { sentAttachments: receipt.sentAttachments })
       })
     }
   }
@@ -383,10 +410,28 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   return next
 }
 
+/** Give each listed admission the files journaled with its input, before that input's own record
+ *  retires. Every listing tries again: another window can list it before that record reaches it. */
+function adoptSentAttachments(known: Record<string, PendingSubmission>, value: RawReceipts): void {
+  for (const raw of value) {
+    const sentAttachments = known[raw?.input_id]?.sentAttachments
+    const id = raw?.admission_id
+
+    if (sentAttachments && typeof id === 'string' && known[id]?.status !== 'retired') {
+      known[id] = { ...(known[id] ?? { id, text: '' }), sentAttachments }
+    }
+  }
+}
+
 function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
+    // An unconfirmed send missing from the first snapshot might never have arrived. Leave
+    // its id available for a user retry instead of retiring it like an observed admission.
+    if (entry.unconfirmed) {
+      known[id] = { ...entry, unconfirmed: undefined }
+    }
     if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
         !predates(fence, entry.seen)) {
       known[id] = { id, text: '', status: 'retired', at: Date.now() }
@@ -439,6 +484,7 @@ export function reconcilePendingSubmissions(
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
+  adoptSentAttachments(known, value)
   const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
   const stillPending = new Set(Object.values(known).filter(entry =>
@@ -455,23 +501,8 @@ export function reconcilePendingSubmissions(
     writeSessionQueue(key, next)
   }
 
-  reconcileQueueHold(key, held, fence)
-}
-
-// The newest snapshot fence each queue's hold was read from: the hold has no per-row fence, so a
-// delayed older snapshot must not lift (or set) the pause a newer one reported.
-const holdFences = new Map<string, PendingSnapshotFence>()
-
-function reconcileQueueHold(key: string, held: unknown, fence?: PendingSnapshotFence): void {
-  if (typeof held !== 'boolean' || predates(fence, holdFences.get(key))) {
-    return
-  }
-
-  if (fence) {
-    holdFences.set(key, fence)
-  }
-
-  reconcileOwnerQueueHold(key, held)
+  // The hold (and the fence ordering it) lives with the park it lifts, so it follows a migrated queue.
+  reconcileOwnerQueueHold(key, held, fence)
 }
 
 /** Project a runtime info snapshot's pending set (and its queue hold) onto `storedId`'s queue. */

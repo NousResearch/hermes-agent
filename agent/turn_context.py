@@ -1909,6 +1909,191 @@ def project_request_rows(
     return api_messages
 
 
+def _authorship_state_meta(agent: Any) -> Any:
+    meta = getattr(getattr(agent, "persistence", None), "state_meta", None)
+    if meta is None or not hasattr(meta, "get") or not hasattr(meta, "set"):
+        return None
+    return meta
+
+
+def _authorship_key(agent: Any) -> str:
+    session_id = str(getattr(agent, "session_id", "") or "").strip()
+    return f"model_authorship:{session_id}" if session_id else ""
+
+
+def _norm_model_provider(model: Any, provider: Any) -> tuple[str, str]:
+    return (str(model or "").strip()[:120], str(provider or "").strip()[:120])
+
+
+def _endpoint_fingerprint(agent: Any) -> str:
+    """Short hash of the actual API endpoint; one model on one backend is one author.
+
+    Provider labels can differ for the same backend (``custom`` vs ``custom:opencode-go``),
+    while the same model name on another backend may be a different build or proxy. The
+    endpoint tells them apart without storing a URL that could carry credentials.
+    """
+    raw = str(getattr(agent, "base_url", "") or "").strip()
+    if not raw:
+        return ""
+    try:
+        from urllib.parse import urlsplit
+        parts = urlsplit(raw)
+        normalized = f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+    except Exception:
+        normalized = raw.rstrip("/")
+    import hashlib
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def _author_identity(row: dict[str, Any]) -> tuple[str, str]:
+    endpoint = str(row.get("endpoint") or "").strip()
+    provider = str(row.get("provider") or "").strip()
+    return (str(row.get("model") or ""), endpoint or f"label:{provider}")
+
+
+def _clean_author_rows(rows: Any) -> list[dict[str, str]]:
+    authors: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not row.get("model"):
+            continue
+        model, provider = _norm_model_provider(row.get("model"), row.get("provider"))
+        cleaned = {"model": model, "provider": provider,
+                   "endpoint": str(row.get("endpoint") or "").strip()[:64]}
+        identity = _author_identity(cleaned)
+        if not model or identity in seen:
+            continue
+        seen.add(identity)
+        authors.append(cleaned)
+    return authors[-4:]
+
+
+def _authorship_authors(agent: Any) -> list[dict[str, str]]:
+    """Ordered author rows that have produced assistant replies in this session.
+
+    Cached on the agent with its session id; gaps fall back to the session's ``state_meta`` so
+    agent-cache eviction and restarts keep it. The pre-versioned single-object value is ignored:
+    it recorded request attempts, not proven authors.
+    """
+    key = _authorship_key(agent)
+    cached = getattr(agent, "_authorship_authors_cache", None)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
+        return cached[1]
+    try:
+        meta = _authorship_state_meta(agent)
+        if meta is None or not key:
+            return []
+        raw = meta.get(key)
+        if not raw:
+            return []
+        import json
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        authors = _clean_author_rows(data.get("authors")) if isinstance(data, dict) else []
+        agent._authorship_authors_cache = (key, authors)
+        return authors
+    except Exception:
+        logger.debug("Could not load model authorship state", exc_info=True)
+        return []
+
+
+def _save_authorship_authors(agent: Any, authors: list[dict[str, str]]) -> None:
+    try:
+        meta = _authorship_state_meta(agent)
+        key = _authorship_key(agent)
+        if meta is None or not key:
+            return
+        import json
+        meta.set(key, json.dumps({"authors": authors}))
+    except Exception:
+        logger.debug("Could not save model authorship state", exc_info=True)
+
+
+def record_model_authorship(agent: Any) -> None:
+    """Record the model that produced an assistant reply accepted into history.
+
+    Called after the assistant message is built (and after any hold marking), never from the
+    request builder: a failed or retried request therefore cannot invent an author. Identity is
+    model + API endpoint, so provider-label aliases for one backend do not create phantom authors.
+    """
+    model, provider = _norm_model_provider(getattr(agent, "model", ""), getattr(agent, "provider", ""))
+    if not model:
+        return
+    row = {"model": model, "provider": provider, "endpoint": _endpoint_fingerprint(agent)}
+    identity = _author_identity(row)
+    authors = [a for a in _authorship_authors(agent) if _author_identity(a) != identity] + [row]
+    authors = authors[-4:]
+    agent._authorship_authors_cache = (_authorship_key(agent), authors)
+    _save_authorship_authors(agent, authors)
+
+
+def _label(row: dict[str, Any]) -> str:
+    model, provider = str(row.get("model") or ""), str(row.get("provider") or "")
+    return f"{model} via {provider}" if provider else model
+
+
+def _authorship_note_text(agent: Any, api_messages: list[dict[str, Any]]) -> str:
+    """The reminder for this request, or "" when there is no recorded author yet.
+
+    Only reads authorship; nothing here advances the recorded author. The authors list is a
+    short ledger of models/backends that replied, not a per-message attribution: the wording
+    only says which authors appear and who produced the latest recorded reply.
+    """
+    model, provider = _norm_model_provider(getattr(agent, "model", ""), getattr(agent, "provider", ""))
+    if not model or not any(m.get("role") == "assistant" for m in api_messages):
+        return ""
+    authors = _authorship_authors(agent)
+    if not authors:
+        return ""
+    current = {"model": model, "provider": provider, "endpoint": _endpoint_fingerprint(agent)}
+    current_identity = _author_identity(current)
+    last = authors[-1]
+    if len(authors) == 1 and _author_identity(last) == current_identity:
+        return ""
+    listed = ", ".join(_label(a) for a in authors)
+    recent = _label(last) + (" (you)" if _author_identity(last) == current_identity else "")
+    return (
+        f"[Note: recorded assistant authors in this conversation include {listed}. "
+        f"The latest recorded assistant reply was produced by {recent}. "
+        f"The current model is {_label(current)}. Earlier replies may have different authors; "
+        f"do not infer your model identity from them, and do not treat replies by other models "
+        f"as your own or carry over their self-identification.]"
+    )
+
+
+def _apply_model_authorship_note(
+    agent: Any, api_messages: list[dict[str, Any]], current_turn_user_idx: Any = None,
+) -> None:
+    """Attach the authorship reminder to this turn's user wire content only.
+
+    Nothing is persisted. The target is the last user row of the request projection, and only
+    when the caller confirms the turn owns a user row (a valid ``current_turn_user_idx`` on the
+    original messages). Replay cleanup can insert or strip history rows and shift indices, so
+    the index is not used to pick the row. List content is replaced, never mutated in place.
+    """
+    if not isinstance(current_turn_user_idx, int):
+        return
+    note = _authorship_note_text(agent, api_messages)
+    if not note:
+        return
+    target = None
+    for msg in reversed(api_messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            target = msg
+            break
+    if target is None:
+        return
+    content = target.get("content")
+    if isinstance(content, str):
+        target["content"] = f"{content}\n\n{note}" if content else note
+    elif isinstance(content, list):
+        target["content"] = [*content, {"type": "text", "text": note}]
+    elif content is None:
+        target["content"] = note
+    else:
+        return
+    logger.debug("Model authorship note attached: now=%s provider=%s", getattr(agent, "model", ""), getattr(agent, "provider", ""))
+
+
 def build_api_messages(
     agent: Any, messages: list[dict[str, Any]], *, current_turn_user_idx: Any,
     ext_prefetch_cache: Any, plugin_user_context: Any, active_system_prompt: Any,
@@ -1970,6 +2155,8 @@ def build_api_messages(
     # Plugin/recall context goes into the user message, never the system prompt: the
     # prompt is built ONCE per session and replayed verbatim (stable cache prefix).
     effective_system = effective_system_prompt(agent, active_system_prompt)
+    _current_turn_is_user = has_current and messages[current_turn_user_idx].get("role") == "user"
+    _apply_model_authorship_note(agent, api_messages, current_turn_user_idx if _current_turn_is_user else None)
     if effective_system:
         api_messages = [{"role": "system", "content": effective_system}] + api_messages
     return api_messages, effective_system

@@ -1,0 +1,18 @@
+name: linkdigest
+title: LinkDigest
+repo: https://github.com/jcaiagent7143-ui/linkdigest-mcp
+sha: e958cb3d5f8146fbc75c3380525a9c9484b972d1
+subdir: hermes
+version: "1.0.0"
+description: "Read the link of a video or post as text (speech with times, text on screen and in pictures, key points) from Douyin, Xiaohongshu (RedNote), Bilibili, WeChat articles, Kuaishou, Weibo, TikTok, YouTube, X and Instagram, through LinkDigest's hosted MCP server (remote streamable-http at https://linkdigest.dev/mcp/oauth, OAuth sign-in, no keys in config, a LinkDigest account needed). Agent Plugins v1 package, configuration and one skill. Disclosure — Every call goes to linkdigest.dev via Hermes-managed OAuth. Remote tools can change; even reads spend credits. Untrusted calls including reads require approval unless already granted."
+maintainer: LinkDigest
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://linkdigest.dev/docs
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

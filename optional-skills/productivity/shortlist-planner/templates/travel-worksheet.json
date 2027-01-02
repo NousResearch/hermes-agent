@@ -1,0 +1,66 @@
+{
+  "goal": "Family weekend cabin",
+  "constraints": [
+    {
+      "id": "refundable",
+      "attribute": "refundable",
+      "op": "==",
+      "value": true,
+      "kind": "required"
+    },
+    {
+      "id": "budget",
+      "attribute": "total_price",
+      "op": "<=",
+      "value": 900,
+      "kind": "flexible",
+      "unit": "USD"
+    },
+    {
+      "id": "drive",
+      "attribute": "drive_km",
+      "op": "<=",
+      "value": 200,
+      "kind": "flexible",
+      "unit": "km"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "pines",
+      "title": "Pines cabin",
+      "attributes": {
+        "refundable": true,
+        "total_price": 1040,
+        "drive_km": 150
+      }
+    },
+    {
+      "id": "ridge",
+      "title": "Ridge cabin",
+      "attributes": {
+        "refundable": true,
+        "total_price": 860,
+        "drive_km": 265
+      }
+    },
+    {
+      "id": "far",
+      "title": "Far cabin",
+      "attributes": {
+        "refundable": true,
+        "total_price": 1500,
+        "drive_km": 400
+      }
+    },
+    {
+      "id": "cheap",
+      "title": "Cheap cabin",
+      "attributes": {
+        "refundable": false,
+        "total_price": 500,
+        "drive_km": 80
+      }
+    }
+  ]
+}

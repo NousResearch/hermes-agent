@@ -1,0 +1,99 @@
+{
+  "goal": "Used e-bike for commuting",
+  "origin": {
+    "label": "Home (approximate)",
+    "lat": 37.7749,
+    "lon": -122.4194
+  },
+  "constraints": [
+    {
+      "id": "radius",
+      "attribute": "distance_km",
+      "op": "<=",
+      "value": 25,
+      "kind": "required"
+    },
+    {
+      "id": "budget",
+      "attribute": "price",
+      "op": "<=",
+      "value": 1200,
+      "kind": "required",
+      "unit": "USD"
+    },
+    {
+      "id": "battery",
+      "attribute": "battery_health",
+      "op": "in",
+      "value": [
+        "good",
+        "excellent"
+      ],
+      "kind": "required"
+    }
+  ],
+  "preferences": [
+    {
+      "attribute": "frame_size",
+      "op": "==",
+      "value": "M",
+      "weight": 2
+    }
+  ],
+  "candidates": [
+    {
+      "id": "a",
+      "title": "Commuter e-bike, size M",
+      "seller": "pat",
+      "price": 950,
+      "lat": 37.8,
+      "lon": -122.27,
+      "posted_at": "2026-12-01",
+      "attributes": {
+        "frame_size": "M"
+      },
+      "url": "https://example.com/listing/a"
+    },
+    {
+      "id": "b",
+      "title": "Commuter E-Bike size M!",
+      "seller": "Pat",
+      "price": 900,
+      "lat": 37.8,
+      "lon": -122.27,
+      "posted_at": "2026-12-09",
+      "attributes": {
+        "frame_size": "M"
+      },
+      "url": "https://example.com/listing/b"
+    },
+    {
+      "id": "c",
+      "title": "Cargo e-bike",
+      "seller": "lee",
+      "price": 800,
+      "lat": 38.58,
+      "lon": -121.49,
+      "attributes": {
+        "battery_health": "good"
+      },
+      "url": "https://example.com/listing/c"
+    },
+    {
+      "id": "d",
+      "title": "Folding e-bike",
+      "seller": "sam",
+      "price": 1100,
+      "lat": 37.76,
+      "lon": -122.45,
+      "attributes": {
+        "battery_health": "excellent",
+        "frame_size": "S"
+      },
+      "evidence": {
+        "battery_health": "photo of the charger's cycle-count readout"
+      },
+      "url": "https://example.com/listing/d"
+    }
+  ]
+}

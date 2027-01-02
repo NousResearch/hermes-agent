@@ -41,7 +41,7 @@ Monitor a concrete purchasable item and alert on a normalized all-in price or av
 - "Track ticket/listing availability."
 - A cron tick fires for an existing price watch (steps 4-6).
 
-Don't use for: one-off "what does this cost right now" lookups (use `web_search`/`web_extract` directly).
+Don't use for: one-off "what does this cost right now" lookups (use `web_search`/`web_extract` directly), or choosing among many listings before there is one exact item to watch (the optional `shortlist-planner` skill checks candidates against hard constraints, with reasons for each exclusion).
 
 ## Procedure — Setup (foreground, once)
 

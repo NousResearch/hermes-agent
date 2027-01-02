@@ -107,9 +107,9 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of rows it reserved in
-    this session. A copied uid alone is never proof, so a fresh identical message
-    always inserts. A dict rebuilt
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids, retries of rows it reserved in this
+    session, and rows with a uid that its turn did not produce. The mark is per row: this turn's own message
+    always inserts, even beside a restored one with the same uid. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on
     EVERY projection — but neither the persistence marker (underscore-prefixed, stripped before the
@@ -240,6 +240,7 @@ def resolve_and_repair_transcript_batch(
         if target_row is None:
             if (
                 isinstance(msg, dict)
+                and msg.get(RESTORED_FROM_STORE) is True
                 and (stored := durable_uids.get(message_uid_or_none(msg) or ""))
                 and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
                 and _same_as_stored(

@@ -1399,13 +1399,11 @@ def run_proactive_prune(
 
 def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
     """Turn-start prune, only on an already-expired provider cache (the rewrite then costs no cache break).
-
     Runs on the history BEFORE this turn's user row and only while that row (and everything after it) is
     still unwritten: the commit then cannot touch it, so the turn-start persist and ``api_content`` stamp
     handle it exactly as on an unpruned turn. A row the TUI/Desktop already wrote at submit is skipped: the
     commit would clone it under a new id while the live dict keeps the old ``_row_id``. The prune replaces
-    bodies in place and never drops rows, so ``current_turn_user_idx`` stays valid.
-    """
+    bodies in place and never drops rows, so ``current_turn_user_idx`` stays valid."""
     from agent.prompt_cache_clock import prompt_cache_is_cold
 
     idx = out.current_turn_user_idx
@@ -1417,8 +1415,10 @@ def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
             or not prompt_cache_is_cold(agent)):
         return
     from agent import turn_context as _tc
+    from agent.session_persistence import stamp_stored_history
 
     prefix = out.messages[:idx]
+    stamp_stored_history(agent, prefix)  # the prune copies rows; the flush runs after it
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
     pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
     if pruned is not prefix and len(pruned) == len(prefix):

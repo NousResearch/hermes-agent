@@ -472,12 +472,14 @@ function pluginCardMeta(message: ChatMessage): { pluginCard?: ChatMessage['plugi
   return message.pluginCard ? { pluginCard: message.pluginCard } : {}
 }
 
-// The safety-refused notice rides metadata.custom on the system row, like
+// The safety-refused notice and the prompt's attachments ride metadata.custom on the system row, like
 // asyncResult — extracted so toRuntimeMessage keeps its complexity in budget.
 function contentRefusedMeta(
   message: ChatMessage
-): { contentRefused: NonNullable<ChatMessage['contentRefused']> } | Record<string, never> {
-  return message.contentRefused ? { contentRefused: message.contentRefused } : {}
+): { attachmentRefs: string[]; contentRefused: NonNullable<ChatMessage['contentRefused']> } | Record<string, never> {
+  return message.contentRefused
+    ? { attachmentRefs: message.attachmentRefs ?? [], contentRefused: message.contentRefused }
+    : {}
 }
 
 // The failure notice's original-prompt payload rides metadata.custom on the

@@ -7,8 +7,9 @@ import { requestComposerInsert } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
+import { DirectiveContent } from '@/components/assistant-ui/directive-content'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
-import { messageContentText } from '@/components/assistant-ui/thread/content'
+import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
@@ -134,7 +135,11 @@ function useReadOnlyTranscript(): boolean {
  *  the blue user bubble, never a reply. Edit puts the text back in the composer instead of opening an
  *  editor here: the refused turn is not in the model's history, so there is nothing to rewind, and the
  *  text goes out again as one new message. */
-const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, userText }) => {
+const ContentRefusedNote: FC<{ attachmentRefs: readonly string[]; notice: string; userText: string }> = ({
+  attachmentRefs,
+  notice,
+  userText
+}) => {
   const copy = useI18n().t.assistant.thread
   const { target } = useComposerScope()
   const readOnly = useReadOnlyTranscript()
@@ -149,6 +154,11 @@ const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, 
         {userText && (
           <div data-selectable-text="true">
             <UserMessageText className="wrap-anywhere text-(--ui-text-tertiary)" text={userText} />
+          </div>
+        )}
+        {attachmentRefs.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            <DirectiveContent text={attachmentRefs.join(' ')} />
           </div>
         )}
         <span className="flex items-center gap-1.5 text-[0.6875rem] leading-5 text-muted-foreground/70">
@@ -351,12 +361,17 @@ const SystemMessageBody: FC = () => {
   const slashSegments = useAuiState(s => s.message.metadata.custom?.slashSegments) as ReplySegment[] | undefined
 
   const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
+  const attachmentRefs = useAuiState(s => messageAttachmentRefs(s.message.metadata.custom?.attachmentRefs))
 
   // A safety-refused turn, kept for display only: the user's own message, greyed,
   // with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
     return (
-      <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+      <ContentRefusedNote
+        attachmentRefs={attachmentRefs}
+        notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice}
+        userText={text}
+      />
     )
   }
 

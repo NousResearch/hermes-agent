@@ -84,6 +84,18 @@ def test_late_holder_refusal_preserves_login_service(world, monkeypatch):
     assert "disable" not in state["calls"] and "start" in state["calls"]
 
 
+def test_late_holder_refusal_restarts_a_gateway_without_a_service(world, monkeypatch):
+    store, home, unit, _proc, state = world
+    unit.unlink()
+    monkeypatch.setattr(local_agent, "_holders", lambda _store, gateways: [] if gateways else ["worker"])
+    monkeypatch.setattr(local_agent, "_SETTLE_S", 0.1)
+    monkeypatch.setattr(local_agent, "_ensure", lambda gateway, _root: state["calls"].append("ensure"))
+    with pytest.raises(local_agent.Refused) as refused:
+        local_agent.retire(store, home)
+    assert refused.value.status == "in-use"
+    assert state["calls"] == ["pause", "ensure"]
+
+
 def test_another_installs_gateway_is_left_alone(world):
     store, home, unit, proc, state = world
     unit.unlink()

@@ -14,6 +14,7 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional
@@ -580,23 +581,43 @@ class MemoryManager:
         if not clean_user_content or not self._owner_allows("sync_turn"):
             return
         queued_at = time.monotonic()
+        # A later caller turn and other providers must not relabel this delivery.
+        queued_author = deepcopy(turn_author)
         scrubbed = self._submit_redaction(partial(
-            _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages),
+            _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages), user_content,
             secrets=_registered_secrets(), memo=self._scrub_memo))
+        snapshot_providers = [p for p in providers
+                              if getattr(p, "sync_turn_snapshot_version", 0) == 1]
+        snapshot = None
+        if snapshot_providers:
+            from agent.memory_sync_snapshot import snapshot_completed_turn
+            snapshot = snapshot_completed_turn(
+                messages, session_id=session_id, user_content=user_content,
+                assistant_content=assistant_content)
 
         def _deliver() -> None:
             try:
-                user, assistant, redacted_messages = scrubbed.result()
+                user, assistant, redacted_messages, snapshot_user = scrubbed.result()
             except Exception as e:  # fails closed: an unscrubbed turn never reaches a provider
                 logger.warning("Memory sync skipped, the turn could not be scrubbed: %s", e, exc_info=True)
                 return
-            optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
+            redacted_snapshot = None
+            if snapshot is not None:
+                redacted_snapshot = snapshot_completed_turn(
+                    redacted_messages, session_id=session_id, user_content=snapshot_user,
+                    assistant_content=assistant)
+            optional_kwargs = {"messages": redacted_messages, "turn_author": queued_author}
 
             def _sync(provider: MemoryProvider) -> None:
                 kwargs: dict[str, Any] = {"session_id": session_id}
                 for keyword, value in optional_kwargs.items():
-                    if value is not None and self._provider_sync_accepts(provider, keyword):
-                        kwargs[keyword] = value
+                    if value is None or not self._provider_sync_accepts(provider, keyword):
+                        continue
+                    if keyword == "messages" and provider in snapshot_providers:
+                        kwargs[keyword] = redacted_snapshot
+                    else:
+                        # Each provider owns its copy; mutations cannot change other deliveries.
+                        kwargs[keyword] = deepcopy(value) if keyword == "turn_author" else value
                 self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
 
             self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)

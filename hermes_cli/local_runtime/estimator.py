@@ -48,8 +48,10 @@ _RECURRENT_STATE_PER_LAYER = 4 << 20
 # host buffers, target and MTP head contexts alike (39.5 + 6.1 B; 5.9 GiB per context at 256K and
 # -ub 512, ~23 GiB at -ub 2048). The buffers follow the model's graph and the engine build (b12969
 # reserved a third of this for Qwen4-35B-A3B), so this is the price of a model nobody measured; a
-# catalog entry carries its own (ModelProfile.measured_window_compute).
-_WINDOW_COMPUTE_BYTES = {"qwen4exp": 46}
+# catalog entry carries its own (ModelProfile.measured_window_compute). inkling2_loop: b12969 on
+# Metal reserved 20.5 B at -ub 512 and 14.1 B at -ub 2048 for a Q8_0 build outside the catalog, all
+# of it in host buffers, which unified memory pays for as well.
+_WINDOW_COMPUTE_BYTES = {"qwen4exp": 46, "inkling2_loop": 21}
 
 
 class LayerKind(Enum):

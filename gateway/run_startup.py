@@ -1683,11 +1683,13 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
 
     async def start(self) -> bool:
         """Start the gateway and all configured platform adapters."""
+        started = False
         try:
-            return await self._start_impl()
+            started = bool(await self._start_impl())
+            return started
         finally:
-            # Every startup path (early aborts included) ends here: bound startup on the latest
-            # diagnostic snapshot once, instead of flushing at each return.
+            if not started or not getattr(self, "_running", False):
+                self._stop_loop_liveness_guards()
             await self._start_flush_runtime_status()
 
     async def _start_impl(self) -> bool:

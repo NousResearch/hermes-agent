@@ -28,9 +28,10 @@ async def test_the_admitted_turns_user_row_names_its_submission_id(tmp_path, mon
         return 'ok'
     authority = await _authority(tmp_path, monkeypatch, answer)
     connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    alice = {'id': 'alice', 'name': 'Alice', 'is_bot': False}
     try:
         await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
-        for rid, extra in (('send-1', {}), ('send-2', {'title_preview': 'Notes'})):
+        for rid, extra in (('send-1', {}), ('send-2', {'title_preview': 'Notes'}), ('send-3', {'turn_author': alice})):
             reply = await connection.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {
                 'session_id': 's', 'submission_id': rid, 'text': rid, **extra}})
             assert reply.get('result', {}).get('status') == 'queued', reply
@@ -41,6 +42,7 @@ async def test_the_admitted_turns_user_row_names_its_submission_id(tmp_path, mon
     assert seen == [
         ('send-1', {'submission_id': 'send-1'}, {}),
         ('send-2', {'title_preview': 'Notes', 'submission_id': 'send-2'}, {}),
+        ('send-3', {'submission_id': 'send-3', 'turn_author': alice}, {}),
     ]
 
 

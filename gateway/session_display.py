@@ -70,13 +70,16 @@ def display_turn_scope(admission_id, committed):
 
 
 @contextmanager
-def submission_turn_scope(admission_id, submission_id, submission_ids=None):
+def submission_turn_scope(admission_id, submission_id, submission_ids=None, turn_author=None):
     """Bind the client's ``submission_id`` (the admission's ``request_id``) to the admission's own event.
 
     The user row this turn persists carries it, so a client whose window closed before the submit ack
-    came back can read the stored transcript and tell a send that landed from one that never did."""
+    came back can read the stored transcript and tell a send that landed from one that never did.
+    ``turn_author`` rides along as the client's own label for who wrote it; it grants nothing."""
     metadata = ({'submission_id': submission_ids[0], 'submission_ids': submission_ids}
                 if submission_ids else {'submission_id': submission_id})
+    if turn_author:
+        metadata['turn_author'] = dict(turn_author)
     token = _submission_turn.set((admission_id, metadata) if submission_id else None)
     try:
         yield
@@ -85,7 +88,8 @@ def submission_turn_scope(admission_id, submission_id, submission_ids=None):
 
 
 def admission_submission(event):
-    """``{'submission_id': ...}`` for the admission ``event`` executes, ``{}`` for any other event."""
+    """``{'submission_id': ...}``, plus any ``turn_author``, for the admission ``event`` executes; ``{}`` for
+    any other event."""
     bound = _submission_turn.get()
     if bound is None or event is None:
         return {}

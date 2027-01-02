@@ -176,6 +176,16 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   }
 }
 
+// An unsettled window has no active connection yet; only the profile can differ then.
+function isActiveProfileOwner(capturedRoute: AgentProfileRoute | null, profile: string): boolean {
+  const activeConnectionId = activeGatewayConnectionId()
+
+  return (
+    normalizeProfileKey(profile) === normalizeProfileKey($activeGatewayProfile.get()) &&
+    (!capturedRoute || activeConnectionId === null || capturedRoute.connectionId === activeConnectionId)
+  )
+}
+
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
 // ensuring the gateway is on that profile first. Shared by the primary send path
 // and the "open in split" tile path; `cwd` is the one thing that differs (the
@@ -226,6 +236,12 @@ export async function desktopSessionCreateParams(
     requestedProfile ||
     $newChatProfile.get() ||
     ambientNewChatProfile()
+
+  // Persistent is chosen for the profile on screen. A chat created on another
+  // profile uses that profile's own effort instead of inheriting this one.
+  if (selection.effort.toLowerCase() === 'persistent' && !isActiveProfileOwner(capturedRoute, profile)) {
+    selection.effort = ''
+  }
 
   if (capturedRoute) {
     await ensureGatewayAgent(capturedRoute.connectionId, profile)

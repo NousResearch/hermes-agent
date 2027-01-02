@@ -164,7 +164,18 @@ def _build_mcp_http_client(
             "request": [_clear_prior_rpc_status],
             "response": [_make_http_rejection_recorder(rejection_sink)],
         }
-    return build_client(**kwargs)
+    client = build_client(**kwargs)
+    if oauth_auth is not None:
+        from tools.mcp.auth.coordinator import HermesMCPOAuthProvider  # health: allow PLC0415 -- optional MCP SDK
+
+        if isinstance(oauth_auth, HermesMCPOAuthProvider):
+            # The provider is shared; the HTTP client (proxy, TLS, body cap) belongs to this connection.
+            class ConnectionAuth(httpx_mod.Auth):
+                def async_auth_flow(self, request):
+                    return oauth_auth.async_auth_flow(request, refresh_client=client)
+
+            client.auth = ConnectionAuth()
+    return client
 
 
 def _pgroup_alive(pgid: Optional[int]) -> bool:

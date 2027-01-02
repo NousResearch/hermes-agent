@@ -689,8 +689,8 @@ usual.
 A monitor job (`monitor_script` / `monitor_url`) that fails this way keeps the
 change it detected and hands it to its next run, even when the source no longer
 shows a difference by then. That also holds when the job's own schedule comes
-before the re-run, and after a failed run-now. After three failed runs in a row
-(two for a locked session store) the change is dropped and the failure alerts.
+before the re-run, and after a failed run-now. After three failed re-runs (two
+for a locked session store) the change is dropped and the failure alerts.
 
 A one-time job gets the same 5, 15 and 30 minute re-runs when the provider was
 down, but only if it may run late (`--catch-up on`), and only for that cause.

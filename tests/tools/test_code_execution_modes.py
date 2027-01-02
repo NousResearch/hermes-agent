@@ -136,6 +136,34 @@ def test_current_interpreter_needs_no_probe():
         assert ce._uses_hermes_python_environment(sys.executable)
 
 
+def test_real_sibling_venv_stays_external(tmp_path):
+    import venv
+
+    from hermes_cli._startup_fast import project_root_str
+
+    sibling = tmp_path / "project-env"
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(sibling)
+    python = sibling / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    assert not ce._uses_hermes_python_environment(str(python))
+    assert ce._python_environment_prefix(str(python)) == os.path.realpath(sibling)
+    env = ce._build_child_env(rpc_endpoint="test", rpc_token="test", tmpdir=str(tmp_path),
+                              child_python=str(python))
+    assert project_root_str() not in env["PYTHONPATH"].split(os.pathsep)
+    assert str(tmp_path) in env["PYTHONPATH"].split(os.pathsep)
+
+
+def test_real_alias_of_hermes_venv_needs_no_probe(tmp_path):
+    alias = tmp_path / "hermes-alias"
+    try:
+        alias.symlink_to(Path(sys.prefix), target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks are unavailable: {exc}")
+    python = alias / Path(sys.executable).relative_to(sys.prefix)
+    assert python.is_file()
+    with patch.object(ce, "_python_environment_prefix", side_effect=AssertionError("unexpected probe")):
+        assert ce._uses_hermes_python_environment(str(python))
+
+
 def test_project_without_active_venv_falls_back(child_env):
     assert ce._resolve_child_python("project") == sys.executable
 

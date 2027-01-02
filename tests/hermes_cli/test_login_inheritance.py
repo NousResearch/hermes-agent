@@ -143,6 +143,66 @@ def test_auth_logout_removes_the_shared_nous_login_only_for_a_profile_that_share
     assert (shared.read_bytes() if shared.exists() else None) == (before if setting else None)
 
 
+def _disconnect_in_app() -> str | None:
+    """Providers & Keys > Disconnect (Desktop, Webapp); the error it shows, None when it reports success."""
+    from fastapi.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_TOKEN, app
+
+    resp = TestClient(app).delete("/api/providers/oauth/nous", headers={"X-Hermes-Session-Token": _SESSION_TOKEN})
+    return None if resp.status_code == 200 else resp.json()["detail"]
+
+
+def _disconnect_in_model_picker() -> str | None:
+    from tui_gateway import server
+
+    resp = server._methods["model.disconnect"](1, {"slug": "nous"})
+    return resp["error"]["message"] if "error" in resp else None
+
+
+@pytest.mark.parametrize("disconnect", [_disconnect_in_app, _disconnect_in_model_picker])
+@pytest.mark.parametrize("setting", ["", OPT_OUT], ids=["inherits", "opted-out"])
+def test_disconnect_removes_the_shared_nous_login_as_auth_logout_does(root, work, setting, disconnect):
+    """Left in place, connecting an app signs the profile in from it again."""
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+    shared = root.parent / "shared" / "nous_auth.json"
+    before = shared.read_bytes()
+    (work / "config.yaml").write_text(setting, encoding="utf-8")
+    _write_store(work, providers={"nous": _nous("ref-own", sid="own-grant", sub="work-account")})
+
+    assert disconnect() is None
+
+    assert "nous" not in _store(work)["providers"]
+    assert (shared.read_bytes() if shared.exists() else None) == (before if setting else None)
+
+
+@pytest.mark.parametrize("disconnect", [_disconnect_in_app, _disconnect_in_model_picker])
+def test_disconnect_names_a_shared_nous_login_it_could_not_remove(root, work, monkeypatch, disconnect):
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+    _write_store(work, providers={"nous": _nous("ref-own", sid="own-grant", sub="work-account")})
+
+    def _locked_by_another_process(*_args, **_kwargs):
+        raise TimeoutError("lock busy")
+
+    monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+
+    assert str(root.parent / "shared" / "nous_auth.json") in (disconnect() or "")
+    assert "nous" not in _store(work)["providers"]  # this profile is signed out all the same
+
+
+@pytest.mark.parametrize("disconnect", [_disconnect_in_app, _disconnect_in_model_picker])
+def test_disconnecting_a_free_tier_guest_keeps_the_shared_nous_login(root, work, disconnect):
+    """A guest is not a sign-in: ``hermes auth logout nous`` leaves the shared store alone for one too."""
+    from hermes_cli.anon_auth import WELCOME_CLAIM_FLAG
+
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+    guest = {**_nous("", sid="guest"), "auth_method": "anonymous", "anon_token": "anon_work", WELCOME_CLAIM_FLAG: True}
+    _write_store(work, providers={"nous": guest})
+
+    assert disconnect() is None
+
+    assert _shared_file(root)["refresh_token"] == "ref-nous"
+
+
 def test_an_imported_nous_grant_keeps_rotating_with_the_shared_copy(root, work):
     """Both hold one single-use refresh token: rotating it apart would sign the default profile out."""
     auth_nous._write_shared_nous_state(_nous("ref-1", sid="root-grant", issued=-100), renewal=False)

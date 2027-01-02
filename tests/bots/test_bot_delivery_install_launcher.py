@@ -1,5 +1,6 @@
 """Bot deliveries must not pin the caller's obsolete dependency generation."""
 from pathlib import Path
+import shlex
 import sys
 
 import pytest
@@ -49,6 +50,73 @@ def test_windows_delivery_does_not_select_batch_shims(launchers):
     published, sibling = launchers
     published.with_suffix(".cmd").touch()
     assert _delivery_argv("default", "body.txt")[0] == str(sibling)
+
+
+@pytest.fixture
+def packaged_python(tmp_path, monkeypatch):
+    from tests.pm.test_user_facing import _seed_sealed_and_writable_python
+
+    package, _, target, shipped, writable, name, _ = _seed_sealed_and_writable_python(
+        tmp_path, monkeypatch, shipped_bytes=b"python", writable_bytes=b"python",
+    )
+    (shipped.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("pm.user_facing.in_package", lambda: True)
+    return package.binary(shipped / name, target), package.binary(writable / name, target)
+
+
+@pytest.mark.platforms("windows")
+def test_dm_runners_use_the_writable_copy_of_packaged_python(tmp_path, monkeypatch, packaged_python):
+    """Git Bash cannot start the WindowsApps interpreter that admitted the message."""
+    from types import SimpleNamespace
+
+    from bots import dm_coordination, dm_delivery
+
+    # The same install can also run under an interpreter outside the sealed store.
+    external = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    assert shlex.split(external)[0] == Path(sys.executable).as_posix()
+
+    original, writable = packaged_python
+    monkeypatch.setattr(sys, "executable", str(original))
+
+    direct = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    waiter = bot_relay.waiter_command(tmp_path, {"id": "a" * 32})
+    commands = []
+    monkeypatch.setattr(dm_delivery, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(dm_delivery, "_spawn_delivery", lambda command, *a, **kw: commands.append(command) or "{}")
+    entry = {"command": waiter, "label": "alice", "delivery_id": "a" * 32}
+    dm_coordination._start_combined([entry], SimpleNamespace(task_id=None, agent=None))
+
+    assert [shlex.split(cmd)[0] for cmd in (direct, waiter, *commands)] == [writable.as_posix()] * 3
+
+
+@pytest.mark.platforms("windows")
+def test_dm_runners_keep_packaged_python_when_copying_is_disabled(tmp_path, monkeypatch, packaged_python):
+    from bots import dm_delivery
+
+    original, _ = packaged_python
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(sys, "executable", str(original))
+    monkeypatch.setattr("pm.paths.writable_store_root", lambda: empty)
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: False)
+
+    command = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    assert shlex.split(command)[0] == original.as_posix()
+
+
+@pytest.mark.platforms("windows")
+def test_dm_runners_require_the_matching_executable_in_the_copy(monkeypatch, packaged_python):
+    from bots import dm_delivery
+    from pm import user_facing
+
+    original, writable = packaged_python
+    pythonw = original.with_name("pythonw.exe")
+    pythonw.touch()
+    monkeypatch.setattr(sys, "executable", str(pythonw))
+    assert user_facing.copies([str(original.parent)]) == [str(writable.parent)]
+
+    command = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    assert shlex.split(command)[0] == pythonw.as_posix()
 
 
 def test_path_then_bare_fallback_remain_available(launchers, monkeypatch):

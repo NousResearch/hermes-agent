@@ -20,7 +20,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import shutil
 import sys
 import time
@@ -638,14 +637,9 @@ def waiter_command(root: Path | str, envelope: dict) -> str:
     reply_path = str(relay_root(root) / REPLIES_DIR / f"{envelope['id']}.json")
     label = f"@{envelope.get('target_handle', '')} on {envelope.get('target_connection', '')}"
     # health: allow PLC0415 -- the DM lane is this function's only caller and is loaded by then
-    from bots.dm_delivery import runner_script
+    from bots.dm_delivery import runner_command
 
-    argv = [sys.executable or "python3", runner_script(), "--wait-reply", reply_path, label, str(REPLY_WAIT_SECONDS)]
-    if sys.platform == "win32":
-        # Same rewrite as the delivery runner: the tracked local backend uses Git Bash on native
-        # Windows, where forward-slash drive paths run and backslash paths parse as command names.
-        argv = [part.replace("\\", "/") for part in argv]
-    return shlex.join(argv)
+    return runner_command("--wait-reply", reply_path, label, str(REPLY_WAIT_SECONDS))
 
 
 def _hermes_cli() -> str:

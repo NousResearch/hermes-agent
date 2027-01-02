@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -37,6 +40,7 @@ from tools.results import (
 )
 from approval.threat_patterns import scan_for_threats
 from session_rules.turns import _is_multimodal_tool_result, _is_text_part, _multimodal_text_summary
+from utils.text import strip_unicode_tags_deep
 
 logger = logging.getLogger(__name__)
 
@@ -637,6 +641,165 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
+_INGEST_MCP_MIN_ROWS = 4
+_INGEST_MIN_CHARS = 256
+_BIDI_CONTROL_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def _exact_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value) or Decimal(token) != Decimal(repr(value)):
+        raise ValueError(f"{token} does not survive a float round trip")
+    return value
+
+
+def _exact_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate object key")
+    return obj
+
+
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"{token} is not JSON")
+
+
+# Refuses every document that parsing and re-serializing would change.
+_EXACT_JSON = json.JSONDecoder(object_pairs_hook=_exact_object, parse_float=_exact_float, parse_constant=_reject_constant)
+
+
+def _split_leading_json(text: str) -> tuple[Any, str]:
+    """The JSON value *text* opens with and the text after it (subdirectory hints, an elision notice, ``MEDIA:``
+    lines), or ``(None, text)`` when there is none that re-serializes without loss."""
+    try:
+        value, end = _EXACT_JSON.raw_decode(stripped := text.lstrip())
+    except (ValueError, ArithmeticError, RecursionError):
+        return None, text
+    return value, stripped[end:]
+
+
+def _has_secret_column_name(keys: list[Any]) -> bool:
+    """True when any column name matches a redaction key literal, so key+value stay adjacent for redactors."""
+    from agent.redaction.gates import COOKIE_LITERALS, FIELD_KEY_LITERALS, fold as fold_redaction_key
+
+    literals = FIELD_KEY_LITERALS + COOKIE_LITERALS
+    for key in keys:
+        folded_key = fold_redaction_key(str(key))
+        if any(lit in folded_key for lit in literals):
+            return True
+    return False
+
+
+def _introduces_bidi_controls(before: str, after: str) -> bool:
+    """True when *after* contains a higher count of any bidi control character than *before*."""
+    return bool(Counter(_BIDI_CONTROL_RE.findall(after)) - Counter(_BIDI_CONTROL_RE.findall(before)))
+
+
+def _strip_tags_without_key_collision(value: Any) -> tuple[Any, bool]:
+    """Strip invisible Unicode tag characters deeply, returning ``(cleaned, ok)`` where ``ok`` is False
+    if stripping tags collapsed two distinct dict keys into the same key."""
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for k, v in value.items():
+            ck = strip_unicode_tags_deep(k) if isinstance(k, str) else k
+            if ck in out:
+                return value, False
+            cv, ok = _strip_tags_without_key_collision(v)
+            if not ok:
+                return value, False
+            out[ck] = cv
+        return out, True
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            ci, ok = _strip_tags_without_key_collision(item)
+            if not ok:
+                return value, False
+            items.append(ci)
+        return items, True
+    if isinstance(value, str):
+        return strip_unicode_tags_deep(value), True
+    return value, True
+
+
+def _columnarize_homogeneous_rows(rows: list) -> Optional[dict[str, Any]]:
+    """Factor the repeated keys out of >=4 objects that all have the same keys (so a missing key never reads as null)."""
+    if len(rows) < _INGEST_MCP_MIN_ROWS or not all(isinstance(row, dict) for row in rows):
+        return None
+    keys = list(rows[0])
+    if not keys or any(row.keys() != rows[0].keys() for row in rows) or _has_secret_column_name(keys):
+        return None
+    name_keys = [k for k in keys if str(k).lower() == "name"]
+    if name_keys and any(str(k).lower() == "value" for k in keys):
+        from agent.redaction.gates import fold as fold_redaction_key
+
+        if any(
+            isinstance(row[nk], str) and "authorization" in fold_redaction_key(row[nk])
+            for row in rows
+            for nk in name_keys
+        ):
+            return None
+    return {"_columns": keys, "_rows": [[row[k] for k in keys] for row in rows]}
+
+
+def _fold_rows(value: Any) -> Any:
+    """*value* with the row lists in its objects columnarized; *value* itself when there are none. An object that
+    reports an error is left alone."""
+    if isinstance(value, list):
+        return _columnarize_homogeneous_rows(value) or value
+    if not isinstance(value, dict) or value.get("error") or value.get("isError"):
+        return value
+    folded = {key: _fold_rows(item) for key, item in value.items()}
+    return folded if any(folded[key] is not item for key, item in value.items()) else value
+
+
+def _fold_mcp_payload(text: str) -> str:
+    """Fold the rows of an MCP result. ``tools/mcp/handlers.py::_render_call_tool_result`` puts a server's JSON text
+    in ``result`` as a string (which stays a string here) and typed data under ``result`` or ``structuredContent``."""
+    payload, tail = _split_leading_json(text)
+    folded = _fold_rows(payload)
+    if (isinstance(payload, dict) and isinstance(payload.get("result"), str)
+            and not (payload.get("error") or payload.get("isError"))):
+        inner, inner_tail = _split_leading_json(payload["result"])
+        if (inner_folded := _fold_rows(inner)) is not inner:
+            inner_clean, ok = _strip_tags_without_key_collision(inner_folded)
+            if not ok:
+                return text
+            inner_out = json.dumps(inner_clean, separators=(",", ":"), ensure_ascii=False) + inner_tail
+            if _introduces_bidi_controls(payload["result"], inner_out):
+                return text
+            folded = {**folded, "result": inner_out}
+    if folded is payload:
+        return text
+    clean, ok = _strip_tags_without_key_collision(folded)
+    if not ok:
+        return text
+    out = json.dumps(clean, separators=(",", ":"), ensure_ascii=False) + tail
+    if _introduces_bidi_controls(text, out):
+        return text
+    return out
+
+
+def fold_tool_result_at_ingest(tool_name: str, content: Any) -> Any:
+    """Apply lossless, cache-safe ingest-time columnar folding for MCP results before they enter conversation
+    history. The text parts of a multimodal list are folded one by one."""
+    if isinstance(content, list):
+        return [{**item, "text": fold_tool_result_at_ingest(tool_name, item["text"])} if _is_text_item(item) else item
+                for item in content]
+    # Never rewrite already-persisted head/tail previews (parsed verbatim by safe-continuation rules).
+    if not isinstance(content, str) or len(content) < _INGEST_MIN_CHARS or "<persisted-output>" in content[:200]:
+        return content
+    name = (tool_name or "").strip().lower()
+    if not name.startswith("mcp_"):
+        return content
+    try:
+        folded = _fold_mcp_payload(content)
+        folded.encode()  # an escaped lone surrogate decodes to text no request can carry
+    except (UnicodeEncodeError, RecursionError):
+        return content
+    return folded if len(folded) < len(content) else content
+
+
 def make_tool_result_message(
     name: str,
     content: Any,
@@ -655,10 +818,11 @@ def make_tool_result_message(
     tool_call_id = _normalize_tool_call_id(tool_call_id)
     source = untrusted_source or name
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
-    # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
-    # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
-    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
+    # Order matters: the elision markers are read from the unfolded text; folding keeps the notice that follows the
+    # JSON; the wrapper goes round both. A ``tool_call`` result has the shape of the tool it ran, hence ``source``.
+    shown = fold_tool_result_at_ingest(source, _maybe_append_elision_notice(content) if untrusted else content)
+    wrapped = _maybe_wrap_untrusted(source, shown) if untrusted else shown
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -711,7 +875,8 @@ def _is_text_item(item: Any) -> bool:
 # not a generic truncation heuristic; the notice is appended once at construction (cache-safe).
 _UPSTREAM_ELISION_PATTERNS = (
     re.compile(r"\.\.\.\s*\d+\s+more\s+items?", re.IGNORECASE),
-    re.compile(r'"has_more"\s*:\s*true', re.IGNORECASE),
+    # The quotes are escaped when the JSON is a string inside the MCP handler's ``result``.
+    re.compile(r'"has_more\\?"\s*:\s*true', re.IGNORECASE),
     re.compile(r"saved to sandbox", re.IGNORECASE),
     re.compile(r"data_preview", re.IGNORECASE),
 )

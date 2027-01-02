@@ -313,6 +313,19 @@ class TestGenerate:
         mock_save.assert_called_once()
 
 
+    def test_key_cmd_credential_is_minted_not_stringified(self, tmp_path):
+        """An ``openrouter:`` entry authenticated by ``key_cmd`` resolves to a token source; ``str()`` of it
+        sent its repr as the bearer, so every generation 401'd."""
+        from hermes_constants import get_hermes_home
+        (get_hermes_home() / "config.yaml").write_text(
+            "providers:\n  openrouter:\n    base_url: https://openrouter.ai/api/v1\n"
+            "    key_cmd: printf tok-from-key-cmd\n")
+        with patch("requests.post", return_value=_mock_chat_response([_PNG_DATA_URI])) as post, \
+             patch("plugins.image_gen.openrouter.save_b64_image", return_value=tmp_path / "gen.png"):
+            result = _openrouter().generate(prompt="a pet", model="google/gemini-2.5-flash-image")
+        assert result["success"] is True, result
+        assert {c.kwargs["headers"]["Authorization"] for c in post.call_args_list} == {"Bearer tok-from-key-cmd"}
+
     def test_empty_response(self):
         with patch(_RUNTIME, return_value=_runtime_ok()), \
              patch("requests.post", return_value=_mock_chat_response([])):

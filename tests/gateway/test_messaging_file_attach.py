@@ -270,6 +270,44 @@ async def test_workspace_off_this_host_still_takes_the_upload(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('storage', ['hermes-home', 'workspace'])
+async def test_a_sandbox_without_a_cwd_copies_a_picked_home_file(tmp_path, monkeypatch, storage):
+    """No host folder is the lane's workspace then (#169914): a file the viewer picks in the account
+    home is copied, and the turn reads the copy."""
+    account = tmp_path / 'account'
+    account.mkdir()
+    monkeypatch.setenv('HOME', str(account))
+    monkeypatch.setenv('USERPROFILE', str(account))
+    (account / 'notes.txt').write_text('the attached file')
+    async with _messaging(tmp_path, monkeypatch, terminal={'backend': 'docker'}, multiplex=True) as env:
+        (env.home / 'config.yaml').write_text(json.dumps({
+            'terminal': {'backend': 'docker'}, 'attachments': {'storage': storage}}))
+        conn = env.connect()
+        await env.resume(conn)
+        reply = await env.attach(conn, path=str(account / 'notes.txt'), data_url='')
+        assert 'result' in reply and reply['result']['uploaded'], reply
+        assert Path(reply['result']['path']).parent == env.home / 'attachments'
+        assert 'the attached file' in await env.turn_text(reply['result']['ref_text'])
+
+
+@pytest.mark.asyncio
+async def test_a_file_in_the_mounted_launch_folder_is_referenced_in_place(tmp_path, monkeypatch):
+    """Docker binds the folder the gateway was started in, so the agent sees later edits to the picked file."""
+    launch = tmp_path / 'launch'
+    launch.mkdir()
+    (launch / 'notes.txt').write_text('as picked')
+    monkeypatch.chdir(launch)
+    terminal = {'backend': 'docker', 'docker_mount_cwd_to_workspace': True}
+    async with _messaging(tmp_path, monkeypatch, terminal=terminal, multiplex=True) as env:
+        conn = env.connect()
+        await env.resume(conn)
+        reply = await env.attach(conn, path=str(launch / 'notes.txt'), data_url='')
+        assert 'result' in reply and not reply['result']['uploaded'], reply
+        (launch / 'notes.txt').write_text('as edited')
+        assert 'as edited' in await env.turn_text(reply['result']['ref_text'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('case,reason', [
     ('unserved-route', 'profile_mismatch'),
     ('unreadable-policy', 'storage_unavailable'),
@@ -344,11 +382,13 @@ async def test_a_workspace_no_turn_can_resolve_is_refused(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_an_empty_workspace_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize('backend', ['local', 'docker'])
+async def test_an_empty_workspace_is_refused(tmp_path, monkeypatch, backend):
     """An empty root resolves to the daemon's own working directory: nothing is staged against it."""
     async with _messaging(tmp_path, monkeypatch, terminal={}) as env:
         conn = env.connect()
         await env.resume(conn)
+        monkeypatch.setenv('TERMINAL_ENV', backend)
         monkeypatch.setenv('TERMINAL_CWD', '')
         reply = await env.attach(conn)
         assert reply.get('error', {}).get('message') == 'storage_unavailable', reply

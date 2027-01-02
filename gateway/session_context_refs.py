@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from gateway.config import Platform
+from hermes_cli.terminal_env import is_ssh_remote_tilde_cwd
 
 logger = logging.getLogger(__name__)
 
@@ -33,17 +34,58 @@ async def expand_references(text, *, cwd, context_length, plugins=True, own_home
     return (result.message if result.expanded else text), None
 
 
-def _inbound_cwd(runner, source):
-    from gateway.session_policy import policy_for_source
+def _terminal_env(name, default):
     try:
         from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         terminal_env = os.environ.get
+    return terminal_env(name, default)
+
+
+def _sandboxed():
+    return _terminal_env("TERMINAL_ENV", "local").strip().lower() not in ("", "local")
+
+
+def _inbound_cwd(runner, source):
+    from gateway.session_policy import policy_for_source
     # A local session's references resolve in ITS workspace: this runs before the turn binds
     # the policy scope, so TERMINAL_CWD is still the daemon's own.
     if (policy := policy_for_source(runner, source)) is not None:
         return policy.cwd
-    return terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
+    if not _sandboxed():
+        return _terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
+    # A sandbox with no ``terminal.cwd`` starts in a folder of its own, which is no folder on this host.
+    # Nor does ssh's ``~``: it is the remote user's home, which the callers would expand to this one's.
+    # Any other relative path is the sandbox's too; the callers would read it below this process's cwd.
+    cwd = _terminal_env("TERMINAL_CWD", ".")
+    if not cwd:  # refused by ``_messaging_attachment_cwd``
+        return cwd
+    if (is_ssh_remote_tilde_cwd(_terminal_env("TERMINAL_ENV", "local"), cwd.strip())
+            or not os.path.isabs(os.path.expanduser(cwd))):
+        return _docker_mounted_launch_folder() or _no_host_folder()
+    return cwd
+
+
+def _docker_mounted_launch_folder():
+    """The host folder Docker binds for an unset, empty or relative ``terminal.cwd``, taken from this process's
+    cwd (``docker_mount_cwd_to_workspace``), or None. The agent sees its files, so references may too.
+    A per-session container binds only a workspace its session registered, which a chat has not."""
+    from gateway.platforms.docker_media_paths import _cwd_mount_enabled, _mounted_workspace_cwd
+    from terminal_backends.config import _tenv, _tenv_bool
+    from tools.terminal_tool import _resolve_config_cwd
+    # The terminal's own reading of these settings: another spelling must not widen what is read.
+    if not (_tenv("TERMINAL_ENV") == "docker" and _tenv_bool("TERMINAL_CONTAINER_PERSISTENT", "true")
+            and _cwd_mount_enabled()):
+        return None
+    _, launch_cwd = _resolve_config_cwd("docker", True)
+    return next(map(str, _mounted_workspace_cwd(launch_cwd)), None) if launch_cwd else None
+
+
+def _no_host_folder():
+    """A root that holds nothing: this directory is never created. Files Hermes staged itself
+    (``agent.context_references._agent_staged_path``) still attach."""
+    from hermes_constants import get_hermes_home
+    return str(get_hermes_home() / ".no-workspace")
 
 
 async def inbound_references(runner, source, session_key, text):
@@ -55,6 +97,8 @@ async def inbound_references(runner, source, session_key, text):
         from hermes_constants import get_hermes_home
         from tools.session_search_tool import _cross_profile_reads_confined
         cwd = _inbound_cwd(runner, source)
+        if not cwd and _sandboxed():  # empty would resolve to the daemon's own working directory
+            cwd = _docker_mounted_launch_folder() or _no_host_folder()
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:

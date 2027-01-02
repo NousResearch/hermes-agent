@@ -29,6 +29,7 @@ from agent.memory_cron_retention import CronRunRetention
 from agent.memory_manager.prefetch import ProviderPrefetch
 from agent.memory_manager_tools import normalize_tool_schema
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, RecallOutcome, SessionMemory, ctx_bound
+from gateway.response_filters import strip_trailing_silence_marker
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config
@@ -823,6 +824,15 @@ class MemoryManager:
             return
         self._catch_up()
         redacted = _redact_messages_for_egress(messages or []) or []
+        # Match delivered replies without editing history. Unchanged rows can still belong to the caller.
+        for index, row in enumerate(redacted):
+            if (not isinstance(row, dict) or row.get("role") != "assistant"
+                    or row.get("tool_calls") or row.get("function_call")):
+                continue
+            content = row.get("content")
+            reply = strip_trailing_silence_marker(content)
+            if reply is not content:
+                redacted[index] = {**row, "content": reply}
         self._each_provider("on_session_end failed", lambda p: p.on_session_end(redacted), level=logging.WARNING,
                             exc_info=True)
 

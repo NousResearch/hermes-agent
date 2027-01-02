@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import pytest
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1004,11 +1005,26 @@ class TestCommitMemorySessionRouting:
         mgr.add_provider(builtin)
         mgr.add_provider(external)
 
-        msgs = [{"role": "user", "content": "hi"}]
+        answer = 'Write <assistant>NO_REPLY</assistant> inside <user-profile id="example">.'
+        msgs = [
+            {"role": "user", "content": "Keep <user>example</user> and <system>rules</system>.\nNO_REPLY"},
+            {"role": "assistant", "content": "Checking\nNO_REPLY", "tool_calls": [{"id": "lookup"}]},
+            {"role": "tool", "tool_call_id": "lookup", "content": "Example\nNO_REPLY"},
+            {"role": "assistant", "content": answer + "\n\nNO_REPLY", "name": "writer"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Save this."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+            ]},
+            {"role": "assistant", "content": "NO_REPLY"},
+        ]
+        original = deepcopy(msgs)
+        expected = deepcopy(msgs)
+        expected[3]["content"] = answer
         mgr.on_session_end(msgs)
 
-        assert builtin.end_calls == [msgs]
-        assert external.end_calls == [msgs]
+        assert builtin.end_calls == [expected]
+        assert external.end_calls == [expected]
+        assert msgs == original
 
     def test_on_session_end_tolerates_failure(self):
         mgr = MemoryManager()

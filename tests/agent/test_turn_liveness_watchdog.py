@@ -33,6 +33,7 @@ import time
 
 import pytest
 
+from agent.turn_liveness import TurnLivenessWatchdog
 from run_agent import AIAgent
 
 class _DB:
@@ -212,6 +213,10 @@ def test_watchdog_force_aborts_silently_stalled_turn(watchdog_config, monkeypatc
     agent = _agent_with_db(db)
 
     interrupt_seen = {}
+    notices = []
+    noticed = threading.Event()
+    agent._emit_warning = lambda text: (notices.append(text), noticed.set())
+
     def stalled_loop(_agent, _message, _system, history, *_args, **_kwargs):
         # Simulate the #95548 zombie: the loop makes no progress and never
         # touches the activity clock. It only notices the watchdog's
@@ -221,6 +226,7 @@ def test_watchdog_force_aborts_silently_stalled_turn(watchdog_config, monkeypatc
             "watchdog did not publish a hard interrupt"
         )
         interrupt_seen["message"] = _agent._interrupt_message
+        assert noticed.wait(10.0), "watchdog did not tell the user"
         return {
             "final_response": "aborted",
             "messages": history,
@@ -235,6 +241,9 @@ def test_watchdog_force_aborts_silently_stalled_turn(watchdog_config, monkeypatc
     # The turn was surfaced as interrupted, not hung.
     assert result["interrupted"] is True
     assert result["final_response"] == "aborted"
+    # The user got one notice, and it says what happened: no promise that the
+    # turn may go on right before the news that it was stopped.
+    assert len(notices) == 1 and "Turn aborted" in notices[0], notices
     # The stall was logged loudly with the session named.
     assert any(
         "Turn liveness watchdog fired" in record.getMessage()
@@ -356,8 +365,8 @@ def test_watchdog_declines_abort_when_activity_resumes_during_warning(
 
     def stalled_then_resumed_loop(_agent, _message, _system, history, *_a, **_k):
         # Stall (zero activity) until the watchdog surfaces the stall. The
-        # warning delivery itself is what unblocks the wedge: the turn
-        # resumes DURING the warning window, before the commit point.
+        # surface itself is what unblocks the wedge: the turn resumes
+        # DURING that window, before the commit point.
         assert resume_event.wait(10.0)
         _agent._touch_activity("turn resumed")
         touched_event.set()
@@ -377,15 +386,19 @@ def test_watchdog_declines_abort_when_activity_resumes_during_warning(
             "completed": True,
         }
 
-    def blocking_warning(_message):
-        # Mirrors _emit_warning: the stall warning is being delivered when
-        # the turn resumes. Hold the window open until the resumed activity
-        # has definitively landed on the clock, so the commit revalidation
-        # runs against the new generation.
+    surface_stall = TurnLivenessWatchdog._surface_stall
+
+    def blocking_surface(watchdog, snapshot):
+        # The stall is being logged when the turn resumes. Hold the window
+        # open until the resumed activity has definitively landed on the
+        # clock, so the commit revalidation runs against the new generation.
+        surface_stall(watchdog, snapshot)
         resume_event.set()
         assert touched_event.wait(10.0)
 
-    agent._emit_warning = blocking_warning
+    monkeypatch.setattr(TurnLivenessWatchdog, "_surface_stall", blocking_surface)
+    notices = []
+    agent._emit_warning = notices.append
 
     with caplog.at_level(logging.ERROR, logger="agent.turn_liveness"):
         result = _run_turn(agent, stalled_then_resumed_loop, monkeypatch)
@@ -398,6 +411,8 @@ def test_watchdog_declines_abort_when_activity_resumes_during_warning(
     assert interrupt_seen.get("requested") is False, (
         f"turn was hard-interrupted while resumed: {interrupt_seen!r}"
     )
+    # The turn went on, so the user was told nothing.
+    assert notices == []
     # The stall was still surfaced loudly (so the regression isn't a
     # vacuous pass from the watchdog never sampling)…
     assert any(

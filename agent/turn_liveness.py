@@ -182,13 +182,9 @@ class TurnLivenessWatchdog:
             return False  # turn no longer active
         if self._awake_idle.measure(snapshot.idle_seconds) < self._timeout_s:
             return None
-        # Observational only: the commit below can still veto the abort if progress
-        # resumed; the definitive settlement is _surface_committed_abort.
-        # Pre-commit surface is OBSERVATIONAL only: it reports the stall and that a recovery attempt is
-        # beginning. It must not claim the abort or the lease withdrawal has committed — the next operation
-        # can still veto the outcome. The definitive aborted/lease-stopped settlement is published by
-        # _surface_committed_abort only after _commit_abort succeeds and the turn is deactivated (#95663
-        # review).
+        # Pre-commit surface is OBSERVATIONAL only, and goes to the log: the next operation can still veto the
+        # abort if progress resumed. The user hears one thing, the outcome: _surface_committed_abort publishes
+        # it only after _commit_abort succeeds and the turn is deactivated (#95663 review).
         self._surface_stall(snapshot)
         message = f"Turn made no progress for {int(snapshot.idle_seconds)}s; aborting to release the session."
         if not self._commit_abort(snapshot, message):
@@ -259,8 +255,9 @@ class TurnLivenessWatchdog:
             logger.debug(debug_msg, exc_info=True)
 
     def _surface_stall(self, snapshot: ActivitySnapshot) -> None:
-        """Log + UI-warn that recovery is beginning (not that it committed). Rate-limited per
-        activity generation so repeatedly declined aborts do not re-log every poll."""
+        """Log that recovery is beginning (not that it committed). No user notice: a declined abort
+        means the turn goes on, a committed one is announced right after. Rate-limited per activity
+        generation so repeatedly declined aborts do not re-log every poll."""
         generation = snapshot.generation
         if getattr(self, "_last_surfaced_generation", None) == generation:
             return
@@ -274,12 +271,6 @@ class TurnLivenessWatchdog:
             self._current_session_id(),
             snapshot.idle_seconds,
             getattr(self._agent, "_last_activity_desc", None),
-        )
-        self._emit_warning(
-            "⚠️ This turn stopped making progress "
-            f"({int(snapshot.idle_seconds)}s without activity); "
-            "attempting recovery so the session can continue.",
-            "Failed to emit turn liveness warning",
         )
 
     def _current_session_id(self) -> str:

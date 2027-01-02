@@ -31,7 +31,7 @@ _VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify
 
 _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
 # Exits whose ``final_response`` is always Hermes's own stop notice, never model answer text (#179342).
-_HERMES_NOTICE_EXITS = ("guardrail_halt", "empty_response_exhausted", "local_processing_error(")
+_HERMES_NOTICE_EXITS = ("guardrail_halt", "tool_failure_recovery_stopped", "empty_response_exhausted", "local_processing_error(")
 
 # ``result[key] = agent.session_<key>`` for the per-session usage/cost counters.
 _SESSION_TOKEN_KEYS = (

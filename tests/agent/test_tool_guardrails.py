@@ -37,6 +37,24 @@ def test_tool_call_signature_hashes_canonical_nested_unicode_args_without_exposi
 
 
 
+def test_recovery_admission_cannot_be_reused_or_rewritten_before_dispatch():
+    controller = ToolCallGuardrailController()
+    controller.begin_recovery()
+    args = {"path": "receipt"}
+    assert controller.reserve_recovery_read("read_file", args)
+    assert not controller.before_call("read_file", {"path": "another"}).allows_execution
+    assert not controller.before_call("read_file", args).allows_execution
+    assert not controller.reserve_recovery_read("read_file", args)
+    assert not controller.reserve_recovery_read("execute_code", {"code": "pass"})
+    assert controller.reserve_recovery_read("read_file", {"path": "second"})
+    assert controller.before_call("read_file", {"path": "second"}).allows_execution
+    controller.begin_recovery()
+    assert not controller.reserve_recovery_read("read_file", {"path": "third"})
+    controller.reset_for_turn()
+    assert not controller.recovering
+    assert controller.before_call("write_file", args).allows_execution
+
+
 def test_config_parses_nested_warn_and_hard_stop_thresholds():
     cfg = ToolCallGuardrailConfig.from_mapping(
         {

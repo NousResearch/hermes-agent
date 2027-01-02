@@ -2565,6 +2565,19 @@ agent:
 
 The same gate also enables **result-reference stubbing**: when a re-issued identical tool call returns a byte-identical fresh result, the duplicate payload enters context as a short reference stub pointing at the earlier result (tool name, `tool_call_id`, an args summary, and — if the first result was persisted to disk — its spillover path) instead of repeating the full output. The tool still executes every time, so polling semantics are preserved: a changed result always flows through whole. Results under 512 characters, error results, and multimodal results are never stubbed, and pollers *are* stubbed (an unchanged poll is exactly the case where the duplicate payload carries no information).
 
+### Recovery after a failed-turn notice
+
+With `agent.stall_guards` enabled, if a model ends a tool round by repeating only
+Hermes’s “This turn did not complete” notice, Hermes asks once for a diagnosis
+using the existing results. The reminder goes on the next request only. It
+doesn't change the saved conversation or grant more iterations.
+
+For the rest of that turn, the model may request up to two distinct built-in
+read-only checks, one at a time. A batch, a repeated check or a request to run
+code, write data or delegate work stops recovery before dispatch. An approval
+refusal or an unknown effect recorded in the last batch also stops recovery.
+The next user turn starts with the usual tool policy.
+
 ### Turn liveness watchdog
 
 `agent.turn_liveness` bounds how long a conversation turn may make **no observable progress** before Hermes force-recovers it. The watchdog keys off the activity clock (the same signal that stamps API waits, stream tokens, and tool heartbeats — lease renewal never counts), so a turn that silently wedges mid-flight (observed as issue #95548: no tool execution, no API call, no error, but the session stays "busy" indefinitely) is surfaced loudly, interrupted so it unwinds as a retriable interrupted turn, and — when the interrupt cannot unwind the wedge — its durable turn lease stops renewing so stale-turn cleanup can reclaim the session instead of it hanging until the process is killed.

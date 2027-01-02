@@ -230,6 +230,35 @@ def canonical_tool_args(args: Mapping[str, Any]) -> str:
     return _canonical_json(args)
 
 
+def _recovery_refused(data: dict[str, Any]) -> bool:
+    error = data.get("error")
+    return (is_user_decline(data) or is_policy_stop(data) or data.get("approval_pending") is True
+            or data.get("status") in ("blocked", "denied", "pending_approval")
+            or data.get("status_code") in (401, 403, 407) or bool(data.get("user_summary"))
+            or (isinstance(error, str) and error.startswith(("BLOCKED:", "Permission denied", "Access denied"))))
+
+
+def recovery_blocker(messages: list[dict[str, Any]]) -> str | None:
+    """Respect all receipts in the last batch. Only inspect structured fields, never
+    copy output into a system hint or use a page's contents to authorize a retry."""
+    for row in reversed(messages):
+        if row.get("role") != "tool":
+            break
+        if row.get("effect_disposition") == "unknown":
+            return "A tool may have acted without confirmation. I stopped to avoid repeating it."
+        content = row.get("content")
+        data = safe_json_loads(content) if isinstance(content, str) else content
+        if not isinstance(data, dict):
+            continue
+        if _recovery_refused(data):
+            return "A tool was refused or needs approval. I stopped without trying another route."
+        if (is_guardrail_refusal(data) or is_rate_limited(data) or data.get("tool_in_flight")
+                or data.get("timed_out") or data.get("status") in ("timeout", "interrupted", "cancelled", "canceled")
+                or data.get("effect_disposition") in ("unknown", "completed", "partial")):
+            return "I could not verify the tool outcome. I stopped without retrying the operation."
+    return None
+
+
 def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str]:
     """Fallback classifier used only when callers don't pass ``failed``; mirrors
     ``agent.display._detect_tool_failure`` so the guardrail never disagrees with the CLI's ``[error]`` tag."""
@@ -377,6 +406,8 @@ class ToolCallGuardrailController:
         self._call_history: deque[tuple[ToolCallSignature, str, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
         # tool_call_id -> spillover path, so a stub referencing a persisted-output preview can't dangle.
         self._persisted_result_paths: dict[str, str] = {}
+        self._reserved_read: ToolCallSignature | None = None
+        self._recovery_reads: set[ToolCallSignature] | None = None  # armed only after a failed-turn notice echo
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
 
@@ -396,10 +427,37 @@ class ToolCallGuardrailController:
             self._halt_decision = decision
         return decision
 
+    @property
+    def recovering(self) -> bool:
+        return self._recovery_reads is not None
+
+    def begin_recovery(self) -> None:
+        if not self.recovering:
+            self._recovery_reads = set()
+
+    def reserve_recovery_read(self, name: str, args: Mapping[str, Any]) -> bool:
+        """Charge a changed read before dispatch. The caller admits one call per round."""
+        if self._recovery_reads is None or len(self._recovery_reads) >= 2 or tool_may_have_side_effect(name):
+            return False
+        signature = ToolCallSignature.from_call(name, args)
+        if signature in self._recovery_reads or any(prior == signature for prior, _, _ in self._call_history):
+            return False
+        self._recovery_reads.add(signature)
+        self._reserved_read = signature
+        return True
+
     def before_call(self, tool_name: str, args: Mapping[str, Any] | None) -> ToolGuardrailDecision:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+
+        # A pre-tool hook or middleware may have replaced the model's arguments since
+        # admission. Only the just-reserved read may pass under recovery.
+        if self._recovery_reads is not None:
+            reserved, self._reserved_read = self._reserved_read, None
+            if signature != reserved:
+                return self._decide("steer", "recovery_read_changed", tool_name, 1, signature,
+                                    message="The recovery read changed before execution. Report the blocker instead.")
 
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None

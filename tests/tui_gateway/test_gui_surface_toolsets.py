@@ -12,6 +12,7 @@ session's own ``source`` (``session.create``'s ``source: 'desktop'``), so the
 answer is identical on every connection topology.
 """
 
+import types
 import pytest
 
 from tui_gateway import server
@@ -153,3 +154,14 @@ class TestExplicitEmptySelection:
         assert result is not None
         assert "memory" in result
         assert "terminal" not in result
+
+
+def test_a_background_task_of_a_chat_without_toolsets_gets_none(monkeypatch):
+    """The config may have changed since the chat was built; ``/bg`` runs with the chat's tools, not the config's."""
+    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: ["terminal"])
+    monkeypatch.setattr(server, "_load_cfg", dict)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    chat = types.SimpleNamespace(model="m", provider="p", _fallback_chain=[], enabled_toolsets=[])
+    assert server._background_agent_kwargs(chat, "task-id")["enabled_toolsets"] == []
+    chat.enabled_toolsets = None
+    assert server._background_agent_kwargs(chat, "task-id")["enabled_toolsets"] == ["terminal"]

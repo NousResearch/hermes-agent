@@ -170,10 +170,10 @@ def _resolve_child_toolsets(
     else:
         parent_toolsets = set(DEFAULT_TOOLSETS)
 
-    if toolsets:
+    if toolsets is not None:
         expanded_parent = _expand_parent_toolsets(parent_toolsets)
         child_toolsets = [t for t in toolsets if t in expanded_parent]
-        if _get_inherit_mcp_toolsets():
+        if toolsets and _get_inherit_mcp_toolsets():  # an explicit [] is no tools: MCP is not added to it either
             # Append any parent MCP toolsets missing from the narrowed child.
             child_toolsets += [
                 name for name in sorted(parent_toolsets) if _is_mcp_toolset_name(name) and name not in child_toolsets
@@ -205,7 +205,7 @@ def child_role(tool_list: Optional[list[str]], *, orchestrator_enabled: bool, ch
     """The role a child is built with: an orchestrator when orchestration is on and depth remains, unless it is
     built from an explicit tool list (a route's cap, or a continued child's saved toolsets) that leaves out the
     delegation toolset. One rule for the cap check and the child build."""
-    if tool_list and "delegation" not in tool_list:
+    if tool_list is not None and "delegation" not in tool_list:
         return "leaf"
     return "orchestrator" if orchestrator_enabled and child_depth < max_spawn else "leaf"
 

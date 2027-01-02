@@ -1015,6 +1015,10 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # Track whether the user explicitly saved a toolset list for this platform (vs. falling back to the
     # platform default). See #35527.
     explicitly_configured = isinstance(toolset_names, list)
+    if explicitly_configured and not toolset_names:
+        # An explicitly saved empty list means zero toolsets (#82010, #171901): nothing below may add a
+        # plugin toolset, an MCP server, x_search or the context engine to it.
+        return set()
     if not explicitly_configured:
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
@@ -1059,10 +1063,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
-    # An explicitly saved empty list means zero toolsets with no MCP merge
-    # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
-        enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+    enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.
@@ -1079,11 +1080,11 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # The active engine's tools come with the engine, not a switch: a saved list without ``context_engine``
     # and an ``agent.disabled_toolsets`` entry for it (both written by the old toggles) cannot turn them
-    # off, so this runs after the suppression list. An explicit EMPTY list still means no tools at all.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    # off, so this runs after the suppression list.
+    if _context_engine_active(config):
         enabled_toolsets.add("context_engine")
 
-    if explicitly_configured and toolset_names:
+    if explicitly_configured:
         _warn_all_invalid_platform_toolsets(platform, toolset_names, config)
     return enabled_toolsets
 

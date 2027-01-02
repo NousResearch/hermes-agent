@@ -48,6 +48,29 @@ def test_default_platforms_scope_a_plugin_toolset_until_the_user_chooses(tmp_pat
     assert "scoped_stub" in _get_platform_tools(chosen, "cli")
 
 
+@pytest.mark.parametrize("platform", ["cli", "cron", "webhook", "discord"])
+def test_a_saved_empty_list_gets_no_toolset(tmp_path, monkeypatch, platform):
+    """``platform_toolsets.<platform>: []`` stays empty although a plugin toolset nobody chose, an xAI key,
+    an MCP server and a context engine each add a toolset to any other selection (#171901)."""
+    home = tmp_path / "home"
+    plugin_dir = home / "plugins" / "scoped_stub"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "scoped_stub", "version": "0.1.0"}), encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(_PLUGIN, encoding="utf-8")
+    config = {"plugins": {"enabled": ["scoped_stub"]}, "mcp_servers": {"probe_server": {"command": "true"}},
+              "context": {"engine": "probe_engine"}}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("XAI_API_KEY", "tok-TEST")
+    discover_plugins()
+
+    assert {"anywhere_stub", "x_search", "probe_server", "context_engine"} <= _get_platform_tools(config, platform)
+    named = {**config, "platform_toolsets": {platform: ["anywhere_stub"]}}
+    assert "anywhere_stub" in _get_platform_tools(named, platform)
+    for empty in ([], "[]"):  # ``hermes config set`` may have saved the list as text
+        assert _get_platform_tools({**config, "platform_toolsets": {platform: empty}}, platform) == set()
+
+
 _FIRST = '''
 def register(ctx):
     ctx.register_tool(name="dup_stub_read", toolset="first_stub", handler=lambda args, **kw: "{}",

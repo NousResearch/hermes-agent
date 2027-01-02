@@ -280,7 +280,8 @@ def _build_child_agent(
     # the delegation toolset itself. A continued child's saved toolsets (the only other explicit list) carry
     # delegation exactly when it was an orchestrator, so the same rule keeps a capped leaf a leaf on continue.
     # route_cap_error judges a cap with the same rule (agent/subagents/toolsets.py::child_role).
-    effective_role = child_role(toolsets or route_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
+    explicit_toolsets = route_toolsets if toolsets is None else toolsets  # a continued child's saved [] is no tools
+    effective_role = child_role(explicit_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
                                 child_depth=child_depth, max_spawn=max_spawn)
     # A profile route: the child gets only what both the parent and that profile have. Read at every build, so a
     # continued child follows the profile's current config.
@@ -303,7 +304,7 @@ def _build_child_agent(
     # A route's cap applies to a fresh spawn; a continued child keeps its own resolved toolsets. An empty cap was
     # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
-        parent_agent, toolsets or route_toolsets, effective_role, limits)
+        parent_agent, explicit_toolsets, effective_role, limits)
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
@@ -439,7 +440,9 @@ def _build_child_agent(
         share_preview_bridge(parent_agent, child)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
-        "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
+        # A continued child keeps its own saved list: what its parent lacks right now narrows this run only.
+        "goal": goal, "context": context, "toolsets": list(child_toolsets if toolsets is None else toolsets),
+        "sender_id": sender,
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if child_pool is not None:

@@ -24,7 +24,9 @@ from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
-from gateway.inbound_reply_context import reply_pointer
+from gateway.inbound_reply_context import (
+    discord_triggering_note, reply_pointer, strip_discord_triggering_note,
+)
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_inbound_media import (
@@ -33,6 +35,7 @@ from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_l
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
+from gateway.run_inbound_peer import GatewayInboundPeerMixin
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_inbound_unauthorized import (
@@ -62,30 +65,9 @@ _RELAY_MEDIA_PREFIX = "relay_media_"
 _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 
 
-def discord_triggering_note(message_id: Any) -> str:
-    """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
-    return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
-    )
-
-
-def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
-    """Authored text for the durable user row: peel off exactly the note
-    ``_prepend_inbound_reply_context`` added for THIS event, if present. The note is a
-    model instruction, not something the user wrote — persisted as ``content`` it renders
-    verbatim in every transcript surface and pollutes FTS/memory (#71304, #114719). It
-    keeps riding ``message_text`` (and the replay-only ``api_content`` sidecar)."""
-    message_id = getattr(event, "message_id", None)
-    if not message_id or not isinstance(message_text, str):
-        return message_text
-    prefix = f"{discord_triggering_note(message_id)}\n\n"
-    return message_text.removeprefix(prefix)
-
-
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
-    GatewayInboundNativeMediaMixin,
+    GatewayInboundNativeMediaMixin, GatewayInboundPeerMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -1389,6 +1371,13 @@ class GatewayInboundMixin(
         _paused_notice = self._hm_estop_gate(event, source, is_internal)
         if _paused_notice is not None:
             return _paused_notice
+
+        # The contact wrote again: whatever branch consumes this admitted message (pending-reply
+        # intercept, mute/busy plaintext approval, steer folded into the running turn, plugin
+        # post-admission consume, FIFO admit, or the turn itself), its reply window is open now.
+        # Idempotent; with no held row for this chat it is a no-op.
+        if not is_internal and not event.get_command():
+            self._hm_release_peer_writes(source, event.text if isinstance(event.text, str) else "")
 
         _quick_key = self._session_key_for_source(source)
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)

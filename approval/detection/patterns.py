@@ -566,6 +566,7 @@ _PS_EXE_AT_COMMAND_POSITION = (
 
 # An argument may open with a quote the shell strips (`"-f"`, `'+main'`, `"--force"`).
 _GIT_PUSH_ARG_START = r'''\s["']?'''
+_GATEWAY_BACKGROUND_DESCRIPTION = "start gateway in the background (use 'systemctl --user restart hermes-gateway')"
 _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect"
 # PowerShell verbs/aliases that write a registry key when given a provider path.
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
@@ -800,6 +801,11 @@ DANGEROUS_PATTERNS = [
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
+    (_COMMAND_START + r'(?:sudo\s++(?:-\S++\s++)*+)?(?:env\s++(?:\w+=\S*+\s++)*+)?(?:(?:exec|time)\s++)*+' + _CMD_PATH
+     + r'setsid\s(?:(?!\bsetsid\s)[^;&|\n])*?gateway\s+run\b', _GATEWAY_BACKGROUND_DESCRIPTION),
+    # A `&` before another command (`... 2>&1 & echo $!`). `&&`, `2>&1`, `&>` and `|&` are not backgrounding; a marked
+    # command start splits `&>` into `&` and a line starting with `>`. The scan stops at the next `gateway run`.
+    (r'gateway\s+run\b(?:(?!gateway\s+run\b)[^;&|\n]|(?<=[<>])&|&(?=(?: ?\n)?>))*+&(?!&)', _GATEWAY_BACKGROUND_DESCRIPTION),
     # Self-termination protection: prevent agent from killing its own process
     (r'\b(pkill|killall)\b.*\b(hermes|gateway|cli\.py)\b', "kill hermes/gateway process (self-termination)"),
     # Self-termination via kill + $(pgrep/pidof): the substitution is opaque to the name-based
@@ -960,6 +966,7 @@ DANGEROUS_PATTERNS_COMPILED = [
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
     "find dynamic shell word may expand to destructive flag",
     "dynamic shell word may expand to arbitrary program execution flag", _DOWNLOAD_THEN_RUN_DESCRIPTION,
+    _GATEWAY_BACKGROUND_DESCRIPTION,  # `git commit -m "docs: gateway run & logs"` starts nothing
 })
 # A quoted `| ri -r` is prose (`Write-Host "run gci | ri -r"`), unless an unquoted launcher runs the
 # quoted text as a script: `ssh host "gci | ri -r"`, `cmd /c "..."`, `iex "..."`, `echo "..." | pwsh -`.

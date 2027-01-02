@@ -128,6 +128,9 @@ class MattermostAdapter(BasePlatformAdapter):
         # Reply mode: "thread" to nest replies, "off" for flat messages.
         self._reply_mode: str = (
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
+        # Opt-in (thread mode): each top-level DM keys its own session, shared with the replies under it.
+        self._dm_top_level_threads_as_sessions: bool = str(
+            config.extra.get(_DM_THREAD_SESSIONS_KEY, "")).strip().lower() in {"1", "true", "yes", "on"}
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
         self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
@@ -651,8 +654,10 @@ class MattermostAdapter(BasePlatformAdapter):
             if message_text is None:
                 return
         # Thread support: replies use root_id; in thread mode a top-level channel post is itself a valid root.
+        # A top-level DM is one only on opt-in: by default top-level DMs continue one rolling session.
         thread_id = post.get("root_id") or None
-        if not thread_id and self._reply_mode == "thread" and not is_dm and post_id:
+        if (not thread_id and self._reply_mode == "thread" and post_id
+                and (not is_dm or self._dm_top_level_threads_as_sessions)):
             thread_id = post_id
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
@@ -804,6 +809,8 @@ def interactive_setup() -> None:
 
 # --- YAML → env config bridge (apply_yaml_config_fn) ---
 
+_DM_THREAD_SESSIONS_KEY = "dm_top_level_threads_as_sessions"  # config.yaml only, no env var
+
 _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge; allowed_channels is a whitelist
     ("require_mention", "MATTERMOST_REQUIRE_MENTION", "lower"),
     ("free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", "csv"),
@@ -813,7 +820,10 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge; allowed_cha
 def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24836 / #25443): ``config.yaml`` ``mattermost:`` keys → env vars (env wins;
     skipped under a multiplexed secondary profile) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(mattermost_cfg, _YAML_BRIDGE)
+    seeded = _apply_yaml_bridge(mattermost_cfg, _YAML_BRIDGE) or {}
+    if _DM_THREAD_SESSIONS_KEY in mattermost_cfg:
+        seeded[_DM_THREAD_SESSIONS_KEY] = mattermost_cfg[_DM_THREAD_SESSIONS_KEY]
+    return seeded or None
 
 
 

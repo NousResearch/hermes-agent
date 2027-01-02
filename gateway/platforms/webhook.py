@@ -1,5 +1,5 @@
 """Generic webhook platform adapter: aiohttp server that validates HMAC-signed POSTs (GitHub, GitLab,
-Svix, Linear, generic), renders payloads into agent prompts, and routes responses back (github_comment
+Svix, Linear, Jira, generic), renders payloads into agent prompts, and routes responses back (github_comment
 or any gateway platform). Routes live under platforms.webhook.extra.routes: events (header filter),
 secret (REQUIRED; "INSECURE_NO_AUTH" skips validation, loopback only), prompt template, skills,
 deliver/deliver_extra, deliver_only (rendered prompt IS the message), cron_job (fire an existing cron
@@ -81,6 +81,7 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "jira": frozenset({"jira"}),
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -106,13 +107,14 @@ def _signed_content_id(signed: bytes) -> str:
 # covers. An unsigned id header would let a captured request run again under a fresh id. Standard
 # Webhooks / Svix sign their message id. Generic V2 signs "<timestamp>.<body>"; a timestamp is fresh
 # for at most 600 s (300 s either side of now), which the 1 h dedupe TTL outlives, so a signed pair is
-# never admitted twice. GitHub and Linear MAC only the body and GitLab's token authenticates no
-# content, so their identity is the body itself.
+# never admitted twice. GitHub, Linear and Jira MAC only the body and GitLab's token authenticates no
+# content, so their identity is the body itself (Jira's X-Atlassian-Webhook-Identifier is not signed).
 _SIGNED_DELIVERY_IDS = {
     "standard": lambda headers, body: headers.get("svix-id") or headers.get("webhook-id"),
     "v2": lambda headers, body: _signed_content_id(headers["X-Webhook-Timestamp"].encode() + b"." + body),
     "github": lambda headers, body: _signed_content_id(body),
     "linear": lambda headers, body: _signed_content_id(body),
+    "jira": lambda headers, body: _signed_content_id(body),
     "gitlab": lambda headers, body: _signed_content_id(body),
 }
 
@@ -840,7 +842,8 @@ class WebhookAdapter(BasePlatformAdapter):
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+                      or payload.get("event_type", "") or payload.get("type", "")
+                      or payload.get("webhookEvent", "") or "unknown")
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1038,7 +1041,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
                             scheme: Optional[str] = None) -> Optional[str]:
-        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
+        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, Jira, generic V2).
 
         ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
         family that authenticated the request (it picks the delivery identity), or None."""
@@ -1057,8 +1060,11 @@ class WebhookAdapter(BasePlatformAdapter):
             svix = [_header(name) for name in ("webhook-id", "webhook-timestamp", "webhook-signature")]
         # The first family present commits the request to that scheme. V2 ranks above V1 so a
         # captured mixed V1+V2 request with its timestamp stripped cannot downgrade to body-only V1.
+        # GitHub also sends a legacy SHA-1 X-Hub-Signature, so github ranks above jira, which signs
+        # under that header name alone.
         present = {"standard": any(svix), "linear": _header("linear-signature"),
-                   "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
+                   "github": headers.get("X-Hub-Signature-256", ""), "jira": headers.get("X-Hub-Signature", ""),
+                   "gitlab": headers.get("X-Gitlab-Token", ""),
                    "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
         family = next((name for name, value in present.items() if value), None)
         route_name = request.match_info.get("route_name", "")
@@ -1074,8 +1080,8 @@ class WebhookAdapter(BasePlatformAdapter):
                                "replayable. Add an 'X-Webhook-Timestamp' header and switch to "
                                "'X-Webhook-Signature-V2' (HMAC-SHA256 of '<timestamp>.<body>').", route_name)
             return None
-        # V1, GitHub and Linear are the same body-only MAC under one secret, so an unpinned route
-        # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265).
+        # V1, GitHub, Linear and Jira are the same body-only MAC under one secret, so an unpinned route
+        # accepts a captured V1 MAC relabelled as any of them; a pin is what closes that (#84265).
         allowed = _UNPINNED_SIGNATURE_FAMILIES if scheme is None else _SIGNATURE_SCHEMES.get(scheme, frozenset())
         if family not in allowed:
             logger.warning("[webhook] Route '%s' is pinned to signature '%s'; rejecting a %s signature",
@@ -1085,8 +1091,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return family if _validate_svix_signature(body, secret, *svix) else None
         if family == "linear":
             return family if secrets_match(present["linear"], _hex_hmac(secret, body)) else None
-        if family == "github":
-            return family if secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body)) else None
+        if family in ("github", "jira"):
+            return family if secrets_match(present[family], "sha256=" + _hex_hmac(secret, body)) else None
         if family == "gitlab":
             return family if secrets_match(present["gitlab"], secret) else None
         # Generic V2: hex HMAC-SHA256 of "<timestamp>.<body>", X-Webhook-Timestamp required. Presence of

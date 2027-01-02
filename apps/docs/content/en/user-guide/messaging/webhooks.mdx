@@ -78,9 +78,9 @@ Routes define how different webhook sources are handled. Each route is a named e
 
 | Property | Required | Description |
 |----------|----------|-------------|
-| `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Event type is read from `X-GitHub-Event`, `X-GitLab-Event`, or `event_type` in the payload. |
+| `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Event type is read from `X-GitHub-Event`, `X-GitLab-Event`, or `event_type` in the payload (`webhookEvent` for Jira). |
 | `secret` | **Yes** | HMAC secret for signature validation. Falls back to the global `secret` if not set on the route. Set to `"INSECURE_NO_AUTH"` for testing only (skips validation). |
-| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers) or `linear` (`Linear-Signature`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme (the behaviour before this key existed). `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
+| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers), `linear` (`Linear-Signature`) or `jira` (`X-Hub-Signature`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme (the behaviour before this key existed). `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
 | `profile` | No | Agent authorized to execute this route when `gateway.multiplex_profiles` is enabled. Omit it for a default-agent-only route; set an agent name (for example `coder`) to bind the route and its secret to `/p/coder/webhooks/<route>`. Dynamic subscriptions set it with `hermes webhook subscribe <name> --route-profile coder`. |
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
@@ -537,9 +537,9 @@ hermes webhook subscribe github-issues \
 
 This returns the webhook URL and a masked form of the auto-generated HMAC secret; the full secret is stored under the route's name in `~/.hermes/webhook_subscriptions.json` (pass `--secret` to choose your own). Configure your service to POST to that URL.
 
-New subscriptions are pinned to `--signature generic` (timestamp-bound V2 or Standard Webhooks) unless you pass `--signature github`, `gitlab` or `linear` for a provider that signs its own way. Updating an existing subscription keeps its pin. A dashboard re-save of an existing route that omits `signature` keeps its pin too (an explicit pick replaces it), and MCP event subscriptions are pinned to `generic` when first created.
+New subscriptions are pinned to `--signature generic` (timestamp-bound V2 or Standard Webhooks) unless you pass `--signature github`, `gitlab`, `linear` or `jira` for a provider that signs its own way. Updating an existing subscription keeps its pin. A dashboard re-save of an existing route that omits `signature` keeps its pin too (an explicit pick replaces it), and MCP event subscriptions are pinned to `generic` when first created.
 
-The dashboard's **New subscription** form (web dashboard and desktop app) has the same choice as a **Signature** select, defaulting to `generic`; pick GitHub, GitLab or Linear for routes those services deliver to. Through the API, `POST /api/webhooks` takes an optional `signature` (`generic`, `github`, `gitlab` or `linear`; anything else is a `422`): a new route without it is pinned to `generic`, and a re-POST without it keeps the stored pin.
+The dashboard's **New subscription** form (web dashboard and desktop app) has the same choice as a **Signature** select, defaulting to `generic`; pick GitHub, GitLab or Linear for routes those services deliver to (pin a Jira route with the CLI, the API or `config.yaml`). Through the API, `POST /api/webhooks` takes an optional `signature` (`generic`, `github`, `gitlab`, `linear` or `jira`; anything else is a `422`): a new route without it is pinned to `generic`, and a re-POST without it keeps the stored pin.
 
 ### List subscriptions
 
@@ -560,7 +560,7 @@ hermes webhook test github-issues
 hermes webhook test github-issues --payload '{"issue": {"number": 42, "title": "Test"}}'
 ```
 
-`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given (see [Idempotency](#idempotency)). Repeating the same `--payload` is the same delivery on a `github`, `gitlab` or `linear` route (and on a `generic` route within the same second), so it returns `duplicate`, or `503` once the route has been edited; change a field in the body, such as an `id`, to send a new delivery.
+`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, `X-Hub-Signature` for `jira`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given (see [Idempotency](#idempotency)). Repeating the same `--payload` is the same delivery on a `github`, `gitlab`, `linear` or `jira` route (and on a `generic` route within the same second), so it returns `duplicate`, or `503` once the route has been edited; change a field in the body, such as an `id`, to send a new delivery.
 
 ### How dynamic subscriptions work
 
@@ -643,6 +643,7 @@ The webhook adapter includes multiple layers of security:
 The adapter validates incoming webhook signatures using the appropriate method for each source:
 
 - **GitHub**: `X-Hub-Signature-256` header — HMAC-SHA256 hex digest prefixed with `sha256=`
+- **Jira**: `X-Hub-Signature` header — HMAC-SHA256 hex digest prefixed with `sha256=` (sent when the Jira Cloud webhook has a secret)
 - **GitLab**: `X-Gitlab-Token` header — plain secret string match
 - **Standard Webhooks**: `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers — signed content is `{id}.{timestamp}.{raw_body}` with a `v1,<base64-hmac-sha256>` signature
 - **Generic (V2, recommended)**: `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` headers — HMAC-SHA256 hex digest of `<timestamp>.<body>`. The timestamp (Unix seconds) must be within ±300 seconds of the server clock, which prevents captured requests from being replayed later. Another Hermes instance's [outbound webhooks](../features/hooks.md) sign this way, so one Hermes can wake another by pointing `hooks.outbound` at this route with the route's secret.
@@ -652,7 +653,7 @@ If a secret is configured but no recognized signature header is present, the req
 
 ### Pin the signature scheme [#pin-the-signature-scheme]
 
-GitHub and Linear use the same body-only HMAC digest as generic V1. An unpinned route accepts the GitHub and Linear signature formats, but rejects the generic V1 header on its own. A repeated body is recognized as a duplicate while its delivery identity is remembered (see [Idempotency](#idempotency)). Set `signature` on every route so it accepts only the scheme its sender uses:
+GitHub, Linear and Jira use the same body-only HMAC digest as generic V1. An unpinned route accepts the GitHub, Linear and Jira signature formats, but rejects the generic V1 header on its own. A repeated body is recognized as a duplicate while its delivery identity is remembered (see [Idempotency](#idempotency)). Set `signature` on every route so it accepts only the scheme its sender uses:
 
 ```yaml
 routes:
@@ -666,7 +667,7 @@ routes:
 
 An unknown value is a configuration error: a static route stops the adapter from starting, a dynamic subscription is skipped, and neither falls back to accepting every scheme.
 
-If a sender used body-only V1 (`X-Webhook-Signature`), **rotate that route's secret** when you move it to V2. Old captures stop validating under every header family only once the secret changes. GitHub and Linear signatures have no timestamp of their own, so a pinned `github`/`linear` route recognises a resent request from its own provider only while that body's delivery identity is remembered (see [Idempotency](#idempotency)).
+If a sender used body-only V1 (`X-Webhook-Signature`), **rotate that route's secret** when you move it to V2. Old captures stop validating under every header family only once the secret changes. GitHub, Linear and Jira signatures have no timestamp of their own, so a pinned `github`/`linear`/`jira` route recognises a resent request from its own provider only while that body's delivery identity is remembered (see [Idempotency](#idempotency)).
 
 ### Secret is required
 
@@ -694,7 +695,7 @@ Requests exceeding the limit receive a `429 Too Many Requests` response.
 
 ### Idempotency
 
-Each delivery is identified by what its signature covers, never by an id header the signature leaves out: the signed message id for Standard Webhooks / Svix (`webhook-id`, `svix-id`), a SHA-256 of `<timestamp>.<body>` for generic V2, and a SHA-256 of the body for GitHub, Linear and GitLab tokens (their id headers such as `X-GitHub-Delivery` are not signed). Identities are cached for **1 hour**, and agent-run routes also keep them in the admission ledger for as long as the session is kept; a repeat (e.g. a provider retry or redelivery) is skipped with a `200` `duplicate` response, preventing duplicate agent runs. On GitHub, Linear and GitLab routes, two events with byte-identical bodies therefore count as one delivery (their bodies normally carry unique ids or timestamps). An `INSECURE_NO_AUTH` route still uses `X-GitHub-Delivery`, `svix-id`, `webhook-id` or `X-Request-ID`, else a random per-request ID.
+Each delivery is identified by what its signature covers, never by an id header the signature leaves out: the signed message id for Standard Webhooks / Svix (`webhook-id`, `svix-id`), a SHA-256 of `<timestamp>.<body>` for generic V2, and a SHA-256 of the body for GitHub, Linear, Jira and GitLab tokens (their id headers such as `X-GitHub-Delivery` or `X-Atlassian-Webhook-Identifier` are not signed). Identities are cached for **1 hour**, and agent-run routes also keep them in the admission ledger for as long as the session is kept; a repeat (e.g. a provider retry or redelivery) is skipped with a `200` `duplicate` response, preventing duplicate agent runs. On GitHub, Linear, Jira and GitLab routes, two events with byte-identical bodies therefore count as one delivery (their bodies normally carry unique ids or timestamps). An `INSECURE_NO_AUTH` route still uses `X-GitHub-Delivery`, `svix-id`, `webhook-id` or `X-Request-ID`, else a random per-request ID.
 
 A GitLab custom webhook template can render the same body for distinct events (for example only the event kind and project name), so on an `X-Gitlab-Token` route those events count as one delivery. Use a GitLab signing token instead (the delivery is then identified by its signed message id), or include a field that differs per event, such as a commit SHA or timestamp, in the template.
 
@@ -742,6 +743,7 @@ A rendered prompt is always conversation text: one that starts with `/` (an issu
 
 - Ensure the secret in your route config exactly matches the secret configured in the webhook source
 - For GitHub, the secret is HMAC-based — check `X-Hub-Signature-256`
+- For Jira, the secret is HMAC-based — check `X-Hub-Signature` (no `-256` suffix), and pin the route with `signature: jira`
 - For GitLab, the secret is a plain token match — check `X-Gitlab-Token`
 - For generic senders, use `X-Webhook-Signature-V2` and `X-Webhook-Timestamp`; body-only V1 signatures are rejected
 - A route with `signature` set rejects every other scheme with the same `404 Unknown route` as a missing route (look for `is pinned to signature` in the gateway log); a subscription created by `hermes webhook subscribe` without `--signature` is pinned to `generic`
@@ -752,6 +754,7 @@ A rendered prompt is always conversation text: one that starts with `/` (an issu
 - Check that the event type is in your route's `events` list
 - GitHub events use values like `pull_request`, `push`, `issues` (the `X-GitHub-Event` header value)
 - GitLab events use values like `merge_request`, `push` (the `X-GitLab-Event` header value)
+- Jira events use values like `jira:issue_created`, `comment_created` (the payload's `webhookEvent` field)
 - If `events` is empty or not set, all events are accepted
 
 ### Agent not responding

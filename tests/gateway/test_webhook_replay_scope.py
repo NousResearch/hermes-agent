@@ -41,6 +41,8 @@ def _family_headers(family, body, ts):
         return {"X-Hub-Signature-256": "sha256=" + _hex("s", body), "X-GitHub-Event": "issues"}
     if family == "linear":
         return {"Linear-Signature": _hex("s", body)}
+    if family == "jira":
+        return {"X-Hub-Signature": "sha256=" + _hex("s", body)}
     if family == "gitlab":
         return {"X-Gitlab-Token": "s", "X-Gitlab-Event": "Push Hook", "webhook-timestamp": ts}
     sig = base64.b64encode(hmac.new(_WHSEC_KEY, b"msg_1." + ts.encode() + b"." + body, hashlib.sha256).digest())
@@ -69,6 +71,7 @@ async def _cron_runs(family, requests):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family, id_header", [
     ("v2", "X-Request-ID"), ("github", "X-GitHub-Delivery"), ("linear", "X-Request-ID"),
+    ("jira", "X-Atlassian-Webhook-Identifier"),
     ("gitlab", "webhook-id"), ("standard", "X-GitHub-Delivery"), ("standard", "webhook-id")])
 async def test_signed_request_resent_under_a_fresh_id_header_runs_once(family, id_header):
     """The id header is not covered by the signature, so changing it must not make the same signed
@@ -80,7 +83,7 @@ async def test_signed_request_resent_under_a_fresh_id_header_runs_once(family, i
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", ["v2", "github", "linear", "gitlab", "standard"])
+@pytest.mark.parametrize("family", ["v2", "github", "linear", "jira", "gitlab", "standard"])
 async def test_provider_redelivery_is_still_a_duplicate_and_distinct_events_still_run(family):
     ts = str(int(time.time()))
     first, second = b'{"k":1}', b'{"k":2}'

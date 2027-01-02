@@ -151,6 +151,7 @@ class TestValidateSignature:
             "X-Gitlab-Token",
             "X-Webhook-Signature",
             "linear-signature",
+            "X-Hub-Signature",
         ):
             req = _mock_request(headers={header: hostile})
             # Must return False, never raise.
@@ -176,6 +177,61 @@ class TestValidateSignature:
         req = _mock_request(headers={"linear-signature": sig})
 
         assert adapter._validate_signature(req, body, "real-secret") is None
+
+    def test_jira_signature_valid_accepts(self):
+        """Jira Cloud signs the raw body as ``sha256=<hex>`` in X-Hub-Signature (no -256 suffix)."""
+        adapter = _make_adapter()
+        body = b'{"webhookEvent": "jira:issue_updated", "issue": {"key": "PROJ-1"}}'
+        secret = "jira-webhook-key"
+
+        req = _mock_request(headers={"X-Hub-Signature": _github_signature(body, secret)})
+
+        assert adapter._validate_signature(req, body, secret) == "jira"
+        assert adapter._validate_signature(req, body, secret, "jira") == "jira"
+
+    def test_jira_signature_mismatch_rejects(self):
+        """A well-formed X-Hub-Signature computed with the wrong key fails closed."""
+        adapter = _make_adapter()
+        body = b'{"webhookEvent": "jira:issue_updated"}'
+
+        req = _mock_request(headers={"X-Hub-Signature": _github_signature(body, "attacker-controlled-key")})
+
+        assert adapter._validate_signature(req, body, "real-secret") is None
+
+    def test_jira_header_accepts_only_the_sha256_form(self):
+        """A correct SHA-1 MAC in X-Hub-Signature (GitHub's legacy header) is not a Jira signature."""
+        adapter = _make_adapter()
+        body = b'{"webhookEvent": "jira:issue_updated"}'
+        secret = "jira-webhook-key"
+        sha1 = "sha1=" + hmac.new(secret.encode(), body, hashlib.sha1).hexdigest()
+
+        req = _mock_request(headers={"X-Hub-Signature": sha1})
+
+        assert adapter._validate_signature(req, body, secret) is None
+
+    def test_github_delivery_carrying_both_hub_headers_stays_github(self):
+        """GitHub sends the legacy SHA-1 X-Hub-Signature beside X-Hub-Signature-256: that delivery
+        authenticates as github, and a jira pin rejects it."""
+        adapter = _make_adapter()
+        body = b'{"action": "opened"}'
+        secret = "webhook-secret-42"
+        sha1 = "sha1=" + hmac.new(secret.encode(), body, hashlib.sha1).hexdigest()
+
+        req = _mock_request(headers={"X-Hub-Signature-256": _github_signature(body, secret), "X-Hub-Signature": sha1})
+
+        assert adapter._validate_signature(req, body, secret) == "github"
+        assert adapter._validate_signature(req, body, secret, "github") == "github"
+        assert adapter._validate_signature(req, body, secret, "jira") is None
+
+    def test_github_pin_rejects_a_jira_signature(self):
+        """The two are the same body-only MAC under different header names; the pin keeps them apart."""
+        adapter = _make_adapter()
+        body = b'{"webhookEvent": "jira:issue_updated"}'
+        secret = "jira-webhook-key"
+
+        req = _mock_request(headers={"X-Hub-Signature": _github_signature(body, secret)})
+
+        assert adapter._validate_signature(req, body, secret, "github") is None
 
 
     def test_non_ascii_svix_signature_rejected(self):

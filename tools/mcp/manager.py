@@ -547,7 +547,11 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             with _owner_secret_scope():
                 wake = not srv._header_auth_inputs_unchanged()
         else:
-            wake = not (getattr(srv, "_park_quiet", False) or getattr(srv, "_parked_probe_failures", 0))
+            wake = not (
+                getattr(srv, "_park_quiet", False)
+                or getattr(srv, "_parked_reconnect_attempted", False)
+                or getattr(srv, "_parked_probe_failures", 0)
+            )
         if wake:
             _loop._signal_reconnect(srv)
     return new_servers

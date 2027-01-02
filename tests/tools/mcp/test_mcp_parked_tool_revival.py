@@ -1,6 +1,7 @@
 """On-demand parked MCP tool revival, scope policy, hook gating, and deferral tests."""
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from tools.calls import handle_function_call
 from tools.deferral import resolve_underlying_call
 from tools.mcp import manager as mcp_manager
 from tools.mcp import models as mcp_models
+from tools.mcp.connection import MCPServerTask
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import _run_on_mcp_loop
@@ -103,6 +105,7 @@ def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> 
             with store.lock:
                 store.scope_keys[revive_key] = old_scope
 
+        probe_timeout = task_obj._next_park_probe_timeout()
         srv.stop()
         down_res = json.loads(
             handle_function_call(
@@ -113,10 +116,26 @@ def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> 
         assert "disconnected" in down_res["error"].lower() or "parked" in down_res["error"].lower()
         assert "not a known tool name" not in down_res["error"].lower()
         assert "mcp__revive__read_item" in task_obj._parked_tool_names
+        assert task_obj._next_park_probe_timeout() == probe_timeout
 
         _run_on_mcp_loop(task_obj.shutdown, timeout=10.0)
         assert not task_obj._parked_tool_names
         assert try_revive_parked_tool("mcp__revive__read_item") is None
+
+
+@pytest.mark.asyncio
+async def test_discovery_gets_one_wake_without_delaying_the_next_self_probe(monkeypatch) -> None:
+    server = MCPServerTask("parked")
+    config = {server.name: {"url": "http://127.0.0.1:1/mcp"}}
+    monkeypatch.setitem(get_runtime_store().servers, server.name, server)
+
+    asyncio.get_running_loop().call_soon(register_mcp_servers, config)
+    async with asyncio.timeout(5.0):
+        assert not await server._park("from parked state")
+    assert server._next_park_probe_timeout() == mcp_models._PARKED_RETRY_INTERVAL
+
+    register_mcp_servers(config)
+    assert not server._reconnect_event.is_set()
 
 
 def test_parked_resolution_is_read_only_and_hooks_or_scope_block_before_revival(monkeypatch) -> None:

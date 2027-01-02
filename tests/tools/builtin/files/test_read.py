@@ -457,6 +457,45 @@ def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypa
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
 
 
+def test_noisy_size_probe_preserves_successful_read(tmp_path, monkeypatch):
+    path = tmp_path / "real.txt"
+    path.write_text("real content\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    original = ops._exec
+    probes = []
+
+    def noisy_exec(command, **kwargs):
+        result = original(command, **kwargs)
+        if "wc -c <" in command:
+            probes.append(command)
+            result.stdout = "profile junk\n" + result.stdout
+        return result
+
+    monkeypatch.setattr(ops, "_exec", noisy_exec)
+    result = ops._read_file_sequential(str(path), 1, 10)
+    assert probes
+    assert "real content" in result.content
+    assert "empty" not in (result.hint or "").lower()
+
+
+def test_uncertain_line_count_preserves_page(tmp_path, monkeypatch):
+    path = tmp_path / "real.txt"
+    path.write_text("first\nlast", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    original = ops._exec
+
+    def failed_tail(command, **kwargs):  # BSD cut adds no newline, so macOS never asks
+        result = original(command, **kwargs)
+        if "tail -c 1" in command:
+            result.exit_code = 1
+        return result
+
+    monkeypatch.setattr(ops, "_exec", failed_tail)
+    result = ops._read_file_sequential(str(path), 2, 10)
+    assert "last" in result.content
+    assert "beyond" not in (result.hint or "")
+
+
 def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypatch):
     """Two writes of the same size can leave every timestamp as it was."""
     live = tmp_path / "colors.txt"

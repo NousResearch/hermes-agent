@@ -1430,10 +1430,10 @@ class ShellFileOperations(FileOperations):
         if not truncated and read_output.endswith('\n') and file_ends_with_newline is False:
             read_output = read_output[:-1]
 
-        # Empty content is indistinguishable from a broken tool: name the dead end.
-        if file_size == 0:
+        # Empty content is indistinguishable from a broken tool: name the dead end. Probes never discard a page that was read.
+        if file_size == 0 and not read_output:
             return ReadResult(content="", total_lines=0, file_size=0, hint="File is empty (0 bytes).")
-        if offset > total_lines > 0:
+        if offset > total_lines > 0 and not read_output:
             return ReadResult(
                 content="", total_lines=total_lines, file_size=file_size,
                 hint=past_eof_note(offset, total_lines))

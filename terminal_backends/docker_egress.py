@@ -177,6 +177,26 @@ def _env_flag_value(arg: str) -> tuple[str, str | None] | None:
     return None
 
 
+def mask_env_flag_values(args: list[str]) -> list[str]:
+    """Copy of docker *args* for logs and error text: env flags keep the variable name, not its value
+    (``-e NAME=***``). Only ``docker_extra_args`` can put a value there; ``docker_env`` is passed by name."""
+    def _mask(assignment: str) -> str:
+        name, sep, _value = assignment.partition("=")
+        return f"{name}=***" if sep else name
+
+    masked: list[str] = []
+    operand_of = None  # the env flag whose value is the next arg
+    for arg in args:
+        if operand_of:
+            masked.append(_mask(arg) if operand_of == "env" else arg)
+            operand_of = None
+            continue
+        kind, value = _env_flag_value(arg) or (None, None)
+        operand_of = kind if value is None else None
+        masked.append(arg.removesuffix(value) + _mask(value) if kind == "env" and value is not None else arg)
+    return masked
+
+
 def _extra_args_egress_collisions(extra_args: list[str], critical_names: set[str]) -> list[str]:
     """Return docker_extra_args entries that can override egress controls."""
     # Folded membership: ``-e NAME`` resolves NAME in the host env, which is

@@ -32,7 +32,7 @@ from terminal_backends.environment_output import _popen_bash
 from terminal_backends.docker_egress import (
     _EGRESS_LABEL_KEY, _critical_egress_env_names, _egress_enforce_on_docker, _egress_proxy_args_for_docker,
     _egress_reuse_fingerprint, check_docker_env_collisions, check_extra_args_collisions,
-    check_forward_env_collisions, merge_egress_env,
+    check_forward_env_collisions, mask_env_flag_values, merge_egress_env,
 )
 from terminal_backends.docker_mount_guard import cwd_bind_refusal, host_cwd_mount_refusal, is_within_host_dir
 from terminal_backends.docker_ownership import (
@@ -808,7 +808,7 @@ class DockerEnvironment(BaseEnvironment):
         all_run_args = (
             security_args + user_args + writable_args + resource_args
             + egress_host_args + volume_args + env_args + validated_extra)
-        logger.info("Docker run_args: %s", all_run_args)
+        logger.info("Docker run_args: %s", mask_env_flag_values(all_run_args))
 
         # Labels identify hermes containers to the orphan reaper (hermes-agent=1),
         # cross-process reuse (task-id/profile) and operators. The reuse identity
@@ -1120,12 +1120,13 @@ class DockerEnvironment(BaseEnvironment):
         removed by name before re-raising."""
         container_name = f"hermes-{uuid.uuid4().hex[:8]}"
         run_cmd = self._run_command(container_name, cwd)
-        logger.debug("Starting container: %s", ' '.join(run_cmd))
+        logger.debug("Starting container: %s", ' '.join(mask_env_flag_values(run_cmd)))
         try:
             result = run_capture(
                 run_cmd, timeout=120, check=True,  # image pull may take a while
                 env=self._docker_client_env(self._run_env_values))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            e.cmd = mask_env_flag_values(e.cmd)  # its text reaches the logs and, re-raised, the tool result
             logger.warning("docker run failed for %s, cleaning up orphaned container: %s", container_name, e)
             subprocess.run(
                 [self._docker_exe, "rm", "-f", "-v", container_name],
@@ -1270,6 +1271,8 @@ class DockerEnvironment(BaseEnvironment):
                 self._container_id = result.stdout.strip()
                 logger.info("Recovery: created fresh container %s (%s)", new_name, self._container_id[:12])
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                if not isinstance(e, OSError):
+                    e.cmd = mask_env_flag_values(e.cmd)
                 logger.error("Recovery: failed to create new container: %s", e)
                 return False
 

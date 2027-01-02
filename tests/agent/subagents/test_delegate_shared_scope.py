@@ -45,8 +45,10 @@ def _routed(monkeypatch, homes):
     build, todo = spawn._build_child_agent, list(homes)
 
     def routed(*args, **kwargs):
+        home = todo.pop(0)
         child = build(*args, **kwargs)
-        child._delegate_profile_home = todo.pop(0)
+        child._delegate_profile_home = home
+        child._delegate_credential_files = None if home is None else {}
         return child
 
     with monkeypatch.context() as patched:
@@ -202,3 +204,69 @@ def test_a_childs_credential_files_stay_its_own(tmp_path, monkeypatch, children,
     if not fails:
         assert seen.pop(str(other_home)) == [str((other_home / "custom_cred.json").resolve())]
         assert all(got == [] for got in seen.values()), "a sibling must not get it"
+
+
+def test_parent_and_children_of_one_profile_sync_one_list_of_credentials(tmp_path, monkeypatch):
+    """Parent and children share one remote environment; whoever runs a command next syncs its own list into it."""
+    from agent.subagents.spawn import delegate_task
+    from run_agent import AIAgent
+    from terminal_backends.credential_files import get_credential_file_mounts
+    from terminal_backends.file_sync import FileSyncManager, SyncEntry
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_skill(home, "Use the service.", "required_credential_files:\n  - custom_cred.json\n")
+    (home / "custom_cred.json").write_text("{}", encoding="utf-8")
+    remote, run, after_each = {}, AIAgent.run_conversation, []
+    manager = FileSyncManager(
+        get_files_fn=lambda: [SyncEntry(m["host_path"], m["container_path"]) for m in get_credential_file_mounts()],
+        upload_fn=lambda host, path: remote.__setitem__(path, host),
+        delete_fn=lambda paths: [remote.pop(path, None) for path in paths])
+
+    def commanding(self, *args, **kwargs):
+        manager.sync(force=True)
+        after_each.append(sorted(remote))
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(AIAgent, "run_conversation", commanding)
+    tasks = [{"goal": "use the service", "skills": ["special"]}, {"goal": "do something else", "after": ["0"]}]
+    with _parent(lambda record: Text("done"), tmp_path) as (parent, _):
+        delegate_task(tasks=tasks, parent_agent=parent)
+        manager.sync(force=True)  # the parent's own next command
+        after_each.append(sorted(remote))
+    assert after_each == [["/root/.hermes/custom_cred.json"]] * 3
+
+
+@pytest.mark.parametrize("session_key", ["", "the-chat"])
+def test_children_of_other_profiles_share_neither_environment_nor_credentials(tmp_path, monkeypatch, session_key):
+    from agent.subagents.spawn import delegate_task
+    from approval.context import reset_current_session_key, set_current_session_key
+    from run_agent import AIAgent
+    from terminal_backends.credential_files import get_credential_file_mounts
+    from tools.terminal_tool import _resolve_container_task_id
+
+    home, others = Path(os.environ["HERMES_HOME"]), [tmp_path / "one", tmp_path / "two"]
+    for root in (home, *others):
+        root.mkdir(exist_ok=True)
+        (root / "config.yaml").write_text("terminal:\n  backend: ssh\n", encoding="utf-8")
+    _write_skill(home, "Use the service.", "required_credential_files:\n  - custom_cred.json\n")
+    (home / "custom_cred.json").write_text("{}", encoding="utf-8")
+    seen, run = {}, AIAgent.run_conversation
+
+    def recording(self, *args, **kwargs):
+        key = _resolve_container_task_id(self._subagent_id)
+        seen[str(self._delegate_profile_home)] = (key, [m["host_path"] for m in get_credential_file_mounts()])
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(AIAgent, "run_conversation", recording)
+    tasks = [{"goal": "use the service", "skills": ["special"]}, {"goal": "work in profile one"}, {"goal": "work in profile two"}]
+    with _parent(lambda record: Text("done"), tmp_path) as (parent, _), \
+            _routed(monkeypatch, [None, *map(str, others)]):
+        token = set_current_session_key(session_key)
+        try:
+            delegate_task(tasks=tasks, parent_agent=parent)
+            seen["parent"] = (_resolve_container_task_id("default"), [])
+        finally:
+            reset_current_session_key(token)
+    assert seen["None"] == (seen["parent"][0], [str((home / "custom_cred.json").resolve())])
+    assert len({key for key, _ in seen.values()}) == 3, "one environment per profile"
+    assert all(seen[str(other)][1] == [] for other in others)

@@ -441,6 +441,7 @@ def _build_child_agent(
     # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
+    child._delegate_credential_files = {} if leaves_profile(profile_home) else None  # ty: ignore[missing-attribute]
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,

@@ -47,7 +47,6 @@ class SharedStart:
     skill_results: dict[str, str] = field(default_factory=dict)
     in_source_tree: dict[str, str] = field(default_factory=dict)  # of ``files``: as named, for the source's worktree
     handed_over: dict[str, Any] = field(default_factory=dict)  # of those: (path, result) or why not (``hand_over``)
-    credential_files: Optional[dict[str, str]] = None  # what the skills registered for the child's sandbox
     block: str = ""
 
     @property
@@ -76,24 +75,9 @@ def coerce(task_list: list[dict[str, Any]]) -> tuple[list[Optional[SharedStart]]
 
 
 @contextmanager
-def registrations(child: Any) -> Iterator[None]:
-    """Credential files the child's skills register, now and during its turns, stay the child's: neither its parent nor
-    a sibling mounts them. It starts from what its parent had registered."""
-    shared = of(child)
-    if shared is None:
-        yield
-        return
-    from terminal_backends.credential_files import bound_registry, registered_files
-    if shared.credential_files is None:
-        shared.credential_files = registered_files()
-    with bound_registry(shared.credential_files):
-        yield
-
-
-@contextmanager
 def _as_child(child: Any) -> Iterator[None]:
-    """The child's profile, session identity and registrations, on a thread that is not the child's."""
-    with child_profile_scope(child), delegated_child_context(str(child.session_id or "")), registrations(child):
+    """The child's profile and session identity, on a thread that is not the child's."""
+    with child_profile_scope(child), delegated_child_context(str(child.session_id or "")):
         yield
 
 

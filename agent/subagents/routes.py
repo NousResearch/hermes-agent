@@ -22,6 +22,7 @@ from agent.delegation_provider import (
 )
 from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import startup_model, startup_spelling
+from terminal_backends.credential_files import bound_registry
 from agent.subagents.config import _resolve_delegation_credentials, child_api_mode, child_endpoint
 from tools.delegate_tool_tasks import named_route_fields, names_route
 
@@ -174,11 +175,19 @@ def leaves_profile(home: Any) -> bool:
     return home is not None and hermes_home_key(home) != hermes_home_key(get_hermes_home())
 
 
-def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
+@contextlib.contextmanager
+def child_profile_scope(child: Any) -> Iterator[None]:
     """The profile scope a built child's own work runs in (its startup credential lease, every conversation turn
     incl. the output_schema retry); a no-op for children without a profile route. Parent bookkeeping (registry,
-    heartbeat, progress, result assembly) stays outside it."""
-    return delegated_profile_scope(getattr(child, "_delegate_profile_home", None))
+    heartbeat, progress, result assembly) stays outside it.
+
+    In another profile the child also has its own list of credential files to mount: neither profile's files may reach
+    the other's sandbox. In its parent's profile it shares the parent's list as it shares the sandbox, where a file
+    missing from the list of whoever runs the next command is removed."""
+    files = getattr(child, "_delegate_credential_files", None)
+    with delegated_profile_scope(getattr(child, "_delegate_profile_home", None)):
+        with bound_registry(files) if isinstance(files, dict) else contextlib.nullcontext():
+            yield
 
 
 def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:

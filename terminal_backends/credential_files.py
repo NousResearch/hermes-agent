@@ -53,14 +53,10 @@ def _get_registered() -> dict[str, str]:
     return val
 
 
-def registered_files() -> dict[str, str]:
-    """A copy of what this context registered."""
-    return dict(_registered_files_var.get(None) or {})
-
-
 @contextmanager
 def bound_registry(files: dict[str, str]) -> Iterator[None]:
-    """Register into, and mount from, *files* alone inside the block: a delegated child's own set."""
+    """Register into, and mount from, *files* alone inside the block: the own set of a
+    delegated child in another profile."""
     token = _registered_files_var.set(files)
     try:
         yield

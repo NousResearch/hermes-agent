@@ -2934,6 +2934,7 @@ cli:
     busy_reload_mcp: "Reloading MCP servers..."
     busy_reload_skills: "Reloading skills..."
     processing_command: "Processing command..."
+    reply_restarted: "⚠ The reply above was cut off. Here it is again from the start:"
     thinking_label: "[thinking]"
     thinking_more_lines: "... ({count} more lines)"
     preview_more_lines_one: "... (+{count} more line)"

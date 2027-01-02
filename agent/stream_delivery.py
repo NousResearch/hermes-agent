@@ -14,6 +14,7 @@ from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.i18n import t
 from agent.reply_delivery import reply_held
 from agent.stream_diag import note_first_output
 from hermes_cli.gc_pace import note_streaming
@@ -120,6 +121,15 @@ def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
     if agent._deliver_to_stream_callbacks(text):
         agent._record_streamed_assistant_text(text)
     agent._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
+
+
+def note_cut_reply(agent: Any) -> None:
+    """This attempt died and will not be continued. Its text may still be on screen although the display did
+    not count it as delivered (``hermes chat -q`` streams, but its turn answers for the final reply only),
+    so a retried answer must not start on the same line."""
+    parts = getattr(agent, "_unshown_answer_parts", None)
+    if isinstance(parts, list) and "".join(parts).strip():
+        agent._retry_break_owed = True
 
 
 def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
@@ -507,6 +517,11 @@ class StreamDeliveryMixin:
         if not text:
             return
         note_first_output(self, "text")  # after the think/context scrubbers: hidden text never counts
+        if self._retry_break_owed and text.strip():
+            self._retry_break_owed = False
+            warn = self._warning_presentation_enabled()  # ty: ignore[missing-attribute]
+            notice = f"{t('cli.stream.reply_restarted')}\n\n" if warn else ""
+            self._deliver_to_stream_callbacks(f"\n\n{notice}")  # display only: never part of the reply's own text
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
@@ -516,6 +531,9 @@ class StreamDeliveryMixin:
             if not getattr(self, "_unshown_answer_parts", None):
                 self._unshown_answer_parts = []
             self._unshown_answer_parts.append(text)
+
+    # The next answer text restarts a reply whose cut first attempt may be on screen.
+    _retry_break_owed = False
 
     def _retire_unshown_answer(self) -> None:
         """An attempt ended: keep the longest answer text of this turn's attempts that no display showed (a

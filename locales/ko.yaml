@@ -2839,6 +2839,7 @@ cli:
     busy_reload_mcp: "MCP 서버 다시 불러오는 중..."
     busy_reload_skills: "스킬 다시 불러오는 중..."
     processing_command: "명령 처리 중..."
+    reply_restarted: "⚠ 위 답변이 중간에 끊겼습니다. 처음부터 다시 표시합니다:"
     thinking_label: "[생각 중]"
     thinking_more_lines: "... ({count}줄 더 있음)"
     preview_more_lines_one: "... (+{count}줄 더 있음)"

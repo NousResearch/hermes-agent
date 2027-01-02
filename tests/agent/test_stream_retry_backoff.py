@@ -78,3 +78,71 @@ def test_backoff_wait_returns_immediately_on_interrupt(stop):
     start = time.monotonic()
     call._retry_after_drop(httpx.ConnectError("x"), 5, 10, mid_tool_call=False, reason="t")
     assert time.monotonic() - start < 1.0
+
+
+def _one_shot_agent(printed):
+    """A real agent shown the way ``hermes chat -q`` shows it: each delta is printed, but refused as a delivery."""
+    from run_agent import AIAgent
+
+    def display(text):
+        if text:
+            printed.append(text)
+        raise RuntimeError("this viewer is owed the final reply")
+
+    return AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
+                   skip_context_files=True, skip_memory=True, stream_delta_callback=display)
+
+
+def _chunk(content=None, finish_reason=None):
+    delta = SimpleNamespace(content=content, tool_calls=None, reasoning_content=None, reasoning=None)
+    return SimpleNamespace(model="test/model", usage=None, choices=[
+        SimpleNamespace(index=0, delta=delta, finish_reason=finish_reason)])
+
+
+@pytest.mark.parametrize("cut, breaks", [("The Ear", 1), (" \n", 0)], ids=["text-on-screen", "nothing-visible"])
+def test_reconnected_answer_is_set_apart_from_text_already_printed(cut, breaks):
+    """The request is sent again from the start, so its answer must not run on from the cut text. The notice is
+    for the screen only: the reply itself never carries it."""
+    from agent.i18n import t
+
+    def dropped():
+        yield _chunk(cut)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    printed: list[str] = []
+    agent = _one_shot_agent(printed)
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [dropped(), iter([_chunk("Whole answer."), _chunk(finish_reason="stop")])]
+    with patch.object(agent, "_create_request_openai_client", return_value=client), \
+            patch.object(cch, "_wait_stream_retry_backoff"):
+        response = agent._interruptible_streaming_api_call({})
+
+    notice = f"\n\n{t('cli.stream.reply_restarted')}\n\n"
+    assert "".join(printed).strip() == (cut + notice * breaks + "Whole answer.").strip()
+    assert response.choices[0].message.content == "".join(agent._unshown_answer_parts) == "Whole answer."
+
+
+def test_answer_of_a_repeated_call_is_set_apart_too():
+    """A wire that gives up after printing text raises to the turn's own retry (Codex Responses, Bedrock)."""
+    from agent.i18n import t
+
+    printed: list[str] = []
+    agent = _one_shot_agent(printed)
+    calls = []
+
+    def call(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            agent._fire_stream_delta("The Ear")
+            raise httpx.RemoteProtocolError("peer closed connection")
+        agent._fire_stream_delta("Whole answer.")
+        message = SimpleNamespace(role="assistant", content="Whole answer.", tool_calls=None, reasoning_content=None)
+        return SimpleNamespace(id="r", model="test/model", usage=None,
+                               choices=[SimpleNamespace(index=0, message=message, finish_reason="stop")])
+
+    with patch.object(agent, "_interruptible_streaming_api_call", side_effect=call), \
+            patch("agent.turn_api_error.interruptible_backoff_sleep", return_value=None):
+        result = agent.run_conversation("hi")
+
+    assert "".join(printed) == f"The Ear\n\n{t('cli.stream.reply_restarted')}\n\nWhole answer."
+    assert result["final_response"] == "Whole answer."

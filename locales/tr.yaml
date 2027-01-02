@@ -2839,6 +2839,7 @@ cli:
     busy_reload_mcp: "MCP sunucuları yeniden yükleniyor..."
     busy_reload_skills: "Skill'ler yeniden yükleniyor..."
     processing_command: "Komut işleniyor..."
+    reply_restarted: "⚠ Yukarıdaki yanıt yarıda kesildi. Baştan tekrar veriliyor:"
     thinking_label: "[düşünme]"
     thinking_more_lines: "... ({count} satır daha)"
     preview_more_lines_one: "... (+{count} satır daha)"

@@ -185,7 +185,7 @@ Every event carries `timestamp` (Unix epoch milliseconds).
 | Event `type` | Fields |
 |---|---|
 | `system` | `subtype: "init"`, `model`, `session_id` |
-| `text` | `text` — a streamed assistant text delta |
+| `text` | `text` — a streamed assistant text delta. After a cut reply is asked again, one extra delta carries the restart notice; read the final reply from `result` |
 | `tool_use` | `name`; `input` when the tool arguments are available; `tool_call_id` when the runtime supplies one |
 | `tool_result` | `name`, `output` (capped at 5000 chars), `duration_ms`, `is_error`; `tool_call_id` when the runtime supplies one (pair it with its `tool_use` by that id: parallel calls of one tool finish in any order) |
 | `result` | `session_id`, `exit_code`, `text`, `tokens` (`input`, `output`, `total`, `cache_read`, `cache_write`), `duration_ms`; `error` when the turn failed; `replay_gap: true` when the run fell behind the gateway's stream and re-attached, so its `text` events stopped early (`text` here is still the whole reply) |
@@ -193,6 +193,12 @@ Every event carries `timestamp` (Unix epoch milliseconds).
 Once a conversation starts, its terminal record is always `result` — including
 `exit_code: 130` when it is interrupted with Ctrl-C. Treat that record as the
 completion signal; the process exit code matches its `exit_code`.
+
+#### When a reply is cut off
+
+If the connection drops while `hermes chat -q` is printing a reply without a terminal (or with `--oneshot`), Hermes
+asks again and prints the new answer on its own line, under
+`⚠ The reply above was cut off. Here it is again from the start:`. The text already printed cannot be taken back. `-Q` and `hermes -z` print only the finished answer.
 
 #### Exit codes for one-shot runs
 

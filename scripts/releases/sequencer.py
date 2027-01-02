@@ -684,6 +684,12 @@ def _reconcile_light(env: dict, records: list[dict]) -> str | None:
     return f"Hermes Light {record['tag']} was not published for {', '.join(blocking)}" if blocking else None
 
 
+def _fail_for_light(error: str | None) -> None:
+    """Turn the pass red for what ``_reconcile_light`` returned, now that nothing is left to do."""
+    if error:
+        raise ValueError(error)
+
+
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
               read_archive=None, read_log=None) -> list[dict]:
     """Converge GitHub publication and protected heads oldest-first."""
@@ -828,8 +834,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         stable.emit({"check-canary": True}, env)
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
-    if light_error:
-        raise ValueError(light_error)
+    _fail_for_light(light_error)
     return steps
 
 

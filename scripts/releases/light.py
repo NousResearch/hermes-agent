@@ -213,7 +213,7 @@ def _publish_linux(claim: Claim, root: Path) -> None:
         if not result["published"]:
             raise ValueError("; ".join(result["reasons"]))
         return
-    staged = {arch: _sidecar(claim, f"linux-{arch}", TARGETS[f"linux-{arch}"].sidecars(claim.tag)[0], root) for arch in linux.ARCHES}
+    staged: dict[str, str] = {arch: _sidecar(claim, f"linux-{arch}", TARGETS[f"linux-{arch}"].sidecars(claim.tag)[0], root) for arch in linux.ARCHES}
     plans = linux.plan_linux_feeds(staged, claim.tag, archive=claim.archive, light=True)
     linux.write_feeds(plans, *r2.credentials())
 

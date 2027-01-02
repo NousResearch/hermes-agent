@@ -247,7 +247,7 @@ def test_a_late_older_canary_never_moves_a_feed_back(tmp_path, r2_server, platfo
 def test_a_commit_build_stages_light_without_a_feed_and_never_publishes(tmp_path, r2_server, capsys):
     tag = "commit.20261225T010203Z-v1.1.1"
     (tmp_path / _name(tag, "win-x64.msix")).write_bytes(b"msix")
-    (tmp_path / "metadata-windows-x64.json").write_text("{}")
+    (tmp_path / "metadata-windows-x64.json").write_text("{}", encoding="utf-8")
     light.stage(_claim(tag), "win32-x64", tmp_path)
     assert not any("/light/" in key or key.endswith((".yml", ".appinstaller")) for key in r2_server.store)
     staged = dict(r2_server.store)
@@ -268,7 +268,7 @@ def test_a_commit_build_may_hand_over_only_its_own_packages(tmp_path):
     light.check("win32-x64", root)
     # release_artifacts.record trusts this sidecar, so unreviewed build code must not be able to supply it.
     for extra in ("version-info-x64.json", "metadata-windows-x64.json", "HermesLight-9.9.9-win-x64.msix", "HermesBundled-1.1.1-win-x64.msix"):
-        (root / extra).write_text("{}")
+        (root / extra).write_text("{}", encoding="utf-8")
         with pytest.raises(ValueError, match="Unexpected commit-claim artifact entries"):
             light.check("win32-x64", root)
         (root / extra).unlink()

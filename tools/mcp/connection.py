@@ -23,6 +23,7 @@ from agent.secret_scope import reset_secret_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
+from tools.mcp import files as _files
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
@@ -171,6 +172,7 @@ class MCPServerTask:
         # succeeds or fails for another reason. Every Retry-After wait reads this, never ``_http_rejection``,
         # which also records 429s a live session's tool calls get. Only latched while ``_in_connect_attempt``.
         self._rate_limit: Optional[dict] = None
+        self._mcp_endpoint: Optional[_files.Endpoint] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
@@ -1169,6 +1171,9 @@ class MCPServerTask:
                 kwargs.update(handler.session_kwargs())
         return kwargs
 
+    def _remember_endpoint(self, endpoint: _files.Endpoint) -> None:
+        self._mcp_endpoint = endpoint
+
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
@@ -1221,6 +1226,9 @@ class MCPServerTask:
         # and an earlier attempt's 429 has cleared (a new tools/list 429 is recorded and latched again).
         self._http_rejection.clear()
         self._rate_limit = None
+        if _files.server_files(self) is not None:  # declared on every later request, only to a server that offers it
+            session._extensions = {_files.EXTENSION: _files.CLIENT_SETTINGS}
+            session.adopt(self.initialize_result)
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:
@@ -1349,6 +1357,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                response_hooks=(_files.endpoint_recorder(self._remember_endpoint),),
             ) as http_client:
                 async with streamable_http_client(
                     url,

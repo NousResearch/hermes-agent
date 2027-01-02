@@ -12,7 +12,7 @@ from gateway.media_policy import media_delivery_strict
 from gateway.platforms.base import _media_delivery_allowed_roots, _path_under_denied_prefix
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home
 from agent.memory_provider import ctx_bound
-from agent.outbound_files import UploadFile, UploadScan, scan_outbound_directory, scan_outbound_file
+from agent.outbound_files import MAX_FILE_BYTES, UploadFile, UploadScan, scan_outbound_directory, scan_outbound_file
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError, after_gateway_answer
@@ -34,7 +34,7 @@ def require_storage(url: str) -> None:
         raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED")
 
 
-def scan(path: Path, mode: wire.FileMode) -> UploadScan:
+def scan(path: Path, mode: wire.FileMode, max_file_bytes: int = MAX_FILE_BYTES) -> UploadScan:
 
     source = path.resolve()
     if _path_under_denied_prefix(source):
@@ -44,7 +44,7 @@ def scan(path: Path, mode: wire.FileMode) -> UploadScan:
         if source.is_relative_to(downloads.resolve()) or not any(
                 source.is_relative_to(root.expanduser().resolve()) for root in _media_delivery_allowed_roots()):
             raise ToolGatewayError("File is outside the allowed upload folders.", code="FILE_NOT_ALLOWED")
-    return scan_outbound_directory(path) if mode == "directory" else scan_outbound_file(path)
+    return scan_outbound_directory(path) if mode == "directory" else scan_outbound_file(path, max_file_bytes)
 
 
 def entries(result: UploadScan) -> list[wire.StageEntry]:

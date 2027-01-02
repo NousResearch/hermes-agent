@@ -1973,8 +1973,8 @@ def _model_requires_account_discovery(provider: Optional[str], model: str, base_
     return is_official_openai_host(base_url.strip() or _openai_discovery_base_url(slug))
 
 
-def _cached_model_hints(provider: str, entry: dict, *, fallback_type: type[list[str]] = CuratedFallbackModels) -> list[str]:
-    list_type = fallback_type if entry.get("fallback") else list
+def _cached_model_hints(provider: str, entry: dict) -> list[str]:
+    list_type = CuratedFallbackModels if entry.get("fallback") else list
     return _chat_catalog_rows(list_type(
         model for model in entry["models"] if not _model_requires_account_discovery(provider, model)))
 
@@ -2007,7 +2007,7 @@ def cached_provider_model_ids(
         if non_blocking:
             _spawn_swr_refresh(normalized)
             if _cache_entry_valid(entry, fp, allow_empty=is_ollama):
-                return _cached_model_hints(normalized, entry, fallback_type=PendingCatalogModels)
+                return PendingCatalogModels(_cached_model_hints(normalized, entry))
             return PendingCatalogModels()
 
     drop_outdated_catalog_memo(normalized, entry, fp)

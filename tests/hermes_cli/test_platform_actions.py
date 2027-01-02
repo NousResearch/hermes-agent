@@ -679,4 +679,3 @@ class TestSetMessageButtons:
                         "telegram", "1", "2", [{"label": "x", "data": data}]))
                 assert result["error"] == "invalid_argument" and "reserved" in result["detail"]
         transport.set_message_buttons.assert_not_awaited()
-

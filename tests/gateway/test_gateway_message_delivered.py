@@ -368,6 +368,49 @@ def _consumer(**over):
 
 
 class TestStreamedFinal:
+    @pytest.mark.parametrize("uncertain", [False, True], ids=["confirmed-continuation", "uncertain-continuation"])
+    def test_real_telegram_overflow_reconcile(self, fired, uncertain):
+        from telegram.error import TimedOut
+
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+
+        adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test"))
+        adapter._rich_send_disabled = True
+        adapter._record_sent_text = AsyncMock()
+        adapter._bot = SimpleNamespace(
+            edit_message_text=AsyncMock(),
+            send_message=AsyncMock(side_effect=TimedOut() if uncertain else None,
+                                   return_value=SimpleNamespace(message_id=56)))
+        consumer = _consumer(adapter=adapter, metadata={"thread_id": "7"})
+        source = SimpleNamespace(platform=Platform.TELEGRAM, chat_id="-100123", thread_id="7")
+        content, response = "word " * 900, {}
+
+        async def main():
+            await _Harness(False)._run_agent_edit_streamed_final(
+                consumer, source, response, content, "k", session_id="sid", sk="k",
+                ok=("Reconciled %s", "k"), fail_result="Failed %s %s", fail_exc="Failed %s %s")
+            await dh.wait_for_pending_notifications(timeout=5)
+
+        asyncio.run(main())
+        assert response["already_sent"] is True
+        adapter._bot.edit_message_text.assert_awaited_once()
+        adapter._bot.send_message.assert_awaited_once()
+        assert adapter._bot.send_message.await_args.kwargs["message_thread_id"] == 7
+        if uncertain:
+            assert response["delivery_uncertain"] is True
+            assert fired == []
+        else:
+            (_, payload), = fired
+            assert payload["message_ids"] == ["55", "56"]
+            assert payload["last_message_id"] == "56" and payload["text"] == content
+
+    def test_ambiguous_reconcile_does_not_notify(self, fired):
+        adapter = SimpleNamespace(edit_message=AsyncMock(return_value=SendResult(success=True, message_id="55")))
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False,
+                             adapter=adapter, _delivery_ambiguous=True)
+        _mark(consumer, confirmed=False)
+        assert fired == []
+
     def test_confirmed_stream_fires_with_final_id_and_shown_text(self, fired):
         response = _mark(_consumer(), confirmed=True)
         assert response["already_sent"] is True

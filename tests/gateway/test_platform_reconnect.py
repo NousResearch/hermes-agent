@@ -12,6 +12,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.run import GatewayRunner
+from gateway.run_platform_reconcile import BuildPrint
 
 
 class StubAdapter(BasePlatformAdapter):
@@ -76,6 +77,126 @@ def _make_runner():
     # the test's isolated HERMES_HOME.
     runner.session_store._routing_home = None
     return runner
+
+
+def _hot_replacement_runner(candidate):
+    runner = _make_runner()
+    runner._platform_lock_takeover_on_start = False
+    runner._multiplex_on = lambda: False
+    runner._primary_claim_refused = lambda *args: False
+    runner._prepare_primary_adapter = AsyncMock(return_value=candidate)
+    runner._ensure_reconnect_watcher_running = MagicMock()
+    runner._update_platform_runtime_status = MagicMock()
+    return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retryable", [False, True])
+async def test_hot_replacement_keeps_the_connect_failure_verdict(retryable):
+    candidate = StubAdapter(fatal_error="invalid configuration", fatal_retryable=retryable)
+    runner = _hot_replacement_runner(candidate)
+    platform = candidate.platform
+
+    await runner._hot_start_primary_platforms([
+        (platform, runner.config.platforms[platform], BuildPrint("new")),
+    ])
+
+    assert candidate.connect_calls == [False]
+    status = runner._update_platform_runtime_status.call_args.kwargs
+    assert status["platform_state"] == ("retrying" if retryable else "fatal"), status
+    assert status["error_code"] == "test_error"
+    assert (platform in runner._failed_platforms) is retryable
+    assert runner._ensure_reconnect_watcher_running.call_count == int(retryable)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whole_batch", [False, True])
+async def test_hot_replacement_recovers_only_aborted_connects(whole_batch):
+    candidate = StubAdapter()
+    runner = _hot_replacement_runner(candidate)
+    platform = candidate.platform
+    settings = runner.config.platforms[platform]
+    outcome = None if whole_batch else [(platform, candidate, settings, "aborted", None)]
+    runner._start_connect_pending = AsyncMock(return_value=outcome)
+
+    await runner._hot_start_primary_platforms([(platform, settings, BuildPrint("new"))])
+
+    assert runner._failed_platforms[platform]["predecessor"] is candidate
+    runner._ensure_reconnect_watcher_running.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["config", "fingerprint", "turns"])
+async def test_plugin_reload_keeps_live_adapter_if_restart_arrives_before_removal(boundary):
+    runner = _hot_replacement_runner(StubAdapter())
+    platform = Platform.TELEGRAM
+    live = runner.adapters[platform] = StubAdapter()
+    runner._primary_build_prints = {platform: BuildPrint("old", plugin="v1")}
+    runner.stop = AsyncMock()
+    runner._bounded_adapter_teardown = AsyncMock()
+
+    async def read_config(*args):
+        runner._restart_requested = boundary == "config"
+        wanted = {platform: (runner.config.platforms[platform], BuildPrint("new"))}
+        return runner.config, wanted, {}, [], None
+
+    def fingerprint(*args):
+        runner._draining = True
+        return BuildPrint("old", plugin="v2")
+
+    async def wait_for_turns(*args):
+        if boundary == "turns":
+            runner._restart_requested = True
+
+    runner._run_housekeeping_in_executor = read_config
+    runner._primary_build_print = fingerprint
+    runner._await_adapter_turns = AsyncMock(side_effect=wait_for_turns)
+    if boundary == "fingerprint":
+        plan = await runner._refresh_explicit_plugins("reload-plugins")
+    else:
+        plan, _, _ = await runner._apply_primary_platform_plan("plugin-reloaded")
+
+    assert runner.adapters.get(platform) is live
+    assert runner._await_adapter_turns.await_count == int(boundary == "turns")
+    runner._bounded_adapter_teardown.assert_not_awaited()
+    runner._prepare_primary_adapter.assert_not_awaited()
+    runner.stop.assert_not_awaited()
+    assert not plan
+
+
+@pytest.mark.asyncio
+async def test_interrupted_plugin_reload_only_recovers_the_already_retired_platform():
+    candidate = StubAdapter()
+    runner = _hot_replacement_runner(candidate)
+    first, second = Platform.TELEGRAM, Platform.DISCORD
+    runner.config.platforms[second] = PlatformConfig(enabled=True, token="second")
+    runner._primary_build_prints = {p: BuildPrint("old") for p in (first, second)}
+    retired = runner.adapters[first] = StubAdapter()
+    serving = runner.adapters[second] = StubAdapter(platform=second)
+    runner._bounded_adapter_teardown = AsyncMock()
+    runner.stop = AsyncMock()
+    candidate.disconnect = AsyncMock()
+
+    async def read_config(*args):
+        wanted = {p: (runner.config.platforms[p], BuildPrint("new")) for p in (first, second)}
+        return runner.config, wanted, {}, [], None
+
+    async def wait_for_turns(platform, adapter):
+        if platform == second:
+            runner._restart_requested = True
+
+    runner._run_housekeeping_in_executor = read_config
+    runner._await_adapter_turns = wait_for_turns
+    plan, _, _ = await runner._apply_primary_platform_plan("plugin-reloaded")
+
+    assert plan.restart == (first,) and not plan.start and not plan.stop
+    assert runner.platform_plan_in_flight(None) == plan
+    assert runner.adapters == {second: serving}
+    runner._bounded_adapter_teardown.assert_awaited_once_with(retired, first)
+    assert set(runner._failed_platforms) == {first}
+    runner._ensure_reconnect_watcher_running.assert_called_once_with()
+    candidate.disconnect.assert_awaited_once()
+    runner.stop.assert_not_awaited()
 
 
 # --- Startup queueing ---

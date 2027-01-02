@@ -141,6 +141,21 @@ def locate_command(name: str, ctx: LookupContext | None = None, *, known_dirs: t
     return Resolution(kind, tuple(candidates))
 
 
+def locate_all_commands(name: str, ctx: LookupContext | None = None) -> tuple[str, ...]:
+    """Every executable `name` on the effective PATH in lookup order, as absolute paths (symlinks kept).
+
+    `locate_command` answers which one runs; this lists the ones it shadows too. An empty or `.` entry
+    is the current directory made absolute, so running a hit never searches PATH again. POSIX names only.
+    """
+    ctx = ctx or LookupContext()
+    if ctx.path == "":  # lookup disabled, as in locate_command
+        return ()
+    effective = ctx.effective_path()
+    path = os.environ.get("PATH", "") if effective is None else effective
+    hits = (os.path.join(os.path.abspath(entry or "."), name) for entry in path.split(os.pathsep))
+    return tuple(dict.fromkeys(h for h in hits if _is_executable_file(h)))
+
+
 def _known_dir_variants(base: str) -> tuple[str, ...]:
     """On Windows a bare name in a known dir may carry any PATHEXT suffix; one candidate is recorded per dir."""
     if os.name != "nt":

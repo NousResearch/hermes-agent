@@ -109,6 +109,29 @@ def test_cron_run_may_still_touch_other_cards(worker_board):
     assert _status(other_tid) == "blocked"
 
 
+def test_cron_run_cannot_link_inherited_worker_card(worker_board):
+    """A link changes its child, so the inherited card is refused there; other cards keep the
+    orchestrator path. ``ready``, because a running child is refused for everyone."""
+    from agent.delegation_context import non_dispatcher_owned_context
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    worker_tid, other_tid = worker_board
+    with kbc.connect_closing() as conn:
+        assert kb.reclaim_task(conn, worker_tid)
+        third_tid = kb.create_task(conn, title="third card")
+    assert _status(worker_tid) == "ready"
+    with non_dispatcher_owned_context():
+        out = json.loads(kt._handle_link({"parent_id": other_tid, "child_id": worker_tid}))
+        allowed = json.loads(kt._handle_link({"parent_id": other_tid, "child_id": third_tid}))
+    assert "does not own it" in out.get("error", ""), out
+    assert _status(worker_tid) == "ready"
+    assert allowed.get("ok") is True, allowed
+    with kbc.connect_closing() as conn:
+        assert kb.parent_ids(conn, worker_tid) == []
+
+
 def test_dispatcher_worker_still_completes_own_card(worker_board):
     from tools import kanban_tools as kt
 

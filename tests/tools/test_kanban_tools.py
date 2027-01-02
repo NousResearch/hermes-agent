@@ -853,7 +853,8 @@ def test_link_running_child_allows_owner_but_rejects_foreign(monkeypatch, worker
         own_parent = kb.create_task(conn, title="own review")
         own_run_id = kb.get_task(conn, worker_env).current_run_id
         foreign_parent = kb.create_task(conn, title="foreign review")
-        foreign_child = kb.create_task(conn, title="foreign worker")
+        # Created by this profile, so the running rule (not the link scope) is what refuses it.
+        foreign_child = kb.create_task(conn, title="foreign worker", created_by="test-worker")
         assert kb.claim_task(conn, foreign_child, claimer="other") is not None
 
     monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(own_run_id))
@@ -1002,8 +1003,9 @@ def test_worker_lifecycle_through_tools(worker_env):
 # kanban_unblock) must refuse to operate
 # on any OTHER task id, even if the caller supplies an explicit `task_id`
 # argument. Workers legitimately call kanban_show / kanban_list /
-# kanban_comment / kanban_create / kanban_link on other tasks, so those
-# are unrestricted.
+# kanban_comment / kanban_create on other tasks, so those are unrestricted.
+# kanban_link changes the child, so a worker may link only its own card, cards
+# filed from its own task and cards recorded as created by its profile.
 #
 # Orchestrator profiles (no HERMES_KANBAN_TASK in env) are intentionally
 # exempt — their job is routing, and they sometimes close out child
@@ -1034,6 +1036,116 @@ def test_worker_complete_rejects_foreign_task_id(worker_env):
         assert kb.get_task(conn, other).status == "ready"
     finally:
         conn.close()
+
+
+def test_worker_link_rejects_child_it_did_not_create(worker_env):
+    """A worker cannot put a card of another profile under its own card.
+
+    ``link_tasks`` changes the child: a ``ready`` child drops to ``todo`` (the
+    dispatcher stops promoting it) and it copies the parent's notify
+    subscriptions.
+    """
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    with kbc.connect() as conn:
+        other = kb.create_task(conn, title="sibling", assignee="peer", created_by="peer")
+        assert kb.get_task(conn, other).status == "ready"
+        kbn.add_notify_sub(conn, task_id=worker_env, platform="telegram", chat_id="worker-chat")
+
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_link({"parent_id": worker_env, "child_id": other}))
+    assert d.get("ok") is not True
+    assert "refusing to link" in d.get("error", "")
+
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, other).status == "ready"
+        assert kb.parent_ids(conn, other) == []
+        assert kbn.list_notify_subs(conn, other) == []
+
+
+def test_worker_can_link_its_own_task_under_a_parent(worker_env):
+    """The scope is on the changed (child) end: a worker may still put its own
+    card under any parent."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    with kbc.connect() as conn:
+        epic = kb.create_task(conn, title="epic", assignee="peer", created_by="peer")
+
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_link({"parent_id": epic, "child_id": worker_env}))
+    assert d.get("ok") is True, f"linking own task must succeed: {d}"
+
+
+def test_worker_can_link_cards_it_created(worker_env):
+    """Fan-out by an orchestrator that runs as a dispatched worker: the cards
+    it filed with kanban_create can be linked to each other afterwards."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    first = json.loads(kt._handle_create({"title": "research", "assignee": "peer"}))["task_id"]
+    second = json.loads(kt._handle_create({"title": "write-up", "assignee": "peer"}))["task_id"]
+    d = json.loads(kt._handle_link({"parent_id": first, "child_id": second}))
+    assert d.get("ok") is True, f"linking cards this profile created must succeed: {d}"
+    with kbc.connect() as conn:
+        assert kb.parent_ids(conn, second) == [first]
+
+
+@pytest.mark.parametrize("extra", [[], ["--created-by", "release-bot"]])
+def test_worker_can_link_card_it_created_on_the_command_line(worker_env, capsys, extra):
+    """``hermes kanban create`` records ``user`` (or ``--created-by``) as creator, not the
+    worker's profile; the card is still the worker's own fan-out."""
+    import argparse
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli.kanban import kanban_command
+    from hermes_cli.kanban_parser import build_parser
+    from tools import kanban_tools as kt
+
+    parser = argparse.ArgumentParser()
+    build_parser(parser.add_subparsers())
+    argv = ["kanban", "create", "write-up", "--assignee", "peer", "--json", *extra]
+    assert kanban_command(parser.parse_args(argv)) == 0
+    child = json.loads(capsys.readouterr().out)["id"]
+
+    d = json.loads(kt._handle_link({"parent_id": worker_env, "child_id": child}))
+    assert d.get("ok") is True, f"linking a card this worker created must succeed: {d}"
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, child).status == "todo"
+        assert kb.parent_ids(conn, child) == [worker_env]
+
+
+def test_worker_link_rejects_card_another_task_created_on_the_command_line(worker_env):
+    """A creating task other than the worker's own does not open the card to it."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    with kbc.connect() as conn:
+        peer = kb.create_task(conn, title="peer card", assignee="peer")
+        other = kb.create_task(
+            conn, title="peer fan-out", assignee="peer", created_by="user", creator_task_id=peer)
+    d = json.loads(kt._handle_link({"parent_id": worker_env, "child_id": other}))
+    assert "refusing to link" in d.get("error", ""), d
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, other).status == "ready"
+        assert kb.parent_ids(conn, other) == []
+
+
+def test_non_worker_can_link_foreign_tasks(monkeypatch, worker_env):
+    """No HERMES_KANBAN_TASK: a chat orchestrator routes any card."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    with kbc.connect() as conn:
+        a = kb.create_task(conn, title="a", assignee="peer", created_by="peer")
+        b = kb.create_task(conn, title="b", assignee="peer", created_by="peer")
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_link({"parent_id": a, "child_id": b}))
+    assert d.get("ok") is True, f"a non-worker link must succeed: {d}"
 
 
 def test_worker_can_comment_on_foreign_task(worker_env):

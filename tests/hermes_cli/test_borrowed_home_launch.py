@@ -4,6 +4,8 @@ Layout in every test: the user's default root is ``<tmp>/.hermes`` (``Path.home`
 the checkout is ``<tmp>/.hermes/hermes-agent``, the ``install.sh`` layout. A root "has state" for the
 checkout when ``<root>/installs/<install_key>/facts.json`` exists -- the record a committed
 dependency sync leaves.
+The symlink layouts live in ``test_borrowed_home_launch_symlinks.py``: a per-test POSIX mark cannot stack under
+this file's module-level ``platforms("any")``.
 """
 from __future__ import annotations
 
@@ -61,7 +63,10 @@ def _checkout(tmp_path, monkeypatch, *, parent: Path | None = None) -> Path:
 def _state(data_root: Path, checkout: Path) -> Path:
     facts = data_root / "installs" / install_key(checkout) / "facts.json"
     facts.parent.mkdir(parents=True, exist_ok=True)
-    facts.write_text(json.dumps({"packages": {"venv": {"stamp": "complete", "extras": ["all"]}}}), encoding="utf-8")
+    facts.write_text(
+        json.dumps({"schema": 1, "packages": {"venv": {"stamp": "complete", "extras": ["all"]}}}),
+        encoding="utf-8",
+    )
     return facts
 
 

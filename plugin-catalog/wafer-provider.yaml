@@ -1,0 +1,19 @@
+name: wafer-provider
+repo: https://github.com/wafer-ai/wafer-hermes-plugin
+sha: de71d2b96ab6727fd7934add9bd948522675939f
+subdir: wafer-provider
+title: "Wafer"
+description: "Wafer as a Hermes model provider (`--provider wafer`, or Wafer in `hermes model`): open-weight models such as Kimi, GLM, DeepSeek and Qwen through Wafer's OpenAI-compatible Chat Completions API, with Kimi-K3.1-Pro as the setup default, GLM-5.3-Flash for auxiliary tasks, and context windows from the models.dev entry wafer.ai. Disclosure: model provider; prompts, tool schemas, tool results and your WAFER_API_KEY go to pass.wafer.ai (or WAFER_BASE_URL when you set it); the model picker reads GET https://pass.wafer.ai/v1/models. The key is read and stored by Hermes. Submitted by Wafer, which owns the repository and runs the paid service. The plugin reads and writes no files. No tools, hooks or background processes."
+maintainer: Wafer
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/wafer-ai/wafer-hermes-plugin
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WAFER_API_KEY

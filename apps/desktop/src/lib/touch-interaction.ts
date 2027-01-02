@@ -50,3 +50,17 @@ export function isTouchInteraction(event?: Event): boolean {
 
   return matchesQuery(TOUCH_POINTER_QUERY)
 }
+
+/** Whether Return sends from a multi-line message box. On touch it opens a line
+ *  and the Send button sends: a phone keyboard has no Shift+Return. Cmd, Ctrl and
+ *  Alt still send there, for a paired keyboard. A keydown does not say which
+ *  keyboard it came from. */
+export function returnSends(
+  event: Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'key' | 'metaKey' | 'shiftKey'>
+): boolean {
+  if (event.key !== 'Enter' || event.shiftKey) {
+    return false
+  }
+
+  return !$touchPointer.get() || event.metaKey || event.ctrlKey || event.altKey
+}

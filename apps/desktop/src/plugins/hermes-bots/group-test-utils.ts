@@ -505,6 +505,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const icons = await import('@/lib/icons')
   const combo = await import('@/lib/keybinds/combo')
   const ime = await import('@/lib/ime')
+  const { $touchPointer, returnSends } = await import('@/lib/touch-interaction')
   const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
   const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
   const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
@@ -514,6 +515,8 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     haptic: () => undefined,
     isEditableTarget: combo.isEditableTarget,
     isImeComposing: ime.isImeComposing,
+    $touchPointer,
+    returnSends,
     OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
     DictationStrip: PortalDictationStrip,
     useActiveComposerClaim,

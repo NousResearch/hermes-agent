@@ -8,7 +8,19 @@
  * controls without either surface importing the other.
  */
 
-import { Button, cn, Codicon, host, Input, RowButton, Textarea, useI18n, useValue } from '@hermes/plugin-sdk'
+import {
+  $touchPointer,
+  Button,
+  cn,
+  Codicon,
+  host,
+  Input,
+  returnSends,
+  RowButton,
+  Textarea,
+  useI18n,
+  useValue
+} from '@hermes/plugin-sdk'
 import type { ClipboardEvent, Ref, RefObject } from 'react'
 import { useId, useImperativeHandle, useRef, useState } from 'react'
 
@@ -200,6 +212,7 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   useImperativeHandle(ref, () => inputRef.current as HTMLTextAreaElement)
+  const touch = useValue($touchPointer)
   const [token, setToken] = useState<MentionToken | null>(null)
   const [selected, setSelected] = useState(0)
   const options: MentionOption[] = []
@@ -313,7 +326,8 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
         aria-controls={open ? listId : undefined}
         // Input whose form submitted on every Enter — newlines were
         // impossible. Enter (no Shift) still submits via onSubmitDraft;
-        // Shift+Enter falls through to the textarea's native newline.
+        // Shift+Enter falls through to the textarea's native newline, and so
+        // does Enter on touch, where the Send button sends.
         // Grow with wrapped text/newlines so long briefs stay reviewable
         // (#95300), then scroll internally before the composer takes over
         // the room — same field-sizing idiom as the Kanban drawer.
@@ -321,6 +335,7 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
           'field-sizing-content max-h-[min(50vh,24rem)] min-h-9 resize-none overflow-y-auto',
           inputProps.className
         )}
+        enterKeyHint={touch ? 'enter' : undefined}
         onBlur={() => setToken(null)}
         onChange={event => {
           onChange(event.target.value)
@@ -367,7 +382,7 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
             }
           }
 
-          if (event.key === 'Enter' && !event.shiftKey) {
+          if (returnSends(event)) {
             event.preventDefault()
             onSubmitDraft?.()
           }

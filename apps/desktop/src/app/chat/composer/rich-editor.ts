@@ -17,6 +17,7 @@ import {
 } from '@/components/assistant-ui/directive-text'
 import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
+import { $touchPointer } from '@/lib/touch-interaction'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
@@ -27,6 +28,21 @@ export const RICH_INPUT_SLOT = 'composer-rich-input'
  *  serialize as nothing, so no reader of the editor should count them. */
 function isEmptyTextNode(node: ChildNode | null): boolean {
   return node?.nodeType === Node.TEXT_NODE && !node.textContent
+}
+
+/** The `<br>` that gives an empty last line its height. Browsers paint no line
+ *  for a break with nothing after it. It is not text: every reader of the editor
+ *  counts it as nothing, and the caret goes before it. */
+function createLineFiller(): HTMLBRElement {
+  const filler = document.createElement('br')
+
+  filler.dataset.lineFiller = ''
+
+  return filler
+}
+
+function isLineFiller(node: Node | null): boolean {
+  return node?.nodeName === 'BR' && 'lineFiller' in (node as HTMLElement).dataset
 }
 
 /** The node before `node`, stepping over that litter. */
@@ -270,6 +286,11 @@ export function renderComposerContents(target: HTMLElement, text: string, option
   // restored draft, a sent message opened for edit) pass `trailingCommitted`.
   appendComposerContents(target, text, options)
 
+  // A phone draft can end in the line its Return opened: paint that line again.
+  if ($touchPointer.get() && text.endsWith('\n')) {
+    target.append(createLineFiller())
+  }
+
   // The other writer that reshapes the editor root: painting a restored draft
   // in clears the marker, clearing back to '' sets it.
   markEditorEmptiness(target)
@@ -358,7 +379,7 @@ export function serializeTextBefore(editor: HTMLElement, container: Node, offset
     }
 
     if (element.tagName === 'BR') {
-      text += '\n'
+      text += isLineFiller(element) ? '' : '\n'
 
       return
     }
@@ -462,6 +483,43 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
     selection?.addRange(caret)
   }
 
+  revealCaret(editor)
+}
+
+/** Replace the selection with one line break and put the caret on the new line.
+ *  For touch, where Return is the only line-break key: Chromium's own break is a
+ *  `<div><br></div>`, which normalizeComposerEditorDom removes as a phantom line. */
+export function insertComposerLineBreak(editor: HTMLElement) {
+  // The placeholder <br> of an empty editor would count as a second line.
+  if (!composerPlainText(editor)) {
+    editor.replaceChildren()
+  }
+
+  if (!composerSelectionRange(editor)) {
+    placeCaretEnd(editor)
+  }
+
+  moveSelectionOutOfChip(editor)
+
+  const hit = composerSelectionRange(editor)
+
+  if (!hit) {
+    return
+  }
+
+  const lineBreak = document.createElement('br')
+
+  hit.range.deleteContents()
+  hit.range.insertNode(lineBreak)
+
+  if (!meaningfulNextSibling(lineBreak)) {
+    lineBreak.after(createLineFiller())
+  }
+
+  hit.range.setStartAfter(lineBreak)
+  hit.range.collapse(true)
+  hit.selection.removeAllRanges()
+  hit.selection.addRange(hit.range)
   revealCaret(editor)
 }
 
@@ -689,7 +747,7 @@ export function composerPlainText(node: Node): string {
   }
 
   if (el.tagName === 'BR') {
-    return '\n'
+    return isLineFiller(el) ? '' : '\n'
   }
 
   const text = Array.from(node.childNodes).map(composerPlainText).join('')
@@ -732,6 +790,11 @@ export function placeCaretEnd(element: HTMLElement) {
   const range = document.createRange()
 
   range.selectNodeContents(element)
+
+  if (isLineFiller(element.lastChild)) {
+    range.setEndBefore(element.lastChild!)
+  }
+
   range.collapse(false)
   selection?.removeAllRanges()
   selection?.addRange(range)
@@ -860,7 +923,7 @@ function plainTextLengthBefore(editor: HTMLElement, container: Node, offset: num
     if (el.dataset.refText || el.tagName === 'BR') {
       reached ||= el.contains(container)
 
-      return el.dataset.refText ? el.dataset.refText.length : 1
+      return el.dataset.refText ? el.dataset.refText.length : isLineFiller(el) ? 0 : 1
     }
 
     const length = childrenLength(el)
@@ -923,9 +986,9 @@ export function placeCaretAtOffset(editor: HTMLElement, offset: number) {
 
       // Chips and <br> are atomic: consume their serialized length whole.
       if (el.dataset.refText || el.tagName === 'BR') {
-        const length = el.dataset.refText ? el.dataset.refText.length : 1
+        const length = el.dataset.refText ? el.dataset.refText.length : isLineFiller(el) ? 0 : 1
 
-        if (remaining < length) {
+        if (remaining < length || isLineFiller(el)) {
           const range = document.createRange()
           range.setStartBefore(el)
           range.collapse(true)

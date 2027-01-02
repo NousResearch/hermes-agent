@@ -25,7 +25,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
-import { $touchPointer } from '@/lib/touch-interaction'
+import { $touchPointer, returnSends } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
@@ -109,6 +109,7 @@ import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
+import { useTouchLineBreak } from './hooks/use-touch-line-break'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipPastedRefs, chipTypedPathOnSpace } from './path-refs'
@@ -898,6 +899,7 @@ export const ChatBar = memo(function ChatBar({
     editorRevisionRef
   )
 
+  useTouchLineBreak({ editorRef, flush: scheduleFlushEditorToDraft, recordUndoPoint, touch: touchPointer })
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
     // During IME composition the DOM contains uncommitted preedit text
     // mixed with real content.  Skip state writes — compositionend flushes
@@ -1370,8 +1372,8 @@ export const ChatBar = memo(function ChatBar({
     }
 
     // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
-    // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+    // a text-only draft, so both stay reachable by keyboard. Idle on touch it sends: Return there opens a line.
+    if ((event.metaKey || event.ctrlKey) && returnSends(event) && (busy || !touchPointer)) {
       event.preventDefault()
 
       if (busy && !composerControlsDisabled) {
@@ -1390,7 +1392,7 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (returnSends(event)) {
       event.preventDefault()
 
       // Decide from the DOM, not React state. `hasComposerPayload` is derived
@@ -1803,10 +1805,12 @@ export const ChatBar = memo(function ChatBar({
             onSubmit={e => {
               e.preventDefault()
 
-              if (composingRef.current) {
+              // On touch the last word is often still open in the keyboard; the editor has its text.
+              if (composingRef.current && !touchPointer) {
                 return
               }
 
+              clearComposing()
               // The send clears the text an open completion list was built
               // from; a list left open would take the next Enter or Tab.
               closeTrigger()

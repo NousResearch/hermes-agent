@@ -7,6 +7,7 @@ import {
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { composerPlainText } from '@/app/chat/composer/rich-editor'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { onThreadEditOpen } from '@/store/thread-scroll'
@@ -167,6 +168,25 @@ describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
     expect(text.closest('button, [role="button"]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
     expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+  it('opens a line on a touch Return instead of saving the edit (#156562)', async () => {
+    $touchPointer.set(true)
+    const onEdit = vi.fn(async () => {})
+    render(<Harness onEdit={onEdit} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))
+    const editor = await screen.findByRole('textbox', { name: 'Edit message' })
+
+    await act(async () => {
+      // As the browser does: its own line break follows a keydown nobody prevented.
+      if (fireEvent.keyDown(editor, { key: 'Enter' })) {
+        editor.dispatchEvent(
+          new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertParagraph' })
+        )
+      }
+    })
+
+    expect(onEdit).not.toHaveBeenCalled()
+    expect(composerPlainText(editor)).toBe('edit me please\n')
   })
   it('takes the edit hold when the bubble is opened from the keyboard (Enter/Space, no pointerdown)', async () => {
     const opened = vi.fn()

@@ -257,3 +257,30 @@ describe('approval card (#91706)', () => {
     }
   })
 })
+
+// A phone keyboard's only line-break key is Enter, so on touch it opens a line
+// and the Send button sends (#157389).
+describe('the group composer Enter key on touch', () => {
+  // Through the mocked SDK, like the component: `vi.resetModules()` makes any other import a different atom.
+  const setTouch = async (on: boolean) => (await import('@hermes/plugin-sdk')).$touchPointer.set(on)
+
+  beforeEach(() => setTouch(true))
+  afterEach(() => setTouch(false))
+
+  it('is left to the textarea, which opens a line', async () => {
+    const { input, onSubmitDraft } = await mount('hi')
+
+    // `true`: nobody prevented the default.
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true)
+    expect(onSubmitDraft).not.toHaveBeenCalled()
+    expect(input.getAttribute('enterkeyhint')).toBe('enter')
+  })
+
+  it('still submits with Ctrl, for a paired keyboard', async () => {
+    const { input, onSubmitDraft } = await mount('hi')
+
+    fireEvent.keyDown(input, { ctrlKey: true, key: 'Enter' })
+
+    expect(onSubmitDraft).toHaveBeenCalledTimes(1)
+  })
+})

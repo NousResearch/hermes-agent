@@ -1825,9 +1825,8 @@ export { triggerHaptic as haptic } from '@/lib/haptics'
 export type { HermesOpenTarget } from '@/lib/hermes-open-target'
 /** The app's lucide icon set (RefreshCw, LayoutDashboard, Activity, …). */
 export * as icons from '@/lib/icons'
-/** IME-aware Enter: true only for a real submit Enter, never a CJK composition
- *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
- *  text field whose bare Enter performs an action. */
+/** A real submit Enter, never an IME commit (`isComposing` or keyCode 229): for every text field whose bare
+ *  Enter acts. A multi-line box also asks `returnSends`: on touch, Return opens a line there. */
 export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
 export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
@@ -1880,6 +1879,7 @@ export { resolveSiblingWsUrl, type SiblingWsRoute } from '@/lib/sibling-ws-url'
  *  suffix. `relativeTime` is the bidirectional Intl form ("in 14 hr") — use it
  *  for a scheduled next-run, not for an age. */
 export { type AgoLabels, coarseElapsed, fmtDateTime, fmtDayTime, formatAgo, relativeTime } from '@/lib/time'
+export { $touchPointer, returnSends } from '@/lib/touch-interaction'
 /** The transcript as a contribution area: register a named `::directive{...}`
  *  and the model can render your component inline in assistant messages. */
 export {

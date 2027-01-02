@@ -197,6 +197,10 @@ or subagent runs, stay read-only.
 
 ### Open it from your phone or another computer
 
+On a phone or tablet, **Return** starts a new line in the message box and the **Send** button sends.
+This also applies while you edit a message, in group chats and in your own answer to a question. With a
+paired keyboard, **Cmd/Ctrl+Return** sends (in a chat where Hermes is working, it queues the message).
+
 In the native app, **Settings → Machines → Web access** (listed directly as **Settings → Web access** in the classic shell) turns the Webapp on for other devices, behind sign-in with
 your Nous account (Providers → Accounts). It appears only in the native app on its local connection,
 and only that app can change it: a browser signed in over the network cannot.

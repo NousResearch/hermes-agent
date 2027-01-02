@@ -3,6 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type R
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
+import { $routePagePath } from '@/app/routes'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getPendingMemoryWrites, getProfiles } from '@/hermes'
@@ -1832,7 +1833,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           sessions.find(session => (session.preview ?? '').toLowerCase().includes(lower))
 
         if (!match) {
-          const focused = $focusedStoredSessionId.get()
+          // A page opened over the chat leaves the focused chat as it was.
+          const place = () => [$focusedStoredSessionId.get(), $routePagePath.get()].join()
+          const start = place()
 
           // Opening an id nobody has would trade the current chat for a blank one, so look it up first.
           const found = isSessionIdCandidate(query)
@@ -1841,8 +1844,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           if (!found || found.status === 'gone') {
             notify({ kind: 'error', message: copy.resumeFailed })
-          } else if ($focusedStoredSessionId.get() === focused) {
-            // The lookup can be slow: a user who moved to another chat meanwhile stays there.
+          } else if (place() === start) {
+            // The lookup can be slow: a user who moved to another chat or page meanwhile stays there.
             openPickedSession(query, found.status === 'found' ? found.session : undefined)
           }
 

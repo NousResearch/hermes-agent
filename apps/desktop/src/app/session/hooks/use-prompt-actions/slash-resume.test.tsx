@@ -2,6 +2,15 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { openSessionFromPicker } from '@/app/open-session'
+import {
+  AGENTS_ROUTE,
+  ARTIFACTS_ROUTE,
+  CAPABILITIES_ROUTE,
+  NEW_CHAT_ROUTE,
+  sessionRoute,
+  SETTINGS_ROUTE,
+  syncWorkspaceRoute
+} from '@/app/routes'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { getSession } from '@/hermes'
@@ -43,6 +52,7 @@ describe('/resume with a name or an id', () => {
     $layoutTree.set(null)
     $shellChoice.set(null)
     $sessionResumeRequest.set(null)
+    syncWorkspaceRoute(NEW_CHAT_ROUTE)
     _resetSessionOwnerHintsForTests({ storage: true })
   })
 
@@ -132,6 +142,41 @@ describe('/resume with a name or an id', () => {
     await handle!.submitText('/resume 20260610_130000_123abc')
 
     expect(openPickedSession).not.toHaveBeenCalled()
+  })
+
+  // Pages leave the focused chat as it was: only the route says the user moved.
+  it.each([
+    ['stays on Settings opened meanwhile', sessionRoute('stored-a'), SETTINGS_ROUTE, false],
+    ['stays on a full page opened meanwhile', sessionRoute('stored-a'), ARTIFACTS_ROUTE, false],
+    ['stays on another page opened from the first', ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, false],
+    ['stays on another overlay opened from the first', SETTINGS_ROUTE, AGENTS_ROUTE, false],
+    ['opens the chat when the page was already there', ARTIFACTS_ROUTE, ARTIFACTS_ROUTE, true]
+  ])('while an unlisted id is looked up: %s', async (_case, before, during, opens) => {
+    const navigate = vi.fn()
+    $selectedStoredSessionId.set('stored-a')
+    syncWorkspaceRoute(before)
+    vi.mocked(getSession).mockImplementation(async id => {
+      syncWorkspaceRoute(during)
+
+      return sessionInfo({ id })
+    })
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        openPickedSession={(id, session) => openSessionFromPicker(id, navigate, 'in-place', session)}
+        refreshSessions={async () => undefined}
+        requestGateway={vi.fn(async () => ({}) as never)}
+      />
+    )
+
+    await handle!.submitText('/resume 20260610_130000_123abc')
+
+    expect(navigate.mock.calls.map(([to]) => to)).toEqual(
+      opens ? [expect.stringContaining('20260610_130000_123abc')] : []
+    )
+    expect($sessionResumeRequest.get()?.sessionId).toBe(opens ? '20260610_130000_123abc' : undefined)
   })
 
   // The redesign lists every agent's chats, so the chosen one may not belong to the Bot Chat it was typed in.

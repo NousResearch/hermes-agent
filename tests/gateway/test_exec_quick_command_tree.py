@@ -14,6 +14,7 @@ import pytest
 
 from gateway import run_inbound_hooks
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
+from tests.leftover_server import leftover_server
 from tests.waiting import async_wait_until, wait_until
 
 _TREE = 'echo $$ > shell.pid; sleep 120 & echo $! > child.pid; wait'
@@ -40,6 +41,25 @@ async def test_timed_out_exec_command_kills_its_background_child(tmp_path, monke
     child = _pid(tmp_path / 'child.pid')
     assert child is not None
     await async_wait_until(lambda: not _alive(child), timeout=10, what='the backgrounded sleep to stop')
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # cleanup-kills a process reparented to init
+@pytest.mark.asyncio
+async def test_finished_exec_command_answers_and_keeps_the_server_it_started(tmp_path, monkeypatch):
+    """The reply used to wait for the server's pipes, say "timed out", and kill the server."""
+    monkeypatch.setattr(run_inbound_hooks, '_EXEC_QUICK_COMMAND_TIMEOUT', 20)
+    with leftover_server(tmp_path) as (command, still_works):
+        reply = await GatewayInboundHooksMixin()._hm_run_exec_quick_command('serve', command, cwd=str(tmp_path))
+        assert reply == 'last words'
+        await asyncio.to_thread(still_works)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+async def test_exec_command_with_a_very_long_log_keeps_its_last_line():
+    command = r"head -c 18000000 /dev/zero | tr '\0' ' '; echo last words"
+    assert await GatewayInboundHooksMixin()._hm_run_exec_quick_command('build', command) == 'last words'
 
 
 @pytest.mark.platforms("posix")

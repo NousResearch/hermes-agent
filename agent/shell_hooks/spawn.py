@@ -20,6 +20,7 @@ from hermes_constants import get_hermes_home
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spec import ShellHookSpec
 from terminal_backends.fd_wait import open_fd_waiter
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 
 # Popen failure -> diagnostic; WinError 193 gets its own below, everything else is str(exc).
 _POPEN_ERRORS = ((FileNotFoundError, "command not found"), (PermissionError, "command not executable"))
@@ -115,14 +116,8 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     if on_spawn is not None:
         on_spawn(proc)
     try:
-        stdout, stderr, stdout_cut = _communicate_until_exit(proc, stdin_json, spec.timeout, output_limit)
-    except BaseException as exc:
-        # BaseException: the hook leads its own process group, so Ctrl+C's SIGINT never reaches it — only we can.
-        kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
-        with suppress(Exception):  # the readers drain on their own: only wait for the exit
-            proc.wait(timeout=1)
-        if not isinstance(exc, Exception):
-            raise
+        stdout, stderr, stdout_cut = communicate_until_exit(proc, stdin_json, spec.timeout, output_limit)
+    except Exception as exc:  # health: allow BLE001 -- every failed wait becomes the run's error result
         if not isinstance(exc, subprocess.TimeoutExpired):  # a pipe that could not be read
             return failed(str(exc))
         result.update(timed_out=True, elapsed_seconds=round(time.monotonic() - t0, 3))
@@ -132,8 +127,39 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     return result
 
 
+def run_until_exit(command: str, *, timeout: float, **popen_kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a user's own shell command, output captured: done when the command exits, not when
+    a server it left running lets go of the output. That server stays and can keep logging."""
+    proc = subprocess.Popen(  # noqa: S602 -- the user's own command, as at each caller
+        command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", **popen_kwargs)
+    stdout, stderr, _cut = communicate_until_exit(
+        proc, "", timeout, sys.maxsize, drain_leftover_pipe)  # maxsize: a long log's last line is the error
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
+def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float, limit: Optional[int],
+                           keep_leftover_output: Optional[Callable[[Any], bool]] = None, *, encoding: str = "utf-8",
+                           stop_early: Optional[Callable[[], bool]] = None) -> tuple[str, str, bool]:
+    """``_communicate_until_exit``, ending *proc*'s whole tree when it raises (``TimeoutExpired`` carries the
+    output so far). Shared by shell hooks, ``/goal`` gates, ``hermes verify``, cron scripts and quick commands.
+    A command that finished keeps what it left running, as in the terminal tool: a started daemon may be the
+    point of it. ``keep_leftover_output`` (``drain_leftover_pipe``) also keeps its output pipes working, or a
+    server left running breaks on its next log line. Off for hooks, which fire on every tool call and would
+    pile up readers. ``stop_early``, polled while the command runs, ends it like a timeout once it is true."""
+    try:
+        return _communicate_until_exit(proc, stdin_text, timeout, limit, keep_leftover_output, encoding, stop_early)
+    except BaseException:
+        # BaseException: a child leading its own process group never gets Ctrl+C's SIGINT — only we can end it.
+        kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
+        with suppress(Exception):  # the readers drain on their own: only wait for the exit
+            proc.wait(timeout=1)
+        raise
+
+
 def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: float,
-                            limit: Optional[int]) -> tuple[str, str, bool]:
+                            limit: Optional[int], keep_leftover_output: Optional[Callable[[Any], bool]],
+                            encoding: str, stop_early: Optional[Callable[[], bool]]) -> tuple[str, str, bool]:
     """``(stdout, stderr, stdout was cut)`` once the hook's OWN process has exited, not at pipe EOF: a
     helper the hook left running (``some-daemon &``) inherits the pipes and may hold them for hours.
     ``limit`` keeps only the newest characters of each stream; without one the first
@@ -141,7 +167,7 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
     its own end. Raises ``TimeoutExpired`` like ``communicate``; the caller kills the tree. Reads raw
     bytes as they arrive (a text ``read(n)`` waits for n characters, so a short last message would still
     sit in it when a helper keeps the pipe open)."""
-    output = {"stdout": bytearray(), "stderr": bytearray()}
+    output = {name: bytearray() for name in ("stdout", "stderr") if getattr(proc, name) is not None}
     cut: set[str] = set()
     failures: list[str] = []
     stop = threading.Event()
@@ -165,7 +191,7 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
             cut.add(name)
 
     def drain(name: str) -> None:
-        pipe, waiter, after_stop = getattr(proc, name), None, 0
+        pipe, waiter, after_stop, held = getattr(proc, name), None, 0, False
         try:
             fd = pipe.fileno()
             # POSIX: wait in short slices, so the reader notices ``stop`` while a quiet helper still holds
@@ -178,35 +204,51 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
             while after_stop <= _MAX_PIPE_BYTES:
                 if waiter is not None and not waiter.wait(0 if stop.is_set() else 0.1):
                     if stop.is_set():
+                        held = True
                         return
                     continue
                 if not (chunk := os.read(fd, 65536)):
                     return
                 keep(name, chunk)
                 after_stop += len(chunk) if stop.is_set() else 0
+            held = True
         except (OSError, ValueError) as exc:  # a lost answer must not read as an empty, successful one
-            failures.append(f"could not read hook {name}: {exc}")
+            failures.append(f"could not read {name}: {exc}")
         finally:
             if waiter is not None:
                 waiter.close()
-            with suppress(OSError, ValueError):
-                pipe.close()
+            if not (held and keep_leftover_output is not None and keep_leftover_output(pipe)):
+                with suppress(OSError, ValueError):
+                    pipe.close()
+
+    def text(name: str) -> str:
+        kept = bytes(output.get(name, b"")).decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        return kept if limit is None else kept[-limit:]
 
     readers = [spawn_context_thread(drain, name=f"shell-hook-{n}", args=(n,)) for n in output]
+    timed_out: Optional[subprocess.TimeoutExpired] = None
     for thread in (spawn_context_thread(feed, name="shell-hook-stdin"), *readers):
         thread.start()
     try:
+        deadline = time.monotonic() + timeout
+        while stop_early is not None and proc.poll() is None:
+            if stop_early() or time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.1)
         proc.wait(timeout=timeout)
         grace_ends = time.monotonic() + _PIPE_DRAIN_GRACE_SECONDS  # one budget for both readers
         for reader in readers:
             reader.join(timeout=max(0.0, grace_ends - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        timed_out = exc
     finally:
         stop.set()  # on a timeout or Ctrl+C too, or a helper's pipes would pile up blocked readers
     if not IS_WINDOWS:
         for reader in readers:
             reader.join()  # bounded: see ``after_stop``
+    if timed_out is not None:
+        raise subprocess.TimeoutExpired(timed_out.cmd, timed_out.timeout, text("stdout"), text("stderr"))
     if failures:
         raise OSError(failures[0])
-    out, err = (bytes(output[n]).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                for n in ("stdout", "stderr"))
-    return (out, err, "stdout" in cut) if limit is None else (out[-limit:], err[-limit:], False)
+    return text("stdout"), text("stderr"), "stdout" in cut

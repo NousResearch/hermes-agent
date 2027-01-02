@@ -8,6 +8,7 @@ Tests cover:
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+
+from tests.leftover_server import leftover_server
 
 # Ensure project root is importable
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -179,23 +182,13 @@ class TestRunJobScript:
         (venv / "pyvenv.cfg").write_text(f"home = {base}\nuv = true\n", encoding="utf-8")
 
         captured = {}
+        real_popen, real_python = subprocess.Popen, sys.executable
 
-        class FakeProc:
-            def __init__(self, argv, **kwargs):
-                captured["argv"] = argv
-                captured["kwargs"] = kwargs
-                self.returncode = 0
-
-            def poll(self):
-                return self.returncode
-
-            def communicate(self, timeout=None):
-                return ("ok\n", "")
-
-            def wait(self, timeout=None):
-                return self.returncode
-
-        fake_run = FakeProc
+        def fake_run(argv, **kwargs):  # a real child: the runner reads its pipes
+            captured["argv"] = argv
+            captured["kwargs"] = kwargs
+            return real_popen([real_python, "-c", "print('ok')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True)
 
         monkeypatch.setattr(sched_mod.sys, "executable", str(venv_python))
         monkeypatch.setattr(sched_script, "windows_hide_flags", lambda: 0x08000000)
@@ -592,6 +585,23 @@ class TestScriptPathContainment:
         success, output = _run_job_script("sneaky.py")
         assert success is False
         assert "blocked" in output.lower() or "outside" in output.lower()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # cleanup-kills a process reparented to init
+def test_script_that_leaves_a_server_running_succeeds_and_the_server_outlives_the_runner(cron_env):
+    """The run was held until the script timeout, then booked as failed. It runs in its own process here
+    because a systemd gateway's cron worker exits with the job, and the server must not depend on it."""
+    run = ("import json, sys; from cron.scheduler_script import _run_job_script; "
+           "print(json.dumps(_run_job_script('serve.sh')))")
+    with leftover_server(cron_env) as (command, still_works):
+        (cron_env / "scripts" / "serve.sh").write_text(command + "\n", encoding="utf-8")
+        worker = subprocess.run(
+            [sys.executable, "-c", run], env=os.environ | {"HERMES_CRON_SCRIPT_TIMEOUT": "20"},
+            cwd=Path(__file__).parents[2], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90,
+            check=False)
+        assert json.loads(worker.stdout or "null") == [True, "last words"], worker.stderr
+        still_works()
 
 
 class TestCronjobToolScriptValidation:

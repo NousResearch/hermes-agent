@@ -15,6 +15,7 @@ from hermes_cli.goals.manager import (
     GoalState,
     run_gate,
 )
+from tests.waiting import wait_until
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -70,6 +71,57 @@ def test_run_gate_timeout():
     assert passed is False
     assert code == -1
     assert "timed out" in out
+
+
+def _gate_leaving_a_server(tmp_path, ending, timeout):
+    """Run a gate that starts a server holding its output pipes; returns ``(verdict, server process or None)``.
+    The server logs more than a pipe holds once ``go`` exists, then writes ``served``. The subshell exits at
+    once, so the server is no longer a descendant of the gate's own shell."""
+    import psutil
+
+    server = "while [ ! -e go ]; do sleep 0.1; done; head -c 300000 /dev/zero && echo ok > served; sleep 300"
+    verdict = run_gate(GoalGate(command=f"(sh -c '{server}' & echo $! > pid); echo last words; {ending}",
+                                timeout_seconds=timeout), cwd=str(tmp_path))
+    try:
+        return verdict, psutil.Process(int((tmp_path / "pid").read_text()))
+    except psutil.NoSuchProcess:
+        return verdict, None
+
+
+def _end(server):
+    for process in (*server.children(recursive=True), server):
+        process.kill()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # cleanup-kills a server reparented to init
+@pytest.mark.parametrize("code", [0, 3])
+def test_run_gate_verdict_is_the_commands_exit_not_what_it_left_running(tmp_path, code):
+    """Waiting for the server's pipes reported a passing check as timed out. The server stays, and can
+    still log: with its pipes closed it breaks, and the next round's gate finds a dead port."""
+    (passed, got, out), server = _gate_leaving_a_server(tmp_path, f"exit {code}", 60)
+    assert server is not None
+    try:
+        assert (passed, got) == (code == 0, code)
+        assert out == "last words\n"
+        (tmp_path / "go").touch()
+        wait_until(lambda: (tmp_path / "served").exists(), timeout=30, what="the server left running logs and goes on")
+    finally:
+        _end(server)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the server it must kill was reparented to init
+def test_run_gate_timeout_ends_everything_the_gate_started(tmp_path):
+    (passed, code, out), server = _gate_leaving_a_server(tmp_path, "sleep 300", 2)
+    if server is not None:
+        try:
+            server.wait(timeout=10)  # killed, and reaped by init
+        finally:
+            if server.is_running():
+                _end(server)
+    assert (passed, code) == (False, -1)
+    assert "last words" in out and "timed out" in out
 
 
 def test_run_gate_keeps_diagnostics_when_a_byte_will_not_decode(tmp_path):

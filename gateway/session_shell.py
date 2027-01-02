@@ -58,6 +58,7 @@ async def shell_exec(connection, ref, params):
 
 def _run(command, cwd):
     from agent.redact import redact_sensitive_text
+    from agent.shell_hooks.spawn import run_until_exit
     from hermes_cli._subprocess_compat import windows_hide_flags
     from terminal_backends.local import build_subprocess_env
     # shell=True keeps the user-facing !cmd grammar (pipes, redirects); the child never inherits
@@ -66,9 +67,8 @@ def _run(command, cwd):
         raise AuthorityRefusal('cwd_unavailable')
     env = build_subprocess_env(strip_launch_profile=True)
     try:
-        result = subprocess.run(command, cwd=cwd, shell=True, env=env, capture_output=True,  # noqa: S602 -- !cmd typed by the session's human, behind the hardline/dangerous-command refusal
-                                text=True, encoding='utf-8', errors='replace', timeout=TIMEOUT_SECONDS,
-                                stdin=subprocess.DEVNULL, creationflags=windows_hide_flags(), check=False)
+        result = run_until_exit(command, timeout=TIMEOUT_SECONDS, cwd=cwd, env=env,
+                                stdin=subprocess.DEVNULL, creationflags=windows_hide_flags())
     except subprocess.TimeoutExpired:
         raise AuthorityRefusal('command_timeout') from None
     except OSError:

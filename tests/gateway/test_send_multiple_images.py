@@ -145,6 +145,30 @@ class TestTelegramMultiImage:
         assert (result.raw_response or {}).get("ambiguous") is ambiguous
         adapter.send_image.assert_not_awaited()
 
+    @pytest.mark.parametrize("count, delivered", [(2, False), (12, True)])
+    def test_album_reports_exhausted_502_even_when_the_next_chunk_arrives(self, adapter, count, delivered):
+        from telegram.error import NetworkError
+
+        photos = [(f"https://example.org/{i}.png", "") for i in range(count)]
+        errors = [NetworkError("Bad Gateway") for _ in range(3)]
+        adapter._bot.send_media_group.side_effect = [*errors, [MagicMock(message_id=1)]]
+        adapter.send_image = AsyncMock()
+        adapter._notify_media_delivery_failure = AsyncMock()
+        event = types.SimpleNamespace(source=types.SimpleNamespace(chat_id="12345"))
+        recorded = []
+
+        with patch("asyncio.sleep", new=AsyncMock()):
+            _run(adapter._send_image_batch(event, photos, {}, 0.0, recorded.append))
+
+        result, = recorded
+        assert result.success is delivered
+        assert result.raw_response["ambiguous"] is False
+        assert [url for url, _ in result.raw_response["failed"]] == [url for url, _ in photos[:10]]
+        assert result.raw_response["refused"] == []
+        assert adapter._bot.send_media_group.await_count == (4 if delivered else 3)
+        adapter.send_image.assert_not_awaited()
+        adapter._notify_media_delivery_failure.assert_awaited_once_with("12345", "", kind="image", metadata={})
+
 
 # ---------------------------------------------------------------------------
 # Discord

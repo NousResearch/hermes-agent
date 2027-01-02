@@ -138,6 +138,27 @@ async def test_failed_image_batch_tells_the_user_once(image_url, link_shown):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("permanent, notified, notices", [(False, False, 0), (True, False, 1), (True, True, 0)])
+async def test_deferred_photo_only_suppresses_its_own_failure_notice(permanent, notified, notices):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+
+    adapter = _RecordingAdapter(PlatformConfig(enabled=True, token="t"), Platform.TELEGRAM)
+    adapter.texts = []
+    event = MessageEvent(text="", source=SessionSource(platform=Platform.TELEGRAM, chat_id="chat"))
+    images = [(f"https://example.org/{i}.png", "") for i in range(3)]
+    failed = [(images[0][0], "flood control")]
+    if permanent:
+        failed.append((images[1][0], "Bad Gateway"))
+    adapter.send_multiple_images = AsyncMock(return_value=SendResult(
+        success=True, raw_response={"failed": failed, "deferred": [images[0][0]], "failure_notice_sent": notified}))
+
+    await adapter._send_image_batch(event, images, {}, 0.0, lambda _result: None)
+
+    assert len(adapter.texts) == notices
+
+
+@pytest.mark.asyncio
 async def test_telegram_gif_only_batch_reports_its_link_fallback(monkeypatch):
     from plugins.platforms.telegram.adapter import TelegramAdapter
 

@@ -33,6 +33,8 @@ export interface CronJob {
   profile?: string
   prompt?: null | string
   provider?: null | string
+  /** Set while the job is parked on its provider's usage limit (cron/quota_hold.py). */
+  quota_hold_until?: null | string
   /** Run limit: `times` null = no limit; `completed` counts the runs so far. */
   repeat?: CronJobRepeat | null
   schedule?: CronJobSchedule

@@ -77,7 +77,7 @@ import { BlueprintSlotControl, blueprintSlotHelp, cleanBlueprintFieldError, init
 import { CatchUpField } from './catch-up-field'
 import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs, triggerAndRefreshCronJobs } from './cron-actions'
 import {
-  cronEditorUpdates,
+  cronEditorChanges,
   cronModelChoiceValue,
   jobDescription,
   jobIsScriptOnly,
@@ -166,6 +166,20 @@ function jobModel(job: CronJob): string {
 
 function jobProvider(job: CronJob): string {
   return asText(job.provider).trim()
+}
+
+/** What the editor is filled with for *job*: a save sends only what differs from this. */
+function jobEditorValues(job: CronJob): EditorValues {
+  const model = jobModel(job)
+
+  return {
+    deliver: jobDeliver(job),
+    model,
+    name: jobName(job),
+    prompt: jobPrompt(job),
+    provider: model ? jobProvider(job) : '',
+    schedule: jobScheduleExpr(job)
+  }
 }
 
 function cronParts(expr: string): null | string[] {
@@ -635,13 +649,14 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       notify({ kind: 'success', title: c.created, message: truncate(jobTitle(created), 60) })
     } else if (editor.mode === 'edit') {
       const scriptOnlyJob = jobIsScriptOnly(editor.job)
+      const quotaHeld = Boolean(editor.job.quota_hold_until)
 
       const {
         value: updated,
         refreshError,
         stale
       } = await mutateAndRefreshCronJobs(profile, () =>
-        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }), {
+        updateCronJob(editor.job.id, cronEditorChanges(values, jobEditorValues(editor.job), { quotaHeld, scriptOnlyJob }), {
           listed: true,
           profile: editor.job.profile
         })

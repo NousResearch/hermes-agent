@@ -4,7 +4,15 @@ import type { AutomationBlueprint, CronJob } from '@/hermes'
 
 import { cronModelChoiceValue } from '../cron/cron-job-model'
 
-import { blankDraft, createPayload, draftFromJob, draftFromTemplate, updatePayload, validateDraft } from './routine-draft'
+import {
+  blankDraft,
+  createPayload,
+  draftFromJob,
+  draftFromTemplate,
+  MODEL_DEFAULT,
+  updatePayload,
+  validateDraft
+} from './routine-draft'
 import { defaultPick } from './routine-schedule'
 
 const NOW = new Date(2026, 10, 12, 12, 0).getTime()
@@ -117,20 +125,25 @@ describe('editing a routine', () => {
     })
   })
 
-  it('rewrites the run limit, memory and missed-run policy only when they changed', () => {
-    const untouched = updatePayload(draftFromJob(stored, NOW), stored)
+  it('sends only what changed: nothing untouched, a model with its provider', () => {
+    const draft = draftFromJob(stored, NOW)
+    const pinned = { ...draft, model: cronModelChoiceValue('openrouter', 'some/model') }
 
-    expect(untouched).not.toHaveProperty('repeat')
-    expect(untouched).not.toHaveProperty('context_from')
-    expect(untouched).not.toHaveProperty('catch_up')
-    expect(untouched).toMatchObject({ deliver: 'bot-chat:default', name: 'Weekly review', schedule: '0 16 * * 5' })
-
-    const changed = updatePayload(
-      { ...draftFromJob(stored, NOW), catchUp: 'skip', remember: false, runLimit: '' },
-      { ...stored, context_from: ['upstream', 'self'] }
-    )
-
-    expect(changed).toMatchObject({ catch_up: false, context_from: ['upstream'], repeat: null })
+    expect(updatePayload(draft, stored)).toEqual({})
+    expect(updatePayload({ ...draft, name: 'Renamed' }, stored)).toEqual({ name: 'Renamed' })
+    expect(updatePayload(pinned, stored)).toEqual({ model: 'some/model', provider: 'openrouter' })
+    expect(updatePayload({ ...pinned, model: MODEL_DEFAULT }, { ...stored, model: 'm', provider: 'p' })).toEqual({
+      model: null,
+      provider: null
+    })
+    // Parked on the old provider's usage limit: the schedule goes along, which is what releases it.
+    expect(updatePayload(pinned, { ...stored, quota_hold_until: '2026-12-01T00:00:00Z' })).toHaveProperty('schedule')
+    expect(
+      updatePayload(
+        { ...draft, catchUp: 'skip', remember: false, runLimit: '' },
+        { ...stored, context_from: ['upstream', 'self'] }
+      )
+    ).toEqual({ catch_up: false, context_from: ['upstream'], repeat: null })
   })
 
   it('sends a changed schedule as the picker composed it', () => {
@@ -141,15 +154,13 @@ describe('editing a routine', () => {
     )
   })
 
-  it('keeps a one-shot’s stored instant verbatim when only its name changed', () => {
+  it('never rewrites a one-shot’s stored instant when only its name changed', () => {
     const once = {
       ...stored,
       name: 'Launch reminder',
       schedule: { kind: 'once', run_at: '2026-11-14T09:30:45+09:00' }
     } as CronJob
 
-    const renamed = updatePayload({ ...draftFromJob(once, NOW), name: 'Launch reminder renamed' }, once)
-
-    expect(renamed).toMatchObject({ name: 'Launch reminder renamed', schedule: '2026-11-14T09:30:45+09:00' })
+    expect(updatePayload({ ...draftFromJob(once, NOW), name: 'Renamed' }, once)).toEqual({ name: 'Renamed' })
   })
 })

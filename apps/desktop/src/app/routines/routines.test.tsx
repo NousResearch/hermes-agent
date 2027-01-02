@@ -937,6 +937,19 @@ describe('editing a routine', () => {
     expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), listedBy('ops'))
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
   })
+
+  it('leaves an instruction changed elsewhere alone when the list refreshes under the open sheet', async () => {
+    api.updateCronJob.mockResolvedValue(brief)
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
+    fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Morning' } })
+    act(() => setCronJobs([{ ...brief, prompt: 'Changed from the terminal' }, failing, paused]))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
+
+    expect(api.updateCronJob).toHaveBeenCalledWith(brief.id, { name: 'Morning' }, listedBy('default'))
+  })
 })
 
 describe('asking the agent to edit a routine', () => {
@@ -1042,7 +1055,7 @@ describe('sending a routine to the Inbox', () => {
 
     expect(api.updateCronJob).toHaveBeenCalledWith(
       brief.id,
-      expect.objectContaining({ deliver: 'inbox,telegram', name: 'Digest' }),
+      { name: 'Digest' }, // the route is not sent, so it stays as saved
       listedBy('default')
     )
   })

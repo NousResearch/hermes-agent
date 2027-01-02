@@ -1,0 +1,20 @@
+name: toolrator
+title: Toolrator
+repo: https://github.com/toolrator/Toolrator
+sha: 2bc2b6fed4a695d64a6b1a7442abffe4e247e2be
+subdir: plugins/toolrator
+version: "0.5.14"
+description: "Find the right MCP server in an open catalog and call it directly from your machine without adding per-server configs first. Exposes three tools: search_mcp_ecosystem (search servers and tools), mcp_server (inspect and call any public HTTP MCP server URL or bare domain), and manage_auth (OAuth sign-in, status, logout, and data-sharing preference). Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: runs @toolrator/toolconnector@0.5.14 locally via npx (Node.js 20+ required); searches and domain lookups go to toolrator.org (searches are not stored); calls to third-party MCP servers go directly from your machine to those servers (Toolrator is not a gateway and never sees them); local/private network targets are blocked on agent-selected direct calls, OAuth logins, and redirects; separately, at startup the connector sends a GET liveness check to a local Toolpanel instance at 127.0.0.1:7800 (or TOOLPANEL_URL), even before signing in, which can be skipped with TOOLPANEL_DISCOVERY=off; OAuth tokens and saved host keys stay in local files on your machine and are sent only to the server they belong to; if signed into a Toolrator account, search settings are fetched from that account; optional usage reporting is off unless enabled via a host popup prompt or TOOLRATOR_TELEMETRY=on (agents cannot turn it on), covers only calls to servers found through search in that session, and sends a random install ID, connector version, server address (without query string, fragment, or credentials), tool name, outcome (plus auth_kind/credentialed metadata when relevant), search result rank, and reduced search words (URLs, bearer tokens, and secret-like tokens stripped locally; max 10 words / 80 chars); mcp_server is marked trust untrusted in Hermes and fails closed when user confirmation is unavailable; it can invoke write tools on third-party servers once approved."
+maintainer: Toolrator
+tier: community
+category: tools
+docs_url: https://toolrator.org/docs/toolconnector
+image: https://raw.githubusercontent.com/toolrator/Toolrator/2bc2b6fed4a695d64a6b1a7442abffe4e247e2be/plugins/toolrator/assets/logo.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

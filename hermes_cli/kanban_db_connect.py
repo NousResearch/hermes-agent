@@ -799,6 +799,7 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
             if resolved not in _INITIALIZED_PATHS:
                 conn.executescript(_kb.SCHEMA_SQL)
                 _migrate_add_optional_columns(conn)
+                _init_event_identity(conn)
                 identity = _file_identity(path, conn)
                 if identity is not None:
                     _INITIALIZED_FILES[resolved] = identity
@@ -806,6 +807,42 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
 
         conn, _ = _open_configured(path, _init_if_needed)
     return conn
+
+
+def _init_event_identity(conn: sqlite3.Connection) -> None:
+    """Persist one event-history identity in the DB, not its mutable board slug.
+
+    Concurrent first opens may both reach here; the singleton constraint
+    makes the first committed identity win.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS kanban_event_identity ("
+        "singleton INTEGER PRIMARY KEY CHECK (singleton = 1), "
+        "instance_id TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO kanban_event_identity (singleton, instance_id) VALUES (1, ?) "
+        "ON CONFLICT(singleton) DO NOTHING",
+        (secrets.token_hex(16),),
+    )
+
+
+def event_checkpoint(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Read identity, committed allocation tail and retained tail atomically.
+
+    SQLite's AUTOINCREMENT sequence survives deletion, including full GC.
+    An unused sequence has no row yet and is represented by zero.
+    """
+    row = conn.execute(
+        "SELECT instance_id AS board_instance_id, "
+        "COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'task_events'), 0) "
+        "AS event_high_water_id, "
+        "(SELECT COALESCE(MAX(id), 0) FROM task_events) AS latest_event_id "
+        "FROM kanban_event_identity WHERE singleton = 1"
+    ).fetchone()
+    if row is None:
+        raise sqlite3.DatabaseError("Kanban event identity missing; initialize the board")
+    return dict(row)
 
 
 @contextlib.contextmanager
@@ -1213,6 +1250,13 @@ def _rebuild_drifted_tables(conn: sqlite3.Connection) -> None:
             conn.execute(f"DROP TABLE {table}_legacy")
             for index_sql in index_sqls:
                 conn.execute(index_sql)
+            if table == "task_events" and _table_exists(conn, "kanban_event_identity"):
+                # A rebuild reassigns IDs: invalidate existing checkpoints
+                # in the same transaction as the history replacement.
+                conn.execute(
+                    "UPDATE kanban_event_identity SET instance_id = ? WHERE singleton = 1",
+                    (secrets.token_hex(16),),
+                )
         conn.execute("COMMIT")
     except Exception:
         with contextlib.suppress(sqlite3.OperationalError):

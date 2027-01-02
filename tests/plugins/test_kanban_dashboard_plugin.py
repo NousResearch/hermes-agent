@@ -79,10 +79,79 @@ def test_board_empty(client):
     # present even on an empty board (no task-holders yet).
     assert data["assignees"] == ["default"]
     assert data["latest_event_id"] == 0
+    assert data["event_high_water_id"] == 0
+    assert data["board_instance_id"]
 
 # ---------------------------------------------------------------------------
 # POST /tasks then GET /board sees it
 # ---------------------------------------------------------------------------
+
+def test_event_checkpoint_survives_gc_and_recreation(client):
+    """Retained MAX(id) is not the allocation high-water or board identity."""
+    slug = "recovery"
+    kb.create_board(slug)
+    url = f"/api/plugins/kanban/board?board={slug}"
+    empty = client.get(url).json()
+    assert empty["event_high_water_id"] == empty["latest_event_id"] == 0
+    with kbc.connect_closing(board=slug) as conn:
+        first = kb.create_task(conn, title="retained")
+        last = kb.create_task(conn, title="pruned")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (last,))
+            conn.execute("UPDATE task_events SET created_at=0 WHERE task_id=?", (last,))
+    before = client.get(url).json()
+    assert before["board_instance_id"] == empty["board_instance_id"]
+    assert before["event_high_water_id"] == before["latest_event_id"] > 0
+    with kbc.connect_closing(board=slug) as conn:
+        assert kb.gc_events(conn, older_than_seconds=0) > 0
+    partial = client.get(url).json()
+    assert 0 < partial["latest_event_id"] < before["latest_event_id"]
+    assert partial["event_high_water_id"] == before["event_high_water_id"]
+    assert partial["board_instance_id"] == before["board_instance_id"]
+    with kbc.connect_closing(board=slug) as conn:
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (first,))
+            conn.execute("UPDATE task_events SET created_at=0")
+        assert kb.gc_events(conn, older_than_seconds=0) > 0
+    pruned = client.get(url).json()
+    assert pruned["latest_event_id"] == 0
+    assert pruned["event_high_water_id"] == before["event_high_water_id"]
+    assert pruned["board_instance_id"] == before["board_instance_id"]
+    with kbc.connect_closing(board=slug) as conn:
+        kb.create_task(conn, title="after GC")
+    advanced = client.get(url).json()
+    assert advanced["event_high_water_id"] > pruned["event_high_water_id"]
+    assert advanced["board_instance_id"] == pruned["board_instance_id"]
+    kb.remove_board(slug, archive=False)
+    kb.create_board(slug)
+    new = client.get(url).json()
+    assert new["event_high_water_id"] == new["latest_event_id"] == 0
+    assert new["board_instance_id"] != before["board_instance_id"]
+    with kbc.connect_closing(board=slug) as conn:
+        for i in range(advanced["event_high_water_id"] + 1):
+            kb.create_task(conn, title=f"new task {i}")
+    caught_up = client.get(url).json()
+    assert caught_up["event_high_water_id"] >= advanced["event_high_water_id"]
+    assert caught_up["board_instance_id"] == new["board_instance_id"]
+
+
+def test_board_checkpoint_and_tasks_share_read_snapshot(client, monkeypatch):
+    before = client.get("/api/plugins/kanban/board").json()
+    original = kb.list_tasks
+
+    def insert_during_read(conn, **kwargs):
+        with kbc.connect_closing() as writer:
+            kb.create_task(writer, title="arrived during snapshot")
+        return original(conn, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb, "list_tasks", insert_during_read)
+        snapshot = client.get("/api/plugins/kanban/board").json()
+    assert snapshot["event_high_water_id"] == before["event_high_water_id"]
+    assert not any(column["tasks"] for column in snapshot["columns"])
+    after = client.get("/api/plugins/kanban/board").json()
+    assert after["event_high_water_id"] > snapshot["event_high_water_id"]
+
 
 def test_create_task_appears_on_board(client):
     r = client.post(
@@ -626,6 +695,151 @@ def test_ws_events_rejects_when_token_required(tmp_path, monkeypatch):
     # The bug symptom was a traceback; we don't assert on stderr because
     # capturing asyncio's internal "exception was never retrieved" logging
     # is flaky. The assertion that matters is: no CancelledError escaped.
+
+def test_ws_checkpoint_resume_and_identity_mismatch(client, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    # Auth is tested separately; this exercises the actual stream and DB.
+    plugin = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    monkeypatch.setattr(plugin, "_ws_upgrade_authorized", lambda ws: True)
+    kb.create_board("recovery")
+    url = "/api/plugins/kanban/board?board=recovery"
+    stream = "/api/plugins/kanban/events?board=recovery"
+    snapshot = client.get(url).json()
+    instance = snapshot["board_instance_id"]
+    with kbc.connect_closing(board="recovery") as conn:
+        kb.create_task(conn, title="after snapshot")
+    with client.websocket_connect(
+        f"{stream}&since=0&board_instance_id={instance}"
+    ) as ws:
+        handshake = ws.receive_json()
+        assert handshake["resume_ok"] is True
+        assert handshake["checkpoint"]["board_instance_id"] == instance
+        assert handshake["checkpoint"]["event_high_water_id"] > 0
+        batch = ws.receive_json()
+        assert batch["events"]
+        assert batch["cursor"] == batch["events"][-1]["id"]
+        assert batch["cursor"] == handshake["checkpoint"]["event_high_water_id"]
+    # Legacy clients receive the same first data message, not a control frame.
+    with client.websocket_connect(f"{stream}&since=0") as ws:
+        assert ws.receive_json() == batch
+
+    with kbc.connect_closing(board="recovery") as conn:
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done'")
+            conn.execute("UPDATE task_events SET created_at=0")
+        assert kb.gc_events(conn, older_than_seconds=0) > 0
+    pruned = client.get(url).json()
+    assert pruned["latest_event_id"] == 0
+    with client.websocket_connect(
+        f"{stream}&since={batch['cursor']}&board_instance_id={instance}"
+    ) as ws:
+        assert ws.receive_json() == {
+            "checkpoint": {key: pruned[key] for key in (
+                "board_instance_id", "event_high_water_id", "latest_event_id")},
+            "resume_ok": True,
+        }
+    with client.websocket_connect(
+        f"{stream}&since={pruned['event_high_water_id'] + 1}&board_instance_id={instance}"
+    ) as ws:
+        assert ws.receive_json()["resume_ok"] is False
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    kb.remove_board("recovery", archive=False)
+    kb.create_board("recovery")
+    with kbc.connect_closing(board="recovery") as conn:
+        for i in range(batch["cursor"] + 1):
+            kb.create_task(conn, title=f"recreated {i}")
+    recreated = client.get(url).json()
+    assert recreated["event_high_water_id"] >= batch["cursor"]
+    with client.websocket_connect(
+        f"{stream}&since={batch['cursor']}&board_instance_id={instance}"
+    ) as ws:
+        mismatch = ws.receive_json()
+        assert mismatch["resume_ok"] is False
+        assert mismatch["checkpoint"]["board_instance_id"] == recreated["board_instance_id"]
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1008
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param("", id="blank"),
+    pytest.param("bogus", id="nonnumeric"),
+    pytest.param("-1", id="negative"),
+    pytest.param("9" * 4500, id="oversized"),
+    pytest.param("1_0", id="python-integer-separator"),
+    pytest.param("%2B1", id="signed"),
+    pytest.param("%20", id="whitespace"),
+])
+@pytest.mark.parametrize("opt_in", ["identity", "checkpoint"])
+def test_ws_checkpoint_rejects_invalid_cursor(client, monkeypatch, raw, opt_in):
+    from starlette.websockets import WebSocketDisconnect
+
+    plugin = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    monkeypatch.setattr(plugin, "_ws_upgrade_authorized", lambda ws: True)
+    with kbc.connect_closing() as conn:
+        kb.create_task(conn, title="already processed")
+        checkpoint = kbc.event_checkpoint(conn)
+    query = ("board_instance_id=" + checkpoint["board_instance_id"]
+             if opt_in == "identity" else "checkpoint=1")
+    with client.websocket_connect(f"/api/plugins/kanban/events?{query}&since={raw}") as ws:
+        assert ws.receive_json() == {"checkpoint": checkpoint, "resume_ok": False}
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1008
+
+
+def test_ws_checkpoint_omitted_cursor_starts_at_high_water_and_legacy_negative_replays(client, monkeypatch):
+    plugin = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    monkeypatch.setattr(plugin, "_ws_upgrade_authorized", lambda ws: True)
+    with kbc.connect_closing() as conn:
+        kb.create_task(conn, title="before connection")
+        checkpoint = kbc.event_checkpoint(conn)
+    with client.websocket_connect("/api/plugins/kanban/events?checkpoint=1") as ws:
+        assert ws.receive_json() == {"checkpoint": checkpoint, "resume_ok": True}
+        with kbc.connect_closing() as conn:
+            kb.create_task(conn, title="after connection")
+        batch = ws.receive_json()
+        assert batch["events"]
+        assert all(event["id"] > checkpoint["event_high_water_id"] for event in batch["events"])
+    with client.websocket_connect("/api/plugins/kanban/events?since=-1") as ws:
+        batch = ws.receive_json()
+        assert batch["events"][0]["id"] <= checkpoint["event_high_water_id"]
+
+
+def test_ws_checkpoint_closes_on_persisted_identity_change(client, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    plugin = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    monkeypatch.setattr(plugin, "_ws_upgrade_authorized", lambda ws: True)
+    with client.websocket_connect("/api/plugins/kanban/events?checkpoint=1") as ws:
+        assert ws.receive_json()["resume_ok"] is True
+        # Simulate the identity rotation performed by the legacy ID rebuild.
+        with kbc.connect_closing() as conn:
+            with kb.write_txn(conn):
+                conn.execute("UPDATE kanban_event_identity SET instance_id = 'fixture-new-generation'")
+                kb.create_task(conn, title="new generation")
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+
+
+@pytest.mark.platforms("posix")
+def test_ws_checkpoint_closes_on_board_deletion(client, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    plugin = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    monkeypatch.setattr(plugin, "_ws_upgrade_authorized", lambda ws: True)
+    kb.create_board("removed")
+    with client.websocket_connect("/api/plugins/kanban/events?board=removed&checkpoint=1") as ws:
+        handshake = ws.receive_json()
+        assert handshake["resume_ok"] is True
+        kb.remove_board("removed", archive=False)
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    kb.create_board("removed")
+    new = client.get("/api/plugins/kanban/board?board=removed").json()
+    assert new["board_instance_id"] != handshake["checkpoint"]["board_instance_id"]
+
 
 def test_ws_events_applies_the_dashboard_host_origin_guard(kanban_home, monkeypatch):
     """The route runs ``_ws_request_is_allowed`` itself after the credential check. In the

@@ -946,6 +946,45 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 | `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown` |
 | `WS` | `/events?since=<event_id>` | Live stream of `task_events` rows. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
 
+#### Event recovery checkpoints
+
+The board response includes three event-source fields from one SQLite read snapshot:
+
+- `board_instance_id`: opaque, persisted event-history identity. It stays the same through
+  restarts, normal schema upgrades, and retention. A new board (including deletion/recreation
+  under the same slug or an archive import) gets a new identity. A migration that reassigns event
+  IDs also changes the identity.
+- `event_high_water_id`: highest committed allocation in this event history, including IDs of
+  events since removed by retention (zero if no event has been allocated).
+- `latest_event_id`: maximum ID still retained (zero for an empty retained history), unchanged
+  for existing clients.
+
+To resume reliably, save the identity alongside the last successfully processed event cursor.
+Use `GET /board?board=<slug>` to take a new snapshot and its high-water checkpoint. Compare the
+identity with the saved one; a different identity requires reconciliation from the new snapshot,
+regardless of the numerical cursor. Retention still means older events may be unavailable:
+the high-water is not proof that every intervening event remains or was delivered.
+
+A client can opt in to a first WebSocket control message with `checkpoint=1`, or by supplying
+`board_instance_id=<saved identity>` with `since=<saved cursor>`. The first message is
+`{"checkpoint": {"board_instance_id": "...", "event_high_water_id": 42, "latest_event_id": 40}, "resume_ok": true}`.
+It describes the connection's own event source, not a cursor acknowledging replay progress.
+For an opt-in connection, a supplied cursor must contain 1–19 ASCII decimal digits (including
+zero). If the supplied identity differs, the cursor is malformed, or it exceeds the allocation high-water,
+`resume_ok` is false and the socket closes with code 1008 before replay. Re-fetch the board and
+reconcile instead of advancing the old cursor. Without `since`, an opt-in connection starts at
+its allocation high-water; with `since=0` it replays retained history. Subsequent data messages
+keep the existing `{"events": [...], "cursor": N}` shape. Without either opt-in parameter, the
+event stream retains its original message format.
+
+An open socket is bound to its database generation; the tailer closes when it detects the path
+was replaced or the persisted identity changed. Reconnect and verify the checkpoint. A raw
+SQLite backup, file copy, or rollback can retain the original persisted identity: an allocation
+regression can be detected on resume, but a restored copy that has already caught up cannot
+reliably be distinguished from the original. For such out-of-band restores, stop writers and
+connections first and require explicit consumer reconciliation. Use board export/import when
+creating a new independent board history.
+
 Every handler is a thin wrapper — the plugin is ~700 lines of Python (router + WebSocket tail + bulk batcher + config reader) and adds no new business logic. A tiny `_conn()` helper opens `kanban.db` through `connect()`, which initializes it on the first read or write in each process and skips the schema pass and integrity probe after that, so a fresh install works whether the user opened the dashboard first, hit the REST API directly, or ran `hermes kanban init`.
 
 ### Dashboard config

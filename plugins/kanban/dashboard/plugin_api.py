@@ -364,6 +364,9 @@ def get_board(
     ``cards=compact`` is opt-in and echoed back, so a client can tell it from an older gateway's full answer."""
     compact = cards == "compact"
     with _board_conn(board) as (board, conn):
+        # Keep the checkpoint and task state on the same read snapshot.
+        conn.execute("BEGIN")
+        checkpoint = kbc.event_checkpoint(conn)
         tasks = kanban_db.list_tasks(
             conn, tenant=tenant, include_archived=include_archived,
             workflow_template_id=workflow_template_id, current_step_key=current_step_key)
@@ -381,7 +384,6 @@ def get_board(
             p["total"] += 1
             p["done"] += row["cstatus"] == "done"
         diagnostics_per_task = _compute_task_diagnostics(conn, task_ids=None)
-        latest_event_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM task_events").fetchone()["m"]
         columns: dict[str, list[dict]] = {c: [] for c in BOARD_COLUMNS}
         if include_archived:
             columns["archived"] = []
@@ -425,7 +427,7 @@ def get_board(
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
-            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            "assignees": assignees, **checkpoint, "now": int(time.time()),
             **({"cards": "compact"} if compact else {})}
 
 
@@ -1826,21 +1828,17 @@ def set_orchestration_settings(payload: OrchestrationSettingsBody):
 _EVENT_POLL_SECONDS = 0.3
 
 
-def _since_param(ws: WebSocket) -> Optional[int]:
-    """The client's event cursor, or None when it sent none (or garbage).
-
-    None starts the stream at the board's current tail. Only an explicit
-    ``since`` replays history — including ``since=0``. A client that just
-    opened the board already holds the snapshot; replaying every
-    ``task_events`` row (200 per 300 ms) turned each open into a refetch storm.
-    """
+def _since_param(ws: WebSocket, *, strict: bool) -> tuple[Optional[int], bool]:
+    """Return cursor and validity; legacy malformed cursors still mean omitted."""
     raw = ws.query_params.get("since")
-    if raw is None or not str(raw).strip():
-        return None
+    if raw is None:
+        return None, True
+    if strict and not re.fullmatch(r"[0-9]{1,19}", raw):
+        return None, False  # SQLite event IDs are signed 64-bit integers.
     try:
-        return max(0, int(raw))
+        return max(0, int(raw)), True
     except (TypeError, ValueError):
-        return None
+        return None, not strict
 
 
 def _ws_board(raw: Optional[str]) -> Optional[str]:
@@ -1870,25 +1868,44 @@ class _EventTail:
 
     def __init__(self, board: Optional[str]) -> None:
         self._board = board
+        self._path = kanban_db.kanban_db_path(board)
+        self._file_key: Optional[tuple[int, int]] = None
+        self._instance_id: Optional[str] = None
         self._conn: Optional[sqlite3.Connection] = None
         self._executor: Optional[ThreadPoolExecutor] = None
 
-    def _latest(self) -> int:
-        """The board's current tail: the cursor a client without one starts from."""
-        if self._conn is None:
-            self._conn = kbc.connect(board=self._board)
-        rows = self._conn.execute(
-            "SELECT COALESCE(MAX(id), 0) AS m FROM task_events", ()
-        ).fetchall()
-        return int(rows[0]["m"]) if rows else 0
+    def _file_identity(self) -> tuple[int, int]:
+        st = self._path.stat()
+        return st.st_dev, st.st_ino
+
+    def _checkpoint(self) -> dict[str, Any]:
+        prior = self._file_identity() if self._path.exists() else None
+        self._conn = kbc.connect(db_path=self._path, board=self._board)
+        self._file_key = self._file_identity()
+        if prior is not None and prior != self._file_key:
+            raise RuntimeError("Kanban database replaced during event connection")
+        checkpoint = kbc.event_checkpoint(self._conn)
+        self._instance_id = checkpoint["board_instance_id"]
+        return checkpoint
 
     def _fetch(self, cursor: int) -> tuple[int, list[dict]]:
-        if self._conn is None:
-            self._conn = kbc.connect(board=self._board)
-        rows = self._conn.execute(
-            "SELECT id, task_id, run_id, kind, payload, created_at "
-            "FROM task_events WHERE id > ? ORDER BY id ASC LIMIT 200",
-            (cursor,)).fetchall()
+        assert self._conn is not None
+        # A socket owns a generation, even if its slug is reused. Do not
+        # follow a replacement file or replay across an in-place ID migration.
+        if self._file_identity() != self._file_key:
+            raise RuntimeError("Kanban database replaced during event connection")
+        self._conn.execute("BEGIN")
+        try:
+            if kbc.event_checkpoint(self._conn)["board_instance_id"] != self._instance_id:
+                raise RuntimeError("Kanban event identity changed during event connection")
+            rows = self._conn.execute(
+                "SELECT id, task_id, run_id, kind, payload, created_at "
+                "FROM task_events WHERE id > ? ORDER BY id ASC LIMIT 200",
+                (cursor,)).fetchall()
+        finally:
+            self._conn.execute("ROLLBACK")
+        if self._file_identity() != self._file_key:
+            raise RuntimeError("Kanban database replaced during event connection")
         out: list[dict] = []
         for r in rows:
             try:
@@ -1908,8 +1925,8 @@ class _EventTail:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kanban-events")
         return asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
 
-    async def latest(self) -> int:
-        return await self._run(self._latest)
+    async def checkpoint(self) -> dict[str, Any]:
+        return await self._run(self._checkpoint)
 
     async def poll(self, cursor: int) -> tuple[int, list[dict]]:
         return await self._run(self._fetch, cursor)
@@ -1941,12 +1958,22 @@ async def stream_events(ws: WebSocket):
         await ws.close(code=http_status.WS_1008_POLICY_VIOLATION)
         return
     tail = _EventTail(board)
-    since = _since_param(ws)
+    expected = ws.query_params.get("board_instance_id")
+    opted_in = expected is not None or ws.query_params.get("checkpoint") == "1"
+    since, valid = _since_param(ws, strict=opted_in)
     try:
-        # Capture the tail at accept, before the first wait, so an event that
-        # lands in that window is still delivered. A missing cursor must not
-        # mean 0 — that replays the whole history.
-        cursor = since if since is not None else await tail.latest()
+        # Capture the tail before the first wait; omitted since is not zero.
+        checkpoint = await tail.checkpoint()
+        cursor = since if since is not None else checkpoint["latest_event_id"]
+        if opted_in:
+            resume_ok = valid and (expected is None or expected == checkpoint["board_instance_id"]) and (
+                since is None or since <= checkpoint["event_high_water_id"])
+            await ws.send_json({"checkpoint": checkpoint, "resume_ok": resume_ok})
+            if not resume_ok:
+                await ws.close(code=http_status.WS_1008_POLICY_VIOLATION)
+                return
+            if since is None:
+                cursor = checkpoint["event_high_water_id"]
         while True:
             # Race receive() against the poll interval so a disconnect is detected even when no
             # events flow (else idle boards leak poll tasks). Other client messages are ignored.

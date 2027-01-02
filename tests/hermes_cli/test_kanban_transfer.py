@@ -118,6 +118,8 @@ def _tasks_by_title(slug: str) -> dict[str, dict]:
 
 def test_round_trip_preserves_content(kanban_root, tmp_path):
     _seed_board()
+    with kbc.connect_closing(board="alpha") as conn:
+        source_identity = kbc.event_checkpoint(conn)["board_instance_id"]
     archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
 
     kanban_root("target")
@@ -126,6 +128,10 @@ def test_round_trip_preserves_content(kanban_root, tmp_path):
     assert result["counts"]["tasks"] == 2
     assert result["counts"]["task_comments"] == 1
     assert result["counts"]["task_links"] == 1
+    with kbc.connect_closing(board=result["board"]) as conn:
+        imported = kbc.event_checkpoint(conn)
+        assert imported["board_instance_id"] != source_identity
+        assert imported["event_high_water_id"] >= imported["latest_event_id"] > 0
 
     tasks = _tasks_by_title(result["board"])
     assert set(tasks) == {"scratch task", "worktree task"}

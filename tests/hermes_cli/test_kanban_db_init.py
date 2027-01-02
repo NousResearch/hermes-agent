@@ -109,6 +109,60 @@ def test_legacy_text_pk_tables_rebuilt_to_integer_autoincrement(tmp_path, monkey
 
 
 
+def test_event_identity_backfilled_once_for_existing_db(tmp_path, monkeypatch):
+    """Upgrade an AUTOINCREMENT board whose maximum retained ID has regressed."""
+    db_path = _setup_home(tmp_path, monkeypatch)
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(kb.SCHEMA_SQL)
+        conn.execute("INSERT INTO task_events (id, task_id, kind, created_at) VALUES (250, 'old', 'created', 0)")
+        conn.execute("DELETE FROM task_events")
+        conn.commit()
+
+    with kbc.connect_closing(db_path) as conn:
+        checkpoint = kbc.event_checkpoint(conn)
+        assert checkpoint["board_instance_id"]
+        assert checkpoint["latest_event_id"] == 0
+        assert checkpoint["event_high_water_id"] == 250
+    # A new process has no initialization cache; run the same init again.
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    with kbc.connect_closing(db_path) as conn:
+        assert kbc.event_checkpoint(conn) == checkpoint
+        kb.create_task(conn, title="first after upgrade")
+        next_checkpoint = kbc.event_checkpoint(conn)
+        assert next_checkpoint["board_instance_id"] == checkpoint["board_instance_id"]
+        assert next_checkpoint["event_high_water_id"] > 250
+
+
+def test_event_identity_rotates_when_legacy_event_ids_are_reassigned(tmp_path, monkeypatch):
+    db_path = _setup_home(tmp_path, monkeypatch)
+    with kbc.connect_closing(db_path) as conn:
+        original = kbc.event_checkpoint(conn)
+    # Preserve the identity row but replace the event table with the legacy
+    # TEXT PK shape; the actual migration must invalidate that generation.
+    _make_legacy_db(db_path)
+    with kbc.connect_closing(db_path) as conn:
+        migrated = kbc.event_checkpoint(conn)
+        assert migrated["board_instance_id"] != original["board_instance_id"]
+        assert migrated["event_high_water_id"] == migrated["latest_event_id"] == 2
+        assert [r[0] for r in conn.execute("SELECT id FROM task_events ORDER BY id")] == [1, 2]
+
+
+def test_event_identity_racing_first_open(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = _setup_home(tmp_path, monkeypatch)
+
+    def open_checkpoint():
+        with kbc.connect_closing(db_path) as conn:
+            return kbc.event_checkpoint(conn)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(lambda _: open_checkpoint(), range(2))
+    assert first == second
+    assert first["board_instance_id"]
+    assert first["event_high_water_id"] == first["latest_event_id"] == 0
+
+
 def test_migration_is_idempotent(tmp_path, monkeypatch):
     """Re-opening an already-migrated DB is a no-op and leaves data intact."""
     db_path = _setup_home(tmp_path, monkeypatch)

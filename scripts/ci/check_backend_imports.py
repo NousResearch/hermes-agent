@@ -221,6 +221,12 @@ _SQL_START = re.compile(r"\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|
 _SQL_TARGET = re.compile(
     r"(?:\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:OR\s+\w+\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?|\bPRAGMA\s+\w+\s*\(\s*)"
     r"(?:[\"'`\[]?main[\"'`\]]?\.)?[\"'`\[]?([A-Za-z_]\w*)", re.IGNORECASE)
+# sqlite_sequence belongs to every SQLite database using AUTOINCREMENT.
+# Only a SELECT of one literal non-state table's sequence is unambiguous here.
+_SCOPED_SEQUENCE_READ = re.compile(
+    r"\(\s*SELECT\s+seq\s+FROM\s+sqlite_sequence\s+WHERE\s+name\s*=\s*'([a-z_]\w*)'\s*\)",
+    re.IGNORECASE,
+)
 _SCHEMA_TABLE = re.compile(r"\bsqlite_(?:master|schema)\b", re.IGNORECASE)
 _MAY_TOUCH_SQLITE = re.compile(r"\.execute(?:many|script)?\s*\(|sqlite|connect_tracked")
 _RULES = {
@@ -382,6 +388,8 @@ def _targets_another_database(call: ast.Call) -> bool:
 def _sql_tables(text: str, tables: frozenset[str]) -> list[str]:
     if not (_SQL_START.match(text) or ("SELECT" in text and "FROM" in text)):
         return []
+    text = _SCOPED_SEQUENCE_READ.sub(
+        lambda match: match[0] if match[1].lower() in tables else "()", text)
     return [name.lower() for name in _SQL_TARGET.findall(text) if name.lower() in tables]
 
 

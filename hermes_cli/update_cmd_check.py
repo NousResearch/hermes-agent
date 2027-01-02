@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -286,6 +287,45 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     return f"origin/{target.branch}", None, False, target.repository
 
 
+def fetch_apply_target(
+    git_cmd: list[str], root: Path, fetch_args: list[str] | None, request: dict,
+) -> subprocess.CompletedProcess[str]:
+    """Fetch a pinned commit and its missing release tag in one negotiation (#178482)."""
+    from hermes_cli.gitlock import fetch_with_partial_clone_recovery, is_partial_clone_pack_objects_crash
+
+    if fetch_args is None:
+        fetch_release_tag(git_cmd, root, request)
+        return subprocess.CompletedProcess([], 0)
+
+    def fetch(args):
+        return fetch_with_partial_clone_recovery(
+            lambda gc, a: _uc()._git_run(gc, a, cwd=root, network=True), git_cmd, args, root)
+
+    print("→ Fetching updates...")
+    tag = request.get("release_tag")
+    if not tag:
+        return fetch(fetch_args)
+    ref = f"refs/tags/{tag}"
+    try:
+        present = _git(git_cmd, root, ["rev-parse", "--verify", "--quiet", ref]).returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn_missing_release_tag(tag, [str(exc)])
+        return fetch(fetch_args)
+    if present:
+        return fetch(fetch_args)
+
+    # FETCH_HEAD alone isn't advertised on a subsequent fetch. Asking for both
+    # together avoids transferring the same release history twice.
+    combined = fetch([*fetch_args, f"{ref}:{ref}"])
+    if combined.returncode in (0, 124) or is_partial_clone_pack_objects_crash(combined.stderr or ""):
+        return combined
+    # A mirror may have the pinned SHA but no tag. Only the SHA is required.
+    result = fetch(fetch_args)
+    if result.returncode == 0:
+        _warn_missing_release_tag(tag, (combined.stderr or "").strip().splitlines()[-1:])
+    return result
+
+
 def fetch_release_tag(git_cmd: list[str], root: Path, request: dict) -> None:
     """Fetch a pinned release's own tag when this checkout lacks it.
 
@@ -310,12 +350,14 @@ def fetch_release_tag(git_cmd: list[str], root: Path, request: dict) -> None:
     except (OSError, subprocess.SubprocessError) as exc:  # custody refusals are OSErrors too
         detail = [str(exc)]
     if detail is not None:
-        # Not fatal (a mirror may lack the tag), but say so: without it every version reader keeps
-        # naming the previous release, the symptom this fetch exists to prevent.
-        reason = detail[0] if detail else "git fetch failed"
-        logger.warning("Could not fetch release tag %s: %s", tag, reason)
-        print(f"⚠ Could not fetch the {tag} tag ({reason}); the version shown may name the previous "
-              "release until the next update fetches it.")
+        _warn_missing_release_tag(tag, detail)
+
+
+def _warn_missing_release_tag(tag: str, detail: Sequence[str]) -> None:
+    reason = detail[0] if detail else "git fetch failed"
+    logger.warning("Could not fetch release tag %s: %s", tag, reason)
+    print(f"⚠ Could not fetch the {tag} tag ({reason}); the version shown may name the previous "
+          "release until the next update fetches it.")
 
 
 def hold_channel_release_behind_runtime(git_cmd, target_ref: str, channel: str) -> str | None:

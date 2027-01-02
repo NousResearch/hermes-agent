@@ -1461,6 +1461,84 @@ def test_block_dependency_reclassifies_already_blocked_card_without_parent(kanba
         assert event.payload["rekind_reason"] == "no_open_parent"
 
 
+def _parked_review_card(conn, title: str) -> str:
+    """A reviewer run the failure breaker parked UNTYPED (``blocked``, no kind)."""
+    task_id = kb.create_task(conn, title=title, assignee="builder")
+    implementation = kb.claim_task(conn, task_id, claimer="builder:test")
+    assert implementation is not None
+    assert kb.request_review(
+        conn, task_id, summary="ready", reviewer="reviewer",
+        expected_run_id=implementation.current_run_id,
+    )
+    assert kb.claim_review_task(conn, task_id) is not None
+    assert kbd._record_task_failure(
+        conn, task_id, "reviewer cannot start",
+        outcome="spawn_failed", failure_limit=1, release_claim=True, end_run=True,
+    )
+    parked = kb.get_task(conn, task_id)
+    assert parked is not None
+    assert parked.status == "blocked"
+    assert parked.block_kind is None
+    return task_id
+
+
+def test_block_dependency_on_parked_review_card_resumes_review_after_parent_finishes(kanban_home):
+    """In-place classification must not hide the parked card's review phase."""
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="unfinished parent")
+        child = _parked_review_card(conn, "parked review")
+        assert kb.link_tasks(conn, parent, child) is False
+
+        assert kb.block_task(conn, child, kind="dependency", reason="wait for parent") is True
+
+        task = kb.get_task(conn, child)
+        assert task.status == "todo"
+        event = [e for e in kb.list_events(conn, child) if e.kind == "dependency_wait"][-1]
+        assert event.payload is not None
+        assert event.payload["source_status"] == "review"
+        assert kb.complete_task(conn, parent, result="done")
+        resumed = kb.get_task(conn, child)
+        assert resumed is not None
+        assert resumed.status == "review"
+
+
+def test_block_dependency_on_parked_review_card_unblocks_back_to_review(kanban_home):
+    """The re-kinded sticky block also resumes the review phase on manual unblock."""
+    with kbc.connect() as conn:
+        task_id = _parked_review_card(conn, "context-free parked review")
+
+        assert kb.block_task(conn, task_id, kind="dependency", reason="missing context") is True
+
+        task = kb.get_task(conn, task_id)
+        assert task is not None
+        assert task.status == "blocked"
+        assert task.block_kind == "needs_input"
+        event = kb.list_events(conn, task_id)[-1]
+        assert event.payload is not None
+        assert event.payload["source_status"] == "review"
+        assert kb.unblock_task(conn, task_id)
+        resumed = kb.get_task(conn, task_id)
+        assert resumed is not None
+        assert resumed.status == "review"
+
+
+def test_block_in_place_classification_keeps_review_phase_on_unblock(kanban_home):
+    """A non-dependency kind classified in place resumes as ``review`` too."""
+    with kbc.connect() as conn:
+        task_id = _parked_review_card(conn, "parked review")
+
+        assert kb.block_task(conn, task_id, kind="needs_input", reason="operator decision") is True
+
+        task = kb.get_task(conn, task_id)
+        assert task is not None
+        assert task.status == "blocked"
+        assert task.block_kind == "needs_input"
+        assert kb.unblock_task(conn, task_id)
+        resumed = kb.get_task(conn, task_id)
+        assert resumed is not None
+        assert resumed.status == "review"
+
+
 def test_link_tasks_archived_parent_is_terminal_no_gate(kanban_home):
     """archived is terminal for recompute_ready, so linking under an archived
     parent must not demote a ready child (it would only flap back to ready)."""

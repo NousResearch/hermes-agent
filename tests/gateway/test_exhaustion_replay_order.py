@@ -40,6 +40,88 @@ async def test_exhausted_request_is_not_rerun_behind_rehomed_follow_ups(native_f
 
 
 @pytest.mark.asyncio
+async def test_exhaustion_reset_persistence_leaves_successor_at_zero(native_fifo, monkeypatch):
+    """Real-store coverage through persistence: the reset rotates the route to a fresh successor
+    mid-turn, then the turn's persistence step runs carrying the exhausted session's provider
+    reading. The expected_session_id guard must drop that write, leaving the successor at the
+    fresh-entry default (0) — otherwise hygiene reads it as usage and re-compresses every turn."""
+    native = native_fifo
+    runner, authority = native.runner, native.authority
+    _event, admission = await _admit(native, "A")
+    seen = {}
+
+    async def turn(ev, source, session_key, run_generation):
+        captured = execution_result.get()
+        if seen.get("done"):
+            captured["result"] = {"final_response": "reply", "messages": []}
+            return "reply"
+        entry = runner.session_store.lookup_by_session_key(session_key)
+        old_sid = entry.session_id
+        result = {"failed": True, "compression_exhausted": True, "messages": [],
+                  "last_prompt_tokens": 907_317, "session_id": old_sid}
+        captured["result"] = result
+        _, successor = await runner._hmwa_compression_exhaustion_reset(
+            result, "copy", entry, session_key, source, event=ev)
+        seen.update(key=session_key, old=old_sid, new=successor.session_id, done=True)
+        await runner._hmwa_persist_turn_transcript(
+            event=ev, source=source, session_entry=successor, session_key=session_key,
+            agent_result=result, agent_messages=[],
+            prepared=runner._PreparedTurn([], "", ev.text, None, None, None,
+                                          successor.session_id, None),
+            response="copy", agent_failed_early=False, hidden_reasoning_incomplete=False,
+            is_context_overflow_failure=False,
+            usage_session_id=old_sid,  # the effective (and launch) session of the exhausted turn
+        )
+        return "copy"
+
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    await authority._drain(admission.ref)
+    assert seen["new"] != seen["old"], "the reset must have rotated the real route"
+    entry = runner.session_store.lookup_by_session_key(seen["key"])
+    assert entry.session_id == seen["new"]
+    assert entry.last_prompt_tokens == 0, (
+        "the fresh successor inherited the exhausted session's token count under a real store"
+    )
+
+
+@pytest.mark.asyncio
+async def test_compression_child_reading_lands_on_adopted_real_route(native_fifo, monkeypatch):
+    """A successful compression split adopts a child session mid-run; the runner's effective id
+    is the child and the real store route already names it. Persistence must land the child's
+    own nonzero reading there (the guard only blocks stale owners, not adopted children)."""
+    native = native_fifo
+    runner, authority = native.runner, native.authority
+    _event, admission = await _admit(native, "A")
+    seen = {}
+
+    async def turn(ev, source, session_key, run_generation):
+        entry = runner.session_store.lookup_by_session_key(session_key)
+        captured = execution_result.get()
+        child = entry.session_id + "-child"
+        assert runner.session_store.adopt_compression_child(session_key, entry.session_id, child)
+        adopted = runner.session_store.lookup_by_session_key(session_key)
+        result = {"final_response": "reply", "messages": [],
+                  "last_prompt_tokens": 42_000, "session_id": child}
+        captured["result"] = result
+        seen.update(key=session_key, child=child)
+        await runner._hmwa_persist_turn_transcript(
+            event=ev, source=source, session_entry=adopted, session_key=session_key,
+            agent_result=result, agent_messages=[],
+            prepared=runner._PreparedTurn([], "", ev.text, None, None, None, child, None),
+            response="reply", agent_failed_early=False, hidden_reasoning_incomplete=False,
+            is_context_overflow_failure=False,
+            usage_session_id=child,  # effective id != launch id; must still land
+        )
+        return "reply"
+
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    await authority._drain(admission.ref)
+    entry = runner.session_store.lookup_by_session_key(seen["key"])
+    assert entry.session_id == seen["child"]
+    assert entry.last_prompt_tokens == 42_000
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["tool", "function"], ids=["tool-result", "legacy-function"])
 @pytest.mark.parametrize("offset,shape", [
     (10, "plain"), (10, "anchored"), (2, "anchored"), (10, "rewritten"), (2, "rewritten"),

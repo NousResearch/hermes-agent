@@ -737,10 +737,20 @@ class GatewayTurnPersistenceMixin:
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,
         prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
+        usage_session_id=None,
     ):
         """Persist this turn to the transcript (session_meta on first turn, user-only on transient
         failure, nothing on context overflow), update last_prompt_tokens, and re-baseline the
-        cached agent's message count."""
+        cached agent's message count.
+
+        ``usage_session_id`` is the session the provider usage reading belongs to: the runner's
+        effective session id (a successful compression split may have adopted a child session,
+        whose reading is still valid), falling back to the launch id. A compression-exhaustion
+        reset rotates the route to a NEW successor before this write lands; the reading describes
+        the old transcript, so it must not be stamped onto the successor (whose fresh entry
+        already defaults to last_prompt_tokens=0). The store's ``expected_session_id`` guard keeps
+        the write off any replacement route that arrives between here and the locked update.
+        """
         from gateway.run import _resolve_gateway_model
         ts = time.time()  # Unix epoch float — consistent with DB storage
         store = self.async_session_store
@@ -838,9 +848,15 @@ class GatewayTurnPersistenceMixin:
                         await store.append_to_transcript(sid, entry, skip_db=agent_persisted)
 
         # The agent persists token counts/model itself; keep only last_prompt_tokens for hygiene.
+        # Attribute the reading to the session that actually produced it (the runner's effective
+        # session id — a compression child counts) and let the store check the binding under its
+        # lock via expected_session_id: if a compression-exhaustion reset rotated the route to a
+        # fresh successor, the write is dropped and the successor keeps its default of zero.
+        _prompt_tokens_for_entry = agent_result.get("last_prompt_tokens", 0)
         await store.update_session(
-            session_entry.session_key, last_prompt_tokens=agent_result.get("last_prompt_tokens", 0),
+            session_entry.session_key, last_prompt_tokens=_prompt_tokens_for_entry,
             touch_activity=not bool(getattr(event, "internal", False)),
+            expected_session_id=usage_session_id,
         )
 
         # Re-baseline the cached agent's message_count now that ALL of this turn's writes are done:

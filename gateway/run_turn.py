@@ -224,6 +224,16 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
+            # Owner of the provider usage reading in agent_result: the runner reports the
+            # session the agent ACTUALLY ended on (gateway/run_turn_runner.py returns
+            # "session_id": effective_session_id from _sync_session_after_run) — a successful
+            # compression split may have adopted a child, whose reading is valid. Falls back
+            # to the launch id when the result carries none.
+            _usage_reading_owner_id = None
+            if isinstance(agent_result, dict):
+                _usage_reading_owner_id = agent_result.get("session_id") or None
+            if not _usage_reading_owner_id:
+                _usage_reading_owner_id = _run_start_session_id
             if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
@@ -235,6 +245,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 response=response, agent_failed_early=agent_failed_early,
                 hidden_reasoning_incomplete=hidden_reasoning_incomplete,
                 is_context_overflow_failure=is_context_overflow_failure,
+                usage_session_id=_usage_reading_owner_id,
             )
             await self._record_room_silence_decision(
                 session_key, agent_result, _intentional_silence,

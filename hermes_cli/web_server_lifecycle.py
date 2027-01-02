@@ -200,6 +200,21 @@ def _eager_reconcile_own_session_db() -> None:
         )
 
 
+def _start_profile_store_upgrade() -> Optional[threading.Event]:
+    """Upgrade every idle profile's state.db schema on a background thread once the server is serving.
+
+    Runs after the bind so it never delays the first request; stores a running gateway owns are left
+    to it. Returns the completion event, or None when the thread could not start. Never raises.
+    """
+    try:
+        from hermes_cli.profile_store_upgrade import start_profile_store_upgrade
+
+        return start_profile_store_upgrade()
+    except Exception as exc:  # health: allow BLE001 -- the upgrade is best-effort; browse still catches a store up
+        _log.warning("profile state.db schema upgrade did not start: %s", exc)
+        return None
+
+
 def _read_bound_port(server: "uvicorn.Server", fallback: int) -> int:
     """Read the OS-assigned port from the live uvicorn socket (ephemeral port-0 discovery)."""
     if server.servers and server.servers[0].sockets:

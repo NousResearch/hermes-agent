@@ -385,9 +385,11 @@ def display_metadata_for_event(event: Any) -> dict:
 
 def persisted_user_metadata_for_event(event: Any) -> dict:
     """The user row's display metadata: ``display_metadata_for_event`` plus the canonical admission's
-    ``submission_id``, which lets a client match a send whose ack it never received to its stored row."""
+    ``submission_id``, which lets a client match a send whose ack it never received to its stored row, and
+    the ``turn_author`` the client named, so a transcript several people write into shows who wrote each turn."""
+    from gateway.session_cli_turn import admission_turn_author
     from gateway.session_display import admission_submission
-    return {**display_metadata_for_event(event), **admission_submission(event)}
+    return {**display_metadata_for_event(event), **admission_submission(event), **admission_turn_author(event)}
 
 
 def is_machinery_display_kind(display_kind: Any) -> bool:

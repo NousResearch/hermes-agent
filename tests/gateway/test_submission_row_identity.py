@@ -3,11 +3,20 @@
 A Desktop window that closes after the owner admitted a send but before the ack came back reads the
 stored transcript on reopen to tell a send that landed from one that never did (its composer outbox).
 """
+import asyncio
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
 from types import SimpleNamespace
 
 import pytest
 
-from tests.gateway.test_surface_admission import _authority
+from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon, rpc, websocket
+from tests.gateway.test_surface_admission import _admissions, _authority, _wait_for
+
+
+ALICE = {'id': 'alice@example.com', 'name': 'Alice', 'is_bot': False}
 
 
 @pytest.mark.asyncio
@@ -30,7 +39,8 @@ async def test_the_admitted_turns_user_row_names_its_submission_id(tmp_path, mon
     connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
     try:
         await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
-        for rid, extra in (('send-1', {}), ('send-2', {'title_preview': 'Notes'})):
+        for rid, extra in (('send-1', {}), ('send-2', {'title_preview': 'Notes'}), ('send-3', {'turn_author': ALICE}),
+                           ('send-4', {})):
             reply = await connection.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {
                 'session_id': 's', 'submission_id': rid, 'text': rid, **extra}})
             assert reply.get('result', {}).get('status') == 'queued', reply
@@ -41,7 +51,62 @@ async def test_the_admitted_turns_user_row_names_its_submission_id(tmp_path, mon
     assert seen == [
         ('send-1', {'submission_id': 'send-1'}, {}),
         ('send-2', {'title_preview': 'Notes', 'submission_id': 'send-2'}, {}),
+        ('send-3', {'submission_id': 'send-3', 'turn_author': ALICE}, {}),
+        ('send-4', {'submission_id': 'send-4'}, {}),
     ]
+
+
+def test_a_restarted_gateway_returns_who_wrote_each_turn(tmp_path):
+    """Two people write into one session: after a restart the transcript still names each author, and
+    the model was never sent either name."""
+    root = Path(__file__).resolve().parents[2]
+    home, user = tmp_path / 'state', tmp_path / 'user'
+    home.mkdir(mode=0o700)
+    user.mkdir()
+    model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    model.requests, model.blocked, model.release = [], threading.Event(), threading.Event()
+    thread = threading.Thread(target=model.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{model.server_port}/v1'
+    (home / 'config.yaml').write_text(json.dumps({
+        'gateway': {'multiplex_profiles': False},
+        'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
+        'auxiliary': {'title_generation': {'enabled': False}},
+        'platform_toolsets': {'gui': []}, 'terminal': {'cwd': str(home)},
+    }))
+    env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
+                             OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=base, PYTHONUNBUFFERED='1')
+    bob = {'id': 'bob@example.com', 'name': 'Bob', 'is_bot': False}
+    sends = {'from-alice': {'turn_author': ALICE}, 'from-bob': {'turn_author': bob}, 'unnamed': {}}
+
+    async def submit(desc):
+        async with websocket(home, desc) as ws:
+            created = await rpc(ws, 'session.create', request_id='shared', source='gui', cwd=str(home), toolsets=[])
+            sid = created['result']['session_id']
+            for name, extra in sends.items():
+                reply = await rpc(ws, 'prompt.submit', session_id=sid, submission_id=name, text=name, **extra)
+                assert reply.get('result', {}).get('status') == 'queued', reply
+                await asyncio.to_thread(_wait_for, lambda: _admissions(home).get(name) == 'terminal')
+            return sid
+
+    async def reopen(desc, sid):
+        async with websocket(home, desc) as ws:
+            return (await rpc(ws, 'session.resume', session_id=sid))['result']['messages']
+
+    try:
+        with daemon(root, home, env, barrier=False) as (_proc, desc):
+            sid = asyncio.run(submit(desc))
+        with daemon(root, home, env, barrier=False) as (_proc, desc):
+            messages = asyncio.run(reopen(desc, sid))
+    finally:
+        model.release.set()
+        model.shutdown()
+        model.server_close()
+        thread.join(timeout=5)
+
+    authors = {m['content']: (m.get('display_metadata') or {}).get('turn_author') for m in messages if m['role'] == 'user'}
+    assert authors == {'from-alice': ALICE, 'from-bob': bob, 'unnamed': None}
+    assert model.requests and 'example.com' not in json.dumps([r['messages'] for r in model.requests])
 
 
 @pytest.mark.asyncio

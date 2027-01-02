@@ -41,10 +41,12 @@ def _compression_follows_chat(agent: Any, compressor: Any) -> bool:
         return False
     provider, model, base_url, _key, api_mode = _resolve_task_provider_model("compression")
     model = compressor.summary_model or model
+    provider_l = provider.lower()
+    inherits_provider = provider_l in ("auto", "main")
     return (
         not base_url
-        and provider.lower() in ("auto", "main", str(agent.provider or "").lower())
-        and (not model or model.lower() == str(agent.model or "").lower())
+        and (inherits_provider or provider_l == str(agent.provider or "").lower())
+        and ((not model and inherits_provider) or (bool(model) and model.lower() == str(agent.model or "").lower()))
         and (not api_mode or api_mode == agent.api_mode)
     )
 
@@ -81,6 +83,19 @@ def _replays_as_summarized(compressor: Any, prefix: list[dict[str, Any]], turns:
     if not prefix or len(trim_snapshot_for_fork(prefix)) != len(prefix) or canonicalize_replay_history(prefix) != prefix:
         return False
     if any(map(is_before_summary, turns)):
+        return False
+    if any(row.get("api_content") not in (None, "") and row.get("api_content") != row.get("content") for row in prefix):
+        return False
+    turns_by_call_id = {
+        row.get("tool_call_id"): row.get("content")
+        for row in turns if row.get("role") == "tool" and row.get("tool_call_id")
+    }
+    if any(
+        row.get("role") == "tool"
+        and row.get("tool_call_id") in turns_by_call_id
+        and row.get("content") != turns_by_call_id[row["tool_call_id"]]
+        for row in prefix
+    ):
         return False
     return all(
         compressor._is_context_summary_message(row)

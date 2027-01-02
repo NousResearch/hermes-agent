@@ -213,7 +213,27 @@ def _blank_echo(rows: list[dict[str, Any]]) -> str:
     return "row 3"
 
 
-@pytest.mark.parametrize("edit", [_notice, _interrupted, _blank_echo])
+def _api_content_differs(rows: list[dict[str, Any]]) -> str:
+    rows[8] = {"role": "user", "content": f"row 8{_PAD}", "api_content": f"recalled memory note{_PAD}"}
+    return "row 8"
+
+
+def _pruned_clarify(rows: list[dict[str, Any]]) -> str:
+    clarify_out = json.dumps({
+        "outcome": "cancelled",
+        "notice": f"User cancelled the clarify prompt — proceed using your own judgment.{_PAD}",
+        "responses": [{"question": "Deploy?", "status": "unanswered", "user_response": None}],
+    })
+    rows[8:8] = [
+        {"role": "user", "content": "ask user"},
+        _call("c_clarify", "clarify"),
+        {"role": "tool", "tool_call_id": "c_clarify", "name": "clarify", "content": clarify_out},
+        {"role": "assistant", "content": "Cancelled."},
+    ]
+    return "ask user"
+
+
+@pytest.mark.parametrize("edit", [_notice, _interrupted, _blank_echo, _api_content_differs, _pruned_clarify])
 def test_rows_the_replay_would_misread_go_to_the_standard_call(
     warm: Callable[..., _Session], edit: Callable[[list[dict[str, Any]]], str],
 ) -> None:
@@ -221,6 +241,34 @@ def test_rows_the_replay_would_misread_go_to_the_standard_call(
     substance = edit(rows)
     session.assert_standard_only(session.prepare(rows))
     assert substance in json.dumps(session.standard()[0]["messages"], ensure_ascii=False)
+
+
+def test_explicit_compression_provider_without_model_uses_standard_call(
+    warm: Callable[..., _Session], hermes_home: Any,
+) -> None:
+    session = warm()
+    (hermes_home / "config.yaml").write_text("auxiliary:\n  compression:\n    provider: custom\n", encoding="utf-8")
+    session.assert_standard_only(session.prepare(_chat()))
+
+
+def test_refusal_and_incomplete_responses_never_present_stop_finish_reason() -> None:
+    from types import SimpleNamespace
+    from agent.compaction.modes.warm_fork import _is_complete_summary
+    from agent.side_question_request import _override_incomplete_or_refusal_finish
+
+    chat_msg = SimpleNamespace(finish_reason="stop", tool_calls=[], provider_data={"refusal": "Policy"})
+    _override_incomplete_or_refusal_finish({}, chat_msg)
+    assert chat_msg.finish_reason == "refusal" and not _is_complete_summary(chat_msg, _FORK_BODY)
+
+    inc_msg = SimpleNamespace(finish_reason="stop", tool_calls=[], provider_data=None)
+    _override_incomplete_or_refusal_finish({"status": "incomplete"}, inc_msg)
+    assert inc_msg.finish_reason == "incomplete" and not _is_complete_summary(inc_msg, _FORK_BODY)
+
+    resp_ref_msg = SimpleNamespace(finish_reason="stop", tool_calls=[], provider_data=None)
+    _override_incomplete_or_refusal_finish(
+        {"status": "completed", "output": [{"content": [{"type": "refusal", "refusal": "No"}]}]}, resp_ref_msg,
+    )
+    assert resp_ref_msg.finish_reason == "refusal" and not _is_complete_summary(resp_ref_msg, _FORK_BODY)
 
 
 @pytest.mark.parametrize("reply", [

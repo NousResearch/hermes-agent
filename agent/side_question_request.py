@@ -270,6 +270,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
                 api_duration=time.time() - api_start_time, compression_attempts=0, max_compression_attempts=0,
             )
             assistant_message = normalize_response_for_agent(fork, response)
+            _override_incomplete_or_refusal_finish(response, assistant_message)
             # The reply is in the transport's native shape: observers get the normalized view.
             normalized = (assistant_message, assistant_message.finish_reason,
                           fork._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(fork)))
@@ -285,6 +286,44 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     relay_llm.complete_logical_call(api_request_id, outcome="success")
     finish_aux_call_hooks(hooks, response, normalized=normalized)
     return assistant_message
+
+
+def _override_incomplete_or_refusal_finish(response: Any, assistant_message: Any) -> None:
+    """Ensure Responses ``status="incomplete"``, Responses ``refusal`` parts, and Chat ``message.refusal``
+    never present ``finish_reason == "stop"`` to ``accept`` callbacks."""
+    if assistant_message.finish_reason != "stop":
+        return
+    if (isinstance(assistant_message.provider_data, dict)
+            and assistant_message.provider_data.get("refusal")):
+        assistant_message.finish_reason = "refusal"
+        return
+    try:
+        status = response["status"] if isinstance(response, dict) else response.status
+    except (AttributeError, KeyError, TypeError):
+        status = None
+    if status == "incomplete":
+        assistant_message.finish_reason = "incomplete"
+        return
+    try:
+        output = response["output"] if isinstance(response, dict) else response.output
+    except (AttributeError, KeyError, TypeError):
+        output = None
+    if isinstance(output, list):
+        for item in output:
+            try:
+                parts = item["content"] if isinstance(item, dict) else item.content
+            except (AttributeError, KeyError, TypeError):
+                parts = None
+            if not isinstance(parts, list):
+                continue
+            for part in parts:
+                try:
+                    ptype = part["type"] if isinstance(part, dict) else part.type
+                except (AttributeError, KeyError, TypeError):
+                    ptype = None
+                if ptype == "refusal":
+                    assistant_message.finish_reason = "refusal"
+                    return
 
 
 def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:

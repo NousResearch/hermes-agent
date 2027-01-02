@@ -1,4 +1,10 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as GatewayModule from '@/store/gateway'
+import type * as ProfileModule from '@/store/profile'
+import { $showAllProfiles } from '@/store/profile'
+import { $connection } from '@/store/session'
 
 // An ownerless resume (no captured route, no `connection_id` on the row, no
 // remembered hint) used to fall through to the BARE profile door. That door
@@ -13,32 +19,32 @@ const deps = vi.hoisted(() => ({
   activeConnectionId: null as null | string,
   ensureGatewayAgent: vi.fn(async () => undefined),
   ensureGatewayProfile: vi.fn(async () => undefined),
+  onPrimary: true,
   openGatewayForAgent: vi.fn(async () => undefined),
-  openGatewayForProfile: vi.fn(async () => undefined),
-  showAllProfiles: false
+  openGatewayForProfile: vi.fn(async () => undefined)
 }))
 
-vi.mock('@/store/gateway', () => ({
+vi.mock('@/store/gateway', async importActual => ({
+  ...(await importActual<typeof GatewayModule>()),
   activeGatewayConnectionId: () => deps.activeConnectionId,
-  isActivePrimary: vi.fn(() => true),
+  isActivePrimary: () => deps.onPrimary,
   openGatewayForAgent: deps.openGatewayForAgent,
   openGatewayForProfile: deps.openGatewayForProfile
 }))
 
-vi.mock('@/store/profile', () => ({
-  $showAllProfiles: { get: () => deps.showAllProfiles },
+vi.mock('@/store/profile', async importActual => ({
+  ...(await importActual<typeof ProfileModule>()),
   ensureGatewayAgent: deps.ensureGatewayAgent,
-  ensureGatewayProfile: deps.ensureGatewayProfile,
-  normalizeProfileKey: (value: null | string | undefined) => String(value ?? '').trim() || 'default'
+  ensureGatewayProfile: deps.ensureGatewayProfile
 }))
 
-vi.mock('@/store/session', () => ({ setSessionOwnerHint: vi.fn() }))
-
-const { openResumeGateway } = await import('./resume-owner')
+const { ambientResumeConnectionId, openResumeGateway, resolveResumeOwner } = await import('./resume-owner')
 
 beforeEach(() => {
   deps.activeConnectionId = null
-  deps.showAllProfiles = false
+  deps.onPrimary = true
+  $showAllProfiles.set(false)
+  $connection.set(null)
   vi.clearAllMocks()
 })
 
@@ -97,6 +103,40 @@ describe('openResumeGateway keeps an ownerless resume on the visible source', ()
     await openResumeGateway('homelab', undefined, 'default')
 
     expect(deps.ensureGatewayAgent).toHaveBeenCalledWith('homelab', 'default')
+    expect(deps.ensureGatewayProfile).not.toHaveBeenCalled()
+  })
+})
+
+// The whole resume decision, from what the window knows to the door it dials. The connection in
+// front and the window's own descriptor are published separately, and a failed descriptor lookup
+// keeps the previous one, so the two can disagree.
+describe('an ownerless resume while the window descriptor lags the connection in front', () => {
+  const resume = async () => {
+    const ambient = ambientResumeConnectionId()
+    const { resolvedConnectionId } = resolveResumeOwner(undefined, { id: 's', profile: 'default' } as never, ambient)
+
+    await openResumeGateway(resolvedConnectionId, undefined, 'default')
+  }
+
+  it('stays on the connection in front when the descriptor still names this device', async () => {
+    deps.activeConnectionId = 'nailde'
+    deps.onPrimary = false
+    $connection.set({ baseUrl: 'http://127.0.0.1', mode: 'local' } as never)
+
+    await resume()
+
+    expect(deps.ensureGatewayAgent).toHaveBeenCalledWith('nailde', 'default')
+    expect(deps.ensureGatewayProfile).not.toHaveBeenCalled()
+  })
+
+  it('takes the descriptor when it already names the connection in front', async () => {
+    deps.activeConnectionId = 'nailde'
+    deps.onPrimary = false
+    $connection.set({ baseUrl: 'http://nailde', connectionId: 'nailde', mode: 'remote' } as never)
+
+    await resume()
+
+    expect(deps.ensureGatewayAgent).toHaveBeenCalledWith('nailde', 'default')
     expect(deps.ensureGatewayProfile).not.toHaveBeenCalled()
   })
 })

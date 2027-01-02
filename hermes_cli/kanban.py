@@ -967,6 +967,10 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                         expected_run_id=_worker_run_id_for(tid),
                                         force=bool(getattr(args, "force", False)), caller_cwd=process_cwd(),
                                         **_handoff_files(args))
+                if not done:
+                    task = kb.get_task(conn, tid)
+                    if task and (task.last_failure_error or "").startswith("PR acceptance "):
+                        fail_msg[tid] = f"cannot complete {tid}: {task.last_failure_error}"
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "

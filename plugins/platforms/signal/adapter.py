@@ -7,6 +7,7 @@ import base64
 import itertools
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -68,6 +69,34 @@ _QUOTE_AUTHOR_KEYS = (
 def _parse_comma_list(value: str) -> list[str]:
     """Split a comma-separated string into a list, stripping whitespace."""
     return [v.strip() for v in value.split(",") if v.strip()]
+
+
+# Local copy of the falsy vocabulary utils/booleans.py documents: the plugin API does not
+# publish either parser, and the adapter's boundary baseline covers only utils.TRUTHY_STRINGS.
+_FALSY_STRINGS = frozenset({"0", "false", "no", "off"})
+
+
+def _extra_bool(extra: dict, key: str, default: bool) -> bool:
+    """Coerce a boolean ``extra`` value: YAML bools pass through, strings use the
+    TRUTHY/FALSY vocabularies, and unset or unrecognized values fall back to *default*
+    (with a warning for the unrecognized case, so opt-out defaults never flip silently)."""
+    value = extra.get(key)
+    if value is None:
+        return default
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in TRUTHY_STRINGS:
+            return True
+        if token in _FALSY_STRINGS:
+            return False
+    elif isinstance(value, bool):
+        return value
+    elif isinstance(value, (int, float)) and not (isinstance(value, float) and math.isnan(value)):
+        return value != 0
+    logger.warning(
+        "Signal: ignoring unrecognized %s=%r (expected one of %s or %s); using default %s.",
+        key, value, sorted(TRUTHY_STRINGS), sorted(_FALSY_STRINGS), default)
+    return default
 
 
 def _guess_extension(data: bytes) -> str:
@@ -189,14 +218,15 @@ class SignalAdapter(BasePlatformAdapter):
         extra = config.extra or {}
         self.http_url = extra.get("http_url", "http://127.0.0.1:8080").rstrip("/")
         self.account = extra.get("account", "")
-        self.ignore_stories = extra.get("ignore_stories", True)
+        self.ignore_stories = _extra_bool(extra, "ignore_stories", True)
+        # note_to_self defaults on (the single-number setup); set false to keep self-notes a notepad instead of prompts.
+        self.note_to_self = _extra_bool(extra, "note_to_self", True)
         # Allowlists are per-profile (scoped reads); group policy derives from the group allowlist's
         # presence. The DM allowlist mirrors run.py's SIGNAL_ALLOWED_USERS so reaction hooks (which
         # fire before run.py's auth gate) can skip unauthorized senders; "*" = open.
         self.group_allow_from = set(_parse_comma_list(_sig_secret("SIGNAL_GROUP_ALLOWED_USERS", "")))
-        _rm_cfg = extra.get("require_mention")
-        self.require_mention = (bool(_rm_cfg) if _rm_cfg is not None
-                                else (_sig_secret("SIGNAL_REQUIRE_MENTION", "false") or "false").lower() in TRUTHY_STRINGS)
+        _rm_default = (_sig_secret("SIGNAL_REQUIRE_MENTION", "false") or "false").lower() in TRUTHY_STRINGS
+        self.require_mention = _extra_bool(extra, "require_mention", _rm_default)
         self.dm_allow_from = set(_parse_comma_list(_sig_secret("SIGNAL_ALLOWED_USERS", "*")))
         self.client: Optional[httpx.AsyncClient] = None
         self._sse_task: Optional[asyncio.Task] = None
@@ -380,7 +410,8 @@ class SignalAdapter(BasePlatformAdapter):
         if not sent_msg or not isinstance(sent_msg, dict):
             return None
         dest = sent_msg.get("destinationNumber") or sent_msg.get("destination")
-        if dest != self._account_normalized and not (sent_msg.get("groupInfo") or {}).get("groupId"):
+        is_group_sync = bool((sent_msg.get("groupInfo") or {}).get("groupId"))
+        if not is_group_sync and not (dest == self._account_normalized and self.note_to_self):
             return None
         if self._consume_sent_timestamp(sent_msg.get("timestamp")):
             return None  # echo of our own outbound reply
@@ -427,8 +458,8 @@ class SignalAdapter(BasePlatformAdapter):
     async def _handle_envelope(self, envelope: dict) -> None:
         """Process an incoming signal-cli envelope."""
         envelope_data = envelope.get("envelope", envelope)
-        is_note_to_self = "syncMessage" in envelope_data
-        if is_note_to_self:
+        is_sync = "syncMessage" in envelope_data
+        if is_sync:
             envelope_data = self._unwrap_sync_message(envelope_data)
             if envelope_data is None:
                 return
@@ -441,7 +472,7 @@ class SignalAdapter(BasePlatformAdapter):
             logger.debug("Signal: ignoring envelope with no sender")
             return
         # Self-message filtering prevents reply loops (Note to Self is allowed)
-        if self._account_normalized and sender == self._account_normalized and not is_note_to_self:
+        if self._account_normalized and sender == self._account_normalized and not is_sync:
             return
         if self.ignore_stories and envelope_data.get("storyMessage"):
             return

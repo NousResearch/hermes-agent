@@ -219,6 +219,17 @@ Just send a message to yourself from your phone — signal-cli picks it up and H
 
 **No extra configuration needed.** This works automatically as long as `SIGNAL_ACCOUNT` matches your phone number.
 
+If you use the self-chat only as a notepad and don't want every note answered, opt out with:
+
+```yaml
+platforms:
+  signal:
+    extra:
+      note_to_self: false
+```
+
+A `groupInfo`-bearing sync-sent still promotes to the normal group policy (allowlist, mention) — the opt-out only ignores self-destination notes, and ordinary DMs are unchanged.
+
 ### Health Monitoring
 
 The adapter monitors the SSE connection and automatically reconnects if:

@@ -30,6 +30,7 @@ import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { $pinnedSessionIds } from '@/store/pinned-sessions'
 import { evictRemovedPortalRows } from '@/store/portal-project-delta'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
@@ -49,6 +50,7 @@ import {
   $selectedStoredSessionId,
   $sessions,
   sessionMatchesStoredId,
+  sessionPinId,
   setCurrentCwd,
   setSessions,
   workspaceCwdForNewSession
@@ -233,6 +235,20 @@ export function projectNameForCwd(cwd: string): null | string {
   return projectForCwd(named, cwd)?.label ?? null
 }
 
+function isActiveSessionPinned(): boolean {
+  const selected = $selectedStoredSessionId.get()
+
+  if (!selected) {
+    return false
+  }
+
+  const row = $sessions.get().find(session => sessionMatchesStoredId(session, selected))
+  const ids = row ? [selected, row.id, sessionPinId(row)] : [selected]
+  const pinnedIds = $pinnedSessionIds.get()
+
+  return row?.pinned === true || ids.some(id => pinnedIds.includes(id))
+}
+
 // The active session's agent relocated itself (created/entered another repo or
 // worktree via the terminal — backend re-anchors its cwd and emits session.info).
 // Re-pull projects + tree so a freshly created/auto project and the relocated
@@ -251,7 +267,8 @@ export async function followActiveSessionCwd(cwd: string): Promise<void> {
   // Resolve only after the refresh, so a just-created/auto project is in the tree.
   const projectId = projectIdForCwd(target)
 
-  if (projectId) {
+  // A pin keeps the current sidebar scope even when the session's cwd moves.
+  if (projectId && !isActiveSessionPinned()) {
     // The Projects tree only renders in grouped mode, so flip the sidebar into
     // it — otherwise following from the flat Sessions list would change scope
     // invisibly. Then drill into the thread's project.

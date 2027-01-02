@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import { NO_PROJECT_ID, type SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
-import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
+import { $pinnedSessionIds, $sidebarAgentsGrouped, pinSession, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
 import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaultProjectDir } from '@/store/session'
 import { deferred } from '@/test/deferred'
@@ -26,6 +26,7 @@ import {
   deleteProject,
   enterProject,
   fetchProjectSessions,
+  followActiveSessionCwd,
   openProjectCreate,
   pickProjectFolder,
   pickProjectFolders,
@@ -1858,5 +1859,69 @@ describe('tombstone pruning', () => {
       true
     )
     expect(isDeltaTargetCurrent('recents', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(true)
+  })
+})
+
+describe('followActiveSessionCwd pin lock', () => {
+  const treeProjects = [
+    { id: 'p1', label: 'Project 1', path: '/work/proj1', repos: [], sessionCount: 0 },
+    { id: 'p2', label: 'Project 2', path: '/work/proj2', repos: [], sessionCount: 0 }
+  ]
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.clearAllMocks()
+    $projectScope.set('p1')
+    $projectTree.set(treeProjects as SidebarProjectTree[])
+    $selectedStoredSessionId.set('sess-1')
+    $sessions.set([{ id: 'sess-1', cwd: '/work/proj1' } as never])
+    $pinnedSessionIds.set([])
+    $activeGatewayProfile.set('default')
+    setShowAllProfiles(false)
+    setSidebarAgentsGrouped(true)
+
+    const request = vi.fn(async (method: string) => {
+      if (method === 'projects.tree') {
+        return { active_id: null, projects: treeProjects, scoped_session_ids: [] }
+      }
+
+      return { active_id: null, projects: [] }
+    })
+    const gateway = { connectionState: 'open', request }
+
+    activeGateway.mockReturnValue(gateway as never)
+    gatewayAtom.set(gateway as never)
+  })
+
+  afterEach(() => {
+    $projectScope.set(ALL_PROJECTS)
+    $projectTree.set([])
+    $selectedStoredSessionId.set(null)
+    $sessions.set([])
+    $pinnedSessionIds.set([])
+    activeGateway.mockReturnValue(null as never)
+    gatewayAtom.set(null)
+  })
+
+  it.each(['local', 'persisted'])('keeps the sidebar on the original project for a %s pin', async pin => {
+    if (pin === 'local') {
+      pinSession('sess-1')
+    } else {
+      $sessions.set([{ ...$sessions.get()[0]!, pinned: true }])
+    }
+
+    setSidebarAgentsGrouped(false)
+
+    await followActiveSessionCwd('/work/proj2')
+
+    expect($projectScope.get()).toBe('p1')
+    expect($sidebarAgentsGrouped.get()).toBe(false)
+  })
+
+  it('still follows an unpinned session into the project that now owns its cwd', async () => {
+    await followActiveSessionCwd('/work/proj2')
+
+    expect($projectScope.get()).toBe('p2')
+    expect($sidebarAgentsGrouped.get()).toBe(true)
   })
 })

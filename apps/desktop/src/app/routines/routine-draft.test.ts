@@ -117,39 +117,36 @@ describe('editing a routine', () => {
     })
   })
 
-  it('rewrites the run limit, memory and missed-run policy only when they changed', () => {
-    const untouched = updatePayload(draftFromJob(stored, NOW), stored)
+  it('sends exactly the fields the user changed', () => {
+    const opened = draftFromJob(stored, NOW)
+    const pinned = { ...opened, model: cronModelChoiceValue('openrouter', 'some/model') }
 
-    expect(untouched).not.toHaveProperty('repeat')
-    expect(untouched).not.toHaveProperty('context_from')
-    expect(untouched).not.toHaveProperty('catch_up')
-    expect(untouched).toMatchObject({ deliver: 'bot-chat:default', name: 'Weekly review', schedule: '0 16 * * 5' })
-
-    const changed = updatePayload(
-      { ...draftFromJob(stored, NOW), catchUp: 'skip', remember: false, runLimit: '' },
-      { ...stored, context_from: ['upstream', 'self'] }
-    )
-
-    expect(changed).toMatchObject({ catch_up: false, context_from: ['upstream'], repeat: null })
+    expect(updatePayload(opened, opened, stored)).toEqual({})
+    expect(updatePayload({ ...opened, name: 'Review' }, opened, stored)).toEqual({ name: 'Review' })
+    expect(updatePayload({ ...opened, name: '' }, opened, stored)).toEqual({ name: '' })
+    expect(updatePayload({ ...opened, deliver: 'telegram' }, opened, stored)).toEqual({ deliver: 'telegram' })
+    expect(updatePayload(pinned, opened, stored)).toEqual({ model: 'some/model', provider: 'openrouter' })
+    expect(updatePayload(opened, pinned, stored)).toEqual({ model: null, provider: null })
+    expect(
+      updatePayload({ ...opened, pick: { ...daily, frequency: 'daily', time: '07:00' } }, opened, stored)
+    ).toEqual({ schedule: '0 7 * * *' })
+    expect(
+      updatePayload({ ...opened, catchUp: 'skip', remember: false, runLimit: '' }, opened, {
+        ...stored,
+        context_from: ['upstream', 'self']
+      })
+    ).toEqual({ catch_up: false, context_from: ['upstream'], repeat: null })
   })
 
-  it('sends a changed schedule as the picker composed it', () => {
-    const draft = draftFromJob(stored, NOW)
-
-    expect(updatePayload({ ...draft, pick: { ...daily, frequency: 'daily', time: '07:00' } }, stored).schedule).toBe(
-      '0 7 * * *'
-    )
-  })
-
-  it('keeps a one-shot’s stored instant verbatim when only its name changed', () => {
+  it('leaves a one-shot’s stored instant alone when only its name changed', () => {
     const once = {
       ...stored,
       name: 'Launch reminder',
       schedule: { kind: 'once', run_at: '2026-11-14T09:30:45+09:00' }
     } as CronJob
 
-    const renamed = updatePayload({ ...draftFromJob(once, NOW), name: 'Launch reminder renamed' }, once)
+    const opened = draftFromJob(once, NOW)
 
-    expect(renamed).toMatchObject({ name: 'Launch reminder renamed', schedule: '2026-11-14T09:30:45+09:00' })
+    expect(updatePayload({ ...opened, name: 'Renamed' }, opened, once)).toEqual({ name: 'Renamed' })
   })
 })

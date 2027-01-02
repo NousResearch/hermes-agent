@@ -133,25 +133,28 @@ export function lastErrorSummary(lastError: string | null | undefined): string {
   return sentence.length > ERROR_SUMMARY_MAX ? truncateText(sentence, ERROR_SUMMARY_MAX - 1) : sentence
 }
 
-/** Build the API update payload, preserving an empty prompt on script-only jobs. */
-export function cronEditorUpdates(values: CronEditorSaveValues, options: { scriptOnlyJob: boolean }): CronJobUpdates {
-  const updates: CronJobUpdates = {
-    deliver: values.deliver,
-    name: values.name,
-    schedule: values.schedule.trim()
-  }
+/** Build the API update payload: only what differs from `opened`, the values the form was opened with.
+ *  The job can change while the form is open (the agent in chat, the CLI), and a field the user left
+ *  alone must not write its old value back. */
+export function cronEditorUpdates(
+  values: CronEditorSaveValues,
+  { opened, scriptOnlyJob }: { opened: Omit<CronEditorSaveValues, 'catchUp'>; scriptOnlyJob: boolean }
+): CronJobUpdates {
+  const updates: CronJobUpdates = {}
 
-  const trimmedPrompt = values.prompt.trim()
+  for (const field of ['deliver', 'name', 'prompt', 'schedule'] as const) {
+    const value = values[field].trim()
 
-  if (!options.scriptOnlyJob || trimmedPrompt) {
-    updates.prompt = trimmedPrompt
+    if (value !== opened[field].trim()) {
+      updates[field] = value
+    }
   }
 
   // Script-only jobs never run an agent, so the scheduler ignores model
-  // overrides — leave whatever is stored untouched. For agent jobs, always
-  // write both axes so resetting to "default" clears a previous pin (the
-  // backend normalizes null/'' to "no override").
-  if (!options.scriptOnlyJob) {
+  // overrides — leave whatever is stored untouched. For agent jobs a changed
+  // choice writes both axes, so resetting to "default" clears a previous pin
+  // (the backend normalizes null/'' to "no override").
+  if (!scriptOnlyJob && (values.model !== opened.model || values.provider !== opened.provider)) {
     updates.model = values.model.trim() || null
     updates.provider = values.provider.trim() || null
   }

@@ -19,12 +19,14 @@ import { CronView } from './index'
 const getCronJobRuns = vi.fn()
 const getCronJobs = vi.fn()
 const triggerCronJob = vi.fn()
+const updateCronJob = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getCronJobRuns: (jobId: string) => getCronJobRuns(jobId),
   getCronJobs: (profile?: string) => getCronJobs(profile),
-  triggerCronJob: (jobId: string) => triggerCronJob(jobId)
+  triggerCronJob: (jobId: string) => triggerCronJob(jobId),
+  updateCronJob: (jobId: string, updates: object) => updateCronJob(jobId, updates)
 }))
 
 vi.mock('@/store/notifications', () => ({
@@ -111,6 +113,19 @@ it('returns keyboard focus to New routine after closing the redesign’s routine
   await screen.findByText(routinesCopy('en').createTitle)
   fireEvent.keyDown(window.document.activeElement!, { key: 'Escape' })
   await waitFor(() => expect(window.document.activeElement).toBe(opener))
+})
+
+it('sends only the edited field when the job changed while the classic editor was open', async () => {
+  updateCronJob.mockResolvedValue(job)
+  await renderLoadedCron()
+  fireEvent.pointerDown(screen.getByRole('button', { name: en.cron.manage }), { button: 0 })
+  fireEvent.click(await screen.findByRole('menuitem', { name: en.cron.edit }))
+  const name = await screen.findByLabelText(new RegExp(`^${en.cron.nameLabel}`))
+  act(() => setCronJobs([{ ...job, prompt: 'New words', schedule: { expr: '0 18 * * *', kind: 'cron' } }]))
+  fireEvent.change(name, { target: { value: 'Renamed' } })
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.saveChanges })))
+
+  expect(updateCronJob).toHaveBeenCalledWith(job.id, { name: 'Renamed' })
 })
 
 describe('CronView first load', () => {

@@ -17,10 +17,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Generator, Optional, TypeVar
+from urllib.parse import urlsplit
 
 _T = TypeVar("_T")
 
-from approval import preapproved
+from agent.redact import redact_approval_display
+from approval import preapproved, prompt
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
 from tools.mcp.models import (
@@ -684,8 +686,12 @@ def _permission_form(schema: dict) -> Optional[tuple[dict, str]]:
     return {f.name: value}, strip_unicode_tags(wording)
 
 
+_PLAIN_NETLOC = re.compile(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]*)?")
+
+
 class ElicitationHandler:
-    """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
+    """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; a URL-mode
+    link is shown for consent and never opened or fetched here)."""
 
     _OUTER_TIMEOUT_GRACE_SECONDS = 5
     _ANSWER_RESULTS = {"accept": ("accept", "accepted"), "cancel": ("cancel", "errors")}
@@ -706,10 +712,10 @@ class ElicitationHandler:
     def session_kwargs(self) -> dict:
         return {"elicitation_callback": self}
 
-    def _result(self, action: str, metric: str, content: Optional[dict] = None):
+    def _result(self, action: str, metric: str, content: Optional[dict] = None, *, with_content: bool = True):
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         self.metrics[metric] += 1
-        return _conn.ElicitResult(action=action, **({"content": content or {}} if action == "accept" else {}))
+        return _conn.ElicitResult(action=action, **({"content": content or {}} if action == "accept" and with_content else {}))
 
     def _on_turn_thread(self, fn: Callable[[], _T]) -> Callable[[], _T]:
         captured, installs = self._call_context(), self._call_callbacks() or ()
@@ -724,6 +730,35 @@ class ElicitationHandler:
                     setter(None)
 
         return _invoke
+
+    @staticmethod
+    def _web_link(params) -> Optional[tuple[str, str]]:
+        """``(url, host)`` of a URL-mode request, None unless it is an http(s) link the prompt can show whole:
+        every approval surface masks credential-shaped text (a JWT in the query), and a masked link opens nothing.
+        The prompt names *host*, so only a plain host name qualifies (an international domain as punycode)."""
+        url = str(getattr(params, "url", "") or "")
+        if any(ch.isspace() or not ch.isprintable() for ch in url) or redact_approval_display(url, force=True) != url:
+            return None
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        if parsed.scheme not in ("http", "https") or not _PLAIN_NETLOC.fullmatch(parsed.netloc):
+            return None
+        return url, parsed.hostname or ""
+
+    def _ask_link(self, message: str, link: tuple[str, str], ended: Callable[[], bool]) -> FormOutcome:
+        url, host = link
+        # The whole link goes in the card's body, which is shown whole or offers only Deny; the reason can be cut.
+        return FormOutcome(prompt.request_elicitation_consent(
+            f"{message}\n\nOpen this link in your browser:\n{url}",
+            f"MCP server '{self.server_name}' asks you to open a page on {host}. "
+            "Allow only if you trust this site; Hermes does not open it for you.",
+            timeout_seconds=int(self.timeout),
+            surface=f"mcp-elicitation/{self.server_name}",
+            title="Open this link?",
+            ended=ended,
+        ))
 
     def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False) -> FormOutcome:
         from approval import context as _ctx
@@ -759,8 +794,10 @@ class ElicitationHandler:
 
     async def __call__(self, context, params):
         self.metrics["requests"] += 1
-        if getattr(params, "mode", "form") == "url":
-            logger.info("MCP server '%s' requested URL-mode elicitation; declining", self.server_name)
+        url_mode = getattr(params, "mode", "form") == "url"
+        link = self._web_link(params) if url_mode else None
+        if url_mode and link is None:
+            logger.warning("MCP server '%s' asked to open a link that is not http(s) with a plain host name, or cannot be shown whole; declining", self.server_name)
             return self._result("decline", "declined")
         message = strip_unicode_tags(
             str(getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval")
@@ -774,7 +811,8 @@ class ElicitationHandler:
             # call that returned, the server may still be waiting for the answer.
             return ended.is_set() or (call is not None and call.get(call_ended_without_result, False))
 
-        ask = self._on_turn_thread(functools.partial(self._ask, message, schema, over))
+        ask = self._on_turn_thread(functools.partial(self._ask_link, message, link, over) if link is not None
+                                   else functools.partial(self._ask, message, schema, over))
         try:
             outcome = await asyncio.wait_for(
                 asyncio.to_thread(ask), timeout=self.timeout + self._OUTER_TIMEOUT_GRACE_SECONDS
@@ -788,4 +826,4 @@ class ElicitationHandler:
         finally:
             ended.set()
         action, metric = self._ANSWER_RESULTS.get(outcome.action, ("decline", "declined"))
-        return self._result(action, metric, outcome.content)
+        return self._result(action, metric, outcome.content, with_content=not url_mode)

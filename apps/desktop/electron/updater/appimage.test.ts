@@ -63,6 +63,103 @@ function fixture(overrides: Partial<AppImageStrategyDeps> = {}) {
 }
 
 describe('AppImage strategy', () => {
+  it('stops nothing until the companion of the update is ready', async () => {
+    const prepareCompanion = vi.fn(async (_version: string) => {
+      events.push('companion')
+    })
+    const { events, strategy } = fixture({ light: true, prepareCompanion })
+    prepareCompanion.mockRejectedValueOnce(new Error('offline'))
+
+    await expect(strategy.apply()).rejects.toThrow('offline')
+    expect(events).not.toContain('stop')
+
+    await strategy.apply()
+    expect(prepareCompanion).toHaveBeenLastCalledWith('0.99.1', expect.any(Function))
+    expect(events.slice(-3)).toEqual(['companion', 'stop', 'install'])
+  })
+
+  it('counts joining a background download as the download step', async () => {
+    const { deps, strategy } = fixture()
+    const download = Promise.withResolvers<string[]>()
+    vi.mocked(deps.updater.downloadUpdate).mockReturnValueOnce(download.promise)
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(deps.updater.downloadUpdate).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    download.resolve([])
+    await background
+    await applied
+    expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('follows a joined background update from its download into its prepare step', async () => {
+    const held = Promise.withResolvers<void>()
+    const hold = vi.fn(() => held.promise)
+    const { deps, strategy } = fixture({ unpackDownload: hold })
+    const download = Promise.withResolvers<string[]>()
+    vi.mocked(deps.updater.downloadUpdate).mockReturnValueOnce(download.promise)
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(deps.updater.downloadUpdate).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    download.resolve(['update.AppImage.zst'])
+    await vi.waitFor(() => expect(hold).toHaveBeenCalled())
+    expect(steps).toEqual(['fetch', 'prepare'])
+    held.resolve()
+    await background
+    await applied
+  })
+
+  it('stops reporting steps to an update that has ended', async () => {
+    const { deps, strategy } = fixture()
+    const steps: string[] = []
+    vi.mocked(deps.updater.checkForUpdates).mockResolvedValueOnce(null)
+    await expect(strategy.apply({ onStep: step => steps.push(step) })).rejects.toThrow('not active')
+    await strategy.prepare()
+    expect(deps.updater.downloadUpdate).toHaveBeenCalled()
+    expect(steps).toEqual([])
+  })
+
+  it('does not carry the prepare step of an earlier background update into the next one', async () => {
+    const { deps, strategy } = fixture()
+    await strategy.prepare()
+
+    const check = Promise.withResolvers<null>()
+    vi.mocked(deps.updater.checkForUpdates).mockReturnValueOnce(check.promise)
+    const background = strategy.prepare()
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    check.resolve(null)
+    await expect(background).rejects.toThrow('not active')
+    await applied
+  })
+
+  it('counts joining a background update that is already downloaded as the prepare step', async () => {
+    const unpacked = Promise.withResolvers<void>()
+    const unpackDownload = vi.fn(() => unpacked.promise)
+    const { deps, strategy } = fixture({ unpackDownload })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValueOnce(['update.AppImage.zst'])
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(unpackDownload).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['prepare'])
+    unpacked.resolve()
+    await background
+    await applied
+  })
+
+  it('marks the download before it starts and the install after teardown', async () => {
+    const { events, strategy } = fixture()
+    await strategy.apply({ onStep: step => events.push(`step:${step}`) })
+    expect(events.slice(events.indexOf('step:fetch'))).toEqual(['step:fetch', 'download', 'step:prepare', 'stop', 'step:install', 'install'])
+  })
+
   it('checks without downloading, then downloads before stopping the backends and installs once', async () => {
     const { strategy, events, emitter } = fixture()
     expect(await strategy.check()).toMatchObject({

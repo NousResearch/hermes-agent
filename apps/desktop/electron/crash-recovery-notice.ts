@@ -5,8 +5,9 @@
 // - the window's renderer process died (Chromium reason `crashed`, `oom`,
 //   `killed`) and the lifecycle reloaded it — the chat just blinks back;
 // - the previous run never reached a normal quit (crash, force-quit, power
-//   loss) — the next launch looks like any other. A Linux shutdown or logout
-//   is a normal quit (session-end.ts).
+//   loss) — the next launch looks like any other. A system shutdown or logout
+//   is a normal quit (session-end.ts), and so is an update that replaced the
+//   app: the OS installer may end the old process without a quit.
 //
 // This module only RECORDS those facts and hands them to the renderer once.
 // It never uploads anything and never claims a cause it cannot know: Chromium's
@@ -74,8 +75,9 @@ function parseRunState(text: string | null): RunState | null {
 const RECOVERED_REASONS = new Set(['crashed', 'oom', 'killed', 'abnormal-exit', 'integrity-failure'])
 
 export interface CrashRecoveryTracker {
-  /** Primary instance only: read the last run's state, then mark this run as running. */
-  beginRun(): void
+  /** Primary instance only: read the last run's state, then mark this run as running.
+   *  `afterUpdate`: this launch is the reopen of a finished update, which is what ended that run. */
+  beginRun(afterUpdate?: boolean): void
   /** Every intentional exit path: quit, in-app relaunch, update handoff. */
   markCleanExit(): void
   /** A live window's renderer died; recorded only for reasons the app recovers from. */
@@ -104,10 +106,10 @@ export function createCrashRecoveryTracker(options: {
   }
 
   return {
-    beginRun() {
+    beginRun(afterUpdate = false) {
       const previous = parseRunState(options.store.read())
 
-      if (previous?.state === 'running') {
+      if (previous?.state === 'running' && !afterUpdate) {
         log('[crash-notice] previous run did not reach a normal quit; will tell the user once')
         pending.push({
           kind: 'previous-run-unclean',

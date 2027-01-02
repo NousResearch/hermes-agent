@@ -14,9 +14,12 @@ import { GATEWAY_TICKET_PURPOSES, type GatewayEndpoint, type GatewayTicketPurpos
  *   protocol 1 and every ticket purpose Desktop mints) gets null, and the caller keeps today's
  *   private `serve --isolated` path. A probe that ends without an answer is retried, then fails
  *   the connect: it never selects the private serve.
- * - `attach --start` runs on every connect and reconnect. A Windows host whose SSH login is in the
- *   service session (`windows_service_session`) is attached only, never started: a gateway started
- *   there would refuse the user's own apps.
+ * - `attach --start` runs until this saved connection has attached once. A later connect is a reconnect
+ *   nobody asked for: it asks `attach` first, and a gateway its operator stopped stays stopped
+ *   (`gateway-stopped`) until the user starts it. One that crashed, or whose machine rebooted, is
+ *   started as before; so is every one on an older Hermes, which cannot tell. A Windows host whose
+ *   SSH login is in the service session (`windows_service_session`) is attached only, never started:
+ *   a gateway started there would refuse the user's own apps.
  * - The tunnel forwards a local port to the gateway's loopback `api_origin`.
  * - One `tickets --serve` command stays open and mints a ticket per WebSocket dial (`interactive`,
  *   host-scoped) and per REST request (`native-http` and the profile grants, by profile name).
@@ -41,6 +44,25 @@ type RetryWindows = Map<string, RetryWindow>
 const targetRetries: RetryWindows = new Map()
 const anonymousRetries = new WeakMap<SshGatewayExec, RetryWindows>()
 
+const sshHost = (ssh: SshGatewayExec) => (ssh.host ? JSON.stringify([ssh.user, ssh.host, ssh.port ?? 22]) : (ssh.connectionKey ?? ''))
+
+/** Saved connections, each with its host, that attached in this app run. One SSH login can lead to several
+ *  gateways, so what one connection did says nothing about another. */
+const attachedRows = new Set<string>()
+/** What each saved connection found stopped: its `attachedRows` key, and the retry windows that failure opened. */
+const stoppedRows = new Map<string, { row: string; retries: Set<string> }>()
+
+/** The user asked for the stopped gateway of this saved connection: its next connect starts it, at once. */
+export function allowSshGatewayStart(connectionId: string): void {
+  const stopped = stoppedRows.get(connectionId)
+
+  if (stopped) {
+    stoppedRows.delete(connectionId)
+    attachedRows.delete(stopped.row)
+    stopped.retries.forEach(key => targetRetries.delete(key))
+  }
+}
+
 function gatewayRetry(ssh: SshGatewayExec, profile: string, now = Date.now) {
   const target = ssh.connectionKey ?? (ssh.host ? controlSocketPath(ssh.user, ssh.host, ssh.port ?? 22, undefined, ssh) : '')
   const key = JSON.stringify([target, profileArgs(profile)])
@@ -55,6 +77,7 @@ function gatewayRetry(ssh: SshGatewayExec, profile: string, now = Date.now) {
   let admitted: RetryWindow | undefined
 
   return {
+    key,
     check(attach = false) {
       const retry = retryWindows.get(key)
       const remaining = retry ? retry.until - now() : 0
@@ -134,6 +157,8 @@ const EXIT_MARKER = '__HERMES_DESKTOP_EXIT='
 
 export const SERVICE_SESSION_NOT_RUNNING =
   "Hermes gateway is not running on that machine. Start Hermes from a normal (non-administrator) window on that machine's desktop."
+
+export const GATEWAY_STOPPED = 'The Hermes gateway was stopped on that machine. Start it here, or run there: hermes gateway start'
 
 export interface GatewayTicketsProbe {
   protocol: number
@@ -329,13 +354,14 @@ export function ticketsServeCommand(hermes: RemoteHermesCommand, profile: string
 /** The way out of an attach failure on a host the private `serve --isolated` path would serve. */
 export const SSH_GATEWAY_ATTACH_OPT_OUT = 'To connect without the host gateway, launch Desktop with --no-ssh-gateway-attach.'
 
-// Every attach failure but a Windows service session (never attached) and a refused profile name
+// Every attach failure but a Windows service session (never attached), a stopped gateway (its way out is
+// to start it) and a refused profile name
 // (refused on either path) ends with the opt-out: the private serve path still serves that host.
 function attachError(
   message: string,
   kind: SshGatewayAttachErrorKind,
   extra: Record<string, unknown> = {},
-  { optOut = kind !== 'gateway-not-running' }: { optOut?: boolean } = {}
+  { optOut = kind !== 'gateway-not-running' && kind !== 'gateway-stopped' }: { optOut?: boolean } = {}
 ): Error {
   return Object.assign(new Error(optOut ? `${message}\n${SSH_GATEWAY_ATTACH_OPT_OUT}` : message), { kind, ...extra })
 }
@@ -380,7 +406,7 @@ function attachable(payload: any): boolean {
 
 /**
  * `hermes gateway attach [--start] --json`. Resolves the endpoint it attached to; rejects with the
- * gateway's own message. `kind`: `gateway-not-running` (service session, nothing running),
+ * gateway's own message. `kind`: `gateway-not-running` (nothing running, and not asked to start it),
  * `gateway-attach-retry` (still starting, going away, command could not finish: try again as a lost
  * connection), `gateway-attach-refused` (any other refusal: shown as is).
  */
@@ -475,7 +501,12 @@ export function createSshGatewayTickets(
       let reply: any
 
       try {
-        reply = await channel.request(body)
+        // The host ends an idle ticket command (exit 0), possibly just as a request reaches it: ask a new one.
+        reply = await channel.request(body).catch(cause => {
+          if (cause?.exitCode !== 0) { throw cause }
+
+          return channel.request(body)
+        })
       } catch (cause: any) {
         const message = String(cause?.message || cause)
 
@@ -520,6 +551,8 @@ export interface ConnectSshGatewayDeps {
   ssh: SshGatewayExec
   hermes: RemoteHermesCommand
   profile?: string
+  /** The saved connection this connect is for (`allowSshGatewayStart`). */
+  connectionId?: string
   probe?: GatewayTicketsProbe | null
   openForward: (remotePort: number, remoteHost: string) => Promise<number>
   cancelForward: (localPort: number, remotePort: number, remoteHost: string) => Promise<void>
@@ -529,6 +562,28 @@ export interface ConnectSshGatewayDeps {
   /** When the whole flow must have ended (default: SSH_GATEWAY_CONNECT_DEADLINE_MS from now). */
   deadlineAt?: number
   now?: () => number
+}
+
+/** The attach of a connect nobody asked for: whatever is not running, and was not stopped, is started. */
+async function reattachSshGateway(deps: ConnectSshGatewayDeps, options: { profile?: string; timeoutMs: number }, now: () => number) {
+  const deadlineAt = now() + options.timeoutMs
+
+  try {
+    return await attachSshGateway(deps.ssh, deps.hermes, { ...options, start: false })
+  } catch (error: any) {
+    if (error?.payload?.reason_code === 'stopped') {
+      throw attachError(GATEWAY_STOPPED, 'gateway-stopped', { payload: error.payload })
+    }
+
+    // No payload: the command itself failed, which starting would only repeat.
+    if (!error?.payload) {
+      throw error
+    }
+  }
+
+  deps.assertCurrent?.()
+
+  return attachSshGateway(deps.ssh, deps.hermes, { ...options, start: true, timeoutMs: Math.max(ATTACH_MIN_MS, deadlineAt - now()) })
 }
 
 /**
@@ -569,8 +624,23 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     throw error
   }
 
-  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: attachTimeoutMs }).catch(error => {
+  const connectionId = deps.connectionId ?? ''
+  const host = sshHost(deps.ssh)
+  const row = JSON.stringify([connectionId, host])
+  const options = { profile: deps.profile, timeoutMs: attachTimeoutMs }
+
+  const attaching =
+    start && attachedRows.has(row)
+      ? reattachSshGateway(deps, options, now)
+      : attachSshGateway(deps.ssh, deps.hermes, { ...options, start })
+
+  const { endpoint } = await attaching.catch(error => {
     deps.assertCurrent?.()
+    if (error?.kind === 'gateway-stopped') {
+      const { retries } = stoppedRows.get(connectionId) ?? { retries: new Set<string>() }
+      stoppedRows.set(connectionId, { row, retries: retries.add(retry.key) })
+      retry.failed(error)
+    }
     const excluded = ['superseded', SSH_ERROR.AUTH_FAILED, SSH_ERROR.HOST_KEY_CHANGED, SSH_ERROR.INTERACTIVE_AUTH]
     if (error?.kind === 'gateway-attach-retry' && !excluded.includes(error.cause?.kind)) {
       retry.failed(error)
@@ -578,6 +648,9 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     throw error
   })
   deps.assertCurrent?.()
+  if (host) {
+    attachedRows.add(row)
+  }
   // The forward targets the address the gateway listens on: an IPv6 loopback (`[::1]`, already
   // bracketed as `ssh -L` takes it) is not reachable through 127.0.0.1.
   const origin = new URL(endpoint.api_origin)
@@ -715,20 +788,27 @@ export async function releaseSshGatewayState(state: { gateway?: SshGatewayConnec
 export async function discardDeadSshState<TState extends { ssh?: { close: () => Promise<unknown> }; gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }>(
   states: Map<string, TState>,
   scope: string,
-  stopKeepalive: (scope: string) => void
+  stopKeepalive: (scope: string) => void,
+  expectedState?: TState
 ): Promise<void> {
   const state = states.get(scope)
 
-  if (state?.gateway) {
+  if (!state || (expectedState && state !== expectedState)) {
+    return
+  }
+
+  if (state.gateway) {
     await releaseSshGatewayState(state).catch(() => undefined)
   }
 
   try {
-    await state?.ssh?.close()
+    await state.ssh?.close()
   } catch {
     void 0
   }
 
-  stopKeepalive(scope)
-  states.delete(scope)
+  if (states.get(scope) === state) {
+    stopKeepalive(scope)
+    states.delete(scope)
+  }
 }

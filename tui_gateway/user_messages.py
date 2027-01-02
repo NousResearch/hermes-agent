@@ -38,6 +38,9 @@ _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "guardrail_blocked": ("The model provider's prompt-injection guardrail blocked the request (not your key)",
                           "Change the guardrail to Redact or Flag in the provider's settings, or switch with /model."),
     "format_error": ("The model provider rejected the request format", "Try /retry; if it persists, switch with /model."),
+    "local_model_not_found": ("The local model was not found on this computer", "Pick another model with /model."),
+    "local_pick_pending": ("The switch to the local model is not finished",
+                           "Confirm it or pick another model with /model, then send your message again."),
     # The managed local model server (llama.cpp) is starting, switched off, or missing.
     "local_runtime_unavailable": ("The local model server is not running",
                                   "Try /retry once it is up, or switch with /model."),

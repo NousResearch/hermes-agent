@@ -11,7 +11,7 @@ import {
 
 import { applyPackagedHandoff } from './packaged-handoff'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface AppImageStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
@@ -26,6 +26,8 @@ export interface AppImageStrategyDeps {
   unpackDownload?: (file: string) => Promise<void>
   /** Light carries no agent and owns no saved state, so its update skips the saved-state check. */
   light?: boolean
+  /** Fetch what must be in place before `version` is installed. Rejects to keep the running app. */
+  prepareCompanion?: (version: string, onProgress: (percent: number) => void) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
@@ -64,6 +66,9 @@ export class AppImageStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  /** Step of the running preparation, sent to the current `apply()` even when it joined a background one. */
+  private step: 'fetch' | 'prepare' = 'fetch'
+  private onStep: UpdaterApplyOptions['onStep']
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
 
@@ -89,6 +94,8 @@ export class AppImageStrategy implements UpdaterStrategy {
     if (this.preparing) {
       return this.preparing
     }
+
+    this.step = 'fetch'
 
     const run = (async (): Promise<{ version: string } | null> => {
       const outcome = await this.prepareRelease()
@@ -126,7 +133,9 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
+      this.enter('fetch')
       const files = await this.deps.updater.downloadUpdate()
+      this.enter('prepare')
 
       if (files.length === 1 && this.deps.unpackDownload) {
         if (this.applying) {
@@ -140,6 +149,11 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     return { kind: 'ready', version: info.version, files: this.prepared.files }
+  }
+
+  private enter(step: 'fetch' | 'prepare'): void {
+    this.step = step
+    this.onStep?.(step)
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -173,12 +187,13 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
 
     this.applying = true
+    this.onStep = opts?.onStep
 
     const progress = ({ percent }: { percent: number }): void => {
       this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
@@ -189,6 +204,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     try {
       if (this.preparing) {
         this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
+        this.onStep?.(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -196,6 +212,7 @@ export class AppImageStrategy implements UpdaterStrategy {
         {
           teardown: this.deps.beforeInstall,
           restore: this.deps.onInstallFailure,
+          onStep: opts?.onStep,
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
@@ -209,6 +226,10 @@ export class AppImageStrategy implements UpdaterStrategy {
           if (outcome.kind === 'not-replaceable') {
             return this.notReplaceable(outcome.info)
           }
+
+          await this.deps.prepareCompanion?.(outcome.version, percent =>
+            this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update for this computer.', percent })
+          )
 
           const compat = this.deps.light ? null : await this.checkStateCompat(outcome.files)
 
@@ -243,6 +264,7 @@ export class AppImageStrategy implements UpdaterStrategy {
       )
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
+      this.onStep = undefined
       this.applying = false
     }
   }

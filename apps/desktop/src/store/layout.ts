@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
+import { showsInSheet } from '@/components/pane-shell/tree/shows-in-sheet'
 import {
   $collapsedTreeSides,
   $hiddenTreePanes,
@@ -21,6 +22,7 @@ import {
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
+import { openForTyping } from '@/lib/open-for-typing'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
@@ -28,6 +30,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { arrangePinnedChats, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder } from './pinned-order'
 import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
@@ -274,12 +277,12 @@ export const SIDEBAR_GROUPING_ORDER = ['date', 'project', 'status', 'profile'] a
  *  filter menu and the `view.cycleSidebarGrouping` keybind, which both walk it. */
 export type SidebarGrouping = (typeof SIDEBAR_GROUPING_ORDER)[number]
 /** What ranks rows within whatever grouping is active. */
-export type SidebarOrdering = 'cost' | 'created' | 'manual' | 'status' | 'tokens' | 'updated'
+export type SidebarOrdering = 'created' | 'manual' | 'status' | 'tokens' | 'updated'
 /** The sort keys the menu offers; `manual` is entered by dragging, not picked. */
 export type SidebarSortKey = Exclude<SidebarOrdering, 'manual'>
 /** Optional per-row metadata the user can switch on. `preview` is card-only:
  *  the one-line row has nowhere to put a second line. */
-export type SidebarRowMeta = 'cost' | 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
+export type SidebarRowMeta = 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
 
 function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   return {
@@ -288,17 +291,24 @@ function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   }
 }
 
-function listOf<T extends string>(values: readonly T[]): Codec<T[]> {
+/** Drops values this version no longer offers. A saved list holding nothing else reads as
+ *  `retired` (the default view), while a list the user emptied stays empty. */
+function listOf<T extends string>(values: readonly T[], retired: T[] = []): Codec<T[]> {
   return {
-    decode: raw => Codecs.stringArray.decode(raw).filter((item): item is T => values.includes(item as T)),
+    decode: raw => {
+      const saved = Codecs.stringArray.decode(raw)
+      const known = saved.filter((item): item is T => values.includes(item as T))
+
+      return saved.length > 0 && known.length === 0 ? retired : known
+    },
     encode: value => Codecs.stringArray.encode(value)
   }
 }
 
-const ROW_META: readonly SidebarRowMeta[] = ['cost', 'pr', 'preview', 'profile', 'tokens', 'updated']
+const ROW_META: readonly SidebarRowMeta[] = ['pr', 'preview', 'profile', 'tokens', 'updated']
 const STATUS_FILTERS: readonly SessionStatusBucket[] = ['needs-input', 'working', 'unread', 'draft', 'idle']
 const PR_FILTERS: readonly PullRequestBucket[] = ['open', 'draft', 'merged', 'closed', 'none']
-export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens', 'cost']
+export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens']
 
 // `project` deliberately does NOT live here. Entering a project from ⌘K, the
 // projects store, or a repo scan flips $sidebarAgentsGrouped directly, so that
@@ -338,7 +348,7 @@ const $sidebarSortKey = persistentAtom<SidebarSortKey>(
 const $sidebarRowMetaPref = persistentAtom<SidebarRowMeta[]>(
   SIDEBAR_ROW_META_STORAGE_KEY,
   SIDEBAR_DEFAULT_ROW_META,
-  listOf(ROW_META)
+  listOf(ROW_META, SIDEBAR_DEFAULT_ROW_META)
 )
 
 export const $sidebarRowMeta = modeBound('sidebarRowMeta', $sidebarRowMetaPref, meta => $sidebarRowMetaPref.set(meta))
@@ -677,7 +687,8 @@ export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
   setTreeSideCollapsed(fileBrowserSide(), !open)
 
-  if (open) {
+  // The tree knows the pane as 'files'; FILE_BROWSER_PANE_ID keys its size.
+  if (open && !showsInSheet('files')) {
     restoreMinimizedTreeSide(fileBrowserSide())
     restoreHiddenTreeSideTabs(fileBrowserSide())
   }
@@ -823,11 +834,8 @@ export function revealFileInTree(path: string): void {
 export const SESSION_SEARCH_FOCUS_EVENT = 'hermes:focus-session-search'
 
 export function requestSessionSearchFocus() {
-  setSidebarOpen(true)
-
-  if (typeof window !== 'undefined') {
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)), 0)
-  }
+  openForTyping(() => setSidebarOpen(true))
+  openForTyping(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)))
 }
 
 export function togglePanesFlipped() {
@@ -1016,6 +1024,14 @@ export function setSidebarResizing(resizing: boolean) {
 
 /** The user pins a chat: the pin is their intent, kept until the gateway acknowledges it. */
 export function pinSession(sessionId: string, index?: number) {
+  const others = $pinnedSessionIds.get().filter(id => id !== sessionId)
+
+  rememberPinnedOrder(others)
+  placePinnedChat(sessionId, index === undefined ? undefined : inPinnedOrderIds(others)[index])
+  insertPin(sessionId, index)
+}
+
+function insertPin(sessionId: string, index?: number) {
   const prev = $pinnedSessionIds.get()
 
   setOrderIds($pinnedSessionIds, insertUniqueId(prev, sessionId, index ?? prev.filter(id => id !== sessionId).length))
@@ -1030,7 +1046,7 @@ export function unpinSession(sessionId: string) {
 
 /** Pin `sessionId` here to match what the gateway already holds: no intent to send. */
 export function adoptPinnedSession(sessionId: string, index?: number) {
-  withoutPinIntent(() => pinSession(sessionId, index))
+  withoutPinIntent(() => insertPin(sessionId, index))
 }
 
 /** Unpin `sessionId` here to match the gateway, or because the chat is gone: no intent to send. */
@@ -1038,32 +1054,11 @@ export function dropPinnedSession(sessionId: string) {
   withoutPinIntent(() => unpinSession(sessionId))
 }
 
-// Apply a new pinned order from a drag. The dragged list only holds the pins
-// that currently RESOLVE to a loaded row, so this is a permutation of a subset:
-// re-slot the ids it names into the positions they already occupied, leaving
-// any pin it doesn't mention (row not loaded yet) exactly where it was.
-// Requiring both lists to be the same length instead let one unresolved pin
-// silently discard the whole reorder.
+/** Apply a new pinned order from a drag. `ids` holds the pins on screen, whatever machine they are on;
+ *  this gateway's other pins get their slots first, so an unloaded one keeps its place. */
 export function setPinnedSessionOrder(ids: string[]) {
-  const prev = $pinnedSessionIds.get()
-  const pinned = new Set(prev)
-  const moving = ids.filter(id => pinned.has(id))
-
-  if (!moving.length) {
-    return
-  }
-
-  const movingSet = new Set(moving)
-  const next = [...prev]
-  let cursor = 0
-
-  prev.forEach((id, index) => {
-    if (movingSet.has(id)) {
-      next[index] = moving[cursor++]
-    }
-  })
-
-  setOrderIds($pinnedSessionIds, next)
+  rememberPinnedOrder($pinnedSessionIds.get())
+  arrangePinnedChats(ids)
 }
 
 export function bumpSessionsLimit(step: number = SIDEBAR_SESSIONS_PAGE_SIZE) {

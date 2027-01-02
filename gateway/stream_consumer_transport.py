@@ -9,7 +9,7 @@ import asyncio
 import inspect
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
 from gateway.stream_consumer_fences import ensure_closed_code_fences
@@ -27,6 +27,12 @@ class StreamTransportMixin:
     """Send/edit/frame primitives and the transport-ordered ``_send_or_edit``."""
 
     _MIN_NEW_MSG_CHARS = 4
+    # Provided by GatewayStreamConsumer.
+    cfg: Any
+    _grow_only: bool
+    _last_sent_text: str
+    _native_final: Optional[str]
+    _native_prefix_stable: Callable[[], bool]
 
     async def _edit_message(self, *, message_id: str, content: str, finalize: bool = False):
         """Edit via the adapter, passing routing metadata when supported."""
@@ -64,10 +70,24 @@ class StreamTransportMixin:
             return False
 
     async def _send_frame(self, text: str, *, finalize: bool):
-        """One native-stream frame; every frame carries the same chat/reply/turn routing."""
-        return await self.adapter.send_stream_frame(
-            text, finalize=finalize, chat_id=self.chat_id, reply_to=self._initial_reply_to_id,
-            turn_id=self._turn_id)
+        """One native-stream frame; every frame carries the same chat/reply/turn routing.
+
+        The one place that keeps a ``NATIVE_STREAM_PREFIX_STABLE`` bubble growing: each frame starts with the
+        text the platform last accepted. An empty close repeats that text. Another text is held back, and as a
+        close it only closes the bubble as shown and reports failure."""
+        frame, grows = text, True
+        if self._grow_only:
+            frame = text.strip() or self._last_sent_text  # outer blank lines: a final loses them too
+            grows = frame.startswith(self._last_sent_text)
+            if not finalize and (not grows or frame == self._last_sent_text):
+                return True
+        ok = await self.adapter.send_stream_frame(
+            frame if grows else self._last_sent_text, finalize=finalize, chat_id=self.chat_id,
+            reply_to=self._initial_reply_to_id, turn_id=self._turn_id)  # ty: ignore[missing-attribute]
+        if self._grow_only and ok:
+            self._last_sent_text = frame if grows else self._last_sent_text
+            self._native_stream_opened = self._native_stream_opened and not finalize
+        return ok and grows
 
     def _close_native_state(self) -> None:
         """Mark the native stream closed (next content re-seeds or falls back)."""
@@ -353,7 +373,8 @@ class StreamTransportMixin:
         last edit.  Transport order: native frame → draft frame → edit existing → first
         send; a transport returns None to fall through to the next.  ``redacted``: an interim
         frame already redacted up to its settled boundary; a finalize is redacted whole regardless."""
-        text = self._display_text(text) if redacted and not finalize else self._clean_for_display(text)
+        clean = self._display_text if redacted and not finalize else self._clean_for_display  # ty: ignore[missing-attribute]
+        text = clean(text, self._grow_only and self._use_native_streaming)
         # Stream-is-the-message draft frames must stay prefix-stable: a closing ```
         # on a mid-code-block frame makes frame N not a prefix of N+1 and the
         # connector re-appends the whole snapshot.  The final is still fence-closed.
@@ -365,7 +386,7 @@ class StreamTransportMixin:
             # Native streams MUST still get a finalize frame (placeholder) to close
             # the thinking bubble, e.g. for a MEDIA-only response.
             if (finalize and self._use_native_streaming and self._native_stream_opened
-                    and await self._try_frame(self._send_frame("✅", finalize=True),
+                    and await self._try_frame(self._send_frame("" if self._grow_only else "✅", finalize=True),
                                               "Finalize empty stream failed: %s")):
                 self._mark_final_delivered()
             return True  # cursor-only / whitespace-only update
@@ -385,7 +406,10 @@ class StreamTransportMixin:
         # A failed native/draft transport disables itself and falls through so the
         # accumulated text still reaches the user via edit/send.
         if self._use_native_streaming:
-            ok = await self._native_push(text, finalize=finalize, is_turn_final=is_turn_final)
+            frame = text
+            if self._grow_only and not (finalize and is_turn_final):
+                frame = pre_fence_text.removesuffix(self.cfg.cursor) if self.cfg.cursor else pre_fence_text
+            ok = await self._native_push(frame, finalize=finalize, is_turn_final=is_turn_final)
             if ok is not None:
                 return ok
         if self._use_draft_streaming and self._message_id is None:
@@ -427,17 +451,25 @@ class StreamTransportMixin:
         finalize = finalize and is_turn_final
         if not finalize and text == self._last_sent_text:
             return True  # unchanged — skip
+        if finalize and self._grow_only and not text.strip().startswith(self._last_sent_text):
+            # Another text than the bubble shows: only close it. Nothing is marked delivered and nothing is sent
+            # here, so whenever this is cancelled the gateway still sends the final, and is the only one to.
+            self._use_native_streaming = False
+            await self._try_frame(self._send_frame("", finalize=True), "Closing the shown stream failed: %s")
+            self._close_native_state()
+            return False
 
         # Mark a finalize frame delivered OPTIMISTICALLY, before the ack wait: WeCom
         # renders the bytes before the ack, so a gateway join-cancel mid-wait must not
         # strand final_content_delivered=False and duplicate the send (docs/rca-wecom-
         # stream-final-ack-timeout-duplicate.md).  A definitive failure rolls it back.
         if finalize:
-            self._mark_final_delivered(record=text)  # recorded: stale frame can't suppress
+            self._mark_final_delivered(record=self._native_final or text)  # recorded: stale frame can't suppress
         if await self._try_frame(self._send_frame(text, finalize=finalize),
                                  "send_stream_frame raised, disabling native streaming: %s"):
             self._already_sent = True
-            self._last_sent_text = text
+            if not self._grow_only:  # there ``_send_frame`` records what was accepted
+                self._last_sent_text = text
             self._native_last_pushed_len = len(text)
             if finalize:
                 self._mark_final_delivered()
@@ -457,11 +489,12 @@ class StreamTransportMixin:
         # WeCom may not render the content (errcode 6000 race).
         if self._native_stream_opened:
             try:
-                await self._send_frame(text, finalize=True)
+                await self._send_frame("" if self._grow_only else text, finalize=True)
                 logger.debug("Native fallback: finalized stream (best-effort close)")
             except Exception as e:
                 logger.debug("Native fallback: failed to finalize stream: %s", e)
-        return None
+        # ``text`` repeats what the bubble showed before the last tool: the gateway sends the final alone.
+        return False if self._native_final else None
 
     async def _draft_push(self, text: str, pre_fence_text: str, *, finalize: bool,
                           is_turn_final: bool) -> Optional[bool]:
@@ -645,6 +678,12 @@ class StreamTransportMixin:
             )
             self._egress_declined = True
             self._edit_supported = False
+            return False
+        raw_response = getattr(result, "raw_response", None)
+        if isinstance(raw_response, dict) and raw_response.get("chat_moved"):
+            # The preview stayed in the chat Telegram replaced: the whole answer goes to the new one.
+            self._message_id, self._last_sent_text = "__no_edit__", ""
+            self._enter_fallback_mode("")
             return False
         turn_final = finalize and is_turn_final
         if (turn_final and not self._edit_landed_partly(result, text) and self.cfg.cursor and self._last_sent_text.endswith(self.cfg.cursor)

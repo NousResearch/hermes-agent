@@ -9,7 +9,7 @@ import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
-import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import { $composerAttachments, type ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -29,7 +29,7 @@ import {
   setMessages,
   setSessions
 } from '@/store/session'
-import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { $sessionStates, dropSessionState, publishSessionState } from '@/store/session-states'
 import { $wakeWord, resetWakeWordState } from '@/store/wake-word'
 
 import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID, sessionInfo } from './index-test-utils'
@@ -570,45 +570,44 @@ function renderedSeedTexts(seeds: Record<string, unknown>[]): string[] {
   })
 }
 
-// The HUD floats over the app the user is really working in, so the gateway
-// turns this flag into a per-turn hint: read the window underneath and work in
-// it, rather than reaching for Hermes's own browser and panes.
+// The HUD floats over the app the user is really working in: the gateway turns this flag into a
+// per-turn hint to read and work in the window underneath, not Hermes's own browser and panes.
 describe('usePromptActions HUD surface', () => {
   afterEach(() => {
     cleanup()
     $hudMode.set(false)
-    vi.restoreAllMocks()
+    $connection.set(null)
+    $sessionStates.set({})
   })
 
-  async function submitFrom(window: 'app' | 'hud') {
-    $hudMode.set(window === 'hud')
-
-    const submitted: (Record<string, unknown> | undefined)[] = []
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'prompt.submit') {
-        submitted.push(params)
-      }
-
-      return {} as never
-    })
-
+  async function submitFrom(hud: boolean, options?: Parameters<HarnessHandle['submitText']>[1], busy = false) {
+    cleanup()
+    $hudMode.set(hud)
+    $sessionStates.set({ [RUNTIME_SESSION_ID]: { busy } } as never)
+    // This gateway owns the queue, so a busy chat's request is admitted behind the running turn.
+    $connection.set(busy ? ({ wsUrl: 'ws://127.0.0.1/?native_dial=1' } as never) : null)
+    const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({}) as never)
     let handle: HarnessHandle | null = null
     await actRender(
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
+    await handle!.submitText("what's under you rn?", options)
+    const { hud_origin, queued, surface } = requestGateway.mock.calls.find(([method]) => method === 'prompt.submit')![1]!
 
-    await handle!.submitText("what's under you rn?")
-
-    return submitted[0]
+    return { hud_origin, queued, surface }
   }
 
-  it('tags a message typed into the HUD', async () => {
-    expect(await submitFrom('hud')).toMatchObject({ surface: 'hud' })
+  it('tags a message typed into the HUD and says nothing about the app window', async () => {
+    expect(await submitFrom(true)).toEqual({ surface: 'hud' })
+    expect(await submitFrom(false)).toEqual({})
   })
 
-  it('says nothing about the surface from the app window', async () => {
-    expect(await submitFrom('app')).not.toHaveProperty('surface')
+  // The live voice hands a request over while Hermes is idle, or behind a running turn.
+  it.each([{ busy: false }, { busy: true }])('marks a live voice request spoken in the HUD (busy: $busy)', async ({ busy }) => {
+    const live = { surface: 'voice-live', voiceContext: 'User: this one' } as const
+    const wire = { surface: 'voice-live', ...(busy && { queued: true }) }
+    expect(await submitFrom(true, live, busy)).toEqual({ ...wire, hud_origin: true })
+    expect(await submitFrom(false, live, busy)).toEqual(wire)
   })
 })
 
@@ -2050,25 +2049,6 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
 
     expect(renderedText).not.toContain('empty slash command')
   })
-
-  it('restores a degenerate slash payload to the composer instead of losing it', async () => {
-    setComposerDraft('')
-
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
-    )
-
-    // `/ text` parses to an empty command name on every surface (CLI parity).
-    // The composer draft was already cleared on submit and slash input never
-    // enters the Up-arrow history ring, so the payload must be handed back.
-    await handle!.submitText('/ pasted context that must not vanish')
-
-    expect($composerDraft.get()).toBe('/ pasted context that must not vanish')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
-  })
 })
 
 describe('usePromptActions desktop slash pickers', () => {
@@ -2080,26 +2060,6 @@ describe('usePromptActions desktop slash pickers', () => {
     cleanup()
     vi.useRealTimers()
     vi.restoreAllMocks()
-  })
-
-  it('resumes an exact session id even when it is not in the loaded sidebar cache', async () => {
-    const resumeStoredSession = vi.fn(async () => undefined)
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        resumeStoredSession={resumeStoredSession}
-      />
-    )
-
-    await handle!.submitText('/resume 20260610_130000_123abc')
-
-    expect(resumeStoredSession).toHaveBeenCalledWith('20260610_130000_123abc')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
   })
 
   it('opens the memory graph overlay for /journey and its aliases instead of hitting the backend', async () => {

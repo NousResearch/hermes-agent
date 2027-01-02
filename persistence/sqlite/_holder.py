@@ -32,7 +32,8 @@ from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
-    escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
+    escape_like as _escape_like, key_prefix_ranges_casefold, register_sql_functions,
+    stat_db_file_identity as _stat_db_file_identity,
 )
 from persistence.sqlite._state.holders import read_only_db_uri
 from persistence.sqlite._state.health import (
@@ -55,6 +56,7 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -403,6 +405,8 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        # Session id -> (highest id checked, ids still held, repairs counted); see reply_delivery.pending_reply_holds.
+        self.checked_reply_holds: dict[str, tuple[int, tuple[int, ...], Optional[str]]] = {}
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -529,6 +533,7 @@ class StoreHolder:
             check_same_thread=False, timeout=1.0, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         if _stat_db_file_identity(self.db_path) != identity:
             raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
         if _meta_row(conn, FTS_STALE_KEY) is not None:
@@ -560,7 +565,7 @@ class StoreHolder:
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
                     apply_database_pragmas(conn, db_label="state.db")
-                    if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
+                    if self._check_drift and (drift := declared_schema_drift(conn)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
                     self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
@@ -593,6 +598,7 @@ class StoreHolder:
             check_same_thread=False, timeout=timeout, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         return conn
 
     def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
@@ -626,6 +632,7 @@ class StoreHolder:
         )
         try:
             conn.row_factory = sqlite3.Row
+            register_sql_functions(conn)
             mode = apply_wal_with_fallback(conn, db_label="state.db")
             # "wal" is also the *assumed* mode when the on-disk probe was blocked by a concurrent opener
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.
@@ -1184,7 +1191,7 @@ class StoreHolder:
 
     def _read_all(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
         """``fetchall()`` of one read-only statement via ``_read_ctx``."""
-        return self._read_retrying_ioerr(lambda conn: conn.execute(sql, params).fetchall())
+        return self._read_retrying_ioerr(lambda conn: fetch_rows(conn, sql, params))
 
     def _read_retrying_ioerr(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Run an idempotent SELECT through ``_read_ctx``, retrying a transient SQLITE_IOERR.
@@ -1688,7 +1695,15 @@ class StoreHolder:
             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
-    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:
+    def get_meta_many(self, keys: tuple[str, ...]) -> tuple[Optional[str], ...]:
+        """Read a fixed key set in one committed statement on the WAL read path, in request order."""
+        placeholders = ",".join("?" for _ in keys)
+        rows = self._read_all(f"SELECT key, value FROM state_meta WHERE key IN ({placeholders})", keys)
+        found = {row[0]: row[1] for row in rows}
+        return tuple(found.get(key) for key in keys)
+
+    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
+                 patience_s: Optional[float] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
         transaction — nesting BEGIN IMMEDIATE would deadlock)."""
         sql = (
@@ -1698,7 +1713,7 @@ class StoreHolder:
         if cursor is not None:
             cursor.execute(sql, (key, value))
         else:
-            self._write_sql(sql, (key, value))
+            self._write_sql(sql, (key, value), patience_s=patience_s)
 
     def replace_meta(self, key: str, expected: str, value: str) -> bool:
         """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""

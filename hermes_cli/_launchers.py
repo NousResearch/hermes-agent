@@ -118,6 +118,18 @@ def sealed_service_launcher(repo_root: Path) -> Path | None:
     return launcher if launcher is not None and launcher.is_file() else None
 
 
+def service_tool_stores(repo_root: Path, home: Path) -> tuple[Path, ...]:
+    """The PM stores a service definition for *home* takes its tools from, in lookup order.
+
+    A macOS bundle ships its tools inside the app. *home*'s own store may still hold the records of
+    a git install the app replaced, which no app update rewrites, so the app's store comes first.
+    """
+    own = Path(home) / "tools"
+    if sealed_service_launcher(repo_root) is None:
+        return (own,)
+    return (store_root(repo_root, honor_runtime_override=False), own)
+
+
 def publishes_service_launcher(repo_root: Path) -> bool:
     """Whether service definitions run a store launcher this install must publish first."""
     return (sealed_service_launcher(repo_root) is None
@@ -396,6 +408,43 @@ def _install_staged_exe(candidate: Path, target: Path) -> tuple[Path | None, boo
     return target, False
 
 
+def _shuts_out_the_user(exe: Path) -> bool:
+    """Whether the user's normal processes cannot run ``exe`` although its folder lets them in."""
+    from pm.filesystem import denies_standard_user
+
+    return denies_standard_user(exe) and not denies_standard_user(exe.parent)
+
+
+def _publish_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
+    """Install ``candidate``, still in its private staging folder, at ``target`` unless a runnable
+    copy is already there; returns as ``_install_staged_exe`` does.
+
+    distlib's exe ZIP records the current time, so byte equality cannot detect an unchanged
+    launcher. Compare its loader + shebang and script; leave an active executable alone when only
+    the ZIP timestamp changed.
+
+    A rename keeps the file's DACL, and the staging folder's is private: from an elevated install
+    it would deny the user's normal processes. So the user gets their access before the move.
+    """
+    from zipfile import BadZipFile, ZipFile
+
+    from pm.filesystem import denies_standard_user, let_user_run
+
+    try:
+        with ZipFile(target) as old, ZipFile(candidate) as new:
+            unchanged = (old.namelist() == new.namelist() == ["__main__.py"]
+                         and target.read_bytes()[:old.infolist()[0].header_offset]
+                         == candidate.read_bytes()[:new.infolist()[0].header_offset]
+                         and old.read("__main__.py") == new.read("__main__.py"))
+    except (OSError, BadZipFile, KeyError):
+        unchanged = False
+    if unchanged and not _shuts_out_the_user(target):
+        return target, False
+    if denies_standard_user(candidate):
+        let_user_run(candidate, target.parent)
+    return _install_staged_exe(candidate, target)
+
+
 def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
     """Whether any published ``.exe`` kept a compatible older script due to a sharing lock."""
     from zipfile import BadZipFile, ZipFile
@@ -461,7 +510,6 @@ def mint_launcher(
                 return script
 
         import tempfile
-        from zipfile import BadZipFile, ZipFile
 
         def make(directory: Path) -> list[str]:
             maker = _PathedScriptMaker(None, str(directory), add_launchers=True)
@@ -470,9 +518,6 @@ def mint_launcher(
             maker.clobber = True
             return maker.make(f"{name} = {module}:{func}", {"interpreter_args": ["-I"]})
 
-        # distlib's exe ZIP records the current time, so byte equality cannot
-        # detect an unchanged launcher. Compare its loader + shebang and script;
-        # leave an active executable alone when only the ZIP timestamp changed.
         with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
             try:
                 candidate = next((Path(p) for p in make(Path(staging))
@@ -480,16 +525,6 @@ def mint_launcher(
             except Exception:
                 candidate = None
             if candidate is not None:
-                target = out_dir / candidate.name
-                try:
-                    with ZipFile(target) as old, ZipFile(candidate) as new:
-                        if (old.namelist() == new.namelist() == ["__main__.py"]
-                                and target.read_bytes()[:old.infolist()[0].header_offset]
-                                == candidate.read_bytes()[:new.infolist()[0].header_offset]
-                                and old.read("__main__.py") == new.read("__main__.py")):
-                            return target
-                except (OSError, BadZipFile, KeyError):
-                    pass
                 # Publish atomically from the staged exe: rename directly when
                 # idle, or retire a mapped executable to a PID-unique .deleteme
                 # aside copy first. When a pre-fix updater holds a sharing lock
@@ -497,7 +532,8 @@ def mint_launcher(
                 # checkout), keep it so the update can finish and stamp, and let
                 # boot_bootstrap refresh it on the next launch once that parent
                 # exits.
-                installed, sharing_violation = _install_staged_exe(candidate, target)
+                target = out_dir / candidate.name
+                installed, sharing_violation = _publish_exe(candidate, target)
                 if installed is not None:
                     return installed
                 if (sharing_violation and site_packages is None
@@ -510,6 +546,7 @@ def mint_launcher(
     # embedded interpreter and script still match; replacing it with a cmd
     # would require unlinking the currently running exe on Windows.
     existing = out_dir / f"{name}.exe"
+    matches = False
     from zipfile import BadZipFile, ZipFile
     try:
         with ZipFile(existing) as archive:
@@ -522,20 +559,58 @@ def mint_launcher(
                 tail = prefix.rstrip(b"\r\n")
                 if (any(tail.endswith(shebang.rstrip(b"\r\n")) for shebang in shebangs)
                         and archive.read("__main__.py") == script.encode("utf-8")):
-                    return existing
+                    matches = True
     except (OSError, BadZipFile, KeyError):
         pass
+    if matches:
+        if _shuts_out_the_user(existing):
+            import shutil
+            import tempfile
+            with suppress(OSError), tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
+                _publish_exe(Path(shutil.copyfile(existing, Path(staging) / existing.name)), existing)
+        return existing
 
-    body = _cmd_launcher_body(python_exe, script)
-    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+    body = _cmd_launcher_body(python_exe, script, out_dir)
+    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_bytes(body.encode("utf-8")))
 
 
-def _cmd_launcher_body(python_exe: Path, script: str) -> str:
-    """Canonical Windows fallback shared by publication and read-only migration checks."""
+_CMD_HERE = "%HERMES_CMD_DIR%"  # the .cmd's own folder, trailing backslash included
+
+
+def _cmd_launcher_body(python_exe: Path, script: str, out_dir: Path | None = None) -> str:
+    """Canonical Windows fallback shared by publication and read-only migration checks.
+
+    cmd.exe reads the file in the console's OEM code page, so an interpreter path with a non-ASCII user name
+    in it would be misread. Such a launcher finds Python from its own folder and stays pure ASCII.
+    """
     # The script is data to Python, not interpolated shell source.
     import base64
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     code = f"import base64; exec(base64.b64decode('{encoded}'))"
+    if out_dir is not None and not str(python_exe).isascii():
+        try:
+            relative = os.path.relpath(python_exe, out_dir)
+        except ValueError:  # another drive
+            relative = ""
+        if relative and relative.isascii():
+            # A line holding %variables% must stay under 8191 characters and the payload alone is longer, so
+            # Python reads it from this file, where nothing runs it. Delayed expansion would lift the limit but
+            # eats every "!" in the arguments. %~dp0 is only right for a quoted `"hermes"` inside a called label.
+            # An update may replace this file while it runs, and cmd.exe then reads on at the old offset, so
+            # nothing that starts Python may follow the payload. A bare `exit /b` would lose the exit code.
+            lines = (
+                "@echo off",
+                "setlocal DisableDelayedExpansion",
+                "call :here",
+                f'"{_CMD_HERE}{relative}" -I -c "import sys; exec(open(sys.argv.pop(1), encoding=\'ascii\').readlines()[-1])"'
+                f' "{_CMD_HERE}%~n0.cmd" %*',
+                "exit /b %ERRORLEVEL%",
+                ":here",
+                'set "HERMES_CMD_DIR=%~dp0"',
+                "exit /b",
+                code,
+            )
+            return "\r\n".join(lines) + "\r\n"
     return (
         "@echo off\r\n"
         f'"{python_exe}" -I -c "{code}" %*\r\n'
@@ -774,8 +849,21 @@ def _owns_launcher(target: Path, root: Path) -> bool:
     return False
 
 
+def _may_replace_launcher(target: Path) -> bool:
+    """A system wrapper can dispatch to this install without being this user's to replace.
+
+    In a directory the user owns (~/.local/bin after one `sudo` run) every entry is.
+    """
+    return not hasattr(os, "geteuid") or os.geteuid() in (
+        0, target.lstat().st_uid, target.parent.stat().st_uid)
+
+
 def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = True) -> dict[Path, bool]:
-    """User-bin commands forward to durable local launchers, not a Python pin."""
+    """User-bin commands forward to durable local launchers, not a Python pin.
+
+    Maps each command that starts this install to whether it was rewritten. One that
+    belongs to another account stays as it is and still counts: it is not a failure.
+    """
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     elif not out_dir.is_dir():
@@ -783,8 +871,15 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
     published = {}
     for name in names:
         target = out_dir / name
-        if (not create or target.exists() or target.is_symlink()) and not _owns_launcher(target, root):
-            continue
+        if not create or target.exists() or target.is_symlink():
+            if not _owns_launcher(target, root):
+                continue
+            if not _may_replace_launcher(target):
+                import logging
+
+                logging.getLogger(__name__).warning("%s belongs to another account; left as it is", target)
+                published[target] = False
+                continue
         before = target.lstat().st_mtime_ns if target.exists() or target.is_symlink() else None
         command = ([str(root / ".hermes/bin/hermes"), "--run-module", "run_agent"]
                    if name == "hermes-agent" else [str(root / ".hermes/bin" / name)])
@@ -930,6 +1025,11 @@ def _launcher_python(target: Path) -> Path | None:
             line = next((entry for entry in lines[1:] if entry.strip()), None)
             if line is None:
                 return None
+            # The non-ASCII form (_cmd_launcher_body) has setup lines before its command.
+            own = f'"{_CMD_HERE}'
+            relative = next((entry.removeprefix(own).partition('"')[0] for entry in lines if entry.startswith(own)), None)
+            if relative is not None:
+                return Path(os.path.normpath(os.path.join(os.path.dirname(target), relative)))
         else:
             # POSIX shell wrapper: "#!/bin/sh", then "exec <python> -I -c ...".
             line = next((entry for entry in lines if entry.startswith("exec ")), None)
@@ -1143,16 +1243,18 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
         local = root / ".hermes" / "bin"
         if len(ensure_install_launchers(root, local)) != len(WINDOWS_BIN_LAUNCHERS):
             return {"ok": False, "error": "source launcher publication failed"}
-        dirs = [Path.home() / ".local" / "bin"]
+        dirs = {Path.home() / ".local" / "bin": create}
         # Repair existing FHS/custom-home exposure, but never create new global
         # entries or reclaim a convenience that was repointed to another root.
         from hermes_constants import get_default_hermes_root
         for directory in (get_default_hermes_root() / "bin", Path("/usr/local/bin")):
-            if directory not in dirs and (not create or _owns_launcher(directory / "hermes", root)):
-                dirs.append(directory)
+            hermes = directory / "hermes"
+            if directory not in dirs and (not create or _owns_launcher(hermes, root)):
+                # Beside another account's hermes, repair the commands that are ours but add none.
+                dirs[directory] = create and _may_replace_launcher(hermes)
         written = []
-        for directory in dirs:
-            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=create)
+        for directory, add in dirs.items():
+            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=add)
             written.extend(path.name for path, changed in published.items() if changed)
         return {"ok": True, "written": written}
     except OSError as exc:

@@ -3,8 +3,8 @@ import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
 import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useLocation } from 'react-router'
 
+import type { EditOutcome } from '@/app/session/hooks/use-prompt-actions/rewind'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -45,6 +45,7 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
@@ -69,6 +70,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { composerSurfaceAttributes } from './composer/surface-attributes'
 import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
@@ -77,7 +79,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
+import { useChatLanding, useChatPageAttributes, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -88,12 +90,15 @@ import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
+  olderPageRows,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
 import { useChatAgentScope, useResumedChatOwner } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
+import { useNotificationsSeen } from './use-notifications-seen'
+import { useSurfaceLocation } from './use-surface-location'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -103,7 +108,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   modelMenuContent?: React.ReactNode
   reasoningMenuContent?: React.ReactNode
   requestModelOptionsForOwner?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  onToggleSelectedPin: () => void
+  onToggleSelectedPin: (session?: SessionInfo) => void
   onDeleteSelectedSession: () => void
   onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
@@ -124,11 +129,11 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (text: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
-  onEdit: (message: AppendMessage) => Promise<void>
+  onEdit: (message: AppendMessage) => Promise<EditOutcome>
   onReload: (parentId: string | null) => Promise<void>
   onRestoreToMessage?: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>
   onRetryResume: (sessionId: string) => void
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
   onDismissError?: (messageId: string) => void
   /** A painted tile's latched resume failure: the transcript stays mounted and the
    *  composer shows it inline instead of the pane collapsing into an error wall. */
@@ -140,7 +145,7 @@ interface ChatRuntimeBoundaryProps {
   busy: boolean
   children: React.ReactNode
   onCancel: () => Promise<void> | void
-  onEdit: (message: AppendMessage) => Promise<void>
+  onEdit: (message: AppendMessage) => Promise<EditOutcome>
   onReload: (parentId: string | null) => Promise<void>
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
   /** The owner the primary route names for the chat it mounts (absent: unknown). */
@@ -246,6 +251,7 @@ export function ChatRuntimeBoundary({
   const view = useSessionView()
   const runtimeId = useStore(view.$runtimeId)
   const storedId = useStore(view.$storedId)
+  useNotificationsSeen(runtimeId, !suppressMessages)
   const connection = useStore($connection)
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
@@ -348,7 +354,7 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages, history.liveScopeKey)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)
@@ -394,6 +400,7 @@ export function ChatRuntimeBoundary({
         // resolves after the user moved on — same pattern as isCurrentResume.
         isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
         heldMessages: () => view.$messages.get(),
+        limit: olderPageRows(view.$messages.get()),
         applyOlderPage: olderPage => {
           const current = view.$messages.get()
 
@@ -462,6 +469,32 @@ export function ChatRuntimeBoundary({
     ]
   )
 
+  // assistant-ui closes the inline editor as it sends. An edit refused before anything changed reopens
+  // it with the typed text, unless the reader left the chat or already opened that editor again.
+  async function submitEdit(message: AppendMessage): Promise<void> {
+    const promptAt = (matches: (row: ThreadMessage) => boolean) =>
+      runtime.thread.getState().messages.find(row => row.role === 'user' && matches(row))
+
+    // The reply may end during the wait: the prompt's stored copy then has another id, and the same send.
+    const sent = promptAt(row => row.id === message.sourceId)?.metadata.custom.submissionId
+    const refused = (await onEdit(message)) === false
+
+    if (!refused || view.$runtimeId.get() !== runtimeId || view.$storedId.get() !== storedId) {
+      return
+    }
+
+    const prompt =
+      promptAt(row => row.id === message.sourceId) ??
+      promptAt(row => sent !== undefined && row.metadata.custom.submissionId === sent)
+
+    const editor = prompt && runtime.thread.getMessageById(prompt.id).composer
+
+    if (editor && !editor.getState().isEditing) {
+      editor.beginEdit()
+      editor.setText(message.content.map(part => ('text' in part ? part.text : '')).join(''))
+    }
+  }
+
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: runtimeMessageRepository,
     isRunning: access.running,
@@ -480,7 +513,7 @@ export function ChatRuntimeBoundary({
     // already resolves its target against the live session store
     // (use-prompt-actions), never the display page, so the edit is correct;
     // sending one rewinds the live transcript and drops the page.
-    onEdit: whenWritable(!readOnly, onEdit),
+    onEdit: whenWritable(!readOnly, submitEdit),
     onCancel: isHistorical ? undefined : async () => onCancel(),
     onReload: whenWritable(!access.disabled, onReload)
   })
@@ -528,6 +561,12 @@ function sessionHasHistory(sessions: ReturnType<typeof $sessions.get>, id: null 
   return Boolean(id && sessions.some(row => sessionMatchesStoredId(row, id) && sessionShouldHaveTranscript(row)))
 }
 
+/** How the pane reads at rest and under the pointer. A window with no pane group is never "hovered". */
+const surfaceAttention = (groupId: null | string, focused: boolean, hovered: boolean) => ({
+  'data-chat-hovered': groupId && hovered ? '' : undefined,
+  'data-chat-unfocused': focused || hovered ? undefined : ''
+})
+
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -559,13 +598,13 @@ const ChatViewContent = memo(function ChatViewContent({
   resumeError,
   resumePending
 }: ChatViewProps) {
-  const location = useLocation()
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
   const composerScope = useComposerScope()
   const composerSurfaceId = useComposerSurfaceId()
   const isPrimary = view.kind === 'primary'
+  const location = useSurfaceLocation(isPrimary)
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
@@ -743,11 +782,10 @@ const ChatViewContent = memo(function ChatViewContent({
         'relative isolate flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)',
         className
       )}
-      data-chat-landing={landing.centered}
+      {...useChatPageAttributes(landing.centered, composerEmpty, { primary: isPrimary, routed: isRoutedSessionView })}
       data-chat-surface=""
-      data-chat-unfocused={surfaceFocused || surfaceHovered ? undefined : ''}
-      data-composer-surface-id={composerSurfaceId}
-      data-composer-target={composerScope.target}
+      {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
+      {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
       data-setup-chat={setupChat ? '' : undefined}
@@ -811,7 +849,7 @@ const ChatViewContent = memo(function ChatViewContent({
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
+            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ClassicComposerHeartField />

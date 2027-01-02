@@ -6,8 +6,8 @@ of calls. Three such marginal, immediate refills pause elective compaction with 
 warning; provider-proven overflow recovery still runs, and a refill driven by one large
 new input (an attachment) never trips the guard.
 """
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
-from agent.context_compressor import ContextCompressor
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
 THRESHOLD = 10_000
@@ -81,7 +81,7 @@ def test_update_model_resets_rapid_refill_pause():
 
 def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     from types import SimpleNamespace
-    from agent.compaction.turn.preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 
     cc = _compressor()
     for _ in range(3):
@@ -99,6 +99,7 @@ def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
         _compress_context=_fake_compress, _emit_status=lambda _m: None,
         _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
     )
     msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
@@ -164,7 +165,7 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
     resumes once genuine headroom clears the watch."""
     from types import SimpleNamespace
-    from agent.compaction.prepared_compaction import PreparedCompaction
+    from agent.compaction.modes.prepared import PreparedCompaction
 
     cc = _compressor()
     for _ in range(3):

@@ -365,9 +365,10 @@ def _update_job(monkeypatch, *, serving: str, on_download=None):
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend, *, allow_outdated=True: engine)
     monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: engine)
     monkeypatch.setattr(lm, "_download_job", on_download or (lambda job, plan: None))
-    monkeypatch.setattr(lm.bootstrap, "get_supervisor", lambda: object())
+    monkeypatch.setattr(lm.bootstrap, "get_supervisor", lambda: SimpleNamespace(port=1, models_max=1, proc=None))
     monkeypatch.setattr(lm.bootstrap, "serving_engine", lambda: SimpleNamespace(tag=serving, backend="cpu"))
     events = []
+    monkeypatch.setattr(lm, "_start_as_before", lambda served: events.append("restart"))
     monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: events.append("restart"))
     return lm, events
 

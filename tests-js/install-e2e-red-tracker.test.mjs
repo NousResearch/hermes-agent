@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { load } from 'js-yaml'
 import { expect, test } from 'vitest'
 import { listJobs, planTracker } from '../tests/install/e2e-assets/red-tracker.mjs'
 
@@ -79,6 +81,33 @@ test('a replay never counts the run\'s own tracker job as a release failure', ()
   const opened = planTracker(run('failure'), [tracker, realFail], null)
   expect(opened.title).toContain('(1 job)')
   expect(opened.body).not.toContain('Update the install-e2e-red tracker')
+})
+
+const LOCAL = './.github/workflows/'
+const workflow = (file) => load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')).jobs
+
+/** Every job a workflow runs, named as GitHub lists it, and whether its failure fails the caller. */
+function* jobsOf(file, gating, prefix = '') {
+  for (const [id, job] of Object.entries(workflow(file))) {
+    const name = prefix + String(job.name ?? id).replace(/\$\{\{.*?\}\}/g, 'x')
+    const gates = gating(id) && job['continue-on-error'] !== true
+    if (job.uses?.startsWith(LOCAL)) yield* jobsOf(job.uses.slice(LOCAL.length), () => gates, `${name} / `)
+    else yield { id, name, gates }
+  }
+}
+
+test('the tracker counts exactly the jobs that can fail a canary', () => {
+  const release = workflow('stable-release.yml')
+  const gating = new Set(['complete'])
+  for (const id of gating) for (const need of [release[id].needs ?? []].flat()) gating.add(need)
+  // The first two run only on stable releases. A failed purge already leaves purge-cdn green, so its red is a setup failure.
+  const exempt = new Set(['canary-catch-up', 'stable-store', 'purge-cdn'])
+  const jobs = [...jobsOf('stable-release.yml', (id) => gating.has(id))].filter((job) => !exempt.has(job.id))
+  expect(new Set(jobs.map((job) => job.gates))).toEqual(new Set([true, false]))
+
+  const counted = (name) => planTracker(run('success'), [leg(name, 'failure')], null).action === 'open'
+  expect(jobs.filter((job) => !job.gates && counted(job.name)).map((job) => job.name)).toEqual([])
+  expect(jobs.filter((job) => job.gates && !counted(job.name)).map((job) => job.name)).toEqual([])
 })
 
 // A real execFileSync failure, as gh's own would read: stderr carried in the message.

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_compressor import SUMMARY_PREFIX
+from agent.compaction.context_compressor import SUMMARY_PREFIX
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_read import session_row, transcript_rows

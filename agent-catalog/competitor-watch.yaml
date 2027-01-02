@@ -1,0 +1,8 @@
+name: competitor-watch
+title: Competitor Watch
+description: "See what changed in a competitor’s pricing or product since you last checked."
+maintainer: NousResearch
+tier: official
+category: research
+bundled: true
+version: "1.0.0"

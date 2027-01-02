@@ -632,6 +632,23 @@ def _reclaim_dead_owner(path: Any, sid: str, record: dict[str, Any]) -> Optional
     return _write(path, _do)
 
 
+def conversation_worktrees(session_id: str) -> list[dict[str, Any]]:
+    """The records of the children *session_id*'s conversation spawned itself (not their own children) that worked
+    in their own worktree, in the order they were asked for. Each has ``finished``: it completed, so its branch is meant to be taken."""
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence_reader, profile_scope
+    with open_persistence_reader(profile_scope().profile_dir) as store:  # the running chat's store: only read
+        # A compaction moves the chat to a new id; its children keep the id they were spawned under.
+        chain = {SessionId(session_id), *store.lineage.lineage(SessionId(session_id))}
+        rows = [_as_record(row) or {} for row in store.coordination.list_owned_subagents(session_ids=sorted(chain))]
+    calls = list(dict.fromkeys(row.get("delegation_id") for row in rows))  # within a call: the order of its tasks
+    rows.sort(key=lambda row: (calls.index(row.get("delegation_id")), row.get("task_index") or 0))
+    children = {row.get("session_id") for row in rows}
+    return [{**row, "finished": row.get("outcome") == "completed" and not row.get("resume_mode")
+             and row.get("state") not in ("running", "claimed")}
+            for row in rows if row.get("worktree") and not children & set(row.get("owners") or ())]
+
+
 # ── continue ───────────────────────────────────────────────────────────────
 def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Take a finished child's durable record for ``continue`` (``(record, None)``, or ``(None, error)``). The

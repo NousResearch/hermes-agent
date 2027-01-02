@@ -112,6 +112,11 @@ class SubagentRecords:
             return bool(row["state"] == S.RESUMABLE and unit == unit_id)
         return tuple(row["subagent_id"] for row in self._listed(keep, order="created_at"))
 
+    def list_owned_subagents(self, *, session_ids: Sequence[SessionId]) -> tuple[SubagentRecord, ...]:
+        wanted = {str(sid) for sid in session_ids}
+        rows = self._listed(lambda row: wanted & set(row["document"].get("owners") or ()), order="created_at")
+        return tuple(_record(row) for row in rows)
+
     def list_pinned_subagents(self, *, max_resumable: int, now: Optional[float] = None) -> tuple[SubagentRecord, ...]:
         at = time.time() if now is None else now
         rows = sorted((row for row in self._peek_subagents().values() if row["pinned"] and row["state"] in _PINNED_LIVE

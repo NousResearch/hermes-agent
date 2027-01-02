@@ -282,6 +282,12 @@ class SubagentLedgerVerbs:
             "json_extract(record_json, '$.unit_id'), json_extract(record_json, '$.delegation_id'))=? "
             "ORDER BY created_at", (unit_id,)).fetchall()), ())
 
+    def list_owned_subagents(self, *, session_ids: Sequence[SessionId]) -> tuple[SubagentRecord, ...]:
+        return self._subagent_read(lambda conn: _rows(
+            conn, f"SELECT {_COLUMNS} FROM resumable_subagents WHERE EXISTS (SELECT 1 FROM "
+                  "json_each(record_json, '$.owners') WHERE value IN (SELECT value FROM json_each(?))) "
+                  "ORDER BY created_at, subagent_id", (json.dumps([str(sid) for sid in session_ids]),)), ())
+
     def list_pinned_subagents(self, *, max_resumable: int, now: Optional[float] = None) -> tuple[SubagentRecord, ...]:
         self._store.require_open()
         db = self._store.store_path

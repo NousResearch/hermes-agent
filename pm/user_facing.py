@@ -286,3 +286,47 @@ def user_facing_path(path: str) -> str:
     early = [d for d in ours if os.path.normcase(d) in python]
     late = [d for d in ours if os.path.normcase(d) not in python]
     return os.pathsep.join(dict.fromkeys([*kept[:cut], *early, *kept[cut:], *late]))
+
+
+def _own_entry(directory: str) -> bool:
+    """True for a PATH dir that only Hermes puts there: a tool of its store, one of its Python
+    environments, or its launcher dir."""
+    import sys
+
+    from pm import paths
+    from pm.environments import installs_root, payload_command_dir, payload_venv, venv_bin_dir
+
+    root, entry = paths.repo_root(), Path(os.path.realpath(directory))
+    shipped = payload_venv(root)
+    exact = [payload_command_dir(root) or root / ".hermes" / "bin", *([venv_bin_dir(shipped)] if shipped else [])]
+    # An interpreter venv of Hermes's own; one the user has activated is their choice.
+    if sys.prefix != sys.base_prefix and os.environ.get("VIRTUAL_ENV") != sys.prefix:
+        exact.append(venv_bin_dir(Path(sys.prefix)))
+    return (any(entry == Path(os.path.realpath(d)) for d in exact)
+            or any(entry.is_relative_to(os.path.realpath(d))
+                   for d in (installs_root(), paths.store_root(), paths.writable_store_root())))
+
+
+def project_command_path(path: str) -> str:
+    """The PATH for the user's own project commands: the order of the shell this process was started
+    from, then what else *path* has, and every dir of Hermes's own (:func:`_own_entry`) last.
+
+    The terminal's order (:func:`user_facing_path`) moves only the tool dirs. Hermes's environment
+    and launcher dir stay in front there, so a process an agent starts already inherits them first.
+    """
+    from pm.environments import inherited_path
+
+    entries = list(dict.fromkeys(d for d in (*inherited_path().split(os.pathsep), *path.split(os.pathsep)) if d))
+    own = [d for d in entries if _own_entry(d)]
+    theirs = os.pathsep.join(d for d in entries if d not in own)
+    return os.pathsep.join(dict.fromkeys([*user_facing_path(theirs).split(os.pathsep), *own]))
+
+
+def active_user_venv(path: str) -> str | None:
+    """The virtualenv that the first Python on *path* belongs to, unless it is Hermes's: what
+    ``VIRTUAL_ENV`` names in the user's shell. Hermes's launcher drops the variable before any code runs."""
+    names = ("python.exe",) if os.name == "nt" else ("python", "python3")
+    first = next((d for d in path.split(os.pathsep) if d and any((Path(d) / n).is_file() for n in names)), None)
+    if first is None or _own_entry(first) or not (Path(first).parent / "pyvenv.cfg").is_file():
+        return None
+    return str(Path(first).parent)

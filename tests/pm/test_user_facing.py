@@ -313,3 +313,35 @@ def test_one_command_environment_reads_the_store_once_and_the_next_reads_it_agai
     assert reads == {"root": 1, "facts": 1, "lockfile": 1}
     local._make_run_env({"PATH": "/usr/bin"})
     assert reads == {"root": 2, "facts": 2, "lockfile": 2}
+
+
+def test_a_projects_commands_get_the_shells_order_with_every_hermes_dir_last(tmp_path, monkeypatch):
+    """Unlike the terminal's order, Hermes's environments and launcher dir move behind too, also
+    when this process inherited them in front (an agent started it)."""
+    from pm import environments, paths
+    from pm.user_facing import active_user_venv, project_command_path
+
+    store, older = str(tmp_path / "store" / "node-2"), str(tmp_path / "store" / "node-1")
+    monkeypatch.setattr(pm.install.paths, "store_root", lambda: tmp_path / "store")
+    monkeypatch.setattr(pm.install, "_store_path_dirs", lambda: [store])
+    monkeypatch.setattr(pm.user_facing, "_python_dirs", list)
+    monkeypatch.setattr(environments, "installs_root", lambda: tmp_path / "installs")
+    runtime = str(tmp_path / "installs" / "key" / "environments" / "1" / "venv" / "bin")
+    launcher = str(paths.repo_root() / ".hermes" / "bin")
+    venv, added = tmp_path / "project" / "bin", str(tmp_path / "from-env-file")
+    venv.mkdir(parents=True)
+    (venv / ("python.exe" if os.name == "nt" else "python")).touch()
+    (venv.parent / "pyvenv.cfg").touch()
+    user = [str(venv), str(tmp_path / "usr-bin")]
+
+    monkeypatch.setattr(environments, "_inherited_path", os.pathsep.join([launcher, runtime, older, *user]))
+    path = project_command_path(os.pathsep.join([store, launcher, runtime, older, added, *user]))
+    assert path.split(os.pathsep) == [*user, added, store, launcher, runtime, older]
+    assert active_user_venv(path) == str(venv.parent)
+    assert active_user_venv(os.pathsep.join([runtime, str(venv)])) == str(venv.parent)  # no Python in the first
+
+    (tmp_path / "installs" / "key" / "environments" / "1" / "venv" / "bin").mkdir(parents=True)
+    for name in ("python", "python.exe"):
+        (tmp_path / "installs" / "key" / "environments" / "1" / "venv" / "bin" / name).touch()
+    (tmp_path / "installs" / "key" / "environments" / "1" / "venv" / "pyvenv.cfg").touch()
+    assert active_user_venv(os.pathsep.join([runtime, str(venv)])) is None  # Hermes's own is never the user's

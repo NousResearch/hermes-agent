@@ -202,6 +202,10 @@ class SubagentLedger(Protocol):
         """The ids of ``resumable`` rows of the async unit (the document's ``unit_id``, else its ``delegation_id``), oldest ``created_at`` first."""
         ...
 
+    def list_owned_subagents(self, *, session_ids: Sequence[SessionId]) -> tuple[SubagentRecord, ...]:
+        """Every row, whatever its state, whose document's ``owners`` names one of ``session_ids``: the children (and theirs) a conversation delegated, oldest ``created_at`` first."""
+        ...
+
     def list_pinned_subagents(self, *, max_resumable: int, now: Optional[float] = None) -> tuple[SubagentRecord, ...]:
         """The worktree sweep's view: pinned rows in ``resumable``, ``superseded``, ``running`` or ``claimed`` not expired (``expires_at`` unset or after now), newest ``updated_at`` first, at most ``max_resumable``. A read only: a missing store or table answers ()."""
         ...

@@ -7,6 +7,15 @@ from typing import Any, NamedTuple
 _HEADER = re.compile(r"([0-9]{1,20}) ([0-9]{1,20}) (?:(run)|exit:([0-9]{0,9}))")
 
 
+def _pid_alive_test(quoted_pid_path: str) -> str:
+    """Only pass positive decimal PIDs to kill. Zero tests the process group,
+    and some shells also treat an empty operand as zero."""
+    return (
+        f"pid=$(cat {quoted_pid_path} 2>/dev/null); "
+        'case "$pid" in ""|0*|*[!0-9]*) false;; *) kill -0 "$pid" 2>/dev/null;; esac'
+    )
+
+
 class LogDelta(NamedTuple):
     """One parsed ``log_delta_command`` reply. ``exit_code`` is ``None`` while the
     process runs; once it has exited it is the recorded code, or -1 when the
@@ -43,7 +52,7 @@ def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, q
     header reports the trimmed size. After an exit no poll follows, so nothing is
     held back and a truncated trailing sequence is delivered (decoded as U+FFFD)."""
     return (
-        f'if kill -0 "$(cat {quoted_pid_path} 2>/dev/null)" 2>/dev/null; then T=run; '
+        f"if {_pid_alive_test(quoted_pid_path)}; then T=run; "
         f"else T=\"exit:$(cat {quoted_exit_path} 2>/dev/null | tr -dc '0-9')\"; fi; "
         f"O={offset}; "
         f"S=$({{ wc -c < {quoted_log_path}; }} 2>/dev/null | tr -dc '0-9'); "
@@ -87,7 +96,8 @@ def fallback_exit_code(env: Any, quoted_pid_path: str, quoted_exit_path: str) ->
     could not deliver, so a backend that mangles it still sees the exit.
     ``None`` while the process looks alive, else the recorded code (-1 if none)."""
     check = env.execute(
-        f"kill -0 \"$(cat {quoted_pid_path} 2>/dev/null)\" 2>/dev/null; echo $?", cwd="/", timeout=5)
+        f"{_pid_alive_test(quoted_pid_path)}; echo $?", cwd="/", timeout=5
+    )
     check_output = check.get("output", "").strip()
     if not check_output or check_output.splitlines()[-1].strip() == "0":
         return None

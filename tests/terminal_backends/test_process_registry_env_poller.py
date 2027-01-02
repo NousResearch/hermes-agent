@@ -10,7 +10,11 @@ from unittest.mock import patch
 import pytest
 
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
-from terminal_backends.process_registry_env_log import log_delta_command, parse_log_delta_reply
+from terminal_backends.process_registry_env_log import (
+    fallback_exit_code,
+    log_delta_command,
+    parse_log_delta_reply,
+)
 
 
 @pytest.fixture()
@@ -221,7 +225,7 @@ class TestEnvPollerIncrementalRead:
                 {"output": "3 0 exit:2\nend"},
             ],
         )
-        assert commands[1].startswith("kill -0")
+        assert "kill -0" in commands[1]
         assert session.output_buffer == "end"
         assert session.exit_code == 2
 
@@ -329,3 +333,18 @@ class TestEnvPollerIncrementalRead:
         cmd = log_delta_command(q(log), 0, q(tmp_path / "bg.pid"), q(tmp_path / "bg.exit"))
         out = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=30, check=False).stdout
         assert out == b"3 0 exit:0\nok\xc3"
+
+    @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+    @pytest.mark.parametrize("contents", [None, "", "not-a-pid", "0"])
+    def test_invalid_pid_is_exited_under_bash_posix(self, tmp_path, contents):
+        """A missing or invalid PID must not keep the poller waiting for another tick."""
+        log, pid, exit_file = (tmp_path / f"bg.{ext}" for ext in ("log", "pid", "exit"))
+        log.write_text("done")
+        exit_file.write_text("7\n")
+        if contents is not None:
+            pid.write_text(contents)
+        env = self._shell_env(["bash", "--posix", "-c"])
+        qlog, qpid, qexit = (shlex.quote(str(path)) for path in (log, pid, exit_file))
+        cmd = log_delta_command(qlog, 0, qpid, qexit)
+        assert env.execute(cmd)["output"] == "4 0 exit:7\ndone"
+        assert fallback_exit_code(env, qpid, qexit) == 7

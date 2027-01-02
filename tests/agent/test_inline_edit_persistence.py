@@ -197,6 +197,27 @@ def test_orphaned_preview_never_attaches_to_a_reused_call_id(monkeypatch):
     assert session["tool_result_metadata"] == {}
 
 
+def test_tool_lifecycle_uses_the_flushed_occurrence_uid(monkeypatch):
+    from agent.tool_attempts import record_tool_attempts
+    from gateway.run_turn_progress import _tool_complete_payload, _tool_lifecycle_payload
+    import tui_gateway.server as progress
+
+    emitted = []
+    monkeypatch.setattr(progress, "_emit", lambda *args: emitted.append(args[-1]))
+    monkeypatch.setattr(progress, "_tool_progress_enabled", lambda _sid: True)
+    agent = SimpleNamespace(session_id="reuse")
+    for uid in ("first-call", "second-call"):
+        request = {"tool_calls": [{"id": "call_0"}], "_tool_call_uids": {"call_0": uid}}
+        with record_tool_attempts(agent, request):
+            assert _tool_lifecycle_payload("call_0", "terminal", {})["tool_call_uid"] == uid
+            assert _tool_complete_payload("call_0", "terminal", {}, "ok")["tool_call_uid"] == uid
+            progress._on_tool_start("reuse", "call_0", "terminal", {})
+            progress._on_tool_complete("reuse", "call_0", "terminal", {}, "ok")
+            assert [payload["tool_call_uid"] for payload in emitted[-2:]] == [uid, uid]
+
+    assert "tool_call_uid" not in _tool_lifecycle_payload("call_0", "terminal", {})
+
+
 @pytest.mark.parametrize("before", [None, "alpha\nbeta\n"])
 def test_a_gateway_local_turn_stores_the_diff_its_live_row_shows(tmp_path, before):
     """Desktop re-reads the chat when a turn ends: a diff only the live event carried makes the file vanish."""

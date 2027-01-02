@@ -504,7 +504,10 @@ def retire_agent(agent):
 def tool_frame(call_id, name, args, *result):
     """The callback arguments an in-process turn publishes from (executor-redacted display args,
     the result and its failure verdict); the owner builds the shared tool event from them."""
+    from agent.tool_attempts import request_tool_call_uid
     frame = {'tool_call_id': str(call_id or ''), 'name': str(name or 'tool'), 'args': args if isinstance(args, dict) else {}}
+    if uid := request_tool_call_uid(frame['tool_call_id']):
+        frame['tool_call_uid'] = uid
     if result:
         from agent.display import _detect_tool_failure
         frame['result'] = result[0] if isinstance(result[0], str) else str(result[0])

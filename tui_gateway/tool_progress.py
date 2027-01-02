@@ -261,6 +261,10 @@ def _connector_lifecycle_is_stale(sid: str, name: str, args: dict) -> bool:
 
 
 def _emit_tool_lifecycle(event, sid, name, args, payload):
+    from agent.tool_attempts import request_tool_call_uid
+
+    if uid := request_tool_call_uid(str(payload.get("tool_id") or "")):
+        payload = {**payload, "tool_call_uid": uid}
     if not _connector_tool_lifecycle(name, args):
         return _emit(event, sid, payload)
     from tui_gateway.connector_payload import connector_ui_payload

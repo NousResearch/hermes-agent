@@ -37,6 +37,7 @@ import {
   isTurnPrompt,
   storedToolMessagePart,
   toolPartFromStoredCall,
+  toolPartsFromStoredCalls,
   withUniqueToolCallIds
 } from './tool-parts'
 import type { ChatMessage, ChatMessagePart } from './types'
@@ -679,7 +680,7 @@ function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatM
     : {}
 }
 
-/** Each text part keeps the stored row it came from, its session, and whether compaction archived it. */
+/** Text and tool calls keep their stored source row, even when hydration folds several rows together. */
 function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId: number | undefined) {
   if (rowId === undefined) {
     return
@@ -689,7 +690,7 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
   const session = typeof message.session_id === 'string' && message.session_id ? message.session_id : undefined
 
   for (const part of parts) {
-    if (part.type === 'text') {
+    if (part.type === 'text' || part.type === 'tool-call') {
       part.sourceRowId = rowId
 
       if (message.role === 'assistant' && message.message_uid) {
@@ -1024,12 +1025,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       )
     }
 
-    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
-      parts.push(
-        ...message.tool_calls.map((call, callIndex) =>
-          toolPartFromStoredCall(call, callIndex, message.timestamp, message.tool_call_labels)
-        )
-      )
+    if (message.role === 'assistant') {
+      parts.push(...toolPartsFromStoredCalls(message))
     }
 
     // A hidden row draws nothing — including the reasoning and tool calls stored

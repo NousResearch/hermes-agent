@@ -135,11 +135,14 @@ def _tool_lifecycle_payload(call_id, tool_name, args) -> dict:
     """The ``ToolStartPayload`` contract every client reads (``tool_id``/``name``/``context``),
     plus the ``tool_call_id``/``tool_name`` the gateway's own consumers were built on."""
     from agent.display import build_tool_preview, tool_labels_for_call
+    from agent.tool_attempts import request_tool_call_uid
     name = str(tool_name or "tool")
     args = args if isinstance(args, dict) else {}
     from gateway.session_tool_events import bounded_args
     payload = {"tool_id": str(call_id or ""), "name": name, "context": build_tool_preview(name, args, max_len=80) or "",
                "tool_call_id": str(call_id or ""), "tool_name": name, "args": bounded_args(args)}
+    if uid := request_tool_call_uid(payload["tool_id"]):
+        payload["tool_call_uid"] = uid
     if labels := [label.as_payload() for label in tool_labels_for_call(name, args)]:
         payload["labels"] = labels
     return payload
@@ -165,7 +168,8 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     (the shared viewer stream and this admission's API observers). False for any other frame."""
     kind = frame.get("type")
     fields = {"type", "tool_call_id", "name", "args"} | ({"result", "is_error"} if kind == "tool.complete" else set())
-    if (kind not in ("tool.start", "tool.complete") or set(frame) != fields
+    if (kind not in ("tool.start", "tool.complete") or set(frame) - {"tool_call_uid"} != fields
+            or ("tool_call_uid" in frame and not isinstance(frame["tool_call_uid"], str))
             or not isinstance(frame["tool_call_id"], str) or not isinstance(frame["name"], str)
             or not isinstance(frame["args"], dict)
             or (kind == "tool.complete" and (not isinstance(frame["result"], str) or type(frame["is_error"]) is not bool))):
@@ -176,6 +180,8 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     else:
         verbose = getattr(authority.sessions[session_id], "tool_progress_mode", None) == "verbose"
         payload = _tool_complete_payload(call_id, name, args, result, is_error=frame["is_error"], verbose=verbose)
+    if uid := frame.get("tool_call_uid"):
+        payload["tool_call_uid"] = uid
     authority.publish_execution(session_id, generation, kind, payload)
     from gateway.session_api_turn import publish_api_tool_event, publish_api_tool_progress
     publish_api_tool_event(authority, session_id, generation, kind, call_id, name, args, result)

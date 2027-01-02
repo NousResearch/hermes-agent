@@ -347,6 +347,17 @@ function completeOpenStreamParts(parts: ChatMessagePart[], completedAt: number):
   return next
 }
 
+function eventToolUid(payload: GatewayEventPayload | undefined) {
+  return payload?.tool_call_uid ? { toolCallUid: payload.tool_call_uid } : {}
+}
+
+function eventToolPartIndex(parts: ChatMessagePart[], name: string, id: string, payload: GatewayEventPayload | undefined, phase: 'running' | 'complete'): number {
+  const uid = payload?.tool_call_uid
+  return uid
+    ? parts.findIndex(part => part.type === 'tool-call' && part.toolCallUid === uid)
+    : findToolPartIndex(parts, name, id, payload, phase)
+}
+
 export function upsertToolPart(
   parts: ChatMessagePart[],
   payload: GatewayEventPayload | undefined,
@@ -359,7 +370,7 @@ export function upsertToolPart(
   // also constitutes a text/reasoning -> tool boundary when no start arrived.
   const next = completeOpenStreamParts(parts, occurredAt)
 
-  const index = findToolPartIndex(next, name, stableId, payload, phase)
+  const index = eventToolPartIndex(next, name, stableId, payload, phase)
 
   const prev = index >= 0 ? next[index] : null
   const prevArgs = prev && 'args' in prev ? prev.args : undefined
@@ -374,6 +385,7 @@ export function upsertToolPart(
   const base = {
     type: 'tool-call' as const,
     toolCallId: id,
+    ...eventToolUid(payload),
     toolName: name,
     args: args as never,
     argsText: JSON.stringify(args),
@@ -553,6 +565,11 @@ export function toolEventOwnerMessageId(
   turnLive: boolean,
   turnAnchorId?: null | string
 ): string | null {
+  if (payload?.tool_call_uid) {
+    return messages.findLast(message => message.parts.some(part =>
+      part.type === 'tool-call' && part.toolCallUid === payload.tool_call_uid
+    ))?.id ?? null
+  }
   if (turnLive || phase === 'complete') {
     return toolCallOwnerMessageId(messages, payload, phase, turnAnchorId)
   }
@@ -654,7 +671,7 @@ export function isRedeliveredToolEvent(
     for (const part of message.parts) {
       if (
         part.type === 'tool-call' &&
-        part.toolCallId === stableId &&
+        (payload?.tool_call_uid ? part.toolCallUid === payload.tool_call_uid : part.toolCallId === stableId) &&
         (!payload?.name || part.toolName === payload.name) &&
         Object.hasOwn(part, 'result') &&
         repeats(part)
@@ -1109,7 +1126,8 @@ export function toolPartFromStoredCall(
   call: unknown,
   fallbackIndex: number,
   timestamp?: number,
-  labels?: StoredToolCallLabels
+  labels?: StoredToolCallLabels,
+  uidForCall?: (id: string) => string | undefined
 ): ChatMessagePart {
   const row = recordFromUnknown(call) ?? {}
   const fn = recordFromUnknown(row.function)
@@ -1127,14 +1145,38 @@ export function toolPartFromStoredCall(
   const bridged = effectiveToolCall(stored)
   const { args: callArgs, toolName } = isCardToolName(bridged.toolName ?? '') ? (bridged as typeof stored) : stored
   const args = { ...callArgs, ...labelArgs(labels?.[id]) }
+  const toolCallUid = uidForCall?.(id)
 
   return {
     type: 'tool-call',
     toolCallId: id,
+    ...(toolCallUid && { toolCallUid }),
     toolName,
     args: args as never,
     argsText: Object.keys(args).length ? JSON.stringify(args) : '',
     ...(timestamp !== undefined ? { timestamp } : {})
+  }
+}
+
+export function toolPartsFromStoredCalls(message: SessionMessage): ChatMessagePart[] {
+  if (!Array.isArray(message.tool_calls)) {
+    return []
+  }
+  const uidForCall = storedToolCallUids(message.tool_call_uids)
+  return message.tool_calls.map((call, index) =>
+    toolPartFromStoredCall(call, index, message.timestamp, message.tool_call_labels, uidForCall))
+}
+
+function storedToolCallUids(value: unknown): (id: string) => string | undefined {
+  const uids = parseMaybeJsonObject(value)
+  const offsets = new Map<string, number>()
+
+  return id => {
+    const stored = Object.hasOwn(uids, id) ? uids[id] : undefined
+    const index = offsets.get(id) ?? 0
+    offsets.set(id, index + 1)
+    const uid = Array.isArray(stored) ? stored[index] : index === 0 ? stored : undefined
+    return typeof uid === 'string' && uid ? uid : undefined
   }
 }
 
@@ -1198,6 +1240,7 @@ export function applyStoredToolResultToParts(
   toolMessage: SessionMessage
 ): ChatMessagePart[] | null {
   const toolCallId = toolMessage.tool_call_id || undefined
+  const toolCallUid = toolMessage.tool_call_uid
   const toolName = toolMessage.tool_name || toolMessage.name || 'tool'
 
   const content =
@@ -1212,7 +1255,8 @@ export function applyStoredToolResultToParts(
     part =>
       part.type === 'tool-call' &&
       !Object.hasOwn(part, 'result') &&
-      ((toolCallId && part.toolCallId === toolCallId) || (!toolCallId && part.toolName === toolName))
+      (toolCallUid ? part.toolCallUid === toolCallUid :
+        toolCallId ? part.toolCallId === toolCallId : part.toolName === toolName)
   )
 
   if (partIndex < 0) {
@@ -1333,7 +1377,7 @@ export function withUniqueToolCallIds(messages: ChatMessage[]): ChatMessage[] {
       const uniqueId = `${id}-${message.id}-${index}`
       seen.add(uniqueId)
 
-      return { ...part, toolCallId: uniqueId } as ChatMessagePart
+      return { ...part, originalToolCallId: part.originalToolCallId ?? id, toolCallId: uniqueId } as ChatMessagePart
     })
 
     return changed ? { ...message, parts } : message

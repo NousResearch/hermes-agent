@@ -201,6 +201,10 @@ function placesSend(page: ChatMessage[], send: string | undefined): boolean {
 }
 
 function passedOlderWindow(state: OverlapWalkState, pageOldest: number | undefined, oldestPrevious: number): boolean {
+  if (oldestPrevious === Infinity) {
+    return state.sendOnly !== undefined
+  }
+
   return !state.shared && pageOldest !== undefined && pageOldest < oldestPrevious
 }
 
@@ -255,17 +259,15 @@ export async function extendRefreshPageToOverlap(
 
   const previousRowIds = durableRowIds(previous)
 
-  // Streamed or optimistic rows carry no stored id: nothing can overlap.
-  if (previousRowIds.size === 0) {
+  // The first turn may only have its desktop send id, until the stored prompt is fetched.
+  const send = oldestUnsavedSend(previous)
+  if (previousRowIds.size === 0 && (!send || holdsStoredSend(refreshedTail, send))) {
     return refreshedTail
   }
 
   const sharesPrevious = (messages: ChatMessage[]) =>
     messages.some((message) => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
-  // A page that starts inside an unsaved send's own turn draws its answer without its prompt, so the
-  // window's prompt would land below it: read back to the stored copy.
-  const send = oldestUnsavedSend(previous)
   const startsShared = sharesPrevious(refreshedTail)
   const state: OverlapWalkState = {
     olderPages: [],

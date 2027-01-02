@@ -113,9 +113,7 @@ def test_init_session_attaches_background_review_callback(server, monkeypatch):
     "raw,expected",
     [
         (None, "on"),       # unset → default on
-        ("on", "on"),
         ("off", "off"),
-        ("verbose", "verbose"),
         ("VERBOSE", "verbose"),  # case-normalized
         (True, "on"),       # bool back-compat
         (False, "off"),

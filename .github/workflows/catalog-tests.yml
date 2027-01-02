@@ -4,7 +4,7 @@ name: Catalog tests
 # calls this INSTEAD of the full Python suite when a PR changes only catalog
 # entry data (the classifier's `catalog` lane): a one-entry PR used to run 23k
 # tests on three OSes, where unrelated flakes blocked it. The structural and
-# pinned-source admission gates stay in plugin-catalog-ci.yml.
+# pinned-source admission gates stay in plugin-catalog-ci.yml and agent-catalog-ci.yml.
 #
 # The test set is discovered, not listed: every test file outside tests/e2e that
 # references the catalog or the email maps, so a new catalog test joins the lane
@@ -28,7 +28,7 @@ concurrency:
 jobs:
   catalog-tests:
     name: Catalog tests
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - name: Checkout code

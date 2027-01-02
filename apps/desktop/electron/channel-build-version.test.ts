@@ -253,6 +253,7 @@ test('channel stamps verify the real checkout and retain source version and nati
     const provenance: InstallStamp = resolveStamp({ env, repoRoot: dir })
     const payload: StampPayload = { runtime: { repoDir: 'repo', commands: { hermes: 'bin/hermes' } } }
     const built: InstallStamp = buildStampPayload(provenance, env, 'darwin', payload)
+    assert.throws(() => buildStampPayload(provenance, env, 'linux', payload), /native update owner/)
     assert.equal(built.source, 'channel-build')
     assert.equal(built.updateMechanism, 'electron-updater')
     assert.equal(built.baseVersion, build.sourceVersion)
@@ -399,11 +400,23 @@ test('actual MSIX manifest writer consumes the channel quad across rollover inst
     // The version parser imports the PM package, and desktop_prepare imports
     // release helpers that import each other (versioning -> semver). Copy both
     // complete trees so a new intra-package import cannot break the fixture.
+    // Skip __pycache__: Python tests running in parallel create and delete it
+    // mid-copy, which made cpSync fail with ENOENT.
     for (const tree of ['pm', 'scripts/releases']) {
-      fs.cpSync(path.join(repo, tree), path.join(root, tree), { recursive: true })
+      fs.cpSync(path.join(repo, tree), path.join(root, tree), {
+        recursive: true,
+        filter: (src) => path.basename(src) !== '__pycache__',
+      })
     }
 
-    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(root, 'node_modules'), 'junction')
+    // Mirror both install trees so the copied desktop files resolve their
+    // dependencies exactly as they do in the checkout, hoisted or not.
+    for (const dir of ['', 'apps/desktop']) {
+      if (fs.existsSync(path.join(repo, dir, 'node_modules'))) {
+        fs.symlinkSync(path.join(repo, dir, 'node_modules'), path.join(root, dir, 'node_modules'), 'junction')
+      }
+    }
+
     const assets: string = path.join(app, 'assets/appx')
     fs.mkdirSync(assets)
 
@@ -422,8 +435,9 @@ test('actual MSIX manifest writer consumes the channel quad across rollover inst
       const build: ChannelBuildRequest = request(sequence)
 
       const script: string = `
-        const { AppInfo } = require('./node_modules/app-builder-lib/dist/appInfo.js');
-        const Msix = require('./node_modules/app-builder-lib/dist/targets/win/MsixTarget.js').default;
+        const builderEntry = require.resolve('app-builder-lib', { paths: [require('node:path').resolve('apps/desktop')] });
+        const { AppInfo } = require(builderEntry);
+        const Msix = require(require('node:path').join(builderEntry, '../targets/win/MsixTarget.js')).default;
         const config = require('./apps/desktop/electron-builder.config.cjs');
         const pkg = require('./apps/desktop/package.json');
         const fs = require('node:fs');

@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream'
 
-import { renderSync } from '@hermes/ink'
+import { renderSync, stringWidth } from '@hermes/ink'
 import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { expect, it } from 'vitest'
 import { buildProcessRows, PROCESS_RETAIN_SECONDS, type ProcessEntry } from '../app/processRoster.js'
 import { AgentsPanelView, buildProcessBlock, splitDockBudget } from '../components/agentsPanel.js'
 import { buildAgentRows, dockRowLimit } from '../lib/agentRows.js'
+import { PROCESS_GLYPH } from '../lib/processGlyph.js'
 import { DEFAULT_THEME } from '../theme.js'
 import type { SubagentProgress } from '../types.js'
 
@@ -73,6 +74,63 @@ it('keeps running processes, ages finished ones out after the retention window, 
   expect(rows[2]).toMatchObject({ status: 'failed', detail: 'exit 1 · 5s ago', elapsedSeconds: 12 })
   // A checkpoint-recovered exit without a timestamp never lingers as a phantom row.
   expect(buildProcessRows([{ ...exited('x', 1), exited_at: null }], NOW * 1000)).toEqual([])
+})
+
+it('reads a silent process as running once it outlives the startup grace, not starting forever', () => {
+  // A daemon that redirects all output to a file (`exec x11vnc ... >log 2>&1`) never prints.
+  const silent = (id: string, uptime: number): ProcessEntry => ({
+    session_id: id,
+    command: 'exec x11vnc -forever',
+    status: 'running',
+    uptime_seconds: uptime,
+    output_preview: ''
+  })
+
+  const rows = buildProcessRows([silent('young', 1), silent('old', 57_830)], NOW * 1000)
+
+  expect(rows.find(r => r.id === 'young')).toMatchObject({ status: 'running', detail: 'starting' })
+  expect(rows.find(r => r.id === 'old')).toMatchObject({ status: 'running', detail: 'running' })
+})
+
+it("reads the shared gateway owner's process rows: elapsed from started_epoch, last line from output_tail", () => {
+  // The owner answers `process.list` with `started_epoch` + `output_tail`, never `uptime_seconds` / `output_preview`.
+  const owner = (id: string, startedAgo: number, tail: string, exitedAgo?: number): ProcessEntry => ({
+    session_id: id,
+    command: 'exec x11vnc -forever',
+    status: exitedAgo == null ? 'running' : 'exited',
+    started_epoch: NOW - startedAgo,
+    exited_at: exitedAgo == null ? null : NOW - exitedAgo,
+    exit_code: exitedAgo == null ? null : 0,
+    output_tail: tail
+  })
+
+  const rows = buildProcessRows(
+    [owner('silent', 57_830, ''), owner('chatty', 30, 'listening on :5900\n'), owner('done', 20, '', 5)],
+    NOW * 1000
+  )
+
+  expect(rows.find(r => r.id === 'silent')).toMatchObject({ elapsedSeconds: 57_830, detail: 'running' })
+  expect(rows.find(r => r.id === 'chatty')).toMatchObject({ elapsedSeconds: 30, detail: 'last: listening on :5900' })
+  expect(rows.find(r => r.id === 'done')).toMatchObject({ status: 'done', elapsedSeconds: 15 })
+})
+
+it('shows the latest redraw of a carriage-return progress line, not the first', () => {
+  const progress = Array.from({ length: 100 }, (_, i) => `progress ${i}%`).join('\r')
+  const [row] = buildProcessRows(
+    [{ command: 'download', output_tail: `${progress}\r`, session_id: 'p', started_epoch: NOW - 30, status: 'running' }],
+    NOW * 1000
+  )
+
+  expect(row?.detail).toBe('last: progress 99%')
+})
+
+it('draws every process glyph in one cell, so a ticking row repaints in place', () => {
+  // Ink measures text-default emoji (⚙ ✔) as two cells where terminals draw one; a row whose
+  // elapsed time ticks then repaints one column off (`019s · runnng`).
+  for (const { glyph } of Object.values(PROCESS_GLYPH)) {
+    expect(stringWidth(glyph)).toBe(1)
+    expect(/\p{Emoji}/u.test(glyph)).toBe(false)
+  }
 })
 
 it('paints a Processes block under the agents without letting either block hide the other', () => {

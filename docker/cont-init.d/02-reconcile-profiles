@@ -1,4 +1,4 @@
-#!/command/with-contenv sh
+#!/command/with-contenv /bin/sh
 # shellcheck shell=sh
 # Container-boot reconciliation of per-profile gateway s6 services.
 #
@@ -11,7 +11,7 @@
 # restart. Profile directories under $HERMES_HOME/profiles/ live on
 # the persistent VOLUME. This script walks the persistent profiles,
 # recreates the s6 service slots, and auto-starts only those whose
-# last recorded state was `running` — see hermes_cli/container_boot.py.
+# recorded run intent is `running` — see hermes_cli/container_boot.py.
 #
 # Per-profile gateway slots are registered at runtime by the hermes
 # user (profile create/delete hooks, `hermes gateway start`), so they
@@ -21,6 +21,21 @@
 # root-owned: every slot in it is supervised by a root s6-supervise,
 # which executes the slot's run/finish/log scripts as root.
 set -e
+
+# Runs as root: resolve commands from system directories only. The reconciler
+# itself gets the inherited PATH with the hermes user's ~/.local/bin back after the venv bin
+# after the drop.
+hermes_path=":${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}:"
+case "$hermes_path" in
+    *:/opt/data/.local/bin:*) ;;
+    *:/opt/hermes/.venv/bin:*)
+        hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}:/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;
+    *) hermes_path=":/opt/data/.local/bin$hermes_path" ;;
+esac
+hermes_path="${hermes_path#:}"
+hermes_path="${hermes_path%:}"
+PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 GATEWAY_SCANDIR=/run/hermes-service
 
@@ -33,5 +48,6 @@ chown hermes:hermes "$GATEWAY_SCANDIR"
 chmod 0755 "$GATEWAY_SCANDIR"
 
 # Skip the drop when already non-root.
-[ "$(id -u)" = 0 ] || exec /opt/hermes/.venv/bin/python -m hermes_cli.container_boot
-exec s6-setuidgid hermes /opt/hermes/.venv/bin/python -m hermes_cli.container_boot
+[ "$(/usr/bin/id -u)" = 0 ] || exec /usr/bin/env PATH="$hermes_path" /opt/hermes/.venv/bin/python -m hermes_cli.container_boot
+exec /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" \
+    /opt/hermes/.venv/bin/python -m hermes_cli.container_boot

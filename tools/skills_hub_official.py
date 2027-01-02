@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple, Union
 
 from agent.skill_utils import is_excluded_skill_path
-from tools.skills_hub_github import GitHubAuth, GitHubSource, _skip_bundle_file, _tree_members
+from tools.skills_hub_github import GitHubAuth, GitHubSource, _skip_bundle_file, _tree_executables, _tree_members
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _hermes_tags, _matches_query, _memo_json, _parse_frontmatter, hub,
 )
@@ -41,12 +41,11 @@ class OptionalSkillSource(SkillSource):
     OFFICIAL_REPO = "NousResearch/hermes-agent"
     OPTIONAL_SKILLS_PREFIX = "optional-skills"
 
-    _parse_frontmatter = staticmethod(_parse_frontmatter)
-
     def __init__(self, auth: Optional[GitHubAuth] = None):
         from hermes_constants import get_optional_skills_dir
 
-        self._optional_dir = get_optional_skills_dir(Path(__file__).parent.parent / "optional-skills")
+        from hermes_cli._startup_fast import project_root_str
+        self._optional_dir = get_optional_skills_dir(Path(project_root_str()) / "optional-skills")
         self._auth = auth
         # GitHubSource for the live-repo fallback, created only when a skill is missing locally.
         self._github: Optional[GitHubSource] = None
@@ -57,12 +56,14 @@ class OptionalSkillSource(SkillSource):
     def _rel(identifier: str) -> str:
         return identifier.split("/", 1)[-1] if identifier.startswith("official/") else identifier
 
-    def _meta(self, rel_dir: str, name: str, description: str, tags: list) -> SkillMeta:
+    def _meta(self, rel_dir: str, name: str, description: str, tags: list,
+              upstream: Optional[dict[str, str]] = None) -> SkillMeta:
         return SkillMeta(
             name=name, description=description, source="official", identifier=f"official/{rel_dir}",
-            trust_level="builtin", repo=self.OFFICIAL_REPO,
+            trust_level="trusted" if upstream else "builtin",
+            repo=upstream["repo"] if upstream else self.OFFICIAL_REPO,
             # The centralized skills index consumes repo-root-relative paths.
-            path=f"{self.OPTIONAL_SKILLS_PREFIX}/{rel_dir}", tags=tags,
+            path=upstream["path"] if upstream else f"{self.OPTIONAL_SKILLS_PREFIX}/{rel_dir}", tags=tags,
         )
 
     def _remote_meta(self, rel_dir: str) -> SkillMeta:
@@ -124,13 +125,16 @@ class OptionalSkillSource(SkillSource):
         if upstream is not None:
             return self._fetch_from_upstream(upstream, rel_id)
         files: dict[str, str | bytes] = {}
+        executables: set[str] = set()
         for f in skill_dir.rglob("*"):
             if f.is_file() and not _skip_bundle_file(f.relative_to(skill_dir).as_posix()):
                 try:
                     files[str(f.relative_to(skill_dir))] = f.read_bytes()
+                    if f.stat().st_mode & 0o111:
+                        executables.add(str(f.relative_to(skill_dir)))
                 except OSError:
                     continue
-        return self._bundle(rel_id, files) if files else None
+        return self._bundle(rel_id, files, executables=frozenset(executables)) if files else None
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         skill_name = self._rel(identifier).rsplit("/", 1)[-1]
@@ -190,7 +194,8 @@ class OptionalSkillSource(SkillSource):
         if upstream is not None:
             return self._fetch_from_upstream(upstream, rel)
         logger.info("Optional skill '%s' fetched from live repo (not in local checkout)", rel)
-        return self._bundle(rel, files)
+        executables = frozenset(_tree_executables(tree[1], f"{self.OPTIONAL_SKILLS_PREFIX}/{rel}/") & files.keys())
+        return self._bundle(rel, files, executables=executables)
 
     def _list_remote_skill_dirs(self) -> dict[str, bool]:
         """``category/skill`` dirs under optional-skills/ on live main. One repo-tree call (cached
@@ -224,7 +229,11 @@ class OptionalSkillSource(SkillSource):
                 content = content.decode("utf-8")
             except UnicodeDecodeError:
                 return None
-        meta_block = _parse_frontmatter(content).get("metadata")
+        return self._upstream_pointer_from_frontmatter(_parse_frontmatter(content))
+
+    @staticmethod
+    def _upstream_pointer_from_frontmatter(fm: dict) -> Optional[dict[str, str]]:
+        meta_block = fm.get("metadata")
         hermes_meta = meta_block.get("hermes") if isinstance(meta_block, dict) else None
         upstream = hermes_meta.get("upstream") if isinstance(hermes_meta, dict) else None
         if not isinstance(upstream, dict):
@@ -252,6 +261,7 @@ class OptionalSkillSource(SkillSource):
             # "trusted", not "builtin", so a dangerous scan verdict still blocks.
             trust_level="trusted",
             metadata={**bundle.metadata, "upstream_repo": upstream["repo"], "upstream_path": upstream["path"]},
+            executables=bundle.executables,
         )
 
     def _local_skill_mds(self):
@@ -275,7 +285,8 @@ class OptionalSkillSource(SkillSource):
             fm = _parse_frontmatter(content)
             tags = _hermes_tags(fm)
             results.append(self._meta(parent.relative_to(self._optional_dir).as_posix(), fm.get("name", parent.name),
-                                      fm.get("description", "")[:200], tags if isinstance(tags, list) else []))
+                                      fm.get("description", "")[:200], tags if isinstance(tags, list) else [],
+                                      upstream=self._upstream_pointer_from_frontmatter(fm)))
         return results
 
 
@@ -375,6 +386,8 @@ class HermesIndexSource(SkillSource):
             bundle.name = slug
         bundle.source = entry.get("source", "hermes-index")
         bundle.identifier = identifier
+        if bundle.source == "official" and repo and repo != OptionalSkillSource.OFFICIAL_REPO:
+            bundle.metadata = {**bundle.metadata, "upstream_repo": repo, "upstream_path": path}
         return bundle
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
@@ -392,9 +405,13 @@ class HermesIndexSource(SkillSource):
 
     @staticmethod
     def _to_meta(entry: dict) -> SkillMeta:
+        source, identifier = entry.get("source", "hermes-index"), entry.get("identifier", "")
+        if source == "clawhub" and identifier and "/" not in identifier:
+            # Only the full identifier installs from ClawHub; the row's bare slug is a short name.
+            identifier = f"clawhub/{identifier}"
         return SkillMeta(
             name=entry.get("name", ""), description=entry.get("description", ""),
-            source=entry.get("source", "hermes-index"), identifier=entry.get("identifier", ""),
+            source=source, identifier=identifier,
             trust_level=entry.get("trust_level", "community"), repo=entry.get("repo"), path=entry.get("path"),
             tags=entry.get("tags", []), extra=entry.get("extra", {}),
         )

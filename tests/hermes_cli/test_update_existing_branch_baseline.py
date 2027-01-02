@@ -298,6 +298,38 @@ def test_a_refused_branch_switch_prints_the_refusal_not_a_missing_branch(checkou
     assert git(root, "rev-parse", "HEAD") == old
 
 
+def test_a_switch_git_refuses_prints_the_blocking_file_not_a_missing_branch(checkout, capsys):
+    """Git refused the checkout over an edit the autostash cannot see (skip-worktree): `main` exists, so
+    the output names the failed switch and the file, and no notice claims an update landed (#175554)."""
+    root, old, _tip = checkout
+    (root / "cli.py").write_text("value = 'hidden edit'\n", encoding="utf8")
+    git(root, "update-index", "--skip-worktree", "cli.py")
+    (root / "notes.txt").write_text("mine\n", encoding="utf8")
+    git(root, "add", "notes.txt")  # what the autostash does carry
+
+    with pytest.raises(SystemExit) as stopped:
+        prepare(root)
+
+    out = capsys.readouterr().out
+    assert stopped.value.code == 1
+    assert "Could not switch to 'main'" in out and "does not exist" not in out
+    assert "would be overwritten by checkout" in out and "\tcli.py" in out
+    assert "Local changes were restored" in out and "updated codebase" not in out
+    assert git(root, "rev-parse", "HEAD") == old
+    assert (root / "notes.txt").read_text(encoding="utf8") == "mine\n"
+
+
+def test_a_switch_to_an_absent_branch_still_says_it_is_missing(checkout, capsys):
+    root, _old, _tip = checkout
+    git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    git(root, "branch", "-qD", "main")
+
+    with pytest.raises(SystemExit):
+        prepare(root)
+
+    assert "Branch 'main' does not exist locally or on origin." in capsys.readouterr().out
+
+
 def test_a_torn_branch_switch_leaves_the_autostash_parked(checkout, monkeypatch, capsys):
     """A switch that stopped part-way keeps its marker for the next launch's restore; re-applying the
     autostash onto that half-written tree mixed the user's edits into git's partial writes (C8)."""

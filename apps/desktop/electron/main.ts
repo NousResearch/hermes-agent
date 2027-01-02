@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { retargetedGateways } from './applied-route-changes'
 import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
@@ -13893,9 +13894,8 @@ async function applyDesktopConnectionConfig(payload: any, sender: Electron.WebCo
       })
   })
 
-  if (selection && committed) {
-    await Promise.all(cloudSelectionChanges(committed).map(publishRegistrySave))
-  }
+  const changes = committed && (selection ? cloudSelectionChanges(committed) : key ? [] : retargetedGateways(committed))
+  await Promise.all((changes || []).map(publishRegistrySave))
   return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(sender))
 }
 

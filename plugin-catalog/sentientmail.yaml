@@ -1,0 +1,18 @@
+name: sentientmail
+title: SentientMail
+repo: https://github.com/daxym76/sentientmail-plugin
+sha: 36eb8a1e7daafddedc47aa01fdd9edc9d186f45f
+version: "1.0.0"
+description: "Run email marketing from Hermes with a SentientMail account: draft campaigns, build audiences, plan tests, follow up in the CRM and read results. Agent Plugins v1 package with a hosted MCP server and five skills; text and configuration only, no code. Disclosure — tool calls go to https://app.sentientmail.com/api/mcp with browser OAuth, and results, which can include contact details if you allow it, reach your model provider. With the matching permission its tools can send real email, publish pages and change contacts; your account's approval setting decides whether a person reviews a send first. The package does not set a server trust level, so Hermes uses its default, full. The tool set is served by the remote server and can change without a new pin."
+maintainer: daxym76
+tier: community
+category: tools
+requires_hermes: ">=1.1.1"
+docs_url: https://app.sentientmail.com/llms.txt
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

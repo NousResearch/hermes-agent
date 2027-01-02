@@ -224,7 +224,37 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
     protected = _collect_protected_skill_names(conv.messages, boundary)
 
-    expected = {name for idx, name in sites if idx >= threshold or any(name in t for t in tail_user_texts)}
+    def mentioned(name: str) -> bool:
+        # A mention is the whole skill name, not a substring of a longer
+        # word: "digital" does not mention "git", "pdfs" does not
+        # mention "pdf", "git-workflow" does not mention "git", and
+        # "gitár" does not mention "git" — but CJK/kana flanks are
+        # boundaries, so "请使用git继续" does mention "git".
+        def flank(ch: str) -> bool:
+            if ch in "_-":
+                return True
+            if not ch.isalnum():
+                return False
+            return not (
+                "\u3040" <= ch <= "\u30ff"
+                or "\u3400" <= ch <= "\u4dbf"
+                or "\u4e00" <= ch <= "\u9fff"
+                or "\uf900" <= ch <= "\ufaff"
+                or "\U00020000" <= ch <= "\U0002fa1f"
+            )
+
+        for t in tail_user_texts:
+            start = t.find(name)
+            while start != -1:
+                end = start + len(name)
+                if (start == 0 or not flank(t[start - 1])) and (
+                    end == len(t) or not flank(t[end])
+                ):
+                    return True
+                start = t.find(name, start + 1)
+        return False
+
+    expected = {name for idx, name in sites if idx >= threshold or mentioned(name)}
     assert protected == expected
     # Anything loaded inside the recent window survives whatever the token boundary says.
     assert {name for idx, name in sites if idx >= total - _SKILL_PRUNE_RECENT_WINDOW} <= protected
@@ -232,13 +262,34 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
 @given(name=_SKILL_NAMES, filler=st.integers(min_value=_SKILL_PRUNE_RECENT_WINDOW, max_value=30))
 def test_old_unmentioned_skill_is_not_protected_but_a_tail_mention_protects_it(name: str, filler: int) -> None:
-    chat = [Event("chat_user", text="go on"), Event("chat_assistant", text="done")] * filler
+    chat = [Event("chat_user", text="…"), Event("chat_assistant", text="…")] * filler
     old = build([Event("load", name), *chat])
     boundary = len(old.messages) - 2
     assert _collect_protected_skill_names(old.messages, boundary) == set()
 
     mentioned = build([Event("load", name), *chat, Event("chat_user", text=f"use {name.upper()} again")])
     assert _collect_protected_skill_names(mentioned.messages, len(mentioned.messages) - 1) == {name.lower()}
+
+
+def test_tail_mention_must_be_the_whole_skill_name() -> None:
+    chat = [Event("chat_user", text="continue"), Event("chat_assistant", text="done")] * 10
+    cases = [
+        ("git", "digital notes", False),
+        ("git", "use GIT again", True),
+        ("pdf", "export pdfs", False),
+        ("pdf", "PDF, please", True),
+        ("git", "use git-workflow again", False),
+        ("git-workflow", "use git-workflow again", True),
+        ("my_skill", "run my_skill2 please", False),
+        ("git", "/git please", True),
+        ("git", "gitár notes", False),
+        ("git", "请使用git继续", True),
+        ("git", "gitを使って", True),
+    ]
+    for name, text, keep in cases:
+        rows = build([Event("load", name), *chat, Event("chat_user", text=text)]).messages
+        protected = _collect_protected_skill_names(rows, len(rows) - 1)
+        assert (name in protected) == keep, (name, text, protected)
 
 
 def test_protected_skills_of_empty_transcript_is_empty() -> None:

@@ -634,10 +634,21 @@ export class LocalAgent {
     await this.host.start()
   }
 
-  /** The user picked a primary in Light. Only picking this agent makes a local primary Light's own. */
+  /** The user picked a primary in Light. A local primary is Light's own only while that was the last pick. */
   primaryChosen(id: string): void {
-    if (this.record?.fallback) {
-      this.save({ ...this.record, fallback: id === LOCAL_CONNECTION_ID ? '' : id })
+    const { record } = this
+
+    if (!record) {
+      return
+    }
+
+    if (id === LOCAL_CONNECTION_ID) {
+      if (record.fallback) {
+        this.save({ ...record, fallback: '' })
+      }
+    } else {
+      // Preferences in force while the agent was primary stay in force.
+      this.save({ ...record, fallback: id, chosen: record.fallback ? record.chosen : ['default', 'lastUsed'] })
     }
   }
 

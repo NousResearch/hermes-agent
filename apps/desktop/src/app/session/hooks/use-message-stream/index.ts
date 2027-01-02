@@ -917,22 +917,22 @@ export function useMessageStream({
             : mergeFinalAssistantText(parts, visibleText, occurredAt)
         }
 
+        // Like a steer, leave the owning row pending only for its outstanding
+        // calls. A duplicate after settlement must never re-arm history.
+        const sealResponse = (message: ChatMessage) => ({
+          ...message,
+          parts: completeOpenTimelineParts(replaceTextPart(message.parts), occurredAt, 'response'),
+          completedAt: occurredAt,
+          pending: Boolean(message.pending) && hasUnresolvedToolCall(message),
+          interim: true
+        })
+
         let nextMessages = state.messages
 
         if (streamId && nextMessages.some(m => m.id === streamId)) {
           // Seal the streaming bubble in place, marked interim so it renders
           // without an action footer (see ChatMessage.interim).
-          nextMessages = nextMessages.map(m =>
-            m.id === streamId
-              ? {
-                  ...m,
-                  parts: completeOpenTimelineParts(replaceTextPart(m.parts), occurredAt),
-                  completedAt: occurredAt,
-                  pending: false,
-                  interim: true
-                }
-              : m
-          )
+          nextMessages = nextMessages.map(m => (m.id === streamId ? sealResponse(m) : m))
         } else {
           // No streaming bubble. Usually a duplicate delivery of the interim
           // that just sealed the stream (two sockets, one backend — #120005
@@ -958,17 +958,7 @@ export function useMessageStream({
           )
 
           if (prevSameText) {
-            nextMessages = nextMessages.map(m =>
-              m.id === prevSameText.id
-                ? {
-                    ...m,
-                    parts: completeOpenTimelineParts(replaceTextPart(m.parts), occurredAt),
-                    completedAt: occurredAt,
-                    pending: false,
-                    interim: true
-                  }
-                : m
-            )
+            nextMessages = nextMessages.map(m => (m.id === prevSameText.id ? sealResponse(m) : m))
           } else {
             // No streaming bubble — create a standalone interim message
             nextMessages = [

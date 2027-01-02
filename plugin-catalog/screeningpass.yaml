@@ -1,0 +1,30 @@
+name: screeningpass
+title: Screeningpass
+repo: https://github.com/Screeningpass/screeningpass-mcp
+sha: 0f32750ee5d6b8f8b7b547c4fccfdc3fb0bb4fb4
+version: "6.0.0"
+description: |
+  Search internships, apprenticeships and jobs read on employers' own career sites, in the United States and Europe. Runs on Screeningpass's hosted MCP server.
+
+  - Offers with filters for role, place, contract and start month, and the link to apply
+  - Startups that recently raised money and are hiring
+  - With a free account, the recruiter contact behind an offer
+  - Bundles the screeningpass skill; Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only
+
+  Disclosures
+  - Hosted-only connector with no local code: every tool call, with its arguments, goes to www.screeningpass.ai (Streamable HTTP).
+  - Search needs no account. find_job_contacts and get_contact_search need an OAuth sign-in to Screeningpass.
+  - find_job_contacts uses one contact search of the account's plan per offer. No tool writes or sends an email.
+  - The tool set is served by the remote server at runtime and is not covered by the pinned sha.
+maintainer: FritschLucas
+tier: community
+category: tools
+docs_url: https://www.screeningpass.ai/documentation/#agents
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,26 +1,26 @@
 name: my-inbox
 title: My Inbox
 repo: https://github.com/feliche93/hermes-my-inbox
-sha: 0ddada0ade9ce770971aa9439a9754d08d04d7b2
-description: "Scheduled-job results of all your agents on one page, one row per job with its latest result.\n\n- Older results of a job fold out under its row; opening a result marks the older ones read\n- Archive a job's results: this archives the chats in Hermes, and chats archived in Hermes move to the Archived tab\n- Snooze a job (3 hours, tomorrow, 3 days, next Monday); archive and snooze have Undo\n- Select several jobs and archive, snooze or mark them read at once\n- Optional auto-archive, off by default: 3, 7, 14 or 30 days after you read a result\n- Search, filter by agent, and an unread count in the sidebar and status bar\n\nDisclosure — reads the scheduled-job Inbox of every agent on the connected machine through the Desktop SDK, once a minute and shortly after any chat changes, while connected. It also reads each agent's chat list to see which results are archived. Writes to Hermes: a result's read state, and the archived state of its chat when you archive or restore it or turn on auto-archive. Snooze times and settings stay in plugin storage. It never deletes a conversation. No third-party network, credentials, shell, background process or telemetry."
+sha: 815c9709b0ffd7a4f7d92548b578f2396adce508
+description: "Scheduled-job results of all your agents on one page, one row per job with its latest result.\n\n- Older results of a job fold out under its row; opening a result marks the older ones read\n- Archive a job's results: this archives the chats in Hermes, and chats archived in Hermes move to the Archived tab\n- Snooze a job (3 hours, tomorrow, 3 days, next Monday); archive and snooze have Undo\n- Select several jobs and archive, snooze or mark them read at once\n- Optional auto-archive, off by default: 3, 7, 14 or 30 days after you read a result\n- Search, sort by newest, oldest or agent, and an unread count in the sidebar and status bar\n- Switch agents on and off by their logo; each shows its unread jobs and can be dragged into your order\n\nDisclosure — reads the scheduled-job Inbox of every agent on the connected machine through the Desktop SDK, once a minute and shortly after any chat changes, while connected. It also reads each agent's chat list to see which results are archived. Writes to Hermes: a result's read state, and the archived state of its chat when you archive or restore it or turn on auto-archive. Snooze times and settings, including your agent selection, order and sorting, stay in plugin storage. It never deletes a conversation. No third-party network, credentials, shell, background process or telemetry."
 maintainer: feliche93
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
-version: "1.1.0"
+version: "1.2.0"
 docs_url: https://github.com/feliche93/hermes-my-inbox#readme
-image: https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/banner.png
+image: https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/banner.png
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/01-inbox.png
-  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/02-older.png
-  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/03-snooze.png
-  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/04-select.png
-  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/0ddada0ade9ce770971aa9439a9754d08d04d7b2/assets/05-archived.png
+  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/01-inbox.png
+  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/02-older.png
+  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/03-snooze.png
+  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/04-select.png
+  - https://raw.githubusercontent.com/feliche93/hermes-my-inbox/815c9709b0ffd7a4f7d92548b578f2396adce508/assets/05-archived.png
 known_issues:
   - Requires Hermes Desktop; enable the plugin after installation.
-  - Snooze times and the auto-archive setting stay on the computer they were set on.
+  - Snooze times, the auto-archive setting, and agent selection, order and sorting stay on the computer they were set on.
   - The built-in Inbox still lists archived results.
   - Snoozed jobs come back while Hermes Desktop is open, or the next time it opens.
   - Screenshots show the plugin's own code with sample data.

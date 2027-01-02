@@ -154,7 +154,28 @@ def check_<platform>_requirements() -> bool:
   `self._event_session_key(event)` / `self._source_session_key(source)`, never the free
   `build_session_key()` — the seam keys in the owning profile's namespace under a multiplexed
   gateway; the advisory lint (`scripts/check_profile_scope_patterns.py`, pattern P32) flags both
-- Call `self.handle_message(event)` to dispatch inbound messages to the gateway
+- Dispatch inbound messages with `await self.handle_message(event)`. Its return value
+  remains `None`. After a normal return, read `event.gateway_status` on the same event.
+  `ACK` means the gateway took ownership: the input was admitted to the session FIFO, a
+  command was handled (busy inline, or the idle handler consumed it) or a follow-up was
+  queued behind the turn. `DROP` is a terminal refusal before admission (including a busy
+  burst `/stop` discarded, for every waiter of that burst): record
+  `event.gateway_drop_reason` and retire the input without reporting delivery. `RETRY`
+  retains the input — the authority refused it (e.g. `queue_full`) and nothing ran, so
+  offering the same message again is safe. This is a process-local signal, not a turn
+  outcome.
+  A transport that retires an input on `ACK` (webhook/polling) sets
+  `wait_for_gateway_admission = True`: its idle input (any syntax — a slash command such as
+  `/queue <payload>` or a skill becomes a FIFO turn, and text a plugin rewrote into a
+  command is handled as an effect) and busy input (a busy commit behind a pending media
+  capture included) then settles on what actually owns the input, not on its raw syntax
+  and not on the moment a background task exists. A busy slash command a plugin rewrites into
+  plain text is a FIFO follow-up: it `ACK`s at its row's commit, and that turn's reply is
+  delivered by the drain once it runs. The receipt follows the resolved path: a
+  FIFO row settles on the authority's verdict; a command handled as an effect `ACK`s once
+  it has run and before its reply is sent — never on bare task completion, which a refusal
+  also reaches, and never over an explicit `DROP`. Serial burst readers return before a
+  buffered burst commits and must not interpret that early return as a final disposition.
 - Hold inbound in your own buffer before `handle_message` (an album, a photo burst)? Define
   `holds_unadmitted_input()` returning True while anything is buffered: a gateway restarting
   itself when idle (the container's dependency-generation restart) waits on it, so an update the

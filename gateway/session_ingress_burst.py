@@ -100,6 +100,10 @@ async def dispatch_busy_burst(adapter, event, session_key):
     if kind is None:
         if previous is not None:
             await asyncio.wait({previous})
+        # A polling transport needs a settled disposition before retiring its
+        # input. A place behind a media capture is not yet a committed row.
+        if getattr(adapter, "wait_for_gateway_admission", False) is True:
+            return await dispatch_shared_busy(adapter, event, session_key, durable=True)
         return await dispatch_shared_busy(adapter, event, session_key)
     now = time.monotonic()
     burst = bursts[session_key] = _Burst(event, asyncio.get_running_loop().create_future(), now, now)
@@ -111,7 +115,10 @@ async def _accepted(adapter, burst, event):
     if _serial(adapter):
         return  # waiting out the hold window here would keep the burst's next input unread
     await asyncio.shield(burst.done)  # raises the merged admission's own refusal
-    event._gateway_accepted = burst.head._gateway_accepted
+    if burst.head._gateway_accepted:
+        event._gateway_accept()
+    elif reason := getattr(burst.head, "_gateway_drop_reason", None):
+        event._gateway_drop(reason)
 
 
 def _track(adapter, task):
@@ -244,9 +251,11 @@ def fence_held_burst(adapter, session_key, epoch):
 
 
 def discard_busy_burst(adapter, session_key):
-    """``/stop`` / ``/new`` drop a held burst as main dropped its debounce buffer; nothing was ACKed."""
+    """``/stop`` / ``/new`` drop a held burst as main dropped its debounce buffer; nothing was ACKed,
+    and nothing of it stays retryable: the discarded input is terminal for every waiter."""
     burst = adapter.__dict__.get('_shared_bursts', {}).pop(session_key, None)
     if burst is not None:
         burst.timer.cancel()
+        burst.head._gateway_drop("stopped")  # before the wake: head and absorbed followers share it
         settle_busy_arrival(burst.head, discarded=True)
         burst.done.done() or burst.done.set_result(None)

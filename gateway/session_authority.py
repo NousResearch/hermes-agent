@@ -986,7 +986,7 @@ class SessionAuthority:
 
     def _admitted(self, ref, event, row):
         if event is not None:
-            event._gateway_accepted = True
+            event._gateway_accept()
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
                 committed()  # a queued slash command's ack follows its commit (``_queue_command_turn``)
             mark_producer_admission(self, event, row)

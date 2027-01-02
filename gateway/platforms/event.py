@@ -220,6 +220,12 @@ class MessageEvent:
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    _gateway_drop_reason: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    _gateway_retry: bool = field(default=False, init=False, repr=False, compare=False)
+    # The task that ran an inline (active-session bypass) handler for this input: only its own
+    # admit_message settles a command rewritten into a FIFO turn at commit; tasks it spawns
+    # (a shared-busy observer, a drain) admit normally.
+    _inline_dispatch_task: Optional[object] = field(default=None, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
@@ -273,6 +279,64 @@ class MessageEvent:
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    def _gateway_root_event(self) -> "MessageEvent":
+        """The event the transport holds. A plugin ``pre_gateway_dispatch`` rewrite is a
+        ``dataclasses.replace`` copy whose ``_rewritten_from`` names the event the adapter kept."""
+        event = self
+        while (previous := getattr(event, "_rewritten_from", None)) is not None:
+            event = previous
+        return event
+
+    def _gateway_record(self, attr: str, value) -> None:
+        """Record the disposition on this event and on the transport's event, so a poller reading
+        the event it handed to ``handle_message`` sees a verdict recorded on a rewrite."""
+        setattr(self, attr, value)
+        root = self._gateway_root_event()
+        if root is not self:
+            setattr(root, attr, value)
+
+    def _gateway_drop(self, reason: str):
+        """Record a terminal pre-admission refusal; callers return its implicit None."""
+        self._gateway_record("_gateway_drop_reason", reason)
+
+    def _gateway_accept(self, result=None):
+        """Record accepted admission and return the caller's early-exit result."""
+        self._gateway_record("_gateway_accepted", True)
+        return result
+
+    def _gateway_refuse(self, reason: str) -> bool:
+        """Record a terminal refusal and return True for a handled-drop exit."""
+        self._gateway_drop(reason)
+        return True
+
+    def _gateway_accept_or_drop(self, accepted: bool, drop_reason: str) -> None:
+        if accepted:
+            self._gateway_record("_gateway_accepted", True)
+        else:
+            self._gateway_record("_gateway_drop_reason", drop_reason)
+
+    def _gateway_retry_later(self) -> None:
+        """Record a transient refusal (nothing ran): the receipt stays RETRY on self and the
+        transport's event, even where a handled reply would otherwise accept it."""
+        self._gateway_record("_gateway_retry", True)
+
+    @property
+    def gateway_status(self) -> str:
+        """Transport disposition after handle_message returns. ACK transfers ownership
+        (including a scheduled task), DROP ends delivery, RETRY retains the input.
+        This is not a turn outcome. A later policy check cannot revoke admission.
+        """
+        if self._gateway_retry and not self._gateway_drop_reason:
+            return "RETRY"
+        if self._gateway_accepted:
+            return "ACK"
+        return "DROP" if self._gateway_drop_reason else "RETRY"
+
+    @property
+    def gateway_drop_reason(self) -> Optional[str]:
+        """Stable policy reason only for a terminal refusal before admission."""
+        return None if self._gateway_accepted else self._gateway_drop_reason
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

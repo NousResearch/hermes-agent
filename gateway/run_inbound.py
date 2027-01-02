@@ -44,6 +44,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session_ingress import ack_idle_effect, busy_lane_reply, fenced_drop, mute_receipt
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -189,7 +190,7 @@ class GatewayInboundMixin(
             with suppress(Exception):
                 _intake = self._intake_adapter_for(source)
             drop_rejected_route(_intake, source)  # a parked target is also refused to the sender
-            return None
+            return event._gateway_drop("profile_rejected")
 
         is_internal = bool(getattr(event, "internal", False))  # e.g. background-process notifications
 
@@ -208,7 +209,7 @@ class GatewayInboundMixin(
             and _is_slack_ignored_channel(_config, _chat_id, _slack_adapter)
         ):
             logger.info("Dropping Slack message from configured ignored channel %s", _chat_id)
-            return None
+            return event._gateway_drop("ignored_channel")
 
         # An admission the authority is executing is already ordered by its durable FIFO; parking it
         # here would settle the row with no turn and replay the input outside it (GW-2).
@@ -220,7 +221,7 @@ class GatewayInboundMixin(
             and not executing_admission.get()
         ):
             self._queue_startup_restore_event(event)
-            return None
+            return event._gateway_accept()
 
         if is_internal:
             return event, source, True
@@ -232,7 +233,7 @@ class GatewayInboundMixin(
         self._scale_to_zero_note_real_inbound()
         dispatched = await self._hm_pre_gateway_dispatch_hook(event, source)
         if dispatched is None:
-            return None
+            return event._gateway_drop("plugin_skip")
         event = dispatched
         source = event.source
 
@@ -244,7 +245,7 @@ class GatewayInboundMixin(
                     # No user identity (Telegram service messages, channel forwards, anonymous admin
                     # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
                     logger.debug("Ignoring message with no user_id from %s", source.platform.value)
-                    return None
+                    return event._gateway_drop("unauthorized")
                 # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
                 # answering one mid-cooldown is outbound traffic.
                 pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
@@ -259,11 +260,11 @@ class GatewayInboundMixin(
                     await self._hm_report_ignored_dm(source)
                 else:
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                return None
+                return event._gateway_drop("unauthorized")
             # The busy path charged this event on arrival; a drained follow-up must not pay twice.
             if not getattr(event, "_bot_loop_admitted", False) and not (
                     self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
-                return None
+                return event._gateway_drop("bot_policy")
             return event, source, False
 
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
@@ -850,9 +851,7 @@ class GatewayInboundMixin(
             # an internal synthetic event never interrupts or steers the running turn.
             self._queue_or_replace_pending_event(_quick_key, event)
             return None
-        _handled, _result = await self._hm_busy_slash_or_photo(event, source, _quick_key)
-        if not _handled:
-            _handled, _result = await self._busy_skill_turn(event, source, _quick_key)
+        _handled, _result = await busy_lane_reply(self, event, source, _quick_key)
         if _handled:
             return _result
 
@@ -1230,12 +1229,11 @@ class GatewayInboundMixin(
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
-            return True, _reply
+            return event._gateway_accept((True, _reply))
         if not self._mute_drops(event):
             return False, None
-        if self._is_session_running(_quick_key):
-            await self._route_plaintext_approval_while_busy(event, _quick_key)
-        return True, None
+        accepted = self._is_session_running(_quick_key) and await self._route_plaintext_approval_while_busy(event, _quick_key)
+        return mute_receipt(event, accepted)
 
     async def _hm_dispatch_idle_commands(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
@@ -1258,8 +1256,8 @@ class GatewayInboundMixin(
                 self._hm_skill_slash_rewrite, event, source, _quick_key, command)
             _handled = _result is not None
         if not _handled and command:  # rewritten into a turn: the authority's FIFO, like text
-            _handled, _result = await self._admit_command_turn(event, source, _quick_key, stop_epoch)
-        return _handled, _result
+            return await self._admit_command_turn(event, source, _quick_key, stop_epoch)
+        return _handled, ack_idle_effect(event, _result) if _handled else _result
 
     def _hm_rescue_orphaned_fifo(
         self, event: MessageEvent, source: SessionSource, is_internal: bool, _quick_key: str
@@ -1337,12 +1335,12 @@ class GatewayInboundMixin(
         # A turn a slash command produced (``/queue yes``) is never live typing.
         if busy and (await self._route_plaintext_approval_while_busy(event, _quick_key)
                      or await self._hm_busy_preempt(event, source, _quick_key)):
-            return True, None
+            return event._gateway_accept((True, None))
         _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
         if _consumed:
-            return True, _consumer_reply
+            return event._gateway_accept((True, _consumer_reply))
         if getattr(event, "_fifo_only", False) and event._stop_epoch != self._route_stop_epoch(_quick_key):
-            return True, None  # a /stop or /new came after its command, as it clears the slot
+            return fenced_drop(event)  # a /stop or /new came after its command, as it clears the slot
         # A failed admit stays the authority's answer (refusal notice or turn error), never a
         # pending legacy turn: that would run unadmitted, outside the FIFO's order.
         if busy and getattr(event, "_gateway_pending_stt_clips", None):
@@ -1351,7 +1349,7 @@ class GatewayInboundMixin(
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
         burst_epoch = getattr(event, "_burst_stop_epoch", None)
         if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return True, None  # held at /new, flushed during confirmation, fenced before admission
+            return fenced_drop(event)  # fenced by an accepted /stop or /new; held at /new, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
         if notice is None:
@@ -1433,6 +1431,7 @@ class GatewayInboundMixin(
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
             mark_public_followup(event, self._delivery_adapter_for(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return public_failure_notice(event) or _limit_message
+        ack_idle_effect(event)  # in-process turn (no FIFO row): the new-turn gates passed, owned from here
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
 

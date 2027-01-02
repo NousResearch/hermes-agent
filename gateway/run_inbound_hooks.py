@@ -328,6 +328,7 @@ class GatewayInboundHooksMixin:
         """Drain gate, user-defined quick commands (exec/alias) and plugin slash commands →
         ``(handled, result, command)``; an alias quick command rewrites ``command``."""
         if self._draining and getattr(event, "_admitted_before_drain", False) is not True:
+            event._gateway_retry_later()  # transient refusal: RETRY like queue_full, not an effect ACK
             await give_back_claim(event)
             return True, t("gateway.busy.drain_rejected_new_work", action=self._status_action_gerund()), command
 

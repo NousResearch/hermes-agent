@@ -55,6 +55,9 @@ async def dispatch_active_session_command(adapter, event, session_key: str, cmd:
         await adapter._dispatch_inline_reply(event, log_cmd=cmd)
         if adapter._authorization_check is None or getattr(event, "_interrupt_accepted", False) is True:
             adapter._discard_text_debounce(session_key)  # adapter-held media too (Telegram, #81370)
+            pending = adapter.__dict__.get("_idle_admission_events", {}).get(session_key)
+            if pending is not None and getattr(pending, "_gateway_accepted", False) is False and getattr(pending, "_gateway_drop_reason", None) is None:
+                pending._gateway_drop("stale_generation")  # this accepted /stop cancels its pending admission
             await adapter.cancel_session_processing(session_key, release_guard=False, discard_pending=False)
             cancelled = True
     finally:

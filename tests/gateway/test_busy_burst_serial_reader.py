@@ -150,7 +150,10 @@ async def test_held_burst_survives_a_refused_stop_in_a_shared_group(monkeypatch,
                               GatewayConfig(group_sessions_per_user=False), busy_text_mode='queue')
     await adapter.handle_message(MessageEvent(text='B', source=member('+155****0001'), message_id='B'))
     assert owner.key in adapter._shared_bursts
-    await adapter.handle_message(MessageEvent(text='/stop', source=member(sender), message_id='S'))
+    stop = MessageEvent(text='/stop', source=member(sender), message_id='S')
+    await adapter.handle_message(stop)
+    expected = ('ACK', None) if sender == '+155****0001' else ('DROP', 'unauthorized')
+    assert (stop.gateway_status, stop.gateway_drop_reason) == expected
     assert await owner.settle(1 + len(runs)) == runs
 
 

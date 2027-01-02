@@ -52,7 +52,9 @@ _ENDED_SETUP_WRITE_WAIT_S = 5.0
 
 
 def _acp_launch(runner, source) -> bool:
-    """An editor session: ACP shows no reasoning event yet, so its reply keeps the projected block."""
+    """An editor session: its reply text keeps the projected reasoning block (pinned by
+    ``test_only_acp_keeps_the_reasoning_block_in_its_reply_text``), while the editor reads the
+    live reasoning separately as thought chunks."""
     from gateway.session_setting_commands import local_policy
     from persistence.core.errors import AuthorityRefusal
     try:
@@ -274,7 +276,8 @@ class GatewayTurnPersistenceMixin:
         """The rendered reasoning block for this turn's reply, or "" when none is shown."""
         _show_reasoning_effective = self._show_reasoning_for_source(source)
         last_reasoning = agent_result.get("last_reasoning")
-        if not (_show_reasoning_effective and response and not _intentional_silence and last_reasoning):
+        if not (_show_reasoning_effective and response and not _intentional_silence
+                and last_reasoning and last_reasoning.strip()):
             return ""
         from gateway.stream_consumer_fences import escape_code_fences_for_display
         # Collapse long reasoning to keep messages readable

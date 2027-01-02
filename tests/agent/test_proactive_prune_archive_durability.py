@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def home(tmp_path, monkeypatch):
 
 def test_an_uncertain_commit_keeps_the_archives(home):
     """A worker may commit and then lose the reply: the files its stubs point at must survive."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.conversation.messages import ConversationRequest
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
@@ -34,7 +34,7 @@ def test_an_uncertain_commit_keeps_the_archives(home):
         live = [{"role": "system", "content": "sys"}] + conversation(db, "s1", ConversationRequest(include_row_ids=True))
         for m in live[1:]:
             m[_DB_PERSISTED_MARKER] = True
-        with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
             c = ContextCompressor(model="m", quiet_mode=True, protect_first_n=1, protect_last_n=2)
         c.bind_session_state(db, "s1", persistence=db)
         with patch.object(c, "_rewrite_pruned_rows_in_place", side_effect=RuntimeError("reply lost")):
@@ -46,13 +46,13 @@ def test_an_uncertain_commit_keeps_the_archives(home):
 
 
 def test_archive_pages_fit_a_small_read_budget(home):
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     from tools.results import write_pruned_original
 
     body = "".join(f"<{i:06d}>" for i in range(5_000))
     _host, stub = write_pruned_original(body, "s1", "terminal", "call_1")
     seen, offset = [], 1
-    with patch("tools.file_tools._get_max_read_chars", return_value=1_000):
+    with patch("tools.builtin.files.tool._get_max_read_chars", return_value=1_000):
         for _ in range(500):
             page = json.loads(read_file_tool(os.path.expanduser(stub), offset=offset, limit=1))
             seen += [line.split("|", 1)[1] for line in page["content"].split("\n") if line]

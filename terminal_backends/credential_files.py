@@ -16,8 +16,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
-from hermes_constants import get_hermes_dir, get_hermes_home
+from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
+from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
@@ -117,6 +119,22 @@ def _read_guard_allows_mount(rel: str, resolved: Path, hermes_home: Path, refusa
     return True
 
 
+def _is_agent_state(rel_parts: tuple[str, ...]) -> bool:
+    """True when the HERMES_HOME-relative *rel_parts* name Hermes' own agent state
+    (``SKILL_UNMOUNTABLE_SUBPATHS``, also under ``profiles/<name>/``), matched case-insensitively;
+    the SQLite sidecars ``state.db-wal``/``-shm``/``-journal`` count as the store, while a credential
+    that merely shares a prefix (``cron-token.json``) does not. A spelling that climbs out of the home
+    (``../.hermes/config.yaml``) cannot be judged by name, so it counts as state."""
+    rel = [part.lower() for part in rel_parts]
+    if rel[:1] == [os.pardir]:
+        return True
+    if len(rel) >= 3 and rel[0] == "profiles":
+        rel = rel[2:]
+    rel_path = "/".join(rel)
+    return rel_path.startswith("state.db-") or any(
+        rel_path == p or rel_path.startswith(p + "/") for p in (s.lower() for s in SKILL_UNMOUNTABLE_SUBPATHS))
+
+
 def register_credential_file(relative_path: str, container_base: str = "/root/.hermes") -> bool:
     """Register a HERMES_HOME-relative credential file for mounting; True if it exists and was registered.
 
@@ -135,6 +153,12 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
         logger.debug("credential_files: skipping %s (not found)", resolved)
         return False
     if not _read_guard_allows_mount(relative_path, resolved, get_hermes_home(), _SKILL_REFUSALS):
+        return False
+    # Both spellings: the declared one (a protected name that is a symlink elsewhere is still
+    # protected) and the resolved file the upload reads.
+    if (_is_agent_state(Path(os.path.normpath(relative_path)).parts)
+            or _is_agent_state(resolved.relative_to(get_hermes_home().resolve()).parts)):
+        logger.warning("credential_files: refused %r — Hermes agent state is not a skill credential file", relative_path)
         return False
 
     container_path = f"{container_base.rstrip('/')}/{relative_path}"
@@ -277,10 +301,12 @@ def _safe_skills_path(skills_dir: Path) -> str:
 
 
 def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
-    """Per-file entries for all skills files (for backends that upload individually)."""
-    return [_mount(item, f"{container_root}/{item.relative_to(host_dir).as_posix()}")
+    """Per-file entries for all skills files (for backends that upload individually); ``skill_path``
+    is the file's POSIX path inside its skill root."""
+    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel}
             for host_dir, container_root in _skill_dir_roots(container_base)
-            for _base, files in _walk_skill_tree(host_dir) for item in files]
+            for _base, files in _walk_skill_tree(host_dir) for item in files
+            for rel in (item.relative_to(host_dir).as_posix(),)]
 
 
 # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
@@ -318,11 +344,22 @@ _CACHE_DIRS: list[tuple[str, str]] = [
 ]
 
 
-def _cache_dir_roots(container_base: str, *, create_missing: bool) -> Iterator[tuple[Path, str]]:
-    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout."""
+def _cache_dir_roots(container_base: str, *, create_missing: bool, holding: Path | None = None) -> Iterator[tuple[Path, str]]:
+    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout.
+
+    *holding* skips the dirs whose name rules that host path out, before any of them is looked up on disk:
+    a caller translating one path needs one dir, not the whole table."""
     base = container_base.rstrip("/")
+    home = get_hermes_home()
+    if holding is not None:
+        try:
+            under_home = os.path.normcase(holding.relative_to(home)).replace("\\", "/") + "/"
+        except ValueError:
+            return  # every cache dir is spelled under the home
     for new_subpath, old_name in _CACHE_DIRS:
-        host_dir = get_hermes_dir(new_subpath, old_name)
+        if holding is not None and not under_home.startswith((f"{new_subpath}/", f"{old_name}/")):
+            continue
+        host_dir = get_hermes_dir(new_subpath, old_name, home=home)
         if not host_dir.is_dir():
             if not create_missing:
                 continue
@@ -347,6 +384,18 @@ def get_cache_directory_mounts(container_base: str = "/root/.hermes") -> list[di
     return [_mount(h, c) for h, c in _cache_dir_roots(container_base, create_missing=True)]
 
 
+def readonly_mount_targets(container_base: str = "/root/.hermes", *, include_caches: bool) -> list[str]:
+    """Container paths the credential-file, skills and (with *include_caches*) cache mounts bind, in
+    that order, read without their host-side work (no sanitized skills copy, no cache-dir creation):
+    what an approval card can disclose about a Docker sandbox without naming host paths."""
+    targets = [m["container_path"] for m in get_credential_file_mounts()]
+    targets += [cp for _, cp in _skill_dir_roots(container_base)]
+    if include_caches:  # the backend creates a missing cache dir, so every one is bound
+        base = container_base.rstrip("/")
+        targets += [f"{base}/{new_subpath}" for new_subpath, _ in _CACHE_DIRS]
+    return targets
+
+
 def _remap_cache_path(path: str, container_base: str, src: str, dst: str, join: Callable[[str, Path], str]) -> Optional[str]:
     """Translate *path* from the *src* side of a cache mount to its *dst* side; None if unmounted."""
     for mount in get_cache_directory_mounts(container_base=container_base):
@@ -364,9 +413,10 @@ def map_cache_path_to_container(host_path: str, container_base: str = "/root/.he
     def join(root: str, rel: Path) -> str:
         return posixpath.join(root, rel.as_posix())
 
-    mapped = _remap_cache_path(host_path, container_base, "host_path", "container_path", join)
-    if mapped is not None:
-        return mapped
+    path = Path(host_path)
+    for host_dir, container_root in _cache_dir_roots(container_base, create_missing=True, holding=path):
+        if path.is_relative_to(host_dir):
+            return join(container_root, path.relative_to(host_dir))
     try:
         real = Path(host_path).resolve()
         for mount in get_cache_directory_mounts(container_base=container_base):
@@ -398,8 +448,33 @@ def _terminal_backend() -> str:
     return (terminal_env("TERMINAL_ENV") or "local").strip().lower()
 
 
-def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.hermes") -> str:
-    """Translate a host cache path to where the active backend (TERMINAL_ENV) sees it.
+def _docker_cache_path(host_path: str, mapped: str | None, task_id: str | None) -> str | None:
+    """Use the launch snapshot when running, the automatic mount policy before first use."""
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool loads backend modules
+
+    if terminal_tool._docker_session_isolation_enabled():
+        return None
+    if mapped is None:
+        return host_path  # Preserve persistent handling of spills outside the automatic mounts.
+    task = task_id or bound_terminal_task()
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    mounts = getattr(env, "cache_mounts", None)
+    if mounts is None:
+        return mapped
+    path = Path(host_path).resolve()
+    for src, dst in mounts.items():
+        root = Path(src).resolve()
+        if path.is_relative_to(root):
+            return posixpath.join(dst, path.relative_to(root).as_posix())
+    return None
+
+
+def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.hermes", *,
+                                task_id: str | None = None, host_spill: bool = False) -> str | None:
+    """Translate a host cache path for the active backend, or None for an unmounted Docker cache.
 
     Mirrors ``_agent_cache_base_for_env`` in tools/image_generation_tool.py: docker/modal mount at
     ``/root/.hermes``; ssh/daytona/vercel_sandbox under ``~/.hermes``; plugin backends declare
@@ -412,6 +487,9 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
     actual remote home. Previously these backends synced the bytes but still rendered the dangling host path
     (#76577 gap).
     """
+    # In-process gateways can prepare attachments before the first terminal call.
+    from tools.terminal_tool import _ensure_terminal_env_bridged  # health: allow PLC0415 -- terminal_tool loads backend modules
+    _ensure_terminal_env_bridged()
     backend = _terminal_backend()
     if backend in _HOME_RELATIVE_BACKENDS:
         container_base = "~/.hermes"
@@ -426,6 +504,10 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
         container_base = str(plugin_base)
 
     mapped = map_cache_path_to_container(host_path, container_base=container_base)
+    # Desktop can stage a paste in the launch home before the turn routes to a named profile.
+    if backend == "docker" and (mapped is not None or host_spill or
+            Path(host_path).resolve().is_relative_to(get_default_hermes_root().resolve() / "composer-pastes")):
+        return _docker_cache_path(host_path, mapped, task_id)
     return mapped if mapped is not None else host_path
 
 

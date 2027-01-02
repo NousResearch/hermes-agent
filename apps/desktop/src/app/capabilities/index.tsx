@@ -7,8 +7,8 @@ import { Link, useNavigate } from 'react-router'
 
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
-import type { ProfileScope } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
+import { lazyView } from '@/lib/lazy-view'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -27,13 +27,14 @@ import { SETTINGS_ROUTE } from '../routes'
 import { SettingsOwnerContext, useSettingsOwner } from '../settings/profile-scope'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
+import { useMarketAgentCount, useMarketTarget } from './agents/use-market-receipts'
 import { type CapabilityCount, useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
 import { syncCatalogArcs } from './catalog/catalog-arc'
 import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
 import { ConnectorsTab } from './connectors/connectors-tab'
 import { type ConnectionsCopy, useConnectionsCopy } from './connectors/redesign/connections-copy'
-import { useCapabilitiesPageCopy } from './page-copy'
+import { capabilitiesPageDescription, useCapabilitiesPageCopy } from './page-copy'
 import { PluginsTab } from './plugins/plugins-tab'
 import {
   type CapabilityScope,
@@ -55,13 +56,14 @@ import { CapabilitySearch } from './ui/capability-search'
 const CAPABILITY_MODES = ['plugins', 'skills', 'connectors', 'toolsets'] as const
 
 // The redesign splits today's Capabilities page in two: Connections owns apps and messaging,
-// Capabilities owns plugins and skills. Both keep classic's tab ids, so old deep links resolve.
+// Hermes Market adds agent discovery alongside the existing Plugins and Skills deep links.
 const CONNECTIONS_MODES = ['connectors', 'messaging'] as const
 const CAPABILITIES_MODES = ['plugins', 'skills'] as const
+const MARKET_MODES = ['plugins', 'agents', 'skills'] as const
 /** Old Hub links named the Skills tab; a bare `?tab=` value is not in `values`, so map it here. */
 const CAPABILITY_TAB_ALIASES = { hub: 'skills' } as const
 
-type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof CONNECTIONS_MODES)[number]
+type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof CONNECTIONS_MODES)[number] | 'agents'
 type CapabilitySurface = 'all' | 'capabilities' | 'connections'
 interface CapabilitiesViewProps extends React.ComponentProps<'section'> {
   setStatusbarItemGroup?: SetStatusbarItemGroup
@@ -73,7 +75,7 @@ interface CapabilitiesViewProps extends React.ComponentProps<'section'> {
    *  so an embedding dialog never fights the page router. */
   embedded?: boolean
   /** Agent settings owns the navigation when a single capability is embedded. */
-  fixedMode?: CapabilityMode
+  fixedMode?: Exclude<CapabilityMode, 'agents'>
   /** The agent's own settings page: its Plugins list is what the agent has installed, with no
    *  library and no way to install. Dialogs that pin an agent do not ask for this. */
   installedPluginsOnly?: boolean
@@ -109,7 +111,7 @@ export function CapabilitiesView({
   const presentation = capabilitiesPresentation(redesign, embedded, Boolean(fixedProfile), installedPluginsOnly)
   const agentControls = !useStore($capabilitiesManagedPerAgent) || Boolean(fixedProfile)
   const surface = requestedSurface ?? 'all'
-  const modes = capabilityModes(redesign, Boolean(fixedProfile), surface)
+  const modes = capabilityModes(redesign, Boolean(fixedProfile), surface, embedded)
   const [selectedMode, setMode] = useSelectedMode(modes, embedded)
   const mode = fixedMode ?? selectedMode
   const connCopy = useConnectionsCopy()
@@ -201,6 +203,11 @@ export function CapabilitiesView({
   const redesignedInventory = presentation.inventoryFrame
 
   const tabContent = {
+    agents: () => (
+      <Suspense fallback={<PageLoader label={t.common.loading} />}>
+        <AgentsTab scope={scope} />
+      </Suspense>
+    ),
     // The gateway instance backs ONLY the live `reload.mcp` RPC, and it is the
     // ACTIVE gateway's socket — for a scope pinned to a different backend that
     // (config edits still apply on that backend's next session).
@@ -294,7 +301,7 @@ export function CapabilitiesView({
     connectorsDrilldown,
     connectorsFrame,
     connectorsLabel: redesignedInventory ? connCopy.page.appsTab : undefined,
-    description: pageDescription,
+    description: mode === 'agents' ? <AgentsDescription scope={scope} /> : pageDescription,
     fixedMode,
     modes,
     presentation,
@@ -303,12 +310,11 @@ export function CapabilitiesView({
     toolsets
   })
 
-  const { secondary: secondaryAction, trailing: searchTrailingAction } = capabilitiesHeaderActions(
-    presentation,
-    mode,
-    scope,
-    agentControls
-  )
+  const {
+    header: pageHeaderActions,
+    secondary: secondaryAction,
+    trailing: searchTrailingAction
+  } = capabilitiesHeaderActions(presentation, mode, scope, agentControls)
 
   const shellProps: React.ComponentProps<typeof PageSearchShell> & { 'data-capabilities-v2'?: true } = {
     ...props,
@@ -316,9 +322,10 @@ export function CapabilitiesView({
     'data-capabilities-v2': presentation.pageFrame || undefined,
     hideHeader: meta.hideHeader,
     onTabChange: id => setMode(id as CapabilityMode),
+    pageActions: pageHeaderActions,
     pageDescription: meta.pageDescription,
     pageTitle: meta.pageTitle,
-    // Every tab renders the shared CapabilitySearch beside its own results.
+    // Each tab supplies its own search and toolbar.
     searchHidden: true,
     searchTrailingAction,
     secondaryAction,
@@ -340,28 +347,52 @@ export function CapabilitiesView({
   }
 
   return presentation.pageFrame ? (
-    <CountedCapabilitiesShell {...shellProps} pluginsReachable={pluginsReachable} scope={scope.profile} />
+    <CountedCapabilitiesShell
+      {...shellProps}
+      pluginsReachable={pluginsReachable}
+      providerApps={redesignedInventory && !presentation.agentLayout}
+      scope={scope}
+    />
   ) : (
     <PageSearchShell {...shellProps} />
   )
 }
 
-interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof PageSearchShell> {
-  scope: ProfileScope
-  pluginsReachable: boolean
+function AgentsDescription({ scope }: { scope: CapabilityScope }) {
+  const { locale } = useI18n()
+  const { remoteName } = useMarketTarget(scope)
+  const [, , , agents, thisDevice] = capabilitiesPageDescription(locale)
+
+  return agents(remoteName ?? thisDevice)
 }
 
-/** The redesigned page also counts Plugins and Connectors on their tabs (919:9095); `null` reserves a
+interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof PageSearchShell> {
+  scope: CapabilityScope
+  pluginsReachable: boolean
+  /** The Connections page lists model provider apps (ChatGPT); its Apps count includes them. */
+  providerApps: boolean
+}
+
+/** The redesigned page also counts installed agents, plugins and connections; `null` reserves a
  *  count still loading. Their reads mount with this frame only, so classic and embedded views,
  *  which show no such counts, never fetch them. */
-function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
+function CountedCapabilitiesShell({
+  pluginsReachable,
+  providerApps,
+  scope,
+  tabs,
+  ...props
+}: CountedCapabilitiesShellProps) {
+  const hasAgentsTab = Boolean(tabs?.some(tab => tab.id === 'agents'))
   const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
   const hasMessagingTab = Boolean(tabs?.some(tab => tab.id === 'messaging'))
-  const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
-  const connectors = useConnectorsCount(scope, hasConnectorsTab)
-  const messaging = useMessagingCount(scope, hasMessagingTab)
+  const agents = useMarketAgentCount(scope, hasAgentsTab)
+  const plugins = usePluginsCount(scope.profile, pluginsReachable && hasPluginsTab)
+  const connectors = useConnectorsCount(scope.profile, hasConnectorsTab, providerApps)
+  const messaging = useMessagingCount(scope.profile, hasMessagingTab)
   const counts: Partial<Record<string, CapabilityCount>> = {
+    ...(hasAgentsTab && { agents }),
     ...(hasConnectorsTab && { connectors }),
     ...(hasMessagingTab && { messaging }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
@@ -519,7 +550,8 @@ function useReloadsOwnerChat(): boolean {
 const capabilityModes = (
   redesign: boolean,
   pinned: boolean,
-  surface: CapabilitySurface
+  surface: CapabilitySurface,
+  embedded: boolean
 ): readonly CapabilityMode[] => {
   if (pinned) {
     return CAPABILITY_MODES
@@ -533,7 +565,7 @@ const capabilityModes = (
     return CONNECTIONS_MODES
   }
 
-  return CAPABILITIES_MODES
+  return embedded ? CAPABILITIES_MODES : MARKET_MODES
 }
 
 /** The redesigned Connections destination: today's connector surface, with Messaging beside it. */
@@ -615,15 +647,16 @@ function capabilitiesShellMeta({
   }
 }
 
-/** Classic keeps the scope selector beside the search; the catalog tabs hand the scope to their own
- *  tools row (HADESK-336). Connections and Messaging keep it beside their one-row toolbar, so those
- *  pages never grow a second row. */
+/** Classic keeps the scope selector beside the search; Plugins and Skills hand the inventory's scope
+ *  to the page header (HADESK-624). Agents adds a new profile, not a capability of one. The
+ *  tools row below stays the tab's own. Connections and Messaging keep it beside their one-row
+ *  toolbar, so those pages never grow a second row. */
 function capabilitiesHeaderActions(
   presentation: CapabilitiesPresentation,
   mode: CapabilityMode,
   scope: CapabilityScope,
   agentControls: boolean
-): { secondary?: React.ReactNode; trailing?: React.ReactNode } {
+): { header?: React.ReactNode; secondary?: React.ReactNode; trailing?: React.ReactNode } {
   if (presentation.headerScope) {
     return { trailing: mode === 'plugins' ? undefined : <CapabilityScopeSelector scope={scope} /> }
   }
@@ -632,20 +665,24 @@ function capabilitiesHeaderActions(
     return {}
   }
 
-  const scopeEl = (
-    <div className="capability-header-scope" data-slot="capability-scope">
-      <CapabilityScopeSelector quiet scope={scope} />
-    </div>
-  )
+  const scopeEl =
+    scope.options.length > 1 ? (
+      <div className="capability-header-scope" data-slot="capability-scope">
+        <CapabilityScopeSelector align="start" quiet scope={scope} />
+      </div>
+    ) : undefined
 
-  // Passing `secondary` is what mounts the row below the tabs: only Plugins and Skills have tools
-  // of their own to put there. Every other tab keeps the header it had before HADESK-336.
-  if (mode === 'plugins' || mode === 'skills') {
-    return { secondary: scopeEl }
+  // `secondary: null` still mounts the tools row: the catalog portals its toolbar into it even when
+  // the page itself has no action left to place there.
+  if (mode === 'plugins' || mode === 'agents' || mode === 'skills') {
+    return { header: mode === 'agents' ? undefined : scopeEl, secondary: null }
   }
 
   return { trailing: scopeEl }
 }
+
+// Loading the gallery eagerly would pull chat creation back into the settings and Bot Mode imports.
+const AgentsTab = lazyView(async () => (await import('./agents/agents-tab')).AgentsTab)
 
 /** An agent editor scrolls as one page, so its capability list sizes to content. */
 function CapabilitiesBody({ agentLayout, children }: { agentLayout: boolean; children: React.ReactNode }) {
@@ -695,6 +732,7 @@ function capabilityTabs(
   connectorsLabel?: string
 ): PageShellTab[] {
   const tabs: Record<CapabilityMode, Omit<PageShellTab, 'id'>> = {
+    agents: { label: t.simplifiedAgents.agents },
     skills: { label: t.skills.tabSkills, meta: skills?.length ?? null },
     plugins: { label: t.skills.tabPlugins },
     connectors: { label: connectorsLabel ?? t.connectorsPage.title },
@@ -729,7 +767,8 @@ function useCapabilityAgentSettings(scope: CapabilityScope, mode: CapabilityMode
   const ownerQuery = new URLSearchParams({
     agentProfile: ownerProfile,
     panel: 'capabilities',
-    tab: mode,
+    // Discovery has no per-agent settings tab. Open the capabilities group itself.
+    ...(mode !== 'agents' && { tab: mode }),
     connection: ownerConnection
   })
 

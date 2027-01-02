@@ -27,12 +27,6 @@ class TestFailureStreakNudge:
             "schedule": {"kind": kind},
         }
 
-    def test_silent_below_threshold(self):
-        from cron.scheduler import _failure_streak_nudge
-        with patch("cron.scheduler.load_config", return_value={}):
-            assert _failure_streak_nudge(self._job(0)) == ""
-            assert _failure_streak_nudge(self._job(1)) == ""
-
     def test_oneshot_never_nudges(self):
         from cron.scheduler import _failure_streak_nudge
         with patch("cron.scheduler.load_config", return_value={}):

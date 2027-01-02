@@ -1,10 +1,11 @@
 import { atom } from 'nanostores'
+import type { ReactNode } from 'react'
 
 import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 
 export interface ConfirmRequest {
   title: string
-  description?: string
+  description?: ReactNode
   confirmLabel?: string
   busyLabel?: string
   doneLabel?: string
@@ -12,6 +13,12 @@ export interface ConfirmRequest {
   onConfirm?: () => Promise<void>
   cancelLabel?: string
   destructive?: boolean
+  /** ConfirmDialog's safeDefault: opens on Cancel in the classic shell too. */
+  safeDefault?: boolean
+  /** A third, non-destructive way out beside Cancel (ConfirmDialog's
+   *  secondaryAction), so niche flows keep their escape hatch in the shared
+   *  dialog instead of mounting a sidebar-local copy that unmounts on resize. */
+  secondaryAction?: { label: string; onClick: () => void }
 }
 
 export interface PendingConfirm extends ConfirmRequest {
@@ -41,15 +48,15 @@ export function confirm(request: ConfirmRequest): Promise<boolean> {
 }
 
 // The window's ambient (connection, profile) request scope, as one comparable value.
-const ambientScope = () => `${getApiRequestConnection() ?? ''}\0${getApiRequestProfile() ?? ''}`
+export const ambientRequestScope = (): string => `${getApiRequestConnection() ?? ''}\0${getApiRequestProfile() ?? ''}`
 
 /** `confirm` for an action whose target rides the window's ambient (connection, profile) scope. A
  *  switch that finishes while the dialog is open moves that target, so the answer is then a no: a
  *  dialog naming one machine or profile never acts on another. */
 export async function confirmInScope(request: ConfirmRequest): Promise<boolean> {
-  const asked = ambientScope()
+  const asked = ambientRequestScope()
 
-  return (await confirm(request)) && ambientScope() === asked
+  return (await confirm(request)) && ambientRequestScope() === asked
 }
 
 /** Run the captured request, not a replacement that arrived during I/O. */

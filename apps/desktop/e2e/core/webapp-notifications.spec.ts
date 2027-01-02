@@ -21,7 +21,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -29,6 +29,7 @@ import {
   currentSessionId,
   DESKTOP_ROOT,
   freePort,
+  launchCoreChromium,
   recordWebSockets,
   sandboxProcesses,
   send,
@@ -128,7 +129,7 @@ test('a Webapp notification shows through its worker where the constructor throw
     // CI's xvfb session does not run: on a host whose session has none, getNotifications() listed nothing.
     const args = ['--disable-blink-features=NotificationConstructor', '--disable-features=NativeNotifications']
 
-    browser = await chromium.launch(
+    browser = await launchCoreChromium(
       process.env.HERMES_E2E_CHROMIUM
         ? { args, executablePath: process.env.HERMES_E2E_CHROMIUM }
         : { args, channel: 'chromium' }
@@ -311,18 +312,13 @@ test('a Webapp notification shows through its worker where the constructor throw
     await expect(page.locator('[data-approval-run]').filter({ visible: true })).toHaveCount(1, { timeout: 60_000 })
     expect(context.pages(), 'click after reload did not open an unauthenticated second window').toHaveLength(1)
 
-    // Settings' check, as a user runs it on the device. In the Portal shell the test button sits
-    // inside the Advanced disclosure on Notifications settings.
+    // Settings' check, as a user runs it on the device. The test button is on the page itself,
+    // outside the Advanced disclosure.
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=notifications'
     })
     const sendTest = page.getByRole('button', { name: 'Send test notification' })
-    const advanced = page.locator('summary', { hasText: 'Advanced' }).first()
-    await expect(sendTest.or(advanced)).toBeVisible({ timeout: 30_000 })
-
-    if (!(await sendTest.isVisible())) {
-      await advanced.click()
-    }
+    await expect(sendTest).toBeVisible({ timeout: 30_000 })
 
     await sendTest.click()
     await expect(page.getByText('Test sent.', { exact: false })).toBeVisible({ timeout: 30_000 })

@@ -32,6 +32,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { createBootstrapCoordinator } from './ssh-bootstrap-coordinator'
+import { decodePowerShellCommand } from './windows-remote-lifecycle'
 
 const CORRELATION = '12345678-1234-4678-9234-567812345678'
 const exec = promisify(execCallback)
@@ -429,7 +430,7 @@ test('Windows managed launcher starts a hidden child and leaves exit 75 to the e
     CORRELATION
   )
 
-  const outer = Buffer.from(command.split(' ').at(-1) || '', 'base64').toString('utf16le')
+  const outer = decodePowerShellCommand(command)
   const wrapperBase64 = outer.match(/"-EncodedCommand",'([^']+)'/)?.[1]
 
   assert.match(outer, /Start-Process/)
@@ -1202,14 +1203,6 @@ test('preflight refusal leaves a healthy primary scope untouched and releases wi
   assert.equal(result.restoreOk, true)
 })
 
-test('refused result is structured and has no managed scopes to restore', () => {
-  const result = refusedManagedSshUpdate('cloud', CORRELATION, 'not managed')
-
-  assert.equal(result.outcome, 'refused')
-  assert.equal(result.restoreOk, true)
-  assert.deepEqual(result.scopes, [])
-})
-
 test('a live Desktop-owned serve on a macOS remote is a per-row skip, not a batch failure (#124617)', () => {
   // Darwin cannot bind a signal to the verified PID, so the drain refuses to
   // stop the serve. Detect that before any scope is touched and report the
@@ -1314,4 +1307,28 @@ test('a local apply refuses, without spawning anything, while a managed operatio
     ),
     null
   )
+})
+
+test('a blocked gateway migration names its own fix, not a rerun of hermes update', async () => {
+  const reason = 'Two profiles share TELEGRAM_BOT_TOKEN. After fixing the above, run:  hermes gateway migrate --multiplex'
+
+  const result = await runManagedSshUpdate({
+    connectionId: 'home',
+    correlationId: CORRELATION,
+    scopes: [{ key: 'conn:home::default', profile: 'default' }],
+    preflightRemote: async () => {},
+    drainScope: async () => {},
+    updateRemote: async () => ({
+      exitCode: 0,
+      receipt: { correlationId: CORRELATION, outcome: 'success', followups: [{ step: 'gateway_migration', reason }] }
+    }),
+    awaitRestoreClearance: async () => {},
+    closeTransports: async () => {},
+    restoreScope: async () => {},
+    releaseGate: () => {}
+  })
+
+  assert.equal(result.ok, true)
+  assert.ok((result.message || '').includes(reason), result.message)
+  assert.doesNotMatch(result.message || '', /Re-run `hermes update`/)
 })

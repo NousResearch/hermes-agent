@@ -1,0 +1,148 @@
+/* Chinese, Japanese and Korean glyphs. Installed fonts only: nothing here is bundled or downloaded.
+   Two rules live in this file:
+
+   - Weight. Most of these families have a regular and a bold and little between, so the label weight
+     (600) lands on the bold. Each family below is a regular up to 599 and a bold from 600, and where
+     they are used the label weight is 599: a label is regular, emphasis (600 and up) stays bold.
+   - Region. Han characters share code points but not shapes (直, 骨), so the family follows the
+     language: the app's, or `lang="ja"` on a block with kana (lib/prose-language.ts). An app in any
+     other language uses none of this and draws Asian text in the system's own font: no web API names
+     that font, and `navigator.languages` does not predict it.
+
+   The unicode-range keeps Latin, digits and shared punctuation (“ ” … —) on the app's own faces.
+   A host with none of the named fonts falls through to the stack behind them. */
+@font-face {
+  font-family: 'Portal JP';
+  font-weight: 1 599;
+  src:
+    local('Hiragino Sans W3'), local('HiraginoSans-W3'),
+    local('Yu Gothic UI Regular'), local('YuGothicUI-Regular'),
+    local('Meiryo'),
+    local('Noto Sans CJK JP'), local('NotoSansCJKjp-Regular');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal JP';
+  font-weight: 600 1000;
+  src:
+    local('Hiragino Sans W6'), local('HiraginoSans-W6'),
+    local('Yu Gothic UI Bold'), local('YuGothicUI-Bold'),
+    local('Meiryo Bold'), local('Meiryo-Bold'),
+    local('Noto Sans CJK JP Bold'), local('NotoSansCJKjp-Bold');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal SC';
+  font-weight: 1 599;
+  src:
+    local('PingFang SC Regular'), local('PingFangSC-Regular'),
+    local('Microsoft YaHei'), local('MicrosoftYaHei'),
+    local('Noto Sans CJK SC'), local('NotoSansCJKsc-Regular');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal SC';
+  font-weight: 600 1000;
+  src:
+    local('PingFang SC Semibold'), local('PingFangSC-Semibold'),
+    local('Microsoft YaHei Bold'), local('MicrosoftYaHei-Bold'),
+    local('Noto Sans CJK SC Bold'), local('NotoSansCJKsc-Bold');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal TC';
+  font-weight: 1 599;
+  src:
+    local('PingFang TC Regular'), local('PingFangTC-Regular'),
+    local('Microsoft JhengHei'), local('MicrosoftJhengHeiRegular'),
+    local('Noto Sans CJK TC'), local('NotoSansCJKtc-Regular');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal TC';
+  font-weight: 600 1000;
+  src:
+    local('PingFang TC Semibold'), local('PingFangTC-Semibold'),
+    local('Microsoft JhengHei Bold'), local('MicrosoftJhengHeiBold'),
+    local('Noto Sans CJK TC Bold'), local('NotoSansCJKtc-Bold');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal KR';
+  font-weight: 1 599;
+  src:
+    local('Apple SD Gothic Neo Regular'), local('AppleSDGothicNeo-Regular'),
+    local('Malgun Gothic'), local('MalgunGothic'),
+    local('Noto Sans CJK KR'), local('NotoSansCJKkr-Regular');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal KR';
+  font-weight: 600 1000;
+  src:
+    local('Apple SD Gothic Neo Bold'), local('AppleSDGothicNeo-Bold'),
+    local('Malgun Gothic Bold'), local('MalgunGothicBold'),
+    local('Noto Sans CJK KR Bold'), local('NotoSansCJKkr-Bold');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-323AF;
+}
+
+@font-face {
+  font-family: 'Portal Hangul';
+  font-weight: 1 599;
+  src:
+    local('Apple SD Gothic Neo Regular'), local('AppleSDGothicNeo-Regular'),
+    local('Malgun Gothic'), local('MalgunGothic'),
+    local('Noto Sans CJK KR'), local('NotoSansCJKkr-Regular');
+  unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7FF;
+}
+
+@font-face {
+  font-family: 'Portal Hangul';
+  font-weight: 600 1000;
+  src:
+    local('Apple SD Gothic Neo Bold'), local('AppleSDGothicNeo-Bold'),
+    local('Malgun Gothic Bold'), local('MalgunGothicBold'),
+    local('Noto Sans CJK KR Bold'), local('NotoSansCJKkr-Bold');
+  unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7FF;
+}
+
+:root[data-shell='portal']:lang(ja) {
+  /* The faces for Han, kana and hangul, behind the brand's or the chosen font and before the theme's.
+     Each value ends in a comma: outside these languages the name is unset and leaves no gap. */
+  --portal-font-cjk: 'Portal JP', 'Portal Hangul',;
+}
+
+:root[data-shell='portal']:lang(zh) {
+  --portal-font-cjk: 'Portal SC', 'Portal Hangul',;
+}
+
+:root[data-shell='portal']:lang(zh-hant) {
+  --portal-font-cjk: 'Portal TC', 'Portal Hangul',;
+}
+
+:root[data-shell='portal']:lang(ko) {
+  --portal-font-cjk: 'Portal Hangul', 'Portal KR',;
+}
+
+:root[data-shell='portal']:is(:lang(ja), :lang(zh), :lang(ko)),
+:root[data-shell='portal'] [lang='ja'] {
+  --portal-weight-medium: 599;
+  --font-weight-medium: 599;
+}
+
+/* Text on the theme's own stack (sheets, `font-sans`): the same faces, behind a chosen font. */
+:where(:root[data-shell='portal']:is(:lang(ja), :lang(zh), :lang(ko)) :is(body, .font-sans)) {
+  font-family: var(--dt-font-chosen, 'Portal Hangul'), var(--portal-font-cjk,) var(--dt-font-sans);
+}
+
+/* Japanese text in an app of another language (tagged by lib/prose-language.ts, body face only). */
+:root[data-shell='portal'] [lang='ja'] {
+  font-family: var(--dt-font-chosen, 'Mona Sans'), 'Portal JP', var(--dt-font-sans);
+}

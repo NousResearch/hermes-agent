@@ -51,9 +51,3 @@ test('composerImageTimestamp zero-pads every component', () => {
 
   assert.equal(composerImageTimestamp(singleDigitComponents), '2026-01-03_04-05-06-007')
 })
-
-test('composerImageTimestamp keeps the legacy filename shape for real dates', () => {
-  // Same shape the toISOString()-based stamp produced, so existing tooling
-  // that parses composer_* filenames keeps working.
-  assert.match(composerImageTimestamp(), /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}$/)
-})

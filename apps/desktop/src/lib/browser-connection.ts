@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type {
   DesktopConnectionKind,
@@ -7,15 +7,21 @@ import type {
   HermesApiRequest,
   HermesConnection
 } from '@/global'
-import { reachCloudMachine } from '@/lib/browser-cloud-open'
+import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud-open'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
-import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, UnservedProfileError } from '@/lib/browser-served-profiles'
+import {
+  createServedProfiles,
+  rosterProfiles,
+  SERVED_SET_READ_TIMEOUT_MS,
+  UnservedProfileError
+} from '@/lib/browser-served-profiles'
 import {
   type AudioSocketPath,
   type BrowserBootstrap,
   BrowserReauthRequiredError,
+  CloudSignInRequiredError,
   endpointUrl,
   GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
@@ -26,6 +32,7 @@ import {
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
 import { shellCopy } from '@/lib/shell-copy'
 import { withTimeout } from '@/lib/with-timeout'
+import type { ProfilesResponse } from '@/types/hermes'
 
 /** The serving origin is the only connection a browser-hosted Desktop has. */
 export function requireBrowserConnection(connectionId?: null | string): void {
@@ -145,15 +152,11 @@ export function createBrowserConnectionBridge({
   // The gateway's own profile, or another one it serves: the only profiles this tab's socket reaches.
   const reachesSocket = (profile?: null | string) => !ridesWithProfile(profile) || served.serves(profile)
 
-  const getProfiles = async () => {
-    const result = await api<{ profiles?: { name?: string }[] }>({ path: '/api/profiles' })
-
-    return [...new Set((result.profiles || []).map(profile => String(profile.name || '').trim()).filter(Boolean))]
-  }
+  const getProfiles = async () => rosterProfiles(await api<ProfilesResponse>({ path: '/api/profiles' }))
 
   // The list read in flight. Both mounted pickers read the roster on the same list refresh, so
   // concurrent callers share it; it is dropped once it settles, so no answer outlives its read.
-  let profilesRead: null | Promise<string[]> = null
+  let profilesRead: null | ReturnType<typeof getProfiles> = null
 
   const readProfiles = (join: boolean) => {
     if (join && profilesRead) {
@@ -178,7 +181,7 @@ export function createBrowserConnectionBridge({
   // starts a read of its own, for a caller that needs a list newer than the read in flight.
   const installedProfiles = async (join = true) => {
     const profiles = await readProfiles(join)
-    await served.refresh(profiles)
+    await served.refresh(profiles.names)
 
     return profiles
   }
@@ -232,7 +235,7 @@ export function createBrowserConnectionBridge({
       return { agents: [], sources: [] }
     }
 
-    const rows = await relays.gateways().catch(() => [])
+    const rows = (await relays.gateways().catch(() => [])).filter(row => !isAgentToolsOnlyConnection(row))
 
     const read = await Promise.all(
       rows.map(async row => {
@@ -251,6 +254,12 @@ export function createBrowserConnectionBridge({
             return { agents, error: 'connect-on-demand', reachable: true, row }
           }
 
+          if (error instanceof CloudSignInRequiredError) {
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: error.message, needsSignIn: true, reachable: true, row }
+          }
+
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }
         }
       })
@@ -263,8 +272,26 @@ export function createBrowserConnectionBridge({
         kind: entry.row.kind,
         label: entry.row.label,
         reachable: !('error' in entry) || entry.reachable === true,
-        ...('error' in entry ? { error: entry.error } : {})
+        ...('error' in entry ? { error: entry.error } : {}),
+        ...('needsSignIn' in entry && entry.needsSignIn ? { needsSignIn: true } : {})
       }))
+    }
+  }
+
+  const ensureRelayedGatewayLoaded = async (connectionId: string): Promise<void> => {
+    if (relays!.gateway(connectionId)) {
+      return
+    }
+
+    try {
+      await relays!.gateways()
+    } catch (error) {
+      if (
+        error instanceof BrowserReauthRequiredError ||
+        (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+      ) {
+        throw error
+      }
     }
   }
 
@@ -282,18 +309,19 @@ export function createBrowserConnectionBridge({
 
   return {
     getAgentRoster: async () => {
-      const [profiles, remote] = await Promise.all([installedProfiles(), relayedRoster()])
+      const [{ names, metadata }, remote] = await Promise.all([installedProfiles(), relayedRoster()])
       const connectionLabel = relays?.localLabel() || window.location.host
 
       return {
         agents: [
-          ...profiles.map(profile => ({
+          ...names.map(profile => ({
             connectionId: LOCAL_CONNECTION_ID,
             connectionKind: 'local' as const,
             connectionLabel,
             // A real 'hermes' profile keeps @hermes; the default answers to @default then.
-            handle: profile === 'default' && !profiles.includes('hermes') ? 'hermes' : profile,
+            handle: profile === 'default' && !names.includes('hermes') ? 'hermes' : profile,
             profile,
+            profileMetadata: metadata.get(profile),
             targetProfile: profile,
             // Installed here, so listed, but served elsewhere or nowhere.
             ...(reachesSocket(profile) ? {} : { reachable: false as const })
@@ -337,21 +365,7 @@ export function createBrowserConnectionBridge({
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
     getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
-        // A tab restored before this page read its saved connections; surface
-        // sign-in/launch gates directly, while an unreadable list otherwise
-        // names no connection and fails closed by id below.
-        if (!relays!.gateway(payload.connectionId)) {
-          try {
-            await relays!.gateways()
-          } catch (error) {
-            if (
-              error instanceof BrowserReauthRequiredError ||
-              (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
-            ) {
-              throw error
-            }
-          }
-        }
+        await ensureRelayedGatewayLoaded(payload.connectionId!)
 
         // The user's own open (`wake`, the store's foreground dial; the store gives bring-up the
         // source-switch budget): a Cloud machine is reached first by that request, which wakes a
@@ -377,11 +391,19 @@ export function createBrowserConnectionBridge({
     },
     getGatewayWsUrl,
     getGatewayWsUrlFor: async (
-      payload: { connectionId?: null | string; profile?: null | string },
+      payload: { connectionId?: null | string; profile?: null | string; wake?: boolean },
       options?: { signal?: AbortSignal }
     ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
+        await ensureRelayedGatewayLoaded(connectionId)
+
+        // The store's automatic dial (`wake: false`: a redial after this gateway restarted, a nudge)
+        // must not wake a sleeping Cloud machine: its socket's ticket mint would. The user's open
+        // (`wake: true`) already reached it (getConnectionFor).
+        if (payload.wake === false) {
+          await confirmCloudMachineAwake(relays!, connectionId)
+        }
 
         // As for this gateway's own: the dial would open, then close without a reason to show. A
         // profile created there since the last roster read is not in the set yet, so the set is read
@@ -403,7 +425,7 @@ export function createBrowserConnectionBridge({
       return getGatewayWsUrl(payload.profile, options)
     },
     getProfileRoutes: async (profiles: string[]) => {
-      const available = new Set((await installedProfiles()).filter(reachesSocket))
+      const available = new Set((await installedProfiles()).names.filter(reachesSocket))
 
       return [...new Set(profiles.map(profile => profile.trim() || 'default'))]
         .filter(profile => available.has(profile))

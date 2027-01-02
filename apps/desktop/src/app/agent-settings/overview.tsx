@@ -18,17 +18,22 @@ import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { platformStatusTone } from '@/lib/platform-status'
+import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
+import { platformInUse, platformStatusTone } from '@/lib/platform-status'
 import { withTimeout } from '@/lib/with-timeout'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $activeConnectionId } from '@/store/connections'
+import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { reconnectSecondaryGateways } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
-import { $profiles, profileLabel } from '@/store/profile'
+import { machineOrderKey } from '@/store/portal-agent-order'
+import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessionProfilesUsage } from '@/store/session'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, ToolsetInfo } from '@/types/hermes'
 
 import { useConnectorsCount, usePluginsCount } from '../capabilities/capability-counts'
 import { useSkillsQuery } from '../capabilities/skills/skills-data'
@@ -42,11 +47,13 @@ import { PageHero } from '../redesign/page-hero'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
-import { selectRoutine } from '../routines/routines-store'
-import { getNested } from '../settings/helpers'
+import { refOf, selectRoutine } from '../routines/routines-store'
+import { configFieldValue, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
+import { useAgentChatOpening, useMachineOffline } from './agent-chat'
 import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
@@ -58,6 +65,7 @@ import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
 import { agentConnectionsHref, agentSettingsFullHref } from './settings-routes'
+import { useAgentUserDevice, UserDeviceSwitch } from './user-device-setting'
 
 interface AgentOverviewProps {
   onClose: () => void
@@ -80,20 +88,24 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const botMode = useBotModeLoaded()
   const advanced = useStore($interfaceMode) === 'advanced'
   const usage = useStore($sessionProfilesUsage)
-  const profiles = useStore($profiles)
+  const switchProfiles = useMachineSwitchProfiles(owner)
   const connected = useStore($gatewayState) === 'open'
   const gateway = useAgentMachineLabel(owner)
+  const offline = useMachineOffline()(owner.connectionId)
+  const opening = useAgentChatOpening(owner)
 
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
   const tools = useToolsetsQuery(owner)
-  const connectors = useConnectorsCount(owner)
+  // Its row opens the Connections page, which lists a signed-in ChatGPT: the count includes it too.
+  const connectors = useConnectorsCount(owner, true, true)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
+  const routines = useMarkedRoutines(jobs.data, owner)
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
 
   const configValue = (path: string) => {
-    const value = getNested(config.data ?? {}, path)
+    const value = configFieldValue(config.data ?? {}, path)
 
     return typeof value === 'string' ? value.trim() : ''
   }
@@ -110,14 +122,14 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const attention = attentionRows({
     configReady: Boolean(config.data),
     disconnected: c.disconnected,
-    jobs: jobs.data,
+    jobs: routines,
     messaging: messaging.data,
     model: configValue('model.default') || configValue('model'),
     onFixProviders: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' })),
     onOpenMessaging: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
     onOpenRoutine: job => {
       onClose()
-      selectRoutine({ id: job.id, profile: job.profile ?? owner.profile })
+      selectRoutine(refOf({ connection_id: owner.connectionId, id: job.id, profile: job.profile ?? owner.profile }))
       void navigate(CRON_ROUTE)
     },
     copy
@@ -126,21 +138,92 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const connectedPlatforms = (messaging.data?.platforms ?? [])
     .filter(platform => platform.configured && platform.enabled && platformStatusTone(platform) !== 'bad')
     .map(platform => platform.name)
-  const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
+  const failing = (routines ?? []).filter(job => routineIssue(job) !== null)
   const tokenUsage = usage[owner.profile]?.tokens
 
   const open = (choice: AgentChoiceSheet) =>
     navigate(agentPageHref(owner, { kind: 'overview', choice }))
 
+  const setupReason = needsSetupReason(tools.data, copy)
+
+  const refetchAllRows = () => {
+    void config.refetch()
+    void skills.refetch()
+    void tools.refetch()
+    void jobs.refetch()
+    void messaging.refetch()
+    connectors.retry()
+    plugins.retry()
+  }
+
+  // Machine back online (HADESK-305 §2): rows that failed while it was offline read again once it
+  // answers, whether Retry brought it back or it reconnected by itself. This window's own machine
+  // counts as back only once its socket is open, not while it is still connecting. The recovery is
+  // keyed to the machine (and whether it is this window's), so it never carries to another agent's.
+  const activeMachine = useStore($activeConnectionId)
+  const machine = `${machineOrderKey(owner.connectionId)}:${machineOrderKey(activeMachine)}`
+  const [recovery, setRecovery] = useState<{ machine: string; state: 'other' | 'selected' } | null>(null)
+  const recovering = recovery?.machine === machine ? recovery.state : false
+
+  // A reconnect dial (closed -> connecting -> closed) is still offline: the notice, the hidden New
+  // chat and the label-only rows hold until the socket opens instead of flickering on each dial.
+  const machineOffline = offline || (recovering === 'selected' && !connected ? 'selected' : false)
+
+  useEffect(() => {
+    if (offline) {
+      setRecovery(prev => (prev?.machine === machine && prev.state === offline ? prev : { machine, state: offline }))
+
+      return
+    }
+
+    if (!recovering || (recovering === 'selected' && !connected)) {
+      return
+    }
+
+    setRecovery(null)
+    refetchAllRows()
+    // Only the offline -> online edge re-reads; the row handles change every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, machine, offline, recovering])
+
+  // One Retry asks the roster (and, for this window's own machine, the gateway) again. For this
+  // window's machine the rows wait for the socket: the online effect above re-reads them once it
+  // opens, so nothing is asked of a closed socket.
+  const retryMachine = () => {
+    void refreshFleetRoster({ force: true })
+
+    if (machineOffline === 'selected') {
+      void reconnectGateway().catch(() => undefined)
+
+      return
+    }
+
+    // Another machine's kept socket may be parked: re-arm it as a focus/wake nudge does.
+    if (machineOffline === 'other') {
+      reconnectSecondaryGateways()
+    }
+
+    refetchAllRows()
+  }
+
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
   const isDefault = useIsDefaultAgent(owner, profile)
 
+  // Offline, a row is its label alone and opens nothing; a row whose own read failed reads
+  // Couldn't load with its Retry while the rest of the page keeps working.
   const row = (
     title: string,
     options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }
-  ) => <OverviewRow {...options} onClick={options.onClick} title={title} />
+  ) =>
+    machineOffline ? (
+      <OverviewRow description={options.description} offline title={title} />
+    ) : (
+      <OverviewRow {...options} onClick={options.onClick} title={title} />
+    )
 
-  const value = (content: ReactNode) => (config.isError ? c.unavailable : content)
+  const configFailed = !config.data && config.isError
+  const retryConfig = configFailed ? () => void config.refetch() : undefined
+  const value = (content: ReactNode) => (configFailed ? undefined : content)
 
   return (
     <>
@@ -148,13 +231,17 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       <PageHeader
         actions={
           <>
-            <button
-              className="agent-open-chat"
-              onClick={onOpenChat}
-              type="button"
-            >
-              {c.openChat}
-            </button>
+            {!machineOffline && (
+              <button
+                aria-busy={opening || undefined}
+                className="agent-open-chat"
+                disabled={opening}
+                onClick={onOpenChat}
+                type="button"
+              >
+                {c.openChat}
+              </button>
+            )}
             <AgentOverviewActions owner={owner} profile={profile} />
           </>
         }
@@ -177,35 +264,51 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         }
         description={isDefault ? <span className="agent-management-role">{general.defaultAgent}</span> : undefined}
         title={
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button className="agent-title-switch" type="button">
-                <span>{agentName}</span>
-                <Codicon aria-hidden name="chevron-down" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
-              {profiles.map(item => (
-                <DropdownMenuItem
-                  disabled={item.name === owner.profile}
-                  key={item.name}
-                  onSelect={() => {
-                    const query = new URLSearchParams({ agentProfile: item.name })
-                    query.set('connection', owner.connectionId)
-                    void navigate(`${SETTINGS_ROUTE}?${query}`)
-                  }}
-                >
-                  {profileLabel(item)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          // Nobody to switch to: the name alone, as on every other page.
+          switchProfiles.every(item => item.name === owner.profile) ? (
+            agentName
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="agent-title-switch" type="button">
+                  <span>{agentName}</span>
+                  <Codicon aria-hidden name="chevron-down" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
+                {switchProfiles.map(item => (
+                  <DropdownMenuItem
+                    disabled={item.name === owner.profile}
+                    key={item.name}
+                    onSelect={() => {
+                      const query = new URLSearchParams({ agentProfile: item.name })
+                      query.set('connection', owner.connectionId)
+                      void navigate(`${SETTINGS_ROUTE}?${query}`)
+                    }}
+                  >
+                    {settingsScopeLabel(item)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
         }
       />
       <PageHeaderSentinel />
 
+      {machineOffline && (
+        <div className="conn-banner conn-banner-error agent-overview-offline" role="alert">
+          <div className="conn-banner-text">
+            <strong>{copy.machineOffline(gateway)}</strong>
+          </div>
+          <button className="conn-retry" onClick={retryMachine} type="button">
+            {copy.retry}
+          </button>
+        </div>
+      )}
+
       <div className="agent-overview-stack">
-        {attention.length > 0 && (
+        {!machineOffline && attention.length > 0 && (
           <Section alert title={copy.needsAttention}>
             {attention.map(item => (
               <OverviewRow
@@ -229,10 +332,12 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           })}
           {row(copy.conversationStyle, {
             onClick: () => open('style'),
+            onRetry: retryConfig,
             value: value(prettyValue(configValue('display.personality')) || copy.defaultOption)
           })}
           {row(copy.voice, {
             onClick: () => navigate(agentSettingsFullHref(owner, 'voice')),
+            onRetry: retryConfig,
             value: value(prettyValue(configValue('tts.provider')) || '—')
           })}
         </Section>
@@ -240,6 +345,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         <Section title={copy.howItThinks}>
           {row(copy.aiModel, {
             onClick: () => open('model'),
+            onRetry: retryConfig,
             value: value(configValue('model.default') || configValue('model') || '—')
           })}
           {row(copy.memory, {
@@ -261,11 +367,13 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           {row(copy.connectedApps, {
             description: copy.connectedAppsDescription,
             onClick: () => navigate(agentConnectionsHref(owner)),
+            onRetry: connectors.failed ? connectors.retry : undefined,
             value: connectors.value === undefined ? undefined : String(connectors.value)
           })}
           {row(copy.skills, {
             description: copy.skillsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'skills' })),
+            onRetry: !skills.data && skills.isError ? () => void skills.refetch() : undefined,
             value:
               values.skills === undefined || skills.data === undefined
                 ? undefined
@@ -274,11 +382,14 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           {row(copy.actions, {
             description: copy.actionsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'actions' })),
-            value: values.tools?.tools === undefined ? undefined : copy.actionsValue(values.tools.tools)
+            onRetry: !tools.data && tools.isError ? () => void tools.refetch() : undefined,
+            reason: setupReason,
+            value: values.actions && copy.actionsValue(values.actions.on, values.actions.total)
           })}
           {row(copy.plugins, {
             description: copy.pluginsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'plugins' })),
+            onRetry: plugins.failed ? plugins.retry : undefined,
             value:
               plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.pluginsNone
           })}
@@ -286,17 +397,25 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             description: copy.websiteLoginsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'browser' }))
           })}
+          <ThisComputerRow owner={owner} />
         </Section>
 
         <Section title={copy.howItWorksOnItsOwn}>
           {row(copy.chatApps, {
             description: copy.chatAppsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
-            value: connectedPlatforms.length ? connectedPlatforms.join(', ') : copy.notSetUp
+            onRetry: !messaging.data && messaging.isError ? () => void messaging.refetch() : undefined,
+            value:
+              messaging.data === undefined
+                ? undefined
+                : connectedPlatforms.length
+                  ? connectedPlatforms.join(', ')
+                  : copy.notSetUp
           })}
           {row(copy.routines, {
             description: copy.routinesDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'routines' })),
+            onRetry: !jobs.data && jobs.isError ? () => void jobs.refetch() : undefined,
             value:
               jobs.data === undefined
                 ? undefined
@@ -305,17 +424,21 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           {row(copy.askBeforeActing, {
             description: copy.askBeforeActingDescription,
             onClick: () => open('approvals'),
+            onRetry: retryConfig,
             value: value(approvalLabel(configValue('approvals.mode')))
           })}
         </Section>
 
-        {botMode && <AgentScreenRow onOpened={onClose} owner={owner} />}
+        {botMode && !machineOffline && <AgentScreenRow onOpened={onClose} owner={owner} />}
 
         {advanced && (
           <Section title={copy.advanced}>
+            {/* The Workspace page edits terminal.cwd (Working directory), so the row reads that
+                value, not the profile's home folder. */}
             {row(copy.workspace, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'workspace' })),
-              value: profile?.path
+              onRetry: retryConfig,
+              value: value(workspaceCwdLabel(configValue('terminal.cwd'), t.settings.config.notSet))
             })}
             {row(copy.runtimeLimits, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'limits' }))
@@ -417,6 +540,22 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
   )
 }
 
+/** Whether this agent, on another machine, may run commands and use apps on this one: a switch right on
+ *  the Overview (the same setting as Safety ▸ This computer). Nothing for an agent on this computer. */
+function ThisComputerRow({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const copy = t.settings.gateway.userDevice
+  const device = useAgentUserDevice(owner)
+
+  return device ? (
+    <OverviewRow
+      control={<UserDeviceSwitch device={device} label={copy.section} />}
+      description={device.notAsked ? copy.notAsked : device.describe(copy.overviewDescription)}
+      title={copy.section}
+    />
+  ) : null
+}
+
 function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
   return (
     <PageSection className="agent-overview-section" role={alert ? 'alert' : undefined} title={title}>
@@ -427,8 +566,16 @@ function Section({ alert, title, children }: { alert?: boolean; title: string; c
 
 interface OverviewRowProps {
   title: string
+  /** A control the row holds itself (a switch): the row is then not a button. */
+  control?: ReactNode
   description?: string
-  onClick: () => void
+  /** The machine is offline: the row is its label alone and opens nothing. */
+  offline?: boolean
+  onClick?: () => void
+  /** The row's own read failed: its value reads Couldn't load and this retries it. */
+  onRetry?: () => void
+  /** Why something behind the row needs setup, in place of the description (HADESK-305 §4). */
+  reason?: string
   status?: ReactNode
   trailing?: string
   trailingLink?: boolean
@@ -436,18 +583,64 @@ interface OverviewRowProps {
 }
 
 /** One row of the shared card: 56px when it is a single line, 62px when a 12px description sits
- *  under the label. The whole row is the control, value and chevron included. */
-function OverviewRow({ description, onClick, status, title, trailing, trailingLink, value }: OverviewRowProps) {
+ *  under the label. The whole row is the control, value and chevron included. A row that cannot
+ *  open (machine offline, or its value failed to load) is a plain row: a Retry button cannot sit
+ *  inside the row's own button. */
+function OverviewRow({
+  control,
+  description,
+  offline,
+  onClick,
+  onRetry,
+  reason,
+  status,
+  title,
+  trailing,
+  trailingLink,
+  value
+}: OverviewRowProps) {
+  const copy = useAgentOverviewCopy()
+  const secondLine = reason ?? description
+
+  const text = (
+    <span className="agent-overview-row-text">
+      <span className="agent-overview-row-title">{title}</span>
+      {reason ? (
+        <span className="agent-overview-row-reason">{reason}</span>
+      ) : (
+        description && <span className="agent-overview-row-description">{description}</span>
+      )}
+    </span>
+  )
+
+  if (offline || onRetry || !onClick) {
+    return (
+      <div
+        className="agent-overview-row agent-overview-setting-row"
+        data-offline={offline ? '' : undefined}
+        data-two-line={secondLine ? '' : undefined}
+      >
+        {text}
+        {control}
+        {!offline && onRetry && (
+          <>
+            <span className="agent-overview-row-value">{copy.couldNotLoad}</span>
+            <Button onClick={onRetry} size="sm" variant="textStrong">
+              {copy.retry}
+            </Button>
+          </>
+        )}
+      </div>
+    )
+  }
+
   return (
     <RowButton
       className="agent-overview-row agent-overview-setting-row portal-row-bleed-hover"
-      data-two-line={description ? '' : undefined}
+      data-two-line={secondLine ? '' : undefined}
       onClick={onClick}
     >
-      <span className="agent-overview-row-text">
-        <span className="agent-overview-row-title">{title}</span>
-        {description && <span className="agent-overview-row-description">{description}</span>}
-      </span>
+      {text}
       {status}
       {value !== undefined && <span className="agent-overview-row-value">{value}</span>}
       {trailing && (
@@ -502,7 +695,7 @@ function attentionRows({
   }
 
   for (const platform of messaging?.platforms ?? []) {
-    if (!platform.configured || !platform.enabled) {
+    if (!platformInUse(platform) || !platform.enabled) {
       continue
     }
 
@@ -569,4 +762,52 @@ function useAgentMachineLabel(owner: AgentRouteOwner) {
       agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId
     )?.gateway ?? gateway
   )
+}
+
+/** Actions this agent has switched on but cannot use until they are set up, as the Actions row's
+ *  reason line: "google-workspace needs setup", or the first and how many more. */
+function needsSetupReason(tools: ToolsetInfo[] | undefined, copy: AgentOverviewCopy): string | undefined {
+  const waiting = (tools ?? []).filter(
+    toolset => toolset.enabled && !toolset.configured && isDesktopToolsetVisible(toolset.name)
+  )
+
+  return waiting.length ? copy.needsSetupSummary(toolsetDisplayLabel(waiting[0]), waiting.length - 1) : undefined
+}
+
+/** Profiles available to switch between on the viewed agent's own machine: this window's live
+ *  profiles when viewing the active machine, or the fleet roster's entries for a remote machine. */
+function useMachineSwitchProfiles(owner: AgentRouteOwner): Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>[] {
+  const roster = useStore($fleetRoster)
+  const active = useStore($activeConnectionId)
+  const profiles = useStore($profiles)
+  const key = machineOrderKey(owner.connectionId)
+
+  if (key === machineOrderKey(active)) {
+    return profiles
+  }
+
+  const seen = new Set<string>()
+  const remote: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>[] = []
+
+  for (const agent of roster?.agents ?? []) {
+    if (machineOrderKey(agent.connectionId) !== key || seen.has(agent.profile)) {
+      continue
+    }
+
+    seen.add(agent.profile)
+    remote.push({
+      bot_title: agent.profileMetadata?.title,
+      display_name: agent.profileMetadata?.display_name,
+      name: agent.profile
+    })
+  }
+
+  return remote.length ? remote : [{ name: owner.profile }]
+}
+
+/** The Workspace row's folder. The config read includes defaults, and terminal.cwd defaults to
+ *  "." (the launch folder), so "." and empty both mean the agent never chose one; the row then
+ *  reads like the Working directory field's empty state ("Not set"), never a bare ".". */
+function workspaceCwdLabel(cwd: string, notSet: string): string {
+  return cwd && cwd !== '.' ? cwd : notSet
 }

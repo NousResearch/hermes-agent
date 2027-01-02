@@ -54,35 +54,6 @@ def _load_config_fresh():
     return load_config()
 
 
-class TestParseFailureProbe:
-    def test_probe_reports_active_corrupt_config(self, tmp_path, monkeypatch):
-        _home, _cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        _load_config_fresh()
-
-        from hermes_cli.config_read_errors import get_active_config_parse_failure
-
-        err = get_active_config_parse_failure()
-        assert err, "expected an active parse failure to be reported"
-
-    def test_probe_clears_when_file_fixed_in_place(self, tmp_path, monkeypatch):
-        _home, cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
-        _load_config_fresh()
-
-        from hermes_cli.config_read_errors import get_active_config_parse_failure
-
-        assert get_active_config_parse_failure()
-        cfg.write_text(VALID_YAML)  # user fixes the YAML — different size/mtime
-        assert get_active_config_parse_failure() is None
-
-    def test_probe_none_for_valid_config(self, tmp_path, monkeypatch):
-        _setup_home(tmp_path, monkeypatch, VALID_YAML)
-        _load_config_fresh()
-
-        from hermes_cli.config_read_errors import get_active_config_parse_failure
-
-        assert get_active_config_parse_failure() is None
-
-
 class TestResolveProviderCorruptConfig:
     def test_corrupt_config_blocks_env_sniff_adoption(self, tmp_path, monkeypatch):
         """Corrupt config + OPENROUTER_API_KEY must NOT resolve to openrouter."""

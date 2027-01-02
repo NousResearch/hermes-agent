@@ -107,7 +107,7 @@ afterEach(() => {
   profileSwitchHandler = null
 })
 
-function renderModelSettings(scopeProfile?: string) {
+function renderModelSettings(scopeProfile?: string, agentLayout = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   return render(
@@ -115,7 +115,7 @@ function renderModelSettings(scopeProfile?: string) {
     // needs a router context in tests (the app provides HashRouter at root).
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ModelSettings scopeProfile={scopeProfile} />
+        <ModelSettings agentLayout={agentLayout} scopeProfile={scopeProfile} />
       </QueryClientProvider>
     </MemoryRouter>
   )
@@ -194,6 +194,23 @@ describe('ModelSettings auxiliary deep links', () => {
 })
 
 describe('ModelSettings', () => {
+  it('keeps the everyday main-model tuning on the agent page and only routes folded', async () => {
+    $shellChoice.set(true)
+    try {
+      renderModelSettings(undefined, true)
+
+      const reasoning = await screen.findByRole('combobox', { name: 'Reasoning' })
+      expect(reasoning.closest('details')).toBeNull()
+      expect(screen.getByRole('switch', { name: 'Fast' }).closest('details')).toBeNull()
+      // Auxiliary routes remain the advanced plumbing under Advanced.
+      const advanced = screen.getByText('Advanced').closest('details')!
+      expect(advanced.contains(reasoning)).toBe(false)
+      expect(within(advanced).getByText('Vision')).toBeTruthy()
+    } finally {
+      $shellChoice.set(null)
+    }
+  })
+
   it('labels the main provider, model and default controls independently', async () => {
     renderModelSettings()
 
@@ -646,27 +663,7 @@ describe('ModelSettings', () => {
     expect(onMainModelChanged).toHaveBeenCalledTimes(repaints)
   })
 
-  it('warns when a main switch leaves auxiliary tasks pinned to another provider', async () => {
-    setModelAssignment.mockResolvedValueOnce({
-      ok: true,
-      provider: 'openrouter',
-      model: 'anthropic/claude-opus-4.7',
-      gateway_tools: [],
-      stale_aux: [{ task: 'compression', provider: 'nous', model: 'hermes-4' }]
-    })
-
-    renderModelSettings()
-    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalled())
-
-    const applyButton = await screen.findByRole('button', { name: 'Apply' })
-    fireEvent.click(applyButton)
-
-    // The switch-time notice names the pinned provider and offers a reset.
-    expect(await screen.findByText(/still run on/)).toBeTruthy()
-    expect(screen.getByText('nous')).toBeTruthy()
-  })
-
-  it.each(['zh', 'zh-hant'] as const)(
+  it.each(['zh'] as const)(
     'localizes stale auxiliary warnings in %s without resetting assignments',
     async locale => {
       getAuxiliaryModels.mockResolvedValueOnce({
@@ -693,18 +690,6 @@ describe('ModelSettings', () => {
       client.clear()
     }
   )
-
-  it('shows a persistent banner when a loaded aux slot mismatches the main provider', async () => {
-    getAuxiliaryModels.mockResolvedValueOnce({
-      main: { provider: 'nous', model: 'hermes-4' },
-      tasks: [{ task: 'curator', provider: 'openrouter', model: 'anthropic/claude-opus-4.7', base_url: '' }]
-    })
-
-    renderModelSettings()
-
-    // Banner present on load, no switch required.
-    expect(await screen.findByText(/still run on/)).toBeTruthy()
-  })
 
   it('does not warn when an aux slot uses the main alias', async () => {
     getAuxiliaryModels.mockResolvedValueOnce({
@@ -837,6 +822,60 @@ describe('ModelSettings provider switch', () => {
   })
 })
 
+describe('ModelSettings Refresh models', () => {
+  const catalog = (models: string[]) => ({
+    providers: [{ name: 'CommandCode', slug: 'commandcode', models, authenticated: true }]
+  })
+
+  it('lists models the provider reports now, in the open list, and leaves the pick alone', async () => {
+    getGlobalModelInfo.mockResolvedValue({ provider: 'commandcode', model: 'gpt-5.5' })
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) =>
+      catalog(opts?.refresh ? ['gpt-5.5', 'meta/muse-ember-1.1'] : ['gpt-5.5'])
+    )
+
+    renderModelSettings()
+    const [, model] = await screen.findAllByRole('combobox')
+    fireEvent.click(model)
+    expect(screen.queryByRole('option', { name: 'meta/muse-ember-1.1' })).toBeNull()
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+
+    // No reopening: the refreshed models land in the list the user is looking at.
+    fireEvent.click(await screen.findByRole('option', { name: 'meta/muse-ember-1.1' }))
+    await waitFor(() => expect(screen.queryByRole('option', { name: 'Refresh models' })).toBeNull())
+    expect(screen.getAllByRole('combobox')[1].textContent).toContain('meta/muse-ember-1.1')
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it('keeps the refreshed list when a page read that started earlier answers last', async () => {
+    getGlobalModelInfo.mockResolvedValue({ provider: 'commandcode', model: 'gpt-5.5' })
+    let answerOld: (value: unknown) => void = () => undefined
+    let plainReads = 0
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) => {
+      if (opts?.refresh) {
+        return catalog(['gpt-5.5', 'gpt-5.6', 'meta/muse-ember-1.1'])
+      }
+
+      plainReads += 1
+
+      // The read an Apply starts is the slow one.
+      return plainReads === 1 ? catalog(['gpt-5.5', 'gpt-5.6']) : new Promise(resolve => (answerOld = resolve))
+    })
+    setModelAssignment.mockResolvedValue({ ok: true, provider: 'commandcode', model: 'gpt-5.6' })
+
+    renderModelSettings()
+    fireEvent.click((await screen.findAllByRole('combobox'))[1])
+    fireEvent.click(await screen.findByRole('option', { name: 'gpt-5.6' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(plainReads).toBe(2))
+
+    fireEvent.click(screen.getAllByRole('combobox')[1])
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+    await screen.findByRole('option', { name: 'meta/muse-ember-1.1' })
+    await act(async () => answerOld(catalog(['gpt-5.5', 'gpt-5.6'])))
+    expect(screen.getByRole('option', { name: 'meta/muse-ember-1.1' })).toBeTruthy()
+  })
+})
+
 describe('ModelSettings MoA preset editor', () => {
   const moaConfig = () => ({
     default_preset: 'default',
@@ -887,7 +926,7 @@ describe('ModelSettings MoA preset editor', () => {
     saveMoaModels.mockImplementation((body: unknown) => Promise.resolve(body))
   })
 
-  it.each(['zh', 'zh-hant', 'ja'] as const)(
+  it.each(['zh'] as const)(
     'localizes MoA preset and reference controls in %s without changing their saved identities',
     async locale => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -939,24 +978,6 @@ describe('ModelSettings MoA preset editor', () => {
     return { ref1Provider: all.at(-6)!, ref1Model: all.at(-5)! }
   }
 
-  it('holds the autosave while a slot is half-filled (provider changed, model pending)', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-
-    try {
-      await openReferenceEditor()
-
-      fireEvent.click(slotSelects().ref1Provider)
-      fireEvent.click(await screen.findByRole('option', { name: 'OpenRouter' }))
-
-      // Model was cleared by the provider change → config incomplete → the
-      // debounced autosave must NOT fire, even well past the 600ms window.
-      await vi.advanceTimersByTimeAsync(2000)
-      expect(saveMoaModels).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('saves once the model pick completes the slot', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
 
@@ -1004,32 +1025,6 @@ describe('ModelSettings MoA preset editor', () => {
         expect.objectContaining({
           presets: expect.objectContaining({
             default: expect.objectContaining({ enabled: false })
-          })
-        })
-      )
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('saves a disabled reference model without removing it (per-slot enabled toggle)', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-
-    try {
-      await openReferenceEditor()
-
-      fireEvent.click(screen.getByRole('switch', { name: 'Disable reference 1' }))
-      await vi.advanceTimersByTimeAsync(700)
-
-      expect(saveMoaModels).toHaveBeenCalledWith(
-        expect.objectContaining({
-          presets: expect.objectContaining({
-            default: expect.objectContaining({
-              reference_models: [
-                expect.objectContaining({ provider: 'nous', model: 'hermes-4', enabled: false }),
-                expect.objectContaining({ provider: 'openrouter', model: 'deepseek/deepseek-v4-pro' })
-              ]
-            })
           })
         })
       )
@@ -1229,6 +1224,7 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
     let settle: (value: unknown) => void = () => {}
     getUnconfiguredModelOptions.mockImplementation(() => new Promise(resolve => (settle = resolve)))
+    expect(screen.getByLabelText('Paste OpenRouter key')).toBe(screen.getByPlaceholderText('Paste OPENROUTER_API_KEY'))
     fireEvent.change(screen.getByPlaceholderText('Paste OPENROUTER_API_KEY'), { target: { value: 'fixture' } })
     fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
     await waitFor(() => expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2))

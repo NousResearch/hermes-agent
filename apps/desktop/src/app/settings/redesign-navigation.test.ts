@@ -69,6 +69,7 @@ it('keeps primary settings compact and exposes every advanced route within the t
     group('providers', [group('pview:accounts'), group('pview:keys')]),
     group('billing', [group('billing:plans')]),
     group('usage'),
+    group('config:model'),
     group('config:appearance'),
     group('notifications'),
     group('keybinds'),
@@ -84,6 +85,7 @@ it('keeps primary settings compact and exposes every advanced route within the t
   expect(result.map(item => item.id)).toEqual([
     'billing',
     'usage',
+    'config:model',
     'config:appearance',
     'notifications',
     'keybinds',
@@ -202,12 +204,26 @@ it('keeps Providers and Tools & Keys as top-level pages, with no breadcrumb', ()
   expect(keysPage.headerGroup?.label).toBe('keys')
   expect(keysPage.headerChild).toBeUndefined()
 
-  // A Settings subpage keeps its trail: Settings › Section › Page.
+  // A Settings subpage keeps its trail: Settings › Section › Page, while the Models landing drops Main.
   const main = group('config:model:main', undefined, true)
-  const model = group('config:model', [main], true)
-  const subpage = settingsNavigationPresentation([model, group('config:advanced')], true, 'config:model', 'main')
-  expect(subpage.headerGroup?.label).toBe('config:model')
-  expect(subpage.headerChild?.label).toBe('config:model:main')
+  const delegation = group('config:model:delegation', undefined, true)
+  const modelLanding = settingsNavigationPresentation(
+    [group('config:model', [main], true), group('config:advanced')],
+    true,
+    'config:model',
+    'main'
+  )
+  expect(modelLanding.headerGroup?.label).toBe('config:model')
+  expect(modelLanding.headerChild).toBeUndefined()
+
+  const modelSubpage = settingsNavigationPresentation(
+    [group('config:model', [delegation], true), group('config:advanced')],
+    true,
+    'config:model',
+    'delegation'
+  )
+  expect(modelSubpage.headerGroup?.label).toBe('config:model')
+  expect(modelSubpage.headerChild?.label).toBe('config:model:delegation')
 })
 
 it('draws Advanced as one page under Advanced, with no breadcrumb on any of its tabs', () => {

@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Optional
 
 # The engine classes are re-exported on purpose: _build_engine resolves the
 # _PROVIDERS names on THIS module so a test (or plugin) can swap one engine.
+from speech.portaudio_device import resolve_device
 from speech.wake_word.engines import (
     _Engine,
     _OpenWakeWordEngine,
@@ -141,8 +142,13 @@ def _confirmation_frames(cfg: dict[str, Any]) -> int:
 
 
 def wake_phrase(cfg: Optional[dict[str, Any]] = None) -> str:
-    """Human-facing wake phrase label (purely cosmetic; engine keys detection)."""
+    """Human-facing wake phrase label. The open-vocabulary sherpa engine spots the agent's own
+    phrase (``hey <name>`` by default, not the merged config's "hey hermes"), so that is what it
+    advertises; the fixed-model engines keep the configured label."""
     cfg = cfg if cfg is not None else load_wake_word_config()
+    if str(_get(cfg, "provider")).strip().lower() == "sherpa":
+        from speech.wake_word.phrases import own_wake_phrase
+        return own_wake_phrase()
     return str(_get(cfg, "phrase")) or "hey hermes"
 
 
@@ -188,39 +194,13 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
     return bool(cfg.get("enabled")) and want in ("auto", surface.strip().lower())
 
 
-# ── Multi-profile phrase enrollment (open-vocabulary routing) ──
-
-def _active_profile_name() -> str:
-    with suppress(Exception):
-        from hermes_cli.profiles import get_active_profile_name
-        return get_active_profile_name() or "default"
-    return "default"
-
-
-def enrolled_profile_phrases() -> dict[str, str]:
-    """Map ``profile name -> wake phrase`` for every wake-enabled profile, reading each profile's own
-    ``config.yaml`` raw (``load_config()`` targets only the ACTIVE profile). Phrase defaults to
-    ``"hey <profile>"``; the sherpa engine listens for all and routes to the match. Unreadable → skipped."""
-    phrases: dict[str, str] = {}
-    with suppress(Exception):
-        from hermes_cli.config import read_user_config_raw
-        from hermes_cli.profiles import get_profile_dir, list_profiles
-        for info in list_profiles():
-            name = getattr(info, "name", None) or str(info)
-            with suppress(Exception):
-                wc = read_user_config_raw(Path(get_profile_dir(name)) / "config.yaml").get("wake_word") or {}
-                if isinstance(wc, dict) and wc.get("enabled"):
-                    phrase = str(wc.get("phrase") or f"hey {name}").strip()
-                    if phrase:
-                        phrases[name] = phrase
-    return phrases
-
-
 # ── Audio capture (lazy — never import sounddevice at module load) ──
 
 def _import_audio():
     import numpy as np
-    import sounddevice as sd
+    from tools.tts_tool import _import_sounddevice
+
+    sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     return sd, np
 
 
@@ -236,7 +216,7 @@ def _describe_input_device(selector: int | str | None, sd=None) -> dict[str, Any
     details: dict[str, Any] = {"selector": selector}
     try:
         sd = sd or _import_audio()[0]
-        info = sd.query_devices(selector, "input")
+        info = sd.query_devices(resolve_device(sd, selector, "input"), "input")
     except Exception as e:
         details["error"] = str(e)
         return details
@@ -303,9 +283,9 @@ def _stt_ready() -> bool:
     """Is a speech-to-text provider configured and enabled? (A wake without STT arms the
     mic but every utterance dies at transcription — same bar as ``check_voice_requirements``.)"""
     with suppress(Exception):
-        from speech.transcription.transcriber import _get_provider, _load_stt_config, is_stt_enabled
+        from speech.transcription.transcriber import _action_provider, _load_stt_config, is_stt_enabled
         stt_config = _load_stt_config()
-        return is_stt_enabled(stt_config) and _get_provider(stt_config) != "none"
+        return is_stt_enabled(stt_config) and _action_provider(stt_config) != "none"
     return False
 
 
@@ -510,6 +490,9 @@ class WakeWordDetector:
         # True when the stream is open but every frame is (near-)silence, so status
         # surfaces can tell "armed" from "deaf".
         self.audio_silent, self._silent_frames = False, 0
+        # The engine's last exception while the stream is live ("" once a frame scores again), and
+        # every distinct one already logged: a failing engine must not look like silence.
+        self.engine_error, self._engine_errors_logged = "", set()
 
     @property
     def running(self) -> bool:
@@ -631,8 +614,8 @@ class WakeWordDetector:
                     self.input_device, details.get("hostapi") or "unknown",
                     details.get("default_samplerate") or "unknown", cap.rate, SAMPLE_RATE)
         try:
-            cap.stream = sd.InputStream(device=self.input_device, samplerate=cap.rate, channels=1,
-                                        dtype="int16", blocksize=cap.frame_length)
+            cap.stream = sd.InputStream(device=resolve_device(sd, self.input_device, "input"),
+                                        samplerate=cap.rate, channels=1, dtype="int16", blocksize=cap.frame_length)
             cap.stream.start()
         except Exception as e:
             cap.close()
@@ -642,7 +625,11 @@ class WakeWordDetector:
 
     def _note_silence(self, frame, silent_alert_frames: int) -> None:
         """Track consecutive near-zero frames; flag/unflag ``audio_silent``. ``frame`` is None when
-        no client frame arrived (counts as silence for status, but is never logged as a dead mic)."""
+        no client frame arrived (counts as silence for status, but is never logged as a dead mic).
+        Client capture is exempt: the client sends nothing in a quiet room and judges a dead mic
+        itself (exact zeros, ended track, stalled graph), so missing or quiet feeds mean nothing."""
+        if self.external_audio:
+            return
         try:
             peak = 0 if frame is None or not len(frame) else int(abs(frame).max())
         except Exception:
@@ -692,6 +679,16 @@ class WakeWordDetector:
         logger.warning("wake word: microphone recovery exhausted; toggle wake word to retry")
         return None
 
+    def _note_engine_error(self, error: Exception) -> None:
+        """A frame the engine could not score. Logged at WARNING once per distinct error (it repeats
+        every 80 ms) and kept for ``wake.status``: at DEBUG a failing engine read as a silent room
+        while status said LISTENING."""
+        self.engine_error = f"{type(error).__name__}: {error}"
+        if self.engine_error not in self._engine_errors_logged:
+            self._engine_errors_logged.add(self.engine_error)
+            logger.warning("wake word: engine error (detection cannot fire while it repeats): %s",
+                           self.engine_error, exc_info=error)
+
     def _run(self, ready: threading.Event, startup_errors: list[BaseException]) -> None:
         frame_length = self.engine.frame_length
         try:
@@ -738,10 +735,13 @@ class WakeWordDetector:
                     frame = _resample_audio_frame(cap.np, frame, frame_length)
                 self._note_silence(frame, silent_alert_frames)
                 try:
-                    if self.engine.process(frame):
-                        self._fire()
-                except Exception as e:
-                    logger.debug("wake word: engine error: %s", e)
+                    fired = self.engine.process(frame)
+                except Exception as e:  # health: allow BLE001 -- third-party engine boundary: any failure means an unscored frame; logged with its traceback once per distinct error
+                    self._note_engine_error(e)
+                    continue
+                self.engine_error = ""
+                if fired:
+                    self._fire()
         finally:
             if cap is not None:
                 cap.close()
@@ -902,6 +902,11 @@ def audio_is_silent() -> bool:
     return (det := _current_detector()) is not None and det.audio_silent
 
 
+def engine_error() -> str:
+    """The armed engine's current failure (``""``: scoring fine, or nothing armed)."""
+    return "" if (det := _current_detector()) is None else det.engine_error
+
+
 def get_input_device_status(cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Return configured/active PortAudio input diagnostics for status UIs."""
     if (det := _current_detector()) is not None:
@@ -913,6 +918,14 @@ def get_last_match() -> Optional[tuple[str, str]]:
     """(matched phrase, profile) of the most recent wake fire when the engine reports
     per-phrase matches (sherpa multi-profile routing); None otherwise."""
     return None if (det := _current_detector()) is None else getattr(det.engine, "last_match", None)
+
+
+def unheard_phrases() -> list[dict[str, str]]:
+    """``[{phrase, profile, reason, taken_by?}]``: agents' phrases the armed listener will not
+    answer to (``phrases.UnheardPhrase``), so the surfaces can say so."""
+    if (det := _current_detector()) is None:
+        return []
+    return [entry.wire() for entry in det.engine.unheard]
 
 
 def feed_audio(*, owner: object, pcm_int16) -> bool:

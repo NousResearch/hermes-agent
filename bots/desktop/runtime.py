@@ -27,11 +27,11 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import IO, Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from bots.desktop import placement
+from bots.desktop import lease as _bd_lease, placement
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -354,6 +354,7 @@ def desktop_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     if published:
         touch_activity()  # a browser / cua-driver spawn is the agent using its screen
         env.update(published)
+        env["XDG_SESSION_TYPE"] = "x11"  # the published screen, not the gateway’s login session
         env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     elif sandbox_host._read_marker():
         for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
@@ -492,7 +493,6 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     idle = idle_seconds()
     if idle is None or idle < limit:
         return None
-    from bots.desktop import lease as _bd_lease
     abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
     if _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:
         return None
@@ -511,7 +511,6 @@ def stop_if_idle(launcher: Optional[tuple[int, float]] = None) -> bool:
     idle = _idle_due(launcher)
     if idle is None:
         return False
-    from bots.desktop import lease as _bd_lease
     held: Optional[_bd_lease.Lease] = None  # the lease the final decision saw
 
     def still_due() -> bool:
@@ -612,10 +611,39 @@ def is_running() -> bool:
     return bool(published_env().get("DISPLAY"))
 
 
-def open_rfb_stream() -> subprocess.Popen:
-    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
+def screen_instance() -> Optional[str]:
+    """Names the running screen for the control lease (:mod:`bots.desktop.screen_lock`), or the sandbox it is in.
+    None when no screen is up or that cannot be told; a takeover never waits on or fails for this."""
+    # health: allow PLC0415 -- lazy like every use in this module: a host-only screen never loads the terminal backends
     from bots.desktop import sandbox_host
-    env = _sandbox_env(create=False)
+    try:
+        if marker := sandbox_host._read_marker():
+            return sandbox_host.screen_name(marker)  # without asking the sandbox, which can take seconds
+        if not is_running():
+            return None
+        # health: allow PLC0415 -- Linux only (fcntl)
+        from bots.desktop import screen_lock
+        identity = _launcher_identity()
+        return screen_lock.name(identity) if identity else None
+    except Exception:
+        logger.warning("Bot Desktop: could not tell which screen a takeover is on", exc_info=True)
+        return None
+
+
+def _hand_new_screen_to_agent(gone: Optional[str], booted: Optional[float] = None) -> None:
+    try:
+        _bd_lease.screen_replaced(gone, booted=booted)
+    except OSError as exc:  # a full or read-only home: the old lease stays, and the person can still hand back
+        logger.warning("Bot Desktop for profile %s: the previous screen's lease was not renewed: %s",
+                       _profile_name(), exc)
+
+
+def open_rfb_stream() -> subprocess.Popen:
+    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only). Reaches
+    the sandbox the way status and the thumbnail do (:func:`_owned_sandbox_env`), so a viewer served by a
+    process that did not start the screen (a restarted gateway) re-attaches instead of going black."""
+    from bots.desktop import sandbox_host
+    env = _owned_sandbox_env()
     if env is None:
         raise RuntimeError("the sandbox hosting this screen is not running")
     return sandbox_host.open_rfb_stream(env, _profile_name())
@@ -772,20 +800,33 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
             logger.warning(
                 "Bot Desktop starting with %d MB available; a browser with a few pages open can use most "
                 "of that.", mem.available_mb)
-        if _launcher_pid() is None:
-            _reap_orphaned_server(sd)
-        _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A server that outlived its launcher may have had its person attached until this start killed it: their
+        # lease stays, for them to hand back.
+        survived = _reap_orphaned_server(sd) if _launcher_pid() is None else _stop_locked(sd)
+        # health: allow PLC0415 -- Linux only (fcntl)
+        from bots.desktop import screen_lock
+        lock, gone = screen_lock.claim(sd)  # before anything of a screen running elsewhere is replaced
         try:
-            return _spawn_and_wait(sd, wait_seconds)
+            if not survived:
+                # health: allow PLC0415 -- lazy like every use in this module
+                from bots.desktop import sandbox_host
+                on_host = not sandbox_host._read_marker()  # else the last screen was in a sandbox
+                _hand_new_screen_to_agent(gone, screen_lock.booted_at(sd) if on_host else None)
+            _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return _spawn_and_wait(sd, wait_seconds, lock)
         except RuntimeError:
             # _pick_display reuses the recorded number first: left in place after a failed launch (e.g. Xvnc
             # 'server already running' on it), every retry would pick the same number and the profile wedges.
             (sd / "display").unlink(missing_ok=True)
             raise
+        finally:
+            if lock is not None:
+                lock.close()  # the X server has its own copy
 
 
-def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
-    """Caller holds ``start.lock``. Takes ``_ALLOC_LOCK`` itself, from picking the number to Xvnc's claim."""
+def _spawn_and_wait(sd: Path, wait_seconds: float, lock: Optional[IO[str]] = None) -> DesktopStatus:
+    """Caller holds ``start.lock``; ``lock`` is ``screen.lock``, for the X server to hold. Takes ``_ALLOC_LOCK``
+    itself, from picking the number to Xvnc's claim."""
     with contextlib.ExitStack() as alloc:
         alloc.enter_context(_flocked(_ALLOC_LOCK))
         num = _pick_display()
@@ -827,6 +868,8 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line.
             child_env["HERMES_BD_BROWSER_EXEC"] = browser[0]
             child_env["HERMES_BD_BROWSER_EXEC_LINE"] = dock_exec_line(*browser)
+        if lock is not None:
+            child_env["HERMES_BD_LOCK_FD"] = str(lock.fileno())
         # A new file per start: the log is a diagnostic for THIS launch, and nothing rotates it otherwise. Not
         # truncated in place: the old screen's idle check (in a session of its own) may still hold the old file
         # open, and its late write would land in this one behind a run of NUL bytes.
@@ -836,10 +879,17 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
         # (pid, create_time) so any later process reports/stops it, and the idle stop (idle_stop_minutes) ends it.
         proc = subprocess.Popen(  # windows-footgun: ok — Linux-only runtime (is_supported_host)
             ["bash", str(_LAUNCHER)], env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            pass_fds=() if lock is None else (lock.fileno(),),
             start_new_session=True, close_fds=True)  # detached-spawn: ok — per-profile screen, outlives its starter
         log.close()
         born = _create_time(proc.pid)
         (sd / "launcher.pid").write_text(f"{proc.pid} {born if born is not None else 0}", encoding="utf-8")
+        if lock is not None:
+            # health: allow PLC0415 -- Linux only (fcntl)
+            from bots.desktop import screen_lock
+            lock.truncate(0)
+            lock.write(screen_lock.name((proc.pid, born or 0.0)))
+            lock.flush()
 
         deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
@@ -887,7 +937,8 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
         exe = sandbox_host.chromium_executable(env)
         browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
         published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),
-                                       browser_exec=browser[0], browser_exec_line=browser[1])
+                                       browser_exec=browser[0], browser_exec_line=browser[1],
+                                       on_new_screen=_hand_new_screen_to_agent)
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in published.items()), encoding="utf-8")
     touch_activity()
     return status()
@@ -914,6 +965,8 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         # whatever the placement setting says now. A marker whose sandbox is gone is simply dropped.
         env = _owned_sandbox_env()
         stopped = sandbox_host.stop(env, _profile_name()) if env is not None else False
+        if stopped is None:  # no answer from the sandbox: its screen may still be up
+            return False
         sandbox_host._marker().unlink(missing_ok=True)
         for name in ("env", "activity"):
             (state_dir() / name).unlink(missing_ok=True)

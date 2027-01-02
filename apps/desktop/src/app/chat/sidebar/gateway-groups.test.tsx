@@ -59,7 +59,7 @@ it('keeps equal profile names on separate gateways and routes section creation a
       { name: 'work', is_default: false }
     ] as typeof $profiles.value)
     setSidebarGrouping('profile')
-    $sidebarRowMeta.set(['cost', 'tokens'])
+    $sidebarRowMeta.set(['tokens'])
     $sessionProfilesUsage.set({ default: { cost_usd: 3, tokens: 100 } })
     $sessions.set(
       ['local', 'remote-1', 'cloud-1'].map(connection_id =>
@@ -79,10 +79,10 @@ it('keeps equal profile names on separate gateways and routes section creation a
       makeSessionInfo({ id: 'legacy', profile: 'default', title: 'Legacy session', last_active: Date.now() / 1000 })
     ])
   )
-  expect(screen.getAllByText(/\$3\.00/)).toHaveLength(1)
+  expect(screen.getAllByText('100')).toHaveLength(1)
   expect(
     screen
-      .getByText(/\$3\.00/)
+      .getByText('100')
       .closest('[data-gateway-group]')
       ?.getAttribute('data-gateway-group')
   ).toBe(JSON.stringify([null, 'default']))

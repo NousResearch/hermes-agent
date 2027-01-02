@@ -21,7 +21,7 @@
   /* The scroller reserves its scrollbar on both edges (scrollbar-gutter below): the stage gives that
      width back out of the paddings it hands over, as a stage that scrolls itself does, so the
      column lands on the same text edge as every other page (HADESK-379). */
-  --page-stage-scrollbar: var(--portal-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   padding: 0;
 }
@@ -212,11 +212,17 @@
 }
 
 .agent-overview-menu [data-slot='dropdown-menu-item'] {
-  min-height: 2.75rem;
+  min-height: calc(2.75rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.75rem;
   border-radius: var(--portal-radius-surface);
-  padding: 0.5rem 0.75rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.75rem;
   font-size: var(--portal-type-body-size);
+}
+
+/* The shared menu row (portal-floating.css, 0,3,0) sets a 4px block pad on every portal menu row;
+   this row keeps its own 8px pad, and Compact trims it to 4px. */
+:root[data-shell='portal'] .agent-overview-menu [data-slot='dropdown-menu-item'] {
+  padding-block: calc(0.5rem - var(--portal-row-trim, 0px));
 }
 
 /* Every agent page body ends like a Settings page: the last row clears the stage edge by the
@@ -274,7 +280,7 @@
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 3.5rem;
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -461,13 +467,14 @@
   font-family: var(--portal-font-body);
 }
 
+
 /* Hand the stage paddings to .agent-directory-scroll so bleeding PageCards are never clipped by
    the scroller's overflow box (matches .agent-management > .agent-page-scroll above). */
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll) {
   /* Its scroller reserves both scrollbar gutters too: give them back as the agent page does. */
-  --page-stage-scrollbar: var(--portal-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   padding: 0;
 }
@@ -491,10 +498,45 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* Compact page overlays open under their 48px navigation row, which owns the top band; placed after
+   the desktop scroll rules so padding-block-start: 0 wins and leading scrollbar reservation drops
+   to match the 16px compact menu glyph edge. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll),
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+    --page-stage-scrollbar: 0px;
+  }
+
+  [data-page-surface] .management-panel.agent-directory,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage
+    > .agent-directory-scroll,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage
+    > .agent-page-scroll {
+    padding-block-start: 0;
+  }
+
+  :root[data-shell='portal'] .agent-directory-scroll,
+  :root[data-shell='portal'] .agent-page-scroll {
+    scrollbar-gutter: auto;
+  }
+}
+
 .agent-directory-sections {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 2.1875rem;
+  /* Scale the 2-column grid gap with the directory's available content width, not viewport width
+     (HADESK-605). Context menus and dialogs portal to body, so layout containment is inert. */
+  container: agent-directory-sections / inline-size;
 }
 
 /* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
@@ -549,20 +591,32 @@
 .agent-directory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem 2rem;
+  column-gap: var(--portal-directory-column-gap);
+  row-gap: 0.25rem;
 }
 
 @media (max-width: 639.98px) {
   .agent-directory-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 }
 
-.agent-directory-card {
+/* The card's one line: the agent (opens its page), Chat, chevron. The agent button's ::before fills
+   the whole line behind the others, so a press anywhere but Chat still opens the page. */
+.agent-directory-item {
   position: relative;
   isolation: isolate;
   display: flex;
   min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.agent-directory-card {
+  display: flex;
+  min-width: 0;
+  flex: 1;
   align-items: center;
   gap: 0.625rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -579,8 +633,21 @@
   inset: 0.25rem -0.5rem;
   border-radius: var(--portal-radius-surface);
   background: transparent;
-  pointer-events: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* Touch: Chat keeps its size and takes a full target around it, since a near miss opens the agent's
+   page instead. */
+@media (hover: none), (pointer: coarse) {
+  .agent-directory-item > [data-slot='button'] {
+    position: relative;
+  }
+
+  .agent-directory-item > [data-slot='button']::after {
+    content: '';
+    position: absolute;
+    inset: calc((100% - var(--portal-touch-target)) / 2) 0;
+  }
 }
 
 .agent-directory-card:hover::before {
@@ -624,10 +691,11 @@
   flex-shrink: 0;
   color: var(--portal-text-tertiary);
   font-size: var(--portal-chrome-glyph);
+  pointer-events: none;
   transition: color var(--portal-motion-fast) var(--portal-ease);
 }
 
-.agent-directory-card:hover .agent-directory-card-chevron {
+.agent-directory-card:hover ~ .agent-directory-card-chevron {
   color: var(--portal-nav-ink-active);
 }
 
@@ -674,7 +742,7 @@
 }
 
 .agent-overview-row[data-two-line] {
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
 }
 
 .agent-overview-row + .agent-overview-row {
@@ -711,6 +779,23 @@
   line-height: 1.34;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* HADESK-305 §4: what needs setup, where the description would be: 12px in tertiary ink (64% dark,
+   72% light), never a badge. */
+.agent-overview-row-reason,
+.agent-collection-row-reason {
+  min-width: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+}
+
+/* Machine offline (HADESK-305 §2): the one notice sits under the header, above the sections. */
+.agent-overview-offline {
+  margin-bottom: 1.5rem;
 }
 
 .agent-overview-row-value {
@@ -775,6 +860,11 @@
   background: var(--portal-surface-brand-hover);
 }
 
+.agent-open-chat:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .agent-open-chat:active {
   background: var(--portal-surface-brand-pressed);
 }
@@ -821,6 +911,21 @@
   background: var(--portal-surface-elevated);
 }
 
+/* Self-drawn window controls (Windows/Linux/WSLg) paint over the sheet's top-right corner. The
+   sheet keeps its full height; only its top row moves down. 5px sheet inset + (34px bar + 11px)
+   padding puts the 30px × at y = 50px, i.e. 16px below the bar — the sheet's own 1rem rhythm. */
+:root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+  padding-block-start: calc(2.125rem + 0.6875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: 6px card inset + 48px chat bar = 54px; 5px sheet top + 65px padding puts
+     the × at y = 70px, exactly 16px (1rem) below the cluster. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.6875rem);
+  }
+}
+
 .agent-sheet-toprow {
   display: flex;
   height: 1.875rem;
@@ -851,6 +956,22 @@
   padding-inline: 1.5rem;
 }
 
+.agent-sheet-header[data-has-extra] {
+  margin-block-end: 1.25rem;
+}
+
+.agent-sheet-search {
+  flex-shrink: 0;
+  margin-block-end: 1rem;
+}
+
+.agent-sheet-search-empty {
+  margin: 0;
+  padding: 1.25rem 1.5rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
 .agent-sheet-title {
   color: var(--portal-text-primary);
   font-family: var(--portal-font-display);
@@ -872,6 +993,10 @@
 }
 
 .agent-sheet-card {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   overflow: clip;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
@@ -899,6 +1024,8 @@
   gap: 0.75rem;
   padding: 0.75rem 1.5rem;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 2.375rem;
 }
 
 .agent-choice-option + .agent-choice-option {
@@ -1067,7 +1194,7 @@
 
 .agent-collection-row {
   display: flex;
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -1098,6 +1225,11 @@
   line-height: 1.34;
 }
 
+/* Set up stands where the switch goes: the 2rem (32px) secondary button. */
+.agent-collection-setup {
+  min-height: 2rem;
+}
+
 .agent-collection-empty,
 .agent-collection-note {
   color: var(--ui-text-tertiary);
@@ -1119,7 +1251,17 @@
   gap: 0.75rem;
 }
 
+/* The SOUL.md editor takes the page's height (settings-editor.css), so its page is a column. */
+.agent-page-scroll:has(> .agent-instructions-page) {
+  display: flex;
+  flex-direction: column;
+}
+
 .agent-instructions-page {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
   padding-bottom: var(--portal-page-end-space);
 }
 
@@ -1171,6 +1313,11 @@
     border: 0;
     border-radius: 0;
     padding: 1.25rem 1rem;
+  }
+
+  /* Compact is flush with the window top: 34px bar + 16px rhythm. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(2.125rem + 1rem);
   }
 
   .agent-sheet-header {

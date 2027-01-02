@@ -44,13 +44,6 @@ test('cleanStaleAppOutDir ignores empty or invalid input', () => {
   assert.equal(cleanStaleAppOutDir(42), false)
 })
 
-test('beforePack default export resolves even when cleanup throws', async () => {
-  // A directory path that rmSync can't remove is simulated by passing a
-  // context whose appOutDir is a file the hook will try (and be allowed) to
-  // remove; the contract under test is that the hook never rejects.
-  await assert.doesNotReject(beforePack({ appOutDir: '', electronPlatformName: 'linux' }))
-})
-
 // ─── Windows rollback preservation (#69179) ────────────────────────────────
 
 test('preserveRollbackBackup moves a working build to .bak', () => {

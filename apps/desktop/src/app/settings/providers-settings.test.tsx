@@ -1,14 +1,18 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
+import { I18nProvider } from '@/i18n'
 import { $confirmRequest } from '@/store/confirm'
+import { $routeRequest } from '@/store/recovery-requests'
 import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
+const listCliLoginAccounts = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
@@ -32,6 +36,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
   deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
+  listCliLoginAccounts: (...args: unknown[]) => listCliLoginAccounts(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
   revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
   setEnvVar: (...args: unknown[]) => setEnvVar(...args)
@@ -52,7 +57,7 @@ vi.mock('./local-models-settings', () => ({
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
-const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $settingsScopeOverride, $settingsScopeProfile } = await import('@/store/settings-scope')
 const { $localModelsEnabled } = await import('@/store/local-models-flag')
 const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
@@ -119,10 +124,10 @@ async function renderProvidersSettings() {
   let result: ReturnType<typeof render>
   await act(async () => {
     result = render(
-      <>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
         <ConfirmHost />
-      </>
+      </QueryClientProvider>
     )
   })
 
@@ -130,6 +135,23 @@ async function renderProvidersSettings() {
 }
 
 describe('ProvidersSettings', () => {
+  it('shows a failed status check as unknown with a retry, never as signed out', async () => {
+    const codex = provider('openai-codex', false, { name: 'OpenAI Codex' })
+    listOAuthProviders.mockResolvedValueOnce({
+      providers: [{ ...codex, status: { check_failed: true, error: 'auth.json: Permission denied', logged_in: false } }]
+    })
+    await renderProvidersSettings()
+
+    expect(await screen.findByText("Couldn't check this sign-in")).toBeTruthy()
+    expect(screen.getByText('auth.json: Permission denied')).toBeTruthy()
+
+    listOAuthProviders.mockResolvedValueOnce({ providers: [{ ...codex, status: { logged_in: true } }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Connected', { selector: 'span' })).toBeTruthy()
+    expect(screen.queryByText("Couldn't check this sign-in")).toBeNull()
+  })
+
   it('reads and saves API keys for the shared Settings target and reloads when it changes', async () => {
     $activeGatewayProfile.set('profile-a')
     $settingsScopeOverride.set('profile-b')
@@ -168,6 +190,35 @@ describe('ProvidersSettings', () => {
     }
   })
 
+  it('keeps expired accounts visible with their declared plan and sign-in copy', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [provider('example', false, {
+      flow: 'pkce', name: 'Example plan', plan_notice: 'Plan terms apply', sign_in_label: 'Sign in with Example',
+      status: { email: 'test@gmail.com', expired: true, logged_in: false }, subtitle: 'Using Example'
+    }), provider('other', false)] })
+    await renderProvidersSettings()
+    expect(await screen.findByText('Session expired')).toBeTruthy()
+    for (const text of ['test@gmail.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Example' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('example', 'default')
+  })
+
+  it("keeps a not-connected CLI provider's signed-out accounts, each with its own Sign in again", async () => {
+    // Every pooled account signed out: the provider is no longer connected, yet each account still needs its repair.
+    const claude = provider('claude-cli', false, { cli_login: { accounts: true }, flow: 'external', name: 'Claude' })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('nous', true), claude] })
+    listCliLoginAccounts.mockResolvedValue({
+      accounts: [{ can_sign_in: true, id: 'acc001', label: 'work@example.com', reset_at: null, state: 'signed_out' }],
+      provider: 'claude-cli'
+    })
+    await renderProvidersSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /Connect another provider/ }))
+    expect(await screen.findByText('work@example.com')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('claude-cli', 'default', 'acc001')
+  })
+
   it('uses the settings target for account reads, removal and sign-in', async () => {
     $settingsScopeOverride.set('beta')
 
@@ -183,6 +234,86 @@ describe('ProvidersSettings', () => {
     } finally {
       $settingsScopeOverride.set(null)
     }
+  })
+
+  it('re-reads account state after an API key save', async () => {
+    // Env-backed providers report through the OAuth list: after the key write the
+    // Accounts view must show the new login without remounting the page.
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' })
+    })
+    listOAuthProviders.mockResolvedValueOnce({ providers: [provider('minimax-oauth', false)] })
+    listOAuthProviders.mockResolvedValueOnce({
+      providers: [
+        provider('minimax-oauth', false),
+        provider('nous', true, { status: { email: 'nous@example.com', logged_in: true } })
+      ]
+    })
+
+    const { container, rerender } = render(
+      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+    )
+
+    await screen.findByText('Widget')
+    const input = container.querySelector('input[type="password"]')!
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'fixture-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(2))
+
+    rerender(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    await screen.findByText('nous@example.com')
+  })
+
+  it('keeps an older account read from restoring a credential a newer read shows gone', async () => {
+    // Save → clear fires two account reads. The clear's reply can land first, and the save's
+    // older reply would then put `logged_in` back on a card whose key is already removed.
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' })
+    })
+    const reads: Array<(value: { providers: OAuthProvider[] }) => void> = []
+
+    listOAuthProviders.mockImplementation(() => {
+      const { promise, resolve } = Promise.withResolvers<{ providers: OAuthProvider[] }>()
+
+      reads.push(resolve)
+
+      return promise
+    })
+
+    const { container, rerender } = render(
+      <>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+        <ConfirmHost />
+      </>
+    )
+
+    await waitFor(() => expect(reads).toHaveLength(1))
+    await act(async () => reads[0]({ providers: [provider('minimax-oauth', false)] }))
+    await screen.findByText('Widget')
+
+    const input = container.querySelector('input[type="password"]')!
+
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'fixture-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(reads).toHaveLength(2))
+
+    fireEvent.click(await screen.findByText('Widget'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Widget' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(reads).toHaveLength(3))
+
+    // The newer read says the account is signed out; the older, stale one arrives last.
+    await act(async () => reads[2]({ providers: [provider('nous', false)] }))
+    await act(async () =>
+      reads[1]({ providers: [provider('nous', true, { status: { email: 'nous@example.com', logged_in: true } })] })
+    )
+
+    rerender(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    expect(await screen.findByText('Nous Portal')).toBeTruthy()
+    expect(screen.queryByText('nous@example.com')).toBeNull()
   })
 
   it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
@@ -203,8 +334,6 @@ describe('ProvidersSettings', () => {
 
     fireEvent.click(await screen.findByText('Nous Portal'))
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
-    // The agent page draws the same account rows on the redesign's card as global Settings.
-    expect(screen.getByText('Nous Portal').closest('.global-settings-card')).toBeTruthy()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
@@ -243,53 +372,116 @@ describe('ProvidersSettings', () => {
     }
   })
 
-  it('says an inherited login belongs to the default profile and signs in here instead of deleting it', async () => {
+  it('says an inherited login belongs to the default profile in the UI language and signs in here instead of deleting it', async () => {
     $settingsScopeOverride.set('beta')
-    const hint = 'Signed in through the default profile; disconnect it there.'
+    // The backend names the reason as English prose; the row must not show that string verbatim.
+    const backendHint =
+      'Signed in through the default profile; disconnect it there. `hermes -p <profile> auth add nous` gives this profile a login of its own.'
+    // `disconnectable` stays at the fixture's `true`: the row itself must refuse to delete the
+    // default profile's login, whatever a backend says.
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('nous', true, {
-          disconnect_hint: hint,
-          disconnectable: false,
+          disconnect_hint: backendHint,
           status: { inherited: true, logged_in: true }
         })
       ]
     })
 
     try {
-      await renderProvidersSettings()
+      await act(async () => {
+        render(
+          <I18nProvider configClient={null} initialLocale="zh">
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          </I18nProvider>
+        )
+      })
 
-      expect((await screen.findAllByText(hint)).length).toBeGreaterThan(0)
+      const localized =
+        'Nous Portal 的登录保存在默认配置文件中，请在那里断开连接。运行 `hermes -p <profile> auth add nous` 可为本配置文件单独登录。'
+      expect(await screen.findByText(localized)).toBeTruthy()
+      expect(screen.queryByText(backendHint)).toBeNull()
       // The default profile owns that login: no destructive action may be offered here.
-      expect(screen.queryByRole('button', { name: 'Remove Nous Portal' })).toBeNull()
+      expect(screen.queryByRole('button', { name: '移除 Nous Portal' })).toBeNull()
 
       fireEvent.click(screen.getByText('Nous Portal'))
       expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
+
+      fireEvent.click(screen.getByRole('button', { name: '打开默认配置文件的账号' }))
+      expect($settingsScopeProfile.get()).toBe('default')
     } finally {
       $settingsScopeOverride.set(null)
     }
   })
 
-  it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {
+  it("opens the default profile on the same machine from an agent's own page", async () => {
+    listOAuthProviders.mockResolvedValue({
+      providers: [provider('nous', true, { disconnectable: false, status: { inherited: true, logged_in: true } })]
+    })
+    await act(async () => {
+      render(
+        <SettingsOwnerContext.Provider value={{ connectionId: 'studio', profile: 'beta' }}>
+          <ProvidersSettings embedded onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        </SettingsOwnerContext.Provider>
+      )
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the default profile’s accounts' }))
+
+    const params = new URLSearchParams($routeRequest.get()?.path.split('?')[1])
+    expect(Object.fromEntries(params)).toMatchObject({
+      agentProfile: 'default',
+      connection: 'studio',
+      tab: 'providers'
+    })
+  })
+
+  it("keeps the backend's own hint for an external-flow login that also reads as inherited", async () => {
+    // The backend's hint ladder names an external login before an inherited one, so this row's
+    // remedy is its CLI, not the default profile — the inherited copy must not replace it.
+    $settingsScopeOverride.set('beta')
+    const backendHint = "Managed by that provider's CLI; remove it there."
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('qwen-oauth', true, {
+          cli_command: 'hermes model',
+          disconnect_hint: backendHint,
+          disconnectable: false,
+          flow: 'external',
+          name: 'Qwen (via Qwen CLI)',
+          status: { inherited: true, logged_in: true }
+        })
+      ]
+    })
+
+    try {
+      await act(async () => {
+        render(
+          <I18nProvider configClient={null} initialLocale="zh">
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          </I18nProvider>
+        )
+      })
+
+      expect(await screen.findByText(backendHint)).toBeTruthy()
+      expect(screen.queryByText(/的登录保存在默认配置文件中/)).toBeNull()
+      expect(screen.queryByRole('button', { name: '移除 Qwen Code' })).toBeNull()
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('lists the accounts and offers every provider sub-view on the standalone redesign page', async () => {
     $shellChoice.set(true)
     $localModelsEnabled.set(true)
     const onViewChange = vi.fn()
 
     try {
-      const { container } = await act(async () =>
-        render(
-          <ProvidersSettings
-            onClose={vi.fn()}
-            onViewChange={onViewChange}
-            showViewSwitcher
-            view="accounts"
-          />
-        )
+      await act(async () =>
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="accounts" />)
       )
 
       expect(await screen.findByText('Nous Portal')).toBeTruthy()
-      const card = container.querySelector('.global-settings-card')!
-      expect(card.textContent).toContain('Nous Portal')
 
       const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
       expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
@@ -499,13 +691,12 @@ describe('ProvidersSettings', () => {
     listOAuthProviders.mockResolvedValue({ providers: [] })
 
     const { ProvidersSettings } = await import('./providers-settings')
-    const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
 
     expect(await screen.findByText('Alibaba Cloud (Coding Plan, China)')).toBeTruthy()
 
     // Exactly one primary "Paste … key" input per card; the CN card's must edit
     // ALIBABA_CODING_PLAN_CN_API_KEY, never the shared DASHSCOPE_API_KEY.
-    const inputs = container.querySelectorAll('input[type="password"]')
     const pasteInputs = await screen.findAllByPlaceholderText(/Paste .* key/)
     expect(pasteInputs).toHaveLength(2) // Qwen Cloud card + the CN Coding Plan card
 
@@ -515,7 +706,6 @@ describe('ProvidersSettings', () => {
       .find(Boolean)!
 
     const cnInput = cnCard.querySelector('input[type="password"]')!
-    expect(inputs.length).toBeGreaterThanOrEqual(1)
 
     fireEvent.focus(cnInput)
     fireEvent.change(cnInput, { target: { value: 'cn-tier-secret' } })
@@ -817,20 +1007,5 @@ describe('ProvidersSettings', () => {
 
     expect(note.kind).toBe('success')
     expect(note.title).toBe('Account removed')
-  })
-
-  it('lets the shared inline button size own the split account footer button layout', async () => {
-    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
-
-    await renderProvidersSettings()
-
-    for (const name of ['Sign out here', 'Disconnect Example account']) {
-      const button = await screen.findByRole('button', { name })
-      const classes = button.className.split(/\s+/)
-      // size="inline" already contributes h-auto/p-0; no local copies on top.
-      expect(classes.filter(c => c === 'h-auto')).toHaveLength(1)
-      expect(classes).not.toContain('px-0')
-      expect(classes).not.toContain('py-0')
-    }
   })
 })

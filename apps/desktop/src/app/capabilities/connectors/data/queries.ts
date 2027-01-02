@@ -11,7 +11,7 @@ import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-t
 import { notifyError } from '@/store/notifications'
 import { $gatewayState } from '@/store/session'
 
-import { hostedPhase } from '../derive'
+import { catalogPhase, hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
 import type { HostedConnectorInput, HostedPhase, LocalServerInput, ToolInput, ToolsEditorStatus } from '../types'
 
@@ -55,17 +55,42 @@ const retryWhileConnecting = (count: number, error: Error): boolean =>
 
 const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   gcTime: CONNECTOR_GC_TIME,
+  // The gateway on this computer answers without internet; a paused read would look like loading forever.
+  // Not an app's tools: offline it answers with its old saved list, which would then count as fresh for a day.
+  networkMode: of === 'tools' ? ('online' as const) : ('always' as const),
+  refetchOnReconnect: true,
   refetchOnWindowFocus: CONNECTOR_LIFETIMES[of].focusRefetch,
   retry: retryWhileConnecting,
   retryDelay: (attempt: number) => Math.min(8000, 1000 * 2 ** attempt),
   staleTime: CONNECTOR_LIFETIMES[of].staleTime
 })
 
+/**
+ * The account read as one state every entry path reads. `pending`: no list yet and a read is underway
+ * (a first read, or a retry after a failure). `failed`: no list and the read stopped with an error, so
+ * only a new read can help. `ready`: a list is held, empty or not; a background refresh, or its failure,
+ * keeps the list it had (an account missing from it is judged by `accountsLoaded`).
+ */
+export type AccountsReadStatus = 'failed' | 'pending' | 'ready'
+
+export function accountsReadStatus(read: { data: unknown; isError: boolean; isFetching: boolean }): AccountsReadStatus {
+  if (read.data !== undefined) {
+    return 'ready'
+  }
+
+  return read.isError && !read.isFetching ? 'failed' : 'pending'
+}
+
 export interface HostedConnectorsView {
   accounts: readonly ConnectorAccountRow[]
   /** The account list has answered and no read is in flight, so an account missing from it is gone. */
   accountsLoaded: boolean
+  /** Where the account list stands; see `accountsReadStatus`. */
+  accountsStatus: AccountsReadStatus
+  /** Where the account list alone stands: once `ready`, the connected apps are known. */
+  listPhase: HostedPhase
   listSlugs: ReadonlySet<string>
+  /** The list and the catalog together: what the page can say about the apps it shows. */
   phase: HostedPhase
   policy: ConnectorPolicyView
   refetch: () => void
@@ -145,6 +170,9 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   })
 
   const listError = list.error === null ? null : asConnectorError(list.error)
+  // A backend without the call has no catalog to wait for or to retry.
+  const catalogError =
+    catalog.error === null || isMissingRpcMethod(catalog.error) ? null : asConnectorError(catalog.error)
   const policyError = policy.error === null ? null : asConnectorError(policy.error)
   const rulesFailed = policyError !== null
 
@@ -162,11 +190,18 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
     return { rows: joinHostedConnectors(input), titles: connectorTitles(input) }
   }, [accounts.data, catalog.data, list.data, policyView, rulesFailed])
 
-  const phase = hostedPhase({
+  const listPhase = hostedPhase({
     available: list.data?.available,
     errored: listError !== null,
     pending: list.isPending,
-    reason: listError?.reason ?? null
+    reason: (listError ? listError.reason : list.data?.reason) ?? null
+  })
+
+  const phase = catalogPhase(listPhase, {
+    errored: catalogError !== null,
+    listed,
+    pending: catalog.isPending,
+    reason: catalogError?.reason ?? null
   })
 
   const blanked = phase === 'signedOut' || phase === 'unavailable'
@@ -189,6 +224,8 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   return {
     accounts: accounts.data?.accounts ?? [],
     accountsLoaded: accounts.data !== undefined && !accounts.isFetching,
+    accountsStatus: accountsReadStatus(accounts),
+    listPhase,
     listSlugs,
     phase,
     policy: policyView,

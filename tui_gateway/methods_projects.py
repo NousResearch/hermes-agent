@@ -63,6 +63,23 @@ def _pick(params: dict, *keys: str) -> dict:
     return {k: params.get(k) for k in keys}
 
 
+def _validated_agents(params: dict):
+    """The optional ``agents`` list, normalized/validated against live profiles."""
+    raw = params.get("agents")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("agents must be a list of profile names")
+    from hermes_cli import profiles
+    names = []
+    for agent in raw:
+        name = profiles.normalize_profile_name(agent)
+        if name != "default" and not profiles.profile_exists(name):
+            raise ValueError(f"unknown agent: {name}")
+        names.append(name)
+    return names
+
+
 def _register_project_mutator(suffix: str, fn_name: str, takes_path: bool, kwargs_of) -> None:
     """``projects.<suffix>``: resolve ``params['id']`` (5062 when missing), call
     ``pdb.<fn_name>(conn, id[, path], **kwargs_of(params))``, answer with the refreshed project."""
@@ -98,6 +115,7 @@ def _(rid, params, pdb, conn) -> dict:
 def _(rid, params, pdb, conn) -> dict:
     pid = pdb.create_project(
         conn, name=str(params.get("name") or ""), folders=params.get("folders") or [],
+        agents=_validated_agents(params),
         **_pick(params, "slug", "primary_path", "description", "icon", "color", "board_slug"))
     if params.get("use"):
         pdb.set_active(conn, pid)
@@ -105,6 +123,13 @@ def _(rid, params, pdb, conn) -> dict:
     record_feature_used("projects")
     proj = pdb.get_project(conn, pid)
     return _ok(rid, {"project": proj.to_dict() if proj else None})
+
+
+@_projects_method("projects.set_agents")
+def _(rid, params, pdb, conn) -> dict:
+    proj = _require_project(pdb, conn, params)
+    updated = pdb.set_project_agents(conn, proj.id, _validated_agents(params) or [])
+    return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.archive")
@@ -361,9 +386,10 @@ def _discover_repos_payload(
 # apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
-    "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",
-    "photon", "homeassistant", "email", "sms", "webhook", "api_server", "weixin", "wecom", "qqbot",
-    "yuanbao", "dingtalk", "feishu",
+    "telegram", "discord", "slack", "teams", "mattermost", "matrix", "signal", "whatsapp",
+    "whatsapp_cloud", "bluebubbles", "photon", "homeassistant", "email", "sms", "irc", "line",
+    "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
+    "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
 
@@ -381,6 +407,7 @@ def _project_tree_row(entry) -> dict:
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
+        "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
@@ -412,7 +439,13 @@ def _project_tree_inputs(
         if include_discovered:
             pdb.reconcile_discovered_repos_policy(
                 conn, policy_key, preserve_unversioned=_repo_discovery_policy_is_default(policy))
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        # Archived rows own no sessions; build_tree only marks the auto groups of their folders.
+        projects = [p.to_dict() for p in pdb.list_projects(conn, include_archived=True)]
+        # Auto groups go by git's resolved root, so a folder declared through a symlink needs its real path too.
+        # A linked worktree keeps its own path here: its main repo is not the archived folder.
+        for project in projects:
+            if project.get("archived"):
+                project["folders"] = [{**f, "real_path": os.path.realpath(f["path"])} for f in project["folders"]]
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []
@@ -501,7 +534,8 @@ def _build_project_tree(
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.
     git_probe.warm_roots(
-        [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
+        [str(f.get("path") or "") for p in projects if not p.get("archived")
+         for f in (p.get("folders") or [])]
         + [str(r.get("root") or "") for r in discovered])
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,

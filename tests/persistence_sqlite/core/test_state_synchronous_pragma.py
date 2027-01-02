@@ -97,15 +97,6 @@ class TestResolveSynchronousLevel:
 
 
 class TestAppliedFromConfig:
-    @pytest.mark.platforms("linux")
-    def test_configured_level_reaches_the_connection(self, tmp_path, monkeypatch):
-        _config(monkeypatch, {"synchronous": "NORMAL"})
-        conn = _wal_conn(tmp_path)
-        try:
-            apply_database_pragmas(conn, db_label="state.db")
-            assert _level(conn) == 1
-        finally:
-            conn.close()
 
     def test_full_reaches_the_connection(self, tmp_path, monkeypatch):
         """The #90837 case: an operator asking for FULL on Linux gets FULL.

@@ -67,6 +67,14 @@ export interface SidebarProjectTree {
   // claimed. It has no folder, so no repo/worktree structure — its one lane
   // exists only to carry the rows.
   isNoProject?: boolean
+  // An auto project whose folder belongs to an archived project: its chats stay reachable, but
+  // project pickers leave it out. Absent from older backends.
+  inArchivedProject?: boolean | null
+  // Folders of its chats, as written, that only their own machine can place: reached through a
+  // symlink, or in no project (Home). Sent while a project is archived.
+  linkedCwds?: null | string[]
+  // An explicit project's declared folder paths. Absent on auto/Home nodes and from older backends.
+  folders?: null | string[]
   // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the
   // profile there that a new session in it starts on.
   connectionId?: string
@@ -76,7 +84,6 @@ export interface SidebarProjectTree {
   // Tokens and spend over the same sessions `sessionCount` counts, summed by
   // the backend — the tree only carries a preview of the rows themselves.
   totalTokens?: number
-  totalCostUsd?: number
   // Max activity timestamp across the project's sessions (overview sort key).
   lastActive?: number
   // Up to N most-recent sessions for the overview preview (set by `projects.tree`).
@@ -135,6 +142,9 @@ const comparisonSegments = (path: string): string[] => {
 
 /** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
 const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
+
+/** Segment depth of a path, counted like {@link isPathUnder} compares it. */
+export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
 
 /** Last path segment. */
 export const baseName = (path: string): string | undefined => segments(path).pop()
@@ -418,8 +428,8 @@ export function mergeRepoWorktreeGroups(
 
 const NO_OWNERS: ReadonlyMap<string, string> = new Map()
 
-/** True when `target` equals `folder` or is nested under it (segment-wise). */
-function isPathUnder(folder: string, target: string): boolean {
+/** True when `target` equals `folder` or is nested under it (segment-wise, NFC- and Windows-case-aware). */
+export function isPathUnder(folder: string, target: string): boolean {
   const f = comparisonSegments(folder)
   const t = comparisonSegments(target)
 
@@ -661,7 +671,7 @@ function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): str
 }
 
 /** Rows minus any that repeat an earlier row's conversation (first wins). */
-function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
+export function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
   const seen = new Set<string>()
 
   return rows.filter(row => {
@@ -793,6 +803,10 @@ function nextUnloadedCount(
   return Boolean(knownSnapshotIds?.has(session.id)) || isOlderThanPageTail(session, pageTail) ? unloaded - 1 : unloaded
 }
 
+function isRunningShelfRow(session: SessionInfo): boolean {
+  return session.is_running !== undefined ? Boolean(session.is_running) : Boolean(session.is_active)
+}
+
 function isBehindPagedTail(
   session: SessionInfo,
   hasMore: boolean | undefined,
@@ -800,7 +814,7 @@ function isBehindPagedTail(
   lanes: readonly SidebarSessionGroup[],
   isSame: (candidate: SessionInfo) => boolean
 ): boolean {
-  if (!hasMore || !pageTail || session.is_active || !isOlderThanPageTail(session, pageTail)) {
+  if (!hasMore || !pageTail || session.is_running || !isOlderThanPageTail(session, pageTail)) {
     return false
   }
 
@@ -1011,7 +1025,7 @@ function overlayHomeLane(
     if (
       project.hasMore &&
       pageTail &&
-      !session.is_active &&
+      !session.is_running &&
       isOlderThanPageTail(session, pageTail) &&
       !kept.some(sameConversationAs(session, ownerKey))
     ) {
@@ -1173,9 +1187,9 @@ export function overlayLiveLanes(
   authoritativeOwners: ReadonlyMap<string, string> = NO_OWNERS,
   ownerKey?: SessionOwnerKey
 ): SidebarProjectTree {
-  const shelfActive = (project.shelfSessions ?? []).filter(
-    session => session.is_active && !removed.has(session.id)
-  )
+  const shelfActive = (project.shelfSessions ?? [])
+    .filter(session => isRunningShelfRow(session) && !removed.has(session.id))
+    .map(session => (session.is_running ? session : { ...session, is_running: true }))
   const combinedLive = shelfActive.length ? uniqueConversations([...live, ...shelfActive], ownerKey) : live
 
   if (project.isNoProject) {
@@ -1245,7 +1259,7 @@ interface PreviewOverlayOptions {
   ownerKey?: SessionOwnerKey
   removed?: ReadonlySet<string>
   /** The active sort key as an id order; recency when empty. */
-  rankIds?: string[]
+  rankIds?: readonly string[]
 }
 
 /** Merge live sessions into per-project overview previews, keyed by project id. */
@@ -1280,7 +1294,9 @@ export function overlayLivePreviews(
   for (const node of projects) {
     const liveRows = byProject.get(node.id) ?? []
     const base = (node.previewSessions ?? []).filter(session => !removed.has(session.id))
-    const runningShelf = (node.shelfSessions ?? []).filter(session => session.is_active && !removed.has(session.id))
+    const runningShelf = (node.shelfSessions ?? []).filter(
+      session => isRunningShelfRow(session) && !removed.has(session.id)
+    )
 
     if (!liveRows.length && !base.length && !runningShelf.length) {
       continue
@@ -1406,7 +1422,6 @@ export function mergePagedProjectTreePage(
     repos,
     sessionCount: Math.max(existing.sessionCount, nextPage.sessionCount),
     sessionIds,
-    totalCostUsd: nextPage.totalCostUsd ?? existing.totalCostUsd,
     totalTokens: nextPage.totalTokens ?? existing.totalTokens
   }
 }
@@ -1452,12 +1467,15 @@ export function mergePagedProjectHead(
   const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
-  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+  // An unpaged list has no cursor: where it ends short of the total, only the fresh page can load the rest.
+  const endsShort = existing.hasMore === undefined && mergedLoadedCount < freshHead.sessionCount
+  const paging = keptOlderTail && !endsShort ? existing : freshHead
+  const hasMore = paging.hasMore ?? false
 
   return {
     ...freshHead,
     hasMore,
-    nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    nextCursor: paging.nextCursor ?? null,
     pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionIds

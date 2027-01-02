@@ -133,8 +133,8 @@ def test_the_first_start_after_the_marker_is_gone_migrates(root, install, monkey
     assert done["migrate_config"]["ok"] is True and "migrated" in done["migrate_config"]
     assert (ops / "config.yaml").read_bytes() != before["config.yaml"]
     copies = sorted(entry.name for entry in ops.iterdir() if ".bak-" in entry.name)
-    assert [name.split(".bak-")[0] for name in copies] == [".env", "config.yaml"]
-    assert (ops / copies[0]).read_bytes() == before[".env"]  # what the marked home was spared
+    assert [name.split(".bak-")[0] for name in copies] == ["config.yaml"]  # the untouched keys file keeps no copy
+    assert (ops / copies[0]).read_bytes() == before["config.yaml"]  # what the marked home was spared
     assert boot_bootstrap.read_last_known(boot_bootstrap.record_path(install))["identity"] == "aaaa1111"
 
 

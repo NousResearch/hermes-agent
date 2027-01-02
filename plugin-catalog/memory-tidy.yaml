@@ -9,6 +9,7 @@ category: general
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Santrionlinecom/hermes-memory-tidy#readme
 version: "0.1.3"
+image: https://raw.githubusercontent.com/Santrionlinecom/hermes-memory-tidy/fbd093a60bbcd31c10c348645860a7205503cef2/docs/assets/cover.png
 platforms: [linux, macos]
 known_issues:
   - "Similarity is lexical (shingles and token containment), not semantic: a paraphrase of a SOUL.md rule in other words is reported as an overlap to review, not as a duplicate."

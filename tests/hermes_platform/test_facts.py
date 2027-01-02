@@ -96,6 +96,19 @@ def cleared_fact_caches():
     facts.clear_caches()
 
 @pytest.mark.platforms("windows")
+@pytest.mark.parametrize("native, expected, calls", [(0xAA64, "arm64", 0), (0x8664, "amd64", 0),
+                                                     (0x014C, "x86", 0), (None, "amd64", 1), (0xFFFF, "amd64", 1)])
+def test_windows_machine_probe_is_a_fallback(cleared_fact_caches, monkeypatch, native, expected, calls):
+    # CPython's platform.machine() can query both the OS and CPU through WMI.
+    from unittest.mock import Mock
+
+    machine = Mock(return_value="AMD64")
+    monkeypatch.setattr(facts, "_wow64_native_machine", lambda: native)
+    monkeypatch.setattr(facts.platform, "machine", machine)
+    assert facts.native_arch() == expected
+    assert machine.call_count == calls
+
+@pytest.mark.platforms("windows")
 def test_windows_native_arch_matches_registry_identifier(cleared_fact_caches) -> None:
     winreg = importlib.import_module("winreg")
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, facts._CPU_KEY) as key:
@@ -117,3 +130,13 @@ def test_linux_live_cpu_facts_match_cpuinfo(cleared_fact_caches) -> None:
 
     assert facts.cpu_vendor() == facts.parse_cpuinfo_vendor(cpuinfo)
     assert facts.cpu_model() in cpuinfo
+
+
+def test_machine_name_normalizes_case_and_clears_cache(cleared_fact_caches, monkeypatch) -> None:
+    monkeypatch.setattr(facts.platform, "machine", lambda: "  AArch64 ")
+    assert facts.machine_name() == "aarch64"
+
+    monkeypatch.setattr(facts.platform, "machine", lambda: "riscv64")
+    assert facts.machine_name() == "aarch64"
+    facts.clear_caches()
+    assert facts.machine_name() == "riscv64"

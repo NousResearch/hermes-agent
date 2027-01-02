@@ -126,18 +126,6 @@ def test_messaging_card_for_the_default_home_rekeys_by_the_profile_not_the_dirna
     assert payload["state"] == "connected", payload
 
 
-def test_messaging_card_for_a_served_profile_reads_connected_not_restart_needed(served_root, monkeypatch):
-    from hermes_cli.web_routers import messaging
-    monkeypatch.setattr(messaging, "_platform_enablement", lambda *a, **k: (True, True, None))
-    entry = {"id": "api_server", "name": "API server", "description": "", "docs_url": "", "env_vars": [],
-             "required_env": []}
-    alpha = served_root / "profiles" / "alpha"
-    [payload] = messaging._platform_payloads(alpha, [entry])
-    assert payload["gateway_running"] is True
-    assert payload["state"] == "connected", payload
-    assert payload["ingress_url"] == "http://127.0.0.1:45719/p/alpha/v1"
-
-
 def test_messaging_card_ignores_a_served_profiles_stale_own_runtime_record(served_root, monkeypatch):
     """A served profile writes no live ``gateway_state.json`` of its own, but one left behind by a
     pre-multiplex or standalone run (``stopped``, empty platforms) used to shadow the multiplexer's

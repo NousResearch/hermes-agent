@@ -482,21 +482,9 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
 
 
 def _build_startup_launcher(script_path: Path) -> str:
-    """The tiny Startup-folder .vbs that chains hidden. Quits silently if the target is gone so a
-    stale entry doesn't error on every login."""
-    target = str(script_path.with_suffix(".vbs"))
-    command = subprocess.list2cmdline(["wscript.exe", target])
-    lines = [
-        f"' {_TASK_DESCRIPTION}",
-        "Option Explicit",
-        "Dim fso, sh, target",
-        f"target = {_quote_vbs_string(target)}",
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        "If Not fso.FileExists(target) Then WScript.Quit 0",
-        'Set sh = CreateObject("WScript.Shell")',
-        f"sh.Run {_quote_vbs_string(command)}, 0, False",
-    ]
-    return "\r\n".join(lines) + "\r\n"
+    """The Startup-folder .vbs that chains hidden and relaunches a gateway exit 75 (#156780)."""
+    from hermes_cli.gateway_windows_startup import build_startup_launcher
+    return build_startup_launcher(script_path, _TASK_DESCRIPTION, _quote_vbs_string)
 
 
 def _launcher_scripts() -> list[tuple[Path, str, str]]:
@@ -509,8 +497,11 @@ def _launcher_scripts() -> list[tuple[Path, str, str]]:
 
 
 def _render_launchers(settings: tuple[str, str, str, str], script_path: Path) -> list[tuple[Path, str, str]]:
+    from hermes_cli.gateway_windows_startup import build_decision_launcher, decision_launcher_path
     return [(script_path, _build_gateway_cmd_script(*settings), "utf-8"),
-            (script_path.with_suffix(".vbs"), _build_gateway_vbs_script(*settings), "utf-16")]
+            (script_path.with_suffix(".vbs"), _build_gateway_vbs_script(*settings), "utf-16"),
+            (decision_launcher_path(script_path), build_decision_launcher(settings, _quote_vbs_string),
+             "utf-16")]
 
 
 def _write_launcher_scripts(scripts: list[tuple[Path, str, str]]) -> None:
@@ -1436,10 +1427,12 @@ def uninstall() -> bool:
         else:
             print(f"⚠ schtasks /Delete returned code {code}: {detail}")
 
+    from hermes_cli.gateway_windows_startup import decision_launcher_path
     for path, label in (
         (get_startup_entry_path(), "Windows login item"), (_legacy_startup_entry_path(), "legacy Windows login item"),
         (_startup_staging_path(), "Windows login item staging file"),
         (script_path, "Task script"), (script_path.with_suffix(".vbs"), "Task launcher"),
+        (decision_launcher_path(script_path), "login item decision launcher"),
     ):
         try:
             path.unlink()
@@ -1823,7 +1816,7 @@ def start() -> None:
     _report_gateway_start("direct spawn")
 
 
-def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
+def _drain_gateway_pid(pid: int, drain_timeout: float, *, restart: bool = False) -> bool:
     """Write the planned-stop marker and wait for the PID to exit. Windows can't deliver POSIX signals
     to an asyncio loop, so the marker is the ONLY way to ask the gateway to drain and persist."""
     if pid <= 0:
@@ -1835,7 +1828,7 @@ def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
         return False
 
     try:
-        write_planned_stop_marker(pid)
+        write_planned_stop_marker(pid, restart=restart)
     except Exception:
         pass   # best-effort; caller escalates to a hard kill
     return _wait_for_pid_exit(pid, max(drain_timeout, 1.0))
@@ -1905,7 +1898,7 @@ def _collect_gateway_stop_pids(primary_pid: int | None = None) -> list[int]:
     return pids
 
 
-def stop() -> None:
+def stop(*, restart: bool = False) -> None:
     """Stop the gateway: planned-stop marker first so it can drain in-flight agents and persist
     ``resume_pending`` (Windows asyncio can't receive SIGTERM — the marker is our only IPC), then
     ``schtasks /End``, then a bounded hard-kill of known PIDs."""
@@ -1914,12 +1907,14 @@ def stop() -> None:
 
     # A user-initiated stop is a planned death: don't later report it as a silent crash.
     _clear_start_attestation()
+    from hermes_cli.gateway_windows_startup import cancel_login_item_relaunches
+    cancel_login_item_relaunches()  # its pause after a 75 has no PID to drain (#156780)
 
     pid = get_running_pid()
     stop_pids = _collect_gateway_stop_pids(pid)
     # Fingerprint before the drain: the kill below must refuse a PID recycled during the wait.
     identities = _gateway_pid_identities(stop_pids)
-    drained = pid is not None and _drain_gateway_pid(pid, _windows_stop_drain_timeout())
+    drained = pid is not None and _drain_gateway_pid(pid, _windows_stop_drain_timeout(), restart=restart)
 
     stopped_any = drained
     if is_task_registered():
@@ -1975,7 +1970,7 @@ def restart() -> None:
     replaces it when it exits (a silent outage). Fails loudly on either side."""
     _assert_windows()
 
-    stop()
+    stop(restart=True)
 
     if not _wait_for_gateway_absent(timeout_s=30.0):
         print("⚠ Gateway still present after stop; forcing termination before restart...")

@@ -72,7 +72,8 @@ def test_snapshots_with_and_without_hosting_package_against_the_v4_schema(root_h
     jsonschema = pytest.importorskip("jsonschema")
     monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
     current = collect_install_snapshot({})
-    before_upgrade = {k: v for k, v in current.items() if k != "hosting" and not k.startswith("group_chat_")}
+    before_upgrade = {k: v for k, v in current.items()
+                      if k != "hosting" and not k.startswith(("group_chat_", "experiment_"))}
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, current, RESOURCE)

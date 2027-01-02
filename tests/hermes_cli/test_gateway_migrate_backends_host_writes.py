@@ -246,9 +246,9 @@ def test_the_staged_env_copy_is_private_from_creation_to_rename_over_a_world_rea
         real_save(key, value, env_path=env_path)
         seen.append(("after " + key, stat.S_IMODE(Path(env_path).stat().st_mode)))
 
-    def publish(staged, path):
+    def publish(staged, path, checked):
         seen.append(("rename", stat.S_IMODE(staged.stat().st_mode)))
-        return real_publish(staged, path)
+        return real_publish(staged, path, checked)
 
     monkeypatch.setattr(config, "save_env_value", save)
     monkeypatch.setattr(host_module, "_publish", publish)
@@ -517,12 +517,12 @@ def test_the_staged_copy_is_made_in_the_guarded_backup_folder_and_renamed_into_p
     seen: dict = {}
     real_publish = host_module._publish
 
-    def publish(staged, path):
+    def publish(staged, path, checked):
         info = staged.stat()
         seen.update(staged=staged, mode=stat.S_IMODE(info.st_mode), inode=(info.st_dev, info.st_ino),
                     folder=stat.S_IMODE(staged.parent.stat().st_mode),
                     in_home=sorted(p.name for p in tmp_path.glob("*.migrate")))
-        return real_publish(staged, path)
+        return real_publish(staged, path, checked)
 
     monkeypatch.setattr(host_module, "_publish", publish)
     expect = hashlib.sha256(target.read_bytes()).hexdigest()

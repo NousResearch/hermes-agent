@@ -4,10 +4,11 @@ import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { $composerAttachments } from '@/store/composer'
+import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
@@ -16,12 +17,10 @@ import { useComposerActions } from '../../hooks/use-composer-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
 import { PortalComposerBelowCard } from './portal-composer-below-card'
 import { PortalComposerHost } from './portal-composer-host'
-import { PortalDictationStrip } from './portal-dictation-strip'
-import { PortalPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip } from './portal-voice-strip'
 
-const WAKE = { available: true, enabled: false, listening: false, notice: '', pending: false, phrase: 'hey hermes' }
+const WAKE = { available: true, enabled: false, engineFailing: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '', unsavedIf: '' }
 
 const captured = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }))
 
@@ -56,14 +55,6 @@ afterEach(() => {
 })
 
 describe('simplified composer (HADESK-378)', () => {
-  it('renders the placeholder as an aria-hidden visual overlay', () => {
-    const view = wrap(<PortalPlaceholder animated leaving={null} phrase="Ask Hermes anything" />)
-    const overlay = view.container.querySelector('[data-slot="portal-composer-placeholder"]')
-
-    expect(overlay?.getAttribute('aria-hidden')).toBe('true')
-    expect(overlay?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ask Hermes anything')
-  })
-
   it('offers only files/photos + link and the paste hint in Simple', async () => {
     wrap(
       <PortalAttachMenu
@@ -141,32 +132,6 @@ describe('simplified composer (HADESK-378)', () => {
     ])
   })
 
-  it('one-click dictation strip cancels on × and Escape and exposes stop / stop-and-send', async () => {
-    const cancel = vi.fn()
-    const stop = vi.fn()
-    const send = vi.fn()
-
-    wrap(
-      <PortalDictationStrip
-        activity={{ elapsedSeconds: 7, levelStore: atom(0.4), status: 'recording' }}
-        cancel={cancel}
-        onStop={stop}
-        onStopAndSend={send}
-      />
-    )
-
-    expect(screen.getByText('0:07')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Stop and send' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }))
-    expect(stop).toHaveBeenCalledTimes(1)
-    expect(send).toHaveBeenCalledTimes(1)
-    expect(cancel).toHaveBeenCalledTimes(1)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(cancel).toHaveBeenCalledTimes(2)
-  })
-
   it('the split ▾ opens voice options as menuitemcheckboxes without any engine picker', async () => {
     wrap(
       <PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />
@@ -183,29 +148,87 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
   })
 
-  it('mounts the voice glow outside the card during Talk and nothing below it', () => {
+  it.each([
+    ['config has it on', true],
+    ['a first enable', false]
+  ])('a wake word that could not arm (%s) reads off and says why', async (_case, enabled) => {
+    // The microphone refused: nothing listens, so the switch must not claim it does, and the
+    // reason replaces the "say the phrase" hint. A first enable fails before config flips on.
+    $wakeWord.set({ ...WAKE, enabled, listening: false, notice: 'Requested device not found' })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('false')
+    expect(wake.textContent).toContain('Requested device not found')
+    expect(wake.textContent).not.toContain('to start')
+  })
+
+  it('a listening ear that cannot hear an agent phrase says which, instead of "say the phrase"', async () => {
+    // The keyword model has no pieces for É: Hermes's "Hey José" is never heard. The switch is on
+    // (other phrases still work), but it must not stay silent about the deaf one.
+    $wakeWord.set({ ...WAKE, enabled: true, listening: true, unheard: [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }] })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('true')
+    expect(wake.textContent).toContain("The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters")
+    expect(wake.textContent).not.toContain('to start')
+  })
+
+  it('names a phrase another agent keeps, and an ear that could hear no phrase at all', async () => {
+    // a and b both set "hey team": a keeps it, so b is told. Refused outright (nothing hearable),
+    // the switch reads off and lists why instead of a bare error.
+    $wakeWord.set({
+      ...WAKE,
+      enabled: true,
+      listening: false,
+      notice: 'no wake phrase can be heard', // what applyWakeStartResult sets for reason 'unheard'
+      unheard: [
+        { phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' },
+        { phrase: 'hey team', profile: 'b', reason: 'taken_by', taken_by: 'a' }
+      ]
+    })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('false')
+    expect(wake.textContent).toContain(
+      "The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters · 'Hey Team' is also set for b; it opens a"
+    )
+  })
+
+  it('an ear on for this session only says its enable could not be saved', async () => {
+    $wakeWord.set({ ...WAKE, enabled: true, listening: true, unsaved: 'read-only file system' })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('true')
+    expect(wake.textContent).toContain("Wake word is on for now but couldn't be saved: read-only file system")
+  })
+
+  it('mounts the voice glow during Talk and nothing else below the card', () => {
     const view = wrap(
-      <div data-slot="composer-shell">
-        <div data-slot="composer-surface" />
-        <PortalComposerBelowCard
-          conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
-          conversationActive
-          guidedChat={false}
-          portal
-        />
-      </div>
+      <PortalComposerBelowCard
+        conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
+        conversationActive
+        disabled={false}
+        guidedChat={false}
+        portal
+      />
     )
 
-    const card = view.container.querySelector<HTMLElement>("[data-slot='composer-surface']")
     const glow = view.container.querySelector<HTMLElement>("[data-slot='portal-voice-glow']")
 
     expect(glow).toBeTruthy()
-    // The glow is a sibling of the card, never clipped by its overflow; nothing
-    // else renders below the card.
-    expect(card!.contains(glow)).toBe(false)
-    expect(glow!.previousElementSibling).toBe(card)
     expect(view.container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
-    expect(view.container.querySelector('.portal-composer-meta')).toBeNull()
   })
 
   it('End stops the voice conversation through its own callback, and Mute reflects the state', () => {
@@ -214,6 +237,8 @@ describe('simplified composer (HADESK-378)', () => {
     const conversation = {
       active: true,
       levelStore: atom(0),
+      micLevelStore: atom(0),
+      wordsStore: atom(''),
       muted: false,
       onEnd,
       onStart: vi.fn(),
@@ -243,6 +268,60 @@ describe('simplified composer (HADESK-378)', () => {
   })
 })
 
+describe('PortalVoiceStrip state and identity', () => {
+  const conversation = (status: 'listening' | 'speaking' | 'thinking' | 'transcribing') => ({
+    active: true,
+    levelStore: atom(0),
+    micLevelStore: atom(0),
+    wordsStore: atom(''),
+    muted: false,
+    onEnd: vi.fn(),
+    onStart: vi.fn(),
+    onStopTurn: vi.fn(),
+    onToggleMute: vi.fn(),
+    status
+  })
+
+  const statusText = (view: ReturnType<typeof wrap>) =>
+    view.container.querySelector('[data-slot="portal-voice-status"]')?.textContent
+
+  afterEach(() => $portalAgentAvatars.set({}))
+
+  it('names transcribing and thinking instead of saying the agent is still listening (HADESK-714)', () => {
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('listening')} disabled={false} />))).toBe(
+      'Hermes is listening…'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('transcribing')} disabled={false} />))).toBe(
+      'Transcribing'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('thinking')} disabled={false} />))).toBe(
+      'Thinking'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('speaking')} disabled={false} />))).toBe(
+      'Hermes is talking…'
+    )
+  })
+
+  it("shows the remote agent's own avatar, not the same-named local agent's (HADESK-685)", () => {
+    $portalAgentAvatars.set({ default: { index: 5 }, 'homelab:default': { index: 77 } })
+
+    const view = wrap(
+      <PortalVoiceStrip
+        connectionId="homelab"
+        conversation={conversation('listening')}
+        disabled={false}
+        profile="default"
+      />
+    )
+
+    const orb = view.container.querySelector('[data-slot="portal-voice-strip"] [data-slot="agent-orb"]')
+    expect(orb?.getAttribute('data-avatar-index')).toBe('77')
+  })
+})
+
 describe('PortalComposerHost', () => {
   it('threads endConversation / startConversation into the Portal conversation handlers', async () => {
     const endConversation = vi.fn()
@@ -253,6 +332,8 @@ describe('PortalComposerHost', () => {
       active: false,
       end: rawEnd,
       levelStore: atom(0),
+      micLevelStore: atom(0),
+      wordsStore: atom(''),
       muted: false,
       start: rawStart,
       status: 'idle' as const,
@@ -307,19 +388,56 @@ describe('PortalComposerHost', () => {
   })
 })
 
-describe('Portal tooltips', () => {
-  it('render under the app-wide provider with one trigger per control (no per-composer provider)', async () => {
-    const view = wrap(
-      <RootTooltipProvider>
-        <PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />
-      </RootTooltipProvider>
-    )
+/** The same providers as `wrap`, with the keep-alive pane's visibility as the variable. */
+function inPane(visible: boolean, ui: React.ReactNode) {
+  return (
+    <MemoryRouter>
+      <I18nProvider configClient={null} initialLocale="en">
+        <PaneVisibleContext.Provider value={visible}>{ui}</PaneVisibleContext.Provider>
+      </I18nProvider>
+    </MemoryRouter>
+  )
+}
 
-    const triggers = view.container.querySelectorAll('[data-slot="tooltip-trigger"]')
+describe('composer menus follow their keep-alive pane', () => {
+  it.each([
+    [
+      'attach',
+      (visible: boolean) =>
+        inPane(
+          visible,
+          <PortalAttachMenu
+            advanced={false}
+            disabled={false}
+            onInsertText={() => {}}
+            onOpenUrlDialog={() => {}}
+            onPickFiles={() => {}}
+          />
+        ),
+      'Add files or links',
+      'Files and photos'
+    ],
+    [
+      'voice options',
+      (visible: boolean) =>
+        inPane(visible, <PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />),
+      'Voice options',
+      'Wake word'
+    ]
+  ])('closes the %s menu when the pane hides, and keeps it closed', async (_, menu, triggerName, row) => {
+    const { rerender } = render(menu(true))
+    const trigger = screen.getByRole('button', { name: triggerName })
 
-    expect(triggers).toHaveLength(1)
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(await screen.findByText(row)).toBeTruthy()
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
-    await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
+    rerender(menu(false))
+    await waitFor(() => expect(screen.queryByText(row)).toBeNull())
+
+    // A press cannot reopen it while the pane is hidden: the controlled Root's
+    // open prop is false, so the trigger's internal open is never rendered.
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(screen.queryByText(row)).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

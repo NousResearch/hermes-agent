@@ -8,12 +8,12 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import socket
 
 import aiohttp
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon
+from tests.loopback_ports import listen_port
 from tests.gateway.test_managed_worker_construct import Backup, Primary, _serve
 
 
@@ -26,9 +26,7 @@ def test_locked_session_chat_does_not_fall_back_to_the_profile_chain(tmp_path):
     primary, backup = _serve(Primary), _serve(Backup)
     primary.refuse = True
     purl, burl = (f'http://127.0.0.1:{s.server_port}/v1' for s in (primary, backup))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        api_port = sock.getsockname()[1]
+    api_port = listen_port()
     config = {'model': {'provider': 'custom', 'default': 'primary-model', 'base_url': purl},
               'gateway': {'multiplex_profiles': False,
                           'platforms': {'api_server': {'enabled': True, 'port': api_port, 'host': '127.0.0.1'}}},
@@ -115,9 +113,7 @@ def test_named_custom_provider_session_stream_confirmed_lock(tmp_path):
     user.mkdir()
     primary = _serve(Primary)
     purl = f'http://127.0.0.1:{primary.server_port}/v1'
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        api_port = sock.getsockname()[1]
+    api_port = listen_port()
     config = {
         'model': {'provider': 'my-gateway', 'default': 'model-a'},
         'providers': {'my-gateway': {'base_url': purl, 'key_env': 'MY_GATEWAY_KEY'}},
@@ -157,3 +153,38 @@ def test_named_custom_provider_session_stream_confirmed_lock(tmp_path):
     assert 'PRIMARY_OK' in body, body
     assert 'event: run.completed' in body, body
     assert 'event: run.failed' not in body, body
+
+
+def test_unlocked_routed_turn_records_the_served_runtime(api):
+    """#118254: an unlocked API turn that named a model records what served it (fallback
+    included) so the OpenAI-compatible doors report it, and never fails on a mismatch."""
+    from types import SimpleNamespace
+    from gateway.run_turn_runner import _settle_api_runtime_lock
+    from gateway.session_api_turn import api_execution
+
+    agent = SimpleNamespace(provider='custom', model='backup-model', _hermes_api_runtime={'provider': 'custom'})
+    result, captured = {'final_response': 'BACKUP_OK', 'completed': True}, {'usage': {}}
+    token = api_execution.set({'adapter': api, 'settings': {
+        'requested_model': 'other-model', 'requested_runtime': {'provider': '', 'model': 'other-model'},
+        'route_source': 'raw_request'}})
+    try:
+        _settle_api_runtime_lock(agent, result, captured)
+    finally:
+        api_execution.reset(token)
+    assert result == {'final_response': 'BACKUP_OK', 'completed': True}
+    assert captured['usage']['runtime']['model'] == 'backup-model'
+    assert captured['usage']['runtime']['requested']['model'] == 'other-model'
+
+
+def test_unrouted_turn_records_no_runtime(api):
+    from types import SimpleNamespace
+    from gateway.run_turn_runner import _settle_api_runtime_lock
+    from gateway.session_api_turn import api_execution
+
+    captured = {'usage': {}}
+    token = api_execution.set({'adapter': api, 'settings': {'route_source': 'global'}})
+    try:
+        _settle_api_runtime_lock(SimpleNamespace(provider='custom', model='m'), {'completed': True}, captured)
+    finally:
+        api_execution.reset(token)
+    assert captured == {'usage': {}}

@@ -1,10 +1,9 @@
 import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, normalizeBasePath } from '@hermes/shared'
 
-import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { ImportReplyLost, TransferTargetChanged } from '@/lib/agent-transfer'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
-import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
+import { announceCloudSignIn, cloudSignInWording } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -38,7 +37,9 @@ export class BrowserApiError extends Error {
 /**
  * The serving gateway's relay refused a Hermes Cloud machine because this Hermes's Nous login
  * cannot open it (409 `cloud_signin_required`): only a new Nous sign-in helps. Still an HTTP error
- * (callers that read a 409 keep reading it), worded for its cause instead of the raw body.
+ * (callers that read a 409 keep reading it), worded for its cause instead of the raw body. The
+ * app installs that wording: this module loads before the app (the Webapp's preferences read), so it
+ * must not import the translations.
  */
 export class CloudSignInRequiredError extends BrowserApiError {
   /** Offered to the user as the sign-in prompt (a request the user made); a background read is not. */
@@ -50,10 +51,7 @@ export class CloudSignInRequiredError extends BrowserApiError {
     body = ''
   ) {
     super(409, body)
-    const copy = cloudMachinesCopy(getRuntimeI18nLocale())
-    // The relay's `reason` (the portal's code) worded on its own; any other reads as scope.
-    const known = reason === 'org_selection_required' || reason === 'portal_signin_required' ? reason : null
-    this.message = known ? copy.errors[known] : copy.scopeRequiredHint
+    this.message = cloudSignInWording(reason) ?? this.message
     this.name = 'CloudSignInRequiredError'
   }
 }
@@ -91,6 +89,20 @@ function cloudSignInRefusal(response: Response, text: string, announce: boolean)
   }
 
   return refusal
+}
+
+/**
+ * The relayed Cloud machines whose Nous login the serving gateway's relay refused, by the relay's
+ * base path. A background read (`passive`: the roster and Bots polls) of one is answered from its
+ * refusal and never sent, so an open tab does not keep asking for a machine only a sign-in can open;
+ * a request the user makes still goes, and the first one that gets through lifts the park.
+ */
+const parkedSignIns = new Map<string, CloudSignInRequiredError>()
+
+/** *basePath* now names another target (its saved connection was edited or removed): its refusal
+ *  was for the old one, so its background reads go out again. */
+export function forgetParkedSignIn(basePath: string): void {
+  parkedSignIns.delete(basePath)
 }
 
 /** Desktop main's structured refusal, typed once per rejection (its `announced` state sticks). */
@@ -407,6 +419,14 @@ export async function browserFetch(
     try {
       text = await response.text()
     } catch (error) {
+      if (
+        response.status === 200 && !response.redirected && request.method === 'POST' &&
+        (request.path === '/api/ops/transfer/restore' || request.path === '/api/ops/import') &&
+        new Headers(request.headers).has('X-Hermes-Transfer-Url') &&
+        response.headers.get('content-type')?.startsWith('application/json')
+      ) {
+        throw new ImportReplyLost('Import accepted but reply lost', { cause: error })
+      }
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
@@ -475,6 +495,18 @@ export async function browserFetchBlob(bootstrap: BrowserBootstrap, request: Bro
   return (await browserFetchBlobResponse(bootstrap, request)).blob
 }
 
+/** An automatic dial refused because its Hermes Cloud machine sleeps: nothing was sent, so it was
+ *  not woken. The dial parks until the user's own open, which wakes it. */
+export class CloudMachineAsleepError extends Error {
+  constructor(
+    readonly connectionId: string,
+    label: string
+  ) {
+    super(`The Hermes Cloud machine "${label}" is asleep; open it to wake it.`)
+    this.name = 'CloudMachineAsleepError'
+  }
+}
+
 /** Marks a background read; the relay answers `machine_asleep` instead of waking a sleeping machine. */
 export const BACKGROUND_HEADER = 'X-Hermes-Background'
 
@@ -499,6 +531,13 @@ export async function browserApi<T>(
   const headers = new Headers()
   let body: BodyInit | undefined
 
+  if (request.expectedTransferUrl !== undefined) {
+    if (!request.connectionId || !bootstrap.basePath.endsWith(`/api/relay/${encodeURIComponent(request.connectionId)}`)) {
+      throw new TransferTargetChanged()
+    }
+    headers.set('X-Hermes-Transfer-Url', request.expectedTransferUrl)
+  }
+
   if (request.upload) {
     const form = new FormData()
 
@@ -516,6 +555,12 @@ export async function browserApi<T>(
   // A background read (no user asked for it): the serving gateway's relay does not wake a sleeping
   // Hermes Cloud machine for it (`webapp_relay_proxy.BACKGROUND_HEADER`).
   if (request.passive) {
+    const parked = parkedSignIns.get(bootstrap.basePath)
+
+    if (parked) {
+      throw parked
+    }
+
     headers.set(BACKGROUND_HEADER, '1')
   }
 
@@ -530,11 +575,21 @@ export async function browserApi<T>(
   })
 
   if (!response.ok) {
-    throw (
-      cloudSignInRefusal(response, text, !request.passive) ??
-      new BrowserApiError(response.status, text, response.statusText)
-    )
+    if (response.status === 409 && response.headers.get(RELAY_REFUSAL_HEADER) === 'transfer_target_changed') {
+      throw new TransferTargetChanged()
+    }
+    const refusal = cloudSignInRefusal(response, text, !request.passive)
+
+    if (refusal) {
+      parkedSignIns.set(bootstrap.basePath, refusal)
+
+      throw refusal
+    }
+
+    throw new BrowserApiError(response.status, text, response.statusText)
   }
+
+  parkedSignIns.delete(bootstrap.basePath)
 
   if (!text) {
     return null as T

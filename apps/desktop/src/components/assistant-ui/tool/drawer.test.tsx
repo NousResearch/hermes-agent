@@ -2,20 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  drawerAnimationsPaused,
-  drawerStyle,
-  DrawerSummary,
-  TOOL_DRAWER_CLOSE_OPACITY_MS,
-  TOOL_DRAWER_HEIGHT_EASE,
-  TOOL_DRAWER_HEIGHT_MS,
-  TOOL_DRAWER_LANDED_MS,
-  TOOL_DRAWER_OPACITY_EASE,
-  TOOL_DRAWER_OPEN_OPACITY_DELAY_MS,
-  TOOL_DRAWER_OPEN_OPACITY_MS,
-  TOOL_DRAWER_SUMMARY_CROSSFADE_MS,
-  ToolDrawerBody
-} from './drawer'
+import { DrawerSummary, TOOL_DRAWER_SUMMARY_CROSSFADE_MS, ToolDrawerBody } from './drawer'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -30,56 +17,6 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   globalThis.document.documentElement.removeAttribute('data-renderer-animations-paused')
-})
-
-describe('drawer motion contract', () => {
-  it('locks the measured height and opacity curve', async () => {
-    expect(TOOL_DRAWER_HEIGHT_MS).toBe(460)
-    expect(TOOL_DRAWER_CLOSE_OPACITY_MS).toBe(380)
-    expect(TOOL_DRAWER_OPEN_OPACITY_MS).toBe(300)
-    expect(TOOL_DRAWER_OPEN_OPACITY_DELAY_MS).toBe(120)
-    expect(TOOL_DRAWER_SUMMARY_CROSSFADE_MS).toBe(160)
-    expect(TOOL_DRAWER_LANDED_MS).toBe(390)
-    expect(TOOL_DRAWER_HEIGHT_EASE).toBe('cubic-bezier(0.45, 0, 0.25, 1)')
-    expect(TOOL_DRAWER_OPACITY_EASE).toBe('cubic-bezier(0.4, 0, 0.6, 1)')
-  })
-
-  it('closes from a measured pixel height with the height curve and the 380ms opacity', async () => {
-    expect(drawerStyle({ height: 284, instant: false, opacity: 1, phase: 'closing' })).toMatchObject({
-      height: '284px',
-      opacity: 1,
-      overflow: 'hidden',
-      transition: `height 460ms cubic-bezier(0.45, 0, 0.25, 1), opacity 380ms cubic-bezier(0.4, 0, 0.6, 1)`
-    })
-  })
-
-  it('opens 0 → px on the height curve and fades the content in after 120ms', async () => {
-    expect(drawerStyle({ height: 0, instant: false, opacity: 0, phase: 'opening' })).toMatchObject({
-      height: '0px',
-      opacity: 0,
-      transition: `height 460ms cubic-bezier(0.45, 0, 0.25, 1), opacity 300ms ease-out 120ms`
-    })
-  })
-
-  it('rests at auto with no transition and lands instantly under reduced motion', async () => {
-    expect(drawerStyle({ height: 'auto', instant: false, opacity: 1, phase: 'open' })).toMatchObject({
-      height: 'auto',
-      opacity: 1,
-      transition: 'none'
-    })
-
-    expect(drawerStyle({ height: 0, instant: true, opacity: 0, phase: 'closing' })).toMatchObject({
-      height: '0px',
-      opacity: 0,
-      transition: 'none'
-    })
-  })
-
-  it('reports reduced motion through the paused attribute as well as the media query', async () => {
-    expect(drawerAnimationsPaused()).toBe(false)
-    globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', '')
-    expect(drawerAnimationsPaused()).toBe(true)
-  })
 })
 
 function BodyHarness({ open }: { open: boolean }) {
@@ -132,23 +69,6 @@ describe('ToolDrawerBody', () => {
     expect(drawer()?.getAttribute('aria-hidden')).toBe('true')
 
     await act(() => vi.runAllTimers())
-    expect(drawer()).toBeNull()
-  })
-
-  it('lands the outgoing content at 390ms, before the 460ms height finishes', async () => {
-    const { rerender } = render(<BodyHarness open={false} />)
-
-    rerender(<BodyHarness open />)
-    await act(() => vi.runAllTimers())
-
-    rerender(<BodyHarness open={false} />)
-    await act(() => vi.advanceTimersByTime(TOOL_DRAWER_LANDED_MS - 1))
-    expect(drawer()?.hasAttribute('data-drawer-landed')).toBe(false)
-
-    await act(() => vi.advanceTimersByTime(1))
-    expect(drawer()?.hasAttribute('data-drawer-landed')).toBe(true)
-
-    await act(() => vi.advanceTimersByTime(TOOL_DRAWER_HEIGHT_MS - TOOL_DRAWER_LANDED_MS))
     expect(drawer()).toBeNull()
   })
 
@@ -247,11 +167,11 @@ describe('ToolDrawerBody', () => {
 
 describe('DrawerSummary', () => {
   it('crossfades from the old text to the new text over 160ms', async () => {
-    const { rerender } = render(<DrawerSummary instant={false} live={false} text="Running 2 commands" />)
+    const { rerender } = render(<DrawerSummary instant={false} text="Running 2 commands" />)
 
     expect(screen.getByText('Running 2 commands')).toBeTruthy()
 
-    rerender(<DrawerSummary instant={false} live={false} text="Ran 2 commands" />)
+    rerender(<DrawerSummary instant={false} text="Ran 2 commands" />)
     expect(screen.getByText('Running 2 commands')).toBeTruthy()
 
     await act(() => vi.advanceTimersByTime(TOOL_DRAWER_SUMMARY_CROSSFADE_MS / 2))
@@ -259,9 +179,17 @@ describe('DrawerSummary', () => {
   })
 
   it('swaps instantly under reduced motion', async () => {
-    const { rerender } = render(<DrawerSummary instant live={false} text="Running 2 commands" />)
+    const { rerender } = render(<DrawerSummary instant text="Running 2 commands" />)
 
-    rerender(<DrawerSummary instant live={false} text="Ran 2 commands" />)
+    rerender(<DrawerSummary instant text="Ran 2 commands" />)
     expect(screen.getByText('Ran 2 commands')).toBeTruthy()
+  })
+
+  // HADESK-597: the sweeping highlight competed with the spinners beside the
+  // running command, so the summary reads at a steady contrast.
+  it('paints the summary at a steady contrast with no light sweep', () => {
+    const { container } = render(<DrawerSummary instant={false} text="Running 2 commands" />)
+
+    expect(container.querySelector('.shimmer')).toBeNull()
   })
 })

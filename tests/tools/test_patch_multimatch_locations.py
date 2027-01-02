@@ -1,6 +1,6 @@
 """Tests for multi-match location listing in patch ambiguity errors."""
 
-from tools.fuzzy_match import fuzzy_find_and_replace, _format_match_locations
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace, _format_match_locations
 
 class TestFormatMatchLocations:
 

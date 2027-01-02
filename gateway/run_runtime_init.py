@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 
+from gateway.turn_setup_io import GATEWAY_POOLS
+
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
 
 class GatewayRuntimeInitMixin:
@@ -48,7 +50,7 @@ class GatewayRuntimeInitMixin:
 
     def _init_lifecycle_state(self) -> None:
         """Initialise run/exit/restart flags, per-session state, and completion-delivery bookkeeping."""
-        from gateway.run import (Dict, List, MessageEvent, Optional, OrderedDict, Platform, SessionSource, SessionState, SessionTurnLeaseRegistry, asyncio, concurrent, threading, time)
+        from gateway.run import (Dict, List, MessageEvent, Optional, OrderedDict, Platform, SessionSource, SessionState, SessionTurnLeaseRegistry, asyncio, threading, time)
         self._running = self._exit_cleanly = self._exit_with_failure = self._draining = False
         self._gateway_loop: Optional[asyncio.AbstractEventLoop] = None
         self._shutdown_event = asyncio.Event()
@@ -73,9 +75,8 @@ class GatewayRuntimeInitMixin:
         self._stop_task: Optional[asyncio.Task] = None
         self._restart_task: Optional[asyncio.Task] = None
         self._executor_lock = threading.Lock()
-        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
-        # Best-effort session housekeeping runs on its OWN pool; see _run_housekeeping_in_executor.
-        self._housekeeping_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        for name in GATEWAY_POOLS:
+            setattr(self, name, None)
         # Set on gateway stop so the recreate-on-shutdown path can't resurrect the pool.
         self._executor_closing = False
         # ALL per-session state lives here (gateway/session_state.py); use _session_state / _peek_session_state.
@@ -115,7 +116,7 @@ class GatewayRuntimeInitMixin:
         # cold-start connect and removed before any reconnect can run.
         self._platform_lock_takeover_on_start = False
         # Capped LRU of live SessionSources for fallback routing (shutdown notices, synthetic events) when
-        # the persisted origin is missing and _parse_session_key can't recover thread_id.
+        # the persisted origin is missing and parse_session_key can't recover thread_id.
         self._session_sources: OrderedDict[str, SessionSource] = OrderedDict()
         self._session_sources_max = 512
         # Lifecycle-scoped completion dedup: closes queue/watcher races inside one gateway without claiming

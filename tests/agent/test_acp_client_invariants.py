@@ -21,6 +21,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.acp_client import _ACP_PROBE_CACHE, ACPClient, _acp_supported, _model_selection_request
+from agent.api_error_summary import ApiErrorSummaryMixin
+from agent.error_classifier import classify_api_error
 from tests.waiting import wait_until
 
 
@@ -306,6 +308,65 @@ def test_cli_death_is_reported_as_a_crash_not_a_timeout(tmp_path):
             pass
 
 
+_ERROR_DATA_ACP_CLI = """import json, sys
+msg = json.loads(sys.stdin.readline())
+err = {"code": -32603, "message": "Internal error", "data": json.loads(sys.argv[1])}
+print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": err}), flush=True)
+sys.stdin.readline()
+"""
+
+
+def _agent_error(tmp_path, data):
+    server = tmp_path / "error_data_acp.py"
+    server.write_text(_ERROR_DATA_ACP_CLI, encoding="utf-8")
+    client = _AcmeClient(command=sys.executable, args=[str(server), json.dumps(data)], acp_cwd=str(tmp_path))
+    with pytest.raises(RuntimeError) as excinfo:
+        with client._session(30):
+            pass
+    return excinfo.value
+
+
+_LEAKED_KEY = "sk-proj-" + "A1b2C3d4" * 6
+
+
+@pytest.mark.parametrize("data, expected", [
+    ({"errorInfo": "usageLimitExceeded"}, 'Internal error: {"errorInfo": "usageLimitExceeded"}'),
+    ("Internal error", "Internal error"),  # data repeating the message adds nothing
+    ("x" * 5000, "Internal error: " + "x" * 1000 + "…"),  # bounded
+], ids=["object-data", "data-repeats-message", "oversized-data"])
+def test_agent_error_data_reaches_the_shown_error(tmp_path, data, expected):
+    """Agents answer a generic ``Internal error`` and carry the real cause in ``error.data``; the
+    client dropped it, so a usage limit read exactly like a crash."""
+    error = _agent_error(tmp_path, data)
+    assert ApiErrorSummaryMixin._summarize_api_error(error) == f"Acme ACP initialize failed: {expected}"
+
+
+@pytest.mark.parametrize("data", [
+    {"details": "You've hit your usage limit", "resetsAt": "soon"},
+    "Traceback: request had max_tokens=8192, context window 200000",
+    {"finish": "content_filter"},
+], ids=["billing-words", "overflow-words", "policy-words"])
+def test_agent_error_data_does_not_steer_recovery(tmp_path, data):
+    """``data`` is free text: words in it must not turn a retryable failure into billing, compression or refusal."""
+    plain, detailed = _agent_error(tmp_path, None), _agent_error(tmp_path, data)
+    want, got = (classify_api_error(e, provider="acme-acp", model="acp") for e in (plain, detailed))
+    assert (got.reason, got.retryable, got.should_compress) == (want.reason, want.retryable, want.should_compress)
+
+
+@pytest.mark.parametrize("pad", [0, 970], ids=["whole", "across-the-cut"])
+def test_agent_error_data_is_masked_before_it_is_cut(tmp_path, pad):
+    shown = ApiErrorSummaryMixin._summarize_api_error(_agent_error(tmp_path, "x" * pad + f" OPENAI_API_KEY={_LEAKED_KEY}"))
+    assert "OPENAI_API_KEY=" in shown
+    assert _LEAKED_KEY[:14] not in shown
+
+
+def test_agent_error_data_masks_a_token_with_no_known_shape(tmp_path):
+    """An echoed request header carries an opaque token; only the outbound scrub knows ``Bearer`` by name."""
+    data = {"headers": {"Authorization": "Bearer Zq7xW2pLk9TtVb3Nc8Rd5Fy1Hj6Gm4Sa"}}
+    shown = ApiErrorSummaryMixin._summarize_api_error(_agent_error(tmp_path, data))
+    assert "Authorization" in shown and "Zq7xW2pLk9" not in shown
+
+
 _STDIN_CLOSING_ACP_CLI = """import os, sys, time
 os.close(0)  # stops reading: the client's first write hits a closed pipe
 open(sys.argv[1], "w").close()
@@ -363,6 +424,27 @@ def test_cli_that_stops_reading_but_keeps_running_fails_fast(tmp_path):
     assert time.monotonic() - started < 60
 
 
+_ASK_THEN_DIE_ACP_CLI = """import json, os, sys
+initialize = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": initialize["id"], "result": {"protocolVersion": 1}}), flush=True)
+sys.stdin.readline()  # session/new
+os.close(0)  # dying: the answer to the request below meets a closed pipe
+print(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {}}), flush=True)
+print("fatal: not logged in", file=sys.stderr)
+sys.exit(3)
+"""
+
+
+def test_cli_that_dies_after_asking_is_reported_with_its_exit_text(tmp_path):
+    """A server request from a CLI that then exits (read before or after the exit is seen): answering it hits a
+    broken pipe, which must not replace the CLI's own crash text."""
+    server = tmp_path / "ask_then_die_acp.py"
+    server.write_text(_ASK_THEN_DIE_ACP_CLI, encoding="utf-8")
+    client = _AcmeClient(command=sys.executable, args=[str(server)], acp_cwd=str(tmp_path))
+    with pytest.raises(RuntimeError, match="exited early: fatal: not logged in"):
+        client.list_models(timeout_seconds=30)
+
+
 def test_model_discovery_does_not_allow_file_requests(tmp_path):
     """``list_models`` opens a session only to read the catalog: an fs request on that path is refused."""
     target = tmp_path / "should-not-be-read.txt"
@@ -385,6 +467,65 @@ print(json.dumps({{"jsonrpc": "2.0", "id": session["id"], "result": {{"sessionId
     client = _AcmeClient(command=sys.executable, args=[str(server)], acp_cwd=str(tmp_path))
 
     assert client.list_models(timeout_seconds=30) == ["model-sol"]
+
+
+_REPLY_THEN_EXIT_ACP_CLI = """
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialize":
+        result = {"protocolVersion": 1}
+    else:
+        result = {"sessionId": "s", "configOptions": [{"id": "model", "options": [{"value": "model-sol"}]}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+    if request["method"] == "session/new":
+        sys.exit(0)
+"""
+
+
+def _list_models_reading_the_final_reply_late(tmp_path, monkeypatch, *, timeouts: int) -> list[str]:
+    """Run a write-then-exit CLI, holding its final reply back from the client until the CLI has
+    exited and every pump reached EOF; each hold reports one ``get()`` timeout with the reply
+    still queued, the way a slow reader meets it."""
+    import queue as queue_module
+    import threading
+
+    from agent import acp_client
+
+    held_back = []
+
+    class _ReplyReadAfterExit(queue_module.Queue):
+        def get(self, block=True, timeout=None):
+            msg = super().get(block, timeout)
+            if len(held_back) < timeouts and "sessionId" in str(msg.get("result")):
+                with self.mutex:
+                    self.queue.appendleft(msg)
+                wait_until(lambda: all(p.poll() is not None for p in client._active_processes)
+                           and not any(t.name.endswith("(_pump)") for t in threading.enumerate()),
+                           what="the ACP CLI to exit and its pumps to reach EOF")
+                held_back.append(True)
+                raise queue_module.Empty
+            return msg
+
+    monkeypatch.setattr(acp_client.queue, "Queue", _ReplyReadAfterExit)
+    server = tmp_path / "reply_then_exit_acp.py"
+    server.write_text(_REPLY_THEN_EXIT_ACP_CLI, encoding="utf-8")
+    client = _AcmeClient(command=sys.executable, args=[str(server)], acp_cwd=str(tmp_path))
+    models = client.list_models(timeout_seconds=30)
+    assert len(held_back) == timeouts
+    return models
+
+
+def test_final_reply_written_before_exit_is_read_not_reported_as_early_exit(tmp_path, monkeypatch):
+    """The CLI writes its final reply and exits, and the pump reaches EOF, all before the client
+    reads that reply: seeing the exit must not discard it."""
+    assert _list_models_reading_the_final_reply_late(tmp_path, monkeypatch, timeouts=1) == ["model-sol"]
+
+
+def test_final_reply_queued_as_the_pump_finishes_is_still_read(tmp_path, monkeypatch):
+    """The pump's last put can land between a get() timeout and the pump's death; the dead pump
+    alone must not end the read while that reply sits in the queue."""
+    assert _list_models_reading_the_final_reply_late(tmp_path, monkeypatch, timeouts=2) == ["model-sol"]
 
 
 # ── OpenAI facade ───────────────────────────────────────────────────────────────────────────

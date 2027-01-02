@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
 import { host } from '@hermes/plugin-sdk'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { resetLastScreengrabs } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { refreshCronJobs } from '@/app/cron/cron-actions'
 import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routines/routines-store'
 import { group, split } from '@/components/pane-shell/tree/model'
+import { TreeSplit } from '@/components/pane-shell/tree/renderer/tree-split'
 import { $layoutTree, noteActiveTreeGroup, setTreePaneHidden } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { GlyphSpinner } from '@/components/ui/glyph-spinner'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { registry } from '@/contrib/registry'
 import type * as HermesApi from '@/hermes'
-import type { CronJob } from '@/hermes'
+import type { CronJob, ProfileInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
-import * as CanonicalGroupDetailsModule from '@/plugins/hermes-bots/canonical-group-details'
 import {
   $groupOverviews,
   type ActiveGroupOverview,
@@ -22,12 +28,16 @@ import { botsText } from '@/plugins/hermes-bots/i18n'
 import type * as ScreenConnection from '@/plugins/hermes-bots/screen-connection'
 import { $artifactRegistry, upsertArtifact } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import { $overviewContributions } from '@/store/overview-contributions'
 import { closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
+import { $profiles } from '@/store/profile'
 import {
   clearApprovalRequest,
   clearSecretRequest,
@@ -35,6 +45,7 @@ import {
   setApprovalRequest
 } from '@/store/prompts'
 import {
+  $connection,
   $gatewayState,
   setActiveSessionId,
   setSelectedStoredSessionId,
@@ -138,6 +149,10 @@ afterEach(() => {
   clearSudoRequest()
   clearSecretRequest()
   $fleetRoster.set(null)
+  _resetConnectionSocketsForTests()
+  $apiRequestScope.set({ connectionId: null, profile: null })
+  $portalAgentAvatars.set({})
+  $profiles.set([])
   $gatewayState.set('idle')
   $routineSelection.set(null)
   commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
@@ -232,7 +247,7 @@ describe('OverviewPane', () => {
     fireEvent.click(toggle)
 
     await waitFor(() =>
-      expect(api.pauseCronJob).toHaveBeenCalledWith('brief', { connectionId: null, profile: 'default' })
+      expect(api.pauseCronJob).toHaveBeenCalledWith('brief', { connectionId: null, listed: true, profile: 'default' })
     )
     await waitFor(() => expect(screen.queryByRole('switch', { name: 'Disable Morning brief' })).toBeNull())
   })
@@ -409,6 +424,107 @@ describe('OverviewPane', () => {
     expect(view.container.querySelector('[data-section="screen"] img')).toBeNull()
   })
 
+  it('names the default agent and draws its orb as the sidebar does, not as a built-in Hermes', async () => {
+    $profiles.set([{ display_name: 'Atlas', is_default: true, name: 'default' } as ProfileInfo])
+    setSessions([row('quiet', 'Small talk')])
+    setSelectedStoredSessionId('quiet')
+
+    renderPane()
+
+    expect(await screen.findByRole('heading', { name: 'Atlas' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Hermes' })).toBeNull()
+  })
+
+  it('reads a remote default agent’s Bot Mode title and stored artwork from its own machine', async () => {
+    // A new chat: no session is focused, so the pane reads the agent in front.
+    setSessions([])
+    setSelectedStoredSessionId(null)
+    $apiRequestScope.set({ connectionId: 'remote', profile: 'default' })
+    $fleetRoster.set({
+      agents: [
+        {
+          connectionId: 'remote',
+          connectionKind: 'remote',
+          connectionLabel: 'Studio',
+          handle: 'default',
+          profile: 'default',
+          profileMetadata: { title: 'Atlas' }
+        }
+      ],
+      primaryConnectionId: 'remote',
+      sources: [{ connectionId: 'remote', kind: 'remote', label: 'Studio', reachable: true }]
+    })
+    $portalAgentAvatars.set({ 'remote:default': { color: '#a33f00', index: 42, inverted: false } })
+
+    const { container } = renderPane()
+
+    // The artwork first: it is keyed by the agent's machine, not by its name.
+    await waitFor(() =>
+      expect(container.querySelector('.portal-overview-orb .portal-agent-orb')?.getAttribute('data-avatar-index')).toBe(
+        '42'
+      )
+    )
+    expect(screen.getByRole('heading', { name: 'Atlas' })).toBeTruthy()
+  })
+
+  it('reads a remote agent offline once its gateway’s socket dropped, though the roster last found it reachable', async () => {
+    // The window is on This device; the chat in front belongs to Studio, a second gateway.
+    setSessions([{ ...row('far', 'Remote plan'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('far')
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'remote', connectionKind: 'remote', connectionLabel: 'Studio', handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'remote', kind: 'remote', label: 'Studio', reachable: true }]
+    })
+
+    const { container } = renderPane()
+    const status = () => container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')
+    await waitFor(() => expect(status()).toBeTruthy())
+    expect(status()).not.toBe('offline')
+
+    act(() => reportConnectionSocket({}, 'remote', 'closed'))
+
+    await waitFor(() => expect(status()).toBe('offline'))
+  })
+
+  it('keeps the window’s own agent Ready when only a side socket to its machine dropped', async () => {
+    setSessions([])
+    setSelectedStoredSessionId(null)
+    $connection.set({ connectionId: 'remote' } as never)
+    $apiRequestScope.set({ connectionId: 'remote', profile: 'default' })
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'remote', connectionKind: 'remote', connectionLabel: 'Studio', handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'remote',
+      sources: [{ connectionId: 'remote', kind: 'remote', label: 'Studio', reachable: true }]
+    })
+
+    const { container } = renderPane()
+    const status = () => container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')
+    await waitFor(() => expect(status()).toBeTruthy())
+
+    // A named profile's pooled socket to the same machine drops; the window's own socket stays open.
+    act(() => reportConnectionSocket({}, 'remote', 'closed'))
+    await new Promise(resolve => setTimeout(resolve, 600))
+
+    expect(status()).not.toBe('offline')
+    $connection.set(null)
+  })
+
+  it('names a remote chat’s agent neutrally while its roster loads, never with a same-named local profile', async () => {
+    $profiles.set([{ display_name: 'Local Atlas', is_default: true, name: 'default' } as ProfileInfo])
+    setSessions([{ ...row('far', 'Remote plan'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('far')
+
+    renderPane()
+
+    expect(await screen.findByRole('heading', { name: 'Hermes' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Local Atlas' })).toBeNull()
+  })
+
   it('offers no routine creation when this bot belongs to another machine', async () => {
     setSessions([{ ...row('remote-chat', 'Remote plan', 'ops'), connection_id: 'remote' }])
     setSelectedStoredSessionId('remote-chat')
@@ -456,6 +572,101 @@ describe('OverviewPane', () => {
     fireEvent.click(actions[0])
 
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: 'ops' })
+  })
+
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of "No routines yet", then reloads routines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const { container } = renderPane()
+      const routines = container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Remote machine sign-in required')).toBeTruthy()
+      expect(within(routines).queryByRole('button', { name: 'New routine' })).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Reconnect' }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(within(routines).queryByText('Remote machine sign-in required')).toBeNull()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('scopes pending reconnect state to its owner so switching cards does not leak the first machine alert', async () => {
+    setSessions([row('a', 'A', 'default'), { ...row('b', 'B', 'ops'), connection_id: 'other-host' }])
+    setSelectedStoredSessionId('a')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await refreshCronJobs('all')
+    api.getCronJobs.mockClear()
+
+    let release!: () => void
+    const offReconnect = registerGatewayReconnect(() => new Promise<void>(resolve => { release = resolve }))
+
+    try {
+      const view = renderPane()
+      const card = () => view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      fireEvent.click(within(card()).getByRole('button', { name: 'Reconnect' }))
+      await waitFor(() => expect(release).toBeTruthy())
+
+      setSelectedStoredSessionId('b')
+      view.rerender(paneTree())
+      expect(within(card()).queryByRole('alert')).toBeNull()
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+
+      release()
+      await waitFor(() => expect(api.getCronJobs).not.toHaveBeenCalled())
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('surfaces a non-auth cron load failure with Retry and keeps active-machine failures off other machines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const view = renderPane()
+      const routines = view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Failed to load routines')).toBeTruthy()
+
+      // Another machine's chat must not inherit the active machine's failure.
+      setSessions([{ ...row('far', 'Remote plan', 'ops'), connection_id: 'other-host' }])
+      setSelectedStoredSessionId('far')
+      view.rerender(paneTree())
+      expect(within(routines).queryByText('Failed to load routines')).toBeNull()
+      expect(within(routines).getByText('No routines yet')).toBeTruthy()
+
+      // Returning to the active machine keeps Retry, which reloads without reconnecting.
+      setSessions([row('active', 'Morning plan', 'default')])
+      setSelectedStoredSessionId('active')
+      view.rerender(paneTree())
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Retry' }))
+
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(reconnect).not.toHaveBeenCalled()
+    } finally {
+      offReconnect()
+    }
   })
 
   it('marks the headerless side panel top edge as a drag strip in Simple mode only', () => {
@@ -509,9 +720,7 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
     ...overrides
   })
 
-  it('removes the bespoke CanonicalGroupDetails aside export and renders group details in shared Overview primitives', () => {
-    expect('CanonicalGroupDetails' in CanonicalGroupDetailsModule).toBe(false)
-
+  it('renders the group name, status, members and purpose, and opens their editors', () => {
     const group = makeGroup()
     publishGroupOverview(group)
 
@@ -519,7 +728,6 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
 
     const root = container.querySelector('.portal-overview[data-overview-kind="group"]')
     expect(root).not.toBeNull()
-    expect(container.querySelector('.portal-overview-inner')).not.toBeNull()
     expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Launch crew')
     expect(container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')).toBe('ready')
     expect(container.querySelector('.portal-overview-status-word')?.textContent).toBe('Ready')
@@ -743,5 +951,109 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
 
     expect(within(purpose).queryByRole('button', { name: /Purpose/ })).toBeNull()
     expect(within(purpose).getByText('Purpose')).toBeTruthy()
+  })
+
+  it('keeps OverviewPane mounted and preserves its item filter when TreeSplit collapses, while pausing spinners', async () => {
+    setSessions([row('multi-split', 'Research notes')])
+    setSelectedStoredSessionId('multi-split')
+    api.getSessionMessages.mockResolvedValue({
+      messages: [{ content: 'Check https://nousresearch.com/docs for details.', role: 'assistant' }],
+      session_id: 'multi-split'
+    })
+    upsertArtifact('multi-split', { kind: 'code', language: 'ts', title: 'Helper.ts' }, 'export const x = 1')
+
+    const origAnimate = window.HTMLElement.prototype.animate
+    const cancelled: ReturnType<typeof vi.fn>[] = []
+    window.HTMLElement.prototype.animate = vi.fn(() => {
+      const cancel = vi.fn()
+      cancelled.push(cancel)
+
+      return { cancel, pause: vi.fn(), play: vi.fn(), startTime: null } as unknown as Animation
+    })
+
+    const unregs = [
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main', uncloseable: true },
+        id: 'workspace',
+        render: () => <div data-testid="ws" />,
+        title: 'workspace'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'right', width: '320px' },
+        id: OVERVIEW_PANE_ID,
+        render: () => (
+          <>
+            <OverviewPane />
+            <PortalStatusGlyph state="working" />
+            <GlyphSpinner ariaLabel="Split spinner" spinner="braille" />
+          </>
+        ),
+        title: 'overview'
+      })
+    ]
+    const tree = split(
+      'row',
+      [group(['workspace'], { id: 'grp-ws' }), group([OVERVIEW_PANE_ID], { id: 'grp-ov' })],
+      [1, 1],
+      'spl-ov-collapse'
+    )
+    $layoutTree.set(tree)
+    openOverviewPane()
+    setTreePaneHidden(OVERVIEW_PANE_ID, false)
+
+    try {
+      const { container, unmount } = render(
+        <I18nProvider configClient={null}>
+          <MemoryRouter>
+            <TreeSplit node={tree} root rootRow />
+          </MemoryRouter>
+        </I18nProvider>
+      )
+
+      const items = await waitFor(() => {
+        const section = container.querySelector<HTMLElement>('[data-section="items"]')
+        expect(section?.querySelector('.portal-overview-count')?.textContent).toBe('2')
+
+        return section!
+      })
+
+      fireEvent.click(within(items).getByRole('button', { name: /Library/i }))
+      expect(within(items).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
+      expect(within(items).queryByRole('button', { name: /docs/ })).toBeNull()
+      expect(container.querySelector('.portal-indicator-layer')?.getAttribute('data-animating')).toBe('true')
+      expect(container.querySelector('.glyph-spinner__strip')?.getAttribute('data-animating')).toBe('true')
+
+      // Route-collapse the overview split track (like opening Capabilities).
+      act(() => {
+        $routeCollapsedPanes.set(new Set([OVERVIEW_PANE_ID]))
+      })
+      // Overview stays mounted; both spinners pause and drop data-animating.
+      expect(container.querySelector('[data-section="items"]')).not.toBeNull()
+      expect(container.querySelector('.portal-indicator-layer')?.getAttribute('data-animating')).toBeNull()
+      expect(container.querySelector('.glyph-spinner__strip')?.getAttribute('data-animating')).toBeNull()
+
+      // Return from the route: Library filter is preserved and spinners resume.
+      act(() => {
+        $routeCollapsedPanes.set(new Set())
+      })
+      const itemsAfter = container.querySelector<HTMLElement>('[data-section="items"]')!
+      expect(within(itemsAfter).getByRole('button', { name: /Library/i }).getAttribute('aria-pressed')).toBe('true')
+      expect(within(itemsAfter).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
+      expect(within(itemsAfter).queryByRole('button', { name: /docs/ })).toBeNull()
+      expect(container.querySelector('.portal-indicator-layer')?.getAttribute('data-animating')).toBe('true')
+      expect(container.querySelector('.glyph-spinner__strip')?.getAttribute('data-animating')).toBe('true')
+      expect(cancelled.some(fn => fn.mock.calls.length > 0)).toBe(true)
+      unmount()
+    } finally {
+      $routeCollapsedPanes.set(new Set())
+      act(() => {
+        for (const unreg of unregs) {
+          unreg()
+        }
+      })
+      window.HTMLElement.prototype.animate = origAnimate
+    }
   })
 })

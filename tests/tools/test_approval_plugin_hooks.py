@@ -16,7 +16,7 @@ from approval import smart as approval_smart
 from approval.gate import check_all_command_guards, check_execute_code_guard, clear_session
 from approval.context import set_current_session_key
 from approval.prompt import request_elicitation_consent
-from tools.file_tools_write_guards import _request_protected_instruction_approval
+from tools.builtin.files.guards import _request_protected_instruction_approval
 
 
 @pytest.fixture
@@ -235,7 +235,7 @@ class TestSmartModeFiresHooks:
         self._configure(monkeypatch, "approve")
         force_values = []
 
-        def redact(text, *, force=False):
+        def redact(text, *, force=False, **_kwargs):
             force_values.append(force)
             return f"redacted:{text}"
 
@@ -275,7 +275,7 @@ class TestSmartModeFiresHooks:
         self._configure(monkeypatch, verdict)
         captured = []
 
-        def fail_observer_redaction(text, *, force=False):
+        def fail_observer_redaction(text, *, force=False, **_kwargs):
             if force:
                 raise RuntimeError("observer redactor failed")
             return text

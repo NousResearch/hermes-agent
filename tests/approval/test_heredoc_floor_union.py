@@ -11,6 +11,7 @@ from approval.detection.patterns import (
     DANGEROUS_PATTERNS_COMPILED,
     detect_dangerous_command,
     detect_hardline_command,
+    disk_wipe,
 )
 
 # Built at runtime so no literal destructive command sits in the source.
@@ -46,7 +47,9 @@ EXECUTED_BODIES = [
 
 @pytest.mark.parametrize("command", EXECUTED_BODIES)
 def test_executed_heredoc_body_stays_on_hardline_floor(command):
-    assert detect_hardline_command(command)[0] is True
+    # Formatting a disk is a question for a person instead of a refusal, and is seen in the body just the same.
+    assert detect_hardline_command(command)[0] is (MKFS not in command)
+    assert (disk_wipe(command) is not None) is (MKFS in command)
 
 
 @pytest.mark.parametrize("command", EXECUTED_BODIES)

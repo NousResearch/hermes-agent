@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
+from hermes_cli.config_backend import supports_file_tooling
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -181,9 +182,38 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
                       or "").strip()
             if key:
                 return key
+        # The Add-provider screen stores the key under ``providers.<name>.key_env``
+        # (``HERMES_PROVIDER_<NAME>_<HASH>_API_KEY``), never the canonical var (#166980).
+        from agent.custom_entry_pool import (  # health: allow PLC0415 -- same lazy credential_pool load as above
+            builtin_pool_address,
+            named_custom_entry,
+        )
+        from utils import same_base_url_origin  # health: allow PLC0415 -- same lazy credential_pool load as above
+        entry = (named_custom_entry(provider_id) or ("", {}))[1]
+        entry_url = str(entry.get("base_url") or "").strip()
+        builtin_url = builtin_pool_address(provider_id) or _AUDIO_PROVIDER_ORIGINS.get(provider_id.lower(), "")
+        if entry_url and (not builtin_url or not same_base_url_origin(entry_url, builtin_url)):
+            return ""
+        if (
+            (key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip())
+            and not _env_source_suppressed(provider_id, key_env)
+            and not _env_source_suppressed(f"custom:{provider_id}", key_env)
+        ):
+            return resolve_provider_secret(key_env, "", env_getter=env_getter)
     except Exception as exc:
         logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
     return ""
+
+
+_AUDIO_PROVIDER_ORIGINS: dict[str, str] = {
+    "deepinfra": "https://api.deepinfra.com",
+    "elevenlabs": "https://api.elevenlabs.io",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "groq": "https://api.groq.com",
+    "mistral": "https://api.mistral.ai",
+    "openai-api": "https://api.openai.com",
+    "xai": "https://api.x.ai",
+}
 
 
 def resolve_openai_audio_api_key() -> str:
@@ -195,8 +225,16 @@ def resolve_openai_audio_api_key() -> str:
     openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
     The dedicated voice-tools override remains env/scope-only.
     """
-    return (resolve_provider_secret("VOICE_TOOLS_OPENAI_KEY", "")
-            or resolve_provider_secret("OPENAI_API_KEY", "openai-api"))
+    return resolve_openai_audio_api_key_source()[0]
+
+
+def resolve_openai_audio_api_key_source() -> tuple[str, str]:
+    """``resolve_openai_audio_api_key`` plus the env var the key came from (``""`` when none), so a
+    refusal can name the key the user has to replace."""
+    for env_var, provider_id in (("VOICE_TOOLS_OPENAI_KEY", ""), ("OPENAI_API_KEY", "openai-api")):
+        if key := resolve_provider_secret(env_var, provider_id):
+            return key, env_var
+    return "", ""
 
 
 # Provider value the managed "Nous Subscription" picker rows write for every category;
@@ -222,6 +260,40 @@ def selection_config_keys() -> frozenset[str]:
         f"{section}.{key}"
         for section, name_keys in _SELECTION_NAME_KEYS.items()
         for key in ("use_gateway", *name_keys, *_EXTRA_SELECTION_KEYS.get(section, ())))
+
+
+def selection_name_keys(section: str) -> tuple[str, ...]:
+    """The key(s) holding ``section``'s provider pick, as read_selection() reads them; ``()`` for a
+    section it does not serve."""
+    return _SELECTION_NAME_KEYS.get(section, ())
+
+
+def drop_overriding_gateway_flag(section_config: object) -> bool:
+    """Clear the legacy ``use_gateway`` of a section a provider was just picked in: read_selection() and
+    ``tts_tool._get_provider`` read a true flag as the managed Nous pick whatever the name key says, so
+    a pick saved next to it never ran (#171208). True when a true flag was cleared.
+
+    A plain config file loses the key. Remote Config merges upper levels under the profile, so a removed
+    key would show an inherited true one again: there the profile stores an explicit false, which a later
+    pick keeps."""
+    if not isinstance(section_config, dict) or "use_gateway" not in section_config:
+        return False
+    overriding = is_truthy_value(section_config["use_gateway"])
+    if supports_file_tooling():
+        del section_config["use_gateway"]
+    else:
+        section_config["use_gateway"] = False
+    return overriding
+
+
+def drop_gateway_flag_for_set(config: dict, parts: list[str]) -> list[str]:
+    """``hermes config set <section>.<name key> <vendor>`` is a provider pick: drop the section's true
+    ``use_gateway`` (drop_overriding_gateway_flag), with the note the CLI prints for it."""
+    section = config.get(parts[0]) if len(parts) == 2 else None
+    if (isinstance(section, dict) and parts[1] in selection_name_keys(parts[0])
+            and str(section.get(parts[1]) or "").strip() and drop_overriding_gateway_flag(section)):
+        return [f"  (removed the legacy {parts[0]}.use_gateway, which overrides {parts[0]}.{parts[1]})"]
+    return []
 
 
 def _raw_section(section: str) -> dict[str, Any] | None:

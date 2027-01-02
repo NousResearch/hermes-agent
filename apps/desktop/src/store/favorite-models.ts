@@ -52,7 +52,7 @@ export function foldFavoriteKeys(keys: readonly string[], providers: readonly Mo
   const base = new Map<string, string>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of collapseModelFamilies(provider)) {
       if (family.contextId) {
         base.set(favoriteModelKey(provider.slug, family.contextId), favoriteModelKey(provider.slug, family.id))
       }

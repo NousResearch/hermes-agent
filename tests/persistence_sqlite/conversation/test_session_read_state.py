@@ -90,6 +90,26 @@ def test_reading_compression_tip_stamps_whole_lineage(db):
     assert rows[0]["unread"] is False
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_projected_unread_uses_tip_messages_even_when_heartbeat_is_newer(db, compact):
+    from persistence.sqlite.conversation._store.sessions import touch_session_activity
+
+    _compression_pair(db)
+    assert set_session_read(db, "root")
+    read_at = _last_read(db, "root")
+    touch_session_activity(db, "tip", read_at + 60, provenance="agent.compression_timeout")
+
+    def projected():
+        [row] = list_sessions_rich(db, order_by_last_active=True, compact_rows=compact)
+        assert row["id"] == "tip" and row["last_active"] == read_at + 60
+        assert "_last_message_at" not in row
+        return row["unread"]
+
+    assert projected() is False
+    append_message(db, "tip", "assistant", "reply", timestamp=read_at + 1)
+    assert projected() is True
+
+
 def test_marking_root_unread_marks_projected_conversation(db):
     _compression_pair(db)
     set_session_read(db, "tip")

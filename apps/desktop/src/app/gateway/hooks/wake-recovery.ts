@@ -1,10 +1,21 @@
-import { decideLivenessForceClose, JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
+import {
+  decideLivenessForceClose,
+  JsonRpcGatewayError,
+  LIVENESS_PROBE_TIMEOUT_MS,
+  LIVENESS_REPROBE_DELAY_MS
+} from '@hermes/shared'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.
 const PAIRED_WAKE_COALESCE_MS = 250
 
 export type ReconnectAttemptSource = 'backoff' | 'manual' | 'request' | 'wake'
+
+/** A manual reconnect is the user's own open: it may re-ask a refused Cloud sign-in (main parks
+ *  every other dial behind the Sign in again prompt). */
+export function userWakeOpts(source: ReconnectAttemptSource): { wake: true } | undefined {
+  return source === 'manual' ? { wake: true } : undefined
+}
 
 export type WakeSignalSource = 'focus' | 'manual' | 'online' | 'power-resume' | 'visibility'
 
@@ -35,7 +46,7 @@ export type ReconnectFinishAction = 'backoff' | 'none' | 'prompt'
 
 export interface WakeRecoveryOptions {
   canProbe: () => boolean
-  canReconnect: () => boolean
+  canReconnect: (source?: ReconnectAttemptSource) => boolean
   getWorkingSessionCount: () => number
   onReprobeForceClose: () => void
   probe: () => Promise<unknown>
@@ -53,7 +64,7 @@ export interface WakeRecoveryCoordinator {
   noteSocketClosed: () => void
   noteSocketOpen: () => void
   noteWakeWhileReconnecting: (source: WakeSignalSource) => boolean
-  probeLiveness: () => Promise<LivenessProbeOutcome>
+  probeLiveness: (source?: WakeSignalSource) => Promise<LivenessProbeOutcome>
   settleReconnectDial: (token: ReconnectAttemptToken, outcome: PrimaryDialOutcome) => void
 }
 
@@ -113,6 +124,50 @@ export function createPrimaryRecoveryHandler<TGateway>({
   }
 }
 
+/** Call `desktop.revalidateConnection` with bounded timeout, forcing cache drop on auth recovery. */
+export function revalidateGatewayDescriptor(
+  revalidateConnection:
+    | ((opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<unknown>)
+    | undefined,
+  options: { connectionId?: null | string; force?: boolean; primary?: boolean } = {}
+): Promise<unknown> {
+  if (!revalidateConnection) {
+    return Promise.resolve()
+  }
+
+  return options.force
+    ? revalidateConnection({ connectionId: options.connectionId ?? null, force: true, primary: options.primary })
+    : revalidateConnection()
+}
+
+/** Join any in-flight primary reconnect dial instead of returning while revalidation/dial is pending.
+ *  Returns `'done'` when the caller should stop (aborted, reauth surfaced, or already connected
+ *  without needing a forced descriptor reset), or `'redial'` when a fresh manual dial should run. */
+export async function joinInFlightPrimaryReconnect(
+  wakeRecovery: Pick<WakeRecoveryCoordinator, 'awaitActiveDial' | 'isReconnecting'>,
+  options: { forceRevalidate?: boolean; isCurrent: () => boolean }
+): Promise<'done' | 'redial'> {
+  while (wakeRecovery.isReconnecting()) {
+    const activeDial = wakeRecovery.awaitActiveDial()
+
+    if (!activeDial) {
+      break
+    }
+
+    const outcome = await activeDial
+
+    if (!options.isCurrent()) {
+      return 'done'
+    }
+
+    if (outcome.reauthError || (outcome.connected && !options.forceRevalidate)) {
+      return 'done'
+    }
+  }
+
+  return options.isCurrent() ? 'redial' : 'done'
+}
+
 function tokensMatch(a: LivenessProbeToken, b: LivenessProbeToken): boolean {
   return a.socketGeneration === b.socketGeneration && a.routeEpoch === b.routeEpoch
 }
@@ -129,6 +184,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   let reprobeToken: LivenessProbeToken | null = null
 
   let inFlightProbe: {
+    strongEvidence: boolean
     id: number
     promise: Promise<LivenessProbeOutcome>
     token: LivenessProbeToken
@@ -214,7 +270,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
         return
       }
 
-      void runProbe(scheduledToken).then(outcome => {
+      void runProbe(scheduledToken, true).then(outcome => {
         if (outcome.status === 'dead' && consumeForceClose(outcome.token)) {
           options.onReprobeForceClose()
         }
@@ -222,7 +278,11 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     }, LIVENESS_REPROBE_DELAY_MS)
   }
 
-  const settleProbeFailure = (token: LivenessProbeToken, probeErr: unknown): LivenessProbeOutcome => {
+  const settleProbeFailure = (
+    token: LivenessProbeToken,
+    probeErr: unknown,
+    strongEvidence: boolean
+  ): LivenessProbeOutcome => {
     if (!isTokenCurrent(token) || !options.canProbe()) {
       return { status: 'stale', token }
     }
@@ -237,9 +297,14 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
 
     consecutiveFailures += 1
 
+    // Focus and visibility only say the user came back, so silence is as inconclusive as it is mid-turn:
+    // a gateway busy with a branch or a large resume counts no working session. They get the same one
+    // re-probe before the close, which a tab whose socket died in its sleep still needs.
+    const workingSessionCount = options.getWorkingSessionCount()
+
     const decision = decideLivenessForceClose({
       consecutiveFailures,
-      workingSessionCount: options.getWorkingSessionCount()
+      workingSessionCount: strongEvidence ? workingSessionCount : Math.max(1, workingSessionCount)
     })
 
     if (!decision.close) {
@@ -254,12 +319,16 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     return { status: 'dead', token }
   }
 
-  const runProbe = (token: LivenessProbeToken): Promise<LivenessProbeOutcome> => {
+  const runProbe = (token: LivenessProbeToken, strongEvidence: boolean): Promise<LivenessProbeOutcome> => {
     if (!isTokenCurrent(token) || !options.canProbe()) {
       return Promise.resolve({ status: 'stale', token })
     }
 
     if (inFlightProbe && tokensMatch(inFlightProbe.token, token)) {
+      if (strongEvidence) {
+        inFlightProbe.strongEvidence = true
+      }
+
       return inFlightProbe.promise
     }
 
@@ -267,6 +336,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     let settled = false
 
     const entry = {
+      strongEvidence,
       id: probeId,
       promise: null as unknown as Promise<LivenessProbeOutcome>,
       token
@@ -285,7 +355,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
 
         return { status: 'alive', token }
       } catch (probeErr) {
-        return settleProbeFailure(token, probeErr)
+        return settleProbeFailure(token, probeErr, entry.strongEvidence)
       } finally {
         settled = true
 
@@ -302,26 +372,50 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     return entry.promise
   }
 
-  const probeLiveness = (): Promise<LivenessProbeOutcome> => {
+  // A gateway that answers nobody keeps its probe pending. A caller waiting to go on (the reconnect
+  // after a restart, which later clicks join) hears "not dead" after twice the ping budget; the verdict
+  // still closes the socket when it comes.
+  const boundedProbe = (token: LivenessProbeToken): Promise<LivenessProbeOutcome> => {
+    const verdict = runProbe(token, true)
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        resolve({ status: 'deferred', token })
+        void verdict.then(outcome => {
+          if (outcome.status === 'dead' && consumeForceClose(outcome.token)) {
+            options.onReprobeForceClose()
+          }
+        })
+      }, LIVENESS_PROBE_TIMEOUT_MS * 2)
+
+      void verdict.then(outcome => {
+        clearTimeout(timer)
+        resolve(outcome)
+      })
+    })
+  }
+
+  const probeLiveness = (source: WakeSignalSource = 'manual'): Promise<LivenessProbeOutcome> => {
     const token = currentToken()
+    const strongEvidence = !isPairedTabWakeSignal(source)
 
     if (!options.canProbe()) {
       return Promise.resolve({ status: 'stale', token })
     }
 
     if (inFlightProbe && tokensMatch(inFlightProbe.token, token)) {
-      return inFlightProbe.promise
+      return source === 'manual' ? boundedProbe(token) : runProbe(token, strongEvidence)
     }
 
     if (reprobeTimer !== null && reprobeToken && tokensMatch(reprobeToken, token)) {
       return Promise.resolve({ status: 'deferred', token })
     }
 
-    return runProbe(token)
+    return source === 'manual' ? boundedProbe(token) : runProbe(token, strongEvidence)
   }
 
   const beginReconnectAttempt = (source: ReconnectAttemptSource = 'backoff'): null | ReconnectAttemptToken => {
-    if (activeAttempt !== null || !options.canReconnect()) {
+    if (activeAttempt !== null || !options.canReconnect(source)) {
       return null
     }
 

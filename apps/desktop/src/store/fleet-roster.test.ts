@@ -63,6 +63,36 @@ describe('fleet roster recovery', () => {
     expect($fleetRoster.get()).toBe(recovered)
   })
 
+  it('does not fast-retry a source waiting on user sign-in every 5s', async () => {
+    vi.useFakeTimers()
+
+    const needsSignIn: DesktopAgentRoster = {
+      agents: [],
+      sources: [
+        {
+          connectionId: 'owl',
+          label: 'Owl',
+          kind: 'cloud',
+          reachable: false,
+          needsSignIn: true,
+          error: 'Sign in to Nous again'
+        }
+      ]
+    }
+
+    const getAgentRoster = vi.fn().mockResolvedValueOnce(needsSignIn).mockResolvedValue(recovered)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(55_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+  })
+
   it('retries incomplete rosters before the normal stale window without a focus-event hot loop', async () => {
     vi.useFakeTimers()
     const getAgentRoster = vi.fn().mockResolvedValueOnce(unreachable).mockResolvedValue(recovered)
@@ -274,6 +304,90 @@ describe('fleet roster recovery', () => {
       expect(getAgentRoster).toHaveBeenCalledTimes(2)
       expect($fleetRoster.get()).toBe(before)
       expect(notifications).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
+  })
+
+  it('publishes an updated roster when remote profileMetadata changes in ui_meta, description, or has_avatar', async () => {
+    const makeRoster = (
+      profileMetadata: DesktopAgentRoster['agents'][number]['profileMetadata']
+    ): DesktopAgentRoster => ({
+      agents: [
+        {
+          connectionId: 'lab',
+          connectionKind: 'remote',
+          connectionLabel: 'Lab',
+          handle: 'ops',
+          profile: 'ops',
+          profileMetadata
+        }
+      ],
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab', reachable: true }]
+    })
+
+    const initial = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: false, sectionId: 'sec-a', sectionName: 'Alpha' } }
+    })
+    const sameDifferentKeyOrder = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { sectionName: 'Alpha', sectionId: 'sec-a', pinned: false } }
+    })
+    const movedSection = makeRoster({
+      description: 'First pass',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+    const changedDescription = makeRoster({
+      description: 'Updated role',
+      has_avatar: false,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+    const addedAvatar = makeRoster({
+      description: 'Updated role',
+      has_avatar: true,
+      title: 'Ops',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-b', sectionName: 'Beta' } }
+    })
+
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(sameDifferentKeyOrder)
+      .mockResolvedValueOnce(movedSection)
+      .mockResolvedValueOnce(changedDescription)
+      .mockResolvedValueOnce(addedAvatar)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    const first = $fleetRoster.get()
+    const notifications = vi.fn()
+    const off = $fleetRoster.listen(notifications)
+
+    try {
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(first)
+      expect(notifications).toHaveBeenCalledTimes(0)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(movedSection)
+      expect(notifications).toHaveBeenCalledTimes(1)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(changedDescription)
+      expect(notifications).toHaveBeenCalledTimes(2)
+
+      await refreshFleetRoster({ force: true })
+      expect($fleetRoster.get()).toBe(addedAvatar)
+      expect(notifications).toHaveBeenCalledTimes(3)
     } finally {
       off()
     }

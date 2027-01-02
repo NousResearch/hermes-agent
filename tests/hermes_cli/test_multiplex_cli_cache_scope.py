@@ -182,8 +182,7 @@ def test_openrouter_curated_list_is_per_profile(homes, monkeypatch):
     now = time.time()
     for home, mid in ((a, "vendor/a-model"), (b, "vendor/b-model")):
         (home / "cache" / "openrouter_curated_catalog.json").write_text(
-            json.dumps({"fetched_at": now, "curated": [[mid, "free"]]}), encoding="utf-8")
-    monkeypatch.setattr(models, "_openrouter_catalog_cache", None)
+            json.dumps({"fetched_at": now, "manifest_at": 0.0, "curated": [[mid, "free"]]}), encoding="utf-8")
     with _Scoped(a):
         assert [m for m, _ in models.fetch_openrouter_models()] == ["vendor/a-model"]
     with _Scoped(b):

@@ -328,8 +328,8 @@ describe('the host for a launched profile', () => {
     fs.mkdirSync(path.join(home, 'profiles', 'zed'))
 
     expect(await host.ensureHostBackend()).toBe('zed-backend')
-    expect(await host.rosterBackend('local', async () => 'registry-backend')).toBe('zed-backend')
-    expect(await host.rosterBackend('remote', async () => 'registry-backend')).toBe('registry-backend')
+    expect(await host.rosterBackend('local', async profile => `dialed ${profile}`)).toBe('dialed zed')
+    expect(await host.rosterBackend('remote', async profile => `dialed ${profile}`)).toBe('dialed null')
     expect(ensureProfileBackend).toHaveBeenCalledWith('zed')
     expect(startPrimary).not.toHaveBeenCalled()
   })
@@ -407,6 +407,26 @@ describe('the host for a launched profile', () => {
 
     // Another profile of this computer still starts.
     await expect(host.startLocally('work', start, 'gateway ensure')).resolves.toBe('started by gateway ensure')
+  })
+
+  it('never reaches the local start for a name that is not a profile id', async () => {
+    const { home, host } = hostFor({ profiles: {} }, 'default')
+    const start = vi.fn(async () => 'started')
+
+    // The first two name a folder that exists, so a folder check alone passes them.
+    expect(fs.existsSync(path.join(home, 'profiles', 'work & more/..'))).toBe(true)
+    expect(fs.existsSync(path.join(home, 'profiles', '../profiles/notes'))).toBe(true)
+
+    for (const name of ['work & more/..', '../profiles/notes', 'two words', '-p', 'a\nb', 'x'.repeat(65)]) {
+      await expect(host.startLocally(name, start)).rejects.toThrow('Invalid profile name.')
+    }
+
+    expect(start).not.toHaveBeenCalled()
+
+    // A start without a profile, the root's alias and a mixed-case id are unchanged.
+    for (const name of [null, undefined, '', '  ', 'default', 'Work', ' notes ']) {
+      await expect(host.startLocally(name, start)).resolves.toBe('started')
+    }
   })
 
   it('never joins the shared host backend for a marked profile, unless a remote serves it', async () => {

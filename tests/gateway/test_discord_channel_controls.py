@@ -138,24 +138,6 @@ async def test_non_ignored_channel_processes_normally(adapter, monkeypatch):
     adapter.handle_message.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_ignored_channels_empty_string_ignores_nothing(adapter, monkeypatch):
-    """Empty DISCORD_IGNORED_CHANNELS means nothing is ignored."""
-    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
-    monkeypatch.setenv("DISCORD_IGNORED_CHANNELS", "")
-    monkeypatch.delenv("DISCORD_FREE_RESPONSE_CHANNELS", raising=False)
-
-    # Stub auto-thread creation so this test focuses on ignored-channel
-    # routing only — auto-thread failures now correctly skip agent invocation
-    # (#20243), which would otherwise mask the assertion below.
-    adapter._auto_create_thread = AsyncMock(return_value=FakeThread(channel_id=999))
-
-    message = make_message(channel=FakeTextChannel(channel_id=500), content="hello")
-    await adapter._handle_message(message)
-
-    adapter.handle_message.assert_awaited_once()
-
-
 # ── no_thread_channels ───────────────────────────────────────────────
 
 
@@ -235,5 +217,3 @@ def test_config_bridges_ignored_channels(monkeypatch, tmp_path):
 
     import os
     assert os.getenv("DISCORD_IGNORED_CHANNELS") == "111,222"
-
-

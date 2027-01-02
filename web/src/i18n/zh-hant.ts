@@ -149,6 +149,7 @@ export const zhHant: Translations = {
     noMatch: "沒有符合的工作階段",
     startConversation: "開始對話後將顯示於此",
     noMessages: "尚無訊息",
+    showEarlier: "顯示更早的訊息",
     untitledSession: "未命名工作階段",
     deleteSession: "刪除工作階段",
     confirmDeleteTitle: "刪除工作階段？",
@@ -217,7 +218,6 @@ export const zhHant: Translations = {
 
   models: {
     modelsUsed: "使用模型數",
-    estimatedCost: "預估費用",
     tokens: "Token",
     sessions: "工作階段",
     avgPerSession: "平均/工作階段",
@@ -798,6 +798,12 @@ export const zhHant: Translations = {
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
   },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用先前登入 ${name} 的帳戶。`,
+    keep: "保留",
+    signOut: "登出",
+    signedOut: (name: string) => `已登出 ${name}。`,
+  },
   channelsCatalog: {
     title: "可安裝",
     hint: "來自 Hermes 外掛目錄的訊息平台。安裝後會新增並啟用其外掛，然後開啟設定。",
@@ -805,6 +811,8 @@ export const zhHant: Translations = {
     badgeVerified: "已驗證",
     disclosure: "揭露：",
     lazyInstallsOff: "自動安裝外掛已關閉（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+    pluginNotLoaded: "無法載入此外掛。原因請查看閘道日誌。",
     run: "執行：",
     install: "安裝",
     installing: "正在安裝…",

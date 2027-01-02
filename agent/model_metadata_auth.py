@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from agent.cache_bounds import evict_oldest
@@ -71,8 +72,8 @@ def _resolve(base_url: str) -> tuple[str, dict[str, str]]:
         raw = cfg.get("model")
         model_cfg: dict[str, Any] = raw if isinstance(raw, dict) else {}
         key, headers = _configured_key(model_cfg, slot[1]).strip(), _configured_headers(cfg, model_cfg, slot[1])
-    except (Exception, ConfigBackendUnavailable):  # the backend's outage is a SystemExit
-        logger.debug("Probe credential lookup failed; probing %s without configured auth", slot[1], exc_info=True)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- probes are best-effort; tracebacks can contain credentials
+        logger.debug("Probe credential lookup failed; probing without configured auth")
         return "", {}
     evict_oldest(_resolved, slot, lambda value: value[0], _MAX_ENDPOINTS)
     _resolved[slot] = (now, version, key, headers)
@@ -102,8 +103,8 @@ def _live_credential_source_serves(base_url: str) -> bool:
         if not callable(runtime_main_value("api_key")):
             return False
         live_url = str(runtime_main_value("base_url") or "")
-    except Exception:
-        logger.debug("Live runtime lookup failed; probing %s without a saved key", base_url, exc_info=True)
+    except Exception:  # health: allow BLE001 -- any lookup failure must stay keyless; tracebacks can contain secrets
+        logger.debug("Live runtime lookup failed; probing without a saved key")
         return True
     return not live_url or _same_endpoint(live_url, base_url)
 
@@ -116,15 +117,43 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
+@dataclass(frozen=True, repr=False)
+class ProbeAuth:
+    """Complete selection from one config entry, including an explicit keyless choice."""
+
+    api_key: str
+    headers: dict[str, str]
+
+
 def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
-    token = materialize_probe_api_key(probe_api_key(api_key, base_url))
-    headers = _resolve(base_url)[1] if base_url else {}
+    if isinstance(api_key, ProbeAuth):
+        token, headers = api_key.api_key, api_key.headers
+    else:
+        token = materialize_probe_api_key(probe_api_key(api_key, base_url))
+        headers = _resolve(base_url)[1] if base_url else {}
     return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
 
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
-    """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot."""
+    """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot.
+
+    A local client's ``no-key-required`` placeholder is the keyless identity, so it maps to the empty slot
+    exactly as ``""`` does: the two must share one probe memo and one disk row, or each re-probes (and can
+    never invalidate) the other's entry (#181569).
+    """
+    if api_key == "no-key-required":
+        api_key = ""
     url, slot = endpoint_memo_key(normalized, api_key)
     headers = _resolve(normalized)[1] if normalized else {}
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
+
+
+def local_probe_memo_key(kind: str, model: str, base_url: str, api_key: object = "") -> tuple[str, str, str, str]:
+    """In-process local-probe memo key: the probe it repeats plus the identity it authenticates as.
+
+    A local probe answers according to the credential *and* the headers configured for that endpoint,
+    so a second profile pointing at the same URL must not be served the first one's window without a
+    request. The keyless identity keeps the empty slot, shared exactly as before (#181569).
+    """
+    return kind, model, *probe_memo_key(base_url.rstrip("/"), api_key)

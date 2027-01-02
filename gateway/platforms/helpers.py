@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterator, MutableMapping, Optional
+from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
@@ -262,11 +262,20 @@ def inline_document_text(caption: str, injection: Optional[str], inlined: list) 
 def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, kind: str = "") -> str:
     """The line an attachment notice gives the agent for a file the size gate skipped, so a
     "see attached" turn does not arrive with nothing attached and nothing said. Sizes keep their
-    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``)."""
+    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``). The label's ``@`` is
+    neutralized: it is the uploader's filename, and the notice joins text read for ``@`` references."""
+    label = label.replace("@", "_")
     detail = ", ".join(p for p in (format_bytes(size) if size else "size unknown", kind) if p)
     reason = (f"it is over the {format_bytes(limit)} attachment limit" if size
               else f"no size was reported, and files over {format_bytes(limit)} are skipped")
     return f"{platform} attachment {label} ({detail}) was not downloaded: {reason}."
+
+
+def capped_attachment_notice(platform: str, label: str, limit: int) -> str:
+    """The notice line for a file the streaming cap stopped (its reported size was missing or too
+    small, so the size gate let it through). ``label`` is neutralized like above."""
+    label = label.replace("@", "_")
+    return f"{platform} attachment {label} was not downloaded: it is over the {format_bytes(limit)} attachment limit."
 
 
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
@@ -346,21 +355,56 @@ def typing_pause_key(chat_id: Any, metadata: Optional[dict]) -> tuple:
     return chat_id, (metadata or {}).get("thread_id")
 
 
-# Inline markdown-stripping rules, applied in order: bold, italic, bold/italic
-# underscore, code fence markers, inline code, headings. Links and the newline
-# squeeze run after these, in that order (see ``strip_markdown``).
-_STRIP_RULES = (
-    (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"),
-    (re.compile(r"\*(.+?)\*", re.DOTALL), r"\1"),
-    (re.compile(r"\b__(?![\s_])(.+?)(?<![\s_])__\b", re.DOTALL), r"\1"),
-    (re.compile(r"\b_(?![\s_])(.+?)(?<![\s_])_\b", re.DOTALL), r"\1"),
+# Emphasis markers, in order: bold, italic, then the underscore forms. A marker next to
+# whitespace on its inside edge is a bullet or literal (``2 * 3 * 4``), and so is a star that
+# follows a letter or digit in ASCII text (``5*3``, ``x**2``); ``GPT**模型**`` is still bold.
+# A star span never runs into the next paragraph or list item (``- *.png`` / ``- 1920*1080``).
+_STAR_SPAN = r"(?![\s*])((?:[^\n]|(?=\n)(?!\n\s*(?:\n|[-*+>#|]|\d+[.)])).)+?)(?<![\s*])"
+STAR_EMPHASIS_RULES = (
+    (re.compile(r"(?:(?<![A-Za-z0-9])|(?=\*\*[^\x00-\x7f]))\*\*" + _STAR_SPAN + r"\*\*"), r"\1"),
+    (re.compile(r"(?:(?<![A-Za-z0-9*])|(?<!\*)(?=\*[^\x00-\x7f]))\*" + _STAR_SPAN + r"\*(?!\*)"), r"\1"),
+)
+EMPHASIS_RULES = STAR_EMPHASIS_RULES + (
+    (re.compile(r"\b__(?![\s_])(.+?)(?<![\s_])__\b"), r"\1"),
+    (re.compile(r"\b_(?![\s_])(.+?)(?<![\s_])_\b"), r"\1"),
+)
+# Here emphasis may wrap onto the next line. Then stray fence markers and headings; links and the
+# newline squeeze run after these (see ``strip_markdown``).
+_STRIP_RULES = tuple((re.compile(rule.pattern, re.DOTALL), repl) for rule, repl in EMPHASIS_RULES) + (
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?"), ""),
-    (re.compile(r"`(.+?)`"), r"\1"),
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
 )
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^\)]+)\)")
+# Markdown link label: one level of balanced ``[...]`` and backslash escapes are legal label content
+# (PR titles like ``[Fix] Harden tokens``, citation markers ``\[16\]``); a ``[^\]]+`` label leaves every
+# such link as raw markdown. Plain text runs are possessive, so only brackets and escapes count
+# against the 1000 cap that keeps a run of ``[\`` pairs linear; plain label length is unlimited.
+MD_LINK_LABEL = r"(?:[^\[\]\\]++|\\[\s\S]|\[(?:[^\[\]\\]++|\\[\s\S]){0,1000}+\]){1,1000}+"
+_MD_LABEL_ESCAPE_RE = re.compile(r"\\([\[\]])")
+_MD_LINK_RE = re.compile(r"\[(" + MD_LINK_LABEL + r")\]\(([^\)]+)\)")
 _HTTP_TARGET_RE = re.compile(r"https?://", re.IGNORECASE)
 _NEWLINE_SQUEEZE_RE = re.compile(r"\n{3,}")
+# A fenced block (``` or ~~~, closed by a fence at least as long that ends its line; unclosed runs to
+# the end) or a one-line code span. A backtick fence may also open mid-line, but only if it is closed.
+_CODE_RE = re.compile(
+    r"(?P<bol>^[ \t]*)?(?P<fence>(?P<mark>`|(?(bol)~|(?!)))(?P=mark){2,})[^`\n]*\n(?P<block>.*?)"
+    r"(?:\r?\n?[ \t]*(?P=fence)(?P=mark)*[ \t]*\r?$|(?(bol)\s*\Z|(?!)))"
+    r"|(?<!`)(?P<ticks>`+)(?!`)(?P<span>[^\n]+?)(?<!`)(?P=ticks)(?!`)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def unescape_md_link_label(label: str) -> str:
+    r"""Drop the backslash escapes a markdown link label needs for ``[``/``]``."""
+    return _MD_LABEL_ESCAPE_RE.sub(r"\1", label)
+
+
+def _drop_link_target(match: re.Match[str]) -> str:
+    return unescape_md_link_label(match.group(1))
+
+
+def link_label_and_url(match: re.Match[str]) -> str:
+    """``[label](url)`` -> ``label (url)``, for platforms with no link markup."""
+    return f"{_drop_link_target(match)} ({match.group(2)})"
 
 
 def _keep_link_target(match: re.Match[str]) -> str:
@@ -371,10 +415,26 @@ def _keep_link_target(match: re.Match[str]) -> str:
     unreachable rather than merely unformatted. Non-http targets (``mailto:``,
     relative paths) are not auto-linked, so they keep the label-only behaviour.
     """
-    label, target = match.group(1).strip(), match.group(2).strip()
+    label, target = _drop_link_target(match), match.group(2).strip()
     if not _HTTP_TARGET_RE.match(target):
-        return match.group(1)
+        return label
+    label = label.strip()
     return target if label == target else f"{label}\n{target}"
+
+
+def strip_prose_markdown(text: str, strip: Callable[[str], str]) -> str:
+    """Run ``strip`` over the prose of *text*; code loses its delimiters and keeps every character inside."""
+    prefix = "\x00HERMESCODE"
+    while prefix in text:
+        prefix += "X"
+    code: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        code.append(match["span"] or match["block"] or "")
+        return f"{prefix}{len(code) - 1}\x00"
+
+    prose = strip(_CODE_RE.sub(protect, text))
+    return re.sub(re.escape(prefix) + r"(\d+)\x00", lambda m: code[int(m[1])], prose)
 
 
 def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
@@ -383,10 +443,14 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     ``keep_link_targets`` rewrites ``[label](https://url)`` as ``label\nurl``
     instead of discarding the URL; pass it on platforms that auto-link bare URLs.
     """
-    for pattern, repl in _STRIP_RULES:
-        text = pattern.sub(repl, text)
-    text = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else r"\1", text)
-    return _NEWLINE_SQUEEZE_RE.sub("\n\n", text).strip()
+
+    def strip(prose: str) -> str:
+        for pattern, repl in _STRIP_RULES:
+            prose = pattern.sub(repl, prose)
+        prose = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else _drop_link_target, prose)
+        return _NEWLINE_SQUEEZE_RE.sub("\n\n", prose).strip()
+
+    return strip_prose_markdown(text, strip)
 
 
 class ThreadParticipationTracker:
@@ -587,16 +651,27 @@ def split_markdown_table_row(line: str) -> list[str]:
     return split_table_row(line)
 
 
+def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
+    """Table *rows* (header first, raw cells, equal lengths) with each ``<br>`` in a body cell turned
+    into a further row under it. The header stays one row, since a divider must follow it."""
+    from agent.markdown_tables import cell_rows, split_cell_lines
+    header, *body = [[split_cell_lines(cell) for cell in row] for row in rows]
+    return [[" ".join(lines) for lines in header], *(row for cells in body for row in cell_rows(cells))]
+
+
 def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
-    headers = split_markdown_table_row(table_block[0]) if len(table_block) >= 3 else []
+    from agent.markdown_tables import split_cell_lines
+    headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
+               if len(table_block) >= 3 else [])
     if len(headers) < 2:
         return "\n".join(table_block)
     has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
     rendered_groups: list[str] = []
     for index, row in enumerate(table_block[2:], start=1):
-        cells = split_markdown_table_row(row)
+        # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
+        cells = ["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)]
         if has_row_label_col:
             heading = cells[0] if cells and cells[0] else f"Row {index}"
             data_cells = cells[1:]
@@ -606,7 +681,8 @@ def _render_table_block(table_block: list[str]) -> str:
         data_cells = (data_cells + [""] * len(headers))[: len(headers)]
         bullets = [f"• {header}: {value}" for header, value in zip(headers, data_cells)
                    if has_row_label_col or value != heading]
-        rendered_groups.append("\n".join([f"**{heading}**", *bullets]))
+        title = " ".join(heading.split("\n  "))
+        rendered_groups.append("\n".join([f"**{title}**", *bullets]))
     return "\n\n".join(rendered_groups)
 
 
@@ -616,13 +692,12 @@ def convert_table_to_bullets(text: str) -> str:
         return text
     lines = text.split('\n')
     out: list[str] = []
-    in_fence = False
+    opener = None
     i = 0
     while i < len(lines):
         line = lines[i]
-        is_fence_line = line.lstrip().startswith('```')
-        in_fence ^= is_fence_line
-        if not (in_fence or is_fence_line) and '|' in line and i + 1 < len(lines) \
+        was_open, opener = opener, fence_step(line.lstrip(), opener)
+        if was_open is None and opener is None and '|' in line and i + 1 < len(lines) \
                 and TABLE_SEPARATOR_RE.match(lines[i + 1]):
             j = i + 2
             while j < len(lines) and is_table_row(lines[j]):
@@ -652,14 +727,29 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
-def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
+async def authorization_ready(adapter: Any) -> bool:
+    """Wait, off the loop, for the runner-registered authorization check's transport policy
+    (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
+    the synchronous predicate, so a button tap or inline query is judged on the loaded policy
+    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
+    if callable(prepare):
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
+            await prepare()
+    return True
+
+
+async def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
     """The runner's own allowlist verdict for *source*, checked BEFORE gate STT: a sender the turn
-    would refuse must not spend the operator's STT provider. True outside a runner."""
-    authorize = getattr(getattr(adapter, "gateway_runner", None), "_is_user_authorized_for_source", None)
+    would refuse must not spend the operator's STT provider. True outside a runner. Waits for the
+    transport profile's scope off the loop when the runner offers that (#152902)."""
+    runner = getattr(adapter, "gateway_runner", None)
+    authorize = getattr(runner, "_is_user_authorized_for_source", None)
     if source is None or not callable(authorize):
         return True
     adapter._canonicalize(source)
-    return bool(authorize(source))
+    prepared = getattr(runner, "_authorize_source_prepared", None)
+    return bool(await prepared(source) if callable(prepared) else authorize(source))
 
 
 def bypasses_chat_order(text: Any) -> bool:
@@ -690,7 +780,7 @@ async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = Non
         async with _gate_stt_scope(adapter, source):
             from speech.transcription.transcriber import is_stt_enabled
             enabled = stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
-                and _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
+                and await _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
             for path in paths if enabled else ():
                 try:
                     results[path] = await transcribe_one_clip(path)
@@ -811,9 +901,51 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 # now a plugin) and plugin adapters such as Weixin (``greedy_pack_blocks``).
 
 
+def is_fence_delimiter(line: str) -> bool:
+    """True when *line* opens or closes a ``` fence. CommonMark forbids a backtick after the
+    fence run, so ```pip install x``` alone on a line is inline code, not an opener."""
+    return line.startswith('```') and '`' not in line.lstrip('`')
+
+
+_FENCE_RUN_RE = re.compile(r"`{3,}")
+
+
+def fence_step(line: str, opener: Optional[str]) -> Optional[str]:
+    """Fence state after *line*: the open fence (backtick run + language tag) or None outside one.
+    Only a backtick run at least as long as the opener's closes it, so a ```bash line inside a ````markdown block
+    is content. Text after the closing run is allowed (a model's "``` done", our cursor or "(1/2)" marker)."""
+    run = _FENCE_RUN_RE.match(line)
+    if not run:
+        return opener
+    if opener is None:
+        return run.group() + (line[run.end():].split() or [""])[0] if is_fence_delimiter(line) else None
+    return None if len(run.group()) >= len(fence_run(opener)) and is_fence_delimiter(line) else opener
+
+
+def fence_run(opener: str) -> str:
+    """The backtick run of an open fence from :func:`fence_step` (what closes it)."""
+    return opener[:len(opener) - len(opener.lstrip('`'))]
+
+
+def fence_opener_after(text: str, opener: Optional[str] = None) -> Optional[str]:
+    """Open fence (see :func:`fence_step`) after walking *text* from state *opener*."""
+    for line in text.split("\n"):
+        opener = fence_step(line.strip(), opener)
+    return opener
+
+
+def longest_fence_run(text: str) -> int:
+    """Length of the longest line-leading backtick run in *text* (at least 3): the most a chunk
+    of it needs to close a fence, so split budgets reserve this much."""
+    return max((len(m.group(1)) for m in re.finditer(r"^[ \t]*(`{3,})", text, re.MULTILINE)), default=3)
+
+
 def text_has_unclosed_fence(text: str) -> bool:
     """Return True when *text* ends inside an unclosed ``` code fence."""
-    return sum(line.startswith('```') for line in text.split('\n')) % 2 == 1
+    opener = None
+    for line in text.split('\n'):
+        opener = fence_step(line, opener)
+    return opener is not None
 
 
 def text_ends_with_table_row(text: str) -> bool:
@@ -823,7 +955,7 @@ def text_ends_with_table_row(text: str) -> bool:
 
 def is_fence_atom(text: str) -> bool:
     """True when an atomic block is a code block (starts with ```)."""
-    return text.lstrip().startswith('```')
+    return is_fence_delimiter(text.lstrip().split('\n', 1)[0])
 
 
 def _is_pipe_row(line: str) -> bool:
@@ -837,6 +969,56 @@ def is_table_atom(text: str) -> bool:
 
 
 _SENTENCE_END_NEWLINE_RE = re.compile(r'[。！？.!?]\n')
+
+# Code points that never start a grapheme cluster: ZWJ, variation selectors, emoji skin-tone
+# modifiers, tag characters (flag sequences), ideographic variation selectors.
+_CLUSTER_EXTENDERS = frozenset(
+    [0x200D] + list(range(0xFE00, 0xFE10)) + list(range(0x1F3FB, 0x1F400))
+    + list(range(0xE0020, 0xE0080)) + list(range(0xE0100, 0xE01F0))
+)
+
+
+def _is_regional_indicator(ch: str) -> bool:
+    return 0x1F1E6 <= ord(ch) <= 0x1F1FF
+
+
+def _inside_grapheme(text: str, cut: int) -> bool:
+    """True when ``text[cut-1]`` and ``text[cut]`` belong to one user-perceived character.
+
+    Covers what actually shows up in chat text: combining marks (``é`` as ``e`` + U+0301), ZWJ
+    emoji sequences (families, professions), skin-tone modifiers, variation selectors, flag pairs
+    (two regional indicators) and ``\r\n``.
+    """
+    prev, cur = text[cut - 1], text[cut]
+    if ord(cur) in _CLUSTER_EXTENDERS or ord(prev) == 0x200D:
+        return True
+    if unicodedata.category(cur) in ("Mn", "Mc", "Me"):
+        return True
+    if prev == "\r" and cur == "\n":
+        return True
+    if _is_regional_indicator(cur) and _is_regional_indicator(prev):
+        run = 0
+        i = cut - 1
+        while i >= 0 and _is_regional_indicator(text[i]):
+            run += 1
+            i -= 1
+        return run % 2 == 1  # an odd run before the cut means ``prev`` is the first half of a flag
+    return False
+
+
+def grapheme_safe_cut(text: str, cut: int) -> int:
+    """Largest position ``<= cut`` that does not land inside a grapheme cluster.
+
+    Hard splits at a plain code-point budget tore ``👨‍👩‍👧`` into three people and ``é`` into
+    ``e`` + a floating accent across two messages (openclaw/openclaw#151959 hit the same). Backing
+    up only ever shrinks the head, so a UTF-16 or byte budget stays honoured.
+    """
+    if cut <= 0 or cut >= len(text):
+        return cut
+    safe = cut
+    while safe > 0 and _inside_grapheme(text, safe):
+        safe -= 1
+    return safe or cut  # a whole window that is one cluster cannot be split; keep the budget cut
 
 
 def _cp_budget(text, budget, len_fn):
@@ -864,7 +1046,7 @@ def split_at_paragraph_boundary(text, max_chars, len_fn=None):
     cut = pos + 2 if pos > 0 else (sentence_ends[-1] if sentence_ends else 0)
     if not cut:
         pos = window.rfind('\n')
-        cut = pos + 1 if pos > 0 else len(window)
+        cut = pos + 1 if pos > 0 else grapheme_safe_cut(text, len(window))
     return text[:cut], text[cut:]
 
 
@@ -873,7 +1055,7 @@ def split_markdown_atoms(text: str) -> list[str]:
     (consecutive ``|...|`` lines) and paragraphs. Blank lines belong to no atom."""
     atoms: list[str] = []
     current_lines: list[str] = []
-    in_fence = False
+    opener = None
 
     def _flush_current() -> None:
         if current_lines:
@@ -883,14 +1065,14 @@ def split_markdown_atoms(text: str) -> list[str]:
             current_lines.clear()
 
     for line in text.split('\n'):
-        if in_fence:
+        if opener is not None:
             current_lines.append(line)
-            if line.startswith('```'):
-                in_fence = False
+            opener = fence_step(line, opener)
+            if opener is None:
                 _flush_current()
-        elif line.startswith('```'):
+        elif (opened := fence_step(line, None)) is not None:
             _flush_current()
-            in_fence = True
+            opener = opened
             current_lines.append(line)
         elif line.strip() == '':
             _flush_current()
@@ -929,18 +1111,47 @@ def merge_streaming_fences(chunks: list[str]) -> list[str]:
     return result
 
 
-def balance_fences_across_chunks(chunks: list[str]) -> list[str]:
+def after_carried_fence_close(text: str, carry: str) -> Optional[str]:
+    """Text after the first line of *text* when that line is the closer of *carry*, the fence carried over
+    from the previous chunk (whose synthetic close already ended it), else None. Reopening the fence for
+    its own closer would send an empty code block. *text* must start at a source line start."""
+    first, _, rest = text.lstrip("\n").partition("\n")
+    closes = not first.strip().strip("`") and fence_step(first.strip(), carry) is None
+    return rest.lstrip("\n") if closes else None
+
+
+def before_trailing_fence_open(text: str, carry: Optional[str] = None) -> Optional[str]:
+    """*text* without its last line when a fence opens on that line, else None (also when nothing precedes
+    it): closing that opener would send an empty code block. *carry* is the fence open where *text* starts."""
+    head, _, last = text.rstrip().rpartition("\n")
+    opens = head.strip() and fence_step(last.strip(), None) and fence_opener_after(head, carry) is None
+    return head.rstrip("\n") if opens else None
+
+
+def balance_fences_across_chunks(chunks: list[str], source: str = "") -> list[str]:
     """Close orphaned ``` fences at each chunk boundary and reopen (with the
-    original language tag) on the next, so every chunk is fence-balanced alone."""
+    original language tag) on the next, so every chunk is fence-balanced alone.
+    A boundary next to a fence line leaves no empty block; *source* (the text the chunks were cut
+    from) tells a closing fence line from literal backticks after a mid-line cut."""
     if len(chunks) <= 1:
         return chunks
     out: list[str] = []
-    carry_lang = None
-    for chunk in chunks:
-        body = f"```{carry_lang}\n{chunk}" if carry_lang is not None else chunk
-        in_code, lang = fence_state_after(chunk, carry_lang is not None, carry_lang or "")
-        carry_lang = lang if in_code else None
-        out.append(body + "\n```" if in_code else body)
+    carry: Optional[str] = None
+    pos = 0
+    for i, chunk in enumerate(chunks):
+        pos = max(source.find(chunk, pos), pos)
+        at_line_start = source[max(pos - 1, 0):pos] == "\n"
+        pos += len(chunk)
+        if carry is not None and at_line_start and (rest := after_carried_fence_close(chunk, carry)) is not None:
+            carry, chunk = None, rest  # the previous chunk's synthetic close ended the block
+            if not chunk.strip():
+                continue
+        body = f"{carry}\n{chunk}" if carry is not None else chunk
+        carry = opener = fence_opener_after(chunk, carry)
+        if i + 1 < len(chunks) and (head := before_trailing_fence_open(body)) is not None and (
+                body[len(head):].strip() == opener):
+            body, opener = head, None  # the next chunk's reopened fence repeats this line exactly
+        out.append(f"{body}\n{fence_run(opener)}" if opener is not None else body)
     return out
 
 
@@ -1007,13 +1218,10 @@ def table_header_to_repeat(chunk: str, rest: str, max_units: int, len_fn=len):
 
 
 def fence_state_after(text: str, in_code: bool = False, lang: str = "") -> tuple[bool, str]:
-    """Walk ``text`` line by line toggling on ``` lines; return the final (in_code, lang)."""
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            tag = stripped[3:].split()
-            in_code, lang = (False, "") if in_code else (True, tag[0] if tag else "")
-    return in_code, lang
+    """Final ``(in_code, lang)`` after walking ``text`` (:func:`fence_step` rules; a carried-in
+    fence is a plain ```)."""
+    opener = fence_opener_after(text, f"```{lang}" if in_code else None)
+    return (False, "") if opener is None else (True, opener[len(fence_run(opener)):])
 
 
 def greedy_pack_blocks(blocks, max_length, len_fn=None, sep="\n\n", overflow=None):
@@ -1058,7 +1266,7 @@ def split_text_fence_aware(text, limit, len_fn=None, *, prefer_paragraphs=True,
         chunks = _chunk_markdown_paragraphs(text, limit, len_fn)
     else:
         chunks = _chunk_newline_preferred(text, limit, len_fn or len)
-    return balance_fences_across_chunks(chunks) if balance_fences else chunks
+    return balance_fences_across_chunks(chunks, text) if balance_fences else chunks
 
 
 def _chunk_markdown_paragraphs(text, max_chars, len_fn=None):
@@ -1116,15 +1324,16 @@ def _chunk_newline_preferred(text, limit, len_fn):
     """Stream-consumer-derived newline-preferred splitting (no balancing)."""
     if len_fn(text) <= limit:
         return [text]
-    # Reserve headroom for fence markers a balancing pass may add.
-    split_limit = max(limit - 16, limit // 2, 1) if "```" in text else limit
+    # Reserve headroom for the fence markers a balancing pass may add: an opener and a closer run,
+    # plus 10 for their newlines and the language tag.
+    split_limit = max(limit - 10 - 2 * longest_fence_run(text), limit // 2, 1) if "```" in text else limit
     chunks: list[str] = []
     remaining = text
     while len_fn(remaining) > split_limit:
         budget = _cp_budget(remaining, split_limit, len_fn)
         split_at = remaining.rfind("\n", 0, budget)
         if split_at < budget // 2:
-            split_at = budget
+            split_at = grapheme_safe_cut(remaining, budget)
         chunks.append(remaining[:split_at])
         remaining = remaining[split_at:].lstrip("\n")
     if remaining:
@@ -1410,6 +1619,25 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
             if not await adapter.delete_message(chat_id, str(message_id)):
                 logger.warning("Long reply: could not delete earlier part %s", message_id)
     return result
+
+
+def defer_turn_cleanup(loop, adapter, key, guard, owner, typing_task, finish) -> None:
+    """GC can run on a registry worker. Only the owning loop may drive turn cleanup."""
+    def resume() -> None:
+        current = adapter._session_tasks.get(key)
+        owned = adapter._active_sessions.get(key) is guard and (current is None or current is owner)
+        if typing_task is not None:  # stop refresh before even a slow marker release can yield
+            typing_task.cancel()
+        task = loop.create_task(finish(owned))
+        if owned and current is not None:
+            adapter._track_session_task(key, task)
+        else:
+            adapter._background_tasks.add(task)
+            task.add_done_callback(adapter._background_tasks.discard)
+        task.add_done_callback(consume_detached_task_result)
+
+    with contextlib.suppress(RuntimeError):  # the loop may already have closed
+        loop.call_soon_threadsafe(resume)
 
 
 def consume_detached_handler_exception(task: asyncio.Task) -> None:

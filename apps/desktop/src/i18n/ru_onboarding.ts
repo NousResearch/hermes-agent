@@ -14,6 +14,11 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'У меня есть API-ключ',
   chooseLater: 'Выберу провайдера позже',
   recommended: 'Рекомендуется',
+  otherProvider: {
+    title: provider => `${provider} сейчас недоступен`,
+    message: other => `${other} по-прежнему подключён. Выберите одну из его моделей, чтобы продолжить общение.`,
+    chooseModel: 'Выбрать модель'
+  },
   connected: 'Подключено',
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
@@ -62,6 +67,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
+  runOnMachine: machine => `Выполните её на ${machine}, а не на этом компьютере.`,
   externalPending: provider =>
     `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
   qwenOAuthDiscontinued:
@@ -71,11 +77,42 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Открыть страницу подтверждения снова',
   copy: 'Копировать',
   defaultModel: 'Модель по умолчанию',
+  defaultReadyDesc: 'Модель по умолчанию можно изменить сейчас или в любой момент в поле ввода.',
+  defaultUnchangedDesc: 'Модель по умолчанию не изменена. Новые модели доступны в выборе моделей.',
   freeTier: 'Бесплатный тариф',
   pro: 'Pro',
   free: 'Free',
   price: (input, output) => `${input} вход / ${output} выход за Mtok`,
   change: 'Изменить',
   startChatting: 'Начать',
-  docs: provider => `Документация ${provider}`
+  docs: provider => `Документация ${provider}`,
+  cliSignIn: {
+    intro: 'Браузер откроет страницу входа. Подтвердите вход там — остальное Hermes сделает сам.',
+    runYourself: 'Удобнее в терминале? Выполните команду сами',
+    starting: 'Открываем страницу входа…',
+    opened:
+      'Страница входа открыта в браузере. Подтвердите вход там — дальше всё произойдёт само. Если страница вместо этого покажет код, вставьте его ниже.',
+    startButton: 'Открыть страницу входа',
+    rowSubtitle: 'Вход через браузер',
+    codeLabel: 'Код со страницы входа',
+    codePlaceholder: 'Вставьте код',
+    reopen: 'Открыть страницу входа снова',
+    waiting: 'Ждём завершения в браузере…',
+    accountAddedTitle: 'Аккаунт добавлен',
+    signedInAgainTitle: 'Вход выполнен',
+    accountAdded: provider =>
+      `Добавлен ещё один аккаунт ${provider}. Когда аккаунт достигает лимита тарифа, Hermes переходит к следующему.`,
+    signedInAgain: provider => `Вход в аккаунт ${provider} выполнен снова.`,
+    accountsTitle: 'Аккаунты',
+    accountsIntro: 'Hermes использует один аккаунт за раз и переходит к следующему, когда тот достигает лимита тарифа.',
+    addAccount: provider => `Добавить ещё один аккаунт ${provider}`,
+    stateActive: 'Используется',
+    stateReady: 'Готов',
+    stateSignedOut: 'Выполнен выход',
+    stateRateLimited: time => `Лимит тарифа исчерпан · снова в ${time}`,
+    signInAgain: 'Войти снова',
+    remove: label => `Удалить ${label}`,
+    removeDetail:
+      'Hermes перестанет использовать этот аккаунт и забудет его вход на этом компьютере. Сам аккаунт не изменится.'
+  }
 }

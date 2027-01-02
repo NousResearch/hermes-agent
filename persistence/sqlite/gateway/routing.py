@@ -221,10 +221,11 @@ class SQLiteRoutingRepository:
                     # Same ownership stamp as _insert_session_row: an unowned (NULL) row
                     # vanishes from profile-keyed consumers.
                     (session_id, source, source, user_id, session_key, chat_id, chat_type, thread_id, display_name,
-                     origin_json, self._own_profile_name(), transport_profile, time.time()),
+                     origin_json, owner, transport_profile, time.time()),
                 )
         with translated():
             holder = self._store.holder()
+            owner = _own_profile_name(holder)
             holder._execute_write(_do)
 
     def adopt_orphan(self, orphan_id: str, donor_id: str) -> bool:
@@ -494,7 +495,7 @@ class SQLiteRoutingRepository:
                 # user_id, no thread), so a sibling profile's legacy row in this store would otherwise be
                 # adopted. A row is ours when its profile_name is the owner or NULL; stores outside the
                 # profile tree derive no owner and keep the unfenced behavior.
-                owner = self._own_profile_name()
+                owner = _own_profile_name(holder)
                 row = conn.execute(
                     _PEER_BY_TUPLE_SQL,
                     (source, user_id, chat_id, chat_type, thread_id, owner, owner, owner, owner, owner, owner),
@@ -502,18 +503,19 @@ class SQLiteRoutingRepository:
         return self._recovered(row) if row else None
 
     def session_for_origin(
-        self, *, platform: str, chat_id: str, thread_id: str | None = None, user_id: str | None = None,
+        self, *, platform: str, chat_id: str | tuple[str, ...], thread_id: str | None = None, user_id: str | None = None,
     ) -> str | None:
-        if not platform or chat_id in (None, ""):
+        chat_ids = [str(c) for c in (chat_id if isinstance(chat_id, tuple) else (chat_id,)) if c not in (None, "")]
+        if not platform or not chat_ids:
             return None
-        query = """
+        query = f"""
             SELECT id, user_id, started_at FROM sessions
             WHERE LOWER(source) = LOWER(?)
               AND session_key IS NOT NULL
-              AND chat_id = ?
+              AND chat_id IN ({",".join("?" * len(chat_ids))})
               AND ended_at IS NULL
         """
-        params: list = [platform, str(chat_id)]
+        params: list = [platform, *chat_ids]
         if thread_id is not None:
             query += " AND COALESCE(thread_id, '') = ?"
             params.append(str(thread_id))

@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -20,6 +21,7 @@ import {
 } from '@/store/desktop-connection-metrics'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
+import { keptNewChatOwner, launchKeepsNewChat, newChatWasShown } from '@/store/left-on-new-chat'
 import {
   $activeGatewayProfile,
   $freshSessionRequest,
@@ -30,6 +32,7 @@ import {
   captureNewChatSource,
   currentNewChatIntent,
   ensureGatewayAgent,
+  type FreshSessionRequestOptions,
   isLegacyNewChatProfile,
   normalizeProfileKey,
   openGatewayAgent,
@@ -47,7 +50,7 @@ import {
 } from '@/store/session'
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, isRestartedWindow, windowProfileOverride } from '@/store/windows'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
@@ -155,8 +158,19 @@ $activeConnectionProfile.subscribe(({ connectionId, descriptorProfile, profile, 
   $lastProfileByConnection.set({ ...$lastProfileByConnection.get(), [connectionId]: profile })
 })
 
+/** The fresh-draft request count at window start, the new-chat twin of
+ *  LAUNCH_USER_SESSION_OPEN: `$freshSessionRequest` is `atom(0)` and only user
+ *  input bumps it, so a window starts at 0. A launch restore compares against
+ *  this, not the value it reads once boot reaches the registry: a New chat
+ *  started (and sent) in that gap would otherwise become the baseline, and the
+ *  restore would replace that live chat with a blank draft on the launch
+ *  source. A constant, not a load-time read, so modules that mock
+ *  `@/store/profile` without that atom still import this one. */
+let launchFreshSessionRequest = 0
+
 /** @internal Reset module-owned preferences and switch coordination for tests. */
 export function _resetConnectionsForTests(): void {
+  launchFreshSessionRequest = $freshSessionRequest.get()
   $lastProfileByConnection.set({})
   pendingTarget = null
   restoreAttempted = false
@@ -174,7 +188,7 @@ function rehomeNewChatDraft(
   profile: string,
   keepExplicitRoute = false,
   connectionId?: string,
-  preserveRoute = false
+  request: FreshSessionRequestOptions = {}
 ): void {
   $newChatProfile.set(profile)
 
@@ -183,7 +197,20 @@ function rehomeNewChatDraft(
   }
 
   captureNewChatSource(connectionId)
-  requestFreshSession({ preserveRoute })
+  requestFreshSession(request)
+}
+
+/** A launch restore that lands on a new chat the window was left on takes its unsent message along:
+ *  only the user's own pick starts another draft. */
+const rehomeRequest = ({ preserveRoute = false, restore }: SelectConnectionOptions): FreshSessionRequestOptions =>
+  restore && newChatWasShown() ? { preserveRoute, rotateFreshDraftKey: false } : { preserveRoute }
+
+/** An unsent new chat that names its agent holds the window there: that agent opens instead
+ *  (`useKeptNewChat`), and the launch restore steps aside. */
+function keptDraftHoldsWindow(connectionId: string, { goneProfile, restore }: SelectConnectionOptions): boolean {
+  const owner = restore && launchKeepsNewChat() ? keptNewChatOwner() : null
+
+  return owner !== null && !(goneProfile && owner.connectionId === connectionId && owner.profile === goneProfile)
 }
 
 // Returns what puts the current draft back (an explicit agent route and a
@@ -216,7 +243,7 @@ interface DraftRehome {
   restore: () => void
   revision: number
   undoneAs: null | number
-  preserveRoute: boolean
+  request: FreshSessionRequestOptions
 }
 
 // The re-home of the latest pick that reached its turn and whose pick has not
@@ -264,7 +291,7 @@ function undoDraftRehome(rehome: DraftRehome): void {
   }
 
   rehome.restore()
-  requestFreshSession({ preserveRoute: rehome.preserveRoute })
+  requestFreshSession(rehome.request)
   rehome.undoneAs = currentNewChatIntent()
 }
 
@@ -373,9 +400,15 @@ function noteRestoreUnreachable(connectionId: string): void {
  *  in without moving the window. A profile repair on the gateway already in
  *  front is not a fallback: the window is there, and a cached down row from an
  *  earlier failed read must not leave it on a profile the gateway lacks. */
-async function restoreConnection(connectionId: string, options: SelectConnectionOptions = {}): Promise<void> {
+async function restoreConnection(connectionId: string, selection: SelectConnectionOptions = {}): Promise<void> {
+  const options = { ...selection, restore: true }
+
+  if (keptDraftHoldsWindow(connectionId, options)) {
+    return
+  }
+
   const crossGateway = $activeConnectionId.get() !== connectionId
-  const restore = selectConnection(connectionId, { ...options, restore: true })
+  const restore = selectConnection(connectionId, options)
   // selectConnection claims its revision before its first await.
   const revision = switchRevision
   const ownsPick = () => revision === switchRevision && pendingTarget?.startsWith(`${connectionId}::`) === true
@@ -453,7 +486,12 @@ async function reconcileStartupProfile(
   )
 
   if (target) {
-    await restoreConnection(connectionId, { profile: target, userOpenSince, yieldToOpenedSession: true })
+    await restoreConnection(connectionId, {
+      goneProfile: profile,
+      profile: target,
+      userOpenSince,
+      yieldToOpenedSession: true
+    })
   } else if (
     roster.profiles.some(candidate => candidate.name === profile) &&
     (served === null || served.has(profile))
@@ -501,10 +539,16 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * side-effect free, so editing Settings in another window never changes the
  * active workspace.
  */
+function hasExplicitStartupTarget(): boolean {
+  return Boolean(
+    isPeerInstanceWindow() || isRestartedWindow() || windowProfileOverride() || browserDraftOwnerFromHash()
+  )
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
-  const freshSessionRequest = $freshSessionRequest.get()
-  // Counted from window start, not from here: a chat can be opened before boot
-  // reaches the registry.
+  // Both counted from window start, not from here: a chat can be opened or
+  // started before boot reaches the registry.
+  const freshSessionRequest = launchFreshSessionRequest
   const userOpenSince = LAUNCH_USER_SESSION_OPEN
   void window.hermesDesktop?.profile?.importConnections?.($lastProfileByConnection.get())?.catch(() => undefined)
 
@@ -518,7 +562,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  if (!registry || !defaultLoaded || restoreAttempted || hasExplicitStartupTarget()) {
     return registry
   }
 
@@ -606,6 +650,8 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
  * user never flips through it; one that times out loses its right to publish.
  */
 export interface SelectConnectionOptions {
+  /** The startup profile re-home only: the profile the gateway turned out not to have. */
+  goneProfile?: string
   /** Land on this profile of the target source instead of the one last used
    *  there. The fleet profile rail passes the exact square the user clicked. */
   profile?: null | string
@@ -631,7 +677,12 @@ export interface SelectConnectionOptions {
 
 /** A launch restore never closes a conversation the person opened, and the
  *  startup re-home never closes one opened while it dialed. */
-function restoreYields(options: SelectConnectionOptions, openedSession: string): boolean {
+function restoreYields(connectionId: string, options: SelectConnectionOptions, openedSession: string): boolean {
+  // Typed while it dialed.
+  if (keptDraftHoldsWindow(connectionId, options)) {
+    return true
+  }
+
   if (options.userOpenSince !== undefined && currentUserSessionOpen() !== options.userOpenSince) {
     return true
   }
@@ -666,13 +717,13 @@ async function settleLivePair(
   connectionId: string,
   targetProfile: string,
   restoreOnBoot: boolean,
-  preserveRoute = false
+  options: SelectConnectionOptions
 ): Promise<void> {
   if (!restoreOnBoot) {
     $showAllProfiles.set(false)
   }
 
-  rehomeNewChatDraft(targetProfile, false, undefined, preserveRoute)
+  rehomeNewChatDraft(targetProfile, false, undefined, rehomeRequest(options))
   await rememberConnection(connectionId)
 }
 
@@ -749,7 +800,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
   }
 
   if (pendingTarget === null && currentConnectionId === connectionId && currentProfile === targetProfile) {
-    await settleLivePair(connectionId, targetProfile, restoreOnBoot, options.preserveRoute)
+    await settleLivePair(connectionId, targetProfile, restoreOnBoot, options)
 
     return
   }
@@ -783,7 +834,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return false
     }
 
-    if (restoreYields(options, openedSession)) {
+    if (restoreYields(connectionId, options, openedSession)) {
       abandonPick()
 
       return false
@@ -807,7 +858,10 @@ export async function selectConnection(connectionId: string, options: SelectConn
       setActiveSessionId(null)
       setSelectedStoredSessionId(null)
       const restore = draftBeforePick(ahead)
-      rehomeNewChatDraft(targetProfile, restoreOnBoot, connectionId, options.preserveRoute)
+      const request = rehomeRequest(options)
+      // A route pinned for a kept draft that no longer holds the window names an agent that is gone.
+      const keepRoute = restoreOnBoot && !(options.restore && launchKeepsNewChat())
+      rehomeNewChatDraft(targetProfile, keepRoute, connectionId, request)
 
       const rehome: DraftRehome = {
         intent: currentNewChatIntent(),
@@ -815,7 +869,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
         restore,
         revision,
         undoneAs: null,
-        preserveRoute: options.preserveRoute ?? false
+        request
       }
 
       tentativeRehome = rehome

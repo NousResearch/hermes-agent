@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
 
-import { TRANSLATIONS } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import { setRuntimeI18nLocale, translateNow } from './runtime'
 import { zh } from './zh'
 
@@ -20,12 +20,12 @@ describe('desktop i18n runtime translator', () => {
 
     expect(translateNow('boot.ready')).toBe(zh.boot.ready)
     expect(translateNow('assistant.tool.statusRecovered')).toBe(zh.assistant.tool.statusRecovered)
-    expect(translateNow('boot.ready')).not.toBe(TRANSLATIONS.en.boot.ready)
+    expect(translateNow('boot.ready')).not.toBe(TEST_CATALOGS.en.boot.ready)
   })
 
   it('passes arguments to function translations', () => {
     expect(translateNow('notifications.updateReadyMessage', 2)).toBe(
-      TRANSLATIONS.en.notifications.updateReadyMessage(2)
+      TEST_CATALOGS.en.notifications.updateReadyMessage(2)
     )
     expect(translateNow('notifications.updateReadyMessage', 2)).toContain('2')
   })
@@ -38,14 +38,14 @@ describe('desktop i18n runtime translator', () => {
   })
 
   it('falls back to English when the active locale cannot resolve a key', () => {
-    const boot = TRANSLATIONS.ja.boot as { ready?: string }
+    const boot = TEST_CATALOGS.ja.boot as { ready?: string }
     const originalReady = boot.ready
 
     try {
       boot.ready = undefined
       setRuntimeI18nLocale('ja')
 
-      expect(translateNow('boot.ready')).toBe(TRANSLATIONS.en.boot.ready)
+      expect(translateNow('boot.ready')).toBe(TEST_CATALOGS.en.boot.ready)
     } finally {
       boot.ready = originalReady
     }

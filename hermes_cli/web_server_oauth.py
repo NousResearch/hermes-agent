@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.cloud_agents import machines as cloud_machines
+from hermes_cli.login_inheritance import inherits_default_logins, login_inherited_from_root, store_holds_login
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -30,7 +31,10 @@ def _truncate_token(value: Optional[str], visible: int = 6) -> str:
     if not value:
         return ""
     if callable(value) and not isinstance(value, str):
-        return "<entra-id-bearer>"
+        from agent.credential_source import ENTRA_ID, credential_source
+
+        # Name a tagged provider's source (``<key-cmd-bearer>``); untagged keeps the Entra form.
+        return f"<{credential_source(value) or ENTRA_ID}-bearer>"
     s = str(value)
     if s.count(".") >= 2:
         s = s.rsplit(".", 1)[-1]
@@ -81,27 +85,14 @@ def own_credential_pool(provider_id: str) -> list[Any]:
     return list(rows) if isinstance(rows, list) else []
 
 
-def login_inherited_from_root(provider_id: str) -> bool:
-    """True in a named profile whose ``auth.json`` holds nothing for *provider_id* while the default
-    profile's does: the login it shows is root's, read through the root fallback
-    (``read_credential_pool`` / ``_load_provider_state``). Root owns that login's lifecycle, so a
-    disconnect here must neither delete it nor write a profile copy of root's rows (a copy shadows
-    every later root change)."""
-    from hermes_cli.auth import _global_auth_file_path, _load_auth_store, _load_global_auth_store, pool_is_per_profile
+def _profile_owns_login(provider_id: str) -> bool:
+    """The active profile has a sign-in of its own for *provider_id*, dead or alive, rather than the
+    default profile's (or none). An agent CLI's login is always the profile's own."""
+    from agent.anthropic_credentials import _get_hermes_oauth_file
+    from hermes_cli.auth import _load_auth_store, pool_is_per_profile
 
-    if _global_auth_file_path() is None:
-        return False
-
-    def _holds(store: dict[str, Any], *, pool: bool) -> bool:
-        providers = store.get("providers")
-        if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
-            return True
-        rows = store.get("credential_pool")
-        rows = rows.get(provider_id) if pool and isinstance(rows, dict) else None
-        return isinstance(rows, list) and bool(rows)
-
-    return not _holds(_load_auth_store(), pool=True) and _holds(
-        _load_global_auth_store(), pool=not pool_is_per_profile(provider_id))
+    return (pool_is_per_profile(provider_id) or store_holds_login(_load_auth_store(), provider_id)
+            or (provider_id == "anthropic" and _get_hermes_oauth_file().exists()))
 
 
 def _anthropic_pool_status() -> Optional[dict[str, Any]]:
@@ -189,22 +180,19 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     The first-token swap only fits defaults that are the provider CLI's own template (curated
     rows like ``copilot login``). Plugin rows default to the *Hermes* command ``hermes auth add
     <slug>``; swapping its first token mints a command neither CLI understands (``agy auth add
-    <slug>``), so a ``hermes``-led default survives verbatim when the plugin ships an
-    ``auth_handler`` and otherwise becomes the re-login every other surface names for these
-    plugins: the CLI login the plugin declares, which changes no Hermes config (#136071)."""
+    <slug>``), so a ``hermes``-led default becomes the re-login every other surface names for these
+    plugins: the CLI login the plugin declares (even beside an ``auth_handler``), which changes no
+    Hermes config (#136071), and survives verbatim only for a handler with no declared login."""
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY, get_external_process_provider_status
         pconfig = PROVIDER_REGISTRY.get(provider_id)
         if not pconfig or pconfig.auth_type != "external_process":
             return default
         if default.split(" ", 1)[0] == "hermes":
-            # `hermes auth add <slug>` only works when the plugin owns an auth_handler; without
-            # one the CLI exits with "ships no auth_handler" and no executable swap fixes that.
-            from hermes_cli.auth_plugin_providers import plugin_auth_handler
-            if plugin_auth_handler(provider_id) is not None:
-                return default
-            from agent.turn_failure_copy import oauth_relogin_command
-            return oauth_relogin_command(provider_id)
+            # The plugin's declared CLI login, else `hermes model` when `auth add` would exit with
+            # "ships no auth_handler"; a handler with no declared login keeps `hermes auth add`.
+            from agent.turn_failure_copy import external_cli_relogin_command
+            return external_cli_relogin_command(provider_id) or default
         status = get_external_process_provider_status(provider_id) or {}
         command = str(status.get("command") or "").strip()
         if command:
@@ -214,6 +202,20 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     except Exception:
         pass
     return default
+
+
+def _profile_cli_command(provider_id: str, command: str) -> str:
+    """A ``hermes ...`` sign-in command pinned to the profile it must run in. ``auth add`` names the
+    caller's profile only when the login is that profile's own, else the default profile the others
+    inherit from: a ``-p`` sign-in there would add a second grant shadowing it. A vendor CLI's
+    command, or one that already names a profile, is returned as is."""
+    from hermes_constants import get_default_hermes_root, profile_cli_selector
+
+    head, _, rest = command.partition(" ")
+    if head != "hermes" or not rest or rest.startswith("-p "):
+        return command
+    at_root = rest.startswith("auth add ") and inherits_default_logins() and not _profile_owns_login(provider_id)
+    return f"hermes {profile_cli_selector(get_default_hermes_root() if at_root else None)}{rest}"
 
 
 def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
@@ -431,11 +433,7 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             gen.close()     # unwinds the suspended HTTP client if we leave early
     if completed:
-        # The install's Nous login changed: list its Hermes Cloud machines now, so they are saved
-        # (and appear in every app) without anyone opening the Machines page first. Off this
-        # thread: the sign-in's verdict never waits on, or fails with, the portal listing.
-        threading.Thread(target=contextvars.copy_context().run, args=(cloud_machines.list_in_background,),
-                         name="cloud-list-after-sign-in", daemon=True).start()
+        cloud_machines.start_discovery("cloud-list-after-sign-in")
 
 
 @_oauth_poller("minimax")

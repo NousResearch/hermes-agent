@@ -2,6 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { AgentUserDeviceSetting } from '@/app/agent-settings/user-device-setting'
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
 import { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
@@ -23,7 +24,9 @@ import {
 } from '@/store/connections'
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 import { requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { CloudModePanel } from './cloud-mode-panel'
@@ -33,11 +36,13 @@ import { CONTROL_TEXT } from './constants'
 import { GatewayAutostartSetting, useGatewayAutostartShown } from './gateway-autostart-setting'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
+import { LocalAgentSettings, useGatewayForm } from './local-agent-settings'
 import { ManagedUpdatesSection } from './managed-updates-section'
 import { EmptyState, ListRow, Pill, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsCard, SettingsLinkRow, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { sshFailureCopy } from './ssh-failure-copy'
 import { enrichSelectedSshHost, selectSshHost } from './ssh-host-selection'
 import { useSettingDeepLink } from './use-setting-deep-link'
 import { useWebAccessAvailable } from './web-access-settings'
@@ -91,15 +96,18 @@ const EMPTY_STATE: GatewaySettingsState = {
 }
 
 export function normalizeGatewaySettingsState(
-  config: Partial<GatewaySettingsState> | null | undefined
+  config: Partial<GatewaySettingsState> | null | undefined,
+  remoteOnly = false
 ): GatewaySettingsState {
-  if (!config || typeof config !== 'object') {
-    return { ...EMPTY_STATE }
+  const entries = config && typeof config === 'object' ? Object.entries(config) : []
+  const defined = Object.fromEntries(entries.filter(([, value]) => value != null))
+  const state = { ...EMPTY_STATE, ...defined }
+
+  if (remoteOnly && state.mode === 'local') {
+    state.mode = 'cloud'
   }
 
-  const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null))
-
-  return { ...EMPTY_STATE, ...defined }
+  return state
 }
 
 export function savedCloudConnectionUrl(config: Pick<GatewaySettingsState, 'mode' | 'remoteUrl'>): string {
@@ -277,7 +285,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
-  const [state, setState] = useState<GatewaySettingsState>(EMPTY_STATE)
+  const registry = useStore($connectionsRegistry)
+  const { accept, choose, chosen, setState, state } = useGatewayForm<GatewaySettingsState>(EMPTY_STATE, registry)
 
   const remote = useRemoteSetup({
     host: 'settings',
@@ -297,7 +306,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const saveOwner = useRef<number | null>(null)
   const signingSeq = useRef(0)
   const contextSeq = useRef(0)
-  const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
 
   useEffect(() => {
@@ -309,15 +317,19 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const keychainEncryption = useKeychainEncryption()
 
   const acceptSavedConfig = (config: GatewaySettingsState): void => {
-    const normalized = normalizeGatewaySettingsState(config)
+    const normalized = normalizeGatewaySettingsState(config, window.hermesDesktop?.remoteOnlyBackend)
 
-    setState(normalized)
+    // A saved sign-in can still hold the token of the gateway saved before it, and an env-owned remote
+    // takes its token from the environment: neither is a token for this address.
+    const ownsToken = normalized.remoteAuthMode === 'token' && !normalized.envOverride
+
+    accept(config.mode, normalized)
     remote.reset({
       url: normalized.remoteUrl,
       authMode: normalized.remoteAuthMode,
       oauthConnected: normalized.remoteOauthConnected,
-      tokenSet: normalized.remoteTokenSet,
-      tokenPreview: normalized.remoteTokenPreview
+      tokenSet: ownsToken && normalized.remoteTokenSet,
+      tokenPreview: ownsToken ? normalized.remoteTokenPreview : null
     })
   }
 
@@ -549,22 +561,11 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
       const sshError = err && typeof err === 'object' && 'sshError' in err ? String(err.sshError) : ''
 
-      const errors = {
-        'auth-failed': g.sshErrAuth,
-        'hermes-not-found': g.sshErrNotInstalled,
-        'host-key-changed': g.sshErrHostKey,
-        'interactive-auth': g.sshErrInteractiveAuth,
-        timeout: g.sshErrTimeout,
-        unreachable: g.sshErrUnreachable,
-        'unsupported-platform': g.sshErrPlatform,
-        'update-required': g.sshErrUpdateRequired
-      }
-
       if (state.mode === 'ssh' && sshError) {
         notify({
           kind: 'error',
           title: apply ? g.applyFailed : g.saveFailed,
-          message: (errors as Record<string, string>)[sshError] || readableError(err, g.sshErrUnknown).message
+          message: sshFailureCopy(g, sshError) || readableError(err, g.sshErrUnknown).message
         })
       } else {
         notifyError(err, apply ? g.applyFailed : g.saveFailed)
@@ -652,24 +653,17 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
       }
 
       if (!result.reachable) {
-        const errors = {
-          'auth-failed': g.sshErrAuth,
-          'hermes-not-found': g.sshErrNotInstalled,
-          'host-key-changed': g.sshErrHostKey,
-          'interactive-auth': g.sshErrInteractiveAuth,
-          timeout: g.sshErrTimeout,
-          unreachable: g.sshErrUnreachable,
-          'unsupported-platform': g.sshErrPlatform,
-          'update-required': g.sshErrUpdateRequired,
-          unknown: g.sshErrUnknown
-        }
+        const reason = sshFailureCopy(g, result.sshError)
 
         // An unclassified failure carries its own cause (the remote probe's error); the generic copy would hide it.
-        throw new Error(
-          (result.sshError && result.sshError !== 'unknown' && errors[result.sshError]) ||
-            result.error ||
-            g.sshErrUnknown
-        )
+        if (!reason) {
+          throw new Error(result.error || g.sshErrUnknown)
+        }
+
+        // Not notifyError: it hides a message over 180 characters, which this one is in some languages.
+        notify({ kind: 'error', title: g.testFailed, message: reason, detail: result.error ?? undefined })
+
+        return
       }
 
       const message = g.sshReachable(result.host || state.sshHost, result.remotePlatform || '?')
@@ -737,13 +731,13 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
         <GatewayModeSection
           disabled={state.envOverride}
-          mode={state.mode}
-          onSelect={mode => setState(current => ({ ...current, mode }))}
+          mode={chosen}
+          onSelect={choose}
         />
 
         {/* Hermes Cloud: the Nous account the gateway holds, its machines and the saved Cloud rows.
           Replaces the URL/token form while in cloud mode. */}
-        {state.mode === 'cloud' && !state.envOverride ? (
+        {chosen === 'cloud' && !state.envOverride ? (
           <CloudModePanel
             activeConnectionId={activeConnectionId}
             connectingId={cloudConnectingId}
@@ -954,6 +948,15 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
   )
 }
 
+/** This computer (HADESK-627): whether agents on another machine may act on this one. The owner is
+ *  the window's own connection — a local one hides the row, as it always has. */
+function ThisComputerSection() {
+  const connection = useStore($connection)
+  const profile = useStore($activeGatewayProfile)
+
+  return <AgentUserDeviceSetting owner={{ connectionId: connection?.connectionId || 'local', profile }} />
+}
+
 interface GatewayPageTailProps {
   keychain: ReturnType<typeof useKeychainEncryption>
   /** A subpage view: only the diagnostics, never the registry editors. */
@@ -973,31 +976,34 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <>
-        {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
-          connections' Advanced disclosure. */}
-        <ConnectionsRegistrySection
-          advanced={
-            <>
+      /* Redesign (856:5142, HADESK-627): This computer follows the Machines card and the page closes
+         on Advanced — keychain, diagnostics, managed SSH updates and the fleet-wide update. */
+      <ConnectionsRegistrySection
+        advanced={
+          <>
+            <SettingsCard>
+              <GatewayDiagnosticsRows keychain={keychain} />
+            </SettingsCard>
+            <ManagedUpdatesSection />
+          </>
+        }
+        afterMachines={
+          <>
+            <LocalAgentSettings />
+            <ThisComputerSection />
+            {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
+            {webAccessAvailable && (
               <SettingsCard>
-                <GatewayDiagnosticsRows keychain={keychain} />
+                <SettingsLinkRow
+                  description={t.settings.gateway.webAccess.intro}
+                  onClick={() => requestRoute('/settings?tab=web-access')}
+                  title={t.settings.gateway.webAccess.title}
+                />
               </SettingsCard>
-              <ManagedUpdatesSection />
-            </>
-          }
-          advancedCount={2}
-        />
-        {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
-        {webAccessAvailable && (
-          <SettingsCard>
-            <SettingsLinkRow
-              description={t.settings.gateway.webAccess.intro}
-              onClick={() => requestRoute('/settings?tab=web-access')}
-              title={t.settings.gateway.webAccess.title}
-            />
-          </SettingsCard>
-        )}
-      </>
+            )}
+          </>
+        }
+      />
     )
   ) : (
     <>
@@ -1012,6 +1018,10 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
       </div>
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
+      {/* Classic always opens a subpage, so this cannot sit with the registry below. */}
+      <LocalAgentSettings />
+      {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
+      <ThisComputerSection />
       {standalone ? null : (
         <>
           <ConnectionsRegistrySection />

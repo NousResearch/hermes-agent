@@ -15,6 +15,9 @@ def test_worker_delegation_is_visible_to_the_coordinator(backend, scope_a):
     coord = backend.open(scope_a).coordination
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a, session_key="route"))
     worker.dispatch(dispatch_record(session_key="route"))
+    with refused("admission_conflict"):
+        coord.record_delegation_dispatch(delegation_id=DELEGATION, origin_session="other", origin_ui_session_id="",
+                                         parent_session_id=None, dispatched_at=STAMP.timestamp(), owner=OwnerStamp(pid=1, started_at=None), task={})
     assert coord.get_delegation(delegation_id=DELEGATION).state == DelegationState.RUNNING
     assert worker.deliver("claim", "early") is False
     worker.complete(event(session_key="route"))

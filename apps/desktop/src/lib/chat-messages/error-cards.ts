@@ -4,6 +4,9 @@ import type { ChatMessage } from './types'
 
 const isVisibleUser = (message: ChatMessage): boolean => message.role === 'user' && !message.hidden
 
+const isFailedCard = (message: ChatMessage): boolean =>
+  message.role === 'assistant' && !message.hidden && Boolean(message.error)
+
 const hasContent = (message: ChatMessage): boolean => message.parts.length > 0
 
 // One shed copy per stored row, so a streamed delta elsewhere in the transcript
@@ -21,10 +24,43 @@ function shedError(message: ChatMessage): ChatMessage {
   return copy
 }
 
+// A finished reply with visible words: proof the chat got past an earlier failure.
+const isCompletedReply = (message: ChatMessage): boolean =>
+  message.role === 'assistant' &&
+  !message.hidden &&
+  !message.error &&
+  !message.pending &&
+  !message.interim &&
+  !message.interrupted &&
+  !message.recovered &&
+  message.durableComplete !== false &&
+  message.parts.some(part => part.type === 'text' && part.text.trim().length > 0)
+
+const resolvedCopies = new WeakMap<ChatMessage, ChatMessage>()
+
+// The failure stays in the transcript as history (one muted line), without the live card's
+// Retry / dismiss, because a later reply already went through.
+function resolveError(message: ChatMessage): ChatMessage {
+  let copy = resolvedCopies.get(message)
+
+  if (!copy) {
+    copy = {
+      ...shedError(message),
+      resolvedError: { error: message.error ?? '', ...(message.errorSurface ? { surface: message.errorSurface } : {}) }
+    }
+    resolvedCopies.set(message, copy)
+  }
+
+  return copy
+}
+
 /**
  * The error cards this transcript should still paint as live. A failed turn's card
  * is the way forward for the conversation's latest turn on the route that failed;
- * it is history once the user sent a later turn, or switched off that route. The
+ * it is history once the user sent a later turn, or switched off that route. A card
+ * with no later prompt but a later completed reply (a hidden wake, or the same turn
+ * recovering after the user fixed the cause) is resolved: it stays as one muted line
+ * (`resolvedError`) with no Retry or dismiss. The
  * stored failed-turn notice ("Your request was not processed…") stays as the
  * record either way.
  *
@@ -45,6 +81,7 @@ export function retireSupersededErrorCards(
   latestUser?: ChatMessage
 ): ChatMessage[] {
   const lastUserIndex = messages.findLastIndex(isVisibleUser)
+  const lastReplyIndex = messages.findLastIndex(isCompletedReply)
   const latestRow = latestUser?.rowId
   let askedRow: number | undefined
   let retired: ChatMessage[] | null = null
@@ -58,14 +95,13 @@ export function retireSupersededErrorCards(
 
     const turnRow = askedRow ?? message.rowId
     const laterPrompt = index < lastUserIndex || (latestRow !== undefined && turnRow !== undefined && latestRow > turnRow)
+    const failedCard = isFailedCard(message)
+    const stale = failedCard && (laterPrompt || errorSurfaceRouteLeft(message.errorSurface, route))
+    // No later prompt (a hidden wake or the same turn recovered), but a later reply went
+    // through: the failure is history. A card after the newest reply stays live.
+    const resolved = failedCard && !stale && index < lastReplyIndex && message.errorSurface?.code === 'rate_limit'
 
-    const stale =
-      message.role === 'assistant' &&
-      !message.hidden &&
-      Boolean(message.error) &&
-      (laterPrompt || errorSurfaceRouteLeft(message.errorSurface, route))
-
-    if (stale && !retired) {
+    if ((stale || resolved) && !retired) {
       retired = messages.slice(0, index)
     }
 
@@ -73,7 +109,9 @@ export function retireSupersededErrorCards(
       continue
     }
 
-    if (!stale) {
+    if (resolved) {
+      retired.push(resolveError(message))
+    } else if (!stale) {
       retired.push(message)
     } else if (hasContent(message)) {
       retired.push(shedError(message))

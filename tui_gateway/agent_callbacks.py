@@ -7,7 +7,10 @@ from __future__ import annotations
 import json
 
 import contextlib
+import os
 import threading
+
+from utils import is_truthy_value
 
 from .method_ctx import bind_module
 
@@ -113,11 +116,17 @@ def _agent_presentation_enabled(sid: str, *, diagnostic: bool) -> bool:
 
 
 def _agent_status_update(sid: str, kind: str, text: str | None = None) -> None:
-    from agent.conversation_compression import compaction_status_kind
+    from agent.compaction.conversation_compression import compaction_status_kind
+    from agent.compaction.ui.display import MANUAL_EDGES_OWNER_KEY
     from gateway.warning_notifications import is_warning_status
     if not _agent_presentation_enabled(sid, diagnostic=is_warning_status(kind, text if text is not None else kind)):
         return
-    _status_update(sid, compaction_status_kind(kind, text), None if text is None else str(text))
+    out_kind = compaction_status_kind(kind, text)
+    # A pinned manual /compress closes with its own typed edge (outcome included); the engine's untyped one would
+    # reach viewers first and settle a rejected attempt as a success.
+    if out_kind == "compacted" and (_sessions.get(sid) or {}).get(MANUAL_EDGES_OWNER_KEY):  # ty: ignore[unresolved-reference]  # bound by server.py
+        return
+    _status_update(sid, out_kind, None if text is None else str(text))
 
 
 def _agent_thinking_update(sid: str, text: str) -> None:
@@ -263,7 +272,7 @@ def _wire_callbacks(sid: str):
         return {**save_env_value_secure(env_var, val), "skipped": False, "message": "ok"}
 
     set_sudo_password_callback(lambda: _ask(
-        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command())}, timeout=120))
+        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command(), is_command=True)}, timeout=120))
     set_project_workspace_callback(_apply_project_workspace)
     set_secret_capture_callback(secret_cb)
     # External password-manager unlock: the renderer shows a masked master-password card; the
@@ -403,7 +412,7 @@ def _load_prefill_messages() -> list:
 
 
 def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
-    """Adopt ``fallback_providers`` edits into the cached agent at turn start.
+    """Adopt ``fallback_providers`` and ``openrouter.min_coding_score`` edits into the cached agent at turn start.
 
     Desktop/TUI chats keep one agent across turns, and ``_make_agent`` reads the chain once: a chat
     opened before ``hermes fallback add`` kept an empty chain forever and a provider-quota 429 ended in
@@ -416,14 +425,16 @@ def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
     if agent is None:
         return
     try:
-        from gateway.run import GatewayRunner
+        from hermes_cli.config import cfg_get
         from hermes_cli.config_effective import load_user_config_effective
-        from hermes_cli.fallback_config import get_fallback_chain
-        chain = get_fallback_chain(load_user_config_effective(_active_config_path(), fail_closed=True))
+        from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
+        cfg = load_user_config_effective(_active_config_path(), fail_closed=True)  # ty: ignore[unresolved-reference]  # bound by server.py
+        chain = get_fallback_chain(cfg)
     except Exception as e:
         logger.warning("fallback chain sync skipped for %s (keeping current chain): %s", sid, e)
         return
-    GatewayRunner._apply_fallback_chain_to_agent(agent, chain)
+    apply_fallback_chain_to_agent(agent, chain)
+    agent.openrouter_min_coding_score = cfg_get(cfg, "openrouter", "min_coding_score")
 
 
 def _background_agent_kwargs(agent, task_id: str) -> dict:
@@ -456,6 +467,10 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
         # The side agent persists into the PARENT's store: a named-profile chat's ``bg_*`` rows
         # belong to that profile's state.db, not the launch handle.
         "platform": "tui", "session_db": getattr(agent, "_session_db", None) or _get_db(), "fallback_model": fallback,
+        # A chat started with --ignore-rules keeps saved memory out of its side runs too, also before its agent
+        # is built: then the launch flag decides, as in ``_make_agent``.
+        **dict.fromkeys(("skip_memory", "skip_memory_prompt"),
+                        g("skip_memory_prompt", is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")))),
         "side_agent": True}
 
 
@@ -611,6 +626,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             # their old owner, and the reapers' notify keepalive (and close's kill set) match on it.
             if inherited := set(getattr(old_agent, "_process_owner_task_ids", ())):
                 agent._process_owner_task_ids = {*inherited, *getattr(agent, "_process_owner_task_ids", ())}
+                agent._process_owner_home = getattr(old_agent, "_process_owner_home", "")
             session.update(agent=agent, config_model_seen=config_model_seen)
             owned = opened or bool(getattr(old_agent, "_owns_session_db", False))
             if owned and _transfer_db_to_agent(agent, session_db):
@@ -634,7 +650,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
 
 def _reset_session_agent(sid: str, session: dict) -> dict:
     updates = dict(
-        attached_images=[], queued_prompt=None,
+        attached_images=[], attached_media=[], queued_prompt=None,
         _queued_prompt_generation=int(session.get("_queued_prompt_generation", 0)) + 1,
         edit_snapshots={}, image_counter=0, running=False, show_reasoning=_load_show_reasoning(),
         tool_progress_mode=_load_tool_progress_mode(), tool_started_at={})

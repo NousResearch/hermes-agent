@@ -106,3 +106,42 @@ async def test_new_turn_cancels_the_cold_refine_review(monkeypatch):
     assert result == ('ok', 'completed'), result
     assert outcome.get('cancelled') is True, 'the new turn left the cold /refine review running'
     assert outcome['turn_saw_review_done'], 'the turn started before the review acknowledged'
+
+
+@pytest.mark.asyncio
+async def test_local_refine_prepares_media_before_acknowledging(monkeypatch, tmp_path):
+    """Every attachment is built into native parts before the reply (and ``on_start``) acknowledges
+    it: one file that cannot be prepared refuses the whole review, and the prepared parts are what
+    the review sends."""
+    import base64
+    refine = pytest.importorskip('gateway.session_refine')
+    from agent import background_review as br
+    from gateway.session_authority import LiveSession
+    sid = 'refine-media-prepare'
+    live = LiveSession(SimpleNamespace(chat_id=sid), 'route')
+    threads = _stub_refine(monkeypatch, refine, live, sid, lambda agent, run: None)
+    seen = []
+    monkeypatch.setattr(br, 'spawn_background_review_thread',
+                        lambda agent, *a, review_run=None, media=None, **k: (
+                            lambda: (seen.append(media), br.finish_background_review_run(agent, review_run)), ''))
+    monkeypatch.setattr(br, '_resolve_review_runtime', lambda agent, task_cfg=None: {
+        'provider': 'p', 'model': 'm', 'api_mode': 'chat_completions', 'routed': False})
+    monkeypatch.setattr(br, '_review_media_modes', lambda *a, **k: dict.fromkeys(br._NATIVE_MEDIA_KINDS, 'native'))
+    image = tmp_path / 'a.png'
+    image.write_bytes(base64.b64decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='))
+    acked = []
+    try:
+        refused = await refine.refine_local_session(
+            object(), live.source, 'f', on_start=lambda: acked.append(1),
+            media=[(str(image), 'image/png'), (str(tmp_path / 'gone.png'), 'image/png')])
+        for thread in threads:
+            thread.join(10)
+        assert 'gone.png' in refused and not acked and not seen, refused
+        ok = await refine.refine_local_session(object(), live.source, 'f', on_start=lambda: acked.append(1),
+                                               media=[(str(image), 'image/png')])
+    finally:
+        for thread in threads:
+            thread.join(10)
+    assert 'Reviewing this conversation' in ok and acked == [1], ok
+    assert len(seen) == 1 and isinstance(seen[0], br.PreparedReviewMedia) and seen[0].parts

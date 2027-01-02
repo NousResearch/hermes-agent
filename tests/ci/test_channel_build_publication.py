@@ -21,7 +21,7 @@ from scripts.releases.channels import preview_identity
 from scripts.releases.versioning import tag_record
 from tests.ci.desktop_release_roles import (
     DOWNLOADABLE_DISPATCHES, admitted, channel_publisher, commit_summary, gate, native_builds, needs_of, stage_step,
-    universal_assembler,
+    universal_assembler, workflow_jobs,
 )
 from tests.ci.test_desktop_release_tag_admission import _seed_repo, _git, _workflow
 from tests.scripts.test_release_r2 import r2_server
@@ -229,7 +229,7 @@ def test_real_workflow_admission_and_public_smoke_fetch(tmp_path, r2_server, sta
     r2_server.store.pop(prefix + "handoff-win32-x64.json")
     r2_server.store.pop(prefix + filename)
     handoff.stage_channel_build(request, "win32-x64", package_root, [filename])
-    fetch = workflow_step("desktop-bundle-smoke.yml", "windows", "Fetch one exact downloadable artifact")
+    fetch = workflow_step("desktop-bundle-smoke.yml", "smoke", "Fetch one exact downloadable artifact")
     smoke = tmp_path / "smoke"
     env.update(SMOKE_ROOT=str(smoke), PUBLIC_BASE=request["publicBase"], RELEASE_TAG="", RELEASE_COMMIT=request["commit"],
                COMMIT_BUILD="false", PLATFORM="win32", ARCH="x64", FORMAT="msix")
@@ -312,7 +312,7 @@ def test_real_publication_cas_and_manifest_summary(tmp_path, r2_server, staged_c
         smoke_env = {**env, "SMOKE_ROOT": str(tmp_path / "scoped-smoke"), "PUBLIC_BASE": request["publicBase"],
                      "RELEASE_TAG": "", "RELEASE_COMMIT": request["commit"], "COMMIT_BUILD": "false",
                      "PLATFORM": "win32", "ARCH": "x64", "FORMAT": "msix", "GITHUB_OUTPUT": str(tmp_path / "smoke-output")}
-        fetch = workflow_step("desktop-bundle-smoke.yml", "windows", "Fetch one exact downloadable artifact")
+        fetch = workflow_step("desktop-bundle-smoke.yml", "smoke", "Fetch one exact downloadable artifact")
         result = run_shell(tmp_path, r2_server, fetch, smoke_env)
         assert result.returncode == 0, result.stdout + result.stderr
         evidence = json.loads((tmp_path / "scoped-smoke/out/download.json").read_text())
@@ -387,7 +387,7 @@ def test_channel_windows_record_stage_and_assembly_handoff_shell(tmp_path, r2_se
     result = run_shell(tmp_path, r2_server, script, env)
     assert result.returncode != 0 and "provenance" in result.stderr
     assert dict(r2_server.store) == before
-    gate = workflow_step("desktop-bundle-smoke.yml", "validate", "Reject empty or unsupported native smoke jobs")
+    gate = workflow_step("desktop-bundle-smoke.yml", "smoke", "Reject empty or unsupported native smoke jobs")
     for target, expected in (("darwin/arm64/dmg", 0), ("win32/x64/msixbundle", 0), ("//", 1), ("linux/x64/zip", 1)):
         result = run_shell(tmp_path, r2_server, gate, {"TARGET": target})
         assert result.returncode == expected

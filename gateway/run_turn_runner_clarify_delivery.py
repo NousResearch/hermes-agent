@@ -212,6 +212,19 @@ def withdrawn_result():
                       raw_response={WITHDRAWN: True})
 
 
+async def deliver_clarify(runner, entry, send):
+    """Await one clarify send (the native card or its numbered-text fallback); a delivered question
+    opens its record for viewers and a later owner. Module-level so a turn stand-in needs only
+    ``_approval_owner``."""
+    result = await send
+    if runner._approval_owner is not None and result.success:
+        authority, session_id, generation = runner._approval_owner
+        from gateway import local_viewer_events
+        authority.register_clarify(session_id, generation, entry,
+                                   timeout_s=local_viewer_events.prompt_timeout_s(runner, "clarify"))
+    return result
+
+
 def clarify_card_still_wanted(runner, entry) -> bool:
     """After the card's awaited explanation: False once the run went stale or the question was
     withdrawn meanwhile (cancelled, or cleared by ``/new`` / ``/stop``). An answered question keeps
@@ -229,17 +242,24 @@ def clarify_context_sink(runner) -> Optional[Callable[..., None]]:
     """The ``clarify_context_callback`` for a turn with interim messages off (#102413): prose the model
     wrote in the same message as a ``clarify`` call is what the user is asked to decide on, so it is
     sent before the card. The agent calls this on its own thread before the clarify tool runs, and it
-    waits for the send, so the card can never land above its explanation."""
+    waits for the send, so the card can never land above its explanation. The session's viewers (a
+    Telegram chat open in Desktop / Mobile, or a local chat) get it on their event stream (#176879)."""
     from gateway.bot_peer_notices import automatic_notices_allowed
     from gateway.run_turn_progress import local_viewer_turn
-    if local_viewer_turn(runner):  # a local viewer renders the transcript itself; its adapter sends nothing
-        return None
+    local = local_viewer_turn(runner)  # its adapter sends nothing: the event stream is its only audience
     ctx = runner._ctx
 
     def send(text: str, *, already_streamed: bool = False) -> None:
+        if not str(text or "").strip() or not ctx._run_still_current():
+            return
+        if runner._approval_owner is not None:
+            runner._publish_execution("message.interim", {"text": text, "already_streamed": bool(already_streamed)})
+        # ``already_streamed`` also counts deltas only a watching viewer took; the chat itself saw them
+        # when its own stream consumer did.
+        chat_streamed = (already_streamed and (consumer := ctx.stream_consumer_holder[0]) is not None
+                         and consumer.stream_deltas_enabled)
         adapter = ctx._status_adapter
-        if (already_streamed or adapter is None or not str(text or "").strip() or not ctx._run_still_current()
-                or not automatic_notices_allowed(ctx.source)):
+        if local or chat_streamed or adapter is None or not automatic_notices_allowed(ctx.source):
             return
         from gateway.run import _interim_metadata
         fut = runner._schedule(

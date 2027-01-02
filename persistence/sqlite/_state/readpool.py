@@ -41,17 +41,41 @@ _READ_POOL_MAX = 8
 _READ_POOL_WAIT_S = 0.5
 
 # Ceiling ALIVE in this PROCESS across every state.db (a multiplexed gateway
-# opens one per profile); three profiles' worth, then readers degrade likewise.
+# opens one per profile): at least three profiles' worth, then readers degrade likewise.
 # _READ_POOL_MAX bounds one file. A multiplexed gateway serves N profiles from one process and each profile
 # has its OWN state.db, so a per-file ceiling still lets the descriptor cost grow with the profile count —
 # the same shape as the per-instance bug, one level out (#98573). Past it, readers on the (N+1)th file
 # degrade to their writer connection instead of opening descriptors, which is the same trade _READ_POOL_MAX
 # makes and for the same reason: a slow read path is recoverable, a process-wide EMFILE is not.
-_READ_POOL_PROCESS_MAX = 24
+_READ_POOL_PROCESS_MIN = 24
+
+# The ceiling grows with the descriptor table: read connections may hold 1/_READ_POOL_FD_SHARE of the soft
+# RLIMIT_NOFILE (a WAL reader holds two descriptors, the database and its -wal), never less than
+# _READ_POOL_PROCESS_MIN and never more than _READ_POOL_PROCESS_CAP (each idle reader keeps 1-2 MB of pages). A
+# fixed 24 sized for the 256 a service manager hands out turned a gateway with more profiles than 24 into a pool
+# that closes one profile's idle reader to open another's on nearly every read, re-parsing the schema each time;
+# at 256 the floor still applies, so the #98573 bound is unchanged there. No limit at all (Windows, or
+# RLIM_INFINITY) leaves only the cap.
+_READ_POOL_FD_SHARE = 16
+_READ_POOL_PROCESS_CAP = 256
 
 # Warn past this many store holders on one file in one process (diagnostic:
 # writer connections cannot be rationed the way read connections can).
 _HANDLES_PER_PATH_WARN = 4
+
+# Long-read side readers (``persistence.sqlite.long_read``) allowed open at once on one file. They sit outside the
+# pooled permits: a side reader is a whole read-only holder with its own pool, opened so a long read never queues on
+# the writer mutex, and it must not starve the shared holder's ordinary readers of their permits.
+_LONG_READS_PER_PATH = 4
+
+# Descriptors one WAL side reader opens: the database file and its ``-wal`` (the ``-shm`` mapping is shared with the
+# file's other connections in the process).
+_LONG_READ_FDS = 2
+
+# Side readers admitted on any file whose open has not finished yet. Their descriptors are not in the fd count yet, so
+# each admission keeps room for them too; admissions run one at a time under the lock, each on a fresh count.
+_long_read_admission_lock = threading.Lock()
+_long_reads_opening = 0
 
 # Descriptors kept in reserve for everything that is NOT this module (httpx
 # sockets, terminal pipes, log files): the EMFILE SQLite pushes over surfaces elsewhere.
@@ -62,10 +86,9 @@ _HANDLES_PER_PATH_WARN = 4
 _FD_HEADROOM_RESERVE = 64
 
 # The fd count is a directory listing; cache it briefly so a read burst isn't a
-# syscall per query (staleness lets through at most the ceiling's worth of opens).
+# syscall per query. Opens admitted since the count are added to it (_note_reader_opening).
 _FD_USAGE_CACHE_SECONDS = 0.25
 
-_process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
 
 # Process-wide generation counter + Condition for overflow readers: incremented whenever ANY
 # holder on ANY path returns a pooled read connection, releases a permit, or closes. Coupling
@@ -123,7 +146,16 @@ def _proc_fd_targets(pid: int) -> Iterator[tuple[str, str]]:
 
 def _open_fd_count() -> Optional[int]:
     """Open descriptors in THIS process; None when unmeasurable (Windows: no fd
-    dir, correctly inert); -1 when the probe itself hit EMFILE/ENFILE (no headroom)."""
+    dir, correctly inert); -1 when the probe itself hit EMFILE/ENFILE (no headroom).
+    Linux 6.2+ reports the count as the size of /proc/self/fd, one stat instead of
+    listing (and allocating a name for) every descriptor; older kernels report 0 there
+    and fall through to the listing."""
+    try:
+        size = os.stat("/proc/self/fd").st_size
+    except OSError:
+        size = 0
+    if size > 0:
+        return size
     for fd_dir in ("/proc/self/fd", "/dev/fd"):
         try:
             return len(os.listdir(fd_dir))
@@ -155,10 +187,11 @@ def _fd_soft_limit() -> Optional[int]:
     return int(soft)
 
 
-def _fd_headroom_ok() -> bool:
-    """Can the process spare a descriptor for a new read connection? Fails OPEN
-    when unmeasurable (refusing every read would be a self-inflicted convoy);
-    fails CLOSED only on evidence (measured shortfall or a starved probe)."""
+def _fd_headroom_ok(*, need: int = 1, fresh: bool = False) -> bool:
+    """Can the process open ``need`` more descriptors (one: a new read connection)
+    and keep the reserve? Fails OPEN when unmeasurable (refusing every read would
+    be a self-inflicted convoy); fails CLOSED only on evidence (measured shortfall
+    or a starved probe). ``fresh`` recounts instead of answering from the cache."""
     soft = _fd_soft_limit()
     if soft is None:
         return True
@@ -166,21 +199,67 @@ def _fd_headroom_ok() -> bool:
     now = time.monotonic()
     with _fd_usage_lock:
         stamp, cached = _fd_usage_cache
-        fresh = cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
-    if not fresh:
+        cache_valid = not fresh and cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
+    if not cache_valid:
         cached = _open_fd_count()
         with _fd_usage_lock:
             _fd_usage_cache = (now, cached)
     if cached is None:
         return True
-    return cached >= 0 and (soft - cached) > _FD_HEADROOM_RESERVE
+    return cached >= 0 and soft - cached - need >= _FD_HEADROOM_RESERVE
+
+
+def _note_reader_opening() -> None:
+    """Add an admitted read connection to the cached count, so a burst inside one cache window sees its own opens."""
+    global _fd_usage_cache
+    with _fd_usage_lock:
+        stamp, cached = _fd_usage_cache
+        if cached is not None and cached >= 0:
+            _fd_usage_cache = (stamp, cached + _LONG_READ_FDS)
+
+
+def process_read_ceiling() -> int:
+    """Read connections this process may hold open at once over every database file."""
+    soft = _fd_soft_limit()
+    if soft is None:
+        return _READ_POOL_PROCESS_CAP
+    return max(_READ_POOL_PROCESS_MIN, min(_READ_POOL_PROCESS_CAP, soft // _READ_POOL_FD_SHARE))
+
+
+class _ProcessReadPermits:
+    """Process-wide read-connection permits against ``process_read_ceiling()``, read at each acquire
+    because the soft limit is raised after import (``runtime.nofile_soft_limit``). A lowered limit
+    takes effect as connections close: nothing already open is revoked."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held = 0
+
+    def acquire(self) -> bool:
+        """Take a permit without waiting (a permitless reader degrades to the writer connection)."""
+        ceiling = process_read_ceiling()
+        with self._lock:
+            if self._held >= ceiling:
+                return False
+            self._held += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            if self._held <= 0:
+                raise ValueError("process read permit released too many times")
+            self._held -= 1
+
+
+_process_read_permits = _ProcessReadPermits()
 
 
 def _reclaim_idle_read_conn_anywhere() -> bool:
     """Close one idle read connection on ANY path: the process ceiling is shared
-    across files, so a quiet profile must not hold descriptors a busy one needs."""
+    across files, so a quiet profile must not hold descriptors a busy one needs.
+    The file read longest ago gives one up first, so the chat in use keeps its warm readers."""
     with _read_budgets_lock:
-        budgets = list(_read_budgets.values())
+        budgets = sorted(_read_budgets.values(), key=lambda budget: budget.last_read)
     return any(budget.reclaim_idle() for budget in budgets)
 
 
@@ -205,12 +284,14 @@ class _PathReadBudget:
         # Counters for sizing the pool from data, cumulative since this budget was created. The budget lives while
         # a handle on the file does (see _read_budgets), so they restart when the last handle on the file goes.
         self._in_use = 0
+        self.last_read = 0.0  # monotonic, stamped at each borrow (_reclaim_idle_read_conn_anywhere's order)
         self._stats = {"reads": 0, "peak_in_use": 0, "waits": 0, "wait_s_total": 0.0, "wait_s_max": 0.0,
                        "waits_unserved": 0, "writer_reads": 0}
         self._stats_logged_at = time.monotonic()  # the first line comes one window in, never on a file's first read
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
+        self._long_reads = 0
 
     def notify_slot_returned(self) -> None:
         notify_slot_returned()
@@ -267,6 +348,7 @@ class _PathReadBudget:
         if not self._acquire_path_permit(requester):
             return False
         if self._acquire_process_permit():
+            _note_reader_opening()
             return True
         self.permits.release()
         return False
@@ -279,8 +361,8 @@ class _PathReadBudget:
 
     def _acquire_process_permit(self) -> bool:
         # Another thread may take a freed permit first: legitimate loss, no looping.
-        return _process_read_permits.acquire(blocking=False) or (
-            _reclaim_idle_read_conn_anywhere() and _process_read_permits.acquire(blocking=False)
+        return _process_read_permits.acquire() or (
+            _reclaim_idle_read_conn_anywhere() and _process_read_permits.acquire()
         )
 
     def _acquire_path_permit(self, requester: "StoreHolder") -> bool:
@@ -292,6 +374,7 @@ class _PathReadBudget:
         """A pooled reader was handed to a read."""
         with self._lock:
             self._in_use += 1
+            self.last_read = time.monotonic()
             st = self._stats
             st["reads"] += 1
             st["peak_in_use"] = max(st["peak_in_use"], self._in_use)
@@ -335,6 +418,41 @@ class _PathReadBudget:
             self.path, st["reads"], st["peak_in_use"], st["cap"], st["waits"], st["wait_s_total"],
             st["wait_s_max"], st["waits_unserved"], st["writer_reads"],
         )
+
+    def admit_long_read(self) -> bool:
+        """Take one of the file's ``_LONG_READS_PER_PATH`` side-reader slots, counted as opening, when one is free and
+        a fresh descriptor count leaves room above the reserve for this reader and every side reader still opening on
+        any file (``_LONG_READ_FDS`` each; an idle pooled connection is closed first when it does not). False, holding
+        nothing, otherwise. Takes no pooled permit. After True the caller calls ``long_read_opened`` once its open has
+        finished or failed, and ``release_long_read`` once the reader is closed."""
+        global _long_reads_opening
+        with _long_read_admission_lock:
+            with self._lock:
+                if self._long_reads >= _LONG_READS_PER_PATH:
+                    return False
+            need = _LONG_READ_FDS * (1 + _long_reads_opening)
+            if not (_fd_headroom_ok(need=need, fresh=True) or (
+                    _reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(need=need, fresh=True))):
+                return False
+            with self._lock:
+                self._long_reads += 1
+            _long_reads_opening += 1
+        return True
+
+    def long_read_opened(self) -> None:
+        """An admitted side reader's open finished or failed: its descriptors are in the count from now on."""
+        global _long_reads_opening
+        with _long_read_admission_lock:
+            _long_reads_opening -= 1
+
+    def release_long_read(self) -> None:
+        with self._lock:
+            self._long_reads -= 1
+
+    def long_reads(self) -> int:
+        """Side-reader slots held on this file now."""
+        with self._lock:
+            return self._long_reads
 
     def reclaim_idle(self, exclude: "Optional[StoreHolder]" = None) -> bool:
         """Close one idle pooled connection held by a member; True if one went.

@@ -18,8 +18,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal =>
 vi.mock('./data', async importOriginal => ({ ...await importOriginal<typeof DataModule>(), cachedUnionRoster: () => union }))
 
 const binding = { connectionId: 'local', profile: 'default', roomId: 'linked' }
-const locales = Object.keys(CANONICAL_GROUP_LOCALES) as (keyof typeof CANONICAL_GROUP_LOCALES)[]
-const cases = locales.flatMap(language => (['offline', 'notJoined'] as const).map(state => ({ language, state, connection: 'absent' })))
+const cases: { language: keyof typeof CANONICAL_GROUP_LOCALES; state: 'offline' | 'notJoined'; connection: string }[] = (['en', 'de'] as const).flatMap(language => (['offline', 'notJoined'] as const).map(state => ({ language, state, connection: 'absent' })))
 cases.push(...['matching', 'another computer', 'unreachable', 'contradictory route'].map(connection => ({ language: 'en' as const, state: 'offline' as const, connection })))
 
 beforeEach(() => {

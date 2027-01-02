@@ -26,6 +26,7 @@ from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
 from hermes_cli.auth_error_copy import DeviceCodeExpired
+from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
 from utils import is_truthy_value
 
 # Log-record parity with the origin module (caplog tests pin "hermes_cli.auth").
@@ -140,14 +141,12 @@ def _make_loopback_callback_handler(
             params = parse_qs(parsed.query)
             with result_lock:
                 result.update({key: params.get(key, [None])[0] for key in result})
+                err_val = result["error"]
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            outcome = "failed" if result["error"] else "received"
-            self.wfile.write(
-                f"<html><body><h1>{display_name} authorization {outcome}.</h1>"
-                "You can close this tab.</body></html>".encode())
+            send_callback_html(
+                self,
+                render_provider_callback_page(display_name, error=err_val),
+            )
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -193,7 +192,11 @@ class LoopbackHTTPServer(ThreadingMixIn, HTTPServer):
             open_requests, self._open_requests = self._open_requests, set()
         for request in open_requests:
             try:
-                request.shutdown(socket.SHUT_RD)
+                if isinstance(request, ssl.SSLSocket):
+                    # Its own shutdown() drops the TLS state, and the rest of the page would go out in plain text.
+                    socket.socket.shutdown(request, socket.SHUT_RD)
+                else:
+                    request.shutdown(socket.SHUT_RD)
             except OSError:
                 pass
 
@@ -392,7 +395,8 @@ def _poll_device_token_generic(
     on_timeout: Callable[[], Exception], cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """RFC 8628 device-code polling loop shared by the Nous and xAI flows.
 
-    ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 1s (cap 30s).
+    ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 5s for this and
+    every later request (RFC 8628 §3.5, cap 30s).
     A non-JSON 408/429/5xx, or a 403 carrying ``x-vercel-mitigated`` (edge/WAF mitigation, never a
     real OAuth error), backs off — honoring ``Retry-After``, capped at 60s and at the device-code
     deadline — instead of aborting a login the user may still be approving. Every other error, a
@@ -436,8 +440,9 @@ def _poll_device_token_generic(
             _cancellable_sleep(min(current_interval, max(0.0, deadline - time.monotonic())), cancelled)
             continue
         if error_code == "slow_down":
-            current_interval = min(current_interval + 1, 30)
-            _cancellable_sleep(current_interval, cancelled)
+            # +1s kept a rate-limited client above the server's limit, so every poll drew slow_down again.
+            current_interval = min(current_interval + 5, 30)
+            _cancellable_sleep(min(current_interval, max(0.0, deadline - time.monotonic())), cancelled)
             continue
         raise on_error(response, error_payload)
     # Still failing when the code ran out: a service outage (``__cause__``), not a sign-in left unapproved.

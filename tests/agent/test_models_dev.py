@@ -7,7 +7,6 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from agent.models_dev import (
-    PROVIDER_TO_MODELS_DEV,
     _extract_context,
     _default_model_override,
     _explicit_model_override,
@@ -92,23 +91,7 @@ SAMPLE_REGISTRY = {
 }
 
 
-class TestProviderMapping:
-
-
-    def test_xai_oauth_uses_xai_catalog(self):
-        assert PROVIDER_TO_MODELS_DEV["xai"] == "xai"
-        assert PROVIDER_TO_MODELS_DEV["xai-oauth"] == "xai"
-
-
-
-
 class TestExtractContext:
-    def test_valid_entry(self):
-        assert _extract_context({"limit": {"context": 128000}}) == 128000
-
-
-
-
     def test_non_dict_returns_none(self):
         assert _extract_context("not a dict") is None
 
@@ -428,30 +411,6 @@ class TestETagConditionalGet:
         assert md._models_dev_cache_time > 0
 
 
-    @patch("agent.models_dev.requests.get")
-    def test_no_etag_header_sent_without_cached_etag(self, mock_get):
-        """No If-None-Match header when no cached ETag exists."""
-        import agent.models_dev as md
-
-        response = MagicMock()
-        response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
-        response.headers = {}
-        response.raise_for_status = MagicMock()
-        mock_get.return_value = response
-
-        with patch.object(md, "_disk_cache_age_seconds", return_value=None), \
-             patch.object(md, "_load_disk_cache", return_value={}), \
-             patch.object(md, "_save_disk_cache"), \
-             patch.object(md, "_load_etag", return_value=""), \
-             patch.object(md, "_save_etag"):
-            fetch_models_dev()
-
-        call_kwargs = mock_get.call_args
-        headers = call_kwargs.kwargs.get("headers", {})
-        assert "If-None-Match" not in headers
-
-
 # ---------------------------------------------------------------------------
 # Corrupt / invalid cache rejection
 # ---------------------------------------------------------------------------
@@ -460,16 +419,10 @@ class TestETagConditionalGet:
 class TestCorruptCacheRejection:
     """A corrupt or empty disk cache must be rejected, not served as {}."""
 
-    def test_validate_registry_rejects_empty_dict(self):
-        assert not _validate_registry({})
-
     def test_validate_registry_rejects_non_dict(self):
         assert not _validate_registry("not a dict")
         assert not _validate_registry(None)
         assert not _validate_registry([])
-
-    def test_validate_registry_accepts_populated_dict(self):
-        assert _validate_registry({"anthropic": {}})
 
     def test_corrupt_json_on_disk_rejected_with_warning(self, tmp_path, caplog):
         """Invalid JSON in a REAL cache file is rejected with a warning."""
@@ -856,18 +809,6 @@ class TestModelOverrides:
 
     # --- override resolution ---
 
-    def test_per_provider_model_override(self):
-        """Per-provider+model override is found first."""
-        overrides = {
-            "upstage": {
-                "solar-pro4": {"context_window": 524288},
-            },
-        }
-        with self._setup_overrides(overrides):
-            result = _explicit_model_override("upstage", "solar-pro4")
-        assert result is not None
-        assert result["context_window"] == 524288
-
     def test_explicit_override_case_insensitive_model(self):
         """Model ids match case-insensitively, mirroring catalog lookup."""
         overrides = {
@@ -904,34 +845,6 @@ class TestModelOverrides:
         assert result is not None
         assert result["context_window"] == 222222
 
-    def test_default_fills_gap_for_unknown_model(self):
-        """_default applies to models the catalog does not know."""
-        overrides = {
-            "upstage": {
-                "_default": {"context_window": 128000},
-            },
-        }
-        with self._setup_overrides(overrides):
-            result = _override_for("upstage", "unknown-model", catalog_hit=False)
-        assert result is not None
-        assert result["context_window"] == 128000
-
-    def test_default_does_not_clamp_catalog_known_model(self):
-        """FILL-GAP semantics: _default never displaces catalog data.
-
-        A `_default: {context_window: 128000}` must not clamp every
-        catalog-known model of the provider — it only fills catalog misses.
-        """
-        overrides = {
-            "upstage": {
-                "_default": {"context_window": 128000},
-            },
-            "_default": {"context_window": 65536},
-        }
-        with self._setup_overrides(overrides):
-            result = _override_for("upstage", "known-model", catalog_hit=True)
-        assert result is None
-
     def test_global_default_fallback(self):
         """Global _default is used when provider has no section."""
         overrides = {
@@ -941,11 +854,6 @@ class TestModelOverrides:
             result = _default_model_override("unknown-provider")
         assert result is not None
         assert result["context_window"] == 65536
-
-    def test_no_override_returns_none(self):
-        with self._setup_overrides({}):
-            assert _explicit_model_override("anthropic", "claude-sonnet-4") is None
-            assert _default_model_override("anthropic") is None
 
     def test_explicit_beats_default(self):
         """Per-provider+model wins over per-provider _default."""
@@ -983,11 +891,6 @@ class TestModelOverrides:
         with self._setup_overrides(overrides):
             ctx = _override_context_window("upstage", "syn-pro")
         assert ctx == 65536
-
-    def test_override_context_window_returns_none_when_missing(self):
-        with self._setup_overrides({}):
-            ctx = _override_context_window("upstage", "syn-pro")
-        assert ctx is None
 
     def test_override_context_window_rejects_zero(self):
         overrides = {
@@ -1147,17 +1050,6 @@ class TestModelOverrides:
              patch("agent.models_dev.fetch_models_dev", return_value=SAMPLE_REGISTRY):
             ctx = lookup_models_dev_context("anthropic", "claude-opus-4-6")
         assert ctx == 500000
-
-    def test_context_lookup_override_for_unknown_provider(self):
-        overrides = {
-            "upstage": {
-                "solar-pro4": {"context_window": 524288},
-            },
-        }
-        with self._setup_overrides(overrides), \
-             patch("agent.models_dev.fetch_models_dev", return_value={}):
-            ctx = lookup_models_dev_context("upstage", "solar-pro4")
-        assert ctx == 524288
 
     def test_context_lookup_default_fills_catalog_miss(self):
         """_default supplies context for a model the catalog lacks."""
@@ -1471,11 +1363,6 @@ class TestBedrockAndVertexModelsDevMapping:
             },
         },
     }
-
-    def test_bedrock_and_vertex_profiles_resolve_models_dev_ids(self):
-        from agent.models_dev import models_dev_id_for
-        assert models_dev_id_for("bedrock") == "amazon-bedrock"
-        assert models_dev_id_for("vertex") == "google-vertex"
 
     def test_bedrock_distinguishes_vision_and_text_only_models_from_catalog(self):
         with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):

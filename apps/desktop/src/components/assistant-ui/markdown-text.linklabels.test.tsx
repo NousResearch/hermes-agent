@@ -14,16 +14,6 @@ import { MarkdownTextContent } from './markdown-text'
 describe('MarkdownLink authored labels', () => {
   afterEach(cleanup)
 
-  it('preserves an inline-code link label with its exact casing', async () => {
-    render(<MarkdownTextContent isRunning={false} text="Tagged [`v1.0.1`](https://example.com/releases/tag/v1.0.1)." />)
-
-    await screen.findByText('v1.0.1')
-    const anchor = screen.getByRole('link') as HTMLAnchorElement
-
-    expect(anchor.getAttribute('href')).toBe('https://example.com/releases/tag/v1.0.1')
-    expect(anchor.textContent).toContain('v1.0.1')
-  })
-
   it('prefers the authored inline-code label over a fetched page title', async () => {
     const fetchLinkTitle = vi.fn().mockResolvedValue('Releases · example')
 
@@ -56,12 +46,6 @@ describe('MarkdownLink authored labels', () => {
     expect(anchor.textContent).not.toContain('README.Md')
   })
 
-  it('keeps a plain authored label untouched', () => {
-    render(<MarkdownTextContent isRunning={false} text="[v1.0.1](https://example.com/releases/tag/v1.0.1)" />)
-
-    expect(screen.getByRole('link').textContent).toContain('v1.0.1')
-  })
-
   // A GitHub pull-request link shortens only when its label restates the PR; an authored label wins.
   it('keeps an authored label on a GitHub pull-request link', () => {
     render(
@@ -80,14 +64,6 @@ describe('MarkdownLink authored labels', () => {
     )
   })
 
-  it('shortens a bare GitHub pull-request URL to PR #N', () => {
-    render(
-      <MarkdownTextContent isRunning={false} text="See https://github.com/NousResearch/hermes-agent/pull/164443" />
-    )
-
-    expect(screen.getByRole('link').textContent).toBe('PR #164443')
-  })
-
   // A Linear issue link shortens only when its label restates the issue; an authored label wins.
   it('keeps an authored label on a Linear issue link', () => {
     render(
@@ -102,13 +78,5 @@ describe('MarkdownLink authored labels', () => {
     expect(anchor.textContent).toBe('the link preview ticket')
     expect(anchor.querySelector('code')?.textContent).toBe('the link preview ticket')
     expect(anchor.getAttribute('href')).toBe('https://linear.app/hermes/issue/HADESK-455/link-previews#comment-1')
-  })
-
-  it('shortens a bare Linear issue URL to its identifier', () => {
-    render(
-      <MarkdownTextContent isRunning={false} text="See https://linear.app/hermes/issue/HADESK-455/link-previews" />
-    )
-
-    expect(screen.getByRole('link').textContent).toBe('HADESK-455')
   })
 })

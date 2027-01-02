@@ -15,18 +15,20 @@ import sqlite3
 from storage_errors import is_sqlite_lock_error
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    SESSION_PROJECTION_FIELDS,
+    SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
-    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
+    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
+    session_fingerprints,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -34,18 +36,18 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
+from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _DELEGATE_CHILD_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
+from ._settled_results import compact_settled_results, settled_results_due
 
 __all__ = ["SQLiteSessionMaintenance"]
 
 # The prune and archive selection SQL.
 _LAST_ACTIVE_SQL = _sql_session_last_active("s")
 _TOKENS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
-_COST_SQL = "COALESCE(s.actual_cost_usd, s.estimated_cost_usd, 0)"
 
 # Ids per ``IN (?,...)`` list: SQLite caps bound parameters at SQLITE_MAX_VARIABLE_NUMBER (999 on builds
 # < 3.32, 32766 after), and a bulk prune of a cron-heavy store binds tens of thousands of ids.
@@ -55,7 +57,7 @@ _SQL_IN_CHUNK = 900
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
 # (tens of milliseconds instead of minutes on multi-GB stores) so turn-lease refreshes, heartbeats,
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 _PRUNE_TX_BATCH = 200
 
 
@@ -168,8 +170,20 @@ def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params
     return matched
 
 
+@contextmanager
+def _prune_progress(removed_ids: list[str]):
+    """Record progress on the translated exception, not its SQLite cause."""
+    try:
+        yield
+    except BaseException as exc:
+        if removed_ids:
+            exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
+        raise
+
+
 _GHOST_PREDICATE = (
     "source = 'tui' AND title IS NULL AND ended_at IS NOT NULL AND started_at < ? "
+    f"AND {_not_pinned_sql('sessions')} "
     "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
 )
 
@@ -229,8 +243,6 @@ _PRUNE_FILTERS = (
     ("branch_like", "truthy", _one("LOWER(COALESCE(s.git_branch, '')) LIKE ? ESCAPE '\\'", _like)),
     ("min_tokens", "notnone", _one(_TOKENS_SQL + " >= ?")),
     ("max_tokens", "notnone", _one(_TOKENS_SQL + " <= ?")),
-    ("min_cost", "notnone", _one(_COST_SQL + " >= ?")),
-    ("max_cost", "notnone", _one(_COST_SQL + " <= ?")),
     ("min_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) >= ?")),
     ("max_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) <= ?")),
 )
@@ -247,6 +259,17 @@ def _continued_ancestors_sql(candidates_where: str) -> str:
             " SELECT p.id FROM kept k JOIN sessions c ON c.id = k.id JOIN sessions p ON p.id = c.parent_session_id"
             f" WHERE {_CONTINUATION_EDGE_SQL}"
             ") SELECT id FROM kept")
+
+
+def _kept_chats_subagents_sql(selected_where: str) -> str:
+    """Subagent rows, at any depth, of every row *selected_where* (alias ``s``) does not select."""
+    subagent = _DELEGATE_CHILD_SQL.format(a="c")
+    return ("WITH RECURSIVE linked(id) AS ("
+            " SELECT c.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id"
+            f" WHERE {subagent} AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = p.id AND {selected_where})"
+            " UNION"
+            f" SELECT c.id FROM linked l JOIN sessions c ON c.parent_session_id = l.id WHERE {subagent}"
+            ") SELECT id FROM linked")
 
 
 _PRUNE_FILTER_NAMES = frozenset(name for name, _, _ in _PRUNE_FILTERS) | {"archived", "include_pinned", "lineage_tips_only"}
@@ -287,10 +310,11 @@ def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool
     return " AND ".join(clauses), params
 
 
-def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False) -> tuple[str, list]:
+def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False,
+                 keep_linked_subagents: bool = False) -> tuple[str, list]:
     """Translate the legacy age window into the shared activity filter, then build WHERE.
     ``whole_lineages`` (prune) keeps a compression ancestor while any continuation after it
-    is unmatched."""
+    is unmatched; ``keep_linked_subagents`` (automatic prune) also keeps the subagents of a chat that stays."""
     if (older_than_days is not None and filters.get("last_active_before") is None
             and filters.get("started_before") is None):
         if older_than_days < 0:
@@ -303,7 +327,11 @@ def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = Fal
         return where, params
     # A compressed-away segment ages with its conversation, not on its own: while any later
     # segment stays, deleting it would cut the start off a chat that is still in use.
-    return f"{where} AND s.id NOT IN ({_continued_ancestors_sql(where)})", [*params, *params]
+    where, params = f"{where} AND s.id NOT IN ({_continued_ancestors_sql(where)})", [*params, *params]
+    if keep_linked_subagents:
+        # A subagent's clock stops when it finishes, so on its own age it would go while the chat that links it stays.
+        where, params = f"{where} AND s.id NOT IN ({_kept_chats_subagents_sql(where)})", [*params, *params]
+    return where, params
 
 
 def _row_bytes_sql(holder) -> str:
@@ -350,15 +378,17 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                        criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
-                       media_root: str) -> PruneResult:
+                       keep_linked_subagents: bool = False, media_root: str) -> PruneResult:
         filters = asdict(criteria)
         if filters.get("include_open"):
             # Deletion is not reversible, so the ended-session guard is structural here: the
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
+        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True,
+                                           keep_linked_subagents=keep_linked_subagents)
         removed_ids: list[str] = []
-        try:
+        incomplete = False
+        with _prune_progress(removed_ids):
             with translated():
                 holder = self._store.holder()
                 # Phase 1: scan candidates and lineage map on a pooled read connection (no writer mutex).
@@ -400,28 +430,27 @@ class SQLiteSessionMaintenance(SessionPortability):
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
                     prune_retired_tombstones(conn)
-                    if removed_ids:
-                        _delete_unreferenced_system_prompts(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
                     holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
-        except BaseException as exc:
-            if removed_ids:
-                exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
-            raise
-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
+                           incomplete=incomplete)
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
@@ -468,7 +497,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
                 f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
@@ -561,6 +590,14 @@ class SQLiteSessionMaintenance(SessionPortability):
             holder = self._store.holder()
             return tuple(SessionId(sid) for sid in holder._execute_write(_do) or [])
 
+    def compact_settled_results(self) -> int:
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                if not settled_results_due(conn):
+                    return 0
+            return holder._execute_write(compact_settled_results)
+
     # ── selection reads and the idle archive ──────────────────────────────
 
     def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
@@ -607,8 +644,10 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,
+                               keep_linked_subagents: bool = False,
                                measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
+        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages,
+                                     keep_linked_subagents=keep_linked_subagents)
         prunable_bytes, total_bytes = 0, None
         with translated():
             holder = self._store.holder()
@@ -736,6 +775,23 @@ class SQLiteSessionMaintenance(SessionPortability):
                 digest.update(b"\0")
             return fields, digest.digest()
 
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, touched_only: bool = False, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        if max_rows < 0 or max_outside < 0:
+            raise ValueError("max_rows and max_outside must be non-negative")
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            own_snapshot = not conn.in_transaction
+            if own_snapshot:
+                conn.execute("BEGIN")
+            try:
+                available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                if "id" not in available:
+                    return None
+                fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
+                return _change_window(conn, fields, available, named_ids, since_revision, max_rows, max_outside, touched_only)
+            finally:
+                if own_snapshot and conn.in_transaction:
+                    conn.rollback()
+
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)
         with translated(), self._store.holder()._read_ctx_with_timeout(_WORKTREE_READ_BUSY_S) as conn:
@@ -762,5 +818,81 @@ class SQLiteSessionMaintenance(SessionPortability):
                 conn.create_function("hermes_inside_tree", 1, None)
         return TreeServeFacts(served=False, chat_ids=frozenset(chats))
 
+
+# Well under SQLite's bound-parameter limit, so any ``max_outside`` reads in whole queries.
+_OUTSIDE_IDS_PER_QUERY = 500
+
+
+def _journal_revision(conn: sqlite3.Connection) -> Optional[int]:
+    """The list revision, when the store keeps the change journal and every trigger that bumps and journals it."""
+    names = (SESSION_CHANGE_JOURNAL, *SESSIONS_LIST_REVISION_TRIGGERS)
+    found = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_schema WHERE name IN ({', '.join('?' * len(names))})", names,
+    ).fetchone()[0]
+    if found != len(names):  # an older build or an interrupted trigger replacement: bumps may go unjournaled
+        return None
+    row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def _journaled_ids(conn: sqlite3.Connection, since: Optional[int], revision: Optional[int]) -> Optional[frozenset[str]]:
+    """Rows touched in revisions ``(since, revision]``; None unless every bump in that span is still journaled."""
+    if since is None or revision is None or revision < since:
+        return None
+    rows = conn.execute(
+        f"SELECT session_id FROM {SESSION_CHANGE_JOURNAL} WHERE revision > ? AND revision <= ?", (since, revision),
+    ).fetchall()
+    return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
+
+
+def _fingerprints_by_id(tuples: sqlite3.Cursor, columns: str, fields: tuple[str, ...], ids: Sequence[str], branch_idx: Optional[int]) -> dict[str, SessionFingerprint]:
+    """Fingerprint the ``ids`` rows still present, in whole queries of at most ``_OUTSIDE_IDS_PER_QUERY``."""
+    rows: dict[str, SessionFingerprint] = {}
+    for start in range(0, len(ids), _OUTSIDE_IDS_PER_QUERY):
+        chunk = ids[start:start + _OUTSIDE_IDS_PER_QUERY]
+        rows.update(session_fingerprints(tuples.execute(
+            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
+        ), fields, branch_idx=branch_idx))
+    return rows
+
+
+def _change_window(
+    conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
+    since_revision: Optional[int], max_rows: int, max_outside: int, touched_only: bool = False,
+) -> Optional[SessionChangeWindow]:
+    has_branch_col = "model_config" in available
+    branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END" if has_branch_col else ""
+    branch_idx = len(fields) if has_branch_col else None
+    columns = ", ".join(fields) + branch_expr
+    revision = _journal_revision(conn)
+    # Plain tuples for the fingerprinted reads: the pool's Row factory costs a conversion per row.
+    tuples = conn.cursor()
+    tuples.row_factory = None
+    # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
+    overflow = conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is not None
+    if overflow and not {"last_activity_at", "started_at"} <= available:
+        return None  # Legacy store without the activity index columns: no stable window to diff.
+    touched = _journaled_ids(conn, since_revision, revision) if overflow or touched_only else None
+    if touched_only and touched is not None and len(touched) <= max_outside:
+        # The journal proves every bump since the caller's revision: only the sessions it names can have changed.
+        return SessionChangeWindow(
+            _fingerprints_by_id(tuples, columns, fields, sorted(touched), branch_idx), {}, overflow, revision, touched, True)
+    if not overflow:
+        return SessionChangeWindow(
+            session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
+            {}, False, revision,
+        )
+    # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
+    rows = session_fingerprints(tuples.execute(
+        f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
+        (max_rows,),
+    ), fields, branch_idx=branch_idx)
+    # A row that left the window is usually just older than newer activity, not deleted; a journaled
+    # row outside it is a write the window cannot see.
+    missing = sorted({sid for sid in (*named_ids, *(touched or ())) if sid not in rows})
+    if len(missing) > max_outside:
+        return SessionChangeWindow(rows, None, True, revision, touched)
+    outside = _fingerprints_by_id(tuples, columns, fields, missing, branch_idx)
+    return SessionChangeWindow(rows, outside, True, revision, touched)
 
 register_repository("maintenance", SQLiteSessionMaintenance)

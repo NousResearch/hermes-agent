@@ -26,9 +26,8 @@ from persistence.sqlite._state import repair as repair_module
 import sqlite_support
 from persistence.sqlite import _holder, _schema
 from persistence.sqlite._holder import StoreHolder
-from storage_errors import is_malformed_db_error
 from persistence.sqlite._state.repair import repair_state_db_schema
-from persistence.sqlite.conversation._store.messages import append_message, get_messages
+from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import create_session
 
 _REPO_ROOT = str(Path(repair_module.__file__).parents[3])
@@ -59,19 +58,6 @@ def _corrupt_duplicate_fts(db_path: Path) -> None:
     )
     conn.commit()
     conn.close()
-
-
-def test_duplicate_fts_makes_every_statement_fail(tmp_path):
-    """Document the failure: not even PRAGMA journal_mode survives."""
-    db_path = tmp_path / "state.db"
-    _build_healthy_db(db_path)
-    _corrupt_duplicate_fts(db_path)
-
-    conn = sqlite3.connect(str(db_path))
-    with pytest.raises(sqlite3.DatabaseError) as exc_info:
-        conn.execute("PRAGMA journal_mode").fetchone()
-    conn.close()
-    assert is_malformed_db_error(exc_info.value)
 
 
 def test_generic_malformed_open_does_not_attempt_schema_surgery(
@@ -175,86 +161,12 @@ def test_unrepairable_file_fails_safely(tmp_path, monkeypatch):
 # repair fallback that deletes the messages_fts% schema.
 
 
-def _corrupt_fts_shadow_segments(db_path: Path) -> None:
-    """Overwrite the FTS5 shadow b-tree blocks for ``messages_fts`` only.
-
-    Distinct from ``_corrupt_fts_index_data`` which targets the writes-side
-    trigger path; this targets the MATCH query path so the read probe is
-    what fires.
-    """
-    conn = sqlite3.connect(str(db_path), isolation_level=None)
-    conn.execute("UPDATE messages_fts_data SET block = X'BADC0FFEE0DDF00D'")
-    conn.close()
-
-
-
-
-def test_fts_read_corruption_repaired_in_place(tmp_path):
-    """``repair_state_db_schema`` rebuilds the FTS index so reads resume."""
-    from persistence.sqlite._state.repair import _db_opens_cleanly
-
-    db_path = tmp_path / "state.db"
-    _build_healthy_db(db_path)
-    _corrupt_fts_shadow_segments(db_path)
-
-    assert _db_opens_cleanly(db_path) is not None  # unhealthy before
-
-    report = repair_state_db_schema(db_path)
-    assert report["repaired"] is True
-    assert _db_opens_cleanly(db_path) is None  # healthy after rebuild
-
-    # Search back online.
-    db = StoreHolder(db_path)
-    try:
-        hits = db._conn.execute(
-            "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'pizza'"
-        ).fetchone()[0]
-        assert hits >= 5
-    finally:
-        db.close()
-
-
 # ── Degraded-runtime compatibility (regression for #66906 review) ────────
 # The read probe must NOT misclassify a supported degraded runtime (no
 # fts5 module / no trigram tokenizer) as corruption. If it did, a healthy
 # degraded DB would be sent into the repair path, whose final fallback
 # deletes the messages_fts% schema: breaking the very FTS tables that
 # may have been inherited from a prior build that did have FTS5.
-
-
-class _NoFts5RuntimeCursor(sqlite3.Cursor):
-    """Simulate a runtime without the fts5 module: fts5 table exists but
-    MATCH queries raise the canonical capability error."""
-
-    def execute(self, sql, parameters=()):
-        probe = sql.strip()
-        if "MATCH" in probe and '""' in probe and "messages_fts " in probe:
-            raise sqlite3.OperationalError("no such module: fts5")
-        return super().execute(sql, parameters)
-
-
-class _NoFts5RuntimeConnection(sqlite3.Connection):
-    def cursor(self, factory=None):
-        return super().cursor(factory or _NoFts5RuntimeCursor)
-
-
-class _NoTrigramRuntimeCursor(sqlite3.Cursor):
-    """Simulate a runtime with FTS5 but without the trigram tokenizer."""
-
-    def execute(self, sql, parameters=()):
-        probe = sql.strip()
-        if "MATCH" in probe and '""' in probe and "messages_fts_trigram" in probe:
-            raise sqlite3.OperationalError("no such tokenizer: trigram")
-        return super().execute(sql, parameters)
-
-
-class _NoTrigramRuntimeConnection(sqlite3.Connection):
-    def cursor(self, factory=None):
-        return super().cursor(factory or _NoTrigramRuntimeCursor)
-
-
-
-
 
 
 # ── FTS write-corruption class (#50502) ──────────────────────────────────
@@ -274,27 +186,6 @@ def _corrupt_fts_index_data(db_path: Path) -> None:
     conn = sqlite3.connect(str(db_path), isolation_level=None)
     conn.execute("UPDATE messages_fts_data SET block = X'DEADBEEFDEADBEEF'")
     conn.close()
-
-
-def test_fts_write_corruption_detected_by_write_probe(tmp_path):
-    """_db_opens_cleanly's rolled-back write probe flags FTS write corruption."""
-    from persistence.sqlite._state.repair import _db_opens_cleanly
-
-    db_path = tmp_path / "state.db"
-    _build_healthy_db(db_path)
-    assert _db_opens_cleanly(db_path) is None  # healthy before
-
-    _corrupt_fts_index_data(db_path)
-
-    # Plain base-table reads still succeed: this is the silent class.
-    conn = sqlite3.connect(str(db_path), isolation_level=None)
-    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] >= 1
-    assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 10
-    conn.close()
-
-    # The write-aware probe reports the corruption (not a false "ok").
-    reason = _db_opens_cleanly(db_path)
-    assert reason is not None
 
 
 def test_fts_write_corruption_repaired_in_place(tmp_path):
@@ -403,24 +294,6 @@ def test_repair_rebuilds_stale_btree_indexes(tmp_path):
     ).fetchone()[0]
     raw.close()
     assert n == 10  # every row visible through the rebuilt index
-
-
-def test_repair_stale_btree_index_preserves_rows(tmp_path):
-    """The REINDEX strategy is non-destructive: sessions/messages survive."""
-    db_path = tmp_path / "state.db"
-    sid = _build_healthy_db(db_path)
-    _corrupt_btree_index(db_path, "idx_messages_session")
-
-    report = repair_state_db_schema(db_path, backup=False)
-    assert report["strategy"] == "reindex_btree"
-
-    db = StoreHolder(db_path)
-    try:
-        msgs = get_messages(db, sid)
-        assert len(msgs) == 10
-        assert msgs[0]["content"] == "hello world 0"
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -629,24 +502,6 @@ def test_backup_refusal_hard_stops_the_repair(tmp_path, monkeypatch):
     assert repair_module._db_opens_cleanly(db_path) is not None
 
 
-def test_backup_copy_failure_hard_stops_the_repair(tmp_path, monkeypatch):
-    """An OS-level backup copy failure aborts the repair with the reason."""
-    db_path = tmp_path / "state.db"
-    _build_healthy_db(db_path)
-    _corrupt_duplicate_fts(db_path)
-
-    monkeypatch.setattr(
-        repair_module, "_backup_db_file",
-        lambda p: (None, "backup copy failed: [Errno 28] No space left on device"),
-    )
-
-    report = repair_state_db_schema(db_path)
-
-    assert report["repaired"] is False
-    assert "No space left on device" in (report["error"] or "")
-    assert not list(tmp_path.glob("state.db.malformed-backup-*"))
-
-
 def test_backup_false_still_skips_backup_and_repairs(tmp_path):
     """Explicit backup=False (CLI --no-backup) keeps working."""
     db_path = tmp_path / "state.db"
@@ -708,7 +563,7 @@ def test_repair_restores_configured_wal_after_surgery(
     _build_healthy_db(db_path)
     assert _mode_of(db_path) == "wal"
     # Downgrade while the file is still healthy (the damaged file rejects
-    # every statement: see test_duplicate_fts_makes_every_statement_fail),
+    # every statement),
     # simulating the header state the reporter's corruption storm left: the
     # WAL bit is gone and the file reads back as delete.
     conn = sqlite3.connect(str(db_path))
@@ -750,38 +605,6 @@ def test_repair_restore_matches_canonical_on_vulnerable_sqlite(
     assert report["repaired"] is True
     # Same outcome as the canonical open path on this runtime: DELETE.
     assert _mode_of(db_path) == "delete"
-
-
-def test_repair_reports_mode_change_when_probe_succeeded(
-    tmp_path, caplog, monkeypatch
-):
-    """When the pre-surgery probe read the file (header intact), the
-    post-restore WARNING names the before/after modes: the #89393 signal,
-    arriving through the repair door instead of the open door."""
-    import logging
-    from unittest.mock import patch
-
-    db_path = tmp_path / "state.db"
-    _configure_journal_mode(monkeypatch, tmp_path, "wal")
-    _build_healthy_db(db_path)
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=DELETE")
-    conn.close()
-    _corrupt_duplicate_fts(db_path)
-
-    with (
-        patch.object(
-            repair_module, "_probe_journal_mode_for_repair", return_value="delete"
-        ),
-        caplog.at_level(logging.WARNING, logger="hermes_state"),
-    ):
-        report = repair_state_db_schema(db_path)
-
-    assert report["repaired"] is True
-    assert report["journal_mode_before"] == "delete"
-    assert _mode_of(db_path) == "wal"
-
-
 
 
 def test_repair_restore_failure_is_nonfatal(

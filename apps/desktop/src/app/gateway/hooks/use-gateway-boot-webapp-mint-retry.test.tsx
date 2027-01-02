@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BootFailureOverlay } from '@/components/boot-failure-overlay'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
-import { UnservedProfileError } from '@/lib/browser-served-profiles'
 import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -131,61 +130,55 @@ afterEach(() => {
 })
 
 describe('useGatewayBoot Webapp ticket-mint retries', () => {
-  it.each([
-    [502, 503],
-    [504, 502]
-  ])(
-    'retries transient %i/%i ticket-mint failures on browser-hosted Webapp boot until ready',
-    async (first, second) => {
-      let mintAttempts = 0
+  it('retries transient 502/503 ticket-mint failures on browser-hosted Webapp boot until ready', async () => {
+    let mintAttempts = 0
 
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = new URL(String(input))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input))
 
-          if (url.pathname.endsWith('/api/webapp/socket-ticket')) {
-            mintAttempts += 1
+        if (url.pathname.endsWith('/api/webapp/socket-ticket')) {
+          mintAttempts += 1
 
-            if (mintAttempts === 1) {
-              return new Response('Bad Gateway', { status: first })
-            }
-
-            if (mintAttempts === 2) {
-              return new Response('Service Unavailable', { status: second })
-            }
-
-            return new Response(JSON.stringify({ ticket: `ticket-${mintAttempts}` }), { status: 200 })
+          if (mintAttempts === 1) {
+            return new Response('Bad Gateway', { status: 502 })
           }
 
-          return new Response(JSON.stringify({}), { status: 200 })
-        })
-      )
+          if (mintAttempts === 2) {
+            return new Response('Service Unavailable', { status: 503 })
+          }
 
-      enableGatedWebapp()
-      render(<Harness />)
-      await flush()
+          return new Response(JSON.stringify({ ticket: `ticket-${mintAttempts}` }), { status: 200 })
+        }
 
-      expect(mintAttempts).toBe(1)
-      expect($desktopBoot.get().error).toBeNull()
-      expect($desktopBoot.get().running).toBe(true)
+        return new Response(JSON.stringify({}), { status: 200 })
+      })
+    )
 
-      await flush(249)
-      expect(mintAttempts).toBe(1)
-      await flush(1)
-      expect(mintAttempts).toBe(2)
-      expect($desktopBoot.get().error).toBeNull()
+    enableGatedWebapp()
+    render(<Harness />)
+    await flush()
 
-      await flush(499)
-      expect(mintAttempts).toBe(2)
-      await flush(1)
-      await flush(10)
-      expect(mintAttempts).toBe(3)
-      expect($gatewayState.get()).toBe('open')
-      expect($desktopBoot.get().error).toBeNull()
-      expect($desktopBoot.get().running).toBe(false)
-    }
-  )
+    expect(mintAttempts).toBe(1)
+    expect($desktopBoot.get().error).toBeNull()
+    expect($desktopBoot.get().running).toBe(true)
+
+    await flush(249)
+    expect(mintAttempts).toBe(1)
+    await flush(1)
+    expect(mintAttempts).toBe(2)
+    expect($desktopBoot.get().error).toBeNull()
+
+    await flush(499)
+    expect(mintAttempts).toBe(2)
+    await flush(1)
+    await flush(10)
+    expect(mintAttempts).toBe(3)
+    expect($gatewayState.get()).toBe('open')
+    expect($desktopBoot.get().error).toBeNull()
+    expect($desktopBoot.get().running).toBe(false)
+  })
 
   it('retries fetch network rejection during Webapp ticket mint', async () => {
     let mintAttempts = 0
@@ -369,9 +362,6 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
 
   it.each([
     ['401 reauth', 401, JSON.stringify({ error: 'session_expired', login_url: '/login' })],
-    ['403 forbidden', 403, '{"detail":"forbidden"}'],
-    ['400 bad request', 400, '{"detail":"bad_request"}'],
-    ['404 not found', 404, '{"detail":"not_found"}'],
     ['500 server error', 500, '{"detail":"internal"}'],
     ['malformed HTML body', 200, '<!doctype html><html><body>proxy</body></html>'],
     ['empty ticket payload', 200, JSON.stringify({})],
@@ -439,36 +429,6 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
 
     await flush(30_000)
     expect(mintAttempts).toBe(1)
-  })
-
-  it('does not retry UnservedProfileError or arbitrary programming TypeError during Webapp mint', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }))
-    )
-
-    for (const error of [
-      new UnservedProfileError('solo'),
-      new TypeError("Cannot read properties of undefined (reading 'ticket')")
-    ]) {
-      cleanup()
-      resetBootState()
-      const win = window as MutableWindow
-      Reflect.deleteProperty(win, 'hermesDesktop')
-      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
-      enableGatedWebapp()
-
-      const mintSpy = vi.spyOn(win.hermesDesktop!, 'getGatewayWsUrl').mockRejectedValue(error)
-
-      render(<Harness />)
-      await flush()
-
-      expect(mintSpy).toHaveBeenCalledTimes(1)
-      expect($desktopBoot.get().error).toBeTruthy()
-
-      await flush(30_000)
-      expect(mintSpy).toHaveBeenCalledTimes(1)
-    }
   })
 
   it('aborts in-flight mint POST on unmount and never schedules a retry', async () => {

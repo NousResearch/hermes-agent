@@ -113,12 +113,28 @@ def test_owner_approval_mode_refusal_names_a_pinned_key(home, monkeypatch, pins_
         managed_scope.invalidate_managed_cache()
     else:
         monkeypatch.setattr(approval_mode, "run_approval_mode_command",
-                            lambda mode: SimpleNamespace(ok=False, mode="manual"))
+                            lambda mode: SimpleNamespace(ok=False, mode="manual", message="not saved"))
     connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
     with pytest.raises(AuthorityRefusal) as refused:
         session_tui_config._set_approval_mode(connection, "off")
     expected = ("permission_denied", "approvals.mode") if pins_mode else ("storage_unavailable", None)
     assert (refused.value.reason, refused.value.field) == expected
+    assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
+
+
+@pytest.mark.parametrize("value", ["preapproved", " Preapproved "])
+def test_owner_approval_mode_refuses_the_per_chat_preapproved_mode(home, monkeypatch, value):
+    """The owner's write is profile-wide and repaints every open chat, so the per-chat mode is refused as an
+    unsupported control before the shared command runs; nothing is written and no chat turns it on."""
+    from gateway import session_tui_config
+    from hermes_cli import approval_mode
+    calls = []
+    monkeypatch.setattr(approval_mode, "run_approval_mode_command", lambda *a, **k: calls.append((a, k)))
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+    with pytest.raises(AuthorityRefusal) as refused:
+        session_tui_config._set_approval_mode(connection, value)
+    assert refused.value.reason == "unsupported_control"
+    assert calls == []
     assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
 
 
@@ -153,4 +169,51 @@ def test_owner_config_set_under_ignore_user_config_names_the_flag(home, monkeypa
         _owner_write(home, "theme", "light")
     assert (refused.value.reason, refused.value.field) == ("permission_denied", "config")
     assert "--ignore-user-config" in refused.value.detail
+    assert (home / "config.yaml").read_text() == before
+
+
+@pytest.mark.parametrize("key", ["approvals.mode", "approval_mode"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["managed", "unmanaged"])
+def test_owner_config_get_approval_mode_reports_managed_state(home, monkeypatch, key, pinned):
+    """Owner ``config.get`` reports ``managed: True`` only when ``approvals.mode`` is pinned."""
+    import asyncio
+    from gateway import session_config
+    from hermes_cli import managed_scope
+    (home / "config.yaml").write_text("approvals:\n  mode: smart\n")
+    (home.parent / "managed" / "config.yaml").write_text("approvals:\n  mode: manual\n" if pinned else "display:\n  skin: corp\n")
+    managed_scope.invalidate_managed_cache()
+    monkeypatch.setattr(session_config, "_authorize", lambda *a: None)
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+    result = asyncio.run(session_config.config_get(connection, SimpleNamespace(session_id=None), {"key": key}))
+    expected = {"value": "manual", "managed": True} if pinned else {"value": "smart"}
+    assert result == expected
+
+
+@pytest.mark.parametrize("package_managed", [True, False], ids=["package-managed", "read-only-config"])
+def test_owner_approval_mode_refusal_says_why_and_the_read_agrees(home, monkeypatch, package_managed):
+    """A package-managed install (Nix Home Manager) refuses every settings write without raising: the
+    read says the mode cannot be changed, and the refusal carries the reason. A config that cannot be
+    written is not "managed", but says why it was not saved too."""
+    import asyncio
+    from gateway import session_config, session_tui_config
+    from hermes_cli import config
+    (home / "config.yaml").write_text("approvals:\n  mode: smart\n")
+    before = (home / "config.yaml").read_text()
+    for folder in ("cron", "sessions", "logs", "logs/curator", "memories"):  # the package manager creates these
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    if package_managed:
+        (home / ".managed").write_text("home-manager")
+    else:
+        def read_only(*_a, **_k):
+            raise OSError(30, "Read-only file system")
+        monkeypatch.setattr(config, "set_config_value", read_only)
+    monkeypatch.setattr(session_config, "_authorize", lambda *a: None)
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+    read = asyncio.run(session_config.config_get(connection, SimpleNamespace(session_id=None), {"key": "approvals.mode"}))
+    assert read == ({"value": "smart", "managed": True} if package_managed else {"value": "smart"})
+    with pytest.raises(AuthorityRefusal) as refused:
+        session_tui_config._set_approval_mode(connection, "manual")
+    reason, detail = ("permission_denied", "home-manager") if package_managed else ("storage_unavailable", "Read-only file system")
+    assert refused.value.reason == reason
+    assert detail in refused.value.detail
     assert (home / "config.yaml").read_text() == before

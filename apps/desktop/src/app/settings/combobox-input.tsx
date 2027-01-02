@@ -1,7 +1,15 @@
-import { type ReactNode, useId, useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
-import { Command, CommandItem, CommandItemCheck, CommandList } from '@/components/ui/command'
+import {
+  Command,
+  type CommandIds,
+  CommandIdsReporter,
+  CommandItem,
+  CommandItemCheck,
+  CommandList
+} from '@/components/ui/command'
+import { useFieldLabel } from '@/components/ui/field-label'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
@@ -52,7 +60,8 @@ export function ComboboxInput({
   const anchorRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const commandRef = useRef<HTMLDivElement>(null)
-  const listId = useId()
+  const [ids, setIds] = useState<CommandIds>({})
+  const labelledBy = useFieldLabel({ 'aria-label': ariaLabel })
 
   const query = value.trim().toLowerCase()
   const isExact = options.some(option => option.toLowerCase() === query)
@@ -76,8 +85,9 @@ export function ComboboxInput({
       <PopoverAnchor asChild>
         <div className={cn('relative', className)} ref={anchorRef}>
           <Input
+            aria-activedescendant={expanded ? ids.activeId : undefined}
             aria-autocomplete="list"
-            aria-controls={expanded ? listId : undefined}
+            aria-controls={expanded ? ids.listId : undefined}
             aria-expanded={expanded}
             aria-label={ariaLabel}
             className="w-full pr-7"
@@ -144,9 +154,11 @@ export function ComboboxInput({
         variant="menu"
       >
         <Command onValueChange={setActive} ref={commandRef} shouldFilter={false} value={active} variant="menu">
-          <CommandList id={listId}>
+          <CommandIdsReporter onChange={setIds} root={commandRef} />
+          <CommandList aria-labelledby={labelledBy} label={ariaLabel}>
             {visible.map(option => (
               <CommandItem
+                checked={option === value}
                 key={option}
                 onSelect={() => {
                   onChange(option)

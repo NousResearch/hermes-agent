@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -62,6 +62,21 @@ describe('recordParentLifecycle', () => {
 
     expect(line).toContain('[truncated 10000 chars]')
     expect(line.length).toBeLessThan(4_500)
+  })
+
+  it('does not recreate a deleted or renamed profile home to log in it', async () => {
+    mkdirSync(join(home, 'profiles', '.deleted', 'coder'), { recursive: true })
+    const retired = join(home, 'profiles', 'coder')
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+    try {
+      const { recordParentLifecycle } = await loadFresh(retired)
+
+      expect(() => recordParentLifecycle('gateway exited code=1')).not.toThrow()
+      expect(existsSync(retired)).toBe(false)
+    } finally {
+      stderr.mockRestore()
+    }
   })
 
   it('is a no-op under VITEST so tests stay hermetic', async () => {

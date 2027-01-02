@@ -119,6 +119,10 @@ it('opens the requested profile on this host without carrying another session or
   await window.hermesDesktop.openWindow({ connectionId: null, profile: 'default' })
   expect(new URL(String(open.mock.calls[1][0])).searchParams.get('profile')).toBe('default')
   open.mockClear()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ connections: [], local: { id: 'local' } }), { status: 200 }))
+  )
   await expect(window.hermesDesktop.openWindow({ connectionId: 'another-host', profile: 'research' })).rejects.toThrow(
     'No connection with id'
   )
@@ -135,7 +139,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
       new Response(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), {
         headers: {
           'cache-control': 'no-store',
-          'content-disposition': 'attachment; filename="work.tar.gz"',
+          'content-disposition': `attachment; filename="work.tar.gz"; filename*=UTF-8'fr-CA'archives%2F%C3%A9tat.tar.gz`,
           'content-type': 'application/gzip'
         },
         status: 200
@@ -155,7 +159,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
     expect(download).toBeTypeOf('function')
 
     const result = await download!('work', { extraFiles: { 'desktop.json': '{"version":1}' } })
-    expect(result).toEqual({ filename: 'work.tar.gz' })
+    expect(result).toEqual({ filename: 'état.tar.gz' })
 
     const [rawUrl, init] = fetchMock.mock.calls[0]
     const url = rawUrl as URL
@@ -169,7 +173,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
     expect(JSON.parse(String(init?.body))).toEqual({ extra_files: { 'desktop.json': '{"version":1}' } })
 
     expect(createObjectUrl).toHaveBeenCalledTimes(1)
-    expect(clicked).toEqual([{ download: 'work.tar.gz', href: 'blob:http://localhost/archive-1' }])
+    expect(clicked).toEqual([{ download: 'état.tar.gz', href: 'blob:http://localhost/archive-1' }])
     expect(revokeObjectUrl).not.toHaveBeenCalled()
     vi.advanceTimersByTime(60_000)
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:http://localhost/archive-1')
@@ -287,6 +291,90 @@ it('rejects an HTML 200 fallback response instead of saving HTML as a profile ar
     await expect(window.hermesDesktop.profile.downloadArchive!('work')).rejects.toThrow(/HTML/)
     expect(clickSpy).not.toHaveBeenCalled()
   } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('opens a relayed peer agent window on Webapp when warm or cold, refuses unknown ids, and warms cold relayed REST reads', async () => {
+  bootstrap.__HERMES_AUTH_REQUIRED__ = true
+  ;(window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__ = 'webapp'
+  const paths: string[] = []
+  const registry = {
+    connections: [
+      { id: 'mini', kind: 'remote', label: 'Mini', mode: 'remote', url: 'http://127.0.0.1:8642' }
+    ],
+    local: { id: 'local', kind: 'local', label: 'This device', mode: 'local' },
+    version: 2
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input), window.location.origin)
+      paths.push(url.pathname)
+
+      if (url.pathname === '/hermes/api/gateway-connections') {
+        return new Response(JSON.stringify(registry), {
+          headers: { 'content-type': 'application/json' },
+          status: 200
+        })
+      }
+
+      return new Response(JSON.stringify({ sessions: [] }), {
+        headers: { 'content-type': 'application/json' },
+        status: 200
+      })
+    })
+  )
+
+  try {
+    const { open } = browserOpensWebappWindows()
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    // Cold deep-link REST read warms /api/gateway-connections before dialing /api/relay/mini.
+    await expect(
+      window.hermesDesktop.api({ connectionId: 'mini', path: '/api/sessions', profile: 'research' })
+    ).resolves.toBeDefined()
+    expect(paths).toContain('/hermes/api/gateway-connections')
+    expect(paths).toContain('/hermes/api/relay/mini/api/sessions')
+
+    // Warm cache opens a relayed peer agent window with zero extra fetches (keeps user gesture).
+    const beforeOpen = paths.length
+    await expect(window.hermesDesktop.openWindow({ connectionId: 'mini', profile: 'research' })).resolves.toEqual({
+      ok: true
+    })
+    expect(paths.length).toBe(beforeOpen)
+    expect(open).toHaveBeenCalledOnce()
+
+    const url = new URL(String(open.mock.calls[0]?.[0]))
+    expect(url.pathname).toBe('/hermes')
+    expect(url.searchParams.get('peer')).toBe('1')
+    expect(url.searchParams.get('profileWindow')).toBe('1')
+    expect(url.searchParams.get('connectionId')).toBe('mini')
+    expect(url.searchParams.get('profile')).toBe('research')
+    expect(url.searchParams.has('win')).toBe(false)
+    expect(url.searchParams.has('watch')).toBe(false)
+    expect(url.hash).toBe('#/')
+
+    // Cold bridge fetches /api/gateway-connections before validating and rejects unknown/untrusted ids.
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+    open.mockClear()
+    expect(installBrowserDesktopBridge()).toBe(true)
+    await expect(window.hermesDesktop.openWindow({ connectionId: 'mini', profile: 'research' })).resolves.toEqual({
+      ok: true
+    })
+    expect(open).toHaveBeenCalledOnce()
+    open.mockClear()
+
+    for (const badId of ['deleted-mini', 'https://evil.example', '../local']) {
+      await expect(window.hermesDesktop.openWindow({ connectionId: badId, profile: 'research' })).rejects.toThrow(
+        `No connection with id "${badId}"`
+      )
+    }
+
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    delete (window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__
     vi.unstubAllGlobals()
   }
 })

@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** Copy for the agent page's Overview, its sheets, collection pages and Instructions page
@@ -25,9 +26,10 @@ const en = {
   usage: 'Usage',
   usageValue: (tokens: string) => `${tokens} tokens`,
   providers: 'AI providers & keys',
-  providersDescription: 'Shared by all your agents',
+  providersDescription: 'Accounts, keys and custom endpoints of this agent',
   openInSettings: 'Open in Settings',
   moreSettings: 'More settings',
+  contextEngineLink: 'Context engine is chosen in Memory & Context',
   noModels: 'No models are available yet.',
   settings: 'Settings',
   connectedApps: 'Connected apps',
@@ -37,7 +39,7 @@ const en = {
   skillsValue: (on: number, total: number) => `${on} of ${total} on`,
   actions: 'Actions',
   actionsDescription: 'Things it can do, like search the web or run code',
-  actionsValue: (n: number) => `${n} on`,
+  actionsValue: (on: number, total: number) => `${on} of ${total} on`,
   plugins: 'Plugins',
   pluginsDescription: 'Extra features from Hermes Market',
   pluginsNone: 'None',
@@ -77,6 +79,7 @@ const en = {
   setUp: 'Set up',
   noItems: 'Nothing here yet.',
   saveFailed: 'Couldn’t save. The switch was put back.',
+  undoFailed: 'Couldn’t undo. The switches show what is on now.',
   loadFailed: 'Couldn’t load this list.',
   retry: 'Retry',
   memoryPageDescription: 'What this agent remembers between chats.',
@@ -95,6 +98,10 @@ const en = {
   deleteAgentDescription:
     'This deletes the agent and its folder, with its chats, memory and skills. This can’t be undone.',
   deleteAgent: 'Delete agent',
+  machineOffline: (machine: string) => `${machine} is offline. Its settings will show again once it reconnects.`,
+  couldNotLoad: 'Couldn’t load',
+  needsSetupSummary: (name: string, more: number) =>
+    more ? `${name} and ${more} more need setup` : `${name} needs setup`,
 }
 
 export type AgentOverviewCopy = typeof en
@@ -122,9 +129,10 @@ const copy = {
     usage: 'Utilisation',
     usageValue: (tokens: string) => `${tokens} jetons`,
     providers: 'Fournisseurs d’IA et clés',
-    providersDescription: 'Partagés par tous vos agents',
+    providersDescription: 'Comptes, clés et points de terminaison personnalisés de cet agent',
     openInSettings: 'Ouvrir dans Réglages',
     moreSettings: 'Plus de réglages',
+    contextEngineLink: 'Le moteur de contexte se choisit dans Mémoire et contexte',
     noModels: 'Aucun modèle n’est disponible pour le moment.',
     settings: 'Réglages',
     connectedApps: 'Applications connectées',
@@ -134,7 +142,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} sur ${total} activées`,
     actions: 'Actions',
     actionsDescription: 'Ce qu’il peut faire, comme rechercher sur le web ou exécuter du code',
-    actionsValue: (n: number) => `${n} activées`,
+    actionsValue: (on: number, total: number) => `${on} sur ${total} activées`,
     plugins: 'Plugins',
     pluginsDescription: 'Fonctions supplémentaires de Hermes Market',
     pluginsNone: 'Aucune',
@@ -174,6 +182,7 @@ const copy = {
     setUp: 'Configurer',
     noItems: 'Rien pour l’instant.',
     saveFailed: 'Échec de l’enregistrement. L’interrupteur a été rétabli.',
+    undoFailed: 'Impossible d’annuler. Les interrupteurs montrent l’état actuel.',
     loadFailed: 'Impossible de charger cette liste.',
     retry: 'Réessayer',
     memoryPageDescription: 'Ce dont cet agent se souvient entre les discussions.',
@@ -193,6 +202,10 @@ const copy = {
     deleteAgentDescription:
       'Cela supprime l’agent et son dossier, avec ses discussions, sa mémoire et ses compétences. C’est irréversible.',
     deleteAgent: 'Supprimer l’agent',
+    machineOffline: (machine: string) => `${machine} est hors ligne. Ses réglages réapparaîtront dès sa reconnexion.`,
+    couldNotLoad: 'Chargement impossible',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} et ${more} autres à configurer` : `${name} est à configurer`,
   },
   de: {
     needsAttention: 'Braucht deine Aufmerksamkeit',
@@ -215,9 +228,10 @@ const copy = {
     usage: 'Nutzung',
     usageValue: (tokens: string) => `${tokens} Tokens`,
     providers: 'KI-Anbieter & Schlüssel',
-    providersDescription: 'Für alle deine Agenten gemeinsam',
+    providersDescription: 'Konten, Schlüssel und eigene Endpunkte dieses Agenten',
     openInSettings: 'In Einstellungen öffnen',
     moreSettings: 'Weitere Einstellungen',
+    contextEngineLink: 'Die Kontext-Engine wählst du unter Gedächtnis & Kontext',
     noModels: 'Noch keine Modelle verfügbar.',
     settings: 'Einstellungen',
     connectedApps: 'Verbundene Apps',
@@ -227,7 +241,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} von ${total} an`,
     actions: 'Aktionen',
     actionsDescription: 'Was es tun kann, etwa im Web suchen oder Code ausführen',
-    actionsValue: (n: number) => `${n} an`,
+    actionsValue: (on: number, total: number) => `${on} von ${total} an`,
     plugins: 'Plugins',
     pluginsDescription: 'Zusatzfunktionen aus dem Hermes Market',
     pluginsNone: 'Keine',
@@ -266,6 +280,7 @@ const copy = {
     setUp: 'Einrichten',
     noItems: 'Noch nichts hier.',
     saveFailed: 'Speichern fehlgeschlagen. Der Schalter wurde zurückgesetzt.',
+    undoFailed: 'Rückgängig machen fehlgeschlagen. Die Schalter zeigen den aktuellen Stand.',
     loadFailed: 'Diese Liste konnte nicht geladen werden.',
     retry: 'Erneut versuchen',
     memoryPageDescription: 'Was sich dieser Agent zwischen Chats merkt.',
@@ -285,6 +300,10 @@ const copy = {
     deleteAgentDescription:
       'Dadurch werden der Agent und sein Ordner samt Chats, Gedächtnis und Skills gelöscht. Das lässt sich nicht rückgängig machen.',
     deleteAgent: 'Agent löschen',
+    machineOffline: (machine: string) => `${machine} ist offline. Die Einstellungen erscheinen wieder, sobald die Verbindung steht.`,
+    couldNotLoad: 'Konnte nicht geladen werden',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} und ${more} weitere müssen eingerichtet werden` : `${name} muss eingerichtet werden`,
   },
   es: {
     needsAttention: 'Necesita tu atención',
@@ -307,9 +326,10 @@ const copy = {
     usage: 'Uso',
     usageValue: (tokens: string) => `${tokens} tokens`,
     providers: 'Proveedores de IA y claves',
-    providersDescription: 'Compartidos por todos tus agentes',
+    providersDescription: 'Cuentas, claves y endpoints personalizados de este agente',
     openInSettings: 'Abrir en Ajustes',
     moreSettings: 'Más ajustes',
+    contextEngineLink: 'El motor de contexto se elige en Memoria y contexto',
     noModels: 'Todavía no hay modelos disponibles.',
     settings: 'Ajustes',
     connectedApps: 'Apps conectadas',
@@ -319,7 +339,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} de ${total} activas`,
     actions: 'Acciones',
     actionsDescription: 'Lo que puede hacer, como buscar en la web o ejecutar código',
-    actionsValue: (n: number) => `${n} activas`,
+    actionsValue: (on: number, total: number) => `${on} de ${total} activas`,
     plugins: 'Plugins',
     pluginsDescription: 'Funciones extra de Hermes Market',
     pluginsNone: 'Ninguno',
@@ -358,6 +378,7 @@ const copy = {
     setUp: 'Configurar',
     noItems: 'Aún no hay nada.',
     saveFailed: 'No se pudo guardar. El interruptor se ha restablecido.',
+    undoFailed: 'No se pudo deshacer. Los interruptores muestran el estado actual.',
     loadFailed: 'No se pudo cargar esta lista.',
     retry: 'Reintentar',
     memoryPageDescription: 'Qué recuerda este agente entre chats.',
@@ -377,6 +398,10 @@ const copy = {
     deleteAgentDescription:
       'Esto elimina el agente y su carpeta, con sus chats, memoria y habilidades. No se puede deshacer.',
     deleteAgent: 'Eliminar agente',
+    machineOffline: (machine: string) => `${machine} está sin conexión. Sus ajustes volverán a mostrarse cuando se reconecte.`,
+    couldNotLoad: 'No se pudo cargar',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} y ${more} más necesitan configuración` : `${name} necesita configuración`,
   },
   ja: {
     needsAttention: '確認が必要です',
@@ -399,9 +424,10 @@ const copy = {
     usage: '使用量',
     usageValue: (tokens: string) => `${tokens}トークン`,
     providers: 'AIプロバイダーとキー',
-    providersDescription: 'すべてのエージェントで共有',
+    providersDescription: 'このエージェントのアカウント、キー、カスタムエンドポイント',
     openInSettings: '設定で開く',
     moreSettings: 'その他の設定',
+    contextEngineLink: 'コンテキストエンジンは「メモリとコンテキスト」で選びます',
     noModels: '利用できるモデルがまだありません。',
     settings: '設定',
     connectedApps: '接続済みアプリ',
@@ -411,7 +437,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total}件中${on}件オン`,
     actions: 'アクション',
     actionsDescription: 'ウェブ検索やコード実行など、できること',
-    actionsValue: (n: number) => `${n}件オン`,
+    actionsValue: (on: number, total: number) => `${total}件中${on}件オン`,
     plugins: 'プラグイン',
     pluginsDescription: 'Hermes Marketの追加機能',
     pluginsNone: 'なし',
@@ -450,6 +476,7 @@ const copy = {
     setUp: '設定',
     noItems: 'まだ何もありません。',
     saveFailed: '保存できませんでした。スイッチは元に戻されました。',
+    undoFailed: '元に戻せませんでした。スイッチは現在の状態を示しています。',
     loadFailed: 'このリストを読み込めませんでした。',
     retry: '再試行',
     memoryPageDescription: 'このエージェントがチャット間で覚えておくことです。',
@@ -467,6 +494,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `${name}を削除しますか？`,
     deleteAgentDescription: 'エージェントとそのフォルダー、チャット、メモリ、スキルを削除します。元に戻せません。',
     deleteAgent: 'エージェントを削除',
+    machineOffline: (machine: string) => `${machine} はオフラインです。再接続すると設定が再び表示されます。`,
+    couldNotLoad: '読み込めませんでした',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} ほか ${more} 件の設定が必要です` : `${name} の設定が必要です`,
   },
   zh: {
     needsAttention: '需要你关注',
@@ -489,9 +520,10 @@ const copy = {
     usage: '用量',
     usageValue: (tokens: string) => `${tokens} 个令牌`,
     providers: 'AI 提供商和密钥',
-    providersDescription: '由你的所有智能体共享',
+    providersDescription: '此智能体的账户、密钥和自定义端点',
     openInSettings: '在设置中打开',
     moreSettings: '更多设置',
+    contextEngineLink: '上下文引擎在“记忆与上下文”中选择',
     noModels: '尚未有可用的模型。',
     settings: '设置',
     connectedApps: '已连接的应用',
@@ -501,7 +533,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total} 个中 ${on} 个已开启`,
     actions: '动作',
     actionsDescription: '它能做的事，例如搜索网页或运行代码',
-    actionsValue: (n: number) => `${n} 个已开启`,
+    actionsValue: (on: number, total: number) => `${total} 个中 ${on} 个已开启`,
     plugins: '插件',
     pluginsDescription: '来自 Hermes Market 的额外功能',
     pluginsNone: '无',
@@ -540,6 +572,7 @@ const copy = {
     setUp: '设置',
     noItems: '这里还没有内容。',
     saveFailed: '无法保存。开关已恢复。',
+    undoFailed: '无法撤销。开关显示的是当前状态。',
     loadFailed: '无法加载此列表。',
     retry: '重试',
     memoryPageDescription: '这个智能体在对话之间记住的内容。',
@@ -557,6 +590,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `删除 ${name}？`,
     deleteAgentDescription: '这会删除该智能体及其文件夹，包括它的对话、记忆和技能。此操作无法撤销。',
     deleteAgent: '删除智能体',
+    machineOffline: (machine: string) => `${machine} 已离线。重新连接后将再次显示其设置。`,
+    couldNotLoad: '无法加载',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} 及其他 ${more} 项需要设置` : `${name} 需要设置`,
   },
   'zh-hant': {
     needsAttention: '需要你關注',
@@ -579,9 +616,10 @@ const copy = {
     usage: '用量',
     usageValue: (tokens: string) => `${tokens} 個權杖`,
     providers: 'AI 提供者與金鑰',
-    providersDescription: '由你的所有智慧體共用',
+    providersDescription: '此智慧體的帳戶、金鑰和自訂端點',
     openInSettings: '在設定中開啟',
     moreSettings: '更多設定',
+    contextEngineLink: '上下文引擎在「記憶與上下文」中選擇',
     noModels: '尚無可用模型。',
     settings: '設定',
     connectedApps: '已連結的應用',
@@ -591,7 +629,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${total} 個中 ${on} 個已開啟`,
     actions: '動作',
     actionsDescription: '它能做的事，例如搜尋網頁或執行程式碼',
-    actionsValue: (n: number) => `${n} 個已開啟`,
+    actionsValue: (on: number, total: number) => `${total} 個中 ${on} 個已開啟`,
     plugins: '外掛程式',
     pluginsDescription: '來自 Hermes Market 的額外功能',
     pluginsNone: '無',
@@ -630,6 +668,7 @@ const copy = {
     setUp: '設定',
     noItems: '這裡還沒有內容。',
     saveFailed: '無法儲存。開關已還原。',
+    undoFailed: '無法復原。開關顯示的是目前狀態。',
     loadFailed: '無法載入此清單。',
     retry: '重試',
     memoryPageDescription: '這個智慧體在對話之間記住的内容。',
@@ -647,6 +686,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `刪除 ${name}？`,
     deleteAgentDescription: '這會刪除該智慧體及其資料夾，包括它的對話、記憶和技能。此操作無法復原。',
     deleteAgent: '刪除智慧體',
+    machineOffline: (machine: string) => `${machine} 已離線。重新連線後將再次顯示其設定。`,
+    couldNotLoad: '無法載入',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} 及其他 ${more} 項需要設定` : `${name} 需要設定`,
 
   },
   ru: {
@@ -670,9 +713,10 @@ const copy = {
     usage: 'Использование',
     usageValue: (tokens: string) => `${tokens} токенов`,
     providers: 'Провайдеры ИИ и ключи',
-    providersDescription: 'Общие для всех ваших агентов',
+    providersDescription: 'Учётные записи, ключи и свои эндпоинты этого агента',
     openInSettings: 'Открыть в настройках',
     moreSettings: 'Другие настройки',
+    contextEngineLink: 'Движок контекста выбирается в разделе «Память и контекст»',
     noModels: 'Модели пока недоступны.',
     settings: 'Настройки',
     connectedApps: 'Подключённые приложения',
@@ -682,7 +726,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} из ${total} включено`,
     actions: 'Действия',
     actionsDescription: 'Что он умеет, например искать в интернете или запускать код',
-    actionsValue: (n: number) => `${n} включено`,
+    actionsValue: (on: number, total: number) => `${on} из ${total} включено`,
     plugins: 'Плагины',
     pluginsDescription: 'Дополнительные функции из Hermes Market',
     pluginsNone: 'Нет',
@@ -721,6 +765,7 @@ const copy = {
     setUp: 'Настроить',
     noItems: 'Здесь пока ничего нет.',
     saveFailed: 'Не удалось сохранить. Переключатель восстановлен.',
+    undoFailed: 'Не удалось отменить. Переключатели показывают текущее состояние.',
     loadFailed: 'Не удалось загрузить этот список.',
     retry: 'Повторить',
     memoryPageDescription: 'Что этот агент помнит между чатами.',
@@ -739,6 +784,10 @@ const copy = {
     deleteAgentDescription:
       'Это удалит агента и его папку вместе с чатами, памятью и навыками. Отменить это нельзя.',
     deleteAgent: 'Удалить агента',
+    machineOffline: (machine: string) => `${machine} не в сети. Настройки снова появятся после переподключения.`,
+    couldNotLoad: 'Не удалось загрузить',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} и ещё ${more} требуют настройки` : `${name} требует настройки`,
   },
   ar: {
     needsAttention: 'يحتاج إلى انتباهك',
@@ -761,9 +810,10 @@ const copy = {
     usage: 'الاستخدام',
     usageValue: (tokens: string) => `${tokens} رمز`,
     providers: 'مزوّدو الذكاء الاصطناعي والمفاتيح',
-    providersDescription: 'مشتركة بين كل وكلائك',
+    providersDescription: 'حسابات هذا الوكيل ومفاتيحه ونقاط نهايته المخصصة',
     openInSettings: 'فتح في الإعدادات',
     moreSettings: 'إعدادات إضافية',
+    contextEngineLink: 'يُختار محرك السياق في الذاكرة والسياق',
     noModels: 'لا توجد نماذج متاحة بعد.',
     settings: 'الإعدادات',
     connectedApps: 'التطبيقات المتصلة',
@@ -773,7 +823,7 @@ const copy = {
     skillsValue: (on: number, total: number) => `${on} من ${total} مفعّلة`,
     actions: 'الإجراءات',
     actionsDescription: 'ما يمكنه فعله، مثل البحث في الويب أو تشغيل الشيفرة',
-    actionsValue: (n: number) => `${n} مفعّلة`,
+    actionsValue: (on: number, total: number) => `${on} من ${total} مفعّلة`,
     plugins: 'الإضافات',
     pluginsDescription: 'ميزات إضافية من Hermes Market',
     pluginsNone: 'لا شيء',
@@ -812,6 +862,7 @@ const copy = {
     setUp: 'إعداد',
     noItems: 'لا يوجد شيء هنا بعد.',
     saveFailed: 'تعذّر الحفظ. تمت إعادة المفتاح.',
+    undoFailed: 'تعذّر التراجع. تعرض المفاتيح الحالة الحالية.',
     loadFailed: 'تعذّر تحميل هذه القائمة.',
     retry: 'إعادة المحاولة',
     memoryPageDescription: 'ما يتذكره هذا الوكيل بين المحادثات.',
@@ -829,10 +880,14 @@ const copy = {
     deleteAgentTitle: (name: string) => `حذف ${name}؟`,
     deleteAgentDescription: 'سيؤدي هذا إلى حذف الوكيل ومجلده مع محادثاته وذاكرته ومهاراته. لا يمكن التراجع عن ذلك.',
     deleteAgent: 'حذف الوكيل',
+    machineOffline: (machine: string) => `${machine} غير متصل. ستظهر إعداداته مجددًا عند إعادة الاتصال.`,
+    couldNotLoad: 'تعذّر التحميل',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`,
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 
-export const agentOverviewCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
+export const agentOverviewCopy = redesignCopy('agentOverview', copy)
 
 export function useAgentOverviewCopy() {
   const { locale } = useI18n()

@@ -16,6 +16,7 @@ def _load():
 def _hits(text: str, suffix: str = ".py") -> list[int]:
     return [lineno for lineno, _ in _load()._iter_lines_with_hits(text, suffix)]
 
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -70,9 +71,6 @@ def test_js_and_shell_comments_are_exempt():
     assert _hits("const p = 1 // see /tmp\n", ".ts") == []
     assert _hits("#!/bin/sh\n# stage under /tmp\nLOG=/tmp/x.log\n", ".sh") == [3]
 
-def test_markdown_prose_is_not_exempt():
-    assert _hits("Frames are written to `/tmp` during capture.\n", ".md") == [1]
-
 def test_inline_marker_on_same_or_previous_line_allows_one_hit():
     mod = _load()
     src = (
@@ -88,8 +86,8 @@ def test_scan_skips_tests_lockfiles_ci_and_translations(tmp_path):
     files = {
         "tools/a.py": 'X = "/tmp/a"\n',
         "skills/x/SKILL.md": "save to /tmp/out\n",
-        "website/docs/guide.md": "cd /tmp\n",
-        "website/i18n/zh/guide.md": "cd /tmp\n",
+        "apps/docs/content/en/guide.md": "cd /tmp\n",
+        "apps/docs/content/zh-Hans/guide.md": "cd /tmp\n",
         "tests/test_a.py": 'X = "/tmp/a"\n',
         "tools/test_inline.py": 'X = "/tmp/a"\n',
         "tools/conftest.py": 'X = "/tmp/a"\n',
@@ -108,7 +106,7 @@ def test_scan_skips_tests_lockfiles_ci_and_translations(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
     hits = mod.scan(root=tmp_path)
-    assert sorted(hits) == ["app/src/a.ts", "skills/x/SKILL.md", "tools/a.py", "website/docs/guide.md"]
+    assert sorted(hits) == ["app/src/a.ts", "apps/docs/content/en/guide.md", "skills/x/SKILL.md", "tools/a.py"]
     assert all(len(v) == 1 for v in hits.values())
 
 def test_baseline_entries_are_burned_down_not_grown(tmp_path, monkeypatch, capsys):

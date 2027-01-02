@@ -174,3 +174,79 @@ def test_failed_owner_proof_keeps_the_route_for_a_retry(tmp_path, request, monke
         assert failed == [seam]
         assert store.peek_session_id(store._generate_session_key(source)) == child
         assert store.get_or_create_session(source).session_id == chat
+
+
+def test_transient_reopen_failure_at_cold_load_keeps_route_for_the_hand_back(tmp_path, request, monkeypatch):
+    """A store failure reopening the chat's row during the startup hand-back must not leave the loaded
+    index on that still-ended row (the next message would fork a fresh chat): the route stays on the
+    child, as state.db has it, and the next message hands it back."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from persistence.core.errors import TransientStoreError
+
+    with _profile_runtime_scope(tmp_path):
+        runner, source, chat, child = _taken_over_chat(tmp_path, request)
+        key = runner.session_store._generate_session_key(source)
+        runner.session_store.persistence.sessions.end(child, "agent_close")
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+        request.addfinalizer(runner.close_all_session_db_handles)
+        request.addfinalizer(runner.session_store.close_all_db_handles)
+        store = runner.session_store
+        assert not store._loaded
+        sessions = store.persistence.sessions
+        real_reopen, failed = sessions.reopen, []
+
+        def flaky_reopen(session_id):
+            if not failed:
+                failed.append(session_id)
+                raise TransientStoreError("database is locked")
+            return real_reopen(session_id)
+
+        monkeypatch.setattr(sessions, "reopen", flaky_reopen)
+        store._ensure_loaded()  # the cold load's hand-back hits the failure
+        assert failed == [chat]
+        assert store._loaded
+        assert store.peek_session_id(key) == child
+        routed = store.get_or_create_session(source)
+        assert routed.session_id == chat
+        assert sessions.get(chat).ended_at is None
+
+
+def test_failed_cold_load_reopen_keeps_settings_changed_while_it_ran(tmp_path, request, monkeypatch):
+    """The startup hand-back publishes the route on the chat session before its row reopens: a /model
+    or /yolo saved meanwhile lands on that entry, and undoing the hand-back after a failed reopen
+    puts the route back on the child without dropping them. The owner's still-ended row must not
+    read as ended while the reopen runs."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from persistence.core.errors import TransientStoreError
+
+    with _profile_runtime_scope(tmp_path):
+        runner, source, chat, child = _taken_over_chat(tmp_path, request)
+        key = runner.session_store._generate_session_key(source)
+        runner.session_store.persistence.sessions.end(child, "agent_close")
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+        request.addfinalizer(runner.close_all_session_db_handles)
+        request.addfinalizer(runner.session_store.close_all_db_handles)
+        store = runner.session_store
+        sessions = store.persistence.sessions
+        real_reopen, seen = sessions.reopen, []
+        override = {"model": "newer/model", "provider": "openrouter"}
+
+        def reopen_failing_after_a_setting(session_id):
+            if not seen:
+                seen.append((store.peek_session_id(key), session_id in store._rows_pending,
+                             store._is_session_ended_in_db(session_id, key)))
+                store.set_model_override(key, override)
+                assert store.set_session_yolo(key, True)
+                raise TransientStoreError("database is locked")
+            return real_reopen(session_id)
+
+        monkeypatch.setattr(sessions, "reopen", reopen_failing_after_a_setting)
+        store._ensure_loaded()
+        assert seen == [(chat, True, False)]
+        assert chat not in store._rows_pending
+        assert store.peek_session_id(key) == child
+        assert (store.get_model_override(key), store._entries[key].yolo) == (override, True)
+        routed = store.get_or_create_session(source)
+        assert (routed.session_id, routed.model_override, routed.yolo) == (chat, override, True)

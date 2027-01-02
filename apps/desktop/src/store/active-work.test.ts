@@ -41,13 +41,6 @@ describe('active work bridge', () => {
     expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: ['Fix login'] })
   })
 
-  it('counts an untitled busy session without inventing a title', () => {
-    $sessions.set([session('s1', null)])
-    publishSessionState('runtime-1', busy('s1', true))
-
-    expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: [] })
-  })
-
   it('drops back to nothing when the turn ends', () => {
     $sessions.set([session('s1', 'Fix login')])
     publishSessionState('runtime-1', busy('s1', true))

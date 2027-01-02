@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { type NativeCommandResult, READ_SAFE_XML_PS, runChannelPowerShell } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { POWERSHELL_PATH } from './relaunch-waiter'
+import { copyScriptBytes } from './script-copy'
 
 export const STAGE_MSIX_SCRIPT = 'stage-msix-update.ps1'
 
@@ -15,8 +16,8 @@ export function stageMsixScript(resourcesPath: string): string {
 }
 
 /**
- * How long the stager may run, counted again from its `phase: 'staging'` line: the download and
- * staging get the whole budget after the stager's own bounded wait for Windows' file check.
+ * How long the stager may go without a `phase: 'staging'` line. It writes one after its own bounded
+ * wait for Windows' file check, and one for each further percent, so a slow download is not cut off.
  */
 export const DEFAULT_STAGE_MSIX_TIMEOUT_MS = 20 * 60 * 1000
 
@@ -263,7 +264,7 @@ export async function stageMsixPackage(
   const copiedScript = path.join(stageDir, STAGE_MSIX_SCRIPT)
 
   try {
-    await fs.promises.copyFile(options.scriptPath, copiedScript)
+    await copyScriptBytes(options.scriptPath, copiedScript)
 
     const args = buildStageMsixArgs(copiedScript, descriptor)
 

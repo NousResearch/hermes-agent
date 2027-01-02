@@ -20,6 +20,7 @@ import type { UiPreferencesBridge } from './sync'
 // whose unsent edit another tab already took over.
 const MODE = 'hermes-desktop-mode-v1'
 const FAVORITES = 'hermes.desktop.favorite-models'
+const OUTBOX_PREFIX = 'hermes:ui-preferences:outbox:'
 
 const dirs: string[] = []
 const stops: (() => void)[] = []
@@ -90,6 +91,77 @@ afterEach(() => {
   }
 })
 
+it.each([true, false])('a reload keeps the last visible edit when a reset and a choice collide (reset first: %s)', async resetFirst => {
+  const file = storeFile()
+  // The key itself is absent from the store, so hydration leaves the origin cache alone.
+  await writeUiPreferences(file, { values: { 'hermes.desktop.hapticsMuted': 'true' } })
+
+  vi.resetModules()
+
+  const carried = resetFirst ? null : 'dark'
+  const adopted = resetFirst ? 'dark' : null
+
+  // This tab's previous load still holds the other edit, unsent.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}mine`,
+    JSON.stringify({ bases: { [MODE]: null }, beat: Date.now(), values: { [MODE]: carried } })
+  )
+
+  // A tab that closed with the edit this origin last showed: the cache agrees with it.
+  if (adopted === null) {
+    window.localStorage.removeItem(MODE)
+  } else {
+    window.localStorage.setItem(MODE, adopted)
+  }
+
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}gone`,
+    JSON.stringify({ bases: { [MODE]: null }, beat: Date.now() - 60_000, closed: true, values: { [MODE]: adopted } })
+  )
+
+  await pageLoad(file, { favoritesStore: false })
+
+  expect(stored(file, MODE)).toBe(adopted)
+}, 15_000)
+
+it('keeps an unstar when the tab that starred the model reloads first', async () => {
+  const file = storeFile()
+  // The list itself is absent from the store, so hydration leaves the origin cache alone.
+  await writeUiPreferences(file, { values: { 'hermes.desktop.hapticsMuted': 'true' } })
+
+  vi.resetModules()
+
+  // This tab's previous load starred W and never stored it.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}mine`,
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a', 'b']) },
+      beat: Date.now(),
+      values: { [FAVORITES]: JSON.stringify(['a', 'b', 'w']) }
+    })
+  )
+
+  // A tab that has closed since unstared A: the shared cache shows its list.
+  window.localStorage.setItem(FAVORITES, JSON.stringify(['b']))
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}gone`,
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a', 'b']) },
+      beat: Date.now() - 60_000,
+      closed: true,
+      values: { [FAVORITES]: JSON.stringify(['b']) }
+    })
+  )
+
+  await pageLoad(file, { favoritesStore: false })
+  await tick()
+
+  // Both edits survive the reload that carried the star.
+  expect(favorites(file).sort()).toEqual(['b', 'w'])
+})
+
 it('a favorite another client removed stays removed when a tab that still lists it stars another', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['p::X', 'p::Y']) } })
@@ -158,3 +230,48 @@ it('a frozen tab whose unsent edit another tab took over never re-sends it over 
 
   expect(stored(file, MODE)).toBe('system')
 }, 15_000)
+
+it('a sibling tab flushing after another tab’s unsent favorite never drops that favorite on the server', async () => {
+  const file = storeFile()
+  await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['p::A']) } })
+  window.localStorage.setItem(FAVORITES, JSON.stringify(['p::A']))
+
+  // Tab 1 is online at connect, then goes offline before adding p::B to shared localStorage.
+  const tab1Net = { online: true }
+  const tab1 = await pageLoad(file, { net: tab1Net })
+  window.sessionStorage.clear()
+  // Tab 2 opens on the same origin while the file still holds ['p::A'].
+  const tab2 = await pageLoad(file)
+
+  tab1Net.online = false
+  tab1.store?.toggleFavoriteModel('p', 'B')
+  // Tab 2 sees ['p::A','p::B'] in shared localStorage and adds p::C.
+  tab2.store?.toggleFavoriteModel('p', 'C')
+  // A poll returns the file's current ['p::A'] before Tab 2's debounce flushes.
+  const stalePoll = readUiPreferences(file)
+  listeners.forEach(callback => callback(stalePoll))
+  await tick()
+
+  expect(favorites(file).sort()).toEqual(['p::A', 'p::B', 'p::C'])
+})
+
+it('an explicit reset stays deleted when a peer snapshot lands before flush', async () => {
+  const file = storeFile()
+  const VISIBLE = 'hermes.desktop.visible-models'
+  await writeUiPreferences(file, { values: { [VISIBLE]: JSON.stringify(['openai::gpt-5']) } })
+  window.localStorage.setItem(VISIBLE, JSON.stringify(['openai::gpt-5']))
+
+  const tab = await pageLoad(file, { favoritesStore: false })
+  // User resets model visibility (explicit null deletion).
+  tab.storage.writeKey(VISIBLE, null)
+
+  // Before the 150ms flush fires, a peer writes a hidden-provider sentinel and the watcher pushes it.
+  const peerSnapshot = await writeUiPreferences(file, {
+    values: { [VISIBLE]: JSON.stringify(['openai::gpt-5', 'anthropic::']) }
+  })
+  listeners.forEach(callback => callback(peerSnapshot))
+  await tick()
+
+  expect(stored(file, VISIBLE)).toBeNull()
+  expect(window.localStorage.getItem(VISIBLE)).toBeNull()
+})

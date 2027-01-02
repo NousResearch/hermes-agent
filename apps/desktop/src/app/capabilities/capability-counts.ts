@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
+import { platformInUse } from '@/lib/platform-status'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -20,7 +21,9 @@ import { useSettingsOwner } from '../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 
 import { joinLocalServers } from './connectors/data/join'
+import { useProviderApps } from './connectors/data/provider-apps'
 import { useConnectorsListQuery, usePluginServers } from './connectors/data/queries'
+import { isConnectorReason } from './connectors/data/rpc'
 import { deriveCards } from './connectors/derive'
 import { isConnectedCard } from './connectors/redesign/taxonomy'
 import type { HostedConnectorInput, LocalServerInput } from './connectors/types'
@@ -37,27 +40,33 @@ export interface CapabilityCount {
 }
 
 /** Connectors listed under Connected for this agent — derived from the same `deriveCards` +
- *  `isConnectedCard` predicate as the Connections page so badge and list never drift. */
-export function useConnectorsCount(scope: ProfileScope, enabled = true): CapabilityCount {
+ *  `isConnectedCard` predicate as the Connections page so badge and list never drift. `providerApps`:
+ *  the page also lists model provider apps (ChatGPT), so a signed-in one counts. */
+export function useConnectorsCount(scope: ProfileScope, enabled = true, providerApps = false): CapabilityCount {
   const list = useConnectorsListQuery(scope, enabled)
+  const providers = useProviderApps(scope, enabled && providerApps)
   const config = useHermesConfigRecord(scope ?? undefined, enabled)
   const pluginServers = usePluginServers(scope, enabled)
 
   const retry = () => {
     void list.refetch()
     void config.refetch()
+    providers.refetch()
   }
 
-  if ((!list.data && list.isError) || (!config.data && config.isError)) {
+  // Signed out is an answer, not a failed read: the count is then the local connections alone.
+  const signedOut = list.isError && isConnectorReason(list.error, 'NEEDS_NOUS_AUTH')
+
+  if ((!list.data && list.isError && !signedOut) || (!config.data && config.isError) || providers.failed) {
     return { failed: true, retry }
   }
 
-  if (!config.data || (!list.data && list.failureCount === 0)) {
+  if (!config.data || (!list.data && list.failureCount === 0) || providers.pending) {
     return { failed: false, retry }
   }
 
   const hosted: HostedConnectorInput[] =
-    !list.data || list.data.available === false
+    signedOut || !list.data || list.data.available === false
       ? []
       : list.data.connectors.map((row, index) => ({
           connected: row.connected,
@@ -77,7 +86,7 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
     status: localStatus
   })
 
-  const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
+  const cards = [...deriveCards({ hosted, local: [...configServers, ...pluginServers] }), ...providers.cards]
 
   return { value: cards.filter(isConnectedCard).length, failed: false, retry }
 }
@@ -112,7 +121,7 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
       getMessagingPlatforms(scopeRef.current)
         .then(result => {
           if (!cancelled) {
-            setValue(result.platforms.filter(platform => platform.configured).length)
+            setValue(result.platforms.filter(platformInUse).length)
             setFailed(false)
           }
         })

@@ -101,7 +101,7 @@ describe('approval-mode chip on a remote-only profile', () => {
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { getConnection, getConnectionFor }
 
     configureGatewayRegistry({ onActiveRouteChanged: profile => $activeGatewayProfile.set(profile), onEvent: vi.fn() })
-    setPrimaryGateway({ connectionState: 'open', request: vi.fn() } as never, 'default')
+    setPrimaryGateway({ connectionState: 'open', onState: () => () => {}, request: vi.fn() } as never, 'default')
     await expect(ensureGatewayForAgent('homelab', 'marina')).resolves.toBe(true)
     expect($activeGatewayProfile.get()).toBe('marina')
 
@@ -135,7 +135,7 @@ describe('approval-mode chip on a remote-only profile', () => {
     }
 
     configureGatewayRegistry({ onActiveRouteChanged: profile => $activeGatewayProfile.set(profile), onEvent: vi.fn() })
-    setPrimaryGateway({ connectionState: 'open', request: primaryRequest } as never, 'default')
+    setPrimaryGateway({ connectionState: 'open', onState: () => () => {}, request: primaryRequest } as never, 'default')
     const { rerender } = renderStatusbar()
     await waitFor(() =>
       expect(primaryRequest).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'default' })

@@ -10,21 +10,33 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from home_retirement import per_home
 from hermes_cli.memory_provider_migration import (
-    _failed_recently, _home_consent, _home_label, _install_command, _interactive, _note_failure, _unattended_consent,
-    kept_off_sentence,
+    _failed_recently, _failure_count, _failure_stamp, _home_allows_lazy_installs, _home_consent, _home_label,
+    _install_command, _interactive, _note_failure, _unattended_consent, kept_off_sentence,
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _auth_store, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
-    _tree_lists, plugin_present,
+    _auth_store, _host_isolated, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
+    _tree_lists, core_ran_platform, gateway_ran_platform, plugin_present,
 )
-from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
+from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use, feature_notice
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
 from hermes_cli.left_core_migration.locks import _installs_held, startup_lock_wait
-from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
+from hermes_cli.left_core_migration.notices import RoutineNotice, _claim_notices, _queue_notice
 
 logger = logging.getLogger(__name__)
+
+
+def _implicit_provider_feature(home: Path, get_provider_profile: Callable[[str], Any]) -> Optional[LeftCoreFeature]:
+    """A left-core provider row *home* uses implicitly (env-key auto-detection or a custom route on its
+    native host) whose plugin is absent and unserved."""
+    return next((
+        f for f in table.LEFT_CORE
+        if f.providers and not plugin_present(f.plugin, home)
+        and all(get_provider_profile(p) is None for p in f.providers)
+        and feature_in_use(f, home, process_env=True)
+    ), None)
 
 
 def recover_for_provider(name: Optional[str]) -> None:
@@ -33,25 +45,37 @@ def recover_for_provider(name: Optional[str]) -> None:
     (whose start runs the migration) exists, so they would otherwise stop at "unknown provider" on a home no
     ``hermes update`` migrated. Outcomes print in a declared terminal front end (:func:`serve_notices_on_stderr`),
     else wait for the home's next turn someone sees."""
+    from agent.safe_worker_policy import worker_config_snapshot
     from hermes_constants import get_hermes_home, hermes_home_key
     from providers import get_provider_profile
+    if _installs_held.get() or worker_config_snapshot() is not None:  # held or frozen worker: read no profile YAML
+        return
     home = Path(get_hermes_home())
-    name = str(name or "").strip().lower()
-    if name in ("", "auto"):  # the auto rung follows auth.json's active_provider (a core-era choice)
-        name = str(_auth_store(home).get("active_provider") or "").strip().lower()
-    feature = _provider_feature(name)
-    if feature is None or _installs_held.get():  # held: a read-only diagnostic consumes no kept notice either
+    raw = str(name or "").strip().lower()
+    resolved = str(_auth_store(home).get("active_provider") or "").strip().lower() if raw in ("", "auto") else raw
+    feature = _provider_feature(resolved)
+    implicit = feature is None and raw in ("", "auto", "custom")
+    if feature is None and not implicit:
         return
     # A terminal front end shows outcomes now, also those another process (the gateway this CLI started) kept;
     # otherwise (Desktop, gateway, a detached turn) the home's next watched turn in any process gets them. Never
     # inferred from a TTY: a foreground `hermes gateway run` has one, and its resolutions serve the chat user.
     say = (lambda message: print(message, file=sys.stderr)) if _terminal_front_end else None
-    if say is not None:
+    if feature is not None and say is not None:
         for message in _claim_notices(home):
             say(message)
     if hermes_home_key(home) in _attempted:  # this process already tried: skip the config/auth/.env reads
         return
-    if plugin_present(feature.plugin, home) or get_provider_profile(name) is not None:
+    if feature is None:
+        feature = _implicit_provider_feature(home, get_provider_profile)
+        if feature is None:
+            return
+        if say is not None:
+            for message in _claim_notices(home):
+                say(message)
+        recover_at_startup(say=say)
+        return
+    if plugin_present(feature.plugin, home) or get_provider_profile(resolved) is not None:
         return
     if feature_in_use(feature, home, process_env=True):
         recover_at_startup(say=say)
@@ -69,7 +93,7 @@ def serve_notices_on_stderr() -> None:
     _terminal_front_end = True
 
 
-_attempted: set[str] = set()
+_attempted: set[str] = per_home(set())
 # The :func:`settings_fingerprint` each home in ``_attempted`` was last tried with.
 _attempted_with: dict[str, str] = {}
 
@@ -107,13 +131,43 @@ _USED_KEY = "_left_core_used"
 def record_core_use(home: Path, config: dict, version: int, *, first_stamp: bool = False) -> bool:
     """Config step *version* hook, before it writes *config* (*home*'s raw config.yaml, still showing the
     core-era setup): mark every row that left core at *version* and that *home* uses. Returns whether
-    *config* changed. The launch home's process env counts, as at agent start. *first_stamp*: *config* is
-    the first stamp of a missing or unstamped file, which proves no core-era use for a :attr:`labs` row."""
-    used = [feature for feature in table.LEFT_CORE if feature.left_at == version and not (first_stamp and feature.labs)
-            and not _marked(config, _USED_KEY, feature) and feature_in_use(feature, home, process_env=True)]
+    *config* changed. The launch home's process env counts, as at agent start; so does a platform the home's
+    gateway ran (:func:`gateway_ran_platform`), whose credentials a `hermes update` shell may not see. Only this
+    step can read that record as core use: until it ran, core shipped the platform and its plugin stood down;
+    later the plugin writes the same entry. *first_stamp*: *config* is
+    the first stamp of a missing or unstamped file, which proves no core-era use for a :attr:`labs` row; only the
+    gateway's record from core's time does (:func:`core_ran_platform`)."""
+    def ran(feature: LeftCoreFeature) -> bool:
+        if first_stamp and feature.labs:
+            return _core_ran(home, feature)
+        return (feature_in_use(feature, home, process_env=True)
+                or bool(feature.platform) and gateway_ran_platform(home, feature.platform))
+
+    used = [feature for feature in table.LEFT_CORE
+            if feature.left_at == version and not _marked(config, _USED_KEY, feature) and ran(feature)]
     for feature in used:
         _mark(config, _USED_KEY, feature)
     return bool(used)
+
+
+def _core_ran(home: Path, feature: LeftCoreFeature) -> bool:
+    return bool(feature.platform) and core_ran_platform(home, feature.plugin, feature.platform, feature.left_at)
+
+
+def _keep_proof(home: Path, feature: LeftCoreFeature) -> None:
+    """Write :func:`_core_ran`'s answer into config.yaml, as *feature*'s config step does for a stamped home. The
+    gateway's record is no lasting proof: a multiplexer drops its profiles' entries at each start."""
+    from hermes_cli.config import user_config_edit, atomic_config_write
+    from hermes_cli.config_backend import config_exists
+    path = home / "config.yaml"
+    try:
+        with user_config_edit(path) as config:
+            _mark(config, _USED_KEY, feature)
+            if not config_exists(path):
+                _stamp_created(home, config)
+            atomic_config_write(path, config)
+    except Exception as exc:  # health: allow BLE001 -- read-only or invalid config.yaml: this pass still has the proof
+        logger.debug("left-core: proof of core use not kept for %s: %s", home, exc)
 
 
 def _predates_split(home: Path, feature: LeftCoreFeature) -> bool:
@@ -121,15 +175,15 @@ def _predates_split(home: Path, feature: LeftCoreFeature) -> bool:
     config step), that step recorded the feature in use, or config.yaml is missing or unstamped. Every
     config.yaml Hermes writes carries a stamp, and the first save that stamps one records the rows in use
     (``config_version_stamp.note_first_stamp``), so only a home from before the split lacks it; core ran
-    the feature there from its .env alone. A :attr:`~LeftCoreFeature.labs` row takes only the stamp as
-    proof: a missing or unstamped config.yaml is also a new home whose setup wrote only .env."""
+    the feature there from its .env alone. For a :attr:`~LeftCoreFeature.labs` row that is no proof (a new home
+    whose setup wrote only .env looks the same); the gateway's record from core's time is (:func:`_core_ran`)."""
     if not feature.left_at:
         return True
     config = _read_config(home)
     if _marked(config, _USED_KEY, feature):
         return True
     if "_config_version" not in config:
-        return not feature.labs
+        return not feature.labs or _core_ran(home, feature)
     try:
         return int(config["_config_version"]) < feature.left_at
     except (TypeError, ValueError):
@@ -241,22 +295,22 @@ def _stamp_created(home: Path, config: dict) -> None:
     """A missing config.yaml reads as the current schema, so no config step ever ran on this home: the file
     the conversion creates carries that stamp (unstamped, every boot warns it predates the support floor)
     and, as a plain save's first stamp does, the rows in use, or the stamp makes the home look post-split."""
-    from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.config_version_stamp import note_first_stamp
-    config["_config_version"] = DEFAULT_CONFIG["_config_version"]
-    note_first_stamp(home, {}, config)
+    from hermes_cli.config_version_stamp import stamp_new_config
+    stamp_new_config(home, config)
 
 
 def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = False,
              backoff: bool = False, rows: tuple[LeftCoreFeature, ...] = (),
-             seen: Optional[set[str]] = None) -> list[LeftCoreFeature]:
+             seen: Optional[set[str]] = None, gateway_start: bool = False) -> list[LeftCoreFeature]:
     """Rows *home* uses whose plugin it never had and that the catalog ships (a catalog miss is
     reported through *say*). Converts the toolset scope of every row *home* uses once
     (:func:`_record_migration`), installed or not; a row whose scope cannot be recorded is
     reported and skipped, never installed unscoped. A row marked installed is done for good.
     *backoff* (startup) skips a row whose last attempt failed recently, before any network. *rows* limits
     the pass to those rows (default every row). *seen*: the plugins an earlier pass of this start already
-    handled (extended here), so a re-pass neither reports nor installs one again."""
+    handled (extended here), so a re-pass neither reports nor installs one again. *gateway_start*: a gateway
+    start retries inside the backoff after one failure (an update run offline), then waits it out like any
+    start and says why once (:func:`_gateway_backoff`)."""
     from hermes_cli.memory_provider_migration import catalog_source
     out = []
     told: set[str] = set()
@@ -283,6 +337,8 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
                 told.add(feature.plugin)
                 _say_post_split(home, feature, say=say, backoff=backoff, process_env=process_env)
             continue
+        if feature.labs and "_config_version" not in config and not _marked(config, _USED_KEY, feature):
+            _keep_proof(home, feature)
         present = _installed_for_good(home, feature.plugin)
         # Core ran the feature despite that entry; the plugin the home has honours it, so the upgrade turns
         # it off. The disable stays.
@@ -307,13 +363,15 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         if present or placed_by_default or _placed_copy_removed(home, feature.plugin):
             # Whoever placed the plugin, what changed for this profile (host isolation, a re-login) is said on
             # this, the pass that marks the row installed; one the disabled line above carried is not repeated.
-            if present and not kept_off and (extra := feature.notice(home, process_env=process_env)):
+            if present and not kept_off and (extra := feature_notice(feature, home, process_env=process_env)):
                 say(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this "
                     f"profile has. {extra}")
             continue
-        if backoff and _failed_recently(home, feature.plugin):
+        if backoff and _failed_recently(home, feature.plugin) and not _gateway_retries(home, feature, gateway_start):
             logger.info("%s plugin install failed recently for %s; retrying later or on `hermes update`",
                         feature.label, home)
+            if gateway_start:
+                _gateway_backoff(home, feature, say)
             continue
         if catalog_source(feature.plugin) is None:
             _note_failure(home, feature.plugin)
@@ -323,6 +381,21 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
             continue
         out.append(feature)
     return out
+
+
+def _gateway_retries(home: Path, feature: LeftCoreFeature, gateway_start: bool) -> bool:
+    """A gateway start retries a row inside its backoff only after a single failure: a gateway that restarts
+    all day (Desktop ensures it) retried an install that could never succeed on every start (#167508)."""
+    return gateway_start and _failure_count(_failure_stamp(home, feature.plugin)) < 2
+
+
+def _gateway_backoff(home: Path, feature: LeftCoreFeature, say: Callable[[str], None]) -> None:
+    count = _failure_count(_failure_stamp(home, feature.plugin))
+    _say_once(home, feature, f"backoff-{count}", say, _noticed(
+        f"  ⚠ {feature.label} is off: the '{feature.plugin}' plugin failed to install {count} times in a row, so "
+        f"Hermes now waits longer between automatic tries instead of retrying at every gateway start. "
+        f"`{_install_command(feature.plugin, home)}` installs it now and shows the full error.",
+        home, feature, True))
 
 
 def _said(home: Path, plugin: str) -> Path:
@@ -361,17 +434,19 @@ def _say_post_split(home: Path, feature: LeftCoreFeature, *, say: Callable[[str]
 
 
 def _noticed(message: str, home: Path, feature: LeftCoreFeature, process_env: bool) -> str:
-    """*message* with *feature*'s :attr:`~LeftCoreFeature.notice` for *home* appended."""
-    extra = feature.notice(home, process_env=process_env)
+    """*message* with :func:`feature_notice` for *home* appended."""
+    extra = feature_notice(feature, home, process_env=process_env)
     return f"{message} {extra}" if extra else message
 
 
 def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[str], dict]:
-    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*.
+    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*;
+    its rows read ``origin`` ``migration`` unless the caller named itself first (``default_plugins``).
     A plugin *home*'s ``plugins.disabled`` names when the enable runs (also an entry the operator wrote while
     the download ran) is placed but left off (``kept_disabled``): only the user's own enable lifts it."""
     def _install(name: str, discard: Optional[Path] = None,
                  on_step: Optional[Callable[[object], None]] = None) -> dict:
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)
@@ -379,9 +454,10 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
             if discard is not None:  # the caller's own leftover tree, removed under this same binding
                 from hermes_cli.plugins_cmd_remove import _remove_plugin_core
                 _remove_plugin_core(discard)
-            return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
-                                            assume_deps_consent=_unattended_consent() if consent is None
-                                            else consent, on_step=on_step)
+            with install_origin("migration"):
+                return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
+                                                assume_deps_consent=_unattended_consent() if consent is None
+                                                else consent, on_step=on_step)
         finally:
             reset_hermes_home_override(token)
     return _install
@@ -412,11 +488,24 @@ def _record_installed(home: Path, feature: LeftCoreFeature) -> None:
         logger.debug("left-core install marker not written for %s: %s", home, exc)
 
 
+def _lazy_installs_off_line(home: Path, feature: LeftCoreFeature, *, process_env: bool = False) -> str:
+    subject = (f"{feature.label} is set up in this profile, but its" if _ships_by_default(feature)
+               else f"{feature.label} moved out of core and its")
+    return _noticed(
+        f"  ⚠ {subject} '{feature.plugin}' plugin is not installed, so it is off. "
+        f"security.allow_lazy_installs is off, so Hermes did not fetch it: run "
+        f"`{_install_command(feature.plugin, home)}`.", home, feature, process_env)
+
+
 def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str], dict],
-                 say: Callable[[str], None], process_env: bool = False, wait: float = 900.0) -> bool:
+                 say: Callable[[str], None], process_env: bool = False, wait: float = 900.0,
+                 gated: bool = False) -> Optional[bool]:
     """Install *feature*'s plugin into *home* under the installer lock (:func:`default_plugins.installer_lock`).
     True when the plugin is in *home* afterwards, also when another installer placed it while this one waited
-    (recorded, nothing reported: that installer reports its own outcome)."""
+    (recorded, nothing reported: that installer reports its own outcome). A *gated* install (an unattended one,
+    which ``security.allow_lazy_installs`` permits) reads that permission again under the lock: it may have
+    been turned off while this one waited, and the policy at install time is the one that counts. ``None``:
+    refused for that reason, which says nothing about another home."""
     from hermes_cli.default_plugins import installer_lock
     try:
         with installer_lock(wait):
@@ -434,6 +523,9 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
                 logger.info("%s: the '%s' plugin was installed for %s by the default installer and since removed; "
                             "not reinstalling it", feature.label, feature.plugin, home)
                 return False
+            if gated and not _home_allows_lazy_installs(home):
+                say(_lazy_installs_off_line(home, feature, process_env=process_env))
+                return None
             return _install_locked(home, feature, install=install, say=say, process_env=process_env)
     except TimeoutError:  # never stamped a failure: nothing was tried
         from hermes_cli.default_plugins import installing_in_background
@@ -473,10 +565,15 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
                          f"({feature.unchanged}), but {kept_off_sentence(feature.plugin, home)}",
                          home, feature, process_env))
             return True
-        say(_noticed(f"  ✓ Installed the '{feature.plugin}' plugin from the catalog for {feature.label}, which this "
+        if feature.platform and _host_isolated(home):  # installed, but not serving: no success line
+            say(_noticed(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which is now "
+                         f"installed ({feature.unchanged}) but off.", home, feature, process_env))
+            return True
+        done = _noticed(f"  ✓ Installed the '{feature.plugin}' plugin from the catalog for {feature.label}, which this "
                      f"profile is set up for ({feature.unchanged})." if default else
                      f"  ✓ {feature.label} moved out of core — installed the '{feature.plugin}' plugin from the "
-                     f"catalog ({feature.unchanged}).", home, feature, process_env))
+                     f"catalog ({feature.unchanged}).", home, feature, process_env)
+        say(RoutineNotice(done) if feature.platform else done)  # another row's line can name a step to take
         return True
     if not result.get("raced"):  # an enable that only lost to other selection writers waits out no backoff
         _note_failure(home, feature.plugin)
@@ -484,8 +581,8 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
     subject = (f"{feature.label} is set up in this profile, but its" if default
                else f"{feature.label} moved out of core and its")
     say(_noticed(f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
-                 f"Hermes retries at the next gateway start; `{_install_command(feature.plugin, home)}` installs "
-                 "it now." if feature.platform else
+                 f"Hermes retries automatically, waiting longer after each failure; "
+                 f"`{_install_command(feature.plugin, home)}` installs it now." if feature.platform else
                  f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
                  f"Run `{_install_command(feature.plugin, home)}`.", home, feature, process_env))
     return False
@@ -519,6 +616,10 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
     for home in dependency_homes():
         try:
             features = _pending(home, say=labelled(home), process_env=launched(home))
+            if features and not _interactive() and not _home_allows_lazy_installs(home):
+                for feature in features:
+                    labelled(home)(_lazy_installs_off_line(home, feature, process_env=launched(home)))
+                continue
             consent = bool(features) and _home_consent(home)
         except Exception as exc:
             logger.debug("left-core migration skipped for %s: %s", home, exc)
@@ -535,12 +636,13 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
                     f"questions apply to all of them.")
             with shared_dependency_answers():
                 for index, home in enumerate(homes):
-                    if _install_one(home, feature, install=_install_into(home), say=labelled(home),
-                                    process_env=launched(home)):
+                    placed = _install_one(home, feature, install=_install_into(home), say=labelled(home),
+                                          process_env=launched(home), gated=not _interactive())
+                    if placed:
                         installed.append(feature.plugin)
                         continue
-                    if _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature):
-                        continue  # placed by the default installer and removed since: skipped, not failed
+                    if placed is None or _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature):
+                        continue  # refused by this home's policy, or removed since the default installer placed it
                     rest = homes[index + 1:]
                     if rest:
                         say(f"  ⚠ The '{feature.plugin}' plugin was not installed for "
@@ -637,7 +739,7 @@ def recover_at_startup(*, say: Optional[Callable[[str], None]] = None, gateway_s
         return []
     _attempted.add(key)
     # A gateway start is the user starting (or restarting) the gateway to serve the platform: it retries
-    # inside the failure backoff, which only spares the frequent agent starts the network round trip.
+    # inside the failure backoff after one failure, then waits it out and says why (_gateway_retries).
     installed: list[str] = []
     tried: set[str] = set()
     for _ in range(3):
@@ -656,22 +758,19 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
     outcomes go to *deliver* (and the log)."""
 
     def report(message: str) -> None:
-        message = message.strip()
-        logger.warning(message)
-        deliver(message)
+        text = message.strip()
+        logger.warning(text)
+        deliver(RoutineNotice(text) if isinstance(message, RoutineNotice) else text)
 
     try:
-        features = _pending(home, say=report, process_env=True, backoff=not gateway_start, seen=tried)
+        features = _pending(home, say=report, process_env=True, backoff=True, seen=tried,
+                            gateway_start=gateway_start)
         if not features:
             return []
         from pm.install import lazy_installs_allowed
         if not lazy_installs_allowed():
             for feature in features:
-                subject = (f"{feature.label} is set up in this profile, but its" if _ships_by_default(feature)
-                           else f"{feature.label} moved out of core and its")
-                report(_noticed(f"⚠ {subject} '{feature.plugin}' plugin is not installed, so it is off. "
-                                f"security.allow_lazy_installs is off, so Hermes did not fetch it: run "
-                                f"`{_install_command(feature.plugin, home)}`.", home, feature, True))
+                report(_lazy_installs_off_line(home, feature, process_env=True))
             return []
         installed = []
         # Agent init cannot answer a dependency prompt: under the CLI the chat input owns the terminal,
@@ -679,7 +778,7 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
         # already accepted its dependencies (as memory_provider_migration.recover_at_startup does).
         for feature in features:
             if _install_one(home, feature, install=_install_into(home, consent=True), say=report, process_env=True,
-                            wait=startup_lock_wait(gateway_start=gateway_start)):
+                            wait=startup_lock_wait(gateway_start=gateway_start), gated=True):
                 installed.append(feature.plugin)
                 # A plugin the install kept off (plugins.disabled) is served by no restart: its notice said so.
                 if not gateway_start and feature.platform and not _plugin_lists(home, feature.plugin)[1] \
@@ -736,7 +835,7 @@ def _recover_platform_plugin(home: Path, feature: LeftCoreFeature, *, say: Calla
             f"'{feature.plugin}' plugin: run `{_install_command(feature.plugin, home)}`.")
         return
     _install_one(home, feature, install=_install_into(home, consent=True), say=say, process_env=True,
-                 wait=startup_lock_wait(gateway_start=False))
+                 wait=startup_lock_wait(gateway_start=False), gated=True)
 
 
 def recover_for_command(name: Optional[str]) -> None:

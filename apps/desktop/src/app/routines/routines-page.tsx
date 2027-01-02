@@ -8,11 +8,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isCronAuthError } from '@/store/cron'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
 
+import { MissingRoutinesNotice } from './missing-routines'
+import { RoutineAskField } from './routine-ask'
 import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
@@ -22,7 +26,9 @@ import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
+  $routineSheet,
   closeRoutineSheet,
+  normalizeRoutineConnectionId,
   openRoutineSheet,
   refOf,
   routineKey,
@@ -31,6 +37,7 @@ import {
 } from './routines-store'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
+import { useRoutinesLoadRetry } from './use-routines-load-retry'
 
 interface RoutinesPageProps {
   onClose: () => void
@@ -57,9 +64,17 @@ function useListOnNextVisit() {
     clearTimeout(pendingListReset)
 
     return () => {
+      // A link can set the next visit's sheet or selection before that visit mounts.
+      const selection = $routineSelection.get()
+      const sheet = $routineSheet.get()
       pendingListReset = setTimeout(() => {
-        selectRoutine(null)
-        closeRoutineSheet()
+        if ($routineSelection.get() === selection) {
+          selectRoutine(null)
+        }
+
+        if ($routineSheet.get() === sheet) {
+          closeRoutineSheet()
+        }
       })
     }
   }, [])
@@ -118,6 +133,9 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
+  const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
+  const { retry: retryLoad, retrying: retryingHere } = useRoutinesLoadRetry(scopeKey, source.refresh)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -138,19 +156,36 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     )
   }
 
-  if (!source.loading && source.jobs.length === 0) {
-    return (
-      <div className="routines-detail">
-        <PageHeader title={t.cron.title} />
-        <EmptyState action={newRoutine} description={copy.emptyDescription} title={t.cron.emptyTitleNew} />
-      </div>
-    )
-  }
+  const empty = source.jobs.length === 0
+  const failed = empty && (Boolean(source.error) || retryingHere !== null)
+  const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+  const none = empty && !failed && !source.loading
 
+  // One frame for every state of the list, so the field keeps its place (and its cursor) while the list loads.
   return (
     <div className="routines-detail">
-      <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
-      <RoutineGroups actions={actions} shown={null} source={source} />
+      <PageHeader
+        actions={empty && !source.loading ? undefined : newRoutine}
+        description={empty && !source.loading ? undefined : copy.emptyDescription}
+        title={t.cron.title}
+      />
+      <RoutineAskField showExamples={none} />
+      <MissingRoutinesNotice onRetryOwn={retryLoad} source={source} />
+      {failed ? (
+        <EmptyState
+          action={
+            <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
+              {authFailed ? t.prompts.reconnect : t.common.retry}
+            </Button>
+          }
+          description={authFailed ? t.boot.failure.remoteDescription : undefined}
+          title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+        />
+      ) : none ? (
+        <EmptyState action={newRoutine} description={copy.emptyDescription} title={t.cron.emptyTitleNew} />
+      ) : (
+        <RoutineGroups actions={actions} shown={null} source={source} />
+      )}
     </div>
   )
 }

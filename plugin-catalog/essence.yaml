@@ -1,0 +1,28 @@
+name: essence
+title: Essence for Hermes
+repo: https://github.com/thesiclab/essence
+sha: 64b3521957903707e93ab570681f6832b0dbf970
+subdir: adapters/hermes
+version: "0.1.0"
+description: "Other memory plugins give your agent a filing cabinet.\nYour agent writes its own Identity. Essence is built like an artist's studio: a portrait of who it is with you, a landscape for each area of your work, brushes for what it can do, strokes for how it does it, and a sketchbook of what it did and what it promised. Close the chat, open a new one, and it comes back as itself, not a stranger reading old notes. After each finished turn it picks out at most one fact you stated, through the model you already use. Your first plain preference is saved at once; anything else waits until you type /essence approve. Disclosure — Essence keeps its files in your profile's Hermes home, but memory excerpts are sent to your chat model as context. With learning on (the default), each message you type is also sent in one extra call to the model you are chatting with, which adds usage on that account. A plain preference can be saved straight away; other learned facts wait for you to type /essence approve. The agent can add notes and rewrite its own Identity section without asking, and later chats load that Identity. Set memory.essence.learning to false to turn automatic learning off."
+maintainer: The SiC Lab
+category: memory
+tier: community
+platforms: [linux]
+requires_hermes: ">=1.0.5,<=1.0.8"
+docs_url: https://github.com/thesiclab/essence/blob/64b3521957903707e93ab570681f6832b0dbf970/adapters/hermes/README.md
+image: https://raw.githubusercontent.com/thesiclab/essence/64b3521957903707e93ab570681f6832b0dbf970/catalog/assets/essence-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/thesiclab/essence/64b3521957903707e93ab570681f6832b0dbf970/catalog/assets/essence-identity.png
+  - https://raw.githubusercontent.com/thesiclab/essence/64b3521957903707e93ab570681f6832b0dbf970/catalog/assets/essence-landscape.png
+  - https://raw.githubusercontent.com/thesiclab/essence/64b3521957903707e93ab570681f6832b0dbf970/catalog/assets/essence-sketchbook.png
+  - https://raw.githubusercontent.com/thesiclab/essence/64b3521957903707e93ab570681f6832b0dbf970/catalog/assets/essence-recall.png
+readme: true
+known_issues:
+  - Hermes allows one external memory provider per agent. Built-in memory stays on.
+  - In isolated plugin-host mode, recall and notes work, but automatic learning is off.
+capabilities:
+  provides_tools: [essence_read, essence_learned, essence_note, essence_identity]
+  provides_hooks: [post_compaction, pre_llm_call, post_llm_call, on_session_end]
+  provides_middleware: []
+  requires_env: []

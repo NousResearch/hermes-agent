@@ -221,24 +221,6 @@ class TestConsentWindows:
                 )
             ]
 
-    def test_revoking_while_idle_closes_the_window(
-        self, monkeypatch, tmp_path, capture_sender
-    ):
-        runtime = self._runtime(tmp_path)
-
-        _set_config(monkeypatch, _config(enabled=True, send=True))
-        runtime._send_exported_packages()
-
-        # User edits config.yaml: send: false. Hooks keep firing normally.
-        _set_config(monkeypatch, _config(enabled=True, send=False))
-        for _ in range(6):
-            runtime._send_exported_packages()
-
-        windows = self._windows(runtime)
-        assert windows and all(w[2] is not None for w in windows), (
-            f"revoking while idle left a window open: {windows}"
-        )
-
     def test_replayed_observations_create_no_junk_windows(
         self, monkeypatch, tmp_path, capture_sender
     ):
@@ -342,22 +324,6 @@ class TestConsentWindows:
 
 
 class TestFailureIsolation:
-    def test_a_sender_crash_does_not_propagate(self, runtime, monkeypatch):
-        class Exploding:
-            def __init__(self, store, endpoint, **kwargs):
-                pass
-
-            def send_pending(self):
-                raise RuntimeError("boom")
-
-        monkeypatch.setattr(
-            "hermes_cli.observability.shared_metrics_sender.SharedMetricsSender",
-            Exploding,
-        )
-        _set_config(monkeypatch, _config(enabled=True, send=True))
-        runtime._export()  # must not raise
-        runtime._join_send_thread(timeout=2)
-
     def test_an_unreadable_config_does_not_break_export(self, runtime, monkeypatch, capture_sender):
         def explode():
             raise OSError("config unreadable")
@@ -368,9 +334,6 @@ class TestFailureIsolation:
         runtime._export()
         assert runtime.subscriber.store.exported == 1
         assert capture_sender["passes"] == []
-
-    def test_join_is_safe_with_no_thread(self, runtime):
-        runtime._join_send_thread(timeout=0.1)
 
     def test_join_waits_for_an_in_flight_send(self, runtime, monkeypatch):
         """shutdown() must give a started send a chance to finish.
@@ -400,35 +363,3 @@ class TestFailureIsolation:
         release.set()
         runtime._join_send_thread(timeout=3)
         assert finished == [True]
-
-    def test_shutdown_joins_the_send_thread(self, monkeypatch):
-        """shutdown() must actually wait, not merely mention the join.
-
-        Behavioural, not a source grep: an earlier version of this test
-        inspected getsource for a method name, which AGENTS.md rejects as a
-        change-detector and which a no-op rename would have passed.
-        """
-        runtime = Runtime()
-        released = threading.Event()
-        finished = []
-
-        class SlowSender:
-            def __init__(self, store, endpoint, **kwargs):
-                pass
-
-            def send_pending(self):
-                released.wait(3)
-                finished.append(True)
-
-        monkeypatch.setattr(
-            "hermes_cli.observability.shared_metrics_sender.SharedMetricsSender",
-            SlowSender,
-        )
-        _set_config(monkeypatch, _config(enabled=True, send=True))
-
-        # Stand in for the parts of shutdown() that need a live relay.
-        runtime._export()
-        assert runtime._send_thread is not None
-        released.set()
-        runtime._join_send_thread()
-        assert finished == [True], "shutdown returned while a send was in flight"

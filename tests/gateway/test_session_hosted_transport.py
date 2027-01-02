@@ -453,3 +453,53 @@ def test_preflight_refuses_a_retained_document_corrupted_or_missing_at_the_desti
                 rpc.callbacks.clear()
             for server in servers:
                 asyncio.run_coroutine_threadsafe(server.stop(), loop).result()
+
+
+def test_room_approval_skips_ref_less_owner_transport(tmp_path):
+    """A cross-profile owner transport gets its ref only after create/resume; approval routing must skip it."""
+    from gateway.session_hosted_service import CanonicalHostedRoomService
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC
+    from persistence.core.errors import AuthorityRefusal
+    ref_less = HostedRoomOwnerRPC(home=tmp_path, source_home=tmp_path, room_id='room', member_id='a', profile='other')
+    target = SimpleNamespace(ref=SimpleNamespace(session_id='sid'), approve=lambda **kw: {'status': 'resolved', **kw})
+    service = SimpleNamespace(member_rpcs={'a': ref_less, 'b': target})
+    approve = CanonicalHostedRoomService.approve
+    assert approve(service, session_id='sid', request_id='r', choice='once')['status'] == 'resolved'
+    with pytest.raises(AuthorityRefusal, match='permission_denied'):
+        approve(service, session_id='unknown', request_id='r', choice='once')
+
+
+def test_a_new_member_session_waits_until_what_a_rename_left_is_moved(hosted_owner, tmp_path, monkeypatch):
+    """A member's session made before its store is repaired would replace the one the member has. The refusal is
+    proof that nothing was sent, so the driver puts the turn back in the queue instead of failing it."""
+    from gateway import session_hosted_service
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC, install_hosted_transport
+    from tui_gateway.hosted_room_driver import MemberMovingError
+    authority, loop, _, _ = hosted_owner
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir(mode=0o700)
+    target.mkdir(mode=0o700)
+    authority.profile_id = str(target)
+    servers = [_server(source), _server(target)]
+    install_hosted_transport(servers[0], SimpleNamespace(profile_id=str(source)), loop, attest=lambda *a: {
+        'owner': 'room-owner', 'target_home': authority.profile_id})
+    install_hosted_transport(servers[1], authority, loop, attest=lambda *a: None)
+    for server in servers:
+        assert asyncio.run_coroutine_threadsafe(server.start(), loop).result()
+    works = [False, True]
+    monkeypatch.setattr(session_hosted_service, '_repair_group_seats', lambda authority: works.pop(0))
+    service = object.__new__(session_hosted_service.CanonicalHostedRoomService)
+    service.authority, service.seats_owed = authority, True
+    rpc = HostedRoomOwnerRPC(home=target, source_home=source, room_id='room', member_id='member', profile='default')
+    coords = dict(profile='default', source='bot_room', title='Group: room')
+    try:
+        for ready in (None, service, service):  # not ready yet, a retry that fails, one that works
+            authority.hosted_room_service = ready
+            with pytest.raises(MemberMovingError, match='runtime_draining'):
+                rpc.create(**coords)
+            assert authority.persistence.hosted_rooms.owned_rooms() == frozenset()
+        assert works == [] and not service.seats_owed
+        assert rpc.create(**coords)['session_id']
+    finally:
+        for server in servers:
+            asyncio.run_coroutine_threadsafe(server.stop(), loop).result()

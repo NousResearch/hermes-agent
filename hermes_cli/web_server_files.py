@@ -1,17 +1,21 @@
 """Managed-files policy for the dashboard file browser: root resolution, path containment, entry metadata.
 """
 
+import errno
 import logging
 import mimetypes
 import os
 import re
+import secrets
 import stat
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from fastapi import HTTPException, Request
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
+
+from utils.files import atomic_write_bytes, default_new_file_mode
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +370,24 @@ def _path_is_under(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
+def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
+    """403 when a write would publish through a symlink to a path outside *root*.
+
+    A dangling link does not exist, so the missing-file branch would otherwise
+    judge the link's own name. ``atomic_replace`` then renames onto ``realpath``,
+    which is the missing target.
+    """
+    try:
+        is_link = candidate.is_symlink()
+    except OSError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not is_link:
+        return
+    publish = Path(os.path.realpath(candidate))
+    if not _path_is_under(root, publish):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
+
+
 def _path_text(raw_path: str | None) -> str:
     text = str(raw_path or "").strip()
     if "\x00" in text:
@@ -432,7 +454,8 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
 
 def _resolve_managed_path(
     raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
-    for_agent_read: bool = False,
+    for_agent_read: bool = False, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[ManagedFilesPolicy, Path, str]:
     policy = _managed_files_policy(request, create_root=create_root)
     text = _path_text(raw_path)
@@ -443,7 +466,12 @@ def _resolve_managed_path(
         # Agent-emitted container paths (/workspace/...) resolve to their host
         # bind mount before the root checks, so the locked-root refusal below
         # still governs the translated target (#85238). A readable host path wins.
-        translated = _agent_container_path(text)
+        # The translation runs in the REQUESTED profile's scope: a container
+        # path names the sandbox of the profile that owns the session, not the
+        # gateway's launch profile (whose sandbox holds a different file).
+        translated = _agent_container_path(
+            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+        )
         if translated is not None:
             text = str(translated)
 
@@ -462,6 +490,9 @@ def _resolve_managed_path(
 
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
+
+    if for_write and root is not None:
+        _refuse_symlink_publish_outside(candidate, root)
 
     if for_write and not candidate.exists():
         parent = _canonical_path(candidate.parent)
@@ -496,14 +527,17 @@ def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Pa
     """
     root = _managed_files_policy(request, create_root=False).locked_root
     if root is not None and not _hosted_fs_path_allowed(root, target):
-        raise HTTPException(status_code=403, detail="Path is outside the managed read boundary")
+        raise HTTPException(status_code=403, detail=(
+            "Access to sensitive files is not allowed" if _path_is_under(root, _canonical_path(target))
+            else "Path is outside the managed read boundary"))
     return root
 
 
 def _managed_file_entry(
     policy: ManagedFilesPolicy, target: Path, *, skip_missing: bool = False
 ) -> dict[str, Any] | None:
-    """Describe an entry; listings may skip vanished files, while writes stay strict."""
+    """Describe an entry. ``skip_missing`` (listings) leaves out a vanished file and a link that leaves
+    the locked root, so one such entry does not hide its neighbours; writes stay strict."""
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError):
@@ -538,6 +572,8 @@ def _managed_file_entry(
             pass
 
     if policy.locked_root is not None and not _path_is_under(policy.locked_root, resolved):
+        if skip_missing:
+            return None
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
     if st is None:
@@ -560,3 +596,91 @@ def _managed_file_entry(
         "mtime": st.st_mtime,
         "mime_type": mime_type,
     }
+
+
+# Search access is all a folder on the way needs, as when it is named in a path (O_PATH is Linux's spelling).
+_FOLDER_FLAGS = (getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)) | getattr(os, "O_DIRECTORY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+
+
+def _open_folder_in_place(folder: Path) -> int:
+    """A descriptor for *folder*, opened one component at a time with no link followed."""
+    root, *parts = folder.parts
+    fd = os.open(root, _FOLDER_FLAGS)
+    try:
+        for part in parts:
+            child = os.open(part, _FOLDER_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def save_in_place(target: Path, data: bytes) -> None:
+    """Save *data* as *target*, a path the caller resolved and checked, in the folder it was checked in.
+
+    A sandbox workspace is a folder its container writes too: it can turn the file, or a folder above
+    it, into a link after the route's checks, and a write that looks the path up again lands where
+    that link leads. So the folder is opened once with no link followed, and the staged file is created
+    and renamed relative to that descriptor: the rename replaces a link instead of following it.
+    Mode and owner of an existing file are kept, as ``atomic_write_bytes(preserve_owner=True)`` keeps
+    them. Windows has no descriptor-relative calls and keeps that path-based write.
+    """
+    if os.name == "nt":
+        atomic_write_bytes(target, data, preserve_owner=True)
+        return
+    staged = f".tmp_{secrets.token_hex(8)}.tmp"
+    folder = _open_folder_in_place(target.parent)
+    try:
+        try:
+            kept = os.stat(target.name, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            kept = None
+        if kept is not None and not stat.S_ISREG(kept.st_mode):
+            kept = None  # a link placed since the checks is replaced, and gives the new file nothing
+        mode = stat.S_IMODE(kept.st_mode) if kept else default_new_file_mode()
+
+        def give_back(output) -> None:
+            # Best effort: the text is in place. Mode last, as a write and a change of owner clear set-id bits.
+            if kept is not None:
+                with suppress(OSError):
+                    os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
+                with suppress(OSError):
+                    os.fchmod(output.fileno(), stat.S_IMODE(kept.st_mode))
+
+        output = open(staged, "xb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder))
+        try:
+            with output:
+                output.write(data)
+                output.flush()
+                if mode is not None:
+                    os.fchmod(output.fileno(), mode & ~(stat.S_ISUID | stat.S_ISGID))
+                os.fsync(output.fileno())
+                try:
+                    # The staged file is still ours: in a sticky folder only its owner may rename or remove it.
+                    os.replace(staged, target.name, src_dir_fd=folder, dst_dir_fd=folder)
+                except OSError as exc:
+                    if exc.errno not in (errno.EXDEV, errno.EBUSY):
+                        raise
+                    # A file that is itself a mount point cannot be renamed over: rewrite it, in the same folder.
+                    with open(target.name, "wb", opener=lambda name, flags: os.open(
+                            name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as mounted:
+                        mounted.write(data)
+                        mounted.flush()
+                        give_back(mounted)
+                        with suppress(OSError):
+                            os.fsync(mounted.fileno())
+                    os.unlink(staged, dir_fd=folder)
+                else:
+                    give_back(output)
+                with suppress(OSError):  # synced above, and the save has landed
+                    output.close()
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(staged, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)

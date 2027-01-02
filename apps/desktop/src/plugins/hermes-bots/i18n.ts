@@ -85,7 +85,7 @@ const en: BotsMessages = {
     shareKeys: 'Share keys & accounts with the main profile',
     shareKeysOn: target => `Share keys & accounts with the default profile on ${target}`,
     shareKeysHint:
-      'Logins stay shared with the default profile (not copied), so token refreshes never invalidate each other. If the bot starts from another profile that has its own logins (the bot it clones, or, for a fresh bot, the named profile creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can\'t be copied are read from the default profile instead.',
+      'Logins stay shared with the default profile (not copied), so token refreshes never invalidate each other. If the bot starts from another profile that has its own logins (the bot it clones, or, for a fresh bot, the named profile creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can\'t be copied are read from the default profile instead, unless the copy has its own saved login for that provider.',
     needsModel:
       'No model provider is ready for it yet, so it skipped its introduction. Pick a provider and model under Advanced.',
     configureModel: 'Configure model',
@@ -162,6 +162,7 @@ const en: BotsMessages = {
     statusUnknown: 'Status unknown',
     unavailable: 'Unavailable',
     retryNow: 'Retry now',
+    loadingGatewayBots: 'Loading gateway bots',
     rosterUnavailable: reason =>
       `Roster unavailable: ${reason}. If your gateway predates profiles.list, update Hermes and restart the gateway.`,
     waitingForGateway:
@@ -237,6 +238,7 @@ const en: BotsMessages = {
     openChatFailedTitle: botName => `Could not open ${botName}’s chat`,
     openChatFailedMessage: 'Try again.',
     openReasonParked: name => `${name} isn’t running on this machine right now — try again in a moment.`,
+    openReasonUpdating: machine => `Hermes on ${machine} is being updated. Try again when the update finishes.`,
     openReasonUnreachable: 'Couldn’t reach the machine it runs on — check that it’s on and connected.',
     openReasonTimeout: name => `${name} took too long to answer — try again.`,
     openGateways: 'Open Gateways',
@@ -397,6 +399,8 @@ const en: BotsMessages = {
     imageSwitchKeep: 'Keep current image',
     start: 'Start screen',
     attaching: 'Connecting to the screen\u2026',
+    attachTimedOut: 'The screen did not connect in time. Try again, or reload this window.',
+    viewerLoadFailed: 'The screen viewer could not be loaded. Reload this window and try again.',
     streamLost: 'Screen stream ended',
     reconnect: 'Reconnect',
     takeOver: 'Take over',
@@ -594,6 +598,7 @@ const ja: BotsMessages = {
     statusUnknown: '状態不明',
     unavailable: '利用できません',
     retryNow: '今すぐ再試行',
+    loadingGatewayBots: 'ゲートウェイのボットを読み込み中',
     rosterUnavailable: reason =>
       `名簿を取得できません: ${reason}。ゲートウェイが profiles.list より前の場合は、Hermes を更新してゲートウェイを再起動してください。`,
     waitingForGateway: 'ゲートウェイ接続を待っています…（リモートは数秒かかることがあります。自動で再試行します）'
@@ -668,6 +673,7 @@ const ja: BotsMessages = {
     openChatFailedTitle: botName => `${botName} のチャットを開けませんでした`,
     openChatFailedMessage: 'もう一度お試しください。',
     openReasonParked: name => `${name} は現在このマシンで実行されていません。しばらくしてからもう一度お試しください。`,
+    openReasonUpdating: machine => `${machine} の Hermes を更新しています。更新が終わってからもう一度お試しください。`,
     openReasonUnreachable: '実行中のマシンに接続できませんでした。電源と接続を確認してください。',
     openReasonTimeout: name => `${name} の応答に時間がかかりすぎました。もう一度お試しください。`,
     openGateways: 'ゲートウェイを開く',
@@ -831,6 +837,8 @@ const ja: BotsMessages = {
     imageSwitchKeep: '現在のイメージを使い続ける',
     start: '画面を起動',
     attaching: '画面に接続中…',
+    attachTimedOut: '画面に時間内に接続できませんでした。もう一度試すか、このウィンドウを再読み込みしてください。',
+    viewerLoadFailed: '画面ビューアを読み込めませんでした。このウィンドウを再読み込みして、もう一度お試しください。',
     streamLost: '画面ストリームが終了しました',
     reconnect: '再接続',
     takeOver: '引き継ぐ',
@@ -1022,6 +1030,7 @@ const zh: BotsMessages = {
     statusUnknown: '状态未知',
     unavailable: '不可用',
     retryNow: '立即重试',
+    loadingGatewayBots: '正在加载网关机器人',
     rosterUnavailable: reason => `无法获取名单：${reason}。如果网关早于 profiles.list，请更新 Hermes 并重启网关。`,
     waitingForGateway: '正在等待网关连接…（远程网关可能需要几秒；会自动重试）'
   },
@@ -1092,6 +1101,7 @@ const zh: BotsMessages = {
     openChatFailedTitle: botName => `无法打开 ${botName} 的聊天`,
     openChatFailedMessage: '请重试。',
     openReasonParked: name => `${name} 目前没有在这台机器上运行——请稍后再试。`,
+    openReasonUpdating: machine => `${machine} 上的 Hermes 正在更新。请在更新完成后重试。`,
     openReasonUnreachable: '无法连接到它所在的机器——请确认机器已开机并已连接。',
     openReasonTimeout: name => `${name} 响应超时——请重试。`,
     openGateways: '打开网关',
@@ -1248,6 +1258,8 @@ const zh: BotsMessages = {
     imageSwitchKeep: '保留当前镜像',
     start: '启动屏幕',
     attaching: '正在连接屏幕…',
+    attachTimedOut: '屏幕未能及时连接。请重试，或重新加载此窗口。',
+    viewerLoadFailed: '无法加载屏幕查看器。请重新加载此窗口后重试。',
     streamLost: '屏幕流已结束',
     reconnect: '重新连接',
     takeOver: '接管',
@@ -1439,6 +1451,7 @@ const zhHant: BotsMessages = {
     statusUnknown: '狀態未知',
     unavailable: '不可用',
     retryNow: '立即重試',
+    loadingGatewayBots: '正在載入閘道機器人',
     rosterUnavailable: reason => `無法取得名單：${reason}。如果閘道早於 profiles.list，請更新 Hermes 並重新啟動閘道。`,
     waitingForGateway: '正在等待閘道連線…（遠端閘道可能需要幾秒；會自動重試）'
   },
@@ -1509,6 +1522,7 @@ const zhHant: BotsMessages = {
     openChatFailedTitle: botName => `無法開啟 ${botName} 的聊天`,
     openChatFailedMessage: '請再試一次。',
     openReasonParked: name => `${name} 目前沒有在這台機器上執行——請稍後再試。`,
+    openReasonUpdating: machine => `${machine} 上的 Hermes 正在更新。請在更新完成後再試一次。`,
     openReasonUnreachable: '無法連線到它所在的機器——請確認機器已開機並已連線。',
     openReasonTimeout: name => `${name} 回應逾時——請再試一次。`,
     openGateways: '開啟閘道',
@@ -1665,6 +1679,8 @@ const zhHant: BotsMessages = {
     imageSwitchKeep: '保留目前映像',
     start: '啟動螢幕',
     attaching: '正在連線至螢幕…',
+    attachTimedOut: '螢幕未能及時連線。請重試，或重新載入此視窗。',
+    viewerLoadFailed: '無法載入螢幕檢視器。請重新載入此視窗後重試。',
     streamLost: '螢幕串流已結束',
     reconnect: '重新連線',
     takeOver: '接手',

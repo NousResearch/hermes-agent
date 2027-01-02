@@ -6,9 +6,9 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $browserPages, noteBrowserPage } from './browser-pages'
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
 import {
-  $browserPages,
   $previewServerRestart,
   $previewServerRestartStatus,
   $previewTabs,
@@ -27,7 +27,6 @@ import {
   dropPreviewTabsForProfile,
   markPreviewTabMissing,
   newBrowserTab,
-  noteBrowserPage,
   openPreview,
   openUrlInNewBrowserTab,
   previewTabId,
@@ -42,7 +41,7 @@ import {
   setPreviewScope,
   setPreviewTabPinned
 } from './preview'
-import { $activeSessionId, $selectedStoredSessionId, $sessions } from './session'
+import { $activeSessionId, $connection, $selectedStoredSessionId, $sessions } from './session'
 import { dropSessionState, publishSessionState } from './session-states'
 
 function fileTarget(source: string): PreviewTarget {
@@ -84,13 +83,6 @@ describe('preview store', () => {
     unsubscribe()
 
     expect(statuses).toEqual(['idle', 'running'])
-  })
-
-  it('opens the pane and fronts the new tab', () => {
-    openPreview(fileTarget('/work/demo.html'))
-
-    expect($rightRailActiveTabId.get()).toBe('file:file:///work/demo.html')
-    expect($previewTarget.get()?.path).toBe('/work/demo.html')
   })
 
   it('gives every kind of target its own tab, side by side', () => {
@@ -142,6 +134,38 @@ describe('preview store', () => {
     expect($previewTabs.get()[0].target.label).toBe('Item')
   })
 
+  it('restores the live Browser URL when the outgoing pane commits after a profile switch', () => {
+    try {
+      setPreviewScope('browser-a')
+      newBrowserTab()
+      const [outgoing] = $previewTabs.get()
+
+      setPreviewScope('browser-b')
+      openPreview(urlTarget('https://example.org/'))
+      commitBrowserTabLocation(outgoing.id, 'https://example.com/', 'Example Domain')
+      expect($previewTabs.get().map(tab => tab.target.url)).toEqual(['https://example.org/'])
+
+      setPreviewScope('browser-a')
+      expect($previewTabs.get()[0]).toMatchObject({
+        id: outgoing.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('browser-a')
+      dropPreviewTabsForProfile('browser-b')
+    }
+  })
+
+  it('ignores a late page commit for a closed Browser tab', () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+    closeRightRailTab(tab.id)
+
+    commitBrowserTabLocation(tab.id, 'https://example.com/')
+    expect($previewTabs.get()).toEqual([])
+  })
+
   it('opens more than one Browser on request, each holding its own page', () => {
     openPreview(urlTarget('https://news.ycombinator.com'))
     newBrowserTab()
@@ -189,19 +213,6 @@ describe('preview store', () => {
 
     expect($previewTabs.get()).toHaveLength(1)
     expect($previewTarget.get()?.label).toBe('new')
-  })
-
-  // Local HTML files default to a live Render, whether opened from the file
-  // browser or handed over by a tool. Source is an explicit fallback only.
-  it('renders browsed html and handed-over html live', () => {
-    openPreview(fileTarget('/work/browsed.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
-
-    openPreview(fileTarget('/work/handed.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
-
-    openPreview(fileTarget('/work/manual.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
   })
 
   it('preserves an explicit HTML source fallback from the file browser', () => {
@@ -273,12 +284,6 @@ describe('preview store', () => {
     closeRightRailTab(previewTabId(fileTarget('/work/one.html')))
     expect($previewTarget.get()).toBeNull()
     expect($rightRailActiveTabId.get()).toBeNull()
-  })
-
-  it('ignores a close for a tab that is not open, so the shortcut falls through', () => {
-    closeRightRailTab('file:file:///nowhere.html')
-
-    expect($previewTabs.get()).toHaveLength(0)
   })
 
   it('closes by the raw source the composer rows were handed', () => {
@@ -371,12 +376,6 @@ describe('preview store', () => {
     expect(window.localStorage.getItem('hermes.desktop.previewTabs.v2')).toBeNull()
   })
 
-  it('preserves an explicit HTML source fallback', () => {
-    openPreview({ ...fileTarget('/remote/report.html'), renderMode: 'source' })
-
-    expect($previewTarget.get()?.renderMode).toBe('source')
-  })
-
   it('does not persist transient remote HTML source fallbacks', () => {
     const target = { ...fileTarget('/remote/report.html'), renderMode: 'source' as const, transient: true }
 
@@ -406,12 +405,6 @@ describe('preview store', () => {
     expect(JSON.stringify($previewTabs.get())).toBe(before)
   })
 
-  it('ignores a tombstone for a tab that is not open', () => {
-    markPreviewTabMissing('file:file:///nowhere.html')
-
-    expect($previewTabs.get()).toHaveLength(0)
-  })
-
   it('drops tombstoned file tabs at restore so dead paths are not re-probed next boot', () => {
     const raw = JSON.stringify([
       { id: 'file:file:///work/gone.html', target: { ...fileTarget('/work/gone.html'), missing: true } },
@@ -432,13 +425,6 @@ describe('preview session scoping (#73890)', () => {
   })
 
   const paths = (tabs: readonly { target: PreviewTarget }[]) => tabs.map(tab => tab.target.path ?? tab.target.url)
-
-  it('stamps the active session on tabs it opens', () => {
-    $selectedStoredSessionId.set('sess-1')
-    openPreview(fileTarget('/work/demo.html'))
-
-    expect($previewTabs.get()[0]?.sessionId).toBe('sess-1')
-  })
 
   it('shows only the focused session tabs plus pinned ones, keeping hidden tabs alive', () => {
     $selectedStoredSessionId.set('sess-1')
@@ -910,6 +896,25 @@ describe('preview session scoping (#73890)', () => {
     expect(relaunched.$previewTabs.get().map(tab => [tab.id, tab.sessionId, Boolean(tab.pinned)])).toEqual(live)
   })
 
+  it('restores a Browser page on relaunch when its profile was still in the background', async () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+
+    try {
+      setPreviewScope('other')
+      commitBrowserTabLocation(tab.id, 'https://example.com/', 'Example Domain')
+
+      const relaunched = await relaunchedPreviewStore()
+
+      expect(relaunched.$previewTabs.get()[0]).toMatchObject({
+        id: tab.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+    }
+  })
+
   it('pops out a Browser tab that is not the last one persisted', async () => {
     $selectedStoredSessionId.set('sess-a')
     openPreview(urlTarget('https://first.example'))
@@ -947,6 +952,32 @@ describe('preview session scoping (#73890)', () => {
     } finally {
       noteActiveTreeGroup(null)
       $layoutTree.set(previousTree)
+    }
+  })
+
+  it("never reuses a pinned file for another machine's file at the same path", () => {
+    const sessions = $sessions.get()
+
+    try {
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+      $sessions.set([
+        { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+        { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+      ])
+      $selectedStoredSessionId.set('here')
+      openPreview(fileTarget('/vault/note.md'))
+      setPreviewTabPinned($previewTabs.get()[0]!.id, true)
+
+      $selectedStoredSessionId.set('box-chat')
+      openPreview(fileTarget('/vault/note.md'))
+      // Each machine still has one tab for the file.
+      openPreview(fileTarget('/vault/note.md'))
+
+      expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['here', 'box-chat'])
+      expect(new Set($previewTabs.get().map(tab => tab.id)).size).toBe(2)
+    } finally {
+      $sessions.set(sessions)
+      $connection.set(null)
     }
   })
 

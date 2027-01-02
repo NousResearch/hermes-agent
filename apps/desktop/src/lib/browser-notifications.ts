@@ -349,6 +349,9 @@ export function installBrowserNotifications(base: string, profile: () => null | 
 
 export interface BrowserNotifyPayload {
   body?: string
+  /** Key shared by notifications that say ONE thing (a full disk behind N failing sessions):
+   *  the OS entry it tags is replaced in place instead of stacking one per event. */
+  coalesceKey?: string
   connectionId?: null | string
   focusSessionId?: string
   kind?: string
@@ -356,6 +359,27 @@ export interface BrowserNotifyPayload {
   sessionId?: string
   tag?: string
   title?: string
+}
+
+/** What this tab showed with the constructor and has not closed. */
+const constructed = new Set<Notification>()
+/** Runtime session id → the tags this tab showed for it. A tag is read back, never worked out again: after a
+ *  profile switch the same chat id could name another profile's chat. */
+const shownTags = new Map<string, Set<string>>()
+
+/** Same contract as Electron's `notifySeen`: this chat is on screen, so close what this tab showed for it. */
+export async function closeBrowserNotifications(sessionId: string): Promise<void> {
+  const tags = shownTags.get(sessionId)
+
+  if (!tags || !browserNotificationsAllowed()) {
+    return
+  }
+
+  shownTags.delete(sessionId)
+  const registration = 'serviceWorker' in navigator ? await notificationWorker() : null
+  const shown = [...constructed, ...((await registration?.getNotifications()) ?? [])]
+
+  shown.filter(notification => tags.has(notification.tag)).forEach(notification => notification.close())
 }
 
 /** For a browser that runs no worker: its own notification, whose click this tab handles. */
@@ -366,6 +390,8 @@ function showWithConstructor(
   focusOwner?: BrowserFocusSessionOwner
 ): void {
   const notification = new Notification(title, options)
+  constructed.add(notification)
+  notification.onclose = () => constructed.delete(notification)
 
   notification.onclick = () => {
     // A click on our own notification is the user's request to come back.
@@ -427,8 +453,10 @@ function buildNotificationOptions(
       tab: thisTab()
     },
     // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
-    // replaces, never stacks, while local and relayed sessions never collide.
-    tag: `hermes:${payload.kind ?? ''}:${scopeTag}`
+    // replaces, never stacks, while local and relayed sessions never collide. A
+    // coalesced emitter (a full disk behind N sessions) names its own key, so every
+    // repeat lands on that one entry.
+    tag: payload.coalesceKey ? `hermes:${payload.coalesceKey}` : `hermes:${payload.kind ?? ''}:${scopeTag}`
   }
 
   return { focusOwner, options }
@@ -459,6 +487,11 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
       await registration.showNotification(title, { ...options, data })
     } else {
       showWithConstructor(title, options, focusSessionId, focusOwner)
+    }
+
+    // A coalesced one speaks for several chats, so seeing one of them does not close it.
+    if (payload.sessionId && !payload.coalesceKey && options.tag) {
+      shownTags.set(payload.sessionId, (shownTags.get(payload.sessionId) ?? new Set()).add(options.tag))
     }
 
     return true

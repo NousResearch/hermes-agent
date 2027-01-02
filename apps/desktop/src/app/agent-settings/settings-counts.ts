@@ -1,4 +1,5 @@
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
+import { platformInUse } from '@/lib/platform-status'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { enabledToolsetSummary } from '../capabilities/toolsets/toolsets-data'
@@ -11,6 +12,8 @@ import type { AgentSettingsSection } from './settings-routes'
 export interface AgentCapabilityCounts {
   nav: Partial<Record<AgentSettingsSection, number>>
   tools?: { toolsets: number; tools: number }
+  /** The Overview's Actions row: the Actions page's On rows out of every row it lists (one per toolset). */
+  actions?: { on: number; total: number }
   skills?: number
   /** Not a settings page (Connectors are set up on Capabilities): the Overview's row counts them. */
   connectors?: number
@@ -41,11 +44,16 @@ export function agentCapabilityCounts({
       tools: toolSummary?.toolsets,
       skills: skillsOn,
       plugins,
-      messaging: messaging?.platforms.filter(platform => platform.configured).length,
+      messaging: messaging?.platforms.filter(platformInUse).length,
       // Every routine the agent owns, paused included: the Routines list and the sidebar chip count the same.
       schedules: jobs?.length
     },
     tools: toolSummary,
+    // The page files an enabled action that still needs setup under Off, so it is not counted as on.
+    actions: tools && {
+      on: tools.filter(toolset => toolset.enabled && toolset.configured).length,
+      total: tools.length
+    },
     skills: skillsOn,
     connectors
   }

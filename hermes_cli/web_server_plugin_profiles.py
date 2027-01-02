@@ -257,6 +257,14 @@ async def run_hosted_request(home: Path, name: str, call: Callable[[float], dict
         return JSONResponse({"detail": f"plugin {name!r} did not answer within {timeout:g}s"}, status_code=504)
 
 
+def without_gateway_credentials(request) -> tuple[str, list[tuple[str, str]]]:
+    """*request*'s query string and headers as a plugin host may see them: the gateway's own
+    credentials and profile selector stay in this process (admission crosses as ``authenticated``)."""
+    query = urlencode([(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
+                       if k not in _GATEWAY_QUERY_KEYS])
+    return query, [(k, v) for k, v in request.headers.items() if k.lower() not in _GATEWAY_CREDENTIAL_HEADERS]
+
+
 async def forward_secondary_plugin_request(request, name: str) -> Optional[Response]:
     """Serve ``/api/plugins/<name>/`` for a secondary profile through its own plugin host, or None
     when the in-process router answers (the launch profile, or a bundled plugin). Consent has been
@@ -268,18 +276,20 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     rest = get_route_path(request.scope).split("/", 4)
     path = "/" + (rest[4] if len(rest) > 4 else "")
-    query = urlencode([(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
-                       if k not in _GATEWAY_QUERY_KEYS])
-    headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _GATEWAY_CREDENTIAL_HEADERS]
+    query, headers = without_gateway_credentials(request)
     body = await request.body()
     from hermes_cli.plugin_host_http_auth import admitted_for_sensitive_route
     authenticated = admitted_for_sensitive_route(request)
 
     def call(timeout: float) -> dict[str, Any]:
         from hermes_cli.plugin_isolation import requested_plugin_host
+        from hermes_cli.plugins_revision import source_digest
         host = requested_plugin_host()  # the active (secondary) profile's own host
+        # This profile's own copy has no mount in this process to record a revision at, so its code
+        # as it is now is sent: the host re-imports the API on the request after an update.
         return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
-                                 query, headers, body, timeout=timeout, authenticated=authenticated)
+                                 query, headers, body, timeout=timeout, authenticated=authenticated,
+                                 revision=source_digest(plugin["_dir"]))
 
     try:
         return await run_hosted_request(home, name, call)

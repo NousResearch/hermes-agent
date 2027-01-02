@@ -1,0 +1,18 @@
+name: halfdesk
+title: Halfdesk
+repo: https://github.com/ArtKeyAi/halfdesk-mcp
+sha: 2a8c007c61504cebb67cbfd74118c30c0c337ccb
+description: "Control your Halfdesk AI Suites from Hermes: list suites, read and write records, start, stop and undo runs, run actions, and change suites and their dashboards, in the Halfdesk desktop app on the same computer. Halfdesk is a free, open-source (Apache-2.0) app that turns AI workflows into apps with pages, records, buttons and approvals. Spending money, deleting, and changes to a suite's gates, keys, domains or MCP servers always wait for a click in the Halfdesk app. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — the server runs locally as `npx -y halfdesk-mcp@0.1.0` (Apache-2.0, one file, Node.js built-ins only, no dependencies), fetched from npm on first run, so the npm package is not covered by the pinned sha. It needs the Halfdesk app installed with Settings → Other agents → \"Let other agents control Halfdesk\" turned on (it is off by default). It makes no network calls. It reads one file outside its own data, agent-access.json in Halfdesk's data folder (%APPDATA%\\Halfdesk, ~/Library/Application Support/Halfdesk or ~/.config/Halfdesk), which Halfdesk writes only while that setting is on: the local pipe's name, a token that changes each time Halfdesk starts, and the command that starts Halfdesk. It sends that token to Halfdesk over a local named pipe or Unix socket (never a network port) and then passes MCP messages both ways unchanged. If Halfdesk is closed, it starts the app with that command, hidden in the tray, and the app keeps running after the server exits. It writes nothing to disk. No API keys pass through it: Halfdesk keeps them in the system keychain and uses them inside the app. Before an agent approves an everyday step (a send or publish gate, a permission prompt, keeping a suite change, undoing a run), Halfdesk asks the person through MCP elicitation, which unattended Hermes sessions decline, so nothing is approved there. The package marks the server untrusted, so Hermes asks before every call to it, reads included, and refuses its tools where nobody can answer (cron and other unattended runs). No telemetry, no self-updater, no compiled binaries."
+maintainer: ArtKeyAi
+tier: community
+category: automation
+requires_hermes: ">=0.21.6"
+docs_url: https://halfdesk.io/docs/mcp
+version: "0.1.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

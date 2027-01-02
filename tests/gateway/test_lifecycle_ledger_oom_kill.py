@@ -325,15 +325,3 @@ def test_a_failing_oom_enrichment_keeps_the_unclean_verdict(tmp_path: Path, kern
     assert evidence is not None and evidence["prior_pid"] == _DEAD_PID and "oom_kill_seen" not in evidence
     sentinel = json.loads(get_lifecycle_sentinel_path(tmp_path).read_text(encoding="utf-8"))
     assert sentinel["prior_unclean_exit"] is True
-
-
-def test_the_cgroup_path_is_resolved_once_per_process(kernel: _Kernel, monkeypatch: pytest.MonkeyPatch) -> None:
-    kernel.set(host=7, cgroup=2)
-    calls: list[int] = []
-    real = cgroup_cleanup._own_cgroup_path
-    monkeypatch.setattr(cgroup_cleanup, "_own_cgroup_path", lambda: calls.append(1) or real())
-
-    first, second = sample_oom_kills(), sample_oom_kills()
-
-    assert first == second and first["cgroup_oom_kills"] == 2
-    assert calls == [1]

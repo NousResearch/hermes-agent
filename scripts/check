@@ -3,15 +3,23 @@
 the workflow's guards, ruff and the code-health ratchet, plus the case-collision, lazy-deps,
 profile-archive and blob-size guards that CI runs in workflows of their own.
 
-    python scripts/check                # everything, against the merge-base with origin/main
-    python scripts/check --only health  # just the code-health ratchet
+    python scripts/check                # what the diff vs the merge-base with origin/main can affect
+    python scripts/check --full         # every check on the whole tree
+    python scripts/check --only health  # just the code-health ratchet (--only runs whole unless --changed)
     python scripts/check --staged       # judge the index (the pre-commit hook runs this)
     python scripts/check --commit REV   # judge one commit (the pre-push hook runs this)
     python scripts/check --install-hook [pre-commit|pre-push]   # run it automatically
     python scripts/check --uninstall-hook
 
-CI runs the same command (``.github/workflows/lint.yml``), so a green local run means a green
-lint lane. Hooks are skippable (``--no-verify``); CI is not. The code-health part honours the
+By default a guard judges only the changed files (untracked ones included) when its verdict on a
+file depends on that file alone, runs on the whole tree when its own code, baseline or a shared input
+changed, and is skipped when nothing it judges changed (scripts/code_health/scope.py); ty checks only
+the changed files (importers are judged by CI's full ty) against a base report cached per base
+commit, and the ratchet
+reuses its base measurements the same way (scripts/code_health/basecache.py).
+
+CI runs the same checks (``.github/workflows/lint.yml``) with ty over the whole tree, so a
+green local run can still meet a CI ty error in an untouched importer. Hooks are skippable (``--no-verify``); CI is not. The code-health part honours the
 ``ENFORCEMENT`` switch in ``scripts/code_health/config.py`` (blocking / advisory / off).
 """
 
@@ -38,8 +46,8 @@ if sys.version_info < (3, 11):
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from scripts.code_health import gitio  # noqa: E402
-from scripts.code_health.guard_runner import IN_PROCESS_GUARDS, run_guards  # noqa: E402
+from scripts.code_health import gitio, scope  # noqa: E402
+from scripts.code_health.guard_runner import IN_PROCESS_GUARDS, SCOPED_PY_GUARD_SCRIPTS, run_guards  # noqa: E402
 from scripts.code_health.ruff_runner import resolve_ruff  # noqa: E402
 
 _HOOK_MARK = "# hermes-agent scripts/check hook"
@@ -114,6 +122,7 @@ _GUARDS = {
     "install-root": ["scripts/install_root_lint.py"],
     "config-writers": ["scripts/check_config_yaml_writers.py"],
     "config-readers": ["scripts/check_config_yaml_readers.py"],
+    "dotenv-readers": ["scripts/check_dotenv_readers.py"],
     "profile-create-entry": ["scripts/check_profile_create_entry.py"],
     "tool-discovery": ["scripts/check_tool_discovery.py"],
     "packaged-imports": ["scripts/check_packaged_imports.py"],
@@ -135,6 +144,9 @@ _DIFF_GUARDS = {
     "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
 }
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
+# Run whole even in the changed scope: they judge a diff themselves (ty narrows its own head scan
+# with --changed), or reading the whole tree costs less than deciding what to skip.
+_WHOLE_IN_CHANGED_SCOPE = frozenset({"blob-size", "ty", "health", "case-collisions", "profile-archives"})
 
 
 @dataclass
@@ -214,6 +226,10 @@ def _run_jobs(jobs: dict[str, _Job], root: Path = REPO) -> dict[str, tuple[int, 
     external = {name: job for name, job in jobs.items() if job.in_process is None}
     ext_results: dict[str, tuple[int, str]] = {}
 
+    # Release ty's full-project type graph before the guard workers allocate their indexes.
+    if "ty" in external:
+        ext_results["ty"] = _run(external.pop("ty"))
+
     def _run_external() -> None:
         if not external:
             return
@@ -227,9 +243,86 @@ def _run_jobs(jobs: dict[str, _Job], root: Path = REPO) -> dict[str, tuple[int, 
     return {name: combined[name] for name in jobs}
 
 
-def _run_all(args: argparse.Namespace) -> dict[str, tuple[int, str]]:
+def _changed_paths(base: str, head: str | None, root: Path, env: dict[str, str] | None) -> list[str]:
+    """Every path that differs between ``base`` and ``head`` (the working tree when None, untracked
+    files included), both sides of a rename."""
+    def git_z(*args: str) -> list[str]:
+        proc = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=300, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} failed: {os.fsdecode(proc.stderr).strip()}")
+        return [os.fsdecode(raw) for raw in proc.stdout.split(b"\0") if raw]
+
+    paths = set(git_z("diff", "--name-only", "--no-renames", "-z", base, *([head] if head else [])))
+    if head is None:
+        paths.update(git_z("ls-files", "-z", "--others", "--exclude-standard"))
+    return sorted(p.replace("\\", "/") for p in paths)
+
+
+def _scoped_jobs(names: list[str], base: str | None, head: str | None, root: Path = REPO,
+                 env: dict[str, str] | None = None) -> tuple[dict[str, _Job], list[str]]:
+    """``_jobs`` narrowed to what the diff against the merge-base can affect: ``(jobs, skipped)``.
+
+    A guard whose verdict on a file depends only on that file judges the changed files; one whose
+    own code, baseline or shared input changed runs whole; a guard nothing in the diff can reach is
+    skipped. Rules: scripts/code_health/scope.py.
+    """
+    tip = gitio.commit_or_none(REPO, head) if head else None
+    scope_base = gitio.resolve_rev(REPO, base) if base else gitio.default_base(REPO, tip or "HEAD")
+    changed = _changed_paths(scope_base, head, root, env)
+    existing = [p for p in changed if (root / p).is_file()]
+    py = [p for p in existing if p.endswith(".py")]
+    triggers = scope.full_guard_triggers(changed, py, existing, root)
+    whole = {*scope.select_fast_guards(changed, full_shebangs=triggers["shebangs"],
+                                       extra_full=[n for n, hit in triggers.items() if hit]),
+             *_WHOLE_IN_CHANGED_SCOPE}
+    if "ruff" in names and scope.ruff_needs_full(changed):
+        whole.add("ruff")
+    jobs = _jobs([n for n in names if n in whole], base, head, root, env)
+    if "ty" in jobs:
+        jobs["ty"].argv.append("--changed")
+    files_for = {
+        "footguns": scope.footgun_py_files(existing),
+        "detached-spawns": scope.detached_spawn_py_files(py),
+        "dotenv-readers": scope.dotenv_py_files(py),
+        "shebangs": existing,
+        "ruff": [p for p in existing if p.endswith(scope.RUFF_SUFFIXES)],
+        **dict.fromkeys(SCOPED_PY_GUARD_SCRIPTS, py),
+    }
+    for name in names:
+        if name in jobs:
+            continue
+        files = files_for.get(name)
+        if name in ("no-tmp", "line-endings") and changed:
+            # The diff's paths, not their own `git diff BASE HEAD`: the judged tree may be a working
+            # tree, an index or a snapshot. A guard or .gitattributes edit still fails open to whole.
+            too_many = len(changed) > scope.PATH_ARG_LIMIT
+            argv = [sys.executable, *_GUARDS[name], *([] if too_many else ["--base", scope_base, "--", *changed])]
+        elif name == "shims" and changed:  # generated files and strays are judged on every diff
+            argv = [sys.executable, "scripts/code_health/guard_runner.py", "--root", str(root), "--only", name,
+                    "--", *py]
+        elif not files:
+            continue
+        elif name == "ruff":
+            argv = [*resolve_ruff(root), "check", "--config", str(root / "ruff.toml"), "--force-exclude", "--", *files]
+        elif name in SCOPED_PY_GUARD_SCRIPTS:
+            argv = [sys.executable, "scripts/code_health/guard_runner.py", "--root", str(root), "--only", name,
+                    "--", *files]
+        elif name == "shebangs":
+            argv = [sys.executable, *_GUARDS[name], "--root", str(root), "--", *files]
+        elif name == "dotenv-readers":  # reads its argv raw: no "--"
+            argv = [sys.executable, _GUARDS[name][0], *files]
+        else:  # footguns and detached-spawns take the files after "--"
+            argv = [sys.executable, _GUARDS[name][0], "--", *files]
+        jobs[name] = _Job(argv, root, env)
+    return {n: jobs[n] for n in names if n in jobs}, [n for n in names if n not in jobs]
+
+
+def _run_all(args: argparse.Namespace) -> tuple[dict[str, tuple[int, str]], list[str]]:
+    plan = _scoped_jobs if args.scope == "changed" else (lambda *a: (_jobs(*a), []))
     if not (args.staged or args.commit):
-        return _run_jobs(_jobs(args.only, args.base, None))
+        jobs, skipped = plan(args.only, args.base, None)
+        return _run_jobs(jobs), skipped
     # Hooks judge the bytes being committed or pushed, never the working tree. Without --base the
     # ratchet derives the base from the head (a commit's own merge-base) and the switch from main.
     if args.staged:
@@ -238,7 +331,8 @@ def _run_all(args: argparse.Namespace) -> dict[str, tuple[int, str]]:
         head = gitio.resolve_rev(REPO, args.commit)
         tree = gitio.resolve_tree(REPO, head)
     with _tree_snapshot(tree) as (root, env):
-        return _run_jobs(_jobs(args.only, args.base, head, root, env))
+        jobs, skipped = plan(args.only, args.base, head, root, env)
+        return _run_jobs(jobs), skipped
 
 
 def _hooks_dir() -> Path:
@@ -298,7 +392,7 @@ def _print_results(results: dict[str, tuple[int, str]]) -> None:
             if code != 0 and "::error" not in output:
                 first_line = next((line.strip() for line in output.splitlines() if line.strip()), f"{name} failed")
                 print(f"::error title=scripts/check ({name})::{first_line}")
-        elif code != 0 or name == "health":
+        elif code != 0 or name in ("health", "ty"):  # ty: always show its local scope note
             print(f"\n=== {name} ({label}) ===\n{output.rstrip()}")
 
 
@@ -307,6 +401,11 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", help=f"comma list of: {', '.join(_CHECKS)}")
     parser.add_argument("--base", help="base revision for the code-health ratchet and blob-size")
+    scope_flags = parser.add_mutually_exclusive_group()
+    scope_flags.add_argument("--changed", dest="scope", action="store_const", const="changed",
+                             help="judge only what the diff vs the base can affect (default without --only)")
+    scope_flags.add_argument("--full", dest="scope", action="store_const", const="full",
+                             help="run every selected check on the whole tree (default with --only)")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--staged", action="store_true",
                         help="check the index (what `git commit` records), not the working tree")
@@ -315,13 +414,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="run on every commit (default) or every push")
     parser.add_argument("--uninstall-hook", action="store_true", help="remove our git hooks")
     args = parser.parse_args(argv)
+    if args.scope is None:
+        args.scope = "full" if args.only is not None else "changed"
     args.only = _selected(parser, args.only)
     if args.install_hook:
         return install_hook(args.install_hook)
     if args.uninstall_hook:
         return uninstall_hooks()
     try:
-        results = _run_all(args)
+        results, skipped = _run_all(args)
     except RuntimeError as exc:
         print(f"scripts/check: {exc}", file=sys.stderr)
         return 2
@@ -329,6 +430,9 @@ def main(argv: list[str] | None = None) -> int:
     _print_results(results)
     status = "FAILED: " + ", ".join(failed) if failed else "ok"
     print(f"\nscripts/check: {len(results)} checks, {status}")
+    if skipped:
+        print(f"scripts/check: {len(skipped)} skipped, nothing they judge changed ({', '.join(skipped)});"
+              " --full runs every check on the whole tree")
     return 1 if failed else 0
 
 

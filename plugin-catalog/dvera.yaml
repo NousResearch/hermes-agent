@@ -1,0 +1,20 @@
+name: dvera
+title: DVERA
+repo: https://github.com/SuresoftTechnologies/dvera-plugin
+sha: 4ff3bb1b05f10bd01e982c5f3502293c88b43213
+version: "0.1.6"
+description: "Agent Skills that set up Suresoft CT projects for C/C++ source trees and generate, run and analyse unit and integration tests with statement, branch and MC/DC coverage for functional-safety embedded software (ISO 26262, DO-178C). Portable Agent Plugins v1 package (plugin.json + skills/), Hermes loads only the skills; the repository also has an MCP server for other clients, which Hermes does not start. Requires a licensed Suresoft CT 2026.06+ installation on the same machine. Disclosure — the skills have the agent run commands on your computer: the tools in your licensed CT installation, your C/C++ compiler and your tests. Whether Hermes asks before a command depends on your terminal approval settings. They read your source code and write state and temporary files in the CT workspace and the system temp directory; CT may keep a helper process running until it is idle. If you agree, CT's AI test generation sends the function's source code, related declarations, test specs, generated tests, compiler messages and coverage results to the AI service set up in CT, which may be on another computer or a third-party cloud."
+maintainer: Suresoft Technologies
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/SuresoftTechnologies/dvera-plugin#readme
+readme: true
+platforms: []
+known_issues:
+  - "Needs a licensed Suresoft CT 2026.06+ installation; without CT the skills stop at their environment check."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

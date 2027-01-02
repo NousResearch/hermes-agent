@@ -161,7 +161,8 @@ describe('seating a room', () => {
       rooms({
         Research: {
           log: [],
-          members: [{ connectionId: 'c1', name: 'spark', remoteSource: true, sourceScoped: true }]
+          members: [{ connectionId: 'c1', name: 'spark', remoteSource: true, sourceScoped: true }],
+          watermarks: { 't::c1::spark': 1 }
         }
       })
     )
@@ -197,7 +198,7 @@ describe('seating a room', () => {
       sourceScoped: true
     }
 
-    modules.chat.$groupChats.set(rooms({ Research: { log: [], members: [stored] } }))
+    modules.chat.$groupChats.set(rooms({ Research: { log: [], members: [stored], watermarks: { 't::loopback-19119::profile-a': 1 } } }))
 
     const members = modules.membership.groupChatMemberBots('Research', [live, stored], {
       'profile-a': { group: 'Research' }

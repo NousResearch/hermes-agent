@@ -7,6 +7,9 @@ consults ``get_env_value()`` and the provider auto-detect + explicit
 selection gate (``_get_provider``) do the same.
 """
 
+import json
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -24,6 +27,9 @@ def isolate_env(monkeypatch):
     """
     for key in (
         "GROQ_API_KEY",
+        "VOICE_TOOLS_OPENAI_KEY",
+        "OPENAI_API_KEY",
+        "STT_OPENAI_BASE_URL",
         "MISTRAL_API_KEY",
         "XAI_API_KEY",
         "XAI_STT_BASE_URL",
@@ -51,17 +57,27 @@ class TestProviderSelectionGate:
              patch.object(tt, "_HAS_OPENAI", True), \
              patch.object(tt, "_HAS_MISTRAL", False), \
              patch.object(tt, "_has_local_command", return_value=False), \
-             patch.object(tt, "_has_openai_audio_backend", return_value=False), \
              patch("hermes_cli.config.load_env",
                    return_value={"GROQ_API_KEY": "dotenv-secret"}):
-            # No "provider" key → explicit=False → auto-detect branch
-            assert tt._get_provider({"enabled": True}) == "groq"
+            # Groq runs only when picked (autodetect never bills a key); the pick sees dotenv.
+            assert tt._get_provider({"enabled": True, "provider": "groq"}) == "groq"
 
 
 class TestTranscribeCallSitesReadDotenv:
     """The actual transcribe functions must forward the dotenv-resolved
     key into the provider SDK / HTTP call. We mock ``get_env_value`` and
     capture what gets passed through."""
+
+    def test_openai_endpoint_and_key_follow_post_import_dotenv_update(self):
+        """A running process must not pair a live key with a stale endpoint."""
+        from speech.transcription import transcriber as tt
+
+        with patch.object(tt, "_load_stt_config", return_value={}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
+             patch("hermes_cli.config.load_env",
+                   return_value={"VOICE_TOOLS_OPENAI_KEY": "updated-key",
+                                 "STT_OPENAI_BASE_URL": "https://stt.example/v1"}):
+            assert tt._resolve_openai_audio_client_config() == ("updated-key", "https://stt.example/v1")
 
     def test_transcribe_groq_forwards_dotenv_key(self):
         from speech.transcription import transcriber as tt
@@ -188,3 +204,51 @@ class TestEndToEndRegressionGuard:
 
         assert result["success"] is True
         assert captured["headers"]["Authorization"] == "Bearer dotenv-secret"
+
+
+# Runs in its own process: the addresses used to be fixed when the speech modules were first imported.
+_SERVED_PROFILE_PROBE = """
+import json
+from unittest.mock import patch
+from agent.secret_scope import set_multiplex_active, set_secret_scope
+from speech.transcription import cloud, streaming, transcriber
+from speech.voice.client_config import _resolve_stt_client_config
+
+KEYS = {"openai": "VOICE_TOOLS_OPENAI_KEY", "groq": "GROQ_API_KEY", "xai": "XAI_API_KEY",
+        "elevenlabs": "ELEVENLABS_API_KEY"}
+ADDRESSES = {"openai": "STT_OPENAI_BASE_URL", "groq": "GROQ_BASE_URL", "xai": "XAI_STT_BASE_URL",
+             "elevenlabs": "ELEVENLABS_STT_BASE_URL"}
+set_multiplex_active(True)
+transcriber._HAS_OPENAI = True
+sent = []
+cloud._with_openai_client = lambda key, url, *_: sent.append(url) or {"success": True}
+cloud._post_audio_multipart = lambda url, *_: sent.append(url)
+out = {}
+for case, own in (("no address", {}), ("own address", {v: "https://own.example/v1" for v in ADDRESSES.values()})):
+    set_secret_scope({**{v: "profile-key" for v in KEYS.values()}, **own})
+    for provider in KEYS:
+        cfg = {"enabled": True, "provider": provider}
+        sent.clear()
+        with patch.object(transcriber, "_load_stt_config", return_value=cfg), \\
+             patch("tools.tool_backend_helpers.read_selection", return_value=provider):
+            getattr(transcriber, f"_transcribe_{provider}")("clip.wav", "whisper-1")
+            told = _resolve_stt_client_config()["base_url"]
+            live = streaming._builtin_session(provider, cfg, None, None, None)
+        out[f"{provider}, {case}"] = [*sent, told, *([live.url] if live else [])]
+print(json.dumps(out))
+"""
+
+
+def test_a_profiles_key_goes_to_that_profiles_address(monkeypatch):
+    """Upload, Desktop's direct request and live dictation: never the address the process started with."""
+    for name in ("STT_OPENAI_BASE_URL", "GROQ_BASE_URL", "XAI_STT_BASE_URL", "ELEVENLABS_STT_BASE_URL"):
+        monkeypatch.setenv(name, "https://launch.example/v1")
+    for name in ("XAI_BASE_URL", "HERMES_XAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    run = subprocess.run([sys.executable, "-c", _SERVED_PROFILE_PROBE], capture_output=True, text=True,
+                         encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120, check=False)
+    assert run.returncode == 0, run.stderr
+    hosts = {case: {url.split("/")[2] for url in urls} for case, urls in json.loads(run.stdout.splitlines()[-1]).items()}
+    vendors = {"openai": "api.openai.com", "groq": "api.groq.com", "xai": "api.x.ai", "elevenlabs": "api.elevenlabs.io"}
+    assert hosts == {**{f"{p}, no address": {host} for p, host in vendors.items()},
+                     **{f"{p}, own address": {"own.example"} for p in vendors}}

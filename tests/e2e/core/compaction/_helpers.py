@@ -9,12 +9,12 @@ The invariants live here so every test file asserts the SAME properties:
 
 * ``assert_wire_request_ok``      — every request the model sees: system first, first user (job/task
   anchor) present, tool_call/tool_result pairs matched, no user->user.
-* ``assert_persisted_prefix``     — what state.db holds at request time is exactly the history prefix
+* ``assert_persisted_prefix``     — state.db in replay order at request time is exactly the history prefix
   the request carries; the rest is only the in-flight turn (persisted == sent).
 * ``assert_db_recoverable``       — no user message is lost: each is live (``active=1``) or archived
   as summarized history (``compacted=1``); a superseded duplicate (``active=0, compacted=0``) always
-  has an identical live/archived copy.
-* ``assert_db_matches_history``   — the live rows equal the in-memory history the host keeps.
+  has a live/archived copy of its own words, and a summary merged into it always has a live successor.
+* ``assert_db_matches_history``   — the live rows in replay order equal the in-memory history the host keeps.
 """
 
 from __future__ import annotations
@@ -26,10 +26,14 @@ import re
 import sqlite3
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from session_rules.turns import (
+    SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+)
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Hang, Text, ToolCall
 import itertools
 
@@ -327,7 +331,7 @@ def db_rows(db_path: Path, session_id: str) -> list[dict[str, Any]]:
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT id, role, content, tool_call_id, tool_calls, active, compacted FROM messages "
+            "SELECT id, role, content, tool_call_id, tool_calls, active, compacted, _compressed_summary FROM messages "
             "WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
         out = []
         for r in rows:
@@ -345,7 +349,48 @@ def active_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["active"]]
 
 
-def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_pending: bool = False) -> None:
+def norm_db_history(rows: list[dict[str, Any]]) -> list[tuple]:
+    """SQLite saves parallel results as they finish. Reorder only complete, contiguous active tool
+    runs and retain any system row interrupting pending tool calls so split batches stay a mismatch."""
+    msgs = [_row_msg(r) for r in active_rows(rows)]
+    reordered: list[tuple] = []
+    pending: set[Any] = set()
+    i = 0
+    while i < len(msgs):
+        msg = msgs[i]
+        role = msg.get("role")
+        i += 1
+        if role == "system":
+            if pending:
+                reordered.append(norm(msg))
+            continue
+        reordered.append(norm(msg))
+        if role == "tool":
+            pending.discard(msg.get("tool_call_id"))
+            continue
+        pending.clear()
+        if role != "assistant":
+            continue
+        call_ids = [cid for cid, _name, _args in _calls(msg.get("tool_calls"))]
+        if not call_ids:
+            continue
+        end = i
+        while end < len(msgs) and msgs[end].get("role") == "tool":
+            end += 1
+        run = msgs[i:end]
+        if (len(call_ids) >= 2 and len(run) == len(call_ids)
+                and Counter(m.get("tool_call_id") for m in run) == Counter(call_ids)):
+            by_id = {m.get("tool_call_id"): m for m in run}
+            if len(by_id) == len(call_ids):
+                reordered.extend(norm(by_id[cid]) for cid in call_ids)
+                i = end
+                continue
+        pending = set(call_ids)
+    return merge_users(reordered)
+
+
+def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_pending: bool = False,
+                      in_call_order: bool = False) -> None:
     pending: dict[str, int] = {}
     seen_calls: set[str] = set()
     seen_results: set[str] = set()
@@ -361,10 +406,13 @@ def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_
             cid = m.get("tool_call_id")
             assert cid in pending, f"{where}: orphan tool result {cid!r} at #{i} (no open assistant tool_call)"
             assert cid not in seen_results, f"{where}: tool result {cid} duplicated (#{i})"
+            if in_call_order:
+                expected = next(iter(pending))
+                assert cid == expected, f"{where}: expected tool result {expected} at #{i}, got {cid}"
             seen_results.add(cid)
             del pending[cid]
-        elif role == "user":
-            assert not pending, f"{where}: tool call(s) {sorted(pending)} unanswered before user #{i}"
+        else:
+            assert not pending, f"{where}: tool call(s) {sorted(pending)} unanswered before {role} #{i}"
     if not allow_trailing_pending:
         assert not pending, f"{where}: tool call(s) {sorted(pending)} never answered"
 
@@ -385,7 +433,7 @@ def assert_wire_request_ok(body: dict[str, Any], turn_marker: str, base_system: 
     if GOOD_SUMMARY_TOKEN in text:
         assert text.rfind(turn_marker) > text.rfind(GOOD_SUMMARY_TOKEN), (
             f"{where}: the in-flight user message {turn_marker} only survives inside/before the summary")
-    assert_tool_pairs(msgs, where)
+    assert_tool_pairs(msgs, where, in_call_order=True)
     for a, b in itertools.pairwise(msgs):
         assert not (a["role"] == "user" and b["role"] == "user"), f"{where}: two consecutive user messages"
     assert msgs[-1]["role"] in ("user", "tool"), f"{where}: request ends with {msgs[-1]['role']}"
@@ -409,6 +457,20 @@ def assert_persisted_prefix(snapshot: list[tuple], body: dict[str, Any], turn_ma
                     f"{where}: unpersisted tool call {call_id} from an earlier turn in the request")
 
 
+def _split_summary(row: dict[str, Any]) -> tuple[str, str]:
+    """(a stored row's own words, the summary compaction merged into it): the next compaction folds that summary
+    into its own and carries the row on without it, trimmed. The summary is "" when the wrapper holds no body."""
+    text = row["content"] or ""
+    if row["_compressed_summary"] and _MERGED_SUMMARY_DELIMITER in text:
+        own, summary = text.split(_MERGED_SUMMARY_DELIMITER, 1)
+        own, summary = own.strip().removeprefix(_MERGED_PRIOR_CONTEXT_HEADER), summary.split(_SUMMARY_END_MARKER, 1)[0]
+    elif row["_compressed_summary"] and _SUMMARY_END_MARKER in text:
+        summary, own = text.split(_SUMMARY_END_MARKER, 1)
+    else:
+        own, summary = text, ""
+    return own.strip(), summary.strip().removeprefix(SUMMARY_PREFIX).strip()
+
+
 def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str], where: str) -> None:
     live_or_archived = [r for r in rows if r["active"] or r["compacted"]]
     marks_kept: set[str] = set()
@@ -417,22 +479,28 @@ def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str
             marks_kept.update(MARKER_RE.findall(r["content"] or ""))
     lost = [m for m in sent_markers if m not in marks_kept]
     assert not lost, f"{where}: user message(s) {lost} are neither live nor archived in state.db (data loss)"
-    # A carried row may be re-inserted with the summary merged into its content, so the live copy only
-    # has to contain the original bytes (same role, same tool linkage).
+    # A carried row may be re-inserted with the summary merged into its content, so the live copy's own words only
+    # have to contain the original bytes (same role, same tool linkage).
     keep: dict[tuple, list[str]] = {}
     for r in live_or_archived:
-        keep.setdefault(_row_key(r), []).append(r["content"] or "")
+        keep.setdefault(_row_key(r), []).append(_split_summary(r)[0])
+    newest_summary = max((r["id"] for r in rows if r["active"] and _split_summary(r)[1]), default=0)
     # Tool outputs are exempt: pruning old tool results to stubs is a designed, lossy compaction step.
     for r in rows:
+        if not r["active"] and not r["compacted"]:
+            assert not _split_summary(r)[1] or newest_summary > r["id"], (
+                f"{where}: row {r['id']} ({r['role']}) was retired with the summary merged into it, but no live row "
+                "holds a newer summary")
         if not r["active"] and not r["compacted"] and r["role"] in ("user", "assistant"):
             copies = keep.get(_row_key(r), [])
-            if r["role"] == "user" and MARKER_RE.search(r["content"] or ""):
+            words = _split_summary(r)[0]
+            if r["role"] == "user" and MARKER_RE.search(words):
                 # Multimodal user rows are stored as a placeholder by the turn flush but as the full parts
                 # list when carried; identity is the seeded marker.
-                marks = set(MARKER_RE.findall(r["content"]))
+                marks = set(MARKER_RE.findall(words))
                 covered = any(marks <= set(MARKER_RE.findall(c)) for c in copies)
             else:
-                covered = any((r["content"] or "") in c for c in copies)
+                covered = any(words in c for c in copies)
             assert covered, (
                 f"{where}: row {r['id']} ({r['role']}) was retired as a carried duplicate but no live or "
                 f"archived copy exists: {str(r['content'])[:80]!r}; same-linkage copies: "
@@ -440,7 +508,7 @@ def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str
 
 
 def assert_db_matches_history(rows: list[dict[str, Any]], history: list[dict[str, Any]], where: str) -> None:
-    live = norm_list(_row_msg(r) for r in active_rows(rows))
+    live = norm_db_history(rows)
     mem = norm_list(history)
     assert live == mem, (
         f"{where}: live state.db rows differ from the host's in-memory history at #{_first_mismatch(live, mem)}\n"
@@ -532,7 +600,7 @@ class Scenario:
 
     def _main(self, rec: dict[str, Any]) -> Any:
         body = rec["body"]
-        snap = norm_list(_row_msg(r) for r in active_rows(db_rows(self.db_path, self.session_id))) if self.db_path.exists() else []
+        snap = norm_db_history(db_rows(self.db_path, self.session_id)) if self.db_path.exists() else []
         self._snapshots.append((body, snap))
         if self.window is not None and estimate_prompt_tokens(body) > self.window:
             self.overflow_rejections += 1

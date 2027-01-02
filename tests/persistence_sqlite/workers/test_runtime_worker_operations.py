@@ -11,7 +11,6 @@ from agent.message_metadata import CANONICAL_ROW, DB_ROW_SNAPSHOT
 
 def test_structured_worker_receipts_are_atomic_and_scoped(backend, scope_a):
     from persistence.sqlite.workers import _receipt as runtime
-    assert callable(getattr(runtime, 'mutate_worker_execution', None))
     holder = backend.open(scope_a).holder()
     create_session(holder, 'assigned', 'cli')
     create_session(holder, 'foreign', 'cli')

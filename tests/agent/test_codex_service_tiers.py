@@ -138,3 +138,41 @@ def test_ultrafast_is_offered_on_the_codex_plan_only_when_its_catalog_lists_it(m
     assert ultrafast_offered("gpt-6.1-sol", provider="openai-api", base_url="https://api.openai.com/v1")
     monkeypatch.setattr(mm.model_metadata_http, "get", lambda url, **kw: SimpleNamespace(status_code=503, json=dict))
     assert ultrafast_offered("gpt-6.1-sol", **codex, access_token=token("C"))
+
+
+def test_catalog_raises_the_effort_ceiling_for_models_the_table_does_not_know(monkeypatch):
+    """A model released after the built-in ladder keeps the top level its account catalog lists, on the
+    wire and in labels; the catalog never removes a level, and never reaches a non-Codex endpoint."""
+    from agent import codex_service_tiers as tiers
+    from agent.reasoning_effort import effort_display_label
+
+    monkeypatch.setattr(mm, "_codex_oauth_context_cache", {})
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    monkeypatch.setattr(tiers, "_account_catalog_token", lambda _key: token("F"))
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        listed = {"gpt-9-nova": ["low", "medium", "high", "xhigh", "max", "ultra"], "gpt-9-mini": ["low", "medium"]}
+        return SimpleNamespace(status_code=200, json=lambda: {"models": [
+            {"slug": slug, "context_window": 272000, "supported_reasoning_levels": [{"effort": e} for e in levels]}
+            for slug, levels in listed.items()]})
+
+    monkeypatch.setattr(mm.model_metadata_http, "get", get)
+
+    def wire(model, effort, provider="openai-codex", base=BASE):
+        kwargs = ResponsesApiTransport().build_kwargs(
+            model=model, messages=[{"role": "user", "content": "hi"}], tools=[], provider=provider, base_url=base,
+            is_codex_backend=provider == "openai-codex", reasoning_config={"enabled": effort != "none", "effort": effort})
+        return kwargs["reasoning"]["effort"]
+
+    def label(effort):
+        return effort_display_label(effort, "openai-codex", "gpt-9-nova", "codex_responses", BASE)
+
+    assert label("max") == "max (sends xhigh on this route)" and not calls  # a label never probes the network
+    assert [wire("gpt-9-nova", e) for e in ("max", "ultra", "none")] == ["max", "max", "none"]
+    assert wire("gpt-9-nova-900k", "max") == "max"
+    assert label("max") == "max"
+    assert [wire("gpt-9-mini", e) for e in ("max", "none")] == ["xhigh", "none"]
+    assert wire("gpt-9-nova", "max", base="https://proxy.example/codex") == "xhigh"
+    assert len(calls) == 1

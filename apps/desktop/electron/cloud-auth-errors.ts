@@ -1,8 +1,16 @@
 import {
   type CloudSignInIpcFacts,
   type CloudSignInIpcSentinel,
-  cloudSignInIpcSentinel
+  cloudSignInIpcSentinel,
+  type HermesIpcResult,
+  ipcGatewayReauth,
+  ipcNotFound,
+  ipcOk
 } from '../../shared/src/cloud-signin-ipc'
+
+import { isExpectedApiNotFound } from './api-expected-404'
+import { isReauthRequiredError } from './backend-health'
+import { TransferDestinationMismatch } from './transfer-destination'
 
 /**
  * The two Hermes Cloud auth verdicts every cloud surface must agree on:
@@ -93,6 +101,26 @@ export function cloudSignInIpcSentinelOf(error: unknown): CloudSignInIpcSentinel
 export function isCloudSignInRequired(error: unknown): error is CloudSignInRequiredError {
   return Boolean(
     error && typeof error === 'object' && (error as { cloudSignInRequired?: unknown }).cloudSignInRequired === true
+  )
+}
+
+/** A Cloud machine its listing names stopped or failed: no dial wakes it, so it is reported as itself. */
+export type CloudMachineNotRunningError = Error & { cloudMachineNotRunning: true }
+
+export function cloudMachineNotRunningError(status: string): CloudMachineNotRunningError {
+  const error = new Error(
+    `This Hermes Cloud machine is ${status.toLowerCase()}. Start it in Hermes Cloud, then try again.`
+  ) as CloudMachineNotRunningError
+  error.cloudMachineNotRunning = true
+
+  return error
+}
+
+export function isCloudMachineNotRunning(error: unknown): error is CloudMachineNotRunningError {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    (error as { cloudMachineNotRunning?: unknown }).cloudMachineNotRunning === true
   )
 }
 
@@ -191,18 +219,37 @@ export function isCloudDiscoveryUnavailable(error: unknown): boolean {
   )
 }
 
-/** An IPC handler that resolves a refused Nous login as the sentinel instead of rejecting. */
+/** An IPC handler whose every answer is main's envelope (apps/shared/src/cloud-signin-ipc.ts): its
+ *  result as `ok`, a refused Nous login as the sentinel, an expected 404 as `not-found`. Preload
+ *  reads only the variant, so remote data inside `ok` is never mistaken for either. *gatewayReauth*
+ *  says which calls answer an expired gateway session as `gateway-reauth`: the connection lookups, and on
+ *  the REST channel only the chat-history read, whose reader knows the shape. Every other REST caller
+ *  prints `error.message`, so it stays an ordinary rejection there. */
 export function withCloudSignInSentinel<A extends unknown[], R>(
-  handler: (...args: A) => Promise<R>
-): (...args: A) => Promise<CloudSignInIpcSentinel | R> {
+  handler: (...args: A) => Promise<R>,
+  { gatewayReauth = () => true }: { gatewayReauth?: (...args: A) => boolean } = {}
+): (...args: A) => Promise<HermesIpcResult<R>> {
   return async (...args: A) => {
     try {
-      return await handler(...args)
+      return ipcOk(await handler(...args))
     } catch (error) {
+      if (error instanceof TransferDestinationMismatch) {
+        return { hermesIpc: 'transfer-target-changed' }
+      }
       const sentinel = cloudSignInIpcSentinelOf(error)
 
       if (sentinel) {
         return sentinel
+      }
+
+      if (isExpectedApiNotFound(error)) {
+        return ipcNotFound(error.message)
+      }
+
+      // The gateway rejected the OAuth session (resolveRemoteOauthTicket's 401/403): the flag is an
+      // Error property the invoke would drop, so it rides the envelope instead.
+      if (gatewayReauth(...args) && error instanceof Error && isReauthRequiredError(error)) {
+        return ipcGatewayReauth(error.message)
       }
 
       throw error
@@ -210,9 +257,19 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
   }
 }
 
+/** Whether a REST request reads a single chat or its history (`getSession`, `getSessionMessages`). */
+export function isTranscriptRead(request: { method?: string; path?: string } | null | undefined): boolean {
+  if ((request?.method || 'GET') !== 'GET') {
+    return false
+  }
+
+  const match = /^\/api\/sessions\/([^/?]+)(?:\/messages)?(?:\?|$)/.exec(request?.path || '')
+
+  return Boolean(match && match[1] !== 'search')
+}
+
 /** A boot failure only a new sign-in ends: the gateway's own re-auth (*isReauth*), or a Cloud
  *  machine's refused Nous login. Neither is retried by the boot loop. */
 export function needsNewSignIn(error: unknown, isReauth: (error: unknown) => boolean): boolean {
   return isReauth(error) || isCloudSignInRequired(error)
 }
-

@@ -7,6 +7,7 @@ tests/tools/test_async_delegation.py).
 """
 
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -55,7 +56,9 @@ def _make_runner(agent):
     return runner
 
 class _Event:
-    source = object()  # any non-None sentinel
+    source = SimpleNamespace(user_id="bob")
+    media_urls = ()
+    media_types = ()
 
     def __init__(self, args=""):
         self._args = args
@@ -99,6 +102,8 @@ async def test_review_command_dispatches_background_subagent(monkeypatch):
     assert out == re_mod.format_dispatch_note({"status": "dispatched"})
     assert "PR #5 opened" in built["context"]
     assert "check tests" in built["context"]
+    # The cached agent is the previous speaker's in a shared thread: hooks name whoever sent /review.
+    assert built["sender_id"] == "bob"
 
     # Completion event routes back to the gateway session key (captured from
     # the approval contextvar the handler binds around the dispatch).

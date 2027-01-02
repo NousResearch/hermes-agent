@@ -169,11 +169,6 @@ export interface ToolDrawerBodyProps {
    * focus moves here before the body is made inert and unmounted.
    */
   focusRef?: RefObject<HTMLButtonElement | null>
-  /**
-   * Force this drawer's motion to land instantly. Used when the collapse is a
-   * layout hand-off (a run growing into its ticker), not a user-facing close.
-   */
-  instant?: boolean
   /** True while the drawer is open. Collapsed content is never rendered. */
   open: boolean
 }
@@ -188,8 +183,8 @@ export interface ToolDrawerBodyProps {
  * instead of snapping. The focused-inside case hands focus back to the header
  * toggle synchronously, before the content turns inert.
  */
-export function ToolDrawerBody({ children, focusRef, instant: forceInstant, open }: ToolDrawerBodyProps) {
-  const instant = useDrawerMotionInstant() || Boolean(forceInstant)
+export function ToolDrawerBody({ children, focusRef, open }: ToolDrawerBodyProps) {
+  const instant = useDrawerMotionInstant()
   const outerRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const wasOpen = useRef(open)
@@ -356,12 +351,10 @@ export function ToolDrawerBody({ children, focusRef, instant: forceInstant, open
 export function DrawerSummary({
   className,
   instant,
-  live,
   text
 }: {
   className?: string
   instant: boolean
-  live: boolean
   text: string
 }) {
   const [shown, setShown] = useState(text)
@@ -398,7 +391,7 @@ export function DrawerSummary({
         transition: instant ? 'none' : `opacity ${TOOL_DRAWER_SUMMARY_CROSSFADE_MS / 2}ms ease-out`
       }}
     >
-      {live ? <span className="shimmer">{shown}</span> : shown}
+      {shown}
     </span>
   )
 }

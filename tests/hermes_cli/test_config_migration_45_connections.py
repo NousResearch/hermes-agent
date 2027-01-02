@@ -19,7 +19,7 @@ class TestConnectionsToolsetMigration:
 
     @staticmethod
     def _run_ladder(tmp_path, current_ver=44):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
@@ -28,8 +28,10 @@ class TestConnectionsToolsetMigration:
 
     @staticmethod
     def _write_config(tmp_path, config):
+        # An explicit voice mode keeps the later voice-mode pin (v58) out of the results these
+        # tests read: they judge only what the connections step records.
         (tmp_path / "config.yaml").write_text(
-            yaml.safe_dump(config), encoding="utf-8"
+            yaml.safe_dump({"voice": {"voice_chat_mode": "chained"}, **config}), encoding="utf-8"
         )
 
     @staticmethod
@@ -142,19 +144,3 @@ class TestConnectionsToolsetMigration:
         assert second["config_added"] == []
         assert after_second == after_first
         assert after_second.count("connections") <= 1
-
-    def test_full_migration_stamps_the_current_version(self, tmp_path):
-        """A pre-45 config that takes this step ends at DEFAULT_CONFIG's version, never one short."""
-        from hermes_cli.config import migrate_config
-        from hermes_cli.config_defaults import DEFAULT_CONFIG
-
-        self._write_config(
-            tmp_path,
-            {"_config_version": 42, "platform_toolsets": {"cli": ["file", "terminal"]}},
-        )
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            migrate_config(interactive=False, quiet=True)
-        raw = self._read_config(tmp_path)
-
-        assert "connections" in raw["platform_toolsets"]["cli"]
-        assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]

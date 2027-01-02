@@ -31,6 +31,13 @@ export {
   type KanbanCardBadgeTone,
   type KanbanCardBoard
 } from '@/contrib/kanban-card-badges'
+export {
+  CHAT_OVERLAY_AREA,
+  type ChatOverlay,
+  type ChatOverlayActivity,
+  type ChatTextEffect,
+  useChatOverlay
+} from '@/lib/chat-overlay'
 /** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
  *  built-in player (ownership is checked against the backend's tool registry). */
 export {

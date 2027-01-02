@@ -12,6 +12,24 @@ from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
+def test_compacted_failure_notice_uses_current_turn_not_storage_offset():
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+
+    gateway = GatewayTurnPersistenceMixin()
+    messages = [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "tool_calls": [{"id": "previous"}]},
+        {"role": "tool", "tool_call_id": "previous", "content": "done"},
+        {"role": "assistant", "content": "finished"},
+        {"role": "user", "content": "new question"},
+    ]
+    result = {"messages": messages, "current_turn_user_idx": 4, "history_offset": 0, "compacted_in_place": True}
+    assert gateway._hmwa_failed_turn_notice(result) == FAILED_TURN_NOTICE
+    messages.append({"role": "assistant", "tool_calls": [{"id": "current"}]})
+    assert gateway._hmwa_failed_turn_notice(result) == PARTIAL_FAILED_TURN_NOTICE
+
+
 def _append(db, sid, role, content, **fields):
     return seed_messages(db, sid, {"role": role, "content": content, **fields})[0]
 

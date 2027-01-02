@@ -75,6 +75,10 @@ def _make_gateway_stub():
         def __init__(self):
             pass
 
+        def _profile_scope_for_source(self, source):  # the runner binds the owning profile here
+            from contextlib import nullcontext
+            return nullcontext()
+
     return _Stub()
 
 

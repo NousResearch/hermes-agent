@@ -49,8 +49,9 @@ async def test_agents_elapsed_comes_from_turn_started_ts():
     running = MagicMock(session_id="sid-1", model="m")
     runner._running_agents = {"agent:main:x:dm:1": running, "agent:main:x:dm:2": _AGENT_PENDING_SENTINEL}
     runner._session_state("agent:main:x:dm:1").turn.started_ts = time.time() - 3725
+    runner._resume_caller_is_admin = lambda _source: True
 
-    lines = (await runner._handle_agents_command(_event("/agents"))).splitlines()
+    lines = (await runner._handle_agents_command(_event("/agents --all"))).splitlines()
 
     assert any("agent:main:x:dm:1" in line and "1h 2m" in line for line in lines)
     assert any("agent:main:x:dm:2" in line and " 0s" in line for line in lines)

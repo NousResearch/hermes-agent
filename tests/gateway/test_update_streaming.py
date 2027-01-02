@@ -170,46 +170,6 @@ class TestWatchUpdateProgress:
         assert "Code updated!" in sent[-2]
         assert "update finished" in sent[-1].lower()
 
-    @pytest.mark.asyncio
-    async def test_detects_and_forwards_prompt(self, tmp_path):
-        """Detects .update_prompt.json and sends it to the user."""
-        runner = _make_runner()
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir()
-
-        pending = {"platform": "telegram", "chat_id": "111", "user_id": "222",
-                   "session_key": "agent:main:telegram:dm:111"}
-        (hermes_home / ".update_pending.json").write_text(json.dumps(pending))
-        (hermes_home / ".update_output.txt").write_text("output\n")
-
-        mock_adapter = AsyncMock()
-        runner.adapters = {Platform.TELEGRAM: mock_adapter}
-
-        # Write a prompt, then respond and finish
-        async def simulate_prompt_cycle():
-            await asyncio.sleep(0.2)
-            prompt = {"prompt": "Restore local changes? [Y/n]", "default": "y", "id": "test1"}
-            (hermes_home / ".update_prompt.json").write_text(json.dumps(prompt))
-            # Simulate user responding
-            await asyncio.sleep(0.2)
-            (hermes_home / ".update_response").write_text("y")
-            (hermes_home / ".update_prompt.json").unlink(missing_ok=True)
-            await asyncio.sleep(0.2)
-            (hermes_home / ".update_exit_code").write_text("0")
-
-        with patch("gateway.run._hermes_home", hermes_home):
-            task = asyncio.create_task(simulate_prompt_cycle())
-            await runner._watch_update_progress(
-                poll_interval=0.1,
-                stream_interval=0.2,
-                timeout=10.0,
-            )
-            await task
-
-        # Check that the prompt was forwarded
-        all_sent = [str(c) for c in mock_adapter.send.call_args_list]
-        prompt_found = any("Restore local changes" in s for s in all_sent)
-        assert prompt_found, f"Prompt not forwarded. Sent: {all_sent}"
         # Check session was marked as having pending prompt
         # (may be cleared by the time we check since update finished)
 

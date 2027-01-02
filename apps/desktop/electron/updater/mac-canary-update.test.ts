@@ -95,7 +95,7 @@ let servedFeedYaml: string
 let activeUpdaters: CanaryAwareMacUpdater[]
 
 function feedYaml(version: string): string {
-  const filename = `HermesBundled-${version}-mac-arm64.zip`
+  const filename = `HermesBundled-${version.replace(/\+/g, '_')}-mac-arm64.zip`
 
   return [
     `version: ${version}`,
@@ -270,7 +270,7 @@ describe('real macOS electron-updater same-base canary checks', () => {
   })
 
   it('preserves pinned 0.0.0 channel-build checks without reverting to the installed version', async () => {
-    const installed = '0.23.5+canary.20261201T024413Z'
+    const installed = '0.0.41'
     const pinned = '0.0.42'
     servedFeedYaml = feedYaml(pinned)
 
@@ -299,5 +299,37 @@ describe('real macOS electron-updater same-base canary checks', () => {
     expect(status.updateAvailable).toBe(true)
     expect(status.latestTag).toBe(`v${pinned}`)
     expect(updater.currentVersion.raw).toBe('0.0.0')
+  })
+
+  it.each([
+    ['an older release', '0.28.1', '0.28.0', false],
+    ['the same release', '0.28.1', '0.28.1', true],
+    ['a newer release', '0.28.1', '0.28.2', true],
+    ['an older canary of the same base', '0.23.5+canary.20261201T024413Z', '0.23.5+canary.20261130T232922Z', false],
+    ['a newer canary of the same base', '0.23.5+canary.20261130T232922Z', '0.23.5+canary.20261201T024413Z', true],
+    ['the stable build a retired preview moves to', '0.0.41', '0.28.1', true]
+  ])('answers a pinned channel build that is %s', async (_label, installed, pinned, available) => {
+    servedFeedYaml = feedYaml(pinned)
+
+    const strategy = createMacStrategy(
+      {
+        channel: 'stable',
+        light: false,
+        feedBaseUrl: `http://127.0.0.1:${port}`,
+        feed: {
+          url: `http://127.0.0.1:${port}/releases/channel-builds/abc/darwin/stable-mac.yml`,
+          channel: 'stable'
+        },
+        expectedVersion: pinned,
+        appVersion: installed,
+        log: vi.fn(),
+        emitProgress: vi.fn(),
+        beforeInstall: async () => undefined,
+        onInstallFailure: async () => undefined
+      },
+      makeUpdater(installed)
+    )
+
+    expect((await strategy.check()).updateAvailable).toBe(available)
   })
 })

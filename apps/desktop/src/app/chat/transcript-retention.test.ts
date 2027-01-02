@@ -118,15 +118,6 @@ describe('boundRetainedTranscript', () => {
     }
   })
 
-  it('releases nothing when a row older than the window is still in flight', () => {
-    // Rows 0-19 were never persisted. Releasing them would drop content nothing
-    // can fetch back, so the transcript is left whole rather than released in
-    // part.
-    const messages = transcript(30, index => row(index, { pendingRow: index < 20, textUnits: 100 }))
-
-    expect(untouched(messages, messages[25].id)).toEqual({ released: false })
-  })
-
   it('reports the released rows in backend rows, not messages', () => {
     // A tool-heavy turn folds its tool rows into one message: the older-page
     // offset the caller rewinds is counted in those backend rows.

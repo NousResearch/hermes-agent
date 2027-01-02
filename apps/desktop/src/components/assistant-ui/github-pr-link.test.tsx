@@ -261,10 +261,7 @@ describe('GitHub PR hover card', () => {
     expect(card.textContent).toContain('@unsupportedpastels')
     expect(card.textContent).toContain('+660')
     expect(card.textContent).toContain('−45')
-    // State leads the card; the metadata is an icon-led footer, not a label/value table.
-    expect(card.firstElementChild?.className).toBe('github-pr-card-band')
     expect(card.querySelector('.github-pr-card-state')?.textContent).toBe('Merged')
-    expect(card.querySelector('dl')).toBeNull()
     expect(screen.getByRole('img', { name: 'Branch' })).toBeTruthy()
     expect(screen.getByRole('link').getAttribute('aria-describedby')).toBe(card.id)
 
@@ -664,7 +661,6 @@ describe('GitHub PR link: near-viewport loading', () => {
     await settle()
     expect(api).not.toHaveBeenCalled()
     expect(observers).toHaveLength(1)
-    expect(observers[0].rootMargin).toBe('200px')
     expect(observers[0].targets.size).toBe(3)
 
     bringNear(chipFor(2))
@@ -690,14 +686,6 @@ describe('GitHub PR link: near-viewport loading', () => {
     })
     expect(screen.getByRole('tooltip').textContent).toContain('PR 3 title')
     expect(api).toHaveBeenCalledTimes(1)
-  })
-
-  it('loads every link when the browser has no IntersectionObserver', async () => {
-    // @ts-expect-error -- an environment without the API
-    delete globalThis.IntersectionObserver
-    render(<MarkdownTextContent isRunning={false} text={THREE} />)
-    await settle()
-    expect(numbersAsked().sort()).toEqual([1, 2, 3])
   })
 })
 

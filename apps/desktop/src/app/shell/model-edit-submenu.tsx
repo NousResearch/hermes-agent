@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS } from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT, REASONING_EFFORTS, type ReasoningEffort } from '@hermes/shared'
 
 import {
   DropdownMenuItem,
@@ -17,6 +17,24 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
+
+/** The radio's levels: only the model's declared ones when it declares any
+ *  (#164122: a template that rejects `medium` never offers it), else all.
+ *  `persistent` stays hidden unless the model/route explicitly offers it (#168388). */
+export function declaredEffortChoices(
+  levels?: readonly string[] | null,
+  persistentSupported = false
+): readonly ReasoningEffort[] {
+  const base = levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+
+  return persistentSupported ? base : base.filter(value => value !== 'persistent')
+}
+
+/** The radio row to mark: a level the model does not offer (the unset `medium` default on a
+ *  low/high model) marks the level the route sends for it, so the radio agrees with "Med→Low". */
+export function checkedEffortChoice(effort: string, wire: string | undefined, choices: readonly string[]): string {
+  return !choices.includes(effort) && wire && choices.includes(wire) ? wire : effort
+}
 
 /** How "fast" is achieved for a given model — two different mechanisms:
  *  - `param`: the Anthropic/OpenAI `speed=fast` request parameter.
@@ -106,7 +124,7 @@ interface ModelEditSubmenuProps {
   contextControl?: ContextControl
   /** Present only on models this account's Codex catalog lists for Daybreak. */
   daybreak?: DaybreakControl
-  /** The profile's configured default effort — what an unset row inherits.
+  /** What an unset row inherits: the model's configured level, else the profile default.
    *  Passed in (not read from a store) so this submenu stays pure. */
   defaultEffort: string
   /** This row's effective reasoning effort (live for the active model, else its
@@ -115,6 +133,9 @@ interface ModelEditSubmenuProps {
   /** Gateway-reported level the route actually sends for `effort` (active row
    *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
   effortWire?: string
+  /** The levels this model declares it accepts (`capabilities.reasoning_efforts`,
+   *  the same list the request builder clamps to). Absent/empty = the full ladder. */
+  effortLevels?: readonly string[] | null
   /** How fast mode is offered for this model (param toggle vs. variant swap). */
   fastControl: FastControl
   serviceTier?: string
@@ -124,12 +145,17 @@ interface ModelEditSubmenuProps {
   /** This row's model id. */
   model: string
   /** Switch to a specific model id (used to swap base ⇄ -fast variant). */
-  onSelectModel: (model: string) => Promise<boolean | void> | void
+  onSelectModel: (model: string, awaitOutcome?: boolean) => Promise<boolean | void> | void
   /** Report an option change. This submenu is PURE: it never writes to a
    *  session, a preset store, or the gateway itself — the owning surface's
    *  controller decides what an edit means. That's what lets the same submenu
-   *  drive a live chat session and a detached per-task override. */
-  onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }) => void
+   *  drive a live chat session and a detached per-task override.
+   *  `rememberOnly`: keep it for the next pick of this model, write nothing to the chat. */
+  onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }, rememberOnly?: boolean) => void
+  /** Whether this model/route offers Persistent reasoning mode (#168388). */
+  persistentSupported?: boolean
+  /** The profile's default effort: what Thinking turns on to when the row's own default is Off. */
+  profileEffort: string
   /** This row's provider slug. */
   provider: string
   /** Whether this model supports reasoning effort. */
@@ -157,6 +183,7 @@ export function ModelOptionsContent({
   daybreak,
   defaultEffort,
   effort,
+  effortLevels,
   effortWire,
   fastControl,
   serviceTier,
@@ -164,6 +191,8 @@ export function ModelOptionsContent({
   isActive,
   onSelectModel,
   onSetOptions,
+  persistentSupported = false,
+  profileEffort,
   reasoning
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
@@ -172,18 +201,23 @@ export function ModelOptionsContent({
   const effortValue = resolveReasoningEffort(effort, defaultEffort)
   const clamp = reasoningEffortClamp(effortValue, effortWire)
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
+  const thinkingOnEffort =
+    [defaultEffort, profileEffort].find(level => isThinkingEnabled(level)) ?? DEFAULT_REASONING_EFFORT
   const showThinkingToggle = reasoning && canDisableReasoning !== false
+  const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
+  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
-  const setFast = (enabled: boolean) => {
+  const setFast = async (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
-      // Fast is a separate model id. Report the choice so the controller can
-      // record it against the base model, and only swap models now if this is
-      // the active row — inactive edits stay preference-only.
-      onSetOptions({ fast: enabled })
-
-      if (isActive) {
-        void onSelectModel(enabled ? fastControl.fastId : fastControl.baseId)
+      // Fast is a separate model id, so the swap IS the setting: these routes refuse a speed
+      // setting (`fast_unavailable`). An inactive row only remembers the choice; a swap that was
+      // declined, failed or replaced remembers nothing. The answer can come from a dialog after this
+      // menu closed.
+      if (isActive && (await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId, true)) === false) {
+        return
       }
+
+      onSetOptions({ fast: enabled }, true)
 
       return
     }
@@ -217,7 +251,7 @@ export function ModelOptionsContent({
           <Switch
             checked={thinkingOn}
             className="ml-auto"
-            onCheckedChange={checked => onSetOptions({ effort: checked ? effortValue || defaultEffort : 'none' })}
+            onCheckedChange={checked => onSetOptions({ effort: checked ? thinkingOnEffort : 'none' })}
             size="xs"
           />
         </DropdownMenuItem>
@@ -235,7 +269,7 @@ export function ModelOptionsContent({
       ) : hasFast ? (
         <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
           {copy.fast}
-          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={setFast} size="xs" />
+          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={checked => void setFast(checked)} size="xs" />
         </DropdownMenuItem>
       ) : null}
       {ultrafastSupported ? (
@@ -282,8 +316,8 @@ export function ModelOptionsContent({
           <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
             {copy.effort}
           </DropdownMenuLabel>
-          <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={effortValue}>
-            {REASONING_EFFORTS.map(value => (
+          <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={checkedEffort}>
+            {effortChoices.map(value => (
               <DropdownMenuRadioItem
                 className={dropdownMenuRow}
                 key={value}

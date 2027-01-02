@@ -18,10 +18,7 @@ import hermes_cli.auth as auth_mod
 from hermes_cli import auth_codex
 from hermes_cli.auth import (
     AuthError,
-    _codex_usage_probe_url,
-    _is_codex_rate_limit_shaped,
     _probe_codex_quota_restored,
-    clear_codex_pool_quota_cooldowns,
     resolve_codex_runtime_credentials,
 )
 
@@ -132,60 +129,6 @@ def test_probe_sends_chatgpt_account_id_from_jwt(monkeypatch):
 def _write_auth_store(hermes_home, payload):
     hermes_home.mkdir(parents=True, exist_ok=True)
     (hermes_home / "auth.json").write_text(json.dumps(payload, indent=2))
-
-
-def _exhausted_pool_store(now=None):
-    now = now or time.time()
-    return {
-        "version": 1,
-        "providers": {},
-        "credential_pool": {
-            "openai-codex": [
-                {
-                    "id": "cred-quota",
-                    "label": "quota-frozen",
-                    "auth_type": "oauth",
-                    "priority": 0,
-                    "source": "device_code",
-                    "access_token": "tok-quota",
-                    "last_status": "exhausted",
-                    "last_status_at": now,
-                    "last_error_code": 429,
-                    "last_error_reason": "usage_limit_reached",
-                    "last_error_message": "The usage limit has been reached",
-                    "last_error_reset_at": now + 6 * 24 * 3600,
-                },
-                {
-                    "id": "cred-dead",
-                    "label": "revoked",
-                    "auth_type": "oauth",
-                    "priority": 1,
-                    "source": "device_code",
-                    "access_token": "tok-dead",
-                    "last_status": "dead",
-                    "last_status_at": now,
-                    "last_error_code": 401,
-                    "last_error_reason": "token_invalidated",
-                },
-                {
-                    "id": "cred-auth",
-                    "label": "auth-failure",
-                    "auth_type": "oauth",
-                    "priority": 2,
-                    "source": "device_code",
-                    "access_token": "tok-auth",
-                    "last_status": "exhausted",
-                    "last_status_at": now,
-                    "last_error_code": 401,
-                    "last_error_reason": "token_expired",
-                },
-            ]
-        },
-    }
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +329,80 @@ def _fake_refresh(monkeypatch, fresh_token, calls):
     monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", _refresh)  # the pool's refresh path
 
 
+@pytest.mark.parametrize("via_pool", [False, True, "setup"])
+@pytest.mark.parametrize("retry_status", [200, 401, 429, "refresh-429"])
+def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch, via_pool, retry_status):
+    """The second GET, not token expiry or the old cooldown, decides whether the row can serve."""
+    from agent.credential_pool import load_pool
+
+    now = time.time()
+    home = tmp_path / "hermes"
+    store = _expired_jwt_pool_store(now)
+    old, fresh = _jwt({"exp": now + 3600}), _jwt({"exp": now + 7200})
+    row = store["credential_pool"]["openai-codex"][0]
+    row.update(access_token=old, source="manual:device_code")
+    resolve = resolve_codex_runtime_credentials
+    if via_pool == "setup":
+        from functools import partial
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+
+        row["source"] = "device_code"
+        store["providers"]["openai-codex"] = {"tokens": {"access_token": old, "refresh_token": "rf-old"}}
+        resolve = partial(resolve_runtime_provider, requested="openai-codex")
+    _write_auth_store(home, store)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    rotations = []
+    if retry_status == "refresh-429":
+        def throttled(access_token, refresh_token):
+            rotations.append(refresh_token)
+            raise auth_codex._codex_quota_exhausted_error(60)
+
+        monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", throttled)
+    else:
+        _fake_refresh(monkeypatch, fresh, rotations)
+    calls = []
+    replies = iter([_StubResponse(401, {}), _StubResponse(retry_status, _usage_payload(0, 0))])
+    monkeypatch.setattr(auth_mod.httpx, "Client", lambda **kw: _StubClient(calls, next(replies)))
+    if via_pool is True:
+        selected = load_pool("openai-codex").select()
+        assert (selected.access_token if selected else None) == (fresh if retry_status == 200 else None)
+        assert rotations == ["rf-old"]
+    for _ in range(2):
+        if retry_status == 200:
+            assert resolve()["api_key"] == fresh
+        else:
+            with pytest.raises(AuthError) as err:
+                resolve()
+            assert err.value.relogin_required == (retry_status == 401)
+            assert ("429" in str(err.value)) == (retry_status in (429, "refresh-429"))
+            if retry_status == 429:
+                assert err.value.retry_after and err.value.retry_after > 0
+    assert rotations == ["rf-old"]
+    expected = [old] if retry_status == "refresh-429" else [old, fresh]
+    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {token}" for token in expected]
+    row = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
+    assert row["refresh_token"] == ("rf-old" if retry_status == "refresh-429" else "rf-new")
+    assert row.get("last_error_code") == (None if retry_status == 200 else 429)
+
+
+@pytest.mark.parametrize("outcome", ["same", "rotated", "failed"])
+def test_newer_quota_wall_wins_during_probe_rotation(monkeypatch, outcome):
+    token = _jwt({"exp": time.time() - 7200})
+    current = _jwt({"exp": time.time() + 3600}) if outcome == "rotated" else token
+
+    def rotate(access_token, refresh_token):
+        auth_codex._record_codex_quota_exhausted(SimpleNamespace(access_token=access_token, last_error_code=429))
+        if outcome == "failed":
+            raise AuthError("sign-in rejected", relogin_required=True)
+        return {"access_token": current, "refresh_token": "rf-new"}
+
+    monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", rotate)
+    calls = _patch_httpx(monkeypatch, _StubResponse(200, _usage_payload(0, 0)))
+    auth_codex._refresh_expired_codex_probe_token(token, "rf-old")
+    assert _probe_codex_quota_restored(current) is False
+    assert not calls
+
+
 def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     """Exhausted entries are skipped by the refresh chain, so the stored access token has
     expired by the time the probe runs: /usage answers 401 -> None -> cooldown kept forever,
@@ -409,7 +426,8 @@ def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     assert entry["last_status"] is None
 
 
-def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize("via_pool", [False, True])
+def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, monkeypatch, via_pool):
     """A peer rotated the row after this probe read it: the stale probe must adopt that newer
     single-use grant, and never POST the refresh token the peer already spent."""
     now = time.time()
@@ -422,16 +440,33 @@ def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, m
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     refresh_calls: list = []
     _fake_refresh(monkeypatch, _jwt({"exp": now + 3600}), refresh_calls)
-    probed: list = []
-    monkeypatch.setattr(auth_codex, "_probe_codex_quota_restored",
-                        lambda token, **kw: probed.append(token) and None)
+    calls = _patch_httpx(monkeypatch, _StubResponse(401, {}))
+    # The peer's replacement already spent the retry. Its own rejection cannot spend another grant.
+    if via_pool:
+        from dataclasses import replace
+        from agent.credential_pool import load_pool
 
-    auth_codex._probe_codex_pool_entry_quota_restored(entry)
+        pool = load_pool("openai-codex")
+        # An unchanged bearer can still have a new, single-use refresh token on disk.
+        stale = replace(pool.entries()[0], refresh_token="rf-old")
+        assert not pool._codex_quota_restored_upstream(stale)
+        pool._refresh_cooling_codex_grant(stale)
+        assert not refresh_calls
+    with pytest.raises(AuthError) as error:
+        if via_pool:
+            resolve_codex_runtime_credentials()
+        else:
+            auth_codex._probe_codex_pool_entry_quota_restored(entry)
+    assert error.value.relogin_required
+    with pytest.raises(AuthError):
+        resolve_codex_runtime_credentials()
 
     row = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["openai-codex"][0]
     assert refresh_calls == []
     assert (row["access_token"], row["refresh_token"]) == (newer, "rf-other")
-    assert probed == [newer] and entry["access_token"] == newer
+    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {newer}"]
+    if not via_pool:
+        assert entry["access_token"] == newer
 
 
 def test_borrowed_pool_probe_refresh_survives_the_profile_gaining_its_own_rows(tmp_path, monkeypatch):

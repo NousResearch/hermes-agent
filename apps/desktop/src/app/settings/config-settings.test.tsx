@@ -1,20 +1,25 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { queryClient as sharedQueryClient } from '@/lib/query-client'
+import { confirm } from '@/store/confirm'
 import type * as Notifications from '@/store/notifications'
-import { notifyError } from '@/store/notifications'
+import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 
+import { hermesConfigKey } from '../hooks/use-config-record'
+
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
+import { ConfigField } from './config-field'
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 import { SettingsOwnerContext } from './profile-scope'
 
@@ -23,6 +28,7 @@ import { SettingsOwnerContext } from './profile-scope'
 const scopeProfileMock = $settingsRequestProfile as unknown as { set: (value: string) => void }
 
 const getHermesConfigRecord = vi.fn()
+const getHermesConfigDefaults = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
@@ -38,6 +44,7 @@ vi.mock('@/hermes', async () => ({
   // suite passes.
   profileScopeKey: (scope?: unknown) => (typeof scope === 'string' && scope.trim()) || 'default',
   getHermesConfigRecord: (profile?: string) => getHermesConfigRecord(profile),
+  getHermesConfigDefaults: (profile?: string) => getHermesConfigDefaults(profile),
   getHermesConfigSchema: () => getHermesConfigSchema(),
   // Forward the options only when they carry a removal, so the plain-save assertions keep two args.
   saveHermesConfig: (config: unknown, profile?: string, options?: { unset?: unknown[] }) =>
@@ -45,11 +52,16 @@ vi.mock('@/hermes', async () => ({
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
+  getBrowserRealProfile: () => Promise.reject(new Error('older backend')),
+  saveHermesConfigRecord: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   setApiRequestProfile: () => {}
 }))
 
-// Deleting a personality asks first; answer yes without mounting the shared dialog.
-vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
+// Deleting a personality and resetting the config ask first; answer yes without mounting the shared dialog.
+vi.mock('@/store/confirm', () => ({
+  confirm: vi.fn().mockResolvedValue(true),
+  confirmInScope: vi.fn().mockResolvedValue(true)
+}))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
   useOnProfileSwitch: () => {}
@@ -77,7 +89,8 @@ vi.mock('@/store/settings-scope', () => ({
 
 // The discovery policy follows the checkpoints toggle here so a saved edit
 // changes its signature and the page decides whether to rescan.
-vi.mock('@/store/projects', () => ({
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<object>()),
   $worktreeRefreshToken: atom(0),
   repoDiscoveryPolicyFromConfig: (config: { checkpoints?: unknown }) => ({ checkpoints: config.checkpoints }),
   repoDiscoveryPolicySignature: (policy: unknown) => JSON.stringify(policy),
@@ -107,8 +120,12 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => void, route = '/') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderConfigSettings(
+  activeSectionId = 'safety',
+  onConfigSaved?: () => void,
+  route = '/',
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const importInputRef = createRef<HTMLInputElement>()
 
   const result = render(
@@ -119,7 +136,11 @@ function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => 
           activeSectionId={activeSectionId}
           importInputRef={importInputRef}
           onConfigSaved={onConfigSaved}
-          subpage={activeSectionId === 'safety' ? 'checkpoints' : undefined}
+          subpage={
+            activeSectionId === 'safety'
+              ? (new URLSearchParams(route.split('?')[1] ?? '').get('page') ?? 'checkpoints')
+              : undefined
+          }
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -169,7 +190,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
       const toggle = await screen.findByRole('switch', CHECKPOINTS)
       fireEvent.click(toggle)
       await vi.advanceTimersByTimeAsync(700)
-      await vi.waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String)))
+      await vi.waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String), { durationMs: 0 }))
       expect(toggle.getAttribute('aria-checked')).toBe('true')
 
       fireEvent.click(toggle)
@@ -212,6 +233,23 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('saves an edit made right before the page closes, and reports it when that save fails', async () => {
+    getHermesConfigRecord.mockResolvedValue({ command_allowlist: ['podman *'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { command_allowlist: { type: 'list' } } })
+    const failure = new Error('Gateway unavailable')
+    saveHermesConfig.mockRejectedValueOnce(failure)
+
+    renderConfigSettings('safety', undefined, '/?page=approvals')
+    const field = await screen.findByDisplayValue('podman *')
+    // Leaving by keyboard: the field still has focus, so nothing has blurred it.
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: '' } })
+    cleanup()
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ command_allowlist: [] }, 'default'))
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String), { durationMs: 0 }))
   })
 
   it('sends a later revert instead of diffing it away against the stale page-load baseline', async () => {
@@ -377,11 +415,12 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
         type: 'application/json'
       })
       fireEvent.change(importInputRef.current!, { target: { files: [file] } })
-      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
       await vi.advanceTimersByTimeAsync(700)
 
-      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
-      expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
+      expect(saveHermesConfig.mock.calls).toEqual([[{ checkpoints: { enabled: true } }, 'research']])
+      // …and the page keeps showing it, as it is still saved.
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
@@ -463,6 +502,152 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
     expect($autoSpeakReplies.get()).toBe(false)
   })
+
+  it.each([
+    ['conversation', 'Call Voice Providers Directly', { readAloud: false, shortcut: true }],
+    ['transcription', 'Speech To Text', { readAloud: false, shortcut: false }],
+    ['speech', 'Read Responses Aloud', { readAloud: true, shortcut: false }]
+  ] as const)(
+    'Settings → Voice files the Desktop rows on their own tab, not above every tab (%s)',
+    async (page, tabRow, expected) => {
+      getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
+      getHermesConfigSchema.mockResolvedValue({
+        fields: {
+          'stt.enabled': { type: 'boolean' },
+          'voice.auto_tts': { type: 'boolean' },
+          'voice.client_direct': { type: 'boolean' }
+        }
+      })
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} subpage={page} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+
+      // Wait for the tab's own schema rows, so an absent Desktop row is absent, not still loading.
+      await screen.findByRole('switch', { name: tabRow })
+      expect(Boolean(screen.queryByRole('switch', { name: 'Read replies aloud in this app' }))).toBe(expected.readAloud)
+      expect(Boolean(screen.queryByText('Voice recording shortcut'))).toBe(expected.shortcut)
+    }
+  )
+})
+
+const voiceProviderRow = () => globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
+
+it('adopts an externally saved voice config into a clean draft', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  getHermesConfigRecord.mockResolvedValue({
+    tts: { provider: 'edge', edge: { voice: 'en-US-AriaNeural' }, openai: { model: 'gpt-4o-mini-tts' } }
+  })
+
+  renderConfigSettings('voice', undefined, '/', client)
+  await waitFor(() => expect(voiceProviderRow()).toContain('Edge'))
+  expect(globalThis.document.getElementById('setting-field-tts.openai.model')).toBeNull()
+
+  // Another surface (Agent Overview, Tools & Keys) saves the provider.
+  getHermesConfigRecord.mockResolvedValue({
+    tts: { provider: 'nous', edge: { voice: 'en-US-AriaNeural' }, openai: { model: 'gpt-4o-mini-tts' } }
+  })
+  await client.invalidateQueries()
+
+  // The retained draft adopts the saved record instead of showing the old
+  // provider, and the managed Nous selection exposes its OpenAI audio fields.
+  await waitFor(() => expect(voiceProviderRow()).toContain('Nous'))
+  expect(globalThis.document.getElementById('setting-field-tts.openai.model')).toBeTruthy()
+})
+
+it('leaves unsaved voice edits alone when an external config update lands', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const pending = Promise.withResolvers<{ ok: boolean }>()
+  saveHermesConfig.mockReturnValueOnce(pending.promise)
+  getHermesConfigRecord.mockResolvedValue({ tts: { provider: 'edge' }, stt: { enabled: true } })
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  try {
+    renderConfigSettings('voice', undefined, '/', client)
+    const toggle = await screen.findByRole('switch', { name: 'Speech To Text' })
+    toggle.click()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(saveHermesConfig).toHaveBeenCalledTimes(1)
+
+    // The save is still in flight, so the local edit is not saved yet.
+    getHermesConfigRecord.mockResolvedValue({ tts: { provider: 'nous' }, stt: { enabled: true } })
+    await client.invalidateQueries()
+
+    expect(voiceProviderRow()).toContain('Edge')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  } finally {
+    pending.resolve({ ok: true })
+    await vi.advanceTimersByTimeAsync(1)
+    vi.useRealTimers()
+  }
+})
+
+it('cancels an in-flight config refetch before mirroring an autosave', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const stale = Promise.withResolvers<Record<string, unknown>>()
+  getHermesConfigRecord.mockResolvedValueOnce({ tts: { provider: 'edge' }, stt: { enabled: true } })
+  getHermesConfigRecord.mockReturnValueOnce(stale.promise)
+  const cancel = vi.spyOn(client, 'cancelQueries')
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  try {
+    renderConfigSettings('voice', undefined, '/', client)
+    const toggle = await screen.findByRole('switch', { name: 'Speech To Text' })
+    await vi.waitFor(() => expect(getHermesConfigRecord).toHaveBeenCalledTimes(1))
+
+    // A background GET started before the PUT stays in flight.
+    void client.invalidateQueries()
+    await vi.waitFor(() => expect(getHermesConfigRecord).toHaveBeenCalledTimes(2))
+
+    toggle.click()
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true }))
+
+    // The stale response lands after the save; it must not undo the edit.
+    stale.resolve({ tts: { provider: 'edge' }, stt: { enabled: true } })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a real-profile choice saved while another edit of the page is still saving', async () => {
+  const slow = Promise.withResolvers<{ ok: boolean }>()
+  getStatus.mockResolvedValue({ real_browser_profile: true })
+  getHermesConfigRecord.mockResolvedValue({ browser: { allow_private_urls: false, use_real_profile: false } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'browser.use_real_profile': { type: 'boolean' }, 'browser.allow_private_urls': { type: 'boolean' } }
+  })
+  saveHermesConfig.mockReturnValueOnce(slow.promise)
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  try {
+    renderConfigSettings('browser', undefined, '/', sharedQueryClient) // the client cache writes go to
+    const real = () => screen.getByRole('switch', { name: /real browser profile/i })
+    fireEvent.click(await screen.findByRole('switch', { name: /private/i }))
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+
+    await vi.waitFor(() => expect(real()).toHaveProperty('disabled', false))
+    fireEvent.click(real())
+    slow.resolve({ ok: true })
+    await vi.advanceTimersByTimeAsync(700)
+
+    await vi.waitFor(() =>
+      expect(saveHermesConfig).toHaveBeenCalledWith({ browser: { use_real_profile: true } }, 'default')
+    )
+    await vi.waitFor(() => expect(real()).toHaveProperty('disabled', false))
+    expect(real().getAttribute('aria-checked')).toBe('true')
+  } finally {
+    vi.useRealTimers()
+    sharedQueryClient.clear()
+  }
 })
 
 it('lands a ?field deep link inside the folded Advanced even when the config loads late', async () => {
@@ -472,20 +657,34 @@ it('lands a ?field deep link inside the folded Advanced even when the config loa
   const pending = Promise.withResolvers<Record<string, unknown>>()
   getHermesConfigRecord.mockReturnValue(pending.promise)
 
-  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=approvals&field=approvals.timeout')
 
   // The row cannot exist before the config record arrives; the deep link keeps
   // polling instead of being dropped by a single read on first paint.
   await new Promise(resolve => setTimeout(resolve, 120))
-  pending.resolve({ checkpoints: { enabled: false } })
+  pending.resolve({ approvals: { timeout: 300 } })
 
   await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
   await waitFor(() => {
-    const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+    const target = globalThis.document.getElementById('setting-field-approvals.timeout')
 
     expect(target?.closest('details')?.open).toBe(true)
     expect(target?.classList.contains('setting-field-highlight')).toBe(true)
   })
+})
+
+it('lands a ?field deep link on a promoted safety field outside any fold', async () => {
+  $shellChoice.set(true)
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+
+  await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
+  const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+
+  expect(target).toBeTruthy()
+  expect(target?.closest('details')).toBeNull()
 })
 
 it('keeps a pending agent edit pinned when the global settings scope changes', async () => {
@@ -573,6 +772,61 @@ it("asks the owning agent's gateway what the terminal.backend row can run, befor
   await waitFor(() => expect(getTerminalBackends).toHaveBeenCalled())
   const scopes = getTerminalBackends.mock.calls.map(([scope]) => scope)
   expect(scopes).toEqual(scopes.map(() => owner))
+})
+
+it("shows GPT-Live's key and cost note beside an agent page's voice mode, as app Settings → Voice does", async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'chained' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'voice.voice_chat_mode': { options: ['chained', 'gpt-live'], type: 'select' } }
+  })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfigSettings activeSectionId="voice" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const row = await waitFor(() => {
+    const found = window.document.querySelector('[data-tour="field-voice.voice_chat_mode"]')
+    expect(found).not.toBeNull()
+
+    return found as HTMLElement
+  })
+
+  expect(row.textContent).toContain('OpenAI API key')
+})
+
+it("an agent page's five voice modes are a dropdown that names each engine once", async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'grok-live' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: {
+      'voice.voice_chat_mode': { options: ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live'], type: 'select' }
+    }
+  })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfigSettings activeSectionId="voice" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const row = await waitFor(() => {
+    const found = window.document.querySelector('[data-tour="field-voice.voice_chat_mode"]')
+    expect(found).not.toBeNull()
+
+    return found as HTMLElement
+  })
+
+  // Five segments overflowed the row and were drawn over the description.
+  expect(row.querySelector('[data-slot="segmented-control"]')).toBeNull()
+  expect(within(row).getByRole('combobox').textContent).toBe('Grok Voice')
+  expect(row.textContent).not.toContain('Grok-Live')
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {
@@ -676,7 +930,87 @@ it.each([false, true])(
   }
 )
 
-it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+it('saves an export imported again after a reset, without leaving Settings', async () => {
+  $shellChoice.set(true)
+  scopeProfileMock.set('research')
+  const exported = { agent: { max_turns: 7 } }
+  let disk = exported
+  getHermesConfigRecord.mockImplementation(async () => disk)
+  getHermesConfigDefaults.mockResolvedValue({ agent: { max_turns: 90 } })
+  saveHermesConfig.mockImplementation(async patch => {
+    disk = { agent: { ...disk.agent, ...patch.agent } }
+
+    return { ok: true }
+  })
+
+  const resetDone = vi.fn()
+  const { importInputRef } = renderConfigSettings('advanced', resetDone, '/', sharedQueryClient)
+  fireEvent.click(await screen.findByRole('button', { name: 'Reset…' }))
+  await waitFor(() => expect(resetDone).toHaveBeenCalledTimes(1))
+  expect(disk.agent.max_turns).toBe(90)
+
+  const file = new File([JSON.stringify(exported)], 'hermes-config.json', { type: 'application/json' })
+  fireEvent.change(importInputRef.current!, { target: { files: [file] } })
+
+  await waitFor(() => expect(disk.agent.max_turns).toBe(7), { timeout: 3_000 })
+  expect(saveHermesConfig).toHaveBeenLastCalledWith(exported, 'research')
+})
+
+describe('a settings import', () => {
+  const chooseFile = (input: HTMLInputElement, imported: unknown) =>
+    fireEvent.change(input, {
+      target: { files: [new File([JSON.stringify(imported)], 'config.json', { type: 'application/json' })] }
+    })
+
+  const successes = () => $notifications.get().filter(entry => entry.kind === 'success')
+
+  beforeEach(() => {
+    clearNotifications()
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'agent.max_turns': { type: 'number' } } })
+  })
+
+  it('is saved when the file changed behind the open page, and keeps what changed there', async () => {
+    let disk: Record<string, Record<string, unknown>> = { agent: { max_turns: 7 }, terminal: { timeout: 17 } }
+    getHermesConfigRecord.mockImplementation(async () => disk)
+    saveHermesConfig.mockImplementation(async patch => {
+      disk = { ...disk, agent: { ...disk.agent, ...patch.agent } }
+
+      return { ok: true }
+    })
+    const { importInputRef } = renderConfigSettings('advanced')
+    await screen.findByDisplayValue('7')
+
+    // Another window resets one value and changes another; this page still shows the old ones.
+    disk = { agent: { max_turns: 90 }, terminal: { timeout: 60 } }
+    chooseFile(importInputRef.current!, { agent: { max_turns: 7 } })
+
+    await waitFor(() => expect(successes()).toHaveLength(1))
+    expect(disk).toEqual({ agent: { max_turns: 7 }, terminal: { timeout: 60 } })
+    expect(saveHermesConfig.mock.calls[0][0]).toEqual({ agent: { max_turns: 7 } })
+  })
+
+  it('reports success only once it is saved: not when it is refused or cancelled', async () => {
+    getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 7 }, toolsets: ['web'] })
+    saveHermesConfig.mockRejectedValueOnce(new Error('disk full'))
+    const { importInputRef } = renderConfigSettings('advanced')
+    await screen.findByDisplayValue('7')
+
+    chooseFile(importInputRef.current!, { agent: { max_turns: 9 } })
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(successes()).toEqual([])
+
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    saveHermesConfig.mockClear()
+    chooseFile(importInputRef.current!, { agent: { max_turns: 11 }, toolsets: [] })
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    await act(() => new Promise(resolve => setTimeout(resolve, 700)))
+
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    expect(successes()).toEqual([])
+  })
+})
+
+it('opens an Advanced subpage from its tab in the redesigned global page', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -695,16 +1029,7 @@ it('exposes all five Advanced subpages as tabs in the redesigned global page', a
     </MemoryRouter>
   )
 
-  const tabs = await screen.findAllByRole('tab')
-  expect(tabs.map(tab => tab.textContent)).toEqual([
-    'Desktop & startup',
-    'Agent limits',
-    'Tool access',
-    'Terminal backend',
-    'Output limits'
-  ])
-
-  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'Agent limits' }))
   await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
 })
 
@@ -782,6 +1107,189 @@ describe('Desktop & startup rows that only act in the native app', () => {
   })
 })
 
+it('an approval granted while a list save waits is shown, so clearing the list clears it', async () => {
+  const list = (...rules: string[]) => ({ approvals: { timeout: 60 }, command_allowlist: rules })
+  let saved: unknown = list('ls *')
+  getHermesConfigRecord.mockImplementation(async () => saved)
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'approvals.timeout': { type: 'number' }, command_allowlist: { type: 'list' } }
+  })
+  const first = Promise.withResolvers<{ ok: boolean }>()
+  saveHermesConfig.mockReturnValueOnce(first.promise)
+  renderConfigSettings('safety', undefined, '/?page=approvals')
+
+  const edit = (shown: string, value: string) => {
+    const field = screen.getByDisplayValue(shown)
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value } })
+    act(() => field.blur())
+  }
+
+  await screen.findByDisplayValue('ls *')
+  saved = list('ls *', 'execute_code')
+  edit('ls *', 'ls *, npm run *')
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1), { timeout: 5000 })
+  edit('60', '90')
+  first.resolve({ ok: true })
+
+  await screen.findByDisplayValue('ls *, execute_code, npm run *')
+  saved = list('ls *', 'execute_code', 'npm run *')
+  edit('ls *, execute_code, npm run *', '')
+  await waitFor(
+    () => expect(saveHermesConfig.mock.lastCall?.[0]).toEqual({ approvals: { timeout: 90 }, command_allowlist: [] }),
+    { timeout: 5000 }
+  )
+})
+
+it('a save queued behind a slow list save keeps the approval that one found in the file', async () => {
+  const list = (...rules: string[]) => ({ approvals: { timeout: 60 }, command_allowlist: rules })
+  let saved: unknown = list('ls *')
+  getHermesConfigRecord.mockImplementation(async () => saved)
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'approvals.timeout': { type: 'number' }, command_allowlist: { type: 'list' } }
+  })
+  const first = Promise.withResolvers<{ ok: boolean }>()
+  saveHermesConfig.mockReturnValueOnce(first.promise)
+  renderConfigSettings('safety', undefined, '/?page=approvals')
+
+  const edit = (shown: string, value: string) => {
+    const field = screen.getByDisplayValue(shown)
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value } })
+    act(() => field.blur())
+  }
+
+  await screen.findByDisplayValue('ls *')
+  saved = list('ls *', 'execute_code')
+  edit('ls *', 'ls *, npm run *')
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1), { timeout: 5000 })
+  edit('60', '90')
+  // Past the autosave delay, so the second save is waiting in the queue.
+  await act(() => new Promise(resolve => setTimeout(resolve, 900)))
+  saved = list('ls *', 'execute_code', 'npm run *')
+  first.resolve({ ok: true })
+
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(2), { timeout: 5000 })
+  expect(saveHermesConfig.mock.lastCall?.[0]).toEqual({ approvals: { timeout: 90 } })
+})
+
+describe('Enabled Toolsets wipe confirmation', () => {
+  const TOOLSETS = 'terminal, web'
+
+  async function renderToolsets() {
+    getHermesConfigRecord.mockResolvedValue({ toolsets: ['terminal', 'web'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { toolsets: { type: 'list' } } })
+    renderConfigSettings('advanced')
+
+    const field = await screen.findByDisplayValue(TOOLSETS)
+
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: '' } })
+
+    return field as HTMLInputElement
+  }
+
+  async function settleAutosave() {
+    await act(() => new Promise(resolve => setTimeout(resolve, 700)))
+  }
+
+  it('shows the saved toolsets again, and writes nothing, after the wipe is cancelled', async () => {
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+
+    await waitFor(() => expect(field.value).toBe(TOOLSETS))
+    await settleAutosave()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('shows the list as it is now when it changed while the question was open', async () => {
+    let answer = (_ok: boolean) => {}
+    const field = (value: string[]) => (
+      <ConfigField
+        onChange={() => new Promise<boolean>(resolve => (answer = resolve))}
+        schema={{ type: 'list' }}
+        schemaKey="toolsets"
+        value={value}
+      />
+    )
+    const { rerender } = render(field(['terminal', 'web']))
+    const input = screen.getByDisplayValue(TOOLSETS) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    rerender(field(['web']))
+    await act(async () => answer(false))
+
+    expect(input.value).toBe('web')
+  })
+
+  it('does not ask again when focus comes back to the field and leaves it again', async () => {
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+    await waitFor(() => expect(field.value).toBe(TOOLSETS))
+    act(() => field.focus())
+    act(() => field.blur())
+    await settleAutosave()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(saveHermesConfig).not.toHaveBeenCalledWith({ toolsets: [] }, 'default')
+  })
+
+  it('still empties the toolsets when the wipe is confirmed, even with focus back on the field', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    vi.mocked(confirm).mockReturnValueOnce(answer.promise)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+    act(() => field.focus())
+    answer.resolve(true)
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: [] }, 'default'))
+    expect(field.value).toBe('')
+  })
+
+  it('saves a shortened list without asking', async () => {
+    getHermesConfigRecord.mockResolvedValue({ toolsets: ['terminal', 'web'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { toolsets: { type: 'list' } } })
+    renderConfigSettings('advanced')
+
+    const field = await screen.findByDisplayValue(TOOLSETS)
+
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: 'terminal' } })
+    act(() => field.blur())
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: ['terminal'] }, 'default'))
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('saves a wipe confirmed after the page closed', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    vi.mocked(confirm).mockReturnValueOnce(answer.promise)
+    const field = await renderToolsets()
+
+    // Closing the page with focus still in the field hands the edit over on unmount.
+    expect(field.value).toBe('')
+    cleanup()
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    answer.resolve(true)
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: [] }, 'default'))
+  })
+
+  it('leaves the field with Enter without letting the keypress reach the dialog it opens', async () => {
+    const field = await renderToolsets()
+
+    // The keydown's default action is what clicks whatever the blur focused next.
+    expect(fireEvent.keyDown(field, { key: 'Enter' })).toBe(false)
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+  })
+})
+
 describe('Advanced sub-view tabs', () => {
   it('only offers the Advanced tabs on the global Advanced section', async () => {
     $shellChoice.set(true)
@@ -790,7 +1298,11 @@ describe('Advanced sub-view tabs', () => {
     const advanced = renderConfigSettings('advanced')
 
     expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
-    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    expect(
+      within(advanced.container)
+        .getAllByRole('tab')
+        .map(tab => tab.textContent)
+    ).toContain('Agent limits')
     advanced.unmount()
 
     getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })

@@ -98,6 +98,28 @@ def take_pending_primary_auth_failure() -> Optional[PrimaryAuthFailure]:
     return failure
 
 
+# This turn's resolution-time fallback: (notice, the primary route it stands in for). Turn-local like
+# ``_PENDING``: a runner attribute let one chat's turn read the route another chat resolved meanwhile.
+_PENDING_FALLBACK: contextvars.ContextVar[tuple] = contextvars.ContextVar("pending_pre_agent_fallback", default=(None, None))
+
+
+def set_pending_fallback(notice: Any = None, primary_route: Any = None) -> None:
+    _PENDING_FALLBACK.set((notice, primary_route) if notice else (None, None))
+
+
+def take_pending_fallback() -> tuple:
+    """This turn's pending ``(notice, primary_route)``, cleared so a later resolution in the same context starts clean."""
+    pending = _PENDING_FALLBACK.get()
+    _PENDING_FALLBACK.set((None, None))
+    return pending
+
+
+def fallback_for_route(pending: tuple, resolved: tuple, model: Any, runtime_kwargs: Any) -> tuple:
+    """``pending`` while the turn still runs the ``resolved`` (model, route snapshot); a later step that moved
+    the turn off it leaves no fallback to announce."""
+    return pending if (model, route_snapshot(runtime_kwargs)) == resolved else (None, None)
+
+
 # Backup failure reason -> what the backup's problem is, in the user's words.
 _BACKUP_PROBLEM = {
     "billing": "is out of credits (or over its usage limit)",

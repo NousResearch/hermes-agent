@@ -81,11 +81,34 @@ export function terminalTheme(mode: 'light' | 'dark', palette?: DesktopTerminalP
   return overlay as ITheme
 }
 
+// One probe per turn. Mounting the user terminal and the agent mirror each
+// resolved the surface, and each probe flushed layout. Clearing on a microtask
+// shares one probe across synchronous calls in the same commit without racing
+// FIFO next-frame theme-switch rAF callbacks.
+let cachedSurface: string | null = null
+let surfaceCacheScheduled = false
+
+function dropSurfaceCacheAfterTurn(): void {
+  if (surfaceCacheScheduled) {
+    return
+  }
+
+  surfaceCacheScheduled = true
+  queueMicrotask(() => {
+    cachedSurface = null
+    surfaceCacheScheduled = false
+  })
+}
+
 // Resolve --ui-terminal-surface-background (a color-mix on the skin seed) to a
 // concrete color for the WebGL renderer + contrast clamp. Custom props don't
 // resolve via getComputedStyle, so probe a real background-color. Read AFTER
 // applyTheme repaints (mount / rAF post-change) or it lags a frame behind.
 export function resolveSurfaceColor(fallback: string): string {
+  if (cachedSurface !== null) {
+    return cachedSurface
+  }
+
   if (typeof document === 'undefined' || !document.body) {
     return fallback
   }
@@ -97,7 +120,14 @@ export function resolveSurfaceColor(fallback: string): string {
   const resolved = getComputedStyle(probe).backgroundColor
   probe.remove()
 
-  return resolved && resolved !== 'rgba(0, 0, 0, 0)' ? resolved : fallback
+  if (!resolved || resolved === 'rgba(0, 0, 0, 0)') {
+    return fallback
+  }
+
+  cachedSurface = resolved
+  dropSurfaceCacheAfterTurn()
+
+  return resolved
 }
 
 export { isMacPlatform }

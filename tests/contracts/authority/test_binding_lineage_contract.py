@@ -1,6 +1,6 @@
 """Contract cases for the local lineage verbs of ``SessionBindingRepository``.
 
-A local session's receipt names its current target and the lineage of its physical segments; ``/new`` (``reset_target``) and compression move both. Each case pins one verb's behaviour through the public verbs; corrupt receipts are seeded through the reference meta space and gate on failpoints.
+A local session's receipt names its current target and the lineage of its physical segments; ``/new`` (``reset_target``) and compression move both. Each case pins one verb's behaviour through the public verbs.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from persistence import SessionId
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
-from tests.contracts._reference._authority import authority_state
 from tests.contracts.authority.test_bindings_contract import assert_refusal, begin, make_binding
-from tests.contracts.conftest import require_failpoints
 
 PRINCIPAL = "user-1"
 
@@ -77,6 +75,21 @@ def test_lineage_owner_and_conversation_ids_follow_the_receipt(backend, scope_a)
     assert store_a.bindings.conversation_ids(SessionId("copied")) == ["copied"]
 
 
+def test_delete_owner_names_the_owner_and_who_its_receipt_names(backend, scope_a):
+    # CONTRACT: ``delete_owner``: the owner a delete answers for with the principal and route its stored receipt names (both None without a readable one); a row a readable receipt's lineage leaves out owns itself.
+    store_a = backend.open(scope_a)
+    epoch, sid, binding = _local(store_a)
+    _reset(store_a, epoch, sid, "seg-2", binding)
+    named = store_a.bindings.delete_owner(SessionId("seg-2"))
+    assert (named.owner, named.principal_id, named.route) == (sid, binding.principal_id, binding.route)
+    store_a.sessions.create(NewSession(session_id=SessionId("plain"), source="cli"))
+    plain = store_a.bindings.delete_owner(SessionId("plain"))
+    assert (plain.owner, plain.principal_id, plain.route) == ("plain", None, None)
+    # A fork carrying the owner's id that a readable receipt's lineage leaves out stays its own.
+    store_a.sessions.create(NewSession(session_id=SessionId("copied"), source="cli", chat_id=sid))
+    assert store_a.bindings.delete_owner(SessionId("copied")).owner == "copied"
+
+
 def test_marks_ids_and_lineages(backend, scope_a):
     # CONTRACT: ``binding_marks`` reads both markers and the lineage owner only when asked and marked; ``local_session_ids`` lists receipt ids; ``list_lineages`` skips a receipt without a list lineage.
     store_a = backend.open(scope_a)
@@ -90,6 +103,28 @@ def test_marks_ids_and_lineages(backend, scope_a):
     _reset(store_a, epoch, sid, "seg-2", binding)
     lineages = store_a.bindings.list_lineages()
     assert [(item.owner, item.lineage) for item in lineages] == [(sid, (sid, "seg-2"))]
+
+
+def test_acp_session_targets_follow_the_receipts_target(backend, scope_a):
+    # CONTRACT: ``acp_session_targets`` names each ACP receipt's CURRENT target: a ``/new`` reset moves the
+    # pair to the child segment, and a receipt of another source never appears. ``end_idle`` with
+    # ``require_current_target`` stamps only the row the receipt still names, so a sweep that read the pair
+    # before a ``/new`` leaves the target it no longer names open (#180415).
+    store_a = backend.open(scope_a)
+    epoch, _sid, _binding = _local(store_a)
+    assert store_a.bindings.acp_session_targets() == []
+    acp = local_session_id("default", PRINCIPAL, "req-acp")
+    store_a.bindings.reserve(epoch=epoch, binding=make_binding(acp, route="route-acp", request_id="req-acp",
+                                                              policy={"source": "acp"}, created_source="acp"), owner=None)
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId(acp))]
+    _reset(store_a, epoch, acp, "seg-acp-2", store_a.bindings.receipt(SessionId(acp)))
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId("seg-acp-2"))]
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=_sid,
+                                     reason="acp_disconnect", require_current_target=True) == 0
+    assert store_a.sessions.get(_sid).end_reason is None
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=SessionId("seg-acp-2"),
+                                     reason="acp_disconnect", require_current_target=True) == 1
+    assert store_a.sessions.get(SessionId("seg-acp-2")).end_reason == "acp_disconnect"
 
 
 def test_validate_lineage_refuses_receipts_the_rows_do_not_support(backend, scope_a):
@@ -168,6 +203,20 @@ def test_end_idle_stamps_only_an_idle_open_target(backend, scope_a):
     assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=SessionId("missing"), reason="x") == 0
 
 
+def test_explicit_close_supersedes_orphan_without_ending_twice(backend, scope_a):
+    # CONTRACT: ``end_idle``: a row a reaper ended keeps its end time, and a later deliberate close rewrites only the reason, reporting nothing stamped so the close's finalization does not repeat.
+    store_a = backend.open(scope_a)
+    epoch, sid, _binding = _local(store_a)
+    store_a.sessions.end(sid, "ws_orphan_reap")
+    ended_at = store_a.sessions.get(sid).ended_at
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=sid, reason="cli_close") == 0
+    row = store_a.sessions.get(sid)
+    assert (row.end_reason, row.ended_at) == ("cli_close", ended_at)
+    # A reaper stamp of its own never rewrites a close someone made.
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=sid, target_id=sid, reason="startup_orphan_reap") == 0
+    assert store_a.sessions.get(sid).end_reason == "cli_close"
+
+
 def test_target_has_history_counts_messages_and_children(backend, scope_a):
     # CONTRACT: a transcript row or a child session is history.
     store_a = backend.open(scope_a)
@@ -190,27 +239,6 @@ def test_record_peer_with_ancestors_hands_a_moved_conversation_to_a_messaging_la
     assert store_a.sessions.get(sid).session_key == binding.route
     store_a.routing.record_session_peer("seg-2", **peer, messaging_lane=True)
     assert_refusal(lambda: store_a.bindings.receipt(sid), "storage_unavailable")
-    owner_row = store_a.sessions.get(sid)
-    assert (owner_row.session_key, owner_row.source, owner_row.chat_id) == ("agent:main:telegram:dm:1", "telegram", "1")
-    assert store_a.sessions.get(SessionId("seg-2")).title == "Named chat"
-
-
-def test_release_handed_off_receipts_hands_the_conversation_to_the_lane(backend, scope_a):
-    # CONTRACT: ``release_handed_off_receipts``: a receipt whose current target row carries another route and a lane source is retired, its earlier segments take the lane's identity, and the title follows the head; other receipts stay.
-    store_a = backend.open(scope_a)
-    epoch, sid, binding = _local(store_a)
-    _reset(store_a, epoch, sid, "seg-2", binding)
-    _keep_epoch, other, _other_binding = _local(store_a, "req-other")
-    store_a.sessions.set_title(sid, "Named chat")
-    require_failpoints(backend)
-    with authority_state(backend, scope_a).transaction() as staged:
-        staged.scope["sessions"]["seg-2"].update(session_key="agent:main:telegram:dm:1", source="telegram", chat_id="1")
-    epoch = begin(store_a, "instance-b")
-    assert store_a.bindings.release_handed_off_receipts(epoch=epoch, lanes=frozenset({"discord"})) == {}
-    handed = store_a.bindings.release_handed_off_receipts(epoch=epoch, lanes=frozenset({"telegram"}))
-    assert handed == {sid: ("seg-2", "telegram")}
-    assert_refusal(lambda: store_a.bindings.receipt(sid), "storage_unavailable")
-    assert store_a.bindings.receipt(other).session_id == other
     owner_row = store_a.sessions.get(sid)
     assert (owner_row.session_key, owner_row.source, owner_row.chat_id) == ("agent:main:telegram:dm:1", "telegram", "1")
     assert store_a.sessions.get(SessionId("seg-2")).title == "Named chat"

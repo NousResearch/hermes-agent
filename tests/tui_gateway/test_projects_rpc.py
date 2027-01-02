@@ -13,7 +13,15 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
+from tests.fixtures.storage_holder import holder_type, raw_holder, while_writer_mutex_held
 from tui_gateway import server
+
+
+def _make_profile(name: str) -> None:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home() / "profiles" / name
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
 
 
 def _call(method, params=None):
@@ -90,6 +98,24 @@ def test_create_list_roundtrip(tmp_path):
     listing = _call("projects.list")
     assert [p["slug"] for p in listing["projects"]] == ["demo"]
     assert listing["active_id"] == created["project"]["id"]
+
+
+def test_create_with_agents_and_set_agents(tmp_path):
+    _make_profile("worker")
+    created = _call(
+        "projects.create",
+        {"name": "Shared", "folders": [str(tmp_path)], "agents": ["default", "worker"]},
+    )
+    project = created["project"]
+    assert project["agents"] == ["default", "worker"]
+
+    updated = _call("projects.set_agents", {"id": project["id"], "agents": ["default"]})
+    assert updated["project"]["agents"] == ["default"]
+
+    for invalid in ([], "worker", ["ghost"]):
+        refused = server._methods["projects.set_agents"](1, {"id": project["id"], "agents": invalid})
+        assert refused["error"]["code"] == 5063
+
 
 
 def test_add_folder_and_for_cwd(tmp_path):
@@ -481,12 +507,6 @@ def test_desktop_launch_cwd_is_not_persisted_as_a_workspace():
     assert server._persisted_session_cwd(
         {"source": "desktop", "cwd": "/picked/repo", "explicit_cwd": True}
     ) == "/picked/repo"
-
-
-def test_desktop_launch_cwd_is_marked_as_context_artifact():
-    assert server._context_cwd_is_launch_artifact(
-        {"source": "desktop", "cwd": "/opt/hermes"}
-    ) is True
 
 
 def test_explicit_desktop_and_terminal_cwds_are_context_workspaces():
@@ -898,6 +918,119 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+def test_projects_tree_session_rows_carry_read_state(monkeypatch, tmp_path):
+    """``projects.tree`` and ``projects.project_sessions`` rows expose the shared read state (#171466)."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "Launch", repo, use=True)
+    for session_id in ("untracked-session", "read-session", "unread-session"):
+        _create_session(launch_home, session_id, repo)
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        assert db.sessions.set_read("read-session", read=True) is True
+        assert db.sessions.set_read("unread-session", read=False) is True
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+        drill = _call("projects.project_sessions", {"project_id": project["id"]})
+
+    workspace = next(p for p in tree["projects"] if p["label"] == "Launch")
+    previews = {s["id"]: s for s in workspace["previewSessions"]}
+    lane = drill["project"]["repos"][0]["groups"][0]
+    lane_rows = {s["id"]: s for s in lane["sessions"]}
+    for rows in (previews, lane_rows):
+        assert set(rows) == {"untracked-session", "read-session", "unread-session"}
+        assert rows["untracked-session"]["unread"] is False
+        assert rows["untracked-session"]["last_read_at"] is None
+        assert rows["read-session"]["unread"] is False
+        assert rows["read-session"]["last_read_at"] > 0
+        assert rows["unread-session"]["unread"] is True
+        assert rows["unread-session"]["last_read_at"] == 0.0
+
+
+@pytest.mark.parametrize("params", [{}, {"per_project_limit": 25}], ids=["overview", "paged"])
+def test_projects_tree_marks_the_folder_of_an_archived_project(monkeypatch, tmp_path, params):
+    """Archiving leaves the project's chats in an auto group for its folder. The group says so, so a
+    project picker can leave it out; a sibling folder no project declares is never marked."""
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    folders = {name: tmp_path / name for name in ("retired", "loose")}
+    for name, folder in folders.items():
+        folder.mkdir()
+        _create_session(launch_home, f"{name}-chat", folder)
+    pid = _create_project(launch_home, "Retired", folders["retired"])["id"]
+
+    def groups():
+        return {p["path"]: (p["isAuto"], bool(p.get("inArchivedProject"))) for p in _call("projects.tree", params)["projects"]}
+
+    loose = {str(folders["loose"]): (True, False)}
+    with _serving_launch_profile(launch_home):
+        _call("projects.archive", {"id": pid})
+        assert groups() == {str(folders["retired"]): (True, True), **loose}
+        _call("projects.archive", {"id": pid, "restore": True})
+        assert groups() == {str(folders["retired"]): (False, False), **loose}
+
+
+def test_projects_tree_marks_an_archived_folder_declared_through_a_symlink(monkeypatch, tmp_path):
+    """Git names the resolved root, so the declared symlink has to be compared by its real path. Archiving a
+    linked worktree or a subfolder never marks the repository they share with other chats."""
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]
+    declared = {}
+    for name in ("linked", "worktree", "subfolder"):
+        repo = tmp_path / name
+        (repo / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, str(repo), "commit", "-q", "--allow-empty", "-m", "start"], check=True)
+        _create_session(launch_home, f"{name}-chat", repo)
+        declared[name] = repo / "src" if name == "subfolder" else tmp_path / f"{name}-declared"
+    declared["linked"].symlink_to(tmp_path / "linked", target_is_directory=True)
+    subprocess.run([*git, str(tmp_path / "worktree"), "worktree", "add", "-q", str(declared["worktree"])], check=True)
+
+    with _serving_launch_profile(launch_home):
+        for name, folder in declared.items():
+            _call("projects.archive", {"id": _create_project(launch_home, name, folder)["id"]})
+        marked = {p["label"]: bool(p.get("inArchivedProject")) for p in _call("projects.tree")["projects"]}
+
+    assert marked == {"linked": True, "worktree": False, "subfolder": False}
+
+
+def test_projects_tree_names_the_folders_its_chats_reach_through_a_symlink(monkeypatch, tmp_path):
+    """Only this machine can tell a client that a chat's folder, as written, is an archived project's."""
+    from tui_gateway import git_probe
+
+    probe = git_probe.run_git
+    monkeypatch.setattr(git_probe, "run_git", lambda cwd, *args: probe(os.path.realpath(cwd), *args))  # as git does
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    for name in ("mine", "other"):
+        (tmp_path / "real" / name / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(tmp_path / "real" / name)], check=True)
+        _create_session(launch_home, f"{name}-plain", tmp_path / "real" / name / "src")
+    (tmp_path / "above").symlink_to(tmp_path / "real", target_is_directory=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "mine", target_is_directory=True)
+    (tmp_path / "other-link").symlink_to(tmp_path / "real" / "other", target_is_directory=True)
+    written = [tmp_path / "link", tmp_path / "link" / "src", tmp_path / "above" / "mine"]
+    for index, cwd in enumerate(written):
+        _create_session(launch_home, f"linked-{index}", cwd)
+
+    with _serving_launch_profile(launch_home):
+        projects = [_create_project(launch_home, "Mine", tmp_path / "real" / "mine"),
+                    _create_project(launch_home, "Other", tmp_path / "other-link")]
+        assert not any("linkedCwds" in p for p in _call("projects.tree")["projects"])
+        for project in projects:
+            _call("projects.archive", {"id": project["id"]})
+        nodes = {p["label"]: p for p in _call("projects.tree")["projects"]}
+
+    assert nodes["mine"]["inArchivedProject"] and nodes["other"]["inArchivedProject"]
+    assert nodes["mine"]["linkedCwds"] == sorted(map(str, written))
+    assert nodes["other"]["linkedCwds"] == [str(tmp_path / "other-link")]
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""
@@ -933,3 +1066,117 @@ def test_project_tree_rows_name_every_lineage_segment():
         "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
         "loc-b": (None, ["loc-a", "loc-b"]),
     }
+
+
+_TREE_SHAPES = pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("projects.tree", {}),
+        ("projects.tree", {"per_project_limit": 25}),
+        ("projects.project_sessions", {}),
+        ("projects.project_sessions", {"limit": 25}),
+    ],
+    ids=["tree-overview", "tree-paged", "drill-in", "drill-in-paged"],
+)
+
+
+def _seed_tree_session(monkeypatch, tmp_path, method, params):
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "Launch", repo, use=True)
+    _create_session(launch_home, "tree-session", repo)
+    call_params = dict(params)
+    if method == "projects.project_sessions":
+        call_params["project_id"] = project["id"]
+    return launch_home, call_params
+
+
+def _assert_tree_session(method, result):
+    if method == "projects.tree":
+        assert result["scoped_session_ids"] == ["tree-session"]
+    else:
+        lane = result["project"]["repos"][0]["groups"][0]
+        assert [s["id"] for s in lane["sessions"]] == ["tree-session"]
+
+
+def _exhaust_shared_read_pool(monkeypatch):
+    holder = raw_holder(server._db)
+    monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+    return holder
+
+
+@pytest.mark.requires_wal
+@_TREE_SHAPES
+def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
+
+    with _serving_launch_profile(launch_home):
+        result = while_writer_mutex_held(server._db, monkeypatch, lambda: _call(method, call_params))
+        _assert_tree_session(method, result)
+
+
+@pytest.mark.requires_wal
+@_TREE_SHAPES
+@pytest.mark.parametrize("failing", ["connect", "enter"])
+def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params, failing):
+    import sqlite3
+
+    import persistence_assembly
+    import storage_user_copy
+
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
+
+    with _serving_launch_profile(launch_home):
+        _exhaust_shared_read_pool(monkeypatch)
+        monkeypatch.setattr(storage_user_copy, "_last_init_error", None)
+
+        def fail_reader_open(self, timeout):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        @contextlib.contextmanager
+        def fail_reader_enter(path, **kwargs):
+            raise OSError("cannot resolve the store path")
+            yield
+
+        if failing == "connect":
+            monkeypatch.setattr(holder_type(), "_connect_read_only", fail_reader_open)
+        else:
+            monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
+        _assert_tree_session(method, _call(method, call_params))
+        assert storage_user_copy.get_last_init_error() is None
+
+
+def test_projects_tree_excludes_added_messaging_sources(tmp_path):
+    """projects.tree excludes every added messaging source while keeping local desktop sessions."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    _call("projects.create", {"name": "Workspace", "folders": [str(repo)], "use": True})
+
+    db = server._get_db()
+    seed_session(db, "local-desktop", "desktop", cwd=str(repo))
+    seed_messages(db, "local-desktop", {"role": "user", "content": "hello desktop"})
+    messaging_sources = (
+        "teams",
+        "whatsapp_cloud",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "googlechat",
+        "google_chat",
+    )
+    for src in messaging_sources:
+        sid = f"msg-{src}"
+        seed_session(db, sid, src, cwd=str(repo))
+        seed_messages(db, sid, {"role": "user", "content": f"hello {src}"})
+
+    tree = _call("projects.tree")
+    workspace = next(p for p in tree["projects"] if p["label"] == "Workspace")
+    assert tree["scoped_session_ids"] == ["local-desktop"]
+    assert [s["id"] for s in workspace["previewSessions"]] == ["local-desktop"]

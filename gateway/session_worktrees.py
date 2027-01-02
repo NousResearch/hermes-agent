@@ -29,11 +29,12 @@ async def session_worktrees(connection, ref, params):
 
 
 def _read(authority, target):
-    from agent.session_worktrees import MODEL_CONFIG_KEY, head_branch, main_checkout, stored_entries
+    from agent.session_worktrees import head_branch, main_checkout, stored_entries
+    from persistence.workers.vocabulary import WORKTREES_MODEL_CONFIG_KEY
     store = authority_persistence(authority)
     tip = store.lineage.tip(target)
     rows = []
-    for entry in stored_entries(store.sessions.get_model_config_value(tip, MODEL_CONFIG_KEY)):
+    for entry in stored_entries(store.sessions.get_model_config_value(tip, WORKTREES_MODEL_CONFIG_KEY)):
         path = entry['path']
         if not os.path.isdir(path):
             continue

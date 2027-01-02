@@ -8,6 +8,8 @@ export interface SimplifiedAgentsCopy {
   agents: string
   settings: string
   library: string
+  browseMarket: string
+  searchAgents: string
   /** The open Chats rail destination toggles the chat sidebar (Figma 1057:8047 / 1057:8049). */
   hideChats: string
   showChats: string
@@ -24,6 +26,8 @@ export interface SimplifiedAgentsCopy {
   showMoreChats: string
   switchBackToClassic: string
   showFewerChats: string
+  /** An agent card's disclosure while a search holds it open: why it does not fold. */
+  clearSearchToCollapse: string
   feedbackTitle: string
   feedbackPlaceholder: string
   feedbackThanks: string
@@ -45,6 +49,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'Agents',
     settings: 'Agent settings',
     library: 'Library',
+    browseMarket: 'Browse Hermes Market',
+    searchAgents: 'Search agents',
     hideChats: 'Hide chats',
     showChats: 'Show chats',
     hidePanel: 'Hide panel',
@@ -56,6 +62,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Show more',
     switchBackToClassic: 'Switch back to classic',
     showFewerChats: 'Show less',
+    clearSearchToCollapse: 'Clear search to collapse chats',
     feedbackTitle: 'Why switch back? (optional)',
     feedbackPlaceholder: 'Choose a reason',
     feedbackThanks: 'Thanks for the feedback.',
@@ -76,6 +83,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'Agents',
     settings: 'Paramètres de l’agent',
     library: 'Bibliothèque',
+    browseMarket: 'Parcourir Hermes Market',
+    searchAgents: 'Rechercher des agents',
     hideChats: 'Masquer les discussions',
     showChats: 'Afficher les discussions',
     hidePanel: 'Masquer le panneau',
@@ -87,6 +96,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Afficher plus',
     switchBackToClassic: 'Revenir à l’interface classique',
     showFewerChats: 'Afficher moins',
+    clearSearchToCollapse: 'Effacez la recherche pour replier les discussions',
     feedbackTitle: 'Pourquoi revenir en arrière ? (facultatif)',
     feedbackPlaceholder: 'Choisir une raison',
     feedbackThanks: 'Merci pour votre retour.',
@@ -107,6 +117,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'Agenten',
     settings: 'Agenteneinstellungen',
     library: 'Bibliothek',
+    browseMarket: 'Hermes Market durchsuchen',
+    searchAgents: 'Agenten suchen',
     hideChats: 'Chats ausblenden',
     showChats: 'Chats einblenden',
     hidePanel: 'Seitenleiste ausblenden',
@@ -118,6 +130,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Mehr anzeigen',
     switchBackToClassic: 'Zur klassischen Oberfläche wechseln',
     showFewerChats: 'Weniger anzeigen',
+    clearSearchToCollapse: 'Suche löschen, um Chats einzuklappen',
     feedbackTitle: 'Warum zurückwechseln? (optional)',
     feedbackPlaceholder: 'Grund auswählen',
     feedbackThanks: 'Danke für dein Feedback.',
@@ -138,6 +151,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'Agentes',
     settings: 'Ajustes del agente',
     library: 'Biblioteca',
+    browseMarket: 'Explorar Hermes Market',
+    searchAgents: 'Buscar agentes',
     hideChats: 'Ocultar chats',
     showChats: 'Mostrar chats',
     hidePanel: 'Ocultar panel',
@@ -149,6 +164,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Mostrar más',
     switchBackToClassic: 'Volver a la interfaz clásica',
     showFewerChats: 'Mostrar menos',
+    clearSearchToCollapse: 'Borra la búsqueda para contraer los chats',
     feedbackTitle: '¿Por qué volver? (opcional)',
     feedbackPlaceholder: 'Elige un motivo',
     feedbackThanks: 'Gracias por tus comentarios.',
@@ -169,6 +185,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'エージェント',
     settings: 'エージェント設定',
     library: 'ライブラリ',
+    browseMarket: 'Hermes Market を見る',
+    searchAgents: 'エージェントを検索',
     hideChats: 'チャットを隠す',
     showChats: 'チャットを表示',
     hidePanel: 'パネルを隠す',
@@ -180,6 +198,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'さらに表示',
     switchBackToClassic: 'クラシック表示に戻す',
     showFewerChats: '表示を減らす',
+    clearSearchToCollapse: 'チャットを折りたたむには検索をクリアしてください',
     feedbackTitle: '元に戻した理由は？（任意）',
     feedbackPlaceholder: '理由を選択',
     feedbackThanks: 'ご意見ありがとうございます。',
@@ -199,6 +218,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: '智能体',
     settings: '智能体设置',
     library: '资源库',
+    browseMarket: '浏览 Hermes Market',
+    searchAgents: '搜索智能体',
     hideChats: '隐藏对话',
     showChats: '显示对话',
     hidePanel: '隐藏面板',
@@ -210,6 +231,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: '显示更多',
     switchBackToClassic: '切回经典界面',
     showFewerChats: '收起',
+    clearSearchToCollapse: '清除搜索以折叠对话',
     feedbackTitle: '为什么切换回来？（可选）',
     feedbackPlaceholder: '选择原因',
     feedbackThanks: '感谢你的反馈。',
@@ -229,6 +251,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: '智慧體',
     settings: '智慧體設定',
     library: '資源庫',
+    browseMarket: '瀏覽 Hermes Market',
+    searchAgents: '搜尋智慧體',
     hideChats: '隱藏對話',
     showChats: '顯示對話',
     hidePanel: '隱藏面板',
@@ -240,6 +264,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: '顯示更多',
     switchBackToClassic: '切回經典介面',
     showFewerChats: '收合',
+    clearSearchToCollapse: '清除搜尋以收合對話',
     feedbackTitle: '為什麼切換回來？（選填）',
     feedbackPlaceholder: '選擇原因',
     feedbackThanks: '感謝你的回饋。',
@@ -259,6 +284,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'Агенты',
     settings: 'Настройки агента',
     library: 'Библиотека',
+    browseMarket: 'Открыть Hermes Market',
+    searchAgents: 'Поиск агентов',
     hideChats: 'Скрыть чаты',
     showChats: 'Показать чаты',
     hidePanel: 'Скрыть панель',
@@ -270,6 +297,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Показать больше',
     switchBackToClassic: 'Вернуться к классическому виду',
     showFewerChats: 'Показать меньше',
+    clearSearchToCollapse: 'Очистите поиск, чтобы свернуть чаты',
     feedbackTitle: 'Почему вернулись? (необязательно)',
     feedbackPlaceholder: 'Выберите причину',
     feedbackThanks: 'Спасибо за отзыв.',
@@ -289,6 +317,8 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     agents: 'الوكلاء',
     settings: 'إعدادات الوكيل',
     library: 'المكتبة',
+    browseMarket: 'تصفّح Hermes Market',
+    searchAgents: 'البحث عن وكلاء',
     hideChats: 'إخفاء المحادثات',
     showChats: 'إظهار المحادثات',
     hidePanel: 'إخفاء اللوحة',
@@ -300,6 +330,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'عرض المزيد',
     switchBackToClassic: 'العودة إلى الواجهة الكلاسيكية',
     showFewerChats: 'عرض أقل',
+    clearSearchToCollapse: 'امسح البحث لطيّ المحادثات',
     feedbackTitle: 'لماذا عدت للوضع السابق؟ (اختياري)',
     feedbackPlaceholder: 'اختر سببًا',
     feedbackThanks: 'شكرًا على ملاحظاتك.',

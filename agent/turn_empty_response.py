@@ -18,18 +18,14 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.turn_context_compaction import _refund_api_call
-from agent.turn_recovery import interruptible_backoff_sleep
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
+from agent.turn_interrupt_exit import interruptible_backoff_sleep
+from agent.compaction.context_accounting import release_discarded_reply
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION
 
 logger = logging.getLogger("agent.conversation_loop")
 
 _INLINE_THINK_RE = re.compile(r'<think>|<thinking>|<reasoning>', re.IGNORECASE)
-
-# The persisted user-row display kinds the gateway types as machinery: the self-injected
-# internal_notification turn plus the producer-notice cards (background-process completions,
-# async delegation results). Mirrors gateway.response_filters.MACHINERY_DISPLAY_KINDS;
-# agent/ cannot import gateway/.
-_MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
 
 # Loop exit stamped when a machinery turn ends with the model adding nothing.
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
@@ -46,6 +42,19 @@ def _latest_user_display_kind(messages: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def _is_api_callers_prompt(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """True when the latest user row is what an API client asked, so an empty reply keeps the ladder.
+
+    An API prompt runs as an internal event, so its row is an ``internal_notification`` that declares
+    ``presentation: user`` (gateway.session_ingress). Only on an API turn: every other internal event with an
+    undeclared producer (a plugin's wake, a ``/loop`` tick) persists the same declaration, and an empty reply
+    there still means "nothing to add". gateway.wake's turns declare ``notice``.
+    """
+    row = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), {})
+    meta = row.get("display_metadata")
+    return isinstance(meta, dict) and meta.get(PRESENTATION_KEY) == USER_PRESENTATION and agent.platform == "api_server"
+
+
 def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> bool:
     """True when the latest user row is a machinery turn no tool has followed.
 
@@ -59,7 +68,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":
-            return msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
+            return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
     return False
 
 
@@ -132,7 +141,7 @@ def _retry_empty(
         n, budget, wait_time, agent.model,
     )
     _budget_note = (
-        " — high-cost request, reduced retry budget"
+        " — large request, reduced retry budget"
         if budget < _empty_guard.DEFAULT_EMPTY_RETRY_BUDGET else ""
     )
     agent._buffer_diagnostic_status(
@@ -158,11 +167,11 @@ def _terminal_empty(agent: Any, assistant_message: Any, finish_reason: str, mess
     """Retries and fallback exhausted: persist the ``(empty)`` sentinel row and return the
     delivery text. Reasoning is never copied into the delivery text here — the persisted row
     keeps the sentinel so later "continue" turns don't replay it and loop on empties."""
-    _streak_cost = _empty_guard.streak_cost_usd(agent)
-    if _streak_cost is not None:
+    _streak_tokens = _empty_guard.streak_input_tokens(agent)
+    if _streak_tokens:
         agent._buffer_diagnostic_status(
-            f"ℹ️ Estimated cost of these empty attempts: ~${_streak_cost:.2f} (input tokens are billed "
-            f"per attempt even when no answer is produced)"
+            f"ℹ️ These empty attempts sent {_streak_tokens:,} input tokens (input counts toward your usage "
+            f"on every attempt, even when no answer is produced)"
         )
     agent._flush_status_buffer()
     reasoning_text = agent._extract_reasoning(assistant_message)
@@ -221,7 +230,8 @@ def take_housekeeping_reply_line(agent: Any) -> Optional[str]:
     # The final IS the response streamed before the housekeeping tool: name that identity
     # so a client settles the text it already shows instead of painting it a second time.
     # A held turn never showed it: its rewrite goes out as a new final.
-    if getattr(agent, "_hold_stream", False) is not True:
+    from agent.reply_delivery import reply_held
+    if not reply_held(agent):
         agent._response_was_previewed = True
         agent._reused_response_text = final_response
     return final_response
@@ -251,7 +261,8 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     did not announce a tool call: ``finish_reason="tool_calls"`` with no payload is a dropped
     action, so it keeps the ladder below, whose re-prompt recovers it.
     """
-    if finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages):
+    if (finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages)
+            or _is_api_callers_prompt(agent, messages)):
         return False
     logger.info(
         "Empty response on a machinery turn (%s): ending the turn without a reply",
@@ -264,6 +275,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     # gateway keeps treating it as silence and the wire keeps alternating.
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    assistant_msg["display_kind"] = "hidden"
     append_message(messages, assistant_msg)
     return True
 
@@ -276,13 +288,16 @@ def recover_empty_response(
 ) -> EmptyResponseVerdict:
     """Recover without storing failed reasoning or synthetic conversation turns."""
     from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE, _sync_failover_system_message,
+        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE,
     )
 
     _turn_exit_reason = turn_exit_reason
     _preflight_compression_blocked = preflight_compression_blocked
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> EmptyResponseVerdict:
+        if action == "continue":
+            # Retried without appending this reply: its output must not stay in the context anchor.
+            release_discarded_reply(agent, messages)
         return EmptyResponseVerdict(
             action=action, result=result, final_response=final_response,
             turn_exit_reason=_turn_exit_reason, active_system_prompt=active_system_prompt,
@@ -384,9 +399,8 @@ def recover_empty_response(
             agent._empty_content_retries, agent.model, agent.provider,
         )
         agent._buffer_diagnostic_status("⚠️ Model returning empty responses — " "switching to fallback provider...")
-        if agent._try_activate_fallback():
-            active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
-            agent._empty_content_retries = 0
+        if (_switched := activate_fallback_transition(
+                agent, FallbackResume.OUTER_CONTINUE, api_call_count=api_call_count)) is not None:
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(
                 "Fallback activated after empty responses: now using %s on %s",
@@ -395,9 +409,8 @@ def recover_empty_response(
             # OUTER loop: `continue` re-runs preflight against the fallback's window;
             # `break` would end the turn without calling the fallback.
             _preflight_compression_blocked = False
-            # The fallback hop is a provider switch, not a model turn: refund the empty
-            # call so a mid-turn fallback doesn't eat the iteration budget (#77305).
-            api_call_count = _refund_api_call(agent, api_call_count)
+            # The switch refunded the empty call (#77305): resume on the refunded count.
+            api_call_count = _switched.refunded_api_call_count
             return _verdict("continue")
 
     _turn_exit_reason = "empty_response_exhausted"

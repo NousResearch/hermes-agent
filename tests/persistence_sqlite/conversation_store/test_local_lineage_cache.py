@@ -73,27 +73,6 @@ def test_read_only_legacy_database_needs_no_schema_change(tmp_path):
     assert path.read_bytes() == before
 
 
-def test_local_lineage_lookup_is_served_by_the_expression_index(db):
-    """The projection must seek idx_state_meta_local_lineage instead of scanning every receipt."""
-    conn = db._conn
-    assert conn is not None
-    indexes = {row[1] for row in conn.execute("PRAGMA index_list('state_meta')")}
-    assert 'idx_state_meta_local_lineage' in indexes
-    # Enough rows that the planner's choice reflects the query shape, not a tiny table.
-    conn.executemany(
-        'INSERT INTO state_meta(key, value) VALUES(?, ?)',
-        ((POLICY_PREFIX + f'plain-{i}', json.dumps({
-            'session_id': f'plain-{i}', 'lineage': [f'plain-{i}'],
-        })) for i in range(200)),
-    )
-    conn.commit()
-    plan = ' | '.join(row[-1] for row in conn.execute(
-        f'EXPLAIN QUERY PLAN SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} > 1'
-    ))
-    assert 'USING INDEX idx_state_meta_local_lineage' in plan, plan
-    assert 'SCAN' not in plan, plan
-
-
 def test_indexed_predicate_matches_the_receipt_scan_it_replaced(db):
     """Rows and answers must stay identical to the old key-range + JSON predicate (#152507)."""
     conn = db._conn

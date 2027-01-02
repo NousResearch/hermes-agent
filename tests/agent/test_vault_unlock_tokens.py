@@ -1,4 +1,4 @@
-"""Password-manager session tokens: in memory, out of reach of a plain import, gone at the idle TTL,
+"""Password-manager session tokens: in memory, out of reach of a plain import, gone on Lock,
 and handed to exactly the manager invocation that needs them.
 
 This is accidental/casual-access protection, not isolation: code running inside the Hermes process can
@@ -18,7 +18,6 @@ import uuid
 import pytest
 
 from agent.vault_backends import unlock
-from tests.waiting import wait_until
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
 
@@ -67,26 +66,16 @@ def test_session_token_is_not_reachable_from_the_unlock_module_globals():
     assert unlock.store_session_token("bitwarden", token)
     assert unlock.get_session_token("bitwarden") == token  # the real call path still gets it
     assert not _held_by_unlock(token, closures=False), "a plain import or module-state dump reaches the token"
+    assert _held_by_unlock(token, closures=True)
+    unlock.lock("bitwarden")
+    assert not _held_by_unlock(token, closures=True)
 
 
-def test_idle_token_is_dropped_at_the_ttl_without_another_vault_call(monkeypatch):
-    monkeypatch.setattr(unlock, "_IDLE_TTL_S", 0.2)
-    token = f"dummy-idle-{uuid.uuid4().hex}"
-    assert unlock.store_session_token("onepassword", token)
-    assert _held_by_unlock(token, closures=True), "the deep walk must see the live store, or it proves nothing"
-    wait_until(lambda: not _held_by_unlock(token, closures=True), timeout=5,
-               what="an expired token released without waiting for the next vault call")
-
-
-def test_session_teardown_fences_a_late_unlock_after_its_token_expired(monkeypatch):
-    """The TTL drops the token bytes, not the record of which session owned that login: a replacement
-    unlock still running when the owning session ends must not commit afterwards."""
-    monkeypatch.setattr(unlock, "_IDLE_TTL_S", 0.05)
+def test_session_teardown_fences_a_late_replacement_unlock():
     unlock.set_current_session_id("dummy-session")
     try:
         assert unlock.store_session_token("bitwarden", f"dummy-old-{uuid.uuid4().hex}")
         generation = unlock.begin_unlock("bitwarden")  # e.g. a slow `bw unlock` child
-        wait_until(lambda: not unlock.is_unlocked("bitwarden"), timeout=5, what="the old token expires")
         unlock.release_session("dummy-session")
         assert not unlock.store_session_token("bitwarden", f"dummy-late-{uuid.uuid4().hex}", generation)
         assert not unlock.is_unlocked("bitwarden")
@@ -94,13 +83,10 @@ def test_session_teardown_fences_a_late_unlock_after_its_token_expired(monkeypat
         unlock.set_current_session_id(None)
 
 
-def test_sibling_session_teardown_keeps_a_login_after_an_earlier_token_expired(monkeypatch):
-    monkeypatch.setattr(unlock, "_IDLE_TTL_S", 0.05)
+def test_sibling_session_teardown_keeps_a_replacement_login():
     try:
         unlock.set_current_session_id("dummy-first")
         assert unlock.store_session_token("bitwarden", f"dummy-first-{uuid.uuid4().hex}")
-        wait_until(lambda: not unlock.is_unlocked("bitwarden"), timeout=5, what="the first token expires")
-        monkeypatch.setattr(unlock, "_IDLE_TTL_S", 60)
         unlock.set_current_session_id("dummy-second")
         assert unlock.store_session_token("bitwarden", f"dummy-second-{uuid.uuid4().hex}")
         unlock.release_session("dummy-first")

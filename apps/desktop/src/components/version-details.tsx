@@ -6,7 +6,8 @@ import { useI18n } from '@/i18n'
 import { distributionLabelKey } from '@/lib/distribution-label'
 import { ExternalLink } from '@/lib/external-link'
 import { shortVersion } from '@/lib/version-label'
-import { $updateStatus, sourceUpdateTrack, type SourceUpdateTrack } from '@/store/updates'
+import { $backendUpdateStatus, $updateStatus, type UpdateTarget } from '@/store/updates'
+import { sourceUpdateTrack, type SourceUpdateTrack } from '@/store/updates-channel'
 
 /**
  * Human label for an external build's runtime source: the resolution rung
@@ -18,8 +19,16 @@ function runtimeSourceLabel(source: RuntimeSource): string {
   return where ? `${source.type} (${where})` : source.type
 }
 
-/** What this source install follows (stable, main or a branch); packages render nothing. */
-function ChannelRow({ action, track }: { action?: ReactNode; track: SourceUpdateTrack | null }) {
+/** What this source install follows (stable, canary, main or a branch); packages render nothing. */
+function ChannelRow({
+  action,
+  label: rowLabel,
+  track
+}: {
+  action?: ReactNode
+  label?: string
+  track: SourceUpdateTrack | null
+}) {
   const { t } = useI18n()
   const c = t.settings.about.channel
 
@@ -27,11 +36,18 @@ function ChannelRow({ action, track }: { action?: ReactNode; track: SourceUpdate
     return null
   }
 
-  const label = track.kind === 'stable' ? c.stable : track.kind === 'main' ? `${c.main} (main)` : c.branch(track.name)
+  const label =
+    track.kind === 'stable'
+      ? c.stable
+      : track.kind === 'canary'
+        ? t.updates.channels.canary
+        : track.kind === 'main'
+          ? `${c.main} (main)`
+          : c.branch(track.name)
 
   return (
     <div className="flex justify-between gap-4">
-      <dt className="text-muted-foreground">{c.detailsLabel}</dt>
+      <dt className="text-muted-foreground">{rowLabel ?? c.detailsLabel}</dt>
       <dd className="text-right">
         {label}
         {action && <> · {action}</>}
@@ -105,6 +121,8 @@ interface VersionDetailsProps {
   channelAction?: ReactNode
   /** False when the caller already names each participant (the redesign's Version card). */
   showVersions?: boolean
+  /** Whose source track drives the Channel row (defaults to the client). */
+  target?: UpdateTarget
 }
 
 /**
@@ -115,7 +133,9 @@ interface VersionDetailsProps {
  * from one source of truth. Renders nothing when it has no rows.
  */
 export function VersionDetails(props: VersionDetailsProps): ReactElement | null {
-  const track = sourceUpdateTrack(useStore($updateStatus))
+  const target = props.target ?? 'client'
+  const status = useStore(target === 'backend' ? $backendUpdateStatus : $updateStatus)
+  const track = sourceUpdateTrack(status, target)
 
   if (!hasVersionDetailRows(props.version, { channel: Boolean(track), showVersions: props.showVersions })) {
     return null
@@ -124,44 +144,66 @@ export function VersionDetails(props: VersionDetailsProps): ReactElement | null 
   return <VersionDetailsList {...props} track={track} />
 }
 
+function formatDistributionLabel(
+  version: DesktopVersionInfo,
+  u: ReturnType<typeof useI18n>['t']['updates']
+): string | null {
+  // The Distribution row: one resolver owns the label policy — see
+  // distribution-label.ts. Nix and Docker are product names, rendered
+  // verbatim; every other shape comes from the stamp via i18n.
+  if (version.distribution === 'nix') {
+    return 'Nix'
+  }
+  if (version.distribution === 'docker') {
+    return 'Docker'
+  }
+  const distributionKey = distributionLabelKey(version)
+
+  return distributionKey ? u[distributionKey] : null
+}
+
+function formatRuntimeLabel(
+  version: DesktopVersionInfo,
+  u: ReturnType<typeof useI18n>['t']['updates']
+): string | null {
+  if (version.hermesRuntime?.type === 'embedded') {
+    return u.versionDetailsRuntimeEmbedded
+  }
+  if (version.hermesRuntime?.type === 'external') {
+    return version.hermesRuntime.source
+      ? runtimeSourceLabel(version.hermesRuntime.source)
+      : u.versionDetailsRuntimeExternal
+  }
+
+  return null
+}
+
 function VersionDetailsList({
   channelAction,
   showVersions = true,
+  target = 'client',
   track,
   version
 }: VersionDetailsProps & { track: SourceUpdateTrack | null }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
+  // A backend target always describes the connected machine's track — including in the
+  // browser/Webapp on a relayed connection, where `$desktopVersion` can come from the
+  // serving host rather than the selected remote machine. Label and group it beside the
+  // version rows instead of under local build provenance.
+  const backendChannel = target === 'backend'
 
   const source =
     version.source === 'ci' ? 'CI' : version.source ? version.source[0].toUpperCase() + version.source.slice(1) : null
-
-  // The Distribution row: one resolver owns the label policy — see
-  // distribution-label.ts. Nix and Docker are product names, rendered
-  // verbatim; every other shape comes from the stamp via i18n.
-  const distributionKey = distributionLabelKey(version)
-
-  const distribution =
-    version.distribution === 'nix'
-      ? 'Nix'
-      : version.distribution === 'docker'
-        ? 'Docker'
-        : distributionKey
-          ? u[distributionKey]
-          : null
-
-  const runtime =
-    version.hermesRuntime?.type === 'embedded'
-      ? u.versionDetailsRuntimeEmbedded
-      : version.hermesRuntime?.type === 'external' && version.hermesRuntime.source
-        ? runtimeSourceLabel(version.hermesRuntime.source)
-        : version.hermesRuntime?.type === 'external'
-          ? u.versionDetailsRuntimeExternal
-          : null
+  const distribution = formatDistributionLabel(version, u)
+  const runtime = formatRuntimeLabel(version, u)
 
   return (
     <dl className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-3 text-sm">
       <VersionRows show={showVersions} version={version} />
+      {backendChannel && (
+        <ChannelRow action={channelAction} label={t.settings.about.channel.backendTitle} track={track} />
+      )}
       {version.commit && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsCommit}</dt>
@@ -177,7 +219,7 @@ function VersionDetailsList({
           </dd>
         </div>
       )}
-      <ChannelRow action={channelAction} track={track} />
+      {!backendChannel && <ChannelRow action={channelAction} track={track} />}
       {source && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsBuildOrigin}</dt>

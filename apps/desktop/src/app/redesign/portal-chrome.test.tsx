@@ -4,10 +4,20 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $terminalTakeover } from '@/app/right-sidebar/store'
 import { $workspaceIsPage } from '@/app/routes'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
+import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import {
+  $activePresetId,
+  $hiddenTreePanes,
+  $layoutTree,
+  $userPlacedPanes,
+  isPaneVisible
+} from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import {
   $cronSessions,
@@ -22,7 +32,8 @@ import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { PortalAgentSettingsButton, PortalBandAgentSettings } from './portal-agent-settings'
+import { $widthClass } from './breakpoints'
+import { PortalAgentSettingsButton } from './portal-agent-settings'
 import { PortalConversationHeader, usePortalConversation } from './portal-conversation-header'
 import { PortalStatusMenu } from './portal-status-menu'
 
@@ -98,13 +109,12 @@ it('keeps a profile-only primary conversation on its source when another machine
   expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=local')
 })
 
-it('drops the conversation header on a page and keeps PortalBandAgentSettings as a no-op', () => {
+it('drops the conversation header on a page', () => {
   $sessions.set([makeSessionInfo({ id: 'main-chat', connection_id: 'local', profile: 'research' })])
   $selectedStoredSessionId.set('main-chat')
   render(
     <MemoryRouter>
       <PortalConversationHeader paneId="workspace" />
-      <PortalBandAgentSettings />
       <Location />
     </MemoryRouter>
   )
@@ -199,4 +209,104 @@ it('keeps an unlisted tile’s explicit owner alias when opening its settings', 
   )
   fireEvent.click(screen.getByRole('button', { name: 'Agent settings' }))
   expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=remote')
+})
+
+// A phone has neither the status bar nor the side panel's `+` menu, so the chat bar's View menu is
+// its one touch path to the terminal, as the classic bottom bar's button was (HADESK-665). Where it
+// shows on a phone is phone-terminal-dock.ts's job (phone-terminal-dock.test.ts).
+it('opens and closes the terminal from the View menu at phone width', () => {
+  $widthClass.set('compact')
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]))
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    const terminalItem = () => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: en.keybinds.categories.view }), {
+        button: 0,
+        ctrlKey: false,
+        pointerType: 'mouse'
+      })
+
+      return screen.getByRole('menuitem', { name: en.sidebar.terminal })
+    }
+
+    fireEvent.click(terminalItem())
+    expect(isPaneVisible('terminal')).toBe(true)
+
+    fireEvent.click(terminalItem())
+    expect(isPaneVisible('terminal')).toBe(false)
+  } finally {
+    $widthClass.set('wide')
+    $hiddenTreePanes.set(new Set())
+  }
+})
+
+// The chat bar carries a dedicated terminal button, so toggling the terminal does not depend on
+// finding the View menu or knowing the Ctrl+K palette row (HADESK-1369).
+it('shows a one-click terminal toggle in the chat bar', () => {
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]))
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    const toggle = screen.getByRole('button', { name: en.sidebar.terminal })
+
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    expect(isPaneVisible('terminal')).toBe(true)
+    expect(screen.getByRole('button', { name: en.rightSidebar.terminalHide })).toBeTruthy()
+  } finally {
+    $terminalTakeover.set(false)
+    $hiddenTreePanes.set(new Set())
+  }
+})
+
+// A medium window (a half-screen Desktop window) is not a phone: opening the terminal there keeps
+// the user's layout as saved, its preset and its pins, with the terminal in the side panel.
+it('keeps the saved layout, preset and pins when opening the terminal at medium width', () => {
+  const sideColumn = split('row', [
+    group(['workspace'], { id: 'main' }),
+    group([OVERVIEW_PANE_ID, 'terminal'], { id: 'tools' })
+  ])
+
+  $widthClass.set('medium')
+  $layoutTree.set(sideColumn)
+  $activePresetId.set('default')
+  $userPlacedPanes.set(new Set())
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: en.keybinds.categories.view }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.terminal }))
+
+    expect(isPaneVisible('terminal')).toBe(true)
+    expect(allPaneIds($layoutTree.get()!)).toEqual(allPaneIds(sideColumn))
+    expect(findGroupOfPane($layoutTree.get()!, 'terminal')?.id).toBe('tools')
+    expect($activePresetId.get()).toBe('default')
+    expect($userPlacedPanes.get().has('terminal')).toBe(false)
+  } finally {
+    $widthClass.set('wide')
+    $hiddenTreePanes.set(new Set())
+  }
 })

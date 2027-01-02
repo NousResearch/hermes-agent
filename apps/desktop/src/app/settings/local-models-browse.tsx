@@ -1,3 +1,5 @@
+import './local-models-browse.css'
+
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { type ReactElement, useCallback, useEffect, useRef, useState } from 'react'
 
@@ -13,7 +15,6 @@ import {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Cpu, Download, FolderOpen, Loader2, Search } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 import {
   isCurrentLocalModelsOwner,
   localModelsNotificationTitle,
@@ -204,8 +205,8 @@ export function LocalModelsBrowseSection(): ReactElement {
       icon={Search}
       title={copy.browseTitle}
     >
-      <div className="global-settings-card-body" id="local-model-browse">
-        <p className="text-[0.75rem] text-muted-foreground">{copy.browseHint}</p>
+      <div className="global-settings-card-body local-models-browse" id="local-model-browse">
+        <p className="text-xs text-muted-foreground">{copy.browseHint}</p>
 
         <SearchField
           containerClassName="w-full"
@@ -216,112 +217,114 @@ export function LocalModelsBrowseSection(): ReactElement {
         />
 
         {searching && (
-          <p className="flex items-center gap-2 text-[0.75rem] text-muted-foreground">
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="size-3 animate-spin" />
             {copy.browseSearching}
           </p>
         )}
 
-        {error && <p className="text-[0.75rem] text-destructive">{error}</p>}
+        {error && <p className="text-xs text-destructive">{error}</p>}
 
-        <div className="grid gap-1">
-          {hits.map(hit => (
-            <div key={hit.repo}>
-              <ListRow
-                action={
-                  <Button onClick={() => openFiles(hit.repo)} size="sm" variant="ghost">
-                    {openRepo === hit.repo ? copy.browseRefresh : copy.browseShowFiles}
-                  </Button>
-                }
-                description={
-                  <span>
-                    {Intl.NumberFormat().format(hit.downloads)} {copy.browseDownloads}
-                    {' · '}
-                    {Intl.NumberFormat().format(hit.likes)} {copy.browseLikes}
-                    {hit.gated ? ` · ${copy.browseGated}` : ''}
-                  </span>
-                }
-                title={<span className="font-mono text-[0.8rem]">{hit.repo}</span>}
-              />
+        {hits.length > 0 && (
+          <div className="local-models-browse-hits">
+            {hits.map(hit => (
+              <div className="local-models-browse-hit" key={hit.repo}>
+                <ListRow
+                  action={
+                    <Button onClick={() => openFiles(hit.repo)} size="sm" variant="ghost">
+                      {openRepo === hit.repo ? copy.browseRefresh : copy.browseShowFiles}
+                    </Button>
+                  }
+                  description={
+                    <span>
+                      {Intl.NumberFormat().format(hit.downloads)} {copy.browseDownloads}
+                      {' · '}
+                      {Intl.NumberFormat().format(hit.likes)} {copy.browseLikes}
+                      {hit.gated ? ` · ${copy.browseGated}` : ''}
+                    </span>
+                  }
+                  title={<span className="font-mono text-sm">{hit.repo}</span>}
+                />
 
-              {openRepo === hit.repo && (
-                <div className="ml-4 grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-1.5 border-l border-(--ui-border) py-1 pl-3">
-                  {listing && (
-                    <p className="col-span-full flex items-center gap-2 py-1 text-[0.75rem] text-muted-foreground">
-                      <Loader2 className="size-3 animate-spin" />
-                      {copy.browseListing}
-                    </p>
-                  )}
+                {openRepo === hit.repo && (
+                  <div className="local-models-browse-files">
+                    {listing && (
+                      <p className="col-span-full flex items-center gap-2 py-1 text-xs text-muted-foreground">
+                        <Loader2 className="size-3 animate-spin" />
+                        {copy.browseListing}
+                      </p>
+                    )}
 
-                  {!listing && files.length === 0 && (
-                    <p className="col-span-full py-1 text-[0.75rem] text-muted-foreground">{copy.browseNoGguf}</p>
-                  )}
+                    {!listing && files.length === 0 && (
+                      <p className="col-span-full py-1 text-xs text-muted-foreground">{copy.browseNoGguf}</p>
+                    )}
 
-                  {files.map(group => {
-                    const dJob = runningDownloadFor(jobs, browsedModelId(group))
+                    {files.map(group => {
+                      const dJob = runningDownloadFor(jobs, browsedModelId(group))
+                      const fitLabel =
+                        group.fit === 'fits-gpu'
+                          ? copy.pillFitsGpu
+                          : group.fit === 'needs-ram'
+                            ? copy.pillUsesRam
+                            : group.fit === 'too-big'
+                              ? copy.pillTooBig
+                              : copy.browseFitUnknown
 
-                    return (
-                      <div
-                        className={cn(
-                          'flex flex-col gap-1 rounded-md border border-(--ui-border) px-2.5 py-1.5',
-                          group.fit === 'too-big' && 'opacity-45'
-                        )}
-                        key={group.label}
-                      >
-                        <span className="flex w-full items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[0.75rem]">
-                            {group.label}
-                            {group.paths.length > 1 ? ` ×${group.paths.length}` : ''}
-                          </span>
-
-                          <Button
-                            aria-label={copy.browseDownloadAria.replace('{name}', group.label)}
-                            className="h-6 shrink-0 px-2"
-                            disabled={group.fit === 'too-big' || Boolean(dJob)}
-                            onClick={() => startBrowsedDownload(hit.repo, group)}
-                            size="sm"
-                            variant="ghost"
-                          >
-                            {dJob ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
-                          </Button>
-                        </span>
-
-                        {dJob ? (
-                          <>
-                            <ProgressBar paused={dJob.status === 'paused'} percent={dJob.percent} />
-
-                            <span className="text-[0.68rem] text-muted-foreground">
-                              {downloadStatusText(dJob, copy)}
+                      return (
+                        <div
+                          className="local-models-quant-tile"
+                          data-fit={group.fit}
+                          data-slot="local-model-quant-tile"
+                          key={group.paths[0] ?? group.label}
+                        >
+                          <div className="local-models-quant-head">
+                            <span className="local-models-quant-name-wrap">
+                              <span className="local-models-quant-name" title={group.label}>
+                                {group.label}
+                              </span>
+                              {group.paths.length > 1 && (
+                                <span className="local-models-quant-parts">{`×${group.paths.length}`}</span>
+                              )}
                             </span>
 
-                            <LocalModelDownloadActions job={dJob} owner={owner} />
-                          </>
-                        ) : (
-                          <span className="flex items-center justify-between gap-2">
-                            <Pill tone={fitTone(group.fit)}>
-                              <Cpu className="mr-1 size-3" />
-                              {group.fit === 'fits-gpu'
-                                ? copy.pillFitsGpu
-                                : group.fit === 'needs-ram'
-                                  ? copy.pillUsesRam
-                                  : group.fit === 'too-big'
-                                    ? copy.pillTooBig
-                                    : copy.browseFitUnknown}
-                            </Pill>
-
-                            <span className="shrink-0 text-[0.7rem] text-muted-foreground">
-                              {gbLabel(group.total_bytes)}
+                            <span className="local-models-quant-actions">
+                              <span className="local-models-quant-size">{gbLabel(group.total_bytes)}</span>
+                              <Button
+                                aria-label={copy.browseDownloadAria.replace('{name}', group.label)}
+                                className="size-7 shrink-0 p-0"
+                                disabled={group.fit === 'too-big' || Boolean(dJob)}
+                                onClick={() => startBrowsedDownload(hit.repo, group)}
+                                size="sm"
+                                variant="ghost"
+                              >
+                                {dJob ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                              </Button>
                             </span>
-                          </span>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+                          </div>
+
+                          {dJob ? (
+                            <div className="local-models-quant-progress">
+                              <ProgressBar paused={dJob.status === 'paused'} percent={dJob.percent} />
+                              <span className="local-models-quant-status">{downloadStatusText(dJob, copy)}</span>
+                              <LocalModelDownloadActions job={dJob} owner={owner} />
+                            </div>
+                          ) : (
+                            <div className="local-models-quant-meta">
+                              <Pill className="max-w-full min-w-0" tone={fitTone(group.fit)}>
+                                <Cpu className="size-3 shrink-0" />
+                                <span className="truncate">{fitLabel}</span>
+                              </Pill>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </LocalModelsSectionFrame>
   )

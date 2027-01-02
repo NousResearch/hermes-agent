@@ -1,0 +1,23 @@
+name: shortus
+title: ShortUs
+repo: https://github.com/sellermill/shortus-hermes-plugin
+sha: c05f715344f3a3b4e5c05bf2913bcad2527c3c59
+description: "Turn news articles and long videos into ready-to-post 9:16 short videos with ShortUs: script, narration, scene visuals, subtitles and rendering, plus project status and finished video links. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to shortus.viewus.co.kr (FASTVIEW CO., LTD.), which fetches the article links you share and stores uploaded media and finished videos in your ShortUs account. Needs a ShortUs account (OAuth sign-in with hermes mcp login shortus). Rendering spends ShortUs credits from that account. The package marks the server `trust: untrusted`, so Hermes asks before every call and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: FASTVIEW CO., LTD.
+tier: community
+category: tools
+# The README signs in with `hermes mcp login shortus`, which needs a plugin
+# server to be signed in to without a config.yaml entry: first in v1.0.0.
+# plugin.json has no requires_hermes field, so this line is the only floor.
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+image: https://raw.githubusercontent.com/sellermill/shortus-hermes-plugin/c05f715344f3a3b4e5c05bf2913bcad2527c3c59/assets/banner.png
+readme: true
+docs_url: https://github.com/sellermill/shortus-hermes-plugin/blob/c05f715344f3a3b4e5c05bf2913bcad2527c3c59/README.md
+known_issues:
+  - "Rendering spends credits from your ShortUs account. The remote tool list can change without a new pin of this package."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

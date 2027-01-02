@@ -69,26 +69,15 @@ export interface BillingRowActionView {
   url?: string
 }
 
-export interface BillingChipView {
-  disabled: boolean
-  label: string
-  /** When set, clicking the chip opens this URL externally. */
-  url?: string
-}
-
 export interface BillingAccountRowView {
   action?: BillingRowActionView
   caption?: string
-  chips?: BillingChipView[]
   description: string
   id: 'auto_reload' | 'buy_credits' | 'payment_method'
-  /** The auto-refill row that edits its amounts in place (canonical-card enabled). */
-  manageInApp?: true
   pill?: {
     label: string
     tone: 'muted' | 'primary'
   }
-  secondaryPill?: string
   title: string
   value?: string
 }
@@ -266,7 +255,6 @@ export function deriveBillingView(
   const tiers = derivePlanTiers(subscription, billing.portal_url, capable, pending, b)
 
   return {
-    notice: noCardNotice(billing, b),
     paymentRow: paymentMethodRow(billing, b),
     plan: derivePlanCard(billing, subscription, subscriptionResult, tiers, capable, pending, b),
     refillRow: autoReloadRow(billing, b),
@@ -400,25 +388,6 @@ function refusalNotice(refusal: BillingRefusal, b: Translations['settings']['bil
     action: portalUrl ? { label: b.state.notice.openPortal, url: portalUrl } : undefined,
     message: resolved.message,
     title: resolved.title,
-    tone: 'warn'
-  }
-}
-
-// A logged-in account with no card can't buy credits or manage auto-refill, and
-// every one of those controls disables silently — so lead the page with a single
-// warn banner that names the blocker and links straight to the fix.
-function noCardNotice(
-  billing: BillingStateResponse,
-  b: Translations['settings']['billing']
-): BillingNoticeView | undefined {
-  if (billing.card) {
-    return undefined
-  }
-
-  return {
-    action: { label: b.state.notice.noCard.action, url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL },
-    message: b.state.notice.noCard.message,
-    title: b.state.notice.noCard.title,
     tone: 'warn'
   }
 }
@@ -644,90 +613,93 @@ function derivePlanTiers(
   })
 }
 
+function paymentMethodDisplay(
+  paymentMethod: NonNullable<BillingStateResponse['payment_method']>,
+  b: Translations['settings']['billing']
+): string {
+  if (paymentMethod.kind === 'card') {
+    return `${capitalize(paymentMethod.brand)} •••• ${paymentMethod.last4}${provenanceSuffix(paymentMethod.resolved_via, b)}`
+  }
+
+  if (paymentMethod.kind === 'link') {
+    return paymentMethod.email ? `Link · ${paymentMethod.email}` : 'Link'
+  }
+
+  return capitalize(paymentMethod.raw_kind)
+}
+
 function paymentMethodRow(
   billing: BillingStateResponse,
   b: Translations['settings']['billing']
 ): BillingAccountRowView {
   const portalUrl = billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
-  const card = billing.card
+  const paymentMethod = billing.payment_method
 
-  if (!card) {
-    // No card → a single "Add payment method" link, the way every other app does
-    // it. The reason (buys/auto-refill are blocked) already leads the page as a
-    // notice, so the row stays a bare call-to-action with no redundant status text.
+  if (paymentMethod) {
     return {
-      action: { label: b.state.paymentMethod.addAction, url: portalUrl },
-      description: '',
+      action: { label: b.state.paymentMethod.manageAction, url: portalUrl },
+      description: b.state.paymentMethod.description,
       id: 'payment_method',
-      title: b.state.paymentMethod.title
+      title: b.state.paymentMethod.title,
+      value: paymentMethodDisplay(paymentMethod, b)
     }
   }
 
+  if (billing.card) {
+    return {
+      action: { label: b.state.paymentMethod.manageAction, url: portalUrl },
+      description: b.state.paymentMethod.description,
+      id: 'payment_method',
+      title: b.state.paymentMethod.title,
+      value: `${capitalize(billing.card.brand)} •••• ${billing.card.last4}${provenanceSuffix(billing.card.resolved_via, b)}`
+    }
+  }
+
+  // `card` is null for Link and wallet methods too, so never claim nothing is
+  // on file — offer the portal action without a false identity.
   return {
-    action: { label: b.state.paymentMethod.updateAction, url: portalUrl },
+    action: { label: b.state.paymentMethod.managePaymentMethodAction, url: portalUrl },
     description: b.state.paymentMethod.description,
     id: 'payment_method',
-    title: b.state.paymentMethod.title,
-    value: `${capitalize(card.brand)} •••• ${card.last4}${provenanceSuffix(card.resolved_via, b)}`
+    title: b.state.paymentMethod.title
   }
 }
 
 function buyCreditsRow(billing: BillingStateResponse, b: Translations['settings']['billing']): BillingAccountRowView {
-  if (!billing.card) {
-    // The no-card blocker is already spelled out by the page-level warn banner
-    // (noCardNotice); repeating it here — emoji and all — just clutters the row,
-    // so keep the plain "what buying does" line and let the controls sit disabled.
-    return {
-      action: { disabled: true, label: b.buyCredits.buyButton },
-      chips: billing.charge_presets.map(amount => ({ disabled: true, label: formatMoney(amount) })),
-      description: b.state.buyCredits.description,
-      id: 'buy_credits',
-      title: b.buyCredits.title
-    }
-  }
-
-  const disabledReason = buyCreditsDisabledReason(billing, b)
-
-  if (disabledReason) {
-    return {
-      description: disabledReason,
-      id: 'buy_credits',
-      title: b.buyCredits.title
-    }
-  }
-
   return {
-    action: { disabled: true, label: b.buyCredits.buyButton },
-    chips: billing.charge_presets.map(amount => ({ disabled: true, label: formatMoney(amount) })),
+    action: { label: b.buyCredits.portalAction, url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL },
     description: b.state.buyCredits.description,
     id: 'buy_credits',
     title: b.buyCredits.title
   }
 }
 
-// The generic first sentence shared by the off / absent / divergent states,
-// where the concrete amounts aren't the headline. The configured state overrides
+// The generic first sentence shared by the off / absent states, where the
+// concrete amounts aren't the headline. The configured enabled state overrides
 // this with the disambiguating "Charges $X … below $Y." sentence (spec §8).
 // Read inside the view-building path (not at module init) so the description
 // follows the active locale after a runtime locale switch.
-
 function autoReloadRow(billing: BillingStateResponse, b: Translations['settings']['billing']): BillingAccountRowView {
   const autoReload = billing.auto_reload
   const autoRefillGeneric = b.state.autoRefill.genericDescription
+  const action = {
+    label: b.autoReload.manage,
+    url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
+  }
 
   if (!autoReload) {
     return {
-      action: { disabled: true, label: b.autoReload.manage },
+      action,
       caption: b.state.autoRefill.manageCaption,
       description: autoRefillGeneric,
       id: 'auto_reload',
-      pill: { label: EMPTY_BILLING_VALUE, tone: 'muted' },
       title: b.state.autoRefill.title
     }
   }
 
   if (!autoReload.enabled) {
     return {
+      action,
       caption: b.state.autoRefill.turnOnCaption,
       description: autoRefillGeneric,
       id: 'auto_reload',
@@ -736,35 +708,13 @@ function autoReloadRow(billing: BillingStateResponse, b: Translations['settings'
     }
   }
 
-  // A null card (gateway emits it for a missing/unknown-kind card) falls through to
-  // the default enabled path below — the same treatment as a canonical card.
-  if (autoReload.card?.kind === 'distinct') {
-    const { brand, last4 } = autoReload.card
-    const cardLabel = brand && last4 ? `${capitalize(brand)} ••${last4}` : b.state.autoRefill.distinctCardFallback
-    const portalUrl = billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
-
-    return {
-      action: { label: b.state.autoRefill.reconcileAction, url: portalUrl },
-      caption: b.state.autoRefill.distinctCardCaption(cardLabel),
-      description: autoRefillGeneric,
-      id: 'auto_reload',
-      pill: { label: b.state.autoRefill.enabledPill, tone: 'primary' },
-      title: b.state.autoRefill.title
-    }
-  }
-
   const reloadTo = autoReload.reload_to_display || formatMoney(autoReload.reload_to_usd)
   const threshold = autoReload.threshold_display || formatMoney(autoReload.threshold_usd)
 
   return {
-    action: { label: b.autoReload.manage },
-    // Numbers live in the first sentence (spec §8); the swap region below carries
-    // the editable fields, so no redundant caption here.
+    action,
     description: b.state.autoRefill.chargesDescription(reloadTo, threshold),
     id: 'auto_reload',
-    // The only row that edits in place — AutoReloadRow keys its swap layout off this
-    // flag rather than sniffing the action label.
-    manageInApp: true,
     pill: { label: b.state.autoRefill.enabledPill, tone: 'primary' },
     title: b.state.autoRefill.title
   }
@@ -953,31 +903,6 @@ function topupCreditsValue(billing: BillingStateResponse, usage?: UsageModelData
     nonEmpty(billing.balance_display) ??
     formatMoney(billing.balance_usd)
   )
-}
-
-function buyCreditsDisabledReason(
-  billing: BillingStateResponse,
-  b: Translations['settings']['billing']
-): null | string {
-  if (!billing.is_admin) {
-    return resolveRefusal({ kind: 'role_required', message: '' }, b.errors).message
-  }
-
-  if (!billing.cli_billing_enabled) {
-    return resolveRefusal(
-      { kind: 'cli_billing_disabled', message: '', portalUrl: billing.portal_url ?? undefined },
-      b.errors
-    ).message
-  }
-
-  if (!billing.can_charge) {
-    return resolveRefusal(
-      { kind: 'remote_spending_disabled', message: '', portalUrl: billing.portal_url ?? undefined },
-      b.errors
-    ).message
-  }
-
-  return null
 }
 
 function provenanceSuffix(resolvedVia: null | string | undefined, b: Translations['settings']['billing']): string {

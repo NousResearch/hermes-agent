@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -93,7 +93,7 @@ class ServerDef:
 class ServerContext:
     """User policy passed into :meth:`ServerDef.build_spawn` (install strategy, overrides)."""
     workspace_root: str
-    install_strategy: str = "auto"  # "auto" | "manual" | "off"
+    install_strategy: str = "manual"  # "auto" | "manual" | "off"; only "auto" downloads
     binary_overrides: dict[str, list[str]] = field(default_factory=dict)
     env_overrides: dict[str, dict[str, str]] = field(default_factory=dict)
     init_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -463,8 +463,8 @@ _PY_MARKERS = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "P
 _TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 
 # Several servers may claim one extension: the first is the default, a later one serves the file when an
-# earlier one is disabled (``lsp.servers.<id>.disabled``) or broken for that root (missing binary, crash,
-# timeout); a ``lsp.servers.<id>.command`` override puts its server first (``LSPService._candidates``).
+# earlier one is disabled (``lsp.servers.<id>.disabled``), has no binary, or is broken for that root
+# (crash, timeout); a ``lsp.servers.<id>.command`` override puts its server first (``LSPService._candidates``).
 # Native checkers lead: they answer an edit in tens of milliseconds, inside the write's own result.
 SERVERS: list[ServerDef] = [
     _server("ty", (".py", ".pyi"), "Python — Astral ty", markers=_PY_MARKERS, args=("server",), install_pkg="ty",
@@ -536,6 +536,14 @@ SERVERS: list[ServerDef] = [
 ]
 
 
+def resolve_command(srv: ServerDef, root: str, ctx: Optional[ServerContext] = None) -> Optional[list[str]]:
+    """The command ``srv`` would start for ``root`` now, found without installing anything; ``None`` when
+    it would not start (no binary, or a sidecar it needs is missing)."""
+    probe = replace(ctx, install_strategy="manual") if ctx is not None else ServerContext(root)
+    spec = srv.build_spawn(root, probe)
+    return spec.command if spec is not None and spec.command else None
+
+
 def servers_for_file(file_path: str, servers: Optional[Sequence[ServerDef]] = None) -> list[ServerDef]:
     """Every entry of ``servers`` (default: the built-in registry) that handles ``file_path``, in order."""
     return [srv for srv in (SERVERS if servers is None else servers) if srv.matches(file_path)]
@@ -600,5 +608,6 @@ __all__ = [
     "custom_servers",
     "find_server_for_file",
     "language_id_for",
+    "resolve_command",
     "servers_for_file",
 ]

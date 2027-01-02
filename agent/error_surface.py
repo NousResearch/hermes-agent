@@ -15,8 +15,11 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional
+
+from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +39,17 @@ LAYER_DISK = "disk"
 # (cut-off output, empty or broken reply) stay on the provider layer, where the
 # clients' per-code copy names the real fix (`continue`, smaller steps, /retry).
 _REASON_TO_LAYER = {
+    CLAUDE_CODE_REFRESH_BLOCKED: LAYER_AUTH,
     "auth": LAYER_AUTH, "auth_permanent": LAYER_AUTH, "billing": LAYER_BILLING, "billing_unverified": LAYER_BILLING,
     "loop_error": LAYER_GATEWAY, "interpreter_shutdown": LAYER_GATEWAY, "session_busy": LAYER_GATEWAY,
     "gateway_connection": LAYER_GATEWAY, "host_error": LAYER_GATEWAY, "workspace_unavailable": LAYER_GATEWAY,
     "launch_credentials_unavailable": LAYER_GATEWAY,
     "local_runtime_unavailable": LAYER_ENDPOINT,  # the managed local model server is down
+    "local_model_not_found": LAYER_ENDPOINT,  # the local server runs without the picked model
+    "local_pick_pending": LAYER_ENDPOINT,  # a switch to the local model that has not taken effect
     "truncated": LAYER_PROVIDER, "empty_response": LAYER_PROVIDER, "invalid_response": LAYER_PROVIDER,
     "context_overflow": LAYER_PROVIDER,  # a bigger-window model IS the fix, so Switch provider applies
+    "malformed_tool_call": LAYER_PROVIDER,  # the model cannot emit valid arguments; another model can
 }
 
 # Failures between us and the base_url (not a provider verdict); on a
@@ -59,17 +66,20 @@ _NON_RETRYABLE_REASONS = {
     "auth", "auth_permanent", "billing", "billing_unverified", "content_policy_blocked",
     "provider_policy_blocked", "data_policy_denied", "model_not_found", "format_error", "ssl_cert_verification",
     "context_overflow", "interpreter_shutdown", "upstream_blocked", "region_blocked",
-    "guardrail_blocked", "reasoning_configuration",
+    "guardrail_blocked", "reasoning_configuration", "malformed_tool_call",
 }
 
 # Providers whose base_url is user-supplied rather than a known vendor.
 _CUSTOM_ENDPOINT_PROVIDERS = {"custom", "local", "llama.cpp", "llamacpp", "ollama", "lmstudio", "vllm"}
 
 # Mid-stream drop markers. Deliberately narrow: our own retry-exhaustion
-# summaries plus the OpenAI SDK's stream-abort errors.
-_STREAM_DROP_FRAGMENTS = (
-    "stream connection", "peer closed connection", "incomplete chunked read",
-    "connection broken", "stream ended prematurely", "sse", "mid-stream",
+# summaries plus the OpenAI SDK's stream-abort errors. ``sse`` counts only as its
+# own token (``SSE``, ``sse:``, ``SSEError``): as a bare substring it matched
+# "processed", "assessed", "passes".
+_STREAM_DROP_RE = re.compile(
+    r"stream connection|peer closed connection|incomplete chunked read|connection broken"
+    r"|stream ended prematurely|(?-i:(?<![A-Za-z])(?:sse|SSE)(?![a-z]))|mid-stream",
+    re.IGNORECASE,
 )
 
 # Exception top-level modules that mean "API/transport call failed" (vs. a bug
@@ -87,10 +97,22 @@ def _is_custom_endpoint(provider: Optional[str]) -> bool:
 
 
 def _looks_like_stream_drop(message: str) -> bool:
-    return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
+    return _STREAM_DROP_RE.search(message) is not None
+
+
+def _unclassified_result_surface(result: dict, error_text: str, provider: str, model: str) -> dict:
+    if result.get("compression_deferred"):
+        surface = _surface(LAYER_GATEWAY, "compression_deferred", True, provider, model)
+        if error_text:
+            surface["message"] = error_text
+        return surface
+    drop = _looks_like_stream_drop(error_text)
+    return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
+    if code == CLAUDE_CODE_REFRESH_BLOCKED:
+        provider = "anthropic"
     # Identity captured at classification time, so clients report the session
     # that actually failed — not whatever the composer points at later.
     identity = {k: v for k, v in (("provider", provider), ("model", model)) if v}
@@ -99,6 +121,9 @@ def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: 
         # Clients name the failing provider in the card copy ("OpenCode Go did
         # not answer…"), not by its config slug.
         surface["provider_label"] = _provider_label(provider)
+    if code == CLAUDE_CODE_REFRESH_BLOCKED:
+        # Pre-request refusal: there is no sent bearer to infer the auth kind from.
+        return {**surface, "auth_kind": "oauth", "message": CLAUDE_CODE_RENEWAL_MESSAGE, "retryable": False}
     if layer == LAYER_AUTH and provider:
         # OAuth providers are fixed by signing in again; API-key providers by
         # replacing the key. The client's one-click recovery needs to know which.
@@ -183,6 +208,77 @@ def _with_limit_details(surface: dict, result: dict) -> dict:
     return surface
 
 
+def _apply_effect_evidence(surface: dict, result: dict) -> dict:
+    """Once a tool of the turn may have run, a blind prompt retry could repeat side effects."""
+    if result.get("tools_may_have_run") is True:
+        surface["retryable"] = False
+        surface["tools_may_have_run"] = True
+        surface.pop("resets_at", None)
+    return surface
+
+
+def _build_result_surface(result: dict, provider: str, model: str) -> Optional[dict]:
+    error_text = str(result.get("error") or "")
+    reason = str(result.get("failure_reason") or "").strip()
+    if not error_text and not reason:
+        return None
+    # Disk-full wins outright: the fix (free space) is unrelated to the
+    # provider stack; storage_errors owns the pattern list.
+    if error_text and _disk_full(error_text):
+        return _surface(LAYER_DISK, "disk_full", False, provider, model)
+    if result.get("billing_block") or reason in ("billing", "billing_unverified"):
+        if window_message := str(result.get("usage_window_message") or ""):
+            # A window plan's limit, not an empty account: the card shows the stop-line sentence.
+            # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
+            surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
+            surface["message"] = window_message
+            if isinstance(limit := result.get("usage_limit"), dict):
+                # What ran out, the plan's recommended models that still work, and the credits
+                # option: the card's one-click buttons (agent/plan_limits.py).
+                surface["usage_limit"] = limit
+            return _with_limit_details(surface, result)
+        return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
+    # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
+    # stamps ``free_tier``): its own code, so a client offers the free sign-in rather than an
+    # OAuth re-login, and the chat sentence rides along as the card body.
+    if isinstance(free_tier := result.get("free_tier"), dict) and free_tier.get("kind"):
+        kind = str(free_tier["kind"])
+        surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model)
+        if message := str(free_tier.get("message") or ""):
+            surface["message"] = message
+        return surface
+    # The primary's login lapsed at route time and the fallback was refused too: signing the primary
+    # back in is the fix, so the card names it. A fallback rate limit or overflow keeps its own card.
+    if (reason in ("auth", "auth_permanent") and isinstance(primary := result.get("primary_auth_failure"), dict)
+            and primary.get("provider")):
+        return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
+    if not reason:  # failed result without a classified reason (legacy paths)
+        return _unclassified_result_surface(result, error_text, provider, model)
+    # Prefer the classifier's own verdict (``failure_retryable``); the
+    # reason-set fallback covers older results.
+    retryable = result.get("failure_retryable")
+    if not isinstance(retryable, bool):
+        retryable = reason not in _NON_RETRYABLE_REASONS
+    surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+    if reason == "data_policy_denied":
+        from agent.turn_failure_copy import is_free_model
+
+        if is_free_model(model):
+            surface["free_model"] = True
+    if reason in ("invalid_provider", "persistent_rejected") and error_text:
+        # The resolver's sentence names the stale provider and where to pick another one.
+        surface["message"] = error_text
+    if result.get("provider_missing") is True:
+        # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
+        surface["provider_missing"] = True
+    if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
+        # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
+        surface["auth_kind"] = "oauth"
+        surface.pop("api_key_env", None)
+    # Resets-at and the free-plan limit card come from the shared helper.
+    return _with_limit_details(surface, result)
+
+
 def build_error_surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
     """Descriptor for a returned-error turn result (``failed=True`` dicts).
 
@@ -192,60 +288,8 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
     try:
         if not isinstance(result, dict):
             return None
-        error_text = str(result.get("error") or "")
-        reason = str(result.get("failure_reason") or "").strip()
-        if not error_text and not reason:
-            return None
-        # Disk-full wins outright: the fix (free space) is unrelated to the
-        # provider stack; storage_errors owns the pattern list.
-        if error_text and _disk_full(error_text):
-            return _surface(LAYER_DISK, "disk_full", False, provider, model)
-        if result.get("billing_block") or reason in ("billing", "billing_unverified"):
-            if window_message := str(result.get("usage_window_message") or ""):
-                # A window plan's limit, not an empty account: the card shows the stop-line sentence.
-                # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
-                surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
-                surface["message"] = window_message
-                if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
-                    surface["resets_at"] = float(resets_at)
-                if isinstance(limit := result.get("usage_limit"), dict):
-                    # What ran out, the plan's recommended models that still work, and the credits
-                    # option: the card's one-click buttons (agent/plan_limits.py).
-                    surface["usage_limit"] = limit
-                return surface
-            return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
-        # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
-        # stamps ``free_tier``): its own code, so a client offers the free sign-in rather than an
-        # OAuth re-login, and the chat sentence rides along as the card body.
-        if isinstance(free_tier := result.get("free_tier"), dict) and free_tier.get("kind"):
-            kind = str(free_tier["kind"])
-            surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model)
-            if message := str(free_tier.get("message") or ""):
-                surface["message"] = message
-            return surface
-        # The primary's login lapsed at route time and the fallback was refused too: signing the primary
-        # back in is the fix, so the card names it. A fallback rate limit or overflow keeps its own card.
-        if (reason in ("auth", "auth_permanent") and isinstance(primary := result.get("primary_auth_failure"), dict)
-                and primary.get("provider")):
-            return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
-        if not reason:  # failed result without a classified reason (legacy paths)
-            drop = _looks_like_stream_drop(error_text)
-            return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
-        # Prefer the classifier's own verdict (``failure_retryable``); the
-        # reason-set fallback covers older results.
-        retryable = result.get("failure_retryable")
-        if not isinstance(retryable, bool):
-            retryable = reason not in _NON_RETRYABLE_REASONS
-        surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
-        if reason == "invalid_provider" and error_text:
-            # The resolver's sentence names the stale provider and where to pick another one.
-            surface["message"] = error_text
-        if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
-            # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
-            surface["auth_kind"] = "oauth"
-            surface.pop("api_key_env", None)
-        # Resets-at and the free-plan limit card come from the shared helper.
-        return _with_limit_details(surface, result)
+        surface = _build_result_surface(result, provider, model)
+        return _apply_effect_evidence(surface, result) if surface is not None else None
     except Exception:  # pragma: no cover — never break the error path
         logger.debug("error_surface: result classification failed", exc_info=True)
         return None
@@ -271,15 +315,17 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
     from hermes_cli.auth import is_rate_limited_auth_error
 
     auth_code = str(getattr(auth_err, "code", "") or "").strip()
+    if auth_code == CLAUDE_CODE_REFRESH_BLOCKED:
+        return _surface(LAYER_AUTH, auth_code, False, "anthropic", model)
     if auth_code == "invalid_provider":
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
         surface["message"] = message
         return surface
+    if auth_code == "no_provider_configured":
+        return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}
     err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
     fallback_provider = (provider or "").strip().lower()
-    resolved = "" if auth_code == "no_provider_configured" else (
-        err_provider if err_provider not in ("", "auto") else fallback_provider
-    )
+    resolved = err_provider if err_provider not in ("", "auto") else fallback_provider
     if resolved == "auto":
         resolved = ""
     if is_rate_limited_auth_error(auth_err):
@@ -312,6 +358,9 @@ def build_error_surface_from_exception(
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
         if (auth_err := _auth_error_in_chain(exc)) is not None:
             return _auth_error_surface(auth_err, message, provider, model)
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        if isinstance(exc, LocalRuntimeUnavailableError):  # the local server, whatever route the chat had before
+            return _surface(LAYER_ENDPOINT, exc.error_code, exc.retryable, "llamacpp", exc.waiting_model or "")
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

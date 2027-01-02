@@ -278,10 +278,9 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
       )
       .toBe('1.25')
 
-    // 4. Dead Tab Strip setting is hidden in Portal Advanced settings and retained in Classic.
-    const advancedDetails = page.locator('details').first()
-    await expect(advancedDetails).toBeVisible({ timeout: 15_000 })
-    await advancedDetails.locator('summary').click()
+    // 4. All Portal Appearance settings live directly on the page (no collapsed Advanced disclosure);
+    // dead Tab Strip stays hidden in Portal and retained in Classic.
+    await expect(page.locator('details')).toHaveCount(0)
     await expect(page.locator('#setting-field-appearance\\.backdrop')).toBeVisible({ timeout: 15_000 })
     await expect(page.locator('#setting-field-appearance\\.tab-strip')).toHaveCount(0)
 

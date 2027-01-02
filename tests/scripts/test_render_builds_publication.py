@@ -22,6 +22,30 @@ rbt = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(rbt)
 
 
+def _serve_windows_feed(server, tag, version=None):
+    channel = rbt.r2.channel_for_tag(tag)
+    version = version or rbt.stable.canary_windows_version(tag)
+    server.store[f'releases/win32/{channel}/{channel}.appinstaller'] = (
+        f'<AppInstaller Version="{version}"/>'.encode(), '"feed"')
+
+
+@pytest.mark.parametrize('tag,candidate,live,serves', [
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.2.0.0', True),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.1.0.0', False),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, None, False),
+    ('v1.2.4', None, '2026.2.0.0', False),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.818.10.1010', True),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.817.10.1010', False),
+])
+def test_the_page_waits_for_the_windows_feed_it_links(request, tag, candidate, live, serves):
+    server = request.getfixturevalue('r2_server')
+    version = rbt.r2.staging_key_for(tag, f'HermesBundled-{release_version(tag)}')
+    if live:
+        _serve_windows_feed(server, tag, live)
+    assert rbt.windows_feed_serves(tag, [f'{version}-win-x64.msixbundle'], candidate) is serves
+    assert rbt.windows_feed_serves(tag, [f'{version}-mac-arm64.dmg'], candidate) is True
+
+
 @pytest.fixture
 def release_body(monkeypatch):
     state = {'body': '# Notes\n\n<!-- HERMES_BUILDS_TABLE -->\n\n## Changes\n- x\n', 'edits': []}
@@ -32,6 +56,8 @@ def release_body(monkeypatch):
     def gh(argv, **kwargs):
         if argv[:3] == [resolved, 'release', 'view']:
             return subprocess.CompletedProcess(argv, 0, json.dumps({'body': state['body']}), '')
+        if argv[:3] == [resolved, 'release', 'list']:
+            return subprocess.CompletedProcess(argv, 0, '[]', '')
         assert argv[:3] == [resolved, 'release', 'edit']
         state['body'] = kwargs['input']
         state['edits'].append(state['body'])
@@ -60,6 +86,8 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     for name in visible + hidden:
         r2_server.store[prefix + name] = (name.encode(), '"e"')
     r2_server.store['releases/tag/v9.9.9/HermesBundled-9.9.9-win-x64.msix'] = (b'neighbor', '"e"')
+    if tag.startswith('canary.'):
+        _serve_windows_feed(r2_server, tag)
     monkeypatch.setenv('RELEASE_NEEDS', '{"build-win32":{"result":"success"}}')
     args = ['render-builds-table.py', '--tag', tag, '--repo', 'o/r', '--r2-base-url', base + '/']
 
@@ -91,8 +119,21 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     for url in expected:
         with urlopen(url, timeout=5) as response:
             assert response.read() == unquote(url.rsplit('/', 1)[1]).encode()
-    channel_key = 'releases/canary/index.html' if tag.startswith('canary.') else 'releases/stable/index.html'
-    assert r2_server.store[channel_key][0].decode() == page
+    channel = 'canary' if tag.startswith('canary.') else 'stable'
+    channel_key = f'releases/{channel}/index.html'
+    appinstaller_url = rbt.r2.public_url_for(base, f'releases/win32/{channel}/{channel}.appinstaller')
+    assert '.appinstaller' not in page
+    assert '.appinstaller' not in body
+
+    if channel == 'stable':  # its promotion moves the feed, then writes the page
+        assert channel_key not in r2_server.store
+        return
+    channel_page = r2_server.store[channel_key][0].decode()
+    assert recorded_build(channel_page) == tag
+    offered = {rbt.r2.public_url_for(base, prefix + name) for name in visible
+               if name.startswith('HermesBundled-') and '-win-' not in name}
+    assert set(re.findall(r'<a class="btn"[^>]* href="([^"]+)"', channel_page)) == offered | {appinstaller_url}
+    assert release_url in channel_page
     render()
     assert release_body['body'] == body
 
@@ -118,7 +159,7 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     assert r2_server.store[channel_key][0] == older
     release_body['body'] = rbt.MARKER
     render()
-    assert r2_server.store[channel_key][0].decode() == page
+    assert r2_server.store[channel_key][0].decode() == channel_page
 
 
 @pytest.mark.parametrize('asset_present', [False, True])
@@ -151,6 +192,7 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     base = f'http://127.0.0.1:{r2_server.server_port}/hermes-releases'
     key = f'releases/tag/{tag}/HermesBundled-{release_version(tag)}-win-x64.msix'
     r2_server.store[key] = (b'transport fixture', '"e"')
+    _serve_windows_feed(r2_server, tag)
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'build-win32-x64': {'result': 'success'}, 'termux-deb': {'result': 'success'},
@@ -161,7 +203,8 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     page = r2_server.store['releases/canary/index.html'][0].decode()
     for output in (page, release_body['body']):
         assert 'Build incomplete' not in output and 'build-linux' not in output and 'smoke-linux' not in output
-        assert rbt.r2.public_url_for(base, key) in output
+    assert rbt.r2.public_url_for(base, key) in release_body['body']
+    assert f'{base}/releases/win32/canary/canary.appinstaller' in page
 
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'},
@@ -185,10 +228,18 @@ def test_attempt_page_warns_and_canary_page_does_not():
 
 @pytest.mark.parametrize('version,name', [
     ('1.2.3', 'HermesBundled-1.2.3-win-x64.msix'),
+    ('1.2.3+canary.20260818T000000Z', 'HermesBundled-1.2.3_canary.20260818T000000Z-win-x64.msix'),
     ('1.2.3+canary.20260818T000000Z', 'HermesBundled-1.2.3+canary.20260818T000000Z-win-x64.msix'),
+    ('1.2.3+commit.20260818T000000Z', 'HermesBundled-1.2.3_commit.20260818T000000Z-win-x64.msix'),
 ])
 def test_exact_version_and_flat_name_boundaries(version, name):
-    names = [name, 'HermesBundled-1.2.3+canary.20260817T000000Z-win-x64.msix', 'HermesBundled-1.2.4-win-x64.msix', name + '.blockmap']
+    names = [
+        name,
+        'HermesBundled-1.2.3_canary.20260817T000000Z-win-x64.msix',
+        'HermesBundled-1.2.3+canary.20260817T000000Z-win-x64.msix',
+        'HermesBundled-1.2.4-win-x64.msix',
+        name + '.blockmap',
+    ]
     assert rbt.filter_names_for_version(names, version) == [name]
     assert rbt.parse_assets([name])['HermesBundled'][('win', 'x64')] == (name, 'msix')
 

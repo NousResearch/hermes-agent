@@ -1,3 +1,5 @@
+import type { ModelOptionsResult } from '@hermes/shared'
+
 /** Which model/provider pair a picker should mark "current". SessionView state
  *  also drives the composer label, so a complete pair there wins over an older
  *  `model.options` response. During initial hydration (or pre-session startup),
@@ -5,7 +7,7 @@
  *  a model is never shown under a different provider. */
 export function currentPickerSelection(
   store: { model: string; provider: string },
-  options?: { model?: string; provider?: string }
+  options?: Pick<ModelOptionsResult, 'model' | 'provider' | 'serving_fallback'>
 ): { model: string; provider: string } {
   const storeSelection = {
     model: String(store.model || ''),
@@ -15,6 +17,19 @@ export function currentPickerSelection(
   const optionsSelection = {
     model: String(options?.model || ''),
     provider: String(options?.provider || '')
+  }
+
+  // The composer can show the model that answered. Only override that exact
+  // pair so a late catalog cannot undo a newer pick on either provider.
+  const served = options?.serving_fallback
+  if (
+    served &&
+    served.model === storeSelection.model &&
+    served.provider === storeSelection.provider &&
+    optionsSelection.model &&
+    optionsSelection.provider
+  ) {
+    return optionsSelection
   }
 
   if (storeSelection.model && storeSelection.provider) {
@@ -38,6 +53,7 @@ export function currentPickerSelection(
 export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic Account',
   'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
+  'google-ai-ultra': 'Google AI Ultra plan',
   'minimax-oauth': 'MiniMax',
   nous: 'Nous Portal',
   'openai-codex': 'ChatGPT or Codex Subscription',
@@ -58,6 +74,55 @@ export function modelBaseId(model: string): string {
   const slash = trimmed.lastIndexOf('/')
 
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+}
+
+// `glm-5.4`, `kimi-k3`, `Gemini 4 Helium`: a word, then a version number, not in one run like `ai21`.
+const NAMES_A_MODEL = /^(?=.*[-.:_\s])\D*[a-z]\D*\d/i
+const PROSE = /[\s\u0080-\uffff]/
+
+const endpoints = new WeakMap<readonly string[], { ids: ReadonlySet<string>; perAccount: boolean }>()
+
+/** One endpoint's own list, read once: does it offer `<model>` and also `<model>/<account>`? */
+function endpointFacts(listed: readonly string[]) {
+  let facts = endpoints.get(listed)
+
+  if (!facts) {
+    const ids = new Set(listed)
+
+    const perAccount = listed.some(id => {
+      const [head, tail, ...rest] = id.split('/')
+
+      return Boolean(tail) && !rest.length && ids.has(head) && NAMES_A_MODEL.test(head) && !NAMES_A_MODEL.test(tail)
+    })
+
+    facts = { ids, perAccount }
+    endpoints.set(listed, facts)
+  }
+
+  return facts
+}
+
+/** Some local gateways list `<model>` and, for each account serving it, `<model>/<account>`: the reverse
+ *  of `<vendor>/<model>`. Only the endpoint's own list can tell them apart, so without `listed` an id
+ *  reads as `<vendor>/<model>`. The part before the slash is the name only when it carries a version and
+ *  is listed by itself (or that endpoint pins other models this way and the rest is plain words). Any
+ *  other listed part (`Qwen` beside `Qwen/Qwen3-32B`) is only the tag that tells the rows apart. */
+function splitModelId(model: string, listed?: readonly string[]): { base: string; qualifier: string } {
+  const [head, tail, ...rest] = model.trim().split('/')
+  const vendorFirst = { base: modelBaseId(model), qualifier: '' }
+
+  if (!listed || !head || !tail || rest.length) {
+    return vendorFirst
+  }
+
+  const { ids, perAccount } = endpointFacts(listed)
+  const known = ids.has(head)
+
+  if ((known || (perAccount && PROSE.test(tail))) && NAMES_A_MODEL.test(head) && !NAMES_A_MODEL.test(tail)) {
+    return { base: head, qualifier: tail }
+  }
+
+  return known ? { base: tail, qualifier: head } : vendorFirst
 }
 
 // Trailing model-id variants that should render as a grayed tag beside the
@@ -177,9 +242,11 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
 }
 
 /** Split a model id into a clean display name plus an optional grayed variant
- *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
-export function modelDisplayParts(model: string): { name: string; tag: string } {
-  let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
+ *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. `listed` is
+ *  every id the same endpoint offers; pass it wherever the catalog row is at hand. */
+export function modelDisplayParts(model: string, listed?: readonly string[]): { name: string; tag: string } {
+  const { base: id, qualifier } = splitModelId(model, listed)
+  let { base, variant, quant } = splitTrailingTags(id)
 
   const tags = [variant, quant].filter(Boolean)
 
@@ -193,6 +260,10 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
     base = base.slice(0, -contextWindow[0].length)
   }
 
+  if (qualifier) {
+    tags.push(qualifier)
+  }
+
   // Drop a trailing date-pin (`…-20251101`) — snapshot noise, not a name.
   base = base.replace(/-\d{8}$/, '')
 
@@ -202,8 +273,8 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
 /** Friendly one-line model name for menus and the status bar. The variant
  *  tag is part of the name: `…-4.8` vs `…-4.8-thinking` must never collapse
  *  to the same label on any surface (#88597). */
-export function displayModelName(model: string): string {
-  const { name, tag } = modelDisplayParts(model)
+export function displayModelName(model: string, listed?: readonly string[]): string {
+  const { name, tag } = modelDisplayParts(model, listed)
 
   return tag ? `${name} ${tag}` : name
 }
@@ -239,26 +310,35 @@ function pillSpeedTag(options?: {
   return (requireCaps ? options.supportsFast === true : options.supportsFast !== false) ? 'Fast' : ''
 }
 
+interface PillLabelOptions {
+  fastMode?: boolean
+  listed?: readonly string[]
+  requireCapabilities?: boolean
+  serviceTier?: string
+  supportsFast?: boolean
+  supportsUltrafast?: boolean
+}
+
+/** The pill label in its two parts, for a pill that shortens the name by itself: `suffix` is the tag
+ *  and the account with the `·` before each, or empty. */
+export function modelPillParts(model: string, options?: PillLabelOptions): { name: string; suffix: string } {
+  const { name } = modelDisplayParts(model, options?.listed)
+  const { base, qualifier } = splitModelId(model, options?.listed)
+  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(base) : ''
+
+  return { name, suffix: [tag, qualifier].map(part => part && ` · ${part}`).join('') }
+}
+
 /** Composer model-pill label — model name plus its variant tag (Fast, Flash,
  *  …) when one applies, separated by a `·` so the pill reads as
  *  "name · variant" at a glance. The reasoning level is NOT here: it has its
  *  own pill (`ReasoningPill`), so a long model name can no longer push the
  *  effort out of the truncating span. Fast shows when the speed=fast param is
  *  on OR the active model is a `…-fast` variant — never both. */
-export function formatModelPillLabel(
-  model: string,
-  options?: {
-    fastMode?: boolean
-    requireCapabilities?: boolean
-    serviceTier?: string
-    supportsFast?: boolean
-    supportsUltrafast?: boolean
-  }
-): string {
-  const name = modelDisplayParts(model).name
-  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
+export function formatModelPillLabel(model: string, options?: PillLabelOptions): string {
+  const { name, suffix } = modelPillParts(model, options)
 
-  return tag ? `${name} · ${tag}` : name
+  return name + suffix
 }
 
 const FAST_TIERS = new Set(['fast', 'priority', 'on'])

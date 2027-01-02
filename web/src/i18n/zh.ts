@@ -148,6 +148,7 @@ export const zh: Translations = {
     noMatch: "没有匹配的会话",
     startConversation: "开始对话后将显示在此处",
     noMessages: "暂无消息",
+    showEarlier: "显示更早的消息",
     untitledSession: "无标题会话",
     deleteSession: "删除会话",
     confirmDeleteTitle: "删除会话？",
@@ -215,7 +216,6 @@ export const zh: Translations = {
 
   models: {
     modelsUsed: "使用模型数",
-    estimatedCost: "预估费用",
     tokens: "Token",
     sessions: "会话",
     avgPerSession: "平均/会话",
@@ -794,6 +794,12 @@ export const zh: Translations = {
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
   },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用之前登录 ${name} 的账户。`,
+    keep: "保留",
+    signOut: "退出登录",
+    signedOut: (name: string) => `已退出 ${name}。`,
+  },
   channelsCatalog: {
     title: "可安装",
     hint: "来自 Hermes 插件目录的消息平台。安装后会添加并启用其插件，然后打开设置。",
@@ -801,6 +807,8 @@ export const zh: Translations = {
     badgeVerified: "已验证",
     disclosure: "披露：",
     lazyInstallsOff: "自动安装插件已关闭（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启网关。`,
+    pluginNotLoaded: "无法加载此插件。原因请查看网关日志。",
     run: "运行：",
     install: "安装",
     installing: "正在安装…",

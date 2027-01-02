@@ -70,6 +70,10 @@ WHITESPACE_COMMANDS = [
     ("printf '%s' a\\  # ignored\necho SECOND", "printf '%s' a\\ \necho SECOND"),
     ("printf '%s' a\\ ", "printf '%s' a\\ "),
     ("echo a\\\n # ignored\necho SECOND", "echo a\\\n\necho SECOND"),
+    # A line continuation keeps the word state it follows: a word-start `#` after it is a comment
+    # (whose quote must not swallow the next line), an in-word `#` stays data.
+    ("echo \\\n# \"\nprintf \" a # b\"; printf SECOND", "echo\n\nprintf \" a # b\"; printf SECOND"),
+    ("echo a\\\n#b; echo SECOND", "echo a\\\n#b; echo SECOND"),
     ("echo a\n\n", "echo a\n\n"),
 ]
 

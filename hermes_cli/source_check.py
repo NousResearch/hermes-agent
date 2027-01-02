@@ -51,6 +51,7 @@ def source_git_env() -> dict[str, str]:
                 "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(key, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LANGUAGE"] = "C"  # callers match git's stderr by English phrases
     env.update(NO_LAZY_FETCH_ENV)
     return env
 
@@ -157,10 +158,15 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     A token GitHub rejects drops this request to anonymous rather than failing the
     check on a stale credential: 401, or a 403 that is not a spent rate limit (a
     suspended or restricted account's token, still printed by ``gh auth token``, #134335).
+    A token that cannot form a header at all is not sent.
     """
     from hermes_cli.github_api import github_token
 
     token = github_token()
+    if token is not None and not _sendable_token(token):
+        # http.client would refuse the header with a ValueError that quotes it (#138444).
+        logger.debug("The configured token cannot be sent as a header; requesting anonymously")
+        token = None
     try:
         return _request_with(url, accept, token)
     except urllib.error.HTTPError as exc:
@@ -174,6 +180,11 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     except urllib.error.HTTPError as exc:
         exc.hermes_authenticated = False
         raise
+
+
+def _sendable_token(token: str) -> bool:
+    """True when *token* can travel as a Bearer header: printable ASCII, no whitespace."""
+    return token.isascii() and token.isprintable() and not any(ch.isspace() for ch in token)
 
 
 def _request_with(url: str, accept: str, token: str | None) -> str:
@@ -723,6 +734,13 @@ def _load_home_dotenv(home: Path) -> None:
 
 
 def main() -> None:
+    # Desktop runs this by path when the install has no launcher, so no entry point applied
+    # hermes_bootstrap's switch: without it, Windows looks for the bare ``git`` in the checkout
+    # before PATH. Set only the switch; the bootstrap's launch work does not belong in a passive check.
+    from hermes_platform.host.facts import os_family
+
+    if os_family() == "win32":
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     import argparse
     import contextlib
     import sys

@@ -25,6 +25,8 @@ const fail = (): Promise<WriteOutcome> => Promise.resolve({ ok: false, error: as
 const HOSTED: HostedConnectorsView = {
   accounts: [],
   accountsLoaded: true,
+  accountsStatus: 'ready',
+  listPhase: 'ready',
   listSlugs: new Set(),
   phase: 'ready',
   policy: { member: null, others: [] },

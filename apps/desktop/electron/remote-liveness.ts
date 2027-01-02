@@ -45,9 +45,19 @@ interface RemoteConnectionDescriptor {
   mode?: null | string
 }
 
+export interface RemoteRevalidateOptions {
+  connectionId?: null | string
+  force?: boolean
+  primary?: boolean
+}
+
 export interface RevalidateRemoteConnectionOptions<TConnection extends RemoteConnectionDescriptor> {
   connectionPromise: Promise<TConnection>
   currentConnectionPromise: () => null | Promise<TConnection>
+  /** Explicit auth-failure recovery: drop the cached remote descriptor without trusting public /api/status. */
+  force?: boolean
+  /** With `force`: false when the cached primary belongs to a different machine than the one being recovered. */
+  matchesForcedTarget?: (connection: TConnection) => boolean
   log: (message: string) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   resetConnection: () => void
@@ -418,9 +428,13 @@ export interface PooledRemoteEntry<TConnection extends RemoteConnectionDescripto
 
 export interface RevalidatePooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
   entries: Iterable<[string, PooledRemoteEntry<TConnection>]>
+  /** Explicit auth-failure recovery: drop matching remote pooled descriptors without trusting public /api/status. */
+  force?: boolean
   log: (message: string) => void
+  /** Optional filter limiting which pooled keys are targeted when `force` is true. */
+  matchKey?: (poolKey: string) => boolean
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
-  stopBackend: (profile: string) => void
+  stopBackend: (profile: string) => Promise<void> | void
   tracker: RemoteLivenessTracker
 }
 
@@ -436,17 +450,30 @@ export interface RevalidatePooledRemoteBackendsOptions<TConnection extends Remot
  */
 export async function revalidatePooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
+  force = false,
   log,
+  matchKey,
   probe,
   stopBackend,
   tracker
 }: RevalidatePooledRemoteBackendsOptions<TConnection>): Promise<{ dropped: string[] }> {
-  const remotes = [...entries].filter(([, entry]) => !entry.process && entry.remoteBaseUrl)
+  const remotes = [...entries].filter(
+    ([profile, entry]) => !entry.process && entry.remoteBaseUrl && (!force || !matchKey || matchKey(profile))
+  )
   const dropped: string[] = []
 
   await Promise.all(
     remotes.map(async ([profile, entry]) => {
       const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+
+      if (force) {
+        log(`Forced revalidation for pooled remote backend "${profile}"; dropping cached descriptor.`)
+        tracker.recordSuccess(baseUrl)
+        await stopBackend(profile)
+        dropped.push(profile)
+
+        return
+      }
 
       try {
         if (!entry.connectionPromise) {
@@ -468,7 +495,7 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
         }
 
         log(`Pooled remote backend for profile "${profile}" failed liveness probe; dropping stale descriptor.`)
-        stopBackend(profile)
+        await stopBackend(profile)
         dropped.push(profile)
       }
     })
@@ -571,6 +598,69 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
   return { rebuilt, retired }
 }
 
+/**
+ * Post-resume verification of cached SSH mux transports (#178393). Evicts half-open masters while keeping healthy ones.
+ * An eviction holds the scope's bootstrap drain: releasing the dead transport sends waiting requests straight to a
+ * redial, which would otherwise pick up the connection still being closed and fail with "SSH connection is closed".
+ */
+export async function evictDeadSshConnectionsAfterResume<
+  TState extends { ownershipId?: null | string; ssh?: { isAlive: (opts?: { verifyMux?: boolean }) => Promise<boolean> } },
+  TPrimary extends RemoteConnectionDescriptor & { remoteIdentity?: null | string; remoteKind?: null | string }
+>({
+  bootstraps, connections, currentConnection, currentPrimaryPromise, discard, log, resetPrimary
+}: {
+  bootstraps: { cancelAndWait: (scope: string, work: () => Promise<void>) => Promise<void>; pending: { has: (scope: string) => boolean } }
+  connections: Iterable<[string, TState]>
+  currentConnection: (scope: string) => TState | undefined
+  currentPrimaryPromise: () => null | Promise<TPrimary>
+  discard: (scope: string, state: TState) => Promise<void>
+  log: (message: string) => void
+  resetPrimary: () => void
+}): Promise<{ evicted: string[]; resetPrimary: boolean }> {
+  const evicted: string[] = []
+  const evictedOwnershipIds = new Set<string>()
+  const primaryPromise = currentPrimaryPromise()
+
+  await Promise.all(
+    [...connections].filter(([scope, state]) => Boolean(state?.ssh) && !bootstraps.pending.has(scope)).map(async ([scope, state]) => {
+      if (
+        (await state.ssh!.isAlive({ verifyMux: true }).catch(() => false)) ||
+        currentConnection(scope) !== state ||
+        bootstraps.pending.has(scope)
+      ) {
+        return
+      }
+      log(`[ssh] cached control master for "${scope || 'primary'}" failed post-resume verification; evicting stale transport.`)
+      try {
+        await bootstraps.cancelAndWait(scope, () => discard(scope, state))
+      } catch (error) {
+        log(`[ssh] could not discard stale transport for "${scope || 'primary'}" after resume (${error instanceof Error ? error.message : String(error)}).`)
+        return
+      }
+      evicted.push(scope)
+      if (state.ownershipId) {
+        evictedOwnershipIds.add(state.ownershipId)
+      }
+    })
+  )
+
+  let didResetPrimary = false
+  if (evictedOwnershipIds.size > 0 && primaryPromise && currentPrimaryPromise() === primaryPromise) {
+    const primary = await primaryPromise.catch(() => null)
+    if (
+      primary?.mode === 'remote' && primary.remoteKind === 'ssh' &&
+      primary.remoteIdentity && evictedOwnershipIds.has(primary.remoteIdentity) &&
+      currentPrimaryPromise() === primaryPromise
+    ) {
+      log('Primary SSH transport failed post-resume verification; resetting cached remote connection.')
+      resetPrimary()
+      didResetPrimary = true
+    }
+  }
+
+  return { evicted, resetPrimary: didResetPrimary }
+}
+
 // macOS fires 'resume' and 'unlock-screen' near-simultaneously on wake, and a
 // flapping Wi-Fi association can restore the network several times in a few
 // seconds. One sweep per window is enough: the sweep itself probes every
@@ -638,6 +728,8 @@ export function attachPowerResumeRemoteRevalidation({
 export async function revalidateRemoteConnection<TConnection extends RemoteConnectionDescriptor>({
   connectionPromise,
   currentConnectionPromise,
+  force = false,
+  matchesForcedTarget,
   log,
   probe,
   resetConnection,
@@ -661,6 +753,18 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   }
 
   const baseUrl = connection.baseUrl.replace(/\/+$/, '')
+
+  if (force) {
+    if (matchesForcedTarget && !matchesForcedTarget(connection)) {
+      return { ok: true, rebuilt: false }
+    }
+
+    log('Forced remote Hermes backend revalidation; dropping cached connection.')
+    tracker.recordSuccess(baseUrl)
+    resetConnection()
+
+    return { ok: true, rebuilt: true }
+  }
 
   try {
     await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })

@@ -160,7 +160,7 @@ def test_unbuildable_repository_environment_refuses_without_spawning_git(tmp_pat
         spawned.append(list(argv))
         return real_run(argv, *args, **kwargs)
 
-    monkeypatch.setattr(working_diff, "noninteractive_repo_git_env", lambda cwd, base=None: None, raising=False)
+    monkeypatch.setattr(working_diff, "workspace_git", lambda cwd, base=None: None)
     monkeypatch.setattr(working_diff.subprocess, "run", counting_run)
 
     result = collect_working_diff(str(repo))

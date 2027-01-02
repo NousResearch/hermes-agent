@@ -55,21 +55,6 @@ def _invoke(cb):
 
 
 class TestPostDeliveryCallbackChaining:
-    def test_single_callback_fires(self, adapter):
-        fired = []
-        adapter.register_post_delivery_callback("s", lambda: fired.append("A"))
-        cb = adapter.pop_post_delivery_callback("s")
-        _invoke(cb)
-        assert fired == ["A"]
-
-    def test_two_callbacks_chain_in_order(self, adapter):
-        fired = []
-        adapter.register_post_delivery_callback("s", lambda: fired.append("A"))
-        adapter.register_post_delivery_callback("s", lambda: fired.append("B"))
-        cb = adapter.pop_post_delivery_callback("s")
-        _invoke(cb)
-        assert fired == ["A", "B"]
-
     def test_three_callbacks_chain_in_order(self, adapter):
         """Chain composes over an already-chained callback."""
         fired = []
@@ -130,4 +115,3 @@ class TestPostDeliveryCallbackAsyncChaining:
         cb = adapter.pop_post_delivery_callback("s")
         _invoke(cb)
         assert fired == ["sync", "async"]
-

@@ -471,4 +471,51 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
     expect(part.result?.output).toBe('LIVE_FULL_OUTPUT_END')
     expect(part.resultTruncated).toBeUndefined()
   })
+
+  // HADESK-575: a cron schedule list is bounded (20 rows) but a 5rem inner
+  // scroller still hid most of it. The card's drawer is the disclosure; the
+  // detail itself now flows.
+  it('renders a cron job schedule detail at its natural height', () => {
+    const jobs = Array.from({ length: 8 }, (_, index) => ({
+      id: `job-${index}`,
+      name: `Job ${index + 1}`,
+      schedule_display: 'Every 5 minutes'
+    }))
+    const hydrated = toChatMessages([
+      {
+        content: '',
+        id: 50,
+        role: 'assistant',
+        timestamp: 5000,
+        tool_calls: [
+          {
+            function: { arguments: JSON.stringify({ action: 'list' }), name: 'cronjob' },
+            id: 'call-cron',
+            type: 'function'
+          }
+        ]
+      },
+      {
+        content: JSON.stringify({ jobs }),
+        id: 51,
+        role: 'tool',
+        timestamp: 5001,
+        tool_call_id: 'call-cron',
+        tool_name: 'cronjob'
+      } as never
+    ])
+
+    const props = hydrated[0]!.parts[0] as unknown as ComponentProps<typeof ToolFallback>
+    setToolDisclosureOpen(toolEntryDisclosureId('msg-preview', props), true)
+
+    const { container } = render(<ToolFallback {...props} />)
+
+    const detail = container.querySelector('[data-slot="tool-detail"]')
+    expect(detail?.textContent).toContain('Job 8')
+
+    const body = detail?.firstElementChild
+    expect(body).toBeTruthy()
+    expect(body!.className).toContain('max-h-none')
+    expect(body!.className).not.toContain('max-h-20')
+  })
 })

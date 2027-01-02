@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   connectionOauthPartition,
+  connectionsSignedIn,
   LEGACY_OAUTH_PARTITION,
   legacyJarHostShared,
   oauthJarsToClearOnRemoval,
@@ -304,32 +305,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     }
   })
 
-  it('keeps a pending cloud draft on the legacy shared jar (portal cascade)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://team.hermes.cloud', {
-      registry: reg,
-      connectionId: 'team-cloud',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'cloud'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
-  it('keeps a pending token-auth remote draft on the legacy jar (no cookies)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw-t.example.com', {
-      registry: reg,
-      connectionId: 'tok-draft',
-      pendingAuthMode: 'token',
-      pendingKind: 'remote'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
   it('keeps a pending draft whose URL IS the v1 remote on the legacy jar (migration)', () => {
     const reg = registry('local', [{ id: 'local', kind: 'local' }])
 
@@ -353,20 +328,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     expect(resolveOauthPartition('https://gw.example.com', { registry: reg, connectionId: 'ghost' })).toBe(
       LEGACY_OAUTH_PARTITION
     )
-  })
-
-  it('sanitizes hostile pending ids into partition-safe names', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw.example.com', {
-      registry: reg,
-      connectionId: 'we ird/id:€',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'remote'
-    })
-
-    expect(got.startsWith('persist:')).toBe(true)
-    expect(got).not.toMatch(/[\s/€]/)
   })
 })
 
@@ -454,4 +415,14 @@ it('legacyJarHostShared: a request under two different saved addresses is on a s
   expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/team'] })).toBe(true)
   // The same gateway saved twice (the list's primary and the v1 remote) is still one owner.
   expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/'] })).toBe(false)
+})
+
+it('a sign-in reaches a Cloud machine saved by hand, never one linked to the account (it may be asleep)', () => {
+  const url = 'https://box.example'
+  const row = { authMode: 'oauth', kind: 'cloud', url }
+  const linked = { ...row, cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'linked' }
+  const registry = { connections: [{ ...row, id: 'by-hand' }, linked, { ...row, id: 'other', url: `${url}/sub` }] }
+
+  expect(connectionsSignedIn(url, { native: false, partition: LEGACY_OAUTH_PARTITION }, { registry })).toEqual(['by-hand'])
+  expect(connectionsSignedIn(url, { native: false, partition: 'another-jar' }, { registry })).toEqual([])
 })

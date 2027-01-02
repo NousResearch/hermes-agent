@@ -277,6 +277,16 @@ async def test_native_event_carries_this_actors_role_grant(adapter, builder, act
     assert [_gateway_authorizes(event.source) for event in dispatched] == [gateway_admits]
 
 
+def test_role_holder_the_slash_gate_refuses_gets_no_grant(adapter, monkeypatch):
+    """An allowed role mints no grant where the slash gate refuses the interaction (ignored channel)."""
+    monkeypatch.setenv("DISCORD_IGNORED_CHANNELS", "1111")
+    adapter._allowed_role_ids = {1234}
+    interaction = _make_interaction("999999999", channel_id=1111)
+    interaction.user.roles = [SimpleNamespace(id=1234)]
+    assert adapter._evaluate_slash_authorization(interaction)[0] is False
+    assert adapter._slash_role_grant(interaction) is False
+
+
 # ---------------------------------------------------------------------------
 # Channel allowlist (DISCORD_ALLOWED_CHANNELS) parity — the gate prajer used
 # ---------------------------------------------------------------------------

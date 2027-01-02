@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from hermes_cli import env_loader
-from agent import credential_pool
+from agent.credential_pool import seeding as credential_pool
 
 
 @pytest.fixture(autouse=True)
@@ -86,11 +86,9 @@ def _seed_openrouter_token(monkeypatch, dotenv_value, environ_value):
     _get_env_prefer_dotenv('OPENROUTER_API_KEY') and stores the result as the
     pooled credential's access_token.
     """
-    monkeypatch.setattr(
-        credential_pool,
-        "load_env",
-        lambda: {"OPENROUTER_API_KEY": dotenv_value},
-    )
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / ".env").write_text(f"OPENROUTER_API_KEY={dotenv_value}\n")
     if environ_value is None:
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     else:

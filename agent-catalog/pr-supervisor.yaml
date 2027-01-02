@@ -1,0 +1,8 @@
+name: pr-supervisor
+title: Repo & PR Supervisor
+description: "Find the pull requests that need you and see why a check failed."
+maintainer: NousResearch
+tier: official
+category: engineering
+bundled: true
+version: "1.0.0"

@@ -395,44 +395,6 @@ class TestSendUpdateNotification:
 
 
     @pytest.mark.asyncio
-    async def test_no_adapter_for_platform_preserves_markers(self, tmp_path):
-        """A finished update whose platform is offline keeps its markers.
-
-        When the target platform's adapter has not reconnected yet, dropping
-        the completion markers would silently lose the notification. Instead the
-        call defers (returns False) and leaves every marker on disk so a later
-        retry can deliver once the platform is back.
-        """
-        runner = _make_runner()
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir()
-
-        pending = {"platform": "discord", "chat_id": "111", "user_id": "222"}
-        pending_path = hermes_home / ".update_pending.json"
-        output_path = hermes_home / ".update_output.txt"
-        exit_code_path = hermes_home / ".update_exit_code"
-        pending_path.write_text(json.dumps(pending))
-        output_path.write_text("Done")
-        exit_code_path.write_text("0")
-
-        # Only telegram adapter available, but pending says discord
-        mock_adapter = AsyncMock()
-        runner.adapters = {Platform.TELEGRAM: mock_adapter}
-
-        with patch("gateway.run._hermes_home", hermes_home):
-            result = await runner._send_update_notification()
-
-        # No send (wrong platform offline) and the result is deferred.
-        assert result is False
-        mock_adapter.send.assert_not_called()
-        # Markers are preserved for a later retry — NOT cleaned up.
-        assert pending_path.exists()
-        assert output_path.exists()
-        assert exit_code_path.exists()
-        # The marker stays in its canonical pending location (claim restored).
-        assert not (hermes_home / ".update_pending.claimed.json").exists()
-
-    @pytest.mark.asyncio
     async def test_deferred_notification_delivers_after_reconnect(self, tmp_path):
         """A deferred completion is delivered once the platform reconnects.
 

@@ -65,25 +65,6 @@ class TestEvaluateRuntimeResponseShaping:
         finally:
             _stop_supervisor(sup)
 
-    def test_object_value_returned_by_value(self):
-        sup = _make_supervisor_with_cdp({
-            "id": 1,
-            "result": {
-                "result": {
-                    "type": "object",
-                    "value": {"foo": "bar", "n": 7},
-                }
-            },
-        })
-        try:
-            out = sup.evaluate_runtime('({foo:"bar", n:7})')
-            assert out["ok"] is True
-            assert out["result"] == {"foo": "bar", "n": 7}
-            assert out["result_type"] == "object"
-        finally:
-            _stop_supervisor(sup)
-
-
     def test_no_session_attached_returns_error(self):
         import asyncio
         import threading

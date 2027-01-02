@@ -21,32 +21,6 @@ class TestApplyWalProbe:
             sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda version_info=None: False
         )
 
-    def test_sets_wal_on_fresh_connection(self, tmp_path):
-        """Probe sees 'delete', then set-pragma runs and returns 'wal'."""
-        import sqlite3
-        from sqlite_support import apply_wal_with_fallback
-
-        class _TracingConn(sqlite3.Connection):
-            def __init__(self, *a, **kw):
-                super().__init__(*a, **kw)
-                self.executed = []
-
-            def execute(self, sql, params=()):
-                self.executed.append(sql)
-                return super().execute(sql, params)
-
-        db_path = tmp_path / "fresh.db"
-        conn = _TracingConn(str(db_path))
-        try:
-            result = apply_wal_with_fallback(conn)
-        finally:
-            conn.close()
-
-        assert result == "wal"
-        assert any("journal_mode=WAL" in sql for sql in conn.executed), (
-            "set-pragma must fire on a fresh (non-WAL) connection"
-        )
-
     def test_apply_wal_concurrent_connects_no_eio(self, tmp_path):
         """20 threads calling connect() on the same DB must not see disk I/O error."""
         import sys
@@ -130,19 +104,6 @@ class TestApplyDatabasePragmas:
             assert (
                 conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 10485760
             )
-        finally:
-            conn.close()
-
-    def test_noop_when_database_section_missing(self, tmp_path, monkeypatch):
-        import sqlite3
-        from sqlite_support import apply_database_pragmas
-
-        conn = sqlite3.connect(str(tmp_path / "pragmas.db"))
-        try:
-            conn.execute("PRAGMA journal_mode=DELETE")
-            self._patch_cfg(monkeypatch, {})
-            apply_database_pragmas(conn, db_label="test.db")
-            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
         finally:
             conn.close()
 

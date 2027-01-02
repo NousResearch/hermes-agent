@@ -27,7 +27,7 @@ def _call(name, **args):
 @pytest.fixture
 def deleted_session_cwd(tmp_path, monkeypatch):
     """``(gone, kept)``: the session sits in ``gone``, which no longer exists; ``kept`` holds a match."""
-    from tools.file_tools import _get_file_ops
+    from tools.builtin.files.tool import _get_file_ops
 
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))

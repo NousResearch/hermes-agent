@@ -181,3 +181,23 @@ class TestDynamicSchemaBuilder:
         assert props["duration"]["maximum"] == 10
         # i2v-only still advertises image_url.
         assert "image_url" in props
+
+
+def test_reference_lists_end_frame_and_camera_are_advertised_only_when_declared(cfg_home):
+    from tools.video_generation_tool import _build_dynamic_video_schema
+
+    class _Refs(_BothModalitiesProvider):
+        def capabilities(self):
+            return {**super().capabilities(), "max_reference_images": 7, "min_reference_images": 1, "max_reference_videos": 3,
+                    "supports_end_image": True, "camera_motions": ["dolly_in", "static"]}
+
+    _write_cfg(cfg_home, {"video_gen": {"provider": "both"}})
+    video_gen_registry.register_provider(_BothModalitiesProvider())
+    bare = _build_dynamic_video_schema()["parameters"]["properties"]
+    assert not {"reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion"} & set(bare)
+    video_gen_registry._reset_for_tests()
+    video_gen_registry.register_provider(_Refs())
+    props = _build_dynamic_video_schema()["parameters"]["properties"]
+    assert (props["reference_image_urls"]["maxItems"], props["reference_image_urls"]["minItems"]) == (7, 1)
+    assert props["reference_video_urls"]["maxItems"] == 3 and "reference_audio_urls" not in props
+    assert props["camera_motion"]["enum"] == ["dolly_in", "static"] and "end_image_url" in props

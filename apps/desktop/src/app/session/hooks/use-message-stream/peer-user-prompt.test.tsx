@@ -28,6 +28,14 @@ function seededState(messages: ClientSessionState['messages'] = []): Map<string,
   ])
 }
 
+/** The owner's receipt for a committed edit, regenerate, restore or undo, as every attached window gets it. */
+const rewoundTo = (rowId: number) =>
+  ({
+    session_id: SID,
+    type: 'session.updated',
+    payload: { operation: 'rewind', revision: 6, session_id: SID, target_message: { id: rowId } }
+  }) as never
+
 describe('peer client user messages on an open Desktop session', () => {
   it('binds a peer queue drain without treating its submission id as a projected queue row', () => {
     const h = renderMessageStream(SID, { states: seededState() })
@@ -79,6 +87,66 @@ describe('peer client user messages on an open Desktop session', () => {
     })
 
     expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
+  const storedTurns: ClientSessionState['messages'] = [
+    { id: '1-user', role: 'user', rowId: 1, parts: [textPart('First question')] },
+    { id: '2-assistant', role: 'assistant', rowId: 2, parts: [textPart('First answer')] },
+    { id: '3-user', role: 'user', rowId: 3, parts: [textPart('Second question')] },
+    { id: '4-assistant', role: 'assistant', rowId: 4, parts: [textPart('Second answer')] }
+  ]
+
+  it.each([
+    { event: 'the first prompt', knownRevision: 5, survivors: [], target: 1 },
+    { event: 'a later prompt', knownRevision: 5, survivors: [1, 2], target: 3 },
+    { event: 'a prompt whose revision a session.info brought first', knownRevision: 6, survivors: [], target: 1 },
+    { event: 'a prompt, delivered again after newer turns', knownRevision: 7, survivors: [1, 2, 3, 4], target: 1 }
+  ])('follows a rewind by another window to $event', ({ knownRevision, survivors, target }) => {
+    const states = seededState(storedTurns)
+    states.set(SID, { ...states.get(SID)!, revision: knownRevision })
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent(rewoundTo(target))
+
+    expect(h.state().messages.map(message => message.rowId)).toEqual(survivors)
+  })
+
+  const newPrompt = { id: 'user-new', role: 'user' as const, parts: [textPart('New question')] }
+
+  it.each([
+    { messages: [{ ...newPrompt, rowId: 1 }], name: 'made the change and waits for its turn', sending: true },
+    { messages: [...storedTurns, newPrompt], name: 'is sending a prompt of its own', sending: true },
+    {
+      messages: [
+        newPrompt,
+        {
+          id: 'stopped',
+          role: 'assistant' as const,
+          parts: [textPart('Second ans')],
+          persistedTurn: { complete: false, row_ids: [3, 4], user_row_id: 3 }
+        }
+      ],
+      name: 'stopped a running reply for the change',
+      sending: false
+    }
+  ])('keeps only the new prompt in a window that $name', ({ messages, sending }) => {
+    const states = seededState(messages)
+    states.set(SID, { ...states.get(SID)!, awaitingResponse: sending })
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent(rewoundTo(1))
+
+    expect(h.state().messages.map(message => message.id)).toEqual(['user-new'])
+  })
+
+  it('keeps a prompt that failed to send after a rewind by another window, but no stored prompt whose turn failed', () => {
+    const card = (id: string) => ({ id, role: 'assistant' as const, parts: [], error: 'offline' })
+    const messages = [...storedTurns.slice(0, 3), card('stored-card'), newPrompt, card('unsent-card')]
+    const h = renderMessageStream(SID, { states: seededState(messages) })
+
+    h.handleEvent(rewoundTo(3))
+
+    expect(h.state().messages.map(message => message.id)).toEqual(['1-user', '2-assistant', 'user-new', 'unsent-card'])
   })
 
   it('renders a Mobile user message and screenshots live at message.start and binds rowId with zero post-turn hydration', () => {

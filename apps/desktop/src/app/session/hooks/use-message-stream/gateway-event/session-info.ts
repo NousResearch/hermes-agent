@@ -35,6 +35,7 @@ import {
   setYoloActive
 } from '@/store/session'
 import { reportInstallMethodWarning } from '@/store/updates'
+import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../../types'
 import {
@@ -43,8 +44,11 @@ import {
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
+import { unsentMessageIndices } from '../../use-prompt-actions/utils'
+import { transcriptRowIds } from '../../use-session-actions/pending-turn-identity'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
 import { noteTurnSettled } from '../../use-session-actions/settled-turns'
+import { isRowId, isTurnUserBubble } from '../receipt-user-rows'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -433,6 +437,55 @@ function recordRedundantModelCommit(
   }
 }
 
+/**
+ * An edit, regenerate, restore or undo removed a stored prompt and everything after it. Another window on the chat
+ * still shows those messages, and so does this one if it stopped a running reply for the change: the history read
+ * after the stop brought them back. A later read can take them for older pages and keep them for good.
+ */
+function dropRewoundMessages(
+  ctx: GatewayEventContext,
+  sessionId: string,
+  revision: number,
+  record: Record<string, unknown> | undefined
+) {
+  const target = record?.operation === 'rewind' ? (record.target_message as SessionMessage | undefined) : undefined
+  const rowId = target?.id
+
+  if (!isRowId(rowId)) {
+    return
+  }
+
+  ctx.deps.updateSessionState(sessionId, state => {
+    // An old event that is delivered again would also cut the messages that came after it.
+    if (revision < (state.revision ?? 0)) {
+      return state
+    }
+
+    // The prompt this window is sending stays: it is new, but can still carry *rowId*.
+    const sending = state.awaitingResponse && !state.turnLive
+    const end = sending ? state.messages.findLastIndex(isTurnUserBubble) : state.messages.length
+
+    const cut = state.messages.findIndex(
+      (message, index) =>
+        index < end &&
+        // A reply that was just stopped knows its rows only from its receipt. It goes when its whole turn goes.
+        [...transcriptRowIds(message), message.persistedTurn?.row_ids[0] ?? 0].some(id => id >= rowId)
+    )
+
+    if (cut < 0) {
+      return state
+    }
+
+    // A prompt that failed to send stays too: the gateway never had it, and nothing else keeps its text.
+    const unsent = unsentMessageIndices(state.messages)
+
+    return {
+      ...state,
+      messages: state.messages.filter((_, index) => index < cut || index >= end || unsent.has(index))
+    }
+  })
+}
+
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
 export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId } = ctx
@@ -472,6 +525,9 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
 
     return true
   }
+
+  // Before the check for a known revision: a session.info can bring this revision first, and that cuts no messages.
+  dropRewoundMessages(ctx, sessionId, revision, record)
 
   if (knownState?.revision !== undefined && revision <= knownState.revision) {
     return true

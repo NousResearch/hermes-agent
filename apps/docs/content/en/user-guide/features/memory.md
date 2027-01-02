@@ -416,11 +416,13 @@ This is the answer to "the agent saved a wrong assumption about me": set
 `write_approval: true`, and every save — especially the unprompted background
 ones — waits for your yes/no before it ever enters your profile.
 
-The gate covers writes made through the `memory` tool. It is not a file-system
-lock: in a foreground turn the generic file tools (`write_file`, `patch`) and the
-terminal can still edit `MEMORY.md` / `USER.md` directly. The background review
-cannot by default: its tool whitelist denies those write tools, so its saves
-reach the gate unless you name one in `auxiliary.background_review.extra_tools`
+The gate covers writes made through the `memory` tool. While it is on, the generic
+file tools (`write_file`, `patch`) refuse to edit `MEMORY.md` / `USER.md` directly
+and point the agent to the `memory` tool. It is not a file-system lock: in a
+foreground turn the terminal can still edit those files. The background review
+cannot by default: its tool whitelist has no terminal, so its saves reach the
+gate unless `auxiliary.background_review.extra_tools` gives it a tool that
+writes files itself
 (see [below](#allowing-a-narrowly-scoped-extra-review-tool-extra_tools)).
 
 A staged `patch` or `remove` (the background review stages these even with the
@@ -600,8 +602,8 @@ skills:
 
 When `write_approval: true`, skill writes (the `skill_manage` actions create / edit / patch / write_file /
 remove_file / delete) always **stage** regardless of origin. Like the memory gate, it covers
-writes made through the `skill_manage` tool, not direct edits of skill files by
-the generic file tools or the terminal. You review the one-line gist inline, but
+writes made through the `skill_manage` tool; while it is on, `write_file` and `patch` refuse to
+edit skill files directly, and the terminal is not covered. You review the one-line gist inline, but
 the full diff stays out-of-band:
 
 ```

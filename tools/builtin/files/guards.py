@@ -3,7 +3,8 @@
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+deny; its last check sends a skill or memory file behind a write-approval gate to that store's
+own tool), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
@@ -24,9 +25,13 @@ from pathlib import Path
 
 from approval import preapproved
 from agent.file_safety import (
-    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
+    deny_key, deny_path_under, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path,
+    write_approval_key)
+from agent.runtime_cwd import process_cwd
+from agent.skill_utils import get_external_skills_dirs, get_skill_create_dir
+from approval.write_approval import MEMORY, SKILLS, write_approval_enabled
 from agent.redact import redact_approval_display
-from hermes_constants import get_hermes_home, named_profile_home
+from hermes_constants import get_hermes_home, get_skills_dir, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
     has_binary_extension,
@@ -35,7 +40,8 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _authoritative_workspace_root, _configured_terminal_cwd, _expand_tilde, _host_text, _registered_task_cwd_override,
+    _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
 from tools.results import policy_stop_fields
@@ -129,6 +135,67 @@ def _same_existing_file(path: str, other: str) -> bool:
         return False
 
 
+# ``skills.write_approval`` / ``memory.write_approval`` hold a change made through that store's own
+# tool for the user's review. A direct file edit would land unreviewed, so while the setting is on
+# it is refused and the agent is sent to the tool (#60440). Off, the default, nothing changes. The
+# terminal is not covered.
+_WRITE_APPROVAL_REFUSALS = {
+    SKILLS: ("skills.write_approval is on, so write_file and patch cannot change skill files directly. Make the "
+             "change with skill_manage instead: it is held for the user's review. Don't work around it; if that "
+             "tool cannot make the change, tell the user what you would change."),
+    MEMORY: ("memory.write_approval is on, so write_file and patch cannot change MEMORY.md or USER.md directly. "
+             "Make the change with the memory tool instead: the user approves it first. Don't work around it; if "
+             "that tool cannot make the change, tell the user what you would change."),
+}
+_MEMORY_FILES = ("MEMORY.md", "USER.md")
+
+
+def _directories_on_the_way(filepath: str, task_id: str) -> set[str]:
+    """Where *filepath* and each directory it is spelled through really are, on this host. The resolved target
+    alone forgets an entry that links elsewhere (``skills/foo -> ~/dev/foo``), and so does ``_resolve_base_dir``
+    for a task that works inside one: the task's directory is taken as configured, links kept."""
+    spelled = process_cwd() or os.path.expanduser("~")
+    base = _host_text(_authoritative_workspace_root(task_id) or spelled, False, task_id)
+    # A finished terminal command records the directory with its links resolved, also when it never left it.
+    configured = _registered_task_cwd_override(task_id) or _configured_terminal_cwd(task_id)
+    if configured and os.path.realpath(configured) == base:
+        base = configured
+    for part in Path(os.path.join(base, _host_text(filepath, False, task_id))).parts:
+        if part != "..":
+            spelled = os.path.join(spelled, part)
+            continue
+        # ``..`` leaves the directory a link points to, not the one that holds the link: the spelling is kept
+        # only where both are the same.
+        parent, real_parent = os.path.dirname(spelled), os.path.dirname(os.path.realpath(spelled))
+        spelled = parent if os.path.realpath(parent) == real_parent else real_parent
+    return {os.path.realpath(p) for p in (spelled, *Path(spelled).parents)}
+
+
+def _write_approval_store(filepath: str, candidates: tuple[str, ...], task_id: str) -> str | None:
+    """The store (``SKILLS`` / ``MEMORY``) of the ACTIVE profile whose gate is ON and that a write lands
+    in, else None: a skills directory (the profile's own and every configured one), also when an entry in it
+    links elsewhere, or a built-in memory file. The settings are read first: with one off, its store is never
+    looked up."""
+    gated = [store for store in (SKILLS, MEMORY) if write_approval_enabled(store)]
+    # Links are followed on the target as well as the store: a Windows path is anchored without resolving
+    # them. Never on a relative spelling, which realpath would place in the PROCESS directory, not the task's.
+    paths = {*candidates, *(os.path.realpath(c) for c in candidates if os.path.isabs(c))}
+    on_host = bool(gated) and _writes_host_filesystem(task_id)
+    if SKILLS in gated:
+        # Also judged on a remote backend: skill files are synced there and changes come back at teardown.
+        # A configured directory counts before it exists: the first skill written there creates it.
+        roots = [get_skills_dir(), *filter(None, [get_skill_create_dir()]), *get_external_skills_dirs(include_missing=True)]
+        reached = paths | _directories_on_the_way(filepath, task_id) if on_host else paths
+        if any(deny_path_under(path, os.path.realpath(root)) for root in roots for path in reached):
+            return SKILLS
+    # Memory files are never synced: the same path on a remote backend is an unrelated file.
+    if MEMORY in gated and on_host:
+        memory_files = {deny_key(os.path.realpath(get_hermes_home() / "memories" / name)) for name in _MEMORY_FILES}
+        if any(deny_key(path) in memory_files for path in paths):
+            return MEMORY
+    return None
+
+
 def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None:
     """Return an error message if the path targets a sensitive system location."""
     # NT/device-namespace guard on the RAW string, BEFORE the task-base join:
@@ -177,6 +244,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     from tools.skill_lock import path_refusal
     if reason := path_refusal(candidates):
         return f"Refusing to write to {filepath}: {reason}"
+    if store := _write_approval_store(filepath, candidates, task_id):
+        return f"Refusing to write to {filepath}: {_WRITE_APPROVAL_REFUSALS[store]}"
     return None
 
 

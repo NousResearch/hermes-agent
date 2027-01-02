@@ -120,6 +120,20 @@ _BOARD_SPECS = [
         _SLUG,
         _arg("path", nargs="?", help="Absolute path to use as default workdir. Omit to clear."),
     ], help="Set the default workspace path for tasks on a board"),
+    _cmd("policy", [
+        _arg("slug", nargs="?", help="Board (default: the current board)"),
+        _arg("--require", action="append", metavar="FIELD",
+             help="Refuse new cards missing this field: assignee | body | skills | tenant | "
+                  "max_runtime_seconds (repeatable)"),
+        _arg("--assignee", action="append", metavar="PROFILE",
+             help="Refuse new cards assigned to anyone outside this set (repeatable)"),
+        _arg("--clear", action="store_true", help="Remove the board's create policy"),
+        _json_flag(),
+    ], help="Show or set the rules every new card on a board must meet", description=(
+        "A create policy is checked before any card is written, on every surface: the CLI, the "
+        "agent's kanban_create tool, the dashboard and swarms. A refused card leaves no row and "
+        "no event; a refused swarm creates none of its cards."
+    )),
     _cmd("export", [
         _arg("slug", nargs="?", help="Board to export (default: the current board)"),
         _arg("-o", "--output", help="Archive path (default: ./<slug>.tar.gz)"),

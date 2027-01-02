@@ -414,6 +414,7 @@ hermes kanban [--board <slug>] <action> [options]
 | `boards switch <slug>` / `boards use` | 将 `<slug>` 持久化为活跃看板（写入 `~/.hermes/kanban/current`）。 |
 | `boards show` / `boards current` | 打印当前活跃看板的名称、数据库路径和任务数量。 |
 | `boards rename <slug> "<name>"` | 更改看板的显示名称。Slug 不可变。 |
+| `boards policy [<slug>]` | 查看或设置看板的创建策略：每张新卡片在所有入口（CLI、`kanban_create`、仪表盘、swarm）都必须满足的规则。`--require <字段>`（`assignee`、`body`、`skills`、`tenant`、`max_runtime_seconds`；可重复）、`--assignee <profile>`（可重复；同时拒绝未分配的卡片）、`--clear`、`--json`。被拒绝的卡片不会写入任何行或事件；被拒绝的 swarm 不会创建任何卡片。 |
 | `boards rm <slug>` | 归档（默认）或硬删除看板。`--delete` 跳过归档步骤。已归档看板移至 `boards/_archived/<slug>-<ts>/`。`default` 看板拒绝此操作。 |
 | `boards export [<slug>]` | 将看板导出为可移植的 `.tar.gz`（默认 `./<slug>.tar.gz`；`-o` 指定路径）。`--no-attachments` 跳过附件文件；`--include-logs` 包含每个任务的 worker 日志。 |
 | `boards import <archive>` | 将看板归档导入为一个**新**看板（绝不合并到现有看板）。`--as <slug>` 重命名；`--switch` 设为活跃看板。 |

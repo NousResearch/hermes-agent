@@ -117,6 +117,8 @@ interface PreparedMsix {
   version: string
   stagedFullName: string
   descriptorFile: string
+  /** The feed this package was staged from. Windows can stop naming it once a newer package is staged. */
+  sourceUrl: string
 }
 
 /** apply() is called right after asking what is running. After longer than this, ask again even without a download. */
@@ -295,7 +297,12 @@ export class AppInstallerStrategy {
       }
 
       const version = staged.version || staged.stagedFullName
-      this.prepared = { version, stagedFullName: staged.stagedFullName, descriptorFile: file }
+      this.prepared = {
+        version,
+        stagedFullName: staged.stagedFullName,
+        descriptorFile: file,
+        sourceUrl: appinstallerUrl
+      }
 
       return { version }
     })()
@@ -334,7 +341,8 @@ export class AppInstallerStrategy {
       await this.preparing.catch(() => null)
     }
 
-    const appinstallerUrl = await this.resolveAppInstallerUrl()
+    // The package check can come back without a source after a pre-stage; the staged package still installs.
+    const appinstallerUrl = (await this.resolveAppInstallerUrl()) ?? this.prepared?.sourceUrl ?? null
 
     if (feed && !newerWindowsVersion(feed.version, this.deps.appVersion)) {
       return { ok: true, mechanism: this.mechanism }
@@ -425,7 +433,8 @@ export class AppInstallerStrategy {
               downloaded = {
                 version: staged.version || staged.stagedFullName,
                 stagedFullName: staged.stagedFullName,
-                descriptorFile: file
+                descriptorFile: file,
+                sourceUrl: appinstallerUrl
               }
             }
           }

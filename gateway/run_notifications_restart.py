@@ -115,6 +115,8 @@ class GatewayRestartNoticeMixin:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True
         metadata = self._pending_marker_metadata(platform, chat_id, data, transport.adapter)
+        # Lifecycle notice, not a user delivery (see gateway/run_shutdown.py _send_shutdown_notice).
+        metadata = {**(metadata or {}), "kind": "system"}
         if data.get("delivered_via_upstream_relay") is True:
             metadata = dict(metadata or {})
             for field in ("user_id", "scope_id"):

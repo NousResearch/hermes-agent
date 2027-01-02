@@ -35,7 +35,7 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
     from agent.credential_pool_model_cooldowns import model_cooldown_until
     from agent.credential_pool_plugin import plugin_row_is_expiring
     from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry
-    from hermes_cli.auth_oauth_grants import anthropic_heal_pending
+    from hermes_cli.auth_oauth_grants import anthropic_heal_pending, profile_owns_pool
     from hermes_cli.runtime_provider import anthropic_catalog_route
     from hermes_cli.runtime_provider_custom import owned_config_url_credential
 
@@ -58,8 +58,11 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
     if len(available) > 1 and strategy != STRATEGY_FILL_FIRST:
         return None
     if not available:
-        # Don't revive a benched login via a second source when the entire pool is unavailable.
-        return auth.select_anthropic_fallback(lambda: None, claude_token) if not entries else None
+        # Don't fall through to Claude Code for a benched pool or a local login
+        # that wasn't seeded (e.g. Anthropic isn't explicitly configured).
+        if profile_owns_pool("anthropic", entries):
+            return None
+        return auth.select_anthropic_fallback(lambda: None, claude_token)
     entry = pick_pool_entry(available, strategy)
     if not auth.is_native_anthropic_host(entry.runtime_base_url) or auth.entry_rotation_is_spent(entry):
         return None

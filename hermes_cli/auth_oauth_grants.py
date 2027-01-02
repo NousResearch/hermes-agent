@@ -220,9 +220,6 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
 
     return restored
 
-def _is_pkce_row(row: dict[str, Any]) -> bool:
-    return str(row.get("source") or "").endswith("hermes_pkce")
-
 
 def _declared_single_use(provider_id: str) -> Optional[bool]:
     """The bound home's ``single_use_refresh_token`` declaration for *provider_id*.
@@ -495,6 +492,12 @@ def _oauth_fresher(candidate: dict[str, Any], target: dict[str, Any]) -> bool:
     return oauth_pair_order(candidate, target) == 1
 
 
+def _shares_token_material(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    from hermes_cli.auth import _nonempty_str
+    return any(_nonempty_str(left.get(key)) and left[key] == right.get(key)
+               for key in ("refresh_token", "access_token"))
+
+
 def _find_root_counterpart(
     profile_row: dict[str, Any], root_rows: list[dict[str, Any]]) -> Optional[int]:
     """Index of the root OAuth row that shares a grant lineage with *profile_row*.
@@ -539,12 +542,30 @@ def _singleton_as_row(path: Path) -> Optional[dict[str, Any]]:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not str(data.get("accessToken") or "").strip():
+    from hermes_cli.auth import _nonempty_str
+    if not isinstance(data, dict) or not _nonempty_str(data.get("accessToken")):
         return None
     return {
         "access_token": data.get("accessToken"),
         "refresh_token": data.get("refreshToken"),
         "expires_at_ms": data.get("expiresAt")}
+
+
+def profile_owns_pool(provider_id: str, entries: Any) -> bool:
+    """An independent native login owns its pool even before its first row is seeded.
+
+    Borrowing a root row here would seed the profile's token into that row and write it back to root.
+    """
+    if isinstance(entries, list) and entries:
+        return True
+    if provider_id != "anthropic":
+        return False
+    from hermes_cli.auth import _auth_file_path, _global_auth_file_path, _is_same_auth_store
+    local = _auth_file_path().with_name(".anthropic_oauth.json")
+    if not local.is_file() or _singleton_as_row(local) is None:
+        return False
+    root = _global_auth_file_path()
+    return root is None or not _is_same_auth_store(local, root.with_name(local.name))
 
 
 def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, Any]]:
@@ -658,12 +679,21 @@ class _HealPass:
         self.profile_changed = self.root_changed = False
         self.lineage_proven = False  # a profile pool row matched root by copied id / shared tokens
         self.p_pool, self.p_rows = _pool_rows(profile_store, provider_id)
-        self.r_pool, self.r_rows = _pool_rows(root_store, provider_id)
+        _, self.r_rows = _pool_rows(root_store, provider_id)
         self.r_oauth = [r for r in self.r_rows if _is_oauth_pool_payload(r)]
         self.root_singleton = root_singleton
         self.root_singleton_row = (
             _singleton_as_row(root_singleton)
             if root_singleton is not None and root_singleton.exists() else None)
+        # Adoption replaces rows. Bind the file to its own seed row before either pair rotates.
+        self.original_singleton = self.root_singleton_row
+        self.root_pkce_idx = next(
+            (i for i, row in enumerate(self.r_rows)
+             if self.original_singleton and _is_oauth_pool_payload(row) and row.get("source") == "hermes_pkce"
+             and _shares_token_material(row, self.original_singleton)), None)
+        self.duplicate: Optional[Path] = None
+        self.unlink_before_rotation = False
+        self.kept_login = False
 
     def _adopt_root_row(self, idx: int, row: dict[str, Any]) -> None:
         merged = _adopt_if_fresher(self.r_rows[idx], row)
@@ -677,7 +707,7 @@ class _HealPass:
             self.root_singleton_row = merged
             self.summary["adopted"] = True
 
-    def heal_pool_rows(self) -> None:
+    def heal_pool_rows(self, displaced_seed: Optional[int], single: Optional[dict[str, Any]]) -> None:
         kept_rows: list[Any] = []
         for row in self.p_rows:
             if not _is_forkable_pool_row(self.provider_id, row):
@@ -685,13 +715,21 @@ class _HealPass:
                 kept_rows.append(row)
                 continue
             match_idx = _find_root_counterpart(row, self.r_rows)
-            if match_idx is not None:
+            if match_idx is not None and match_idx == displaced_seed:
+                # Root signed in again. Drop only the copied seed ID; the independent
+                # profile file will seed a fresh row on its next load.
+                if not (row.get("source") == "hermes_pkce" and row.get("id")
+                        and row["id"] == self.r_rows[match_idx].get("id")
+                        and single and _shares_token_material(row, single)):
+                    kept_rows.append(row)
+                    continue
+            elif match_idx is not None:
                 self.lineage_proven = True
                 self._adopt_root_row(match_idx, row)
-            # No root pool counterpart. Root's grant may live only in its .anthropic_oauth.json
-            # (the ``hermes auth`` PKCE shape); a profile ``hermes_pkce`` row is its copy. Not
-            # ``manual:hermes_pkce``: that is an ``auth add`` login the pool owns, never a copy.
-            elif row.get("source") == "hermes_pkce" and self.root_singleton_row is not None and not self.r_oauth:
+            # Only a native seed can be a copy of root's file alone. An auth add
+            # (manual:hermes_pkce) row belongs to the pool.
+            elif (row.get("source") == "hermes_pkce" and not self.r_oauth and self.original_singleton
+                  and _shares_token_material(row, self.original_singleton)):
                 self._adopt_root_singleton(row)
             else:
                 # Root holds no copy of this lineage (independent account, or root never had the
@@ -716,37 +754,47 @@ class _HealPass:
             if block_result:
                 self.root_changed = self.summary["adopted"] = True
 
-    def forked_singleton(self, profile_singleton: Optional[Path]) -> Optional[dict[str, Any]]:
-        if profile_singleton is None or not profile_singleton.exists():
-            return None
-        from hermes_cli.auth import _is_same_auth_store
-        if self.root_singleton is not None and _is_same_auth_store(profile_singleton, self.root_singleton):
-            return None  # an aliased singleton pair is one shared grant, not a fork: never self-compare/unlink
-        # See #101356.
-        p_single = _singleton_as_row(profile_singleton)
-        root_has_grant = bool(self.r_oauth) or self.root_singleton_row is not None
-        # Otherwise root has NO grant for this provider (or the file is not a grant): the
-        # profile's singleton may be the only surviving copy — never delete it.
-        return p_single if root_has_grant else None
+    def _singleton_pool_match(self, single: dict[str, Any]) -> Optional[int]:
+        """A copied row id can bridge fully rotated pairs, but only for this file's own row."""
+        idx = _find_root_counterpart(single, self.r_rows)
+        if idx is not None:
+            return idx
+        for row in self.p_rows:
+            if _is_oauth_pool_payload(row) and _shares_token_material(single, row):
+                idx = _find_root_counterpart(row, self.r_rows)
+                if idx is not None:
+                    return idx
+        return None
 
-    def heal_profile_singleton(self, profile_singleton: Optional[Path]) -> None:
-        if profile_singleton is None or (p_single := self.forked_singleton(profile_singleton)) is None:
-            return
-        if self.root_singleton_row is not None:
-            self._adopt_root_singleton(p_single)
-        else:
-            # Root only has pool rows: fold the singleton's pair into the freshest-matching
-            # root pkce row, if any.
-            idx = next(
-                (i for i, r in enumerate(self.r_rows)
-                 if _is_oauth_pool_payload(r) and _is_pkce_row(r)), None)
-            if idx is not None:
-                self._adopt_root_row(idx, p_single)
-        try:
-            profile_singleton.unlink()
-            self.summary["files"].append(profile_singleton.name)
-        except OSError:
-            logger.debug("could not remove %s", profile_singleton, exc_info=True)
+    def plan(self, profile_singleton: Optional[Path]) -> None:
+        """Match the files before adopting any rows. Preview runs the same plan on detached stores."""
+        from hermes_cli.auth import _is_same_auth_store
+        single = None
+        if (profile_singleton is not None and self.root_singleton is not None
+                and not _is_same_auth_store(profile_singleton, self.root_singleton)):
+            single = _singleton_as_row(profile_singleton)
+        same_file_grant = single and self.original_singleton and _shares_token_material(single, self.original_singleton)
+        idx = self._singleton_pool_match(single) if single and not same_file_grant else None
+        # A native root row detached from its file will be overwritten on root's
+        # next load. It cannot be the surviving owner of the profile login.
+        displaced = (idx is not None and self.original_singleton is not None and idx != self.root_pkce_idx
+                     and self.r_rows[idx].get("source") == "hermes_pkce")
+        self.heal_pool_rows(idx if displaced else None, single)
+        self.heal_provider_block()
+        if single and same_file_grant:
+            self._adopt_root_singleton(single)
+            self.duplicate = profile_singleton
+        elif single and idx is not None and not displaced:
+            self._adopt_root_row(idx, single)
+            self.duplicate = profile_singleton
+        self.kept_login = single is not None and self.duplicate is None
+        self.sync_root_singleton_with_pkce_row()
+        if self.duplicate and single and self.summary["adopted"]:
+            # A newer pool row can replace the last tokens that identify an old
+            # file. In that case the winner is already durable in the pool.
+            self.unlink_before_rotation = not (
+                (self.root_singleton_row and _shares_token_material(single, self.root_singleton_row))
+                or _find_root_counterpart(single, self.r_rows) is not None)
 
     def sync_root_singleton_with_pkce_row(self) -> None:
         """Keep root's singleton and its ``hermes_pkce``-seeded pool row in step.
@@ -758,9 +806,7 @@ class _HealPass:
             self.summary["adopted"] and self.root_singleton is not None
             and self.root_singleton_row is not None):
             return
-        pkce_idx = next(
-            (i for i, r in enumerate(self.r_rows)
-             if _is_oauth_pool_payload(r) and r.get("source") == "hermes_pkce"), None)
+        pkce_idx = self.root_pkce_idx
         if pkce_idx is None:
             return
         pkce_row = self.r_rows[pkce_idx]
@@ -773,7 +819,34 @@ class _HealPass:
 
     @property
     def dirty(self) -> bool:
-        return bool(self.profile_changed or self.root_changed or self.summary["adopted"])
+        return bool(self.profile_changed or self.root_changed or self.summary["adopted"] or self.duplicate)
+
+    def _save_root(self, root_path: Path) -> None:
+        from hermes_cli.auth import _save_auth_store
+
+        # Commit the seed source first: a stale file could otherwise reseed a spent pair.
+        row = self.root_singleton_row
+        if row is not self.original_singleton and row is not None and self.root_singleton is not None:
+            from agent.anthropic_credentials import _write_hermes_oauth_credentials
+            _write_hermes_oauth_credentials(
+                row.get("access_token") or "", row.get("refresh_token"),
+                row.get("expires_at_ms"), target=self.root_singleton)
+        if self.root_changed:
+            _save_auth_store(self.root_store, target_path=root_path)
+
+    def commit(self, root_path: Path, profile_path: Path) -> None:
+        from hermes_cli.auth import _save_auth_store
+        if not self.unlink_before_rotation:
+            self._save_root(root_path)
+        # On unlink failure leave the copied row ID in place. It can be the only
+        # remaining proof that an older, fully rotated file belongs to root.
+        if self.duplicate is not None:
+            self.duplicate.unlink()
+            self.summary["files"].append(self.duplicate.name)
+        if self.unlink_before_rotation:
+            self._save_root(root_path)
+        if self.profile_changed and profile_path.exists():
+            _save_auth_store(self.profile_store, target_path=profile_path)
 
     def notice(self, profile_name: str) -> str:
         summary = self.summary
@@ -781,6 +854,9 @@ class _HealPass:
             (f"pool rows {summary['stripped_ids']}", summary["stripped_ids"]),
             (f"providers.{self.provider_id} block", summary["providers_block"]),
             (", ".join(summary["files"]), summary["files"])) if present]
+        if self.kept_login:
+            return (f"profile {profile_name}: cleaned up duplicate {self.provider_id} OAuth "
+                    f"pool rows {summary['stripped_ids']}; kept the independent profile login")
         verdict = (
             "profile copy was the live pair; root updated"
             if summary["adopted"] else "root copy already newest; profile copy dropped")
@@ -809,18 +885,15 @@ def anthropic_heal_pending() -> bool:
     singleton = profile.with_name(".anthropic_oauth.json")
     if not (local_store or singleton.exists()):
         return False
-    # Detached stores only: heal_pool_rows edits the dictionaries it receives. Never
-    # run heal_profile_singleton (unlinks a file) or enter the commit/clean-mark path.
     preview = _HealPass(local_store, root_store, "anthropic", root.with_name(".anthropic_oauth.json"))
-    preview.heal_pool_rows()
-    return preview.dirty or preview.forked_singleton(singleton) is not None
+    preview.plan(singleton)
+    return preview.dirty
 
 
 def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, Any]]:
     from hermes_cli.auth import (
         _auth_file_path, _auth_store_lock, _global_auth_file_path, _load_auth_store,
-        _is_same_auth_store, _oauth_heal_clean_marks, _oauth_heal_notices, _same_path,
-        _save_auth_store)
+        _is_same_auth_store, _oauth_heal_clean_marks, _oauth_heal_notices, _same_path)
     root_path = _global_auth_file_path()
     if root_path is None:
         return None  # classic mode: nothing to consolidate into
@@ -880,29 +953,12 @@ def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str,
         with _auth_store_lock(target_path=root_path):
             root_store = _load_auth_store(root_path) if root_path.exists() else {"providers": {}}
             run = _HealPass(profile_store, root_store, provider_id, root_singleton)
-            run.heal_pool_rows()
-            run.heal_provider_block()
-            run.heal_profile_singleton(profile_singleton)
+            run.plan(profile_singleton)
             if not run.dirty:
                 _mark_oauth_heal_clean(provider_id, fingerprint)
                 return None
-            run.sync_root_singleton_with_pkce_row()
-            summary = run.summary
-            if run.root_changed:
-                if isinstance(run.r_pool, dict):
-                    run.r_pool[provider_id] = run.r_rows
-                else:
-                    root_store["credential_pool"] = {provider_id: run.r_rows}
-                _save_auth_store(root_store, target_path=root_path)
-            singleton_row = run.root_singleton_row
-            if summary["adopted"] and root_singleton is not None and singleton_row is not None:
-                from agent.anthropic_credentials import _write_hermes_oauth_credentials
-                _write_hermes_oauth_credentials(
-                    singleton_row.get("access_token") or "", singleton_row.get("refresh_token"),
-                    singleton_row.get("expires_at_ms"), target=root_singleton)
-            if run.profile_changed and profile_path.exists():
-                _save_auth_store(profile_store, target_path=profile_path)
+            run.commit(root_path, profile_path)
     message = run.notice(profile_home.name)
     logger.info(message)
     _oauth_heal_notices.append(message)
-    return summary
+    return run.summary

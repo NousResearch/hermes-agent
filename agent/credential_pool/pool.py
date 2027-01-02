@@ -86,6 +86,7 @@ from hermes_cli.auth import (
     write_credential_pool,
 )
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
+from hermes_cli.auth_oauth_grants import profile_owns_pool
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 
 logger = logging.getLogger("agent.credential_pool")
@@ -164,19 +165,8 @@ def _singleton_target_for_entry(pool: CredentialPool, entry: PooledCredential) -
         return None
 
 
-def _store_owns_pool_provider(auth_store: dict[str, Any], provider: str) -> bool:
-    """True when an already-loaded *auth_store* has its own rows for *provider*."""
-    pool = auth_store.get("credential_pool")
-    entries = pool.get(provider) if isinstance(pool, dict) else None
-    return isinstance(entries, list) and bool(entries)
-
-
 def _profile_owns_pool_provider(provider: str) -> bool:
-    """True when the ACTIVE auth.json has its own rows for *provider*.
-
-    Named profiles with no local rows read the provider through the
-    ``read_credential_pool`` global-root fallback ("borrowing").
-    """
+    """Whether the active profile owns this provider's pool, including unseeded native logins."""
     # Classic mode (profile == root) has no root fallback, so the answer is always "owns";
     # skip the per-call auth.json re-read on this hot load_pool path.
     if auth_mod._global_auth_file_path() is None:
@@ -185,7 +175,8 @@ def _profile_owns_pool_provider(provider: str) -> bool:
         auth_store = _load_auth_store()
     except Exception:
         return True  # unreadable store: assume ownership, keep legacy path
-    return _store_owns_pool_provider(auth_store, provider)
+    pool = auth_store.get("credential_pool")
+    return profile_owns_pool(provider, pool.get(provider) if isinstance(pool, dict) else None)
 
 
 def _borrowed_single_use_pool_root() -> Optional[Path]:

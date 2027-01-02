@@ -52,7 +52,7 @@ from hermes_cli.auth_device_flow import (
 default_httpx_verify = _default_verify
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
-    consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
+    consume_oauth_heal_notices, heal_forked_single_use_oauth_grants, profile_owns_pool,
     strip_cloned_single_use_oauth_grants, uses_single_use_refresh_grants)
 from hermes_cli.auth_nous import (
     NOUS_SESSION_TERMINAL, NOUS_SESSION_UNKNOWN, NOUS_SESSION_VALID, _ALLOWED_NOUS_INFERENCE_HOSTS,
@@ -923,7 +923,7 @@ def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
 @overload
 def read_credential_pool(provider_id: str) -> list[Any]: ...
 def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
-    """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
+    """Return the persisted pool or one provider slice, borrowing only providers the profile does not own."""
     pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
     global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
@@ -932,13 +932,13 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | 
             existing = merged.get(gp_key)
             if not (isinstance(gp_entries, list) and gp_entries):
                 continue
-            if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
+            if not profile_owns_pool(gp_key, existing) and not pool_is_per_profile(gp_key):
                 merged[gp_key] = list(gp_entries)
         return merged
 
     provider_entries = pool.get(provider_id)
-    if isinstance(provider_entries, list) and provider_entries:
-        return list(provider_entries)
+    if not global_pool or profile_owns_pool(provider_id, provider_entries):
+        return list(provider_entries) if isinstance(provider_entries, list) else []
     global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
     return list(global_entries) if isinstance(global_entries, list) else []
 

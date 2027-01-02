@@ -1168,8 +1168,9 @@ def run_hermes_oauth_login_pure() -> Optional[dict[str, Any]]:
 
 def read_hermes_oauth_credentials() -> Optional[dict[str, Any]]:
     """Read Hermes-managed OAuth credentials from ~/.hermes/.anthropic_oauth.json."""
+    from hermes_cli.auth import _nonempty_str
     data = _load_json_if_exists(_get_hermes_oauth_file(), "Hermes OAuth credentials")
-    return data if data is not None and data.get("accessToken") else None
+    return data if isinstance(data, dict) and _nonempty_str(data.get("accessToken")) else None
 
 
 def _write_hermes_oauth_credentials(

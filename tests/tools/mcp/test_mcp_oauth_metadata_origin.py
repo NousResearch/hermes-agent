@@ -210,13 +210,14 @@ def test_refresh_stays_at_the_advertised_server_when_another_origin_serves_metad
     assert str(held.context.oauth_metadata.token_endpoint) == f"{server}/token"
 
     srv.copy_origin = copy_origin
-    with pytest.raises(OAuthFlowError, match="HTTP 500"):  # the resource's own metadata is down for now
+    # The resource's own metadata is down for now, and it refuses the refreshed token too.
+    with pytest.raises(OAuthFlowError, match="HTTP 500"):
         srv.connect(held)
     srv.copy_origin = ""
     held.context.token_expiry_time = time.time() - 1
     srv.connect(held)
-    assert srv.token_posts == [(server, "configured", True)] * 2
-    assert srv.grants == ["authorization_code", "refresh_token"]
+    assert srv.token_posts == [(server, "configured", True)] * 3
+    assert srv.grants == ["authorization_code", "refresh_token", "refresh_token"]
     assert str(HermesTokenStorage(srv.name).load_oauth_metadata().token_endpoint) == f"{server}/token"
 
 

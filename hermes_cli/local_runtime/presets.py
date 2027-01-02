@@ -247,8 +247,15 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes
-    cache = prompt_cache_bytes(live, footprint_bytes(plan.profile, decision.window,
-                                                     overhead_bytes=plan.overhead_bytes), residents)
+
+    # The cache is sized from the budget the window was planned with: a live reading when there
+    # is one, else the capacity budget on a unified-memory host (macOS/Linux never produce a live
+    # reading — launch_budget has no commit room to read there — and llama-server's own 8 GiB
+    # default then sits on top of the model in the same pool).
+    room_budget = live if live is not None else (budget if budget.uma else None)
+    cache = prompt_cache_bytes(room_budget, footprint_bytes(plan.profile, decision.window,
+                                                           overhead_bytes=plan.overhead_bytes),
+                               residents)
     if cache is not None:
         keys["cache-ram"] = str(cache >> 20)  # MiB; 0 turns the cache off
     if profile.lazy_bytes:

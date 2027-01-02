@@ -311,8 +311,9 @@ def refit_idle_presets(sup) -> bool:
     live = _launch_budget(capacity)
     if live is None:
         return False
-    # Windows commit room sizes cache-ram even when usable memory is capped at capacity.
-    # Unlike a context window, the cache can shrink by less than a ladder step.
+    # The commit room (Windows) and the pool remainder (any UMA host) size cache-ram even when
+    # usable memory is capped at capacity. Unlike a context window, the cache can shrink by less
+    # than a ladder step.
     last = sup._refit_budget
     if last is not None:
         usable, room = last

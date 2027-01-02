@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import suppress
 import csv
 import logging
+import math
 import os
 import re
 import shutil
@@ -38,8 +39,15 @@ _MARGIN_FRACTION = 0.09
 # can take another GiB between launch and the next request.
 _LAUNCH_HEADROOM = 1 << 30
 # UMA headroom: on unified-memory machines the model shares physical memory with the OS and every
-# app, so budget from RAM minus this fraction.
+# app, so budget from RAM minus this fraction. This is the default of
+# local_runtime.uma_headroom_fraction (see uma_headroom_fraction()).
 _UMA_HEADROOM_FRACTION = 0.20
+_UMA_HEADROOM_MIN = 0.05
+_UMA_HEADROOM_MAX = 0.90
+# Windows commit charge: a model estimated at N bytes of device memory is charged
+# N / (1 - 0.20) of commit (measured on an RTX Spark). A Windows commit-charge ratio, not the
+# headroom policy — raising the headroom knob must not inflate a Windows commit charge.
+_COMMIT_CHARGE_INFLATION = 0.20
 # llama-server's prompt cache: its own default size, and the smallest worth keeping. The cache holds
 # conversations the server switched away from (a background job, an earlier chat); without it each
 # switch re-reads the whole conversation.
@@ -426,9 +434,41 @@ def _unified_pool_bytes(smi_total: int, ram_total: int) -> int | None:
     return None
 
 
+def uma_headroom_fraction() -> float:
+    """Fraction of a unified-memory pool kept as headroom (local_runtime.uma_headroom_fraction).
+
+    Default 0.20: the window budget is the pool minus a fifth (the behaviour every host had
+    before the knob existed). Raise it on a host that also runs the monitoring stack or other
+    services — on a 24 GiB box, 0.50 leaves a 12 GiB budget, a 144K window for a ~9B model.
+    Out-of-range values are clamped and junk falls back to the default; this is read inside the
+    hardware probe, so it never raises.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly().get("local_runtime") or {}).get("uma_headroom_fraction")
+    except Exception:
+        return _UMA_HEADROOM_FRACTION
+    if raw is None:
+        return _UMA_HEADROOM_FRACTION
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if not math.isfinite(value):
+        logger.warning("local_runtime.uma_headroom_fraction=%r invalid; using %.2f",
+                       raw, _UMA_HEADROOM_FRACTION)
+        return _UMA_HEADROOM_FRACTION
+    if not (_UMA_HEADROOM_MIN <= value <= _UMA_HEADROOM_MAX):
+        clamped = min(max(value, _UMA_HEADROOM_MIN), _UMA_HEADROOM_MAX)
+        logger.warning("local_runtime.uma_headroom_fraction=%s out of range; clamped to %s",
+                       value, clamped)
+        return clamped
+    return value
+
+
 def _uma_budget(base: int, total: int, *, gpu_name: str = "", gpu_pci_id: int | None = None,
                 lazy_reads: bool = True, cpu_engine: bool = False) -> HardwareBudget:
-    usable = max(0, int(base * (1 - _UMA_HEADROOM_FRACTION)))
+    usable = max(0, int(base * (1 - uma_headroom_fraction())))
     return HardwareBudget(usable_vram_bytes=usable, total_device_bytes=total,
                           ram_available_bytes=0, uma=True, gpu_name=gpu_name, platform=sys.platform,
                           gpu_pci_id=gpu_pci_id, lazy_reads=lazy_reads, cpu_engine=cpu_engine)
@@ -451,24 +491,31 @@ def _windows_commit_room(own_bytes: int = 0) -> int | None:
 
 def model_commit_bytes(model_bytes: int) -> int:
     """What Windows charges to commit for a model estimated at ``model_bytes`` of device memory:
-    the estimate runs ~20% under the charge, which is the UMA headroom."""
-    return int(model_bytes / (1 - _UMA_HEADROOM_FRACTION))
+    the estimate runs ~20% under the charge (a Windows commit-charge ratio, not the UMA headroom)."""
+    return int(model_bytes / (1 - _COMMIT_CHARGE_INFLATION))
 
 
 def prompt_cache_bytes(live: HardwareBudget | None, model_bytes: int, residents: int = 1) -> int | None:
     """Size for llama-server's prompt cache beside a model of ``model_bytes`` (the estimate the
     window was planned with), or None when the engine default applies.
 
-    Windows unified memory only: each loaded model's cache comes out of the same commit as the
-    models, so each of the ``residents`` models the router may hold at once (its ``--models-max``)
-    gets an even share of what they leave.
+    Unified memory only (Windows, macOS, Linux): the cache is host RAM, the same pool the model
+    lives in, so it comes out of what the models leave. On Windows that pool is the commit, and a
+    model is charged its commit charge; on macOS/Linux the pool is ``usable_vram_bytes`` and the
+    model is charged its plain estimate (the Windows inflation does not apply). Each of the
+    ``residents`` models the router may hold at once (its ``--models-max``) gets an even share.
+    A discrete card's cache is host RAM outside the device budget: the engine default applies.
     """
-    room = live.commit_room_bytes if live is not None else None
-    if room is None or model_bytes <= 0:
+    if live is None or model_bytes <= 0:
         return None
     residents = max(1, residents)
-    model_commit = model_commit_bytes(model_bytes)
-    cache = min(_PROMPT_CACHE_MAX, max(0, room - residents * model_commit) // residents)
+    if live.commit_room_bytes is not None:
+        room, charge = live.commit_room_bytes, model_commit_bytes(model_bytes)
+    elif live.uma:
+        room, charge = live.usable_vram_bytes, model_bytes
+    else:
+        return None
+    cache = min(_PROMPT_CACHE_MAX, max(0, room - residents * charge) // residents)
     return cache if cache >= _PROMPT_CACHE_MIN else 0
 
 
@@ -478,7 +525,7 @@ def usable_beside_prompt_cache(live: HardwareBudget, residents: int = 1) -> int:
     if live.commit_room_bytes is None:
         return live.usable_vram_bytes
     share = live.commit_room_bytes // max(1, residents) - _PROMPT_CACHE_MIN
-    return min(live.usable_vram_bytes, max(0, int(share * (1 - _UMA_HEADROOM_FRACTION))))
+    return min(live.usable_vram_bytes, max(0, int(share * (1 - uma_headroom_fraction()))))
 
 
 def _model_engine_backend() -> str | None:
@@ -600,7 +647,7 @@ def launch_budget(capacity: HardwareBudget, *, own_bytes: int = 0) -> HardwareBu
         room = _windows_commit_room(model_commit_bytes(own_bytes) if own_bytes > 0 else 0)
         if room is None:
             return None
-        usable = min(capacity.usable_vram_bytes, int(room * (1 - _UMA_HEADROOM_FRACTION)))
+        usable = min(capacity.usable_vram_bytes, int(room * (1 - uma_headroom_fraction())))
         return replace(capacity, usable_vram_bytes=usable, commit_room_bytes=room)
     vram = _nvidia_vram()
     if vram is not None:

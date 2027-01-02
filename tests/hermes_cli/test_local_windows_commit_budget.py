@@ -135,7 +135,11 @@ def test_preset_writes_the_cache_size_from_live_commit(tmp_path, monkeypatch):
     live = HardwareBudget(int(16 * G), int(50 * G), 0, uma=True, commit_room_bytes=int(20 * G))
     entry = presets.preset_for_model(gguf, capacity, set(), live=live)
     assert 0 < int(entry.keys["cache-ram"]) <= 8192
-    assert "cache-ram" not in presets.preset_for_model(gguf, capacity, set()).keys
+    # No live reading: a discrete card leaves the engine default, unified memory sizes the cache
+    # from its capacity budget (macOS and Linux never produce a live reading).
+    assert "cache-ram" not in presets.preset_for_model(
+        gguf, HardwareBudget(int(16 * G), int(50 * G), 0, uma=False), set()).keys
+    assert 0 < int(presets.preset_for_model(gguf, capacity, set()).keys["cache-ram"]) <= 8192
 
 
 def test_a_busy_desktop_narrows_but_never_refuses(tmp_path, monkeypatch):

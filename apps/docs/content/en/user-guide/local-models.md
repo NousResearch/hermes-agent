@@ -181,6 +181,11 @@ local_runtime:
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (probe order: :8080, these ports, then
                         # :9931, llama-server's default in current builds)
+  uma_headroom_fraction: 0.20  # unified memory only: the share of the pool kept
+                               # as headroom for the OS and other apps (0.05-0.90).
+                               # 0.20 = 80 % of RAM for models. Raise it on a host
+                               # that also runs other services: 0.50 on 24 GiB
+                               # budgets 12 GiB instead of 19.2 GiB.
 ```
 
 Running `llama-server` yourself on a fixed port works with the same

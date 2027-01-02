@@ -679,6 +679,8 @@ rejected if its `/p/<profile>/` prefix does not match the route binding.
 
 `INSECURE_NO_AUTH` is only accepted when the gateway is bound to a loopback host (`127.0.0.1`, `localhost`, `::1`). If it is combined with a non-loopback bind such as `0.0.0.0` or a LAN IP, the adapter refuses to start — this prevents accidentally exposing an unauthenticated endpoint on a public interface.
 
+A loopback bind does not keep out your own browser: any web page open there can reach `127.0.0.1`. An `INSECURE_NO_AUTH` route therefore refuses (403) a request whose `Origin` header names another site, and one whose `Sec-Fetch-Site` header marks it as cross-site. `curl`, local scripts and pages you open at `localhost`, `*.localhost`, `127.0.0.1` or `[::1]` still work. A page that sends `Origin: null` (a `no-referrer` policy, a sandboxed frame) is refused. To test from such a page or any other, have a server-side proxy sign the request and send it to a route with a real secret. The secret alone is not enough: signature headers make the browser send a CORS preflight, which this listener does not answer.
+
 ### Rate limiting
 
 Each route is rate-limited to **30 requests per minute** by default (fixed-window). Configure this globally:

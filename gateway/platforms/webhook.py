@@ -177,6 +177,28 @@ def _is_loopback_host(host: Optional[str]) -> bool:
     return bool(host) and host.strip().lower() in _LOOPBACK_HOSTS
 
 
+# The ``Origin`` of a page opened at a loopback name. ``null`` (no-referrer, sandboxed frame) can be any site's.
+_LOOPBACK_ORIGIN_RE = re.compile(
+    r"https?://(?:(?:[a-z0-9_-]+\.)*localhost|127(?:\.[0-9]{1,3}){3}|\[::1\])(?::[0-9]+)?", re.IGNORECASE)
+
+
+def _no_auth_browser_refusal(headers) -> Optional[str]:
+    """Why a request to an ``INSECURE_NO_AUTH`` route must be refused as sent by a web page, or None.
+
+    Such a route trusts anything that reaches its loopback socket, and a web page open in the
+    operator's browser reaches it too: a form or ``no-cors`` fetch needs no preflight (``_parse_body``
+    accepts JSON and form bodies whatever the ``Content-Type``). Browsers put the page's ``Origin`` on
+    every POST, including one from a hostname re-resolved to 127.0.0.1 (DNS rebinding), so ``Host`` is
+    not checked: a tunnel or container forwarding to this port sends its own. A page opened at a
+    loopback name may still post. ``Sec-Fetch-Site`` covers a request whose ``Origin`` was stripped.
+    """
+    if (origin := headers.get("Origin")) is not None:
+        return None if _LOOPBACK_ORIGIN_RE.fullmatch(origin) else "browser-originated request"
+    if (headers.get("Sec-Fetch-Site") or "none").strip().lower() not in {"none", "same-origin"}:
+        return "cross-site request"
+    return None
+
+
 def _hex_hmac(secret: str, data: bytes) -> str:
     return hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
 
@@ -686,6 +708,9 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.error("%s Refusing request.", pin_error)
             return b"", None, _json_error("Webhook route has an invalid signature pin", 403)
         if secret == _INSECURE_NO_AUTH:
+            if refusal := _no_auth_browser_refusal(request.headers):
+                logger.warning("[webhook] Refused %s on INSECURE_NO_AUTH route %s", refusal, route_name)
+                return b"", None, _json_error(f"{refusal} refused (route has no HMAC secret)", 403)
             return raw_body, None, None
         family = self._validate_signature(request, raw_body, secret, route_config.get("signature"))
         if family is None:

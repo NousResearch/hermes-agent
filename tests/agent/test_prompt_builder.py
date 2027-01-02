@@ -499,10 +499,11 @@ class TestBuildContextFilesPrompt:
         # order: root before intermediate before cwd
         assert result.index("Root: use Ruff.") < result.index("Packages: pnpm")
         assert result.index("Packages: pnpm") < result.index("Webapp: React 19")
-        # provenance headers point at each source file relative to cwd
-        assert f"## {os.path.join('..', '..', 'AGENTS.md')}" in result
-        assert f"## {os.path.join('..', 'AGENTS.md')}" in result
+        # Provenance headers use forward slashes on every OS (#121015).
+        assert "## ../../AGENTS.md" in result
+        assert "## ../AGENTS.md" in result
         assert "## AGENTS.md" in result
+        assert "..\\" not in result
 
     def test_agents_md_chain_skips_gaps(self, tmp_path):
         # Intermediate dirs without AGENTS.md contribute nothing.

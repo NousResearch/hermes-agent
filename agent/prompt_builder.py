@@ -1833,7 +1833,8 @@ def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
             if not _exists_or_denied(candidate):
                 continue
             content = _read_context_file(candidate, root)
-            label = name if directory == cwd_resolved else os.path.relpath(candidate, cwd_resolved)
+            # Use a portable display label; the actual read path stays separate.
+            label = name if directory == cwd_resolved else Path(os.path.relpath(candidate, cwd_resolved)).as_posix()
             found.append((label, candidate, content))
             if content:
                 break  # first name match wins per directory

@@ -38,8 +38,6 @@ pytestmark = [pytest.mark.platforms("windows"), pytest.mark.integration]
 KNOWN: dict[str, tuple[str, str]] = {
     "native-backslash": (r"^native-backslash: backend/AGENTS\.md never reached the model after ",
                          "#121150 subdirectory hints never load from native Windows paths (POSIX shlex)"),
-    "chain_labels": (r"^AGENTS\.md chain headings are not the portable spelling: \[.*\\",
-                     "#121015 AGENTS.md chain labels use os.path.relpath separators (..\\AGENTS.md)"),
     "folder_header": (r"^@folder header lines: \['pkg\\+sub/'\]",
                       "#121114 @folder listing header mixes separators on Windows (pkg\\sub/)"),
 }
@@ -85,9 +83,8 @@ def test_agents_chain_labels_are_os_independent(tmp_path: Path) -> None:
     missing = [name for name, c in canaries.items() if c not in prompt]
     assert not missing, f"AGENTS.md chain members missing from the system prompt: {missing}"
     headings = [line[3:] for line in prompt.splitlines() if line.startswith("## ") and "AGENTS.md" in line]
-    with known_gate(KNOWN, "chain_labels", raises=KnownBugSymptom):
-        expect(headings == ["../../AGENTS.md", "../AGENTS.md", "AGENTS.md"],
-               f"AGENTS.md chain headings are not the portable spelling: {headings}")
+    expect(headings == ["../../AGENTS.md", "../AGENTS.md", "AGENTS.md"],
+           f"AGENTS.md chain headings are not the portable spelling: {headings}")
 
 
 def test_folder_reference_header_uses_one_separator(tmp_path: Path) -> None:

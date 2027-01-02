@@ -321,7 +321,7 @@ gateway:
     display_set_off: "🧠 ✓ **{platform}** 上的推理显示：**关闭**"
     reset_global_unsupported: "⚠️ 不支持 `/reasoning reset --global`。请使用 `/reasoning <level> --global` 修改全局默认值。"
     reset_done: "🧠 ✓ 已清除本会话的推理覆盖；回退到全局配置。"
-    unknown_arg: "⚠️ 未知参数：`{arg}`\n\n**有效级别：** none, minimal, low, medium, high, xhigh, max, ultra\n**显示：** show, hide\n**持久化：** 添加 `--global` 以跨会话保存"
+    unknown_arg: "⚠️ 未知参数：`{arg}`\n\n**有效级别：** {levels}\n**显示：** show, hide\n**持久化：** 添加 `--global` 以跨会话保存"
     picker_title: "🧠 **推理设置**\n\n**强度：** `{level}`\n**作用域：** {scope}\n**显示：** {display}\n\n请选择："
     choice_none: "none — 关闭推理"
     choice_reset: "reset — 清除会话覆盖"

@@ -321,7 +321,7 @@ gateway:
     display_set_off: "🧠 ✓ Visualização do raciocínio: **DESATIVADA** para **{platform}**"
     reset_global_unsupported: "⚠️ `/reasoning reset --global` não é suportado. Usa `/reasoning <level> --global` para alterar o predefinido global."
     reset_done: "🧠 ✓ Substituição de raciocínio da sessão removida; a regressar à configuração global."
-    unknown_arg: "⚠️ Argumento desconhecido: `{arg}`\n\n**Níveis válidos:** none, minimal, low, medium, high, xhigh, max, ultra\n**Visualização:** show, hide\n**Persistir:** adiciona `--global` para guardar para além desta sessão"
+    unknown_arg: "⚠️ Argumento desconhecido: `{arg}`\n\n**Níveis válidos:** {levels}\n**Visualização:** show, hide\n**Persistir:** adiciona `--global` para guardar para além desta sessão"
     picker_title: "🧠 **Definições de raciocínio**\n\n**Esforço:** `{level}`\n**Âmbito:** {scope}\n**Visualização:** {display}\n\nEscolha uma opção:"
     choice_none: "none — desativar raciocínio"
     choice_reset: "reset — limpar o override de sessão"

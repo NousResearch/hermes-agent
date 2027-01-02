@@ -321,7 +321,7 @@ gateway:
     display_set_off: "🧠 ✓ Redenering-vertoon: **AF** vir **{platform}**"
     reset_global_unsupported: "⚠️ `/reasoning reset --global` word nie ondersteun nie. Gebruik `/reasoning <level> --global` om die globale verstek te verander."
     reset_done: "🧠 ✓ Sessie-redenering-oorskryf verwyder; val terug op globale konfigurasie."
-    unknown_arg: "⚠️ Onbekende argument: `{arg}`\n\n**Geldige vlakke:** none, minimal, low, medium, high, xhigh, max, ultra\n**Vertoon:** show, hide\n**Permanent:** voeg `--global` by om verby hierdie sessie te stoor"
+    unknown_arg: "⚠️ Onbekende argument: `{arg}`\n\n**Geldige vlakke:** {levels}\n**Vertoon:** show, hide\n**Permanent:** voeg `--global` by om verby hierdie sessie te stoor"
     picker_title: "🧠 **Redenering-instellings**\n\n**Inspanning:** `{level}`\n**Bereik:** {scope}\n**Vertoon:** {display}\n\nKies \\'n opsie:"
     choice_none: "none — deaktiveer redenering"
     choice_reset: "reset — vee sessie-oorskrywing uit"

@@ -1083,14 +1083,16 @@ class GatewayModelCommandsMixin:
             return t("gateway.reasoning.reset_done")
 
         parsed = parse_reasoning_effort(value)
-        if parsed is None:
-            return t("gateway.reasoning.unknown_arg", arg=value)
         from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
-        if is_persistent(value):  # GPT-6.3 Astra only: refuse it on every other route
+        if parsed is None or is_persistent(value):
             if resolved_route is None:
                 provider, model, api_mode, base_url = self._reasoning_route(session_key)
             else:
                 provider, model, base_url, api_mode = resolved_route
+            if parsed is None:
+                from agent.reasoning_effort import offered_effort_levels
+                levels = offered_effort_levels(provider, model, base_url, api_mode)
+                return t("gateway.reasoning.unknown_arg", arg=value, levels=", ".join(levels))
             if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
                 return f"⚠️ {refusal}"
         self._reasoning_config = parsed

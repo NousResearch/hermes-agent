@@ -68,8 +68,11 @@ def test_gateway_apply_reasoning_refuses_persistent_off_astra(monkeypatch):
     pins = []
     runner._set_session_reasoning_override = lambda key, v: pins.append(v)
     runner._evict_cached_agent = lambda key: None
+    assert "persistent" not in runner._apply_reasoning_selection("k", "telegram", "persistant")
     reply = runner._apply_reasoning_selection("k", "telegram", "persistent")
     assert "GPT-6.3 Astra" in reply and pins == []
     route["r"] = ("openai-codex", "gpt-6.3-astra", "auto", None)
+    assert "persistent" in runner._apply_reasoning_selection("k", "telegram", "persistant")
+    assert pins == []
     runner._apply_reasoning_selection("k", "telegram", "persistent")
     assert pins == [{"enabled": True, "effort": "persistent"}]

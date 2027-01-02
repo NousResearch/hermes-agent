@@ -128,7 +128,7 @@ If Hermes says the chat database is damaged, build a new file from the rows that
    hermes doctor                # add -p <name> for another agent
    ```
 
-   Go on when its `state.db` lines say `0 process(es) holding the DB open`. With any other number, or none, wait and run it again; if it stays, something of Hermes is still open.
+   Go on when its `state.db` lines say `0 process(es) holding the DB open`. With any other number, wait and run it again; if it stays, something of Hermes is still open. On Windows doctor shows no such number: go on to step 2, where Windows itself refuses to move a file that is still open.
 
 2. **Move the damaged database and its sidecars out of the way, together.** The file is `~/.hermes/state.db`, or `~/.hermes/profiles/<name>/state.db` for another agent. The startup screen names it under **Details**; the notice in the chat list names only the agent, and `default` is the main one. For another agent, type `cd ~/.hermes/profiles/<name>` instead of `cd ~/.hermes`:
 

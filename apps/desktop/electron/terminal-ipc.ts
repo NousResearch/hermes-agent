@@ -11,6 +11,7 @@ import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { readForegroundCommand } from './foreground-command'
 import { mountFreeEnv } from './relaunch-target'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
@@ -536,6 +537,13 @@ export function registerTerminalIpc({
     }
 
     return sessionInfo.sshScope !== undefined ? null : readProcessCwd(sessionInfo.pty.pid)
+  })
+
+  ipcMain.handle('hermes:terminal:foregroundCommand', async (_event, id) => {
+    const sessionInfo = terminalSessions.get(String(id || ''))
+
+    // Over SSH the local pty only knows the ssh client, not what runs on the host.
+    return !sessionInfo || sessionInfo.sshScope !== undefined ? null : readForegroundCommand(sessionInfo.pty)
   })
 
   ipcMain.handle('hermes:terminal:dispose', (_event, id) => disposeTerminalSession(String(id || '')))

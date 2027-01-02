@@ -120,6 +120,8 @@ export interface TerminalEntry {
   /** Display label. `auto` adopts the resolved shell name until the user renames. */
   title: string
   auto: boolean
+  /** The command running in front of the shell right now. Display only, never persisted. */
+  command?: string
   /** Working directory, snapshotted once at creation. Terminals live outside
    *  session/project state — the only thing they inherit is this initial cwd
    *  (the project root if opened in one, else the backend's default). Switching
@@ -685,6 +687,20 @@ export function renameTerminal(id: string, title: string): void {
   $terminals.set(
     $terminals.get().map(term => (term.id === id ? { ...term, title: trimmed || term.title, auto: false } : term))
   )
+}
+
+/** What the tab is called: the running command until it ends, unless the user named the tab. */
+export const terminalLabel = (term: TerminalEntry): string =>
+  (term.kind === 'user' && term.auto && term.command) || term.title
+
+/** A live terminal reports the command in front of its shell; null puts the shell's name back. */
+export function reportTerminalCommand(id: string, command: null | string): void {
+  const next = command || undefined
+  const list = $terminals.get()
+
+  if (list.some(term => term.id === id && term.command !== next)) {
+    $terminals.set(list.map(term => (term.id === id ? { ...term, command: next } : term)))
+  }
 }
 
 /** A live terminal reports its resolved shell; adopt it as the label only while

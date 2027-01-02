@@ -31,7 +31,8 @@ import {
   closeOtherTerminals,
   closeTerminal,
   selectTerminal,
-  type TerminalEntry
+  type TerminalEntry,
+  terminalLabel
 } from './terminals'
 
 const RAIL_ACTION =
@@ -133,7 +134,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   // Where the shell runs. This device stays unlabeled until a tab runs elsewhere.
   const shown = host === 'removed' || (host && (mixed || host.connection.kind !== 'local')) ? host : null
   const hostLabel = shown === 'removed' ? t.rightSidebar.terminalGatewayRemoved : shown?.connection.label
-  const label = `${index + 1}. ${term.title}${shown ? ` · ${hostLabel}` : ''}`
+  const label = `${index + 1}. ${terminalLabel(term)}${shown ? ` · ${hostLabel}` : ''}`
 
   return (
     <ContextMenu>
@@ -176,7 +177,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               />
               {horizontal && (
                 <span className="min-w-0 truncate">
-                  {term.title}
+                  {terminalLabel(term)}
                   {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
                   {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
                 </span>
@@ -226,7 +227,7 @@ function TerminalTabClose({ horizontal, term }: TerminalTabCloseProps) {
     return null
   }
 
-  const closeLabel = `${t.common.close} ${term.title}`
+  const closeLabel = `${t.common.close} ${terminalLabel(term)}`
 
   return (
     <Tip label={closeLabel} placement="toolbar">

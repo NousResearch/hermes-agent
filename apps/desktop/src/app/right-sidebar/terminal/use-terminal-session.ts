@@ -18,6 +18,7 @@ import { $terminalInjection, $terminalTakeover } from '../store'
 import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
+import { trackTerminalCommand } from './command-tracking'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
@@ -40,7 +41,7 @@ import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
-import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
+import { $terminals, redrawAllTerminals, registerWebglRefresh, reportTerminalCommand } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
 // ⌘/Ctrl+L is a global shortcut, so a text selection in the file preview pane
@@ -373,7 +374,10 @@ export function useTerminalSession({
         const text = stripBootGap(data)
 
         if (text !== null) {
-          term.write(text, snapshots.schedule)
+          term.write(text, () => {
+            snapshots.schedule()
+            commandTracker.output()
+          })
         }
       }
     })
@@ -393,6 +397,10 @@ export function useTerminalSession({
     })
 
     cleanup.push(cwdTracker.dispose)
+
+    const commandTracker = trackTerminalCommand(id, { getSessionId: () => sessionIdRef.current, terminalApi })
+
+    cleanup.push(commandTracker.dispose)
 
     const snapshots = createSnapshotPersister(id, {
       hasSessionActivity: () => hasSessionActivityRef.current,
@@ -656,7 +664,10 @@ export function useTerminalSession({
 
     cleanup.push(bindTerminalActivity(term, host, markActivity))
 
-    const dataDisposable = term.onData(session.input)
+    const dataDisposable = term.onData(data => {
+      session.input(data)
+      commandTracker.input(data)
+    })
 
     cleanup.push(() => dataDisposable.dispose())
 
@@ -834,6 +845,13 @@ export function useTerminalSession({
     const term = termRef.current
 
     return term ? registerTerminalReader(id, makeTerminalReader(term)) : undefined
+  }, [id, status])
+
+  // A shell that ended (killed, disconnected) no longer runs anything.
+  useEffect(() => {
+    if (status !== 'open') {
+      reportTerminalCommand(id, null)
+    }
   }, [id, status])
 
   // On (re)activation, a WebGL terminal doesn't paint while hidden, so it comes

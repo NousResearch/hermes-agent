@@ -476,3 +476,21 @@ def test_retried_runner_reports_a_corrupt_pin_as_ambiguous_and_keeps_both_files(
     assert "pinned live DM intent" in payload["error"]
     assert "Do not resend" in payload["error"] and "safe to resend" not in payload["error"]
     assert intent.exists() and dm_file.exists()
+
+
+@pytest.mark.parametrize("reply", ["안녕하세요, 내일 회의는 3시예요.", "สวัสดีครับ ได้รับแล้ว", "了解しました 👍"])
+def test_live_wait_prints_a_non_latin_reply_as_text_not_escapes(tmp_path, monkeypatch, capsys, reply):
+    """The runner's stdout is the completion the sender reads, cut to a character budget (#152837):
+    ``\\uXXXX`` escapes made each non-Latin character six long, so the sender saw a sixth of it."""
+    from bots import dm_delivery as bot_mode_dm
+
+    monkeypatch.setattr(mailbox, "_POLL_SECONDS", 0.01)
+    key = "e" * 32
+    with mailbox._locked(tmp_path) as root:
+        mailbox._write(root / f"{key}.json", dict(
+            delivery_id=key, profile_home=str(tmp_path.resolve()), session_id="bot", principal_id="owner",
+            message="hello", admission_id="adm-1", status="settled", reply=reply))
+    assert bot_mode_dm._wait_live_dm(str(tmp_path), key) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)["reply"] == reply
+    assert reply in out and "\\u" not in out

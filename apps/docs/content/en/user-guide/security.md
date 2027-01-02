@@ -697,7 +697,7 @@ Safety rules:
 - **No pattern wider than its class.** A command whose glob would cover
   more than the class (`timeout 30 docker restart web` → `timeout 30 *`,
   `docker --debug restart web` → `docker *`) is not proposed, and neither is a
-  dangerous-class key: a key approves whatever is chained after the command.
+  dangerous-class key: a key approves every command its class matches.
 - Proposals already in your `command_allowlist` (same text) are skipped.
 - **Credentials inside mined commands are masked** (`ghp_…`, `bot<id>:<token>`
   URLs, `KEY=value` assignments, bearer tokens) in both the printed `e.g.`

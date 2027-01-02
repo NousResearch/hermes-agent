@@ -362,11 +362,11 @@ class TestRankingAndSafety:
         "docker container stop web",         # docker container * (rm, prune)
         "A=/docker kill web",                # A=/docker kill * is the kill builtin
         "./docker restart web",              # whatever file sits in the cwd
-        "docker restart web && docker rm -f web",  # the class key would approve the chained rm
+        "docker restart web && docker rm -f web",  # a chained command has no glob of its own
     ])
     def test_a_command_without_a_glob_of_its_class_shape_is_not_proposed(self, command):
-        """Neither a wider glob nor the class key: the runtime matches a class key against the first
-        finding only, so it would also approve whatever is chained after the class's command."""
+        """Neither a wider glob nor the class key: a class key approves every command the
+        class matches, however it is spelled."""
         from approval.detection.patterns import detect_dangerous_command
 
         description = detect_dangerous_command(command)[2]

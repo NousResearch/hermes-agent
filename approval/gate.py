@@ -41,6 +41,7 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
+from approval.detection.chained_commands import detect_chained_command_keys
 from approval.detection.git_discard import MIRROR_DESCRIPTION
 from approval.detection.patterns import (
     DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
@@ -1060,19 +1061,22 @@ def _unattended_clause() -> str:
 
 def _command_findings(command: str) -> list[tuple[str, str]]:
     """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
-    match plus every content-level rule (credential upload, invisible Unicode), so an approved
-    pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
-    rules keep the first key only. A command the hardline scan could not read to the end also
-    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
+    match, the first match of each chained command, and every content-level rule (credential upload,
+    invisible Unicode), so an approved pipe-to-shell cannot wave through the credential upload in the
+    same command; overlapping verb rules of one command keep the first key only. A command the
+    hardline scan could not read to the end also carries the scan-incomplete finding, so a remembered
+    grant for its first match cannot run it. A disk wipe asks on every run, so its card names only the disks."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
-        (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
-    findings = first + [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
-    if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
-        findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
-    return findings
+    chained = detect_chained_command_keys(command) if pattern_key not in DISK_WIPE_DESCRIPTIONS else []
+    keys: list[str] = []
+    for key in (pattern_key, *chained):
+        keys += [key] if key != MIRROR_DESCRIPTION else _mirror_push_keys(command, _is_permanently_approved)
+    keys += detect_content_rule_keys(command)
+    if hardline_scan_incomplete(command):
+        keys.append(_SCAN_INCOMPLETE_DESCRIPTION)
+    return [(key, description if key == pattern_key else key) for key in dict.fromkeys(keys)]
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:

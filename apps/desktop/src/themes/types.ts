@@ -12,6 +12,8 @@
  * Add new themes in `presets.ts` — no other code changes needed.
  */
 
+import type { PixelIconName } from '@/lib/pixel-icon-registry'
+
 export interface DesktopThemeColors {
   background: string
   foreground: string
@@ -110,6 +112,8 @@ export interface DesktopTheme {
    *  Persists across updates because it lives in ~/.hermes/skins/,
    *  not inside app.asar. */
   customCSS?: string
+  /** Partial 24×24 SVG path overrides for PixelIcon. Omit strokeWidth for solid artwork. */
+  pixelIcons?: Partial<Record<PixelIconName, { path: string; strokeWidth?: number }>>
   /** On a saved accent retint (`<base>-accent-<hex>`): the theme it was retinted from. */
   accentOf?: string
 }

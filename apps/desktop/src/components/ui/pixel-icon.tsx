@@ -1,11 +1,12 @@
 import './pixel-icon.css'
 
-import { forwardRef } from 'react'
+import { forwardRef, useContext } from 'react'
 import type * as React from 'react'
 
 import { PIXEL_ICONS, type PixelIconName } from '@/lib/pixel-icon-registry'
 import { KEEP_CLASSIC, RTL_MIRRORED, TABLER_PIXEL, type TablerAlias } from '@/lib/pixel-icons'
 import { usePortalPresentation } from '@/store/shell-presentation'
+import { PixelIconContext } from '@/themes/pixel-icon-context'
 
 export interface PixelIconProps extends React.SVGProps<SVGSVGElement> {
   name: PixelIconName
@@ -15,18 +16,38 @@ export interface PixelIconProps extends React.SVGProps<SVGSVGElement> {
  *  browser's default anti-aliasing, as Figma draws these at 12–20px: `crispEdges` snaps the
  *  2-unit strokes to uneven 1/2px widths at every size that is not a multiple of 24. */
 export function PixelIcon({ name, ...props }: PixelIconProps) {
+  const icon = useContext(PixelIconContext)?.[name]
+  const svgProps = {
+    'aria-hidden': 'true',
+    'data-icon-set': 'pixel',
+    'data-pixel-icon': name,
+    'data-rtl-mirror': RTL_MIRRORED.has(name) ? '' : undefined,
+    focusable: 'false',
+    ...props
+  } as const
+
+  if (typeof icon?.path === 'string' && icon.path.trim()) {
+    const width = icon.strokeWidth
+    const outlined = typeof width === 'number' && Number.isFinite(width) && width > 0
+
+    return (
+      <svg
+        fill={outlined ? 'none' : 'currentColor'}
+        height={24}
+        stroke={outlined ? 'currentColor' : 'none'}
+        strokeWidth={outlined ? width : undefined}
+        viewBox="0 0 24 24"
+        width={24}
+        {...svgProps}
+      >
+        <path d={icon.path} />
+      </svg>
+    )
+  }
+
   const Glyph = PIXEL_ICONS[name]
 
-  return (
-    <Glyph
-      aria-hidden="true"
-      data-icon-set="pixel"
-      data-pixel-icon={name}
-      data-rtl-mirror={RTL_MIRRORED.has(name) ? '' : undefined}
-      focusable="false"
-      {...props}
-    />
-  )
+  return <Glyph {...svgProps} />
 }
 
 /** The props a classic icon component (Tabler, lucide) shares with the pixel glyph. */

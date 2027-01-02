@@ -13,6 +13,7 @@ import tempfile
 import threading
 from typing import Optional
 
+from agent.runtime_cwd import REMOTE_TERMINAL_BACKENDS as _REMOTE_BACKENDS
 from hermes_cli._subprocess_compat import windows_hide_flags
 
 logger = logging.getLogger(__name__)
@@ -30,13 +31,6 @@ _PROBE_THREAD: Optional[threading.Thread] = None
 _PROBE_GEN = 0  # bumped on reset so a stale worker can't publish into the fresh generation
 _PROBE_WAIT_TIMEOUT = 10.0  # healthy runtime ~0.5s
 _WAIT_ALREADY_TIMED_OUT = False  # after one full wait, later callers only peek
-
-# Keep in sync with agent/prompt_builder.py:_REMOTE_TERMINAL_BACKENDS.
-# Duplicated rather than imported to avoid a circular import.
-_REMOTE_BACKENDS = frozenset({
-    "docker", "modal", "daytona", "ssh", "managed_modal",
-    "vercel_sandbox",
-})
 
 
 def _plugin_backend_is_remote(backend: str) -> bool:

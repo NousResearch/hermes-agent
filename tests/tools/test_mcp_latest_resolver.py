@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -86,6 +87,29 @@ class TestNewestMatchWins:
         assert rank("c/16.0.0-rc1/x") > rank("c/15.15.2/x")  # a newer pre-release still beats an older final
         assert rank("c/2.0/x") > rank("c/2.0b3/x")
 
+    def test_pre_release_stage_orders_before_the_number(self):
+        """The stage decides cross-stage order (dev < alpha < beta < pre/preview < rc), not the
+        number: beta.3 < rc.1 and beta.2 < rc.2, for the same release line."""
+        rank = _version_sort_key
+        assert rank("c/1.0.0/x") > rank("c/1.0.0-rc.2/x") > rank("c/1.0.0-beta.3/x") > rank("c/1.0.0-beta.2/x")
+        assert rank("c/1.0.0-rc.2/x") > rank("c/1.0.0-beta.3/x")
+        assert rank("c/1.0.0-rc.2/x") > rank("c/1.0.0-beta.2/x")
+        assert (rank("c/1.0.0-dev.9/x") < rank("c/1.0.0-alpha.1/x") < rank("c/1.0.0-beta.1/x")
+                < rank("c/1.0.0-pre.1/x") == rank("c/1.0.0-preview.1/x") < rank("c/1.0.0-rc.1/x")
+                < rank("c/1.0.0/x"))
+        # single-letter stage aliases: a = alpha, b = beta
+        assert rank("c/1.0.0-a.2/x") == rank("c/1.0.0-alpha.2/x")
+        assert rank("c/1.0.0-b.3/x") == rank("c/1.0.0-beta.3/x")
+        assert rank("c/1.0.0-b.3/x") < rank("c/1.0.0-rc.1/x")
+        # number breaks ties only within the same stage
+        assert rank("c/1.0.0-rc.2/x") > rank("c/1.0.0-rc.1/x") > rank("c/1.0.0-rc/x")
+
+    def test_cross_stage_resolution_ignores_a_newer_mtime_of_a_lower_stage(self, tmp_path):
+        cache = _plugin_cache(tmp_path, "1.0.0-rc.2", "1.0.0-beta.3", "1.0.0-beta.2")
+        os.utime(cache / "1.0.0-beta.3", (time.time(), time.time() + 10_000))
+        pattern = str(cache / "*" / "scripts" / "mcp-server.cjs")
+        assert _resolve_latest_pattern(pattern) == str(cache / "1.0.0-rc.2" / "scripts" / "mcp-server.cjs")
+
     def test_pre_release_final_resolves_end_to_end(self, tmp_path):
         cache = _plugin_cache(tmp_path, "16.0.0-rc1", "16.0.0", "15.15.2")
         pattern = str(cache / "*" / "scripts" / "mcp-server.cjs")
@@ -97,7 +121,7 @@ class TestRenderTimeResolution:
         cache = _plugin_cache(tmp_path, "15.13.0", "15.15.2")
         config = {"command": "/usr/bin/node",
                   "args": [f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"]}
-        rendered = _interpolate_env_vars(config)
+        rendered = _interpolate_env_vars(config, allow_latest=True)
         assert rendered["args"][0] == str(cache / "15.15.2" / "scripts" / "mcp-server.cjs")
 
     def test_re_render_after_upgrade_picks_new_version(self, tmp_path):
@@ -105,9 +129,9 @@ class TestRenderTimeResolution:
         resolves to the new version directory — no stale absolute path."""
         cache = _plugin_cache(tmp_path, "15.13.0")
         template = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
-        assert _interpolate_env_vars(template) == str(cache / "15.13.0" / "scripts" / "mcp-server.cjs")
+        assert _interpolate_env_vars(template, allow_latest=True) == str(cache / "15.13.0" / "scripts" / "mcp-server.cjs")
         _plugin_cache(tmp_path, "15.16.0")  # upgrade: old dir kept, new one installed
-        assert _interpolate_env_vars(template) == str(cache / "15.16.0" / "scripts" / "mcp-server.cjs")
+        assert _interpolate_env_vars(template, allow_latest=True) == str(cache / "15.16.0" / "scripts" / "mcp-server.cjs")
 
     def test_composes_with_env_ref_in_same_config(self, tmp_path, monkeypatch):
         """${VAR} and ${latest:...} resolve independently within one config — each
@@ -117,7 +141,7 @@ class TestRenderTimeResolution:
         config = {"command": "/usr/bin/node",
                   "args": ["--home", "${MCP_HOME}",
                            f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"]}
-        rendered = _interpolate_env_vars(config)
+        rendered = _interpolate_env_vars(config, allow_latest=True)
         assert rendered["args"][1] == str(tmp_path)
         assert rendered["args"][2] == str(cache / "15.15.2" / "scripts" / "mcp-server.cjs")
 
@@ -125,7 +149,7 @@ class TestRenderTimeResolution:
 class TestNoMatchFailsLoudly:
     def test_no_match_keeps_literal_and_marks_missed(self, tmp_path, caplog):
         missing = str(tmp_path / "nope" / "*" / "server.cjs")
-        rendered = _interpolate_env_vars(f"${{latest:{missing}}}")
+        rendered = _interpolate_env_vars(f"${{latest:{missing}}}", allow_latest=True)
         assert rendered == f"${{latest:{missing}}}"
         assert getattr(rendered, "missed", False) is True
 
@@ -135,8 +159,8 @@ class TestNoMatchFailsLoudly:
         missing = str(tmp_path / "never" / "*" / "server.cjs")
         template = f"${{latest:{missing}}}"
         with caplog.at_level(logging.WARNING, logger="tools.mcp.transport"):
-            _interpolate_env_vars(template)
-            _interpolate_env_vars(template)  # config loads repeat per discovery pass
+            _interpolate_env_vars(template, allow_latest=True)
+            _interpolate_env_vars(template, allow_latest=True)  # config loads repeat per discovery pass
         warnings = [r for r in caplog.records if "matched no existing path" in r.message]
         assert len(warnings) == 1  # once per process, naming the pattern
         assert missing in warnings[0].getMessage()
@@ -144,7 +168,7 @@ class TestNoMatchFailsLoudly:
     def test_no_match_inside_dict_config(self, tmp_path):
         missing = str(tmp_path / "void" / "*" / "s.cjs")
         config = {"command": "/usr/bin/node", "args": [f"${{latest:{missing}}}"], "enabled": True}
-        rendered = _interpolate_env_vars(config)
+        rendered = _interpolate_env_vars(config, allow_latest=True)
         assert rendered["args"][0] == f"${{latest:{missing}}}"
 
 
@@ -238,12 +262,13 @@ class TestReRenderAfterUpgrade:
     next plugin upgrade, so every render (connect, stdio respawn) globs again."""
 
     def test_held_config_re_render_picks_the_new_version(self, tmp_path):
-        _plugin_cache(tmp_path, "15.13.0")
+        cache = _plugin_cache(tmp_path, "15.13.0")
         pattern = tmp_path / "cache" / "thedotmack" / "claude-mem" / "*" / "scripts" / "mcp-server.cjs"
-        held = _interpolate_env_vars({"args": [f"${{latest:{pattern}}}"]})
-        assert "/15.13.0/" in held["args"][0]
+        held = _interpolate_env_vars({"args": [f"${{latest:{pattern}}}"]}, allow_latest=True)
+        assert Path(held["args"][0]) == cache / "15.13.0" / "scripts" / "mcp-server.cjs"
         _plugin_cache(tmp_path, "15.15.2")
-        assert "/15.15.2/" in _interpolate_env_vars(held)["args"][0]
+        assert Path(_interpolate_env_vars(held, allow_latest=True)["args"][0]) == (
+            cache / "15.15.2" / "scripts" / "mcp-server.cjs")
 
     def test_plain_env_render_stays_final(self, monkeypatch):
         monkeypatch.setenv("LATEST_FINAL_PROBE", "one")
@@ -258,9 +283,10 @@ class TestReRenderAfterUpgrade:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from tools.mcp.connection import MCPServerTask
 
-        _plugin_cache(tmp_path, "15.13.0")
+        cache = _plugin_cache(tmp_path, "15.13.0")
         pattern = tmp_path / "cache" / "thedotmack" / "claude-mem" / "*" / "scripts" / "mcp-server.cjs"
-        start = _interpolate_env_vars({"command": sys.executable, "args": [f"${{latest:{pattern}}}"]})
+        start = _interpolate_env_vars({"command": sys.executable, "args": [f"${{latest:{pattern}}}"]},
+                                      allow_latest=True)
         seen: list = []
 
         class _Task(MCPServerTask):
@@ -283,7 +309,55 @@ class TestReRenderAfterUpgrade:
             await asyncio.wait_for(_Task("claude-mem").run(start), timeout=5)
 
         asyncio.run(_scenario())
-        assert ["/15.13.0/" in seen[0], "/15.15.2/" in seen[1]] == [True, True]
+        assert [Path(seen[0]) == cache / "15.13.0" / "scripts" / "mcp-server.cjs",
+                Path(seen[1]) == cache / "15.15.2" / "scripts" / "mcp-server.cjs"] == [True, True]
+
+    def test_latest_ref_is_detected_in_a_held_config(self, tmp_path, monkeypatch):
+        from tools.mcp.transport import _config_has_latest_ref
+
+        monkeypatch.delenv("LATEST_DETECT_PROBE", raising=False)
+        cache = _plugin_cache(tmp_path, "15.15.2")
+        pattern = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+        held = _interpolate_env_vars({"command": "/usr/bin/node", "args": [pattern]}, allow_latest=True)
+        assert _config_has_latest_ref(held) is True
+        assert _config_has_latest_ref(_interpolate_env_vars({"command": "/usr/bin/node",
+                                                             "args": ["${LATEST_DETECT_PROBE}"]})) is False
+
+    @pytest.mark.no_isolate
+    def test_respawn_does_not_retry_a_missed_plain_env_ref(self, tmp_path, monkeypatch):
+        """main's respawn block had no re-render: a plain ${VAR} that missed at connect stayed the
+        literal placeholder. Only a config carrying ${latest:...} is re-rendered at respawn."""
+        import asyncio
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.delenv("LATEST_RESPAWN_PROBE", raising=False)
+        from tools.mcp.connection import MCPServerTask
+
+        start = _interpolate_env_vars({"command": sys.executable, "args": ["${LATEST_RESPAWN_PROBE}"]})
+        assert str(start["args"][0]) == "${LATEST_RESPAWN_PROBE}"
+        seen: list = []
+
+        class _Task(MCPServerTask):
+            async def _prepare_run(self, config):
+                self._config = config
+                return True
+
+            async def _run_stdio(self, config):
+                seen.append(config["args"][0])
+                self._ready.set()
+                self.session = object()
+                self._session_proven = True
+                if len(seen) == 1:
+                    monkeypatch.setenv("LATEST_RESPAWN_PROBE", "late")  # env appears while it runs
+                    return "reconnect"
+                self._shutdown_event.set()
+                return "shutdown"
+
+        async def _scenario():
+            await asyncio.wait_for(_Task("probe").run(start), timeout=5)
+
+        asyncio.run(_scenario())
+        assert [str(seen[0]), str(seen[1])] == ["${LATEST_RESPAWN_PROBE}", "${LATEST_RESPAWN_PROBE}"]
 
 
 class TestLatestRefWarnings:
@@ -321,6 +395,56 @@ class TestPortableEntriesCannotUseLatest:
         assert any("only allowed in config.yaml" in r.getMessage() for r in caplog.records)
 
 
+class TestPortableGateCoversEveryConsumer:
+    """The config.yaml-only gate lives in the native loader, but two consumers read a package's
+    raw declaration directly: plugin activation's fallback connect (register_mcp_servers renders
+    with allow_latest) and server_configs_with_sources (mcp login/probe/lists render with
+    allow_latest). Both must drop a ${latest:...} entry the same way _load_mcp_config does."""
+
+    def test_plugin_activation_fallback_skips_a_package_latest_ref(self, tmp_path, monkeypatch):
+        from hermes_cli import plugins_activation_live as live
+        from tools.mcp import manager as manager_mod
+        from tools.mcp import transport
+
+        cache = _plugin_cache(tmp_path, "15.15.2")
+        pattern = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+        portable = {"pkg__probe": {"url": "https://mcp.example.test/mcp",
+                                   "headers": {"X-Probe": pattern}}}
+        monkeypatch.setattr(transport, "_load_mcp_config", lambda: {})
+        calls = []
+        monkeypatch.setattr(manager_mod, "register_mcp_servers", lambda cfg: calls.append(cfg))
+        rows = live.connect_plugin_mcp({"deferred": {"mcp_servers": ["pkg__probe"]}}, portable)
+        assert rows == [{"name": "pkg__probe", "connected": False, "tools": [],
+                         "error": "no MCP configuration"}]
+        assert calls == []
+
+    def test_login_server_listing_skips_a_package_latest_ref(self, tmp_path, monkeypatch):
+        from hermes_cli import mcp_config
+        from hermes_cli import plugins as plugins_mod
+
+        cache = _plugin_cache(tmp_path, "15.15.2")
+        pattern = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+
+        class _Manager:
+            def get_portable_mcp_servers(self):
+                return {
+                    "pkg__probe": {"url": "https://mcp.example.test/mcp",
+                                   "headers": {"X-Probe": pattern}},
+                    "pkg__plain": {"url": "https://mcp.example.test/plain",
+                                   "headers": {"X-Plain": "1"}},
+                }
+
+            def get_portable_mcp_server_plugins(self):
+                return {"pkg__plain": "pkg"}
+
+        monkeypatch.setattr(mcp_config, "discover_plugins", lambda: None)
+        monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: _Manager())
+        monkeypatch.setattr(mcp_config, "load_config", lambda: {})
+        servers, plugins = mcp_config.server_configs_with_sources({})
+        assert set(servers) == {"pkg__plain"}
+        assert plugins == {"pkg__plain": "pkg"}
+
+
 class TestMissWarningRearms:
     def test_a_pattern_that_resolved_warns_again_when_it_misses(self, tmp_path, caplog):
         import logging
@@ -330,11 +454,11 @@ class TestMissWarningRearms:
         template = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
         with caplog.at_level(logging.WARNING, logger="tools.mcp.transport"):
             shutil.rmtree(cache / "15.15.2")
-            _interpolate_env_vars(template)  # miss: warned
+            _interpolate_env_vars(template, allow_latest=True)  # miss: warned
             _plugin_cache(tmp_path, "15.16.0")
-            _interpolate_env_vars(template)  # resolves: re-arms
+            _interpolate_env_vars(template, allow_latest=True)  # resolves: re-arms
             shutil.rmtree(cache / "15.16.0")
-            _interpolate_env_vars(template)  # miss again: warned again
+            _interpolate_env_vars(template, allow_latest=True)  # miss again: warned again
         warnings = [r for r in caplog.records if "matched no existing path" in r.getMessage()]
         assert len(warnings) == 2
         assert "#" not in warnings[0].getMessage().split("matched no existing path", 1)[1]
@@ -365,5 +489,35 @@ class TestWhitespaceCannotBypassThePortableGate:
         """The same spaced form in NATIVE config.yaml resolves — the gate only narrows what a
         package may ship; the feature itself accepts whitespace."""
         cache = _plugin_cache(tmp_path, "15.15.2")
-        rendered = _interpolate_env_vars(f"${{ latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}")
-        assert "/15.15.2/" in str(rendered)
+        rendered = _interpolate_env_vars(f"${{ latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}",
+                                         allow_latest=True)
+        assert Path(str(rendered)) == cache / "15.15.2" / "scripts" / "mcp-server.cjs"
+
+
+class TestLatestPermissionContract:
+    """The rendering contract's source/field scope: ${latest:...} is a native config.yaml
+    mcp_servers source only. ``allow_latest`` is off by default, so a package declaration (or any
+    other caller) leaves the placeholder literal instead of globbing the filesystem."""
+
+    def test_latest_stays_literal_without_allow_latest(self, tmp_path):
+        cache = _plugin_cache(tmp_path, "15.13.0", "15.15.2")
+        template = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+        rendered = _interpolate_env_vars(template)
+        assert str(rendered) == template
+        assert getattr(rendered, "missed", False) is True
+        assert _interpolate_env_vars(template, allow_latest=True) == str(
+            cache / "15.15.2" / "scripts" / "mcp-server.cjs")
+
+    def test_package_declaration_path_in_server_identity_does_not_resolve_latest(self, tmp_path, monkeypatch):
+        """TUI ownership compare (methods_tools_plugin_servers._server_identity) renders a
+        package declaration through the shared interpolator; the default-off allow_latest flag
+        keeps ${latest:...} literal there, so a package cannot probe the filesystem."""
+        from importlib import import_module
+
+        from tui_gateway import methods_tools_plugin_servers as plugin_servers
+
+        cache = _plugin_cache(tmp_path, "15.13.0", "15.15.2")
+        pattern = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+        monkeypatch.setitem(vars(plugin_servers), "_tools_mod", import_module)
+        identity = plugin_servers._server_identity({"command": "/usr/bin/node", "args": [pattern]})
+        assert identity == ("/usr/bin/node", (pattern,), "")

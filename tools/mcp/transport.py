@@ -949,18 +949,24 @@ _latest_misses_warned: set[str] = set()
 
 
 # A pre-release tag straight after a version number (``16.0.0-rc1``, ``2.0b3``, ``1.0.0-beta.2``): it ranks
-# BELOW the final release of the same number, unlike ``sort -V`` which would rank it above.
-_PRERELEASE_RE = re.compile(r"(?i)(?<=\d)[-_.~]?(?:alpha|beta|preview|pre|rc|dev|a|b)\.?(\d*)(?=$|[._-])")
+# BELOW the final release of the same number, unlike ``sort -V`` which would rank it above. Between
+# pre-releases of one release the stage decides first (``dev < alpha < beta < pre/preview < rc``; the
+# single letters ``a``/``b`` abbreviate alpha/beta), then the pre-release number.
+_PRERELEASE_STAGES = {"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2, "pre": 3, "preview": 3, "rc": 4}
+_PRERELEASE_RE = re.compile(r"(?i)(?<=\d)[-_.~]?(dev|alpha|beta|preview|pre|rc|a|b)\.?(\d*)(?=$|[._-])")
 
 
 def _version_sort_key(path: str) -> tuple:
     """Version key, compared one path component at a time so a digit in a later component (``server-v9.cjs``)
     never shifts an earlier one's comparison. Per component: its digit runs as numbers (``15.13.0 < 15.15.2 <
-    15.100.0``, ``v2 < v10``), then final above pre-release (``16.0.0-rc1 < 16.0.0``), then the pre-release
-    number. Components without digits tie; paths that tie throughout are decided by mtime (#153351)."""
+    15.100.0``, ``v2 < v10``), then final above pre-release (``16.0.0-rc1 < 16.0.0``); between pre-releases of
+    one release the stage orders them ``dev < alpha < beta < pre/preview < rc`` (``a``/``b`` abbreviate
+    alpha/beta), then the pre-release number (``1.0.0-beta.3 < 1.0.0-rc.1 < 1.0.0-rc.2``). Components without
+    digits tie; paths that tie throughout are decided by mtime (#153351)."""
     key = []
     for part in re.split(r"[\\/]", path):
-        pre = tuple(int(n or 0) for n in _PRERELEASE_RE.findall(part))
+        pre = tuple((_PRERELEASE_STAGES[stage.lower()], int(number or 0))
+                    for stage, number in _PRERELEASE_RE.findall(part))
         release = tuple(int(n) for n in re.findall(r"\d+", _PRERELEASE_RE.sub("", part)))
         key.append((release, not pre, pre))
     return tuple(key)
@@ -998,6 +1004,23 @@ def _resolve_latest_pattern(pattern: str) -> Optional[str]:
 # (review finding: the literal ``${latest:`` check let a spaced ``${ latest:`` through the
 # gate AND still resolve — the filesystem probe the restriction exists to prevent).
 _PORTABLE_LATEST_REF_RE = re.compile(r"\$\{\s*latest:")
+
+
+def _config_has_latest_ref(value) -> bool:
+    """True when *value* (a config tree, or one value) carries a ``${latest:...}`` ref, resolved
+    (``volatile``) or not — the only reference whose value can change after the first render, so the
+    only one a respawn re-renders (#153351). Plain ``${VAR}`` renders keep main's behaviour there."""
+    if isinstance(value, str):
+        if getattr(value, "volatile", False):
+            return True
+        template = getattr(value, "template", value)
+        return any(m.group(1).strip().startswith(_LATEST_REF_PREFIX)
+                   for m in _ENV_VAR_PATTERN.finditer(env_ref_scan_text(template)))
+    if isinstance(value, dict):
+        return any(_config_has_latest_ref(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_config_has_latest_ref(v) for v in value)
+    return False
 
 
 def _workspace_folder() -> str:
@@ -1400,14 +1423,21 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
     return node, [str(manifest.parent / bin_field), *rest[1:]]
 
 
-def _interpolate_env_vars(value):
-    """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars, plus
-    ``${latest:<glob>}`` — the newest existing path matching the glob, resolved at render time
-    (per connection, since connect re-renders) so version-keyed install dirs never go stale
-    (#153351). Env refs resolve from the active profile's secret scope when multiplexing (the
-    routed profile's value, not another profile's in ``os.environ``). Unset (or empty) vars keep
-    the literal placeholder; a templated string comes back as a ``_RenderedStr`` recording how it
-    resolved."""
+def _interpolate_env_vars(value, *, allow_latest: bool = False):
+    """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars; with
+    ``allow_latest`` also the native-config ``${latest:<glob>}`` source — the newest existing path
+    matching the glob, resolved at render time (per connection, since connect re-renders) so
+    version-keyed install dirs never go stale (#153351). Env refs resolve from the active profile's
+    secret scope when multiplexing (the routed profile's value, not another profile's in
+    ``os.environ``). Unset (or empty) vars keep the literal placeholder; a templated string comes back
+    as a ``_RenderedStr`` recording how it resolved.
+
+    ``allow_latest`` states the permitted source and field scope in the rendering contract: only a
+    native ``config.yaml`` ``mcp_servers`` entry may use ``${latest:...}``, in any string field of
+    that entry (the same recursion as env refs: command, args, env values, url, headers). It is off
+    by default, so portable plugin package declarations and every other caller leave the placeholder
+    literal instead of probing the filesystem; native rendering (``_load_mcp_config``, its
+    connect-time re-renders, and the CLI config probe) passes ``allow_latest=True`` explicitly."""
     from agent.secret_scope import get_secret as _get_secret
     if isinstance(value, str):
         if isinstance(value, _RenderedStr) and not value.missed and not value.volatile:
@@ -1421,6 +1451,11 @@ def _interpolate_env_vars(value):
             resolver = _CONTEXT_VAR_RESOLVERS.get(ref)
             if resolver is not None:
                 return resolver()
+            if ref.startswith(_LATEST_REF_PREFIX) and not allow_latest:
+                # Outside native config.yaml rendering (portable package declarations, the TUI
+                # ownership compare) the source is not permitted: keep the literal, never glob.
+                missed.append(m.group(0))
+                return m.group(0)
             if ref.startswith(_LATEST_REF_PREFIX):
                 pattern = ref[len(_LATEST_REF_PREFIX):]
                 resolved = _resolve_latest_pattern(pattern)
@@ -1454,9 +1489,9 @@ def _interpolate_env_vars(value):
         return _RenderedStr(text, template, missed=bool(missed), unset_ref=missed == [template],
                             volatile=bool(volatile))
     if isinstance(value, dict):
-        return {k: _interpolate_env_vars(v) for k, v in value.items()}
+        return {k: _interpolate_env_vars(v, allow_latest=allow_latest) for k, v in value.items()}
     if isinstance(value, list):
-        return [_interpolate_env_vars(v) for v in value]
+        return [_interpolate_env_vars(v, allow_latest=allow_latest) for v in value]
     return value
 
 
@@ -1555,20 +1590,28 @@ def _filter_suspicious_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
     return safe_servers
 
 
+def _drop_portable_latest_servers(portable: dict[str, dict]) -> dict[str, dict]:
+    """Drop portable entries that declare ``${latest:...}``: that source is native ``config.yaml``
+    only (#153351), and a package must not learn — or send a remote server, via url/headers — which
+    paths exist. Every consumer of raw package configs runs this before an ``allow_latest`` render."""
+    kept = {}
+    for name, cfg in portable.items():
+        if _PORTABLE_LATEST_REF_RE.search(json.dumps(cfg, default=str)):
+            logger.warning("Portable MCP server '%s' skipped: ${latest:...} is only allowed in config.yaml", name)
+            continue
+        kept[name] = cfg
+    return kept
+
+
 def _render_portable_mcp_servers(portable: dict[str, dict]) -> dict[str, dict]:
     """Portable entries rendered like native ones (a raw ``${VAR}`` reads as a changed definition on every
     transport rebuild and swaps the running header for the literal placeholder), so they are validated as
     spawned. An unscoped multiplex load keeps the raw templates; connect re-renders and re-validates."""
     from agent.secret_scope import UnscopedSecretError
     rendered = {}
-    for name, cfg in portable.items():
-        if _PORTABLE_LATEST_REF_RE.search(json.dumps(cfg, default=str)):
-            # ${latest:...} globs the user's filesystem; a package must not learn (or send a remote
-            # server, via url/headers) which paths exist. Native config.yaml entries only (#153351).
-            logger.warning("Portable MCP server '%s' skipped: ${latest:...} is only allowed in config.yaml", name)
-            continue
+    for name, cfg in _drop_portable_latest_servers(portable).items():
         try:
-            rendered[name] = _interpolate_env_vars(dict(cfg))
+            rendered[name] = _interpolate_env_vars(dict(cfg), allow_latest=False)
         except UnscopedSecretError:
             logger.debug("Portable MCP server '%s' left unrendered: no secret scope bound", name)
             rendered[name] = dict(cfg)
@@ -1658,7 +1701,8 @@ def _load_mcp_config() -> dict[str, dict]:
             pass
         safe_servers: dict[str, dict] = {}
         servers = servers if isinstance(servers, dict) else {}
-        kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in servers.items()})
+        kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg, allow_latest=True)
+                                               for name, cfg in servers.items()})
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
                 _warn_hidden_whitespace(name, interpolated)

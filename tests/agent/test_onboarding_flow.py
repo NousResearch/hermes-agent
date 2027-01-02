@@ -1,4 +1,4 @@
-"""``agent/onboarding_flow.py``: the beats, the run record and every event, across machine fixtures.
+"""``session_rules/onboarding_flow.py``: the beats, the run record and every event, across machine fixtures.
 
 Sequences named after lab runs replay what those runs did; the lab bugs they showed are the
 assertions (``.scratch/onboarding-plan/NOTES-onboarding-flow.md``).
@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from agent import onboarding_flow as flow
-from agent.onboarding_flow import (
+from session_rules import onboarding_flow as flow
+from session_rules.onboarding_flow import (
     DONE, PENDING, SHOWN, SKIPPED, Answered, Applied, Done, Facts, End, Recorded, Shown, Skipped,
     TimedOut, Wrote, apply, new_record, next_beat,
 )
-from agent.onboarding_first_tasks import eligible_tasks
+from session_rules.onboarding_first_tasks import eligible_tasks
 from agent.onboarding_text import _LOOK_AROUND, opening_prompt, reminder, turn_note
 
 NOTES = [{"id": "notes", "label": "Notes to wiki"}]
@@ -233,6 +233,19 @@ def test_skip_setup_while_a_card_waits_ends_the_run_and_refuses_later_beats():
     assert skipped.record["beats"]["name"] == DONE
     assert all(skipped.record["beats"][beat] == SKIPPED for beat in flow.BEAT_IDS if beat != "name")
     assert "error" in refused.result and refused.record == skipped.record
+
+
+def test_a_sessionless_end_marks_the_record_in_the_same_step_whether_or_not_the_run_had_ended():
+    """Sessionless setup retires a run with one event, so a store that applies events in one write
+    never shows a waiting card an ended-but-unmarked record (it would answer a plain skip)."""
+    facts = MACHINES["mac"]
+    live, skipped = run(facts, Shown("name"), End("skipped"))
+    for before, was in ((live.record, "replaced"), (skipped.record, "skipped")):
+        retired = apply(before, End("replaced", sessionless=True), facts, now=9.0)
+        assert retired.record["sessionless"] is True
+        assert retired.record["ended_by"] == was and retired.record["phase"] == flow.PHASE_SKIPPED
+        assert retired.result == {"skipped_all": True}
+    assert "sessionless" not in apply(live.record, End("replaced"), facts, now=9.0).record
 
 
 def test_walks_away_closes_the_card_and_the_turn_note_brings_it_back():

@@ -25,8 +25,7 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     yield home
     goals._DB_CACHE.clear()
@@ -131,6 +130,7 @@ def test_tui_tick_fires_when_idle_and_due(server, session):
 
     def fake_submit(rid, sid_, session_, text, **kwargs):
         fired["text"] = text
+        return True  # admitted: the turn's post-turn hook settles the tick
 
     with patch.object(server, "_run_prompt_submit", fake_submit), \
          patch.object(server, "_emit"):

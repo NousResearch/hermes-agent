@@ -23,6 +23,7 @@ import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 class Model(BaseHTTPRequestHandler):
@@ -150,7 +151,7 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
         "    finally:\n"
         "        _busy.on = False\n"
         "sys.addaudithook(witness)\n", encoding='utf-8')
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), TERM='xterm',
                PYTHONPATH=os.pathsep.join([str(site), str(root)]), OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 
@@ -159,7 +160,10 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
             return db.execute(sql, args).fetchall()
 
     def records():
-        return [json.loads(line) for line in audit.read_text(encoding='utf-8').splitlines()]
+        # The owner and its children keep appending while we read, and on ext4/tmpfs a read can
+        # land mid-append. A record's newline is the last byte written, so only newline-terminated
+        # lines are finished records; an unterminated tail is an append still in flight.
+        return [json.loads(line) for line in audit.read_text(encoding='utf-8').split('\n')[:-1]]
 
     def worker_pids(owner_pid):
         return sorted({r['pid'] for r in records() if r['kind'] == 'start' and r['ppid'] == owner_pid
@@ -215,8 +219,10 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
             worker = workers[0]
             worker_records = [r for r in records() if r['kind'] == 'open' and r['pid'] == worker]
             assert worker_records, 'audit hook not live in the worker'
+            bundled_providers = str(root / 'plugins' / 'model-providers') + os.sep
             leaked = [(r['path'], r.get('stack')) for r in worker_records
-                      if '/plugins/' in r['path'] or r['path'].endswith(('config.yaml', '.env', 'SOUL.md', 'AGENTS.md', 'SKILL.md'))]
+                      if ('/plugins/' in r['path'] and not r['path'].startswith(bundled_providers))
+                      or r['path'].endswith(('config.yaml', '.env', 'SOUL.md', 'AGENTS.md', 'SKILL.md'))]
             assert leaked == [], json.dumps(leaked, indent=1)
             assert not [name for name in os.listdir(events) if name.endswith(f'-{worker}')], sorted(os.listdir(events))
             def inferences(tag):

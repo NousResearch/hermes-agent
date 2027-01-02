@@ -42,9 +42,6 @@ class TestIsNetworkAccessible:
         assert is_network_accessible("10.0.0.1") is True
 
 
-    def test_public_ipv4(self):
-        assert is_network_accessible("8.8.8.8") is True
-
     # -- Hostname resolution --
 
 

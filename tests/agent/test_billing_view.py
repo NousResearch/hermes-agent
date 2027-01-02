@@ -29,7 +29,6 @@ from agent.billing_view import (
     billing_state_from_payload,
     build_billing_state,
     format_money,
-    new_idempotency_key,
     parse_money,
     validate_charge_amount,
 )
@@ -91,8 +90,17 @@ def _owner_payload() -> dict:
     return p
 
 
+def test_state_keep_going_on_credits_parses_bools_only():
+    for raw, want in (({"enabled": True}, True), ({"enabled": False}, False), (None, None),
+                      ({"enabled": "true"}, None), ({}, None), (True, None)):
+        p = _owner_payload()
+        p["keepGoingOnCredits"] = raw
+        assert billing_state_from_payload(p).keep_going_on_credits is want, raw
+
+
 def test_state_member_tier_parse():
     s = billing_state_from_payload(_member_payload())
+    assert s.keep_going_on_credits is None  # absent (older portal / not admin / other plan) → no control
     assert s.logged_in
     assert s.role == "MEMBER"
     assert s.balance_usd == Decimal("142.5")
@@ -281,12 +289,6 @@ def test_build_billing_state_fail_open_on_http_error(monkeypatch):
 # ---------------------------------------------------------------------------
 # Idempotency
 # ---------------------------------------------------------------------------
-
-
-def test_new_idempotency_key_unique_and_uuid_shaped():
-    a, b = new_idempotency_key(), new_idempotency_key()
-    assert a != b
-    assert len(a) == 36 and a.count("-") == 4
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,10 @@ export const zhLocalModels: TranslationOverride<Translations['settings']['localM
   quickstartStageModel: '模型',
   quickstartStageFinish: '完成',
   hardwareTitle: '本机配置',
+  hardwareTitleOn: machine => `${machine} 的硬件配置`,
+  installDetailOn: machine => `将 llama.cpp 推理引擎（几百 MB）下载到 ${machine}。下载的模型完全在 ${machine} 上运行，无需账号。`,
+  quickstartDetailOn: (model, size, machine) => `一键在 ${machine} 上完成所有设置：本地引擎、${model}（需下载 ${size}），并设为新会话的默认模型。`,
+  quickstartDetailReadyOn: (model, machine) => `一键将 ${model} 设为新会话的默认模型。所有内容都在 ${machine} 上运行。`,
   hardwareLoading: '正在检测硬件…',
   vram: label => `${label} 显存`,
   ram: label => `${label} 内存`,
@@ -58,6 +62,8 @@ export const zhLocalModels: TranslationOverride<Translations['settings']['localM
   updateTitle: '引擎有可用更新',
   updateDetail: (next, current) =>
     `新的 llama.cpp 构建（${next}）可以安装——当前为 ${current}。下载期间模型仍可正常使用。`,
+  updateSameBuildDetail: tag =>
+    `Hermes 现在为 llama.cpp ${tag} 附带运行所需的文件。更新会重新下载引擎，下载期间模型仍可正常使用。`,
   updateAction: '更新引擎',
   updating: '正在更新引擎…',
   upToDateTitle: '引擎已是最新',

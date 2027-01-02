@@ -16,13 +16,12 @@
  *   - clean up a stale dashboard only when it is provably ours.
  *
  * No `import 'electron'` so it's unit-testable with `node --test`. main.ts wires
- * the real SshConnection, fetch, adoptServedDashboardToken, and waitForHermes in.
+ * the real SshConnection, fetch, and waitForHermes in.
  *
- * The minted HERMES_DASHBOARD_SESSION_TOKEN is the SPAWN credential. After
- * readiness the caller runs served-token adoption against the tunneled baseUrl
- * and the SERVED token's fingerprint is what lands in the lockfile — so the
- * reuse probe checks the credential that actually authenticates /api/ws, not
- * the minted one (which the dashboard may regen).
+ * The minted session token (handed over in a 0600 token file) is the SPAWN
+ * credential, and it is the one the backend uses: no backend page publishes its
+ * token, so the connection keeps the spawn token and its fingerprint is what
+ * lands in the lockfile.
  */
 
 import crypto from 'node:crypto'
@@ -57,6 +56,12 @@ const READY_POLL_INTERVAL_MS = 750
 // while serving several profiles/tools, so raise only the child process limit.
 // Keep startup portable: restricted hosts retain their existing limit.
 const REMOTE_NOFILE_SOFT_LIMIT = 65_536
+
+function attachCleanupCause<T, C>(error: T, cleanupError: C): void {
+  if (error instanceof Object) {
+    Object.assign(error, { cleanupCause: cleanupError })
+  }
+}
 
 function classifySshReuseProof(proof, spawnNonce) {
   return proof?.ok === true &&
@@ -304,6 +309,21 @@ async function probeRemotePlatform(ssh) {
   return { os: osName, arch }
 }
 
+// Whether anything of Hermes is on a POSIX host, as one answer: the places locateHermes looks, plus an
+// install or a config, so a launcher missing mid-update is not "no Hermes". Same text in
+// hermes_cli/machine_notes.py (HERMES_PRESENCE_SH).
+const HERMES_PRESENCE_SH =
+  'h="${HERMES_HOME:-$HOME/.hermes}"; if bash -lc "command -v hermes" >/dev/null 2>&1 || ' +
+  '[ -x "$HOME/.local/bin/hermes" ] || [ -x /usr/local/bin/hermes ] || [ -d "$h/hermes-agent" ] || ' +
+  '[ -e "$h/config.yaml" ]; then echo HERMES_PRESENT; else echo HERMES_ABSENT; fi'
+
+/** True or false when the host answered; null for any other output. Rejects when the session failed. */
+async function probeHermesPresence(ssh): Promise<boolean | null> {
+  const answer = String(await ssh.exec(HERMES_PRESENCE_SH)).trim().split('\n').pop()?.trim()
+
+  return answer === 'HERMES_PRESENT' ? true : answer === 'HERMES_ABSENT' ? false : null
+}
+
 // The HERMES_HOME the remote dashboard will use (explicit env wins, else
 // ~/.hermes). Recorded in the lockfile so a future reuse can tell it's the same
 // state store; best-effort.
@@ -375,11 +395,20 @@ async function assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath = '') 
         : 'The remote Hermes update marker is unreadable, malformed, or locked; refusing SSH startup.'
   )
 
+  // Proof that an update is running, unlike a marker nobody could judge (ssh-machine-updating.ts).
+  error.updateRunning = Boolean(live) || observation === 'HELD'
+  error.hermesHome = hermesHome
   error.kind = 'update-in-progress'
   throw error
 }
 
-async function listRemoteHermesProfiles(ssh) {
+async function listRemoteHermesProfiles(ssh, platform: any = null) {
+  if (platform?.os === 'Windows') {
+    const { listWindowsRemoteProfiles } = await import('./windows-remote-inventory')
+
+    return listWindowsRemoteProfiles(ssh, platform)
+  }
+
   const home = assertSafeRemoteHome(await probeRemoteHermesHome(ssh))
   const dir = expandRemotePath(`${home}/profiles`)
   let listing = ''
@@ -396,7 +425,13 @@ async function listRemoteHermesProfiles(ssh) {
   return parseRemoteProfileListing(listing)
 }
 
-async function readRemoteInstallId(ssh) {
+async function readRemoteInstallId(ssh, platform: any = null) {
+  if (platform?.os === 'Windows') {
+    const { readWindowsRemoteInstallId } = await import('./windows-remote-inventory')
+
+    return readWindowsRemoteInstallId(ssh, platform)
+  }
+
   // The stable backend identity the roster collapses on (`hermes_cli/install_identity.py`:
   // `<install root>/install_id`, opaque hex). Read from the INSTALL root, so an ssh connection
   // pinned to `<root>/profiles/<name>` reports the same id as one pointed at the root — they are
@@ -1139,9 +1174,14 @@ function buildSpawnCommand(hermesPath, profile, opts: any = {}) {
   // when its owning remote shell is dead.
   const markerAbsent = `[ ! -e ${marker} ]`
 
+  // A dev build's renderer is served from HERMES_DESKTOP_DEV_SERVER, an http origin the backend
+  // trusts only when it inherits the variable, exactly as a locally spawned backend does. A value the
+  // remote login shell exports is cleared first, so a packaged build never hands one on.
+  const devServerEnv = opts.devServer ? ` HERMES_DESKTOP_DEV_SERVER=${shq(opts.devServer)}` : ''
+
   const dashCmd =
-    `ulimit -n ${REMOTE_NOFILE_SOFT_LIMIT} 2>/dev/null || true; ` +
-    `exec env HERMES_DESKTOP=1 ${hermes} ${profileArgs}${subCmd}`
+    `ulimit -n ${REMOTE_NOFILE_SOFT_LIMIT} 2>/dev/null || true; unset HERMES_DESKTOP_DEV_SERVER; ` +
+    `exec env HERMES_DESKTOP=1${devServerEnv} ${hermes} ${profileArgs}${subCmd}`
 
   const detachedShell: string = `eval "exec $1>&-"; ${dashCmd} </dev/null >> ${logPath} 2>&1 & echo $!`
   // The inner shell backgrounds Hermes and reports its PID; backgrounding the
@@ -1283,7 +1323,15 @@ async function scrapeReadyPort(ssh, logPath, { timeoutMs = resolveReadyTimeoutMs
 
 async function spawnRemoteDashboard(
   ssh,
-  { hermesPath, profile, token, ownershipId, hermesHome = '~/.hermes', assertInstallClear = async () => {} }
+  {
+    hermesPath,
+    profile,
+    token,
+    ownershipId,
+    hermesHome = '~/.hermes',
+    devServer = '',
+    assertInstallClear = async () => {}
+  }
 ) {
   if (!(await remoteSupportsSshOwnership(ssh, hermesPath))) {
     const err: any = new Error(
@@ -1353,6 +1401,7 @@ async function spawnRemoteDashboard(
         tokenFilePath,
         logPath,
         hermesHome,
+        devServer,
         ownershipId,
         reservationNonce: spawnNonce,
         lockMetadata: {
@@ -1365,6 +1414,7 @@ async function spawnRemoteDashboard(
           logPath,
           tokenFingerprint: fingerprintToken(token),
           protocolVersion: PROTOCOL_VERSION,
+          devServer,
           startedAt: new Date().toISOString()
         }
       })
@@ -1448,23 +1498,16 @@ async function openForward(deps, remotePort, attempts = 3) {
 
 /**
  * Establish (or reuse) a remote dashboard and a tunnel to it. `deps` injects the
- * opened SshConnection, forward/pickLocalPort/waitForHermes, a token-gated
- * probeReuseProof, and adoptServedToken. Returns the connection descriptor
+ * opened SshConnection, forward/pickLocalPort/waitForHermes, and a token-gated
+ * probeReuseProof. Returns the connection descriptor
  * { baseUrl, token, tokenFingerprint, remotePort, localPort, pid, reused, platform }.
  */
-async function adoptOwnedServedToken(adoptServedToken, baseUrl, expectedToken, ssh, pid, label) {
-  const token = await adoptServedToken(baseUrl, expectedToken, {
-    childAlive: () => true,
-    label
-  })
-
+async function assertDashboardAlive(ssh, pid, label) {
   if (!(await remotePidAlive(ssh, pid))) {
-    const error: any = new Error(`${label} exited while its served token was being resolved.`)
-    error.kind = token === expectedToken ? 'spawn-failed' : 'foreign-backend'
+    const error: any = new Error(`${label} exited before it could be used.`)
+    error.kind = 'spawn-failed'
     throw error
   }
-
-  return token
 }
 
 async function waitForRemoteSpawnCompletion(ssh, ownershipId, timeoutMs) {
@@ -1489,6 +1532,22 @@ async function waitForRemoteSpawnCompletion(ssh, ownershipId, timeoutMs) {
   throw error
 }
 
+// Whether a published backend record serves this connect as-is. The backend trusts a dev
+// renderer's origin only from the HERMES_DESKTOP_DEV_SERVER it was spawned with; one spawned for
+// another renderer (or none, as older records and packaged builds are) would refuse every renderer
+// socket, so it is replaced rather than reused.
+function lockServesConnect(lock, { profile, reuseToken, hermesPath, hermesHome, devServer }) {
+  return (
+    lock.port > 0 &&
+    lock.profile === profile &&
+    Boolean(reuseToken) &&
+    lock.tokenFingerprint === fingerprintToken(reuseToken) &&
+    lock.hermesPath === hermesPath &&
+    lock.hermesHome === hermesHome &&
+    (lock.devServer ?? '') === devServer
+  )
+}
+
 async function connect(deps) {
   const {
     ssh,
@@ -1499,9 +1558,9 @@ async function connect(deps) {
     pickLocalPort,
     waitForHermes,
     probeReuseProof,
-    adoptServedToken,
     rememberLog = () => {},
     readyTimeoutMs = resolveReadyTimeoutMs(),
+    devServer = '',
     signal
   } = deps
 
@@ -1566,14 +1625,7 @@ async function connect(deps) {
       ))
 
     const reusable =
-      pidAlive &&
-      owned &&
-      lock.port > 0 &&
-      lock.profile === profile &&
-      Boolean(reuseToken) &&
-      lock.tokenFingerprint === fingerprintToken(reuseToken) &&
-      lock.hermesPath === hermesPath &&
-      lock.hermesHome === hermesHome
+      pidAlive && owned && lockServesConnect(lock, { profile, reuseToken, hermesPath, hermesHome, devServer })
 
     if (reusable) {
       const creationTime = lock.creationTime || (await remoteProcessCreationTime(ssh, lock.pid))
@@ -1606,14 +1658,8 @@ async function connect(deps) {
           await assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath)
           await cleanupStale(ssh, ownershipId, lock)
         } else if (reuseClassification === 'authenticated-ok') {
-          const token = await adoptOwnedServedToken(
-            adoptServedToken,
-            baseUrl,
-            reuseToken,
-            ssh,
-            lock.pid,
-            'reused remote dashboard'
-          )
+          await assertDashboardAlive(ssh, lock.pid, 'reused remote dashboard')
+          const token = reuseToken
 
           assertBootstrapNotSuperseded(signal)
           log(`reusing remote dashboard pid=${lock.pid} port=${lock.port}`)
@@ -1662,6 +1708,7 @@ async function connect(deps) {
     token: spawnToken,
     ownershipId,
     hermesHome,
+    devServer,
     assertInstallClear: () => assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath)
   })
 
@@ -1699,6 +1746,7 @@ async function connect(deps) {
     logPath,
     tokenFingerprint: fingerprintToken(spawnToken),
     protocolVersion: PROTOCOL_VERSION,
+    devServer,
     startedAt: new Date().toISOString(),
     ...(creationTime ? { creationTime } : {})
   }
@@ -1731,7 +1779,8 @@ async function connect(deps) {
     await waitForHermes(baseUrl, spawnToken)
     assertBootstrapNotSuperseded(signal)
 
-    const token = await adoptOwnedServedToken(adoptServedToken, baseUrl, spawnToken, ssh, pid, 'remote dashboard')
+    await assertDashboardAlive(ssh, pid, 'remote dashboard')
+    const token = spawnToken
 
     assertBootstrapNotSuperseded(signal)
     const tokenFingerprint = fingerprintToken(token)
@@ -1778,7 +1827,7 @@ async function connect(deps) {
     } catch (cleanupError) {
       // An unsettled ownership proof must not replace the boot failure the
       // user needs to see; keep it reachable for diagnostics instead.
-      error.cleanupCause = cleanupError
+      attachCleanupCause(error, cleanupError)
     }
 
     throw error
@@ -1786,7 +1835,6 @@ async function connect(deps) {
 }
 
 export {
-  adoptOwnedServedToken,
   assertRemoteInstallUpdateClear,
   buildSpawnCommand,
   classifySshReuseProof,
@@ -1803,11 +1851,13 @@ export {
   locateHermes,
   LOCKFILE_SCHEMA_VERSION,
   lockfilePath,
+  lockServesConnect,
   MIN_READY_TIMEOUT_MS,
   mintToken,
   openForward,
   ownershipDirectory,
   pidIsOurDashboard,
+  probeHermesPresence,
   probeHermesVersion,
   probeRemoteHermesHome,
   probeRemotePlatform,

@@ -17,8 +17,11 @@ vi.mock('./right-rail/real-profile-consent-dialog', () => ({
 // spawns, no URL bar, content never paints — #119850).
 const TABS_KEY = 'hermes.desktop.previewTabs.v2'
 
-// Cold module graph, not test logic: the shell pulls in the whole app.
-vi.setConfig({ testTimeout: 90000 })
+// Loaded once at collection, outside every test's budget: vi.resetModules() keeps each module's
+// transformed code, so the fresh copy a test imports only re-evaluates it. Without this the first
+// test pays the cold transform of the whole app the shell pulls in and times out on a loaded runner.
+import '@/store/preview'
+import './browser-popout-shell'
 
 function tabRow(id: string, url: string) {
   return { id, target: { kind: 'url', label: 'kanban', source: url, url } }
@@ -72,20 +75,24 @@ async function expectGuestWithUrl(rendered: ReturnType<typeof render>, url: stri
   expect((rendered.container.querySelector('input') as HTMLInputElement | null)?.value).toContain('127.0.0.1')
 }
 
+it('pops in by a close that main can hold for unsaved text', async () => {
+  const close = vi.fn()
+  vi.stubGlobal('hermesDesktop', { windowControls: { close } })
+  const url = 'http://127.0.0.1:5173/form'
+  window.localStorage.setItem(TABS_KEY, JSON.stringify({ '': [tabRow('url:form', url)] }))
+
+  const rendered = await renderFreshPopout('url:form')
+  await expectGuestWithUrl(rendered, url)
+  act(() => (rendered.container.querySelector('[aria-label="Pop in"]') as HTMLElement).click())
+  expect(close).toHaveBeenCalledOnce()
+  vi.unstubAllGlobals()
+})
+
 describe('browser pop-out content handoff', () => {
   it('hands the persisted tab URL to a guest (pre-scoping single-array storage)', async () => {
     const id = 'url:browser-legacy-1'
     const url = 'http://127.0.0.1:9119/kanban'
     window.localStorage.setItem(TABS_KEY, JSON.stringify([tabRow(id, url)]))
-
-    const rendered = await renderFreshPopout(id)
-    await expectGuestWithUrl(rendered, url)
-  })
-
-  it('hands the persisted tab URL to a guest (profile-bucketed storage)', async () => {
-    const id = 'url:browser-bucket-1'
-    const url = 'http://127.0.0.1:9119/kanban'
-    window.localStorage.setItem(TABS_KEY, JSON.stringify({ local: [tabRow(id, url)] }))
 
     const rendered = await renderFreshPopout(id)
     await expectGuestWithUrl(rendered, url)

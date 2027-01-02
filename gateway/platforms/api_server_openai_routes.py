@@ -6,6 +6,8 @@ api_server-internal helpers are imported lazily inside each method: the origin i
 module (top-level import = cycle), and lazy lookup keeps ``patch("...api_server.X")`` effective.
 """
 
+from __future__ import annotations
+
 import asyncio
 import copy
 import json
@@ -17,11 +19,14 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
+from persistence.conversation.messages import ConversationRequest
+from session_rules.api_payloads import history_without_audio
 
 try:
     from aiohttp import web
 except ImportError:  # pragma: no cover - mirrors api_server's optional import
-    web = None  # type: ignore[assignment]
+    web: Any = None
 
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -60,23 +65,28 @@ async def _iter_stream_items(stream_q, agent_task, response):
         last_activity = time.monotonic()
 
 
-def _result_flags(result: Any) -> tuple:
-    """``(completed, partial, failed, error)`` from an agent result dict (defaults if not a dict)."""
+def _result_flags(result: Any) -> tuple[TurnOutcome, bool, bool, Any]:
+    """``(outcome, partial, failed, error)``: the turn's ``classify_turn_outcome`` plus the raw wire
+    facts the Hermes extras echo. ``completed`` on the wire is ``outcome == "complete"``."""
     if not isinstance(result, dict):
-        return True, False, False, None
-    return (bool(result.get("completed", True)) and not result.get('interrupted'), bool(result.get("partial")),
-            bool(result.get("failed")), result.get("error"))
+        return classify_turn_outcome(result), False, False, None
+    return classify_turn_outcome(result), bool(result.get("partial")), bool(result.get("failed")), result.get("error")
 
 
-def _finish_reason(completed, is_partial, is_failed, err_msg, agent_error=None) -> str:
-    """OpenAI ``finish_reason``: "length" for truncation, "error" for failure, else "stop"."""
-    # OpenAI uses "length" for truncation, "stop" for normal completion, and downstream SDKs accept "error"
-    # / custom codes. See issue #22496.
-    if is_partial and err_msg and "truncat" in err_msg.lower():
-        return "length"
-    if agent_error is not None or is_failed or (not completed and err_msg):
+# OpenAI ``finish_reason`` per outcome; downstream SDKs accept "error" / custom codes (#22496).
+# "cancelled" is reserved for an interrupt: a broker reading it discards the answer, so a budget
+# handoff delivers its wrap-up as "length", and a loop that gave up is an "error".
+_FINISH_REASON: dict[TurnOutcome, str] = {
+    "complete": "stop", "interrupted": "cancelled", "budget_handoff": "length", "unfinished": "error"}
+
+
+def _finish_reason(outcome: TurnOutcome, is_partial, err_msg, agent_error=None) -> str:
+    """OpenAI ``finish_reason`` for *outcome*; an unfinished partial cut off by truncation is "length"."""
+    if agent_error is not None:
         return "error"
-    return 'cancelled' if not completed else 'stop'
+    if outcome == "unfinished" and is_partial and err_msg and "truncat" in err_msg.lower():
+        return "length"
+    return _FINISH_REASON[outcome]
 
 
 _RESPONSES_FINGERPRINT_KEYS = (
@@ -97,27 +107,56 @@ def _responses_fingerprint_keys(body):
     return _RESPONSES_FINGERPRINT_KEYS + (("truncation",) if body.get("truncation") is not None else ())
 
 
-def _response_identity(store, durable_key):
+async def _response_identity(store, durable_key):
     if durable_key is not None:
         from gateway.platforms.api_server_response_identity import durable_response_id
-        return durable_response_id(durable_key[0]), store.request_created_at(durable_key[0])
+        return durable_response_id(durable_key[0]), await store.off_loop(store.request_created_at, durable_key[0])
     return f'resp_{uuid.uuid4().hex[:28]}', int(time.time())
 
 
+def _matching_replay(store, key, binding):
+    """-> ``(binding matches, stored replay record or None)``, read as one store unit."""
+    if not store.request_key_matches(key, binding):
+        return False, None
+    return True, store.get(key)
+
+
+def _store_nonstream_response(store, snapshot, replay_record, conversation, terminal_replay):
+    """Non-streaming /v1/responses persistence as one store unit: body, conversation pointer, replay record."""
+    if snapshot is not None:
+        response_id, data = snapshot
+        advance = conversation and (not terminal_replay or store.get_conversation(conversation) in (None, response_id))
+        store.put(response_id, data)
+        if advance:
+            store.set_conversation(conversation, response_id)
+    if replay_record is not None:
+        store.put(*replay_record)
+
+
+# Responses API ``status`` per outcome: a budget handoff kept its wrap-up but stopped short.
+_RESPONSE_STATUS: dict[TurnOutcome, str] = {
+    "complete": "completed", "budget_handoff": "incomplete", "interrupted": "cancelled", "unfinished": "failed"}
+
+
 def _response_status(result):
-    if result.get('interrupted'):
-        return 'cancelled'
-    if result.get('failed') or result.get('error'):
-        return 'failed'
-    if result.get('completed') is False:
-        return 'incomplete'
-    return 'completed'
+    return _RESPONSE_STATUS[classify_turn_outcome(result)]
 
 
-def _hermes_extras(completed, is_partial, is_failed, err_msg, finish_reason: str) -> dict[str, Any]:
-    return {
-        "completed": completed, "partial": is_partial, "failed": is_failed, "error": err_msg,
-        "error_code": "output_truncated" if finish_reason == "length" else "agent_error"}
+def _hermes_extras(outcome: TurnOutcome, is_partial, is_failed, err_msg, finish_reason: str) -> dict[str, Any]:
+    completed = outcome == "complete"
+    error_code = ("iteration_budget_exhausted" if outcome == "budget_handoff" and finish_reason == "length"
+                  else "output_truncated" if finish_reason == "length" else "agent_error")
+    return {"completed": completed, "partial": is_partial, "failed": is_failed, "error": err_msg,
+            "error_code": error_code}
+
+
+def _fallback_answer_meta(result: dict, text: str) -> dict[str, int]:
+    """Identify just the model prefix already on the wire, never send a second copy of it."""
+    answer = result.get("answer_text")
+    if isinstance(answer, str) and text.startswith(answer):
+        return {"answer_prefix_chars": len(answer)}
+    runtime_text = result.get("answer_kept") is False or result.get("runtime_reply")
+    return {"answer_prefix_chars": 0} if runtime_text else {}
 
 
 def _transformed_notice() -> str:
@@ -255,9 +294,10 @@ class _ResponsesStream:
     def __init__(self, adapter, response, *, response_id: str, model: str, created_at: int,
                  conversation_history: list[dict[str, str]], user_message: str,
                  instructions: Optional[str], conversation: Optional[str], store: bool, session_id: str,
-                 durable_key=None, terminal_replay=False):
+                 durable_key=None, terminal_replay=False, selection: Optional[str] = None):
         from gateway.platforms import api_server as api
         self._api = api
+        self.selection = selection  # the honored model selection; decides model_not_found errors
         self.adapter, self.response, self.response_id = adapter, response, response_id
         self.model, self.created_at, self.conversation_history = model, created_at, conversation_history
         self.user_message, self.instructions = user_message, instructions
@@ -321,8 +361,8 @@ class _ResponsesStream:
         return next_item_id(self.response_id, self._identity_counts, kind,
                             call_id=call_id, commentary=commentary)
 
-    def _output_index(self, item_id):
-        index = (self.response_store.output_index(self.durable_key[0], item_id)
+    async def _output_index(self, item_id):
+        index = (await self.response_store.off_loop(self.response_store.output_index, self.durable_key[0], item_id)
                  if self.durable_key else self.output_index)
         self.output_index = max(self.output_index, index + 1)
         return index
@@ -336,19 +376,29 @@ class _ResponsesStream:
         env = self.envelope(status)
         env["output"] = output
         if error is not None:
-            env["error"] = ({"code": "agent_error", "message": error} if self.durable_key
+            not_found = self.adapter._requested_model_not_found(self.result, self.selection)
+            env["error"] = (not_found["error"] if not_found is not None
+                            else {"code": "agent_error", "message": error} if self.durable_key
                             else {"message": error, "type": "server_error"})
         env["usage"] = self._api._responses_usage_payload(self.usage)
         return env
 
     def _history_with_user(self) -> list[dict[str, Any]]:
-        return list(self.conversation_history) + [{"role": "user", "content": self.user_message}]
+        # Only snapshots (in-progress, incomplete) read this: same no-inline-audio rule as the terminal one.
+        return history_without_audio(list(self.conversation_history) + [{"role": "user", "content": self.user_message}])
 
-    def persist_snapshot(self, response_env: dict[str, Any], *, history=None, session_id=None):
-        if not self.store:
-            return
+    async def persist_snapshot(self, response_env: dict[str, Any], *, history=None, session_id=None):
+        if self.store:
+            await self.response_store.off_loop(self._persist_snapshot, response_env, history, session_id)
+
+    def _persist_snapshot(self, response_env, history, session_id):
+        """One store unit (worker thread, store lock held): the settled check, the body and the
+        conversation pointer can not interleave with another observer's."""
         if self.durable_key and _settled(self.response_store.get(self.durable_key[0])):
             return  # A concurrent observer already committed the exact terminal envelope.
+        if response_env.get('status') == 'incomplete' and self.terminal_snapshot_persisted:
+            # A cancel that interrupted the await of a terminal commit: its worker still finished it.
+            return
         advance_conversation = self.conversation and (not self.terminal_replay
             or self.response_store.get_conversation(self.conversation) in (None, self.response_id))
         self.response_store.put(self.response_id, {
@@ -358,8 +408,11 @@ class _ResponsesStream:
             "session_id": session_id or self.session_id})
         if advance_conversation:
             self.response_store.set_conversation(self.conversation, self.response_id)
+        if response_env.get('status') != 'in_progress':
+            # Set by the worker, under the store lock: a cancel of the awaiting handler cannot lose it.
+            self.terminal_snapshot_persisted = True
 
-    def persist_incomplete_if_needed(self) -> None:
+    async def persist_incomplete_if_needed(self) -> None:
         """Persist an ``incomplete`` snapshot when no terminal one was written (disconnect /
         cancel paths), so GET /v1/responses/{id} and ``previous_response_id`` chaining survive."""
         if not self.store or self.terminal_snapshot_persisted:
@@ -370,21 +423,22 @@ class _ResponsesStream:
         if text:
             items.append(_message_item(text))
             history.append({"role": "assistant", "content": text})
-        self.persist_snapshot(self.terminal_envelope("incomplete", items), history=history)
+        await self.persist_snapshot(self.terminal_envelope("incomplete", items), history=history)
 
     async def emit_created(self) -> None:
         env = self.envelope("in_progress")
         env["output"] = []
-        await self.write_event("response.created", {"type": "response.created", "response": env})
         if not self.terminal_replay:
-            self.persist_snapshot(env)
+            # Stored before the id goes out: a client that reads it back at once must find it.
+            await self.persist_snapshot(env)
+        await self.write_event("response.created", {"type": "response.created", "response": env})
 
     async def _open_message_item(self) -> None:
         """Emit output_item.added for the assistant message on the first text delta."""
         if self.message_opened:
             return
         self.message_opened = True
-        self.message_output_index = self._output_index(self.message_item_id)
+        self.message_output_index = await self._output_index(self.message_item_id)
         await self.write_event("response.output_item.added", {
             "type": "response.output_item.added", "output_index": self.message_output_index,
             "item": {"id": self.message_item_id, "type": "message", "status": "in_progress",
@@ -408,7 +462,7 @@ class _ResponsesStream:
         if self.reasoning_item is None:
             item = {"id": self._item_id('reasoning'), "type": "reasoning", "status": "in_progress",
                     "summary": []}
-            self.reasoning_item = {"item": item, "output_index": self._output_index(item['id']), "parts": []}
+            self.reasoning_item = {"item": item, "output_index": await self._output_index(item['id']), "parts": []}
             await self.write_event("response.output_item.added", {
                 "type": "response.output_item.added",
                 "output_index": self.reasoning_item["output_index"], "item": item})
@@ -446,7 +500,7 @@ class _ResponsesStream:
         await self.close_reasoning_item()
         item = {"id": self._item_id('message', commentary=True), "status": "completed", "phase": "commentary",
                 **_message_item(text)}
-        idx = self._output_index(item['id'])
+        idx = await self._output_index(item['id'])
         self.emitted_items.append({"phase": "commentary", **_message_item(text)})
         for event in ("response.output_item.added", "response.output_item.done"):
             await self.write_event(event, {"type": event, "output_index": idx, "item": item})
@@ -461,7 +515,7 @@ class _ResponsesStream:
         name = payload.get("name", "")
         item = {"id": self._item_id('function_call', call_id=call_id), "type": "function_call",
                 "status": "in_progress", "name": name, "call_id": call_id, "arguments": arguments_str}
-        idx = self._output_index(item['id'])
+        idx = await self._output_index(item['id'])
         self.pending_tool_calls.append({
             "call_id": call_id, "name": name, "arguments": arguments_str, "item_id": item["id"],
             "output_index": idx})
@@ -488,7 +542,7 @@ class _ResponsesStream:
         output_parts = [{"type": "input_text", "text": result_str}]
         output_item = {"id": self._item_id('function_call_output', call_id=call_id), "type": "function_call_output",
                        "call_id": pending["call_id"], "output": output_parts, "status": "completed"}
-        idx = self._output_index(output_item['id'])
+        idx = await self._output_index(output_item['id'])
         self.emitted_items.append(
             {"type": "function_call_output", "call_id": pending["call_id"], "output": output_parts})
         for event in ("response.output_item.added", "response.output_item.done"):
@@ -539,9 +593,9 @@ class _ResponsesStream:
             self._batch_timer = None
 
     async def flush_batch(self) -> None:
-        """Emit a single delta for all buffered text."""
-        if not self._batch_buf:
-            return
+        """Emit a single delta for all buffered text. Always takes the lock, even on an empty buffer: a
+        timer flush may still be opening the message item (its keyed output index is read off the loop),
+        and a caller that closes the item next must wait for that index."""
         async with self._batch_lock:
             if self._batch_buf:
                 combined = "".join(self._batch_buf)
@@ -610,8 +664,7 @@ class _ResponsesStream:
         history = self._history_with_user()
         history.append(
             {"role": "assistant", "content": self.final_response_text or redact(self.agent_error)})
-        self.persist_snapshot(env, history=history)
-        self.terminal_snapshot_persisted = True
+        await self.persist_snapshot(env, history=history)
         await self.write_event("response.failed", {"type": "response.failed", "response": env})
 
     async def emit_completed(self) -> dict[str, Any]:
@@ -621,7 +674,7 @@ class _ResponsesStream:
         if self.durable_key:
             start = self.adapter._response_messages_turn_start_index(self.conversation_history, self.user_message, result)
             output = self.adapter._extract_output_items(result, start_index=start, response_id=self.response_id)
-            output = self.response_store.order_output(self.durable_key[0], output)
+            output = await self.response_store.off_loop(self.response_store.order_output, self.durable_key[0], output)
         env = self.terminal_envelope(status, output,
             error=self._api._redact_api_error_text(result.get('error') or 'The admitted turn failed.')
             if status == 'failed' else None)
@@ -631,19 +684,18 @@ class _ResponsesStream:
         # Transcript substitution for result["_compressed"] happens in the history builder; only
         # a compression-rotated session_id is propagated so chaining resumes the child session.
         sid = result.get("session_id") if isinstance(result, dict) else None
-        self.persist_snapshot(
-            env, history=full_history, session_id=sid if isinstance(sid, str) and sid else None)
-        self.terminal_snapshot_persisted = True
-        if self.durable_key:
+        record = None
+        if self.durable_key and not self.terminal_replay:
+            # Only the publisher recorded the deltas; a replay observer winning the
+            # INSERT OR IGNORE would leave every later replay without them. Built here, on the
+            # loop, so the worker never reads headers or events the loop may still append to.
             headers = {k: v for k, v in self.response.headers.items() if k.startswith('X-Hermes-')}
             terminal_event = {'type': 'response.' + status, 'response': env, 'sequence_number': self.sequence_number}
-            if not self.terminal_replay:
-                # Only the publisher recorded the deltas; a replay observer winning the
-                # INSERT OR IGNORE would leave every later replay without them.
-                self.response_store.put(self.durable_key[0], {
-                    'fingerprint': self.durable_key[1], 'response': env, 'headers': headers,
-                    'events': [*self.recorded_events, ('response.' + status, terminal_event)]})
-            stored = self.response_store.get(self.durable_key[0])
+            record = {'fingerprint': self.durable_key[1], 'response': env, 'headers': headers,
+                      'events': [*self.recorded_events, ('response.' + status, terminal_event)]}
+        stored = await self.response_store.off_loop(
+            self._commit_terminal, env, full_history, sid if isinstance(sid, str) and sid else None, record)
+        if self.durable_key:
             if _settled(stored):
                 env = stored['response']
             status = env['status']
@@ -651,13 +703,25 @@ class _ResponsesStream:
             'response.' + status, {'type': 'response.' + status, 'response': env})
         return env
 
+    def _commit_terminal(self, env, full_history, session_id, record):
+        """The terminal snapshot plus, when keyed, the replay record and its read-back: one store
+        unit, so no other observer of the same key interleaves between them. -> stored record.
+        ``store: false`` skips only the snapshot; the keyed replay record is idempotency state."""
+        if self.store:
+            self._persist_snapshot(env, full_history, session_id)
+        if not self.durable_key:
+            return None
+        if record is not None:
+            self.response_store.put(self.durable_key[0], record)
+        return self.response_store.get(self.durable_key[0])
+
     async def emit_crash(self, exc: BaseException) -> None:
         error = self._api._redact_api_error_text(exc, limit=500)
         env = self.terminal_envelope("failed", list(self.emitted_items), error=error)
         await self.write_event("response.failed", {"type": "response.failed", "response": env})
 
 
-def _parse_chat_messages(messages: list[Any]) -> tuple:
+def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False) -> tuple:
     """Chat ``messages`` -> ``(system_prompt, conversation_messages, error_response_or_None)``.
 
     System messages -> ephemeral system prompt layered ON TOP of core, flattened to text
@@ -674,14 +738,14 @@ def _parse_chat_messages(messages: list[Any]) -> tuple:
             system_prompt = content if system_prompt is None else system_prompt + "\n" + content
         elif role in {"user", "assistant"}:
             try:
-                content = _normalize_multimodal_content(raw_content)
+                content = _normalize_multimodal_content(raw_content, allow_audio=allow_audio and role == "user")
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
             conversation_messages.append({"role": role, "content": content})
     return system_prompt, conversation_messages, None
 
 
-def _parse_responses_input(raw_input: Any) -> tuple:
+def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
     """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``."""
     from gateway.platforms.api_server import (
         _error_response, _multimodal_validation_error, _normalize_multimodal_content)
@@ -696,7 +760,8 @@ def _parse_responses_input(raw_input: Any) -> tuple:
                 continue
             elif isinstance(item, dict):
                 try:
-                    content = _normalize_multimodal_content(item.get("content", ""))
+                    content = _normalize_multimodal_content(
+                        item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
                 except ValueError as exc:
                     return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
                 input_messages.append({"role": item.get("role", "user"), "content": content})
@@ -727,6 +792,83 @@ def _parse_conversation_history(raw_history: Any) -> tuple:
 
 class OpenAICompatRoutesMixin:
     """/v1/chat/completions and /v1/responses handlers + SSE writers."""
+
+    def _effective_response_model(self, result: Any, usage: Any, planned: str) -> str:
+        """The ``model`` a finished OpenAI-compatible turn reports (#118254): the model that
+        actually served it (fallback included), from the runtime the turn recorded; ``planned``
+        (``_planned_response_model``) when none was recorded. A turn that only ran because the
+        client asked for the advertised agent name records no runtime, so keeps that name."""
+        model = self._result_runtime(result, usage).get("model")  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        return model if isinstance(model, str) and model else planned
+
+    def _requested_model_not_found(self, result: Any, selection: Optional[str]) -> Optional[dict[str, Any]]:
+        """OpenAI's ``404 model_not_found`` envelope when the provider rejected the model the
+        client selected (``_honored_selection``), else None. An ignored or virtual-model request
+        whose configured default 404s stays the generic agent failure."""
+        if not selection or not isinstance(result, dict) or result.get("failure_reason") != "model_not_found":
+            return None
+        from gateway.platforms.api_server import _openai_error
+        return _openai_error(
+            f"The model '{selection}' does not exist or is not available on this Hermes deployment.",
+            param="model", code="model_not_found")
+
+    def _stream_finish_error(self, result: Any, selection: Optional[str], err_msg: Any, agent_error: Any) -> Optional[dict]:
+        """The ``error`` on a chat stream's final frame: the provider refused the requested model, else ``err_msg``."""
+        if (not_found := self._requested_model_not_found(result, selection)) is not None:
+            return not_found["error"]
+        return {"message": err_msg, "type": type(agent_error).__name__ if agent_error else "agent_error"} if err_msg else None
+
+    def _honored_selection(
+        self, route: Optional[dict[str, Any]], selection: dict[str, Any], *,
+        session_id: Optional[str], gateway_session_key: Optional[str], accepted: bool = False,
+    ) -> Optional[str]:
+        """The model this request selected AND that the turn will run on: the route's model or the
+        honored request model, unless a session ``/model`` override wins (``_select_agent_runtime``).
+        ``selection`` is the request's overrides (``run_kwargs``) or, with ``accepted``, an admitted
+        turn's settings: those were fixed at acceptance, so a later ``/model`` never rewrites them."""
+        if not accepted and self._session_model_override_for(gateway_session_key or session_id):  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return None
+        if isinstance(route, dict) and isinstance(route.get("model"), str) and route["model"]:
+            return route["model"]
+        honored = selection.get("requested_model")
+        return honored if isinstance(honored, str) and honored else None
+
+    def _planned_response_model(
+        self, requested: Any, route: Optional[dict[str, Any]], selection: dict[str, Any], *,
+        session_id: Optional[str], gateway_session_key: Optional[str], accepted: bool = False,
+    ) -> tuple[str, Optional[str]]:
+        """``(label, selection)`` before the turn runs. ``label`` is what early SSE frames report
+        and the fallback when no runtime was recorded: session ``/model`` > route > honored
+        request model, else the advertised agent name, never an unhonored value (#118254).
+        ``selection`` is ``_honored_selection``, which decides model_not_found errors."""
+        requested = requested if isinstance(requested, str) and requested else self._model_name  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        if requested == self._model_name:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return requested, None
+        chosen = self._honored_selection(
+            route, selection, session_id=session_id, gateway_session_key=gateway_session_key,
+            accepted=accepted)
+        if chosen:
+            return chosen, chosen
+        session_override = self._session_model_override_for(gateway_session_key or session_id)  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        if session_override:
+            from hermes_cli.model_switch import resolve_effective_model
+            return resolve_effective_model(session_override, None, self._model_name), None  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        return self._model_name, None  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+
+    def _request_runtime_kwargs(self, body: Any, route, overrides: dict[str, Any]) -> dict[str, Any]:
+        """``requested_runtime`` / ``route_source`` for a turn whose request named a model, so the
+        finished turn records what served it (``_finish_turn_result``). An ignored bare model is
+        recorded as asked-for with ``route_source: global``, never as an applied selection."""
+        from gateway.platforms.api_server import _clean_request_string
+        raw = _clean_request_string(body.get("model")) if isinstance(body, dict) else None
+        if not (route or overrides.get("requested_model") or overrides.get("requested_provider")
+                or (raw and raw != self._model_name)):  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return {}
+        source = ("model_routes" if route else "raw_request"
+                  if overrides.get("requested_model") or overrides.get("requested_provider") else "global")
+        return {"requested_runtime": {"provider": overrides.get("requested_provider", ""),
+                                      "model": overrides.get("requested_model") or raw or ""},
+                "route_source": source}
 
     def _select_request_route(
         self, body: dict[str, Any], *, session_id, gateway_session_key, model_alias) -> tuple:
@@ -810,7 +952,25 @@ class OpenAICompatRoutesMixin:
         agent_task.add_done_callback(_done)
         return agent_task, agent_ref
 
-    async def _handle_chat_completions(self, request: web.Request) -> web.Response:
+    def _chat_session_header_error(self, provided_session_id: str) -> Optional[web.Response]:
+        """Why an ``X-Hermes-Session-Id`` continuation is refused, or None."""
+        from gateway.platforms.api_server import _error_response, _invalid_request
+        if not self._api_key:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            logger.warning(
+                "Session continuation via X-Hermes-Session-Id rejected: "
+                "no API key configured.  Set API_SERVER_KEY to enable "
+                "session continuity.")
+            return _error_response("Session continuation requires API key authentication. "
+                    "Configure API_SERVER_KEY to enable this feature.", 403)
+        # Same guard as the native gateway: ids are interpolated into on-disk filenames.
+        from gateway.session import _is_path_unsafe
+        if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
+            return _invalid_request("Invalid session ID")
+        if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return _invalid_request("Session ID too long")
+        return None
+
+    async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _api_request_profile, _chat_usage_payload, _coerce_request_bool,
@@ -831,7 +991,7 @@ class OpenAICompatRoutesMixin:
             return _invalid_request("Missing or invalid 'messages' field")
         stream = _coerce_request_bool(body.get("stream"), default=False)
 
-        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages)
+        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages, allow_audio=True)
         if messages_err is not None:
             return messages_err
         user_message: Any = (conversation_messages[-1].get("content", "") if conversation_messages else "")
@@ -848,23 +1008,12 @@ class OpenAICompatRoutesMixin:
         # requires a configured API key or any client could read history by guessing ids.
         provided_session_id = request.headers.get("X-Hermes-Session-Id", "").strip()
         if provided_session_id:
-            if not self._api_key:
-                logger.warning(
-                    "Session continuation via X-Hermes-Session-Id rejected: "
-                    "no API key configured.  Set API_SERVER_KEY to enable "
-                    "session continuity.")
-                return _error_response("Session continuation requires API key authentication. "
-                        "Configure API_SERVER_KEY to enable this feature.", 403)
-            # Same guard as the native gateway: ids are interpolated into on-disk filenames.
-            from gateway.session import _is_path_unsafe
-            if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
-                return _invalid_request("Invalid session ID")
-            if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:
-                return _invalid_request("Session ID too long")
+            if (header_error := self._chat_session_header_error(provided_session_id)) is not None:
+                return header_error
             session_id = provided_session_id
             try:
-                db = await self._ensure_session_db_async()
-                if db is not None:
+                store = self._store_beside(await self._ensure_store_async())
+                if store is not None:
                     # #98619/#13437: a client-addressed id from before a compression rotation
                     # must adopt the live continuation tip — history loads from it, the turn and
                     # the wake target bind it, and a detached delegation delivery row persisted
@@ -872,16 +1021,23 @@ class OpenAICompatRoutesMixin:
                     # the delivery writer (gateway/wake.py) and /v1/runs use; fails open.
                     from gateway.platforms.api_server_runs import _resolve_live_session_id
                     session_id = await _resolve_live_session_id(self, provided_session_id)
-                    history = await asyncio.to_thread(db.get_messages_as_conversation, session_id)
+                    history = [
+                        m.as_openai_message()
+                        for m in await store.aio.messages.read_conversation(
+                            session_id, ConversationRequest(repair_alternation=True),
+                        )
+                    ]
             except Exception as e:
                 logger.warning("Failed to load session history for %s: %s", session_id, e)
                 history = []
         else:
             # Stable id from the conversation fingerprint so Open WebUI-style clients map onto
-            # one Hermes session; namespaced by the routed profile (#123989).
+            # one Hermes session; namespaced by the routed profile (#123989) and by the declared
+            # X-Hermes-Session-Key, so a multi-user frontend's users who open alike stay apart.
             first_user = next(
                 (cm.get("content", "") for cm in conversation_messages if cm.get("role") == "user"), "")
-            session_id = _derive_chat_session_id(system_prompt, first_user, _api_request_profile.get())
+            session_id = _derive_chat_session_id(
+                system_prompt, first_user, _api_request_profile.get(), gateway_session_key)
             session_id, lookup_error = await self._implicit_chat_session(request, session_id)
             if lookup_error is not None:
                 return lookup_error
@@ -893,6 +1049,10 @@ class OpenAICompatRoutesMixin:
             model_alias=model_name)
         if selection_error is not None:
             return selection_error
+        from gateway.platforms.api_server_media_parts import audio_refusal
+        if (refused := await audio_refusal(self, conversation_messages, lambda: _parse_chat_messages(messages)[2],
+                route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)) is not None:
+            return refused  # today's refusal: this model does not take audio
         run_kwargs = dict(
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
@@ -904,11 +1064,15 @@ class OpenAICompatRoutesMixin:
             # id from a header-less client is NOT: delegate_task keeps its forced-sync fallback
             # there — the wake would hard-fail or land in history that client never reloads.
             session_history_delivery=("1" if provided_session_id else ""))
-        run_kwargs.update(self._authority_chat_kwargs(request, provided_session_id))
+        run_kwargs.update(self._request_runtime_kwargs(body, route, agent_overrides))
+        run_kwargs.update(self._authority_chat_kwargs(request, provided_session_id, body))
         # This is presentation only. The ordinary API-key/session authorization
         # above still applies; it grants no internal ingress or control authority.
         if provided_session_id and body.get("hermes_notification_category") == "diagnostic":
             run_kwargs["notification_category"] = "diagnostic"
+        model_name, selection = self._planned_response_model(
+            model_name, route, agent_overrides,
+            session_id=session_id, gateway_session_key=gateway_session_key)
         if stream:
             _stream_q = ThreadSafeAsyncQueue()
             # tool_call_ids with an emitted "running": a "completed" without one (internal/
@@ -942,7 +1106,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
                 tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
-                approval_session_key=completion_id, **run_kwargs)
+                approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
             # so a rotation mid-turn (after these headers are prepared) never changes what the
@@ -951,7 +1115,7 @@ class OpenAICompatRoutesMixin:
             return await self._write_sse_chat_completion(
                 request, completion_id, model_name, created, _stream_q,
                 agent_task, agent_ref, session_id=(provided_session_id or session_id),
-                gateway_session_key=gateway_session_key)
+                gateway_session_key=gateway_session_key, selection=selection)
 
         async def _compute_completion():
             return await self._run_agent(**run_kwargs)
@@ -966,31 +1130,24 @@ class OpenAICompatRoutesMixin:
         result, usage = outcome
         presentation_muted = result.get("_notification_presentation_suppressed") is True
         final_response = _resolve_media_to_data_urls(result.get("final_response") or "")
-        completed, is_partial, is_failed, err_msg = _result_flags(result)
+        outcome, is_partial, is_failed, err_msg = _result_flags(result)
         if err_msg:
             err_msg = _redact_api_error_text(err_msg)
-        finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg)
+        finish_reason = _finish_reason(outcome, is_partial, err_msg)
         # Same #13437 identity contract as the SSE path: an explicit-header client is echoed
         # the stable id it sent; a fingerprint-derived (header-less) turn keeps reporting the
         # id the agent actually resolved, so headerless clients still learn where the turn went.
         response_headers = {"X-Hermes-Session-Id": (provided_session_id or result.get("session_id", session_id))}
         if gateway_session_key:
             response_headers["X-Hermes-Session-Key"] = gateway_session_key
-        # Hard fail (no usable text AND a real failure) -> 502 OpenAI error envelope so SDK
-        # clients raise instead of rendering the failure string as message.content.
-        if not final_response and (is_failed or is_partial):
-            err_body = _openai_error(
-                "" if presentation_muted else (err_msg or "Agent run did not produce a response."), err_type="server_error",
-                code="agent_incomplete")
-            err_body["error"]["hermes"] = {
-                "completed": completed, "partial": is_partial, "failed": is_failed}
-            response_headers["X-Hermes-Completed"] = "false"
-            response_headers["X-Hermes-Partial"] = "true" if is_partial else "false"
-            return web.json_response(err_body, status=502, headers=response_headers)
+        failure = self._chat_failure_response(
+            result, selection, final_response, err_msg, response_headers, muted=presentation_muted)
+        if failure is not None:
+            return failure
         # Soft partial (some text, run incomplete): 200 + finish_reason="length"/Hermes extras.
         response_data = {
             "id": completion_id, "object": "chat.completion", "created": created,
-            "model": model_name,
+            "model": self._effective_response_model(result, usage, model_name),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "" if presentation_muted else final_response},
                          "finish_reason": finish_reason}],
             "usage": _chat_usage_payload(usage)}
@@ -998,14 +1155,35 @@ class OpenAICompatRoutesMixin:
         reasoning_text = _turn_reasoning_text(history, user_message, result)
         if reasoning_text and not presentation_muted:
             response_data["choices"][0]["message"]["reasoning_content"] = reasoning_text
-        if is_partial or is_failed or not completed:
+        if outcome != "complete":
             response_data["hermes"] = _hermes_extras(
-                completed, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
             response_headers["X-Hermes-Completed"] = "false"
             response_headers["X-Hermes-Partial"] = "true" if is_partial else "false"
             if err_msg and not presentation_muted:
                 response_headers["X-Hermes-Error"] = _redact_api_error_text(err_msg, limit=200)
         return web.json_response(response_data, headers=response_headers)
+
+    def _chat_failure_response(
+        self, result: Any, selection: Optional[str], final_response: str, err_msg, headers: dict[str, str], *,
+        muted: bool) -> Optional[web.Response]:
+        """The error response for a non-streaming chat turn that must not answer 200, else None:
+        a provider-rejected requested model is OpenAI's 404 ``model_not_found``; a hard fail (no
+        usable text AND a real failure) is a 502 envelope, so SDK clients raise instead of
+        rendering the failure string as message.content."""
+        from gateway.platforms.api_server import _openai_error
+        if (not_found := self._requested_model_not_found(result, selection)) is not None:
+            return web.json_response(not_found, status=404, headers=headers)
+        outcome, is_partial, is_failed, _ = _result_flags(result)
+        if final_response or not (is_failed or is_partial):
+            return None
+        err_body = _openai_error(
+            "" if muted else (err_msg or "Agent run did not produce a response."), err_type="server_error",
+            code="agent_incomplete")
+        err_body["error"]["hermes"] = {"completed": outcome == "complete", "partial": is_partial, "failed": is_failed}
+        headers["X-Hermes-Completed"] = "false"
+        headers["X-Hermes-Partial"] = "true" if is_partial else "false"
+        return web.json_response(err_body, status=502, headers=headers)
 
     def _chat_request_id(self, request: web.Request) -> Optional[str]:
         """Durable admission identity of a Chat Completions Idempotency-Key. It carries the
@@ -1014,12 +1192,14 @@ class OpenAICompatRoutesMixin:
         key = request.headers.get('Idempotency-Key')
         return f'chat:{self._run_idempotency_scope(request)}:{key}' if key else None
 
-    def _authority_chat_kwargs(self, request: web.Request, provided_session_id) -> dict:
+    def _authority_chat_kwargs(self, request: web.Request, provided_session_id, body) -> dict:
         """Admission identity of a Chat Completions turn under session authority; none before it."""
         if getattr(self.gateway_runner, 'session_authority', None) is None:
             return {}
         return dict(request_id=self._chat_request_id(request), history_from_session=bool(provided_session_id),
-                    run_owner_scope=self._run_idempotency_scope(request))
+                    run_owner_scope=self._run_idempotency_scope(request),
+                    # gateway.wake's self-post: display only, like the notification category; grants nothing.
+                    wake=bool(provided_session_id) and body.get("hermes_wake") is True)
 
     async def _implicit_chat_session(self, request: web.Request, session_id: str) -> tuple:
         """A derived (header-less) id whose session was deleted names a new conversation with the
@@ -1035,11 +1215,11 @@ class OpenAICompatRoutesMixin:
         if authority is None:
             return session_id, None  # admission refuses the unserved profile with its own verdict
         import sqlite3
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import STORE_FAILURES, AuthorityRefusal
         try:
-            return await asyncio.to_thread(implicit_api_session, authority.db, session_id,
+            return await asyncio.to_thread(implicit_api_session, authority.persistence, session_id,
                                            self._chat_request_id(request)), None
-        except (RuntimeStoreError, sqlite3.Error, OSError) as exc:
+        except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return session_id, store_error_response(_openai_error, exc)
@@ -1062,7 +1242,7 @@ class OpenAICompatRoutesMixin:
         route), folded into the key because the store keeps the fingerprint only as the slot's value.
         """
         from gateway.platforms.api_server import _error_response, _idem_cache, _make_request_fingerprint
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import AuthorityRefusal
         idempotency_key = request.headers.get("Idempotency-Key")
         try:
             # Durable /v1/runs admissions own idempotency under session authority; the in-memory
@@ -1075,7 +1255,7 @@ class OpenAICompatRoutesMixin:
             else:
                 result, usage = await compute()
             return (result, usage), None
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return None, store_error_response(_openai_error, exc)
@@ -1101,11 +1281,12 @@ class OpenAICompatRoutesMixin:
     async def _write_sse_chat_completion(
         self, request: web.Request, completion_id: str, model: str,
         created: int, stream_q, agent_task, agent_ref=None, session_id: str | None = None,
-        gateway_session_key: str | None = None) -> web.StreamResponse:
+        gateway_session_key: str | None = None, selection: str | None = None) -> web.StreamResponse:
         """Stream ``chat.completion.chunk`` frames from the agent's delta queue. On client
         disconnect the agent is interrupted (stops LLM calls), then its task wrapper cancelled."""
         from gateway.platforms.api_server import (
-            _abandon_agent_task, _chat_usage_payload, _resolve_media_to_data_urls, _sse_frame)
+            _abandon_agent_task, _chat_usage_payload, _redact_api_error_text, _resolve_media_to_data_urls,
+            _sse_frame)
         response = await self._prepare_sse_response(request, session_id, gateway_session_key)
 
         def _chunk(delta: dict[str, Any], finish_reason=None, **extra) -> dict[str, Any]:
@@ -1145,12 +1326,16 @@ class OpenAICompatRoutesMixin:
             except Exception as exc:
                 agent_error = exc
                 logger.error("Agent task %s failed during SSE streaming: %s", completion_id, exc)
-            completed, is_partial, is_failed, err_msg = _result_flags(result)
+            outcome, is_partial, is_failed, err_msg = _result_flags(result)
             if agent_error is not None:
                 is_failed = True
                 err_msg = err_msg or str(agent_error)
-            finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg, agent_error)
+            if err_msg:
+                err_msg = _redact_api_error_text(err_msg)
+            finish_reason = _finish_reason(outcome, is_partial, err_msg, agent_error)
+            effective_model = self._effective_response_model(result, usage, model)
             finish_chunk = _chunk({}, finish_reason, usage=_chat_usage_payload(usage))
+            finish_chunk["model"] = effective_model
             presentation_muted = (
                 (isinstance(result, dict) and result.get("_notification_presentation_suppressed") is True)
                 or getattr(agent_error, "_notification_presentation_suppressed", False) is True
@@ -1159,8 +1344,10 @@ class OpenAICompatRoutesMixin:
             # content) can return a final_response without firing any content delta; emit it
             # once so the client does not see an empty stream (#31449). Mirrors
             # _ResponsesStream.collect_result for /v1/responses.
+            fallback_meta = {}
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
+                fallback_meta = _fallback_answer_meta(result, fallback_text)
                 if fallback_text:
                     await response.write(_sse_frame(_chunk({"content": fallback_text})))
             elif not presentation_muted:
@@ -1169,12 +1356,14 @@ class OpenAICompatRoutesMixin:
                 if tail:
                     await response.write(_sse_frame(_chunk({"content": tail if appended else _transformed_notice() + tail})))
             if finish_reason != "stop":
-                if err_msg and not presentation_muted:
-                    finish_chunk["error"] = {
-                        "message": err_msg,
-                        "type": type(agent_error).__name__ if agent_error else "agent_error"}
+                error = self._stream_finish_error(result, selection, "" if presentation_muted else err_msg, agent_error)
+                if error is not None:
+                    finish_chunk["error"] = error
                 finish_chunk["hermes"] = _hermes_extras(
-                    completed, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                    outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                # Distinguish a single streamed answer from the one-frame fallback above.
+                finish_chunk["hermes"]["content_streamed"] = content_sent
+                finish_chunk["hermes"].update(fallback_meta)
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
@@ -1193,7 +1382,8 @@ class OpenAICompatRoutesMixin:
         self, request: web.Request, response_id: str, model: str, created_at: int, stream_q,
         agent_task, agent_ref, conversation_history: list[dict[str, str]], user_message: str,
         instructions: Optional[str], conversation: Optional[str], store: bool, session_id: str,
-        gateway_session_key: Optional[str] = None, durable_key=None, terminal_replay=False) -> web.StreamResponse:
+        gateway_session_key: Optional[str] = None, durable_key=None, terminal_replay=False,
+        selection: Optional[str] = None) -> web.StreamResponse:
         """Write the SSE stream for POST /v1/responses.
 
         Events: ``response.created`` -> ``output_text.delta/done`` + ``output_item.added/done``
@@ -1210,7 +1400,7 @@ class OpenAICompatRoutesMixin:
             self, response, response_id=response_id, model=model, created_at=created_at,
             conversation_history=conversation_history, user_message=user_message,
             instructions=instructions, conversation=conversation, store=store, session_id=session_id,
-            durable_key=durable_key, terminal_replay=terminal_replay)
+            durable_key=durable_key, terminal_replay=terminal_replay, selection=selection)
         try:
             await st.emit_created()
             async for item in _iter_stream_items(stream_q, agent_task, response):
@@ -1221,28 +1411,30 @@ class OpenAICompatRoutesMixin:
                 await st.dispatch(item)
             await st.flush_batch()
             await st.collect_result(agent_task)
+            st.model = self._effective_response_model(st.result, st.usage, st.model)
             await st.close_message_item()
             if st.agent_error and not (durable_key and st.result):
                 await st.emit_failed()
             else:
                 await st.emit_completed()
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
-            st.persist_incomplete_if_needed()
+            await st.persist_incomplete_if_needed()
             await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
             logger.info("SSE client disconnected; interrupted agent task %s", response_id)
         except asyncio.CancelledError:
-            # Server-side cancellation (shutdown, timeout): persist incomplete, then re-raise.
-            st.persist_incomplete_if_needed()
+            # Server-side cancellation (shutdown, timeout): abandon the agent first (a second cancel
+            # landing in the persist await must not skip it), persist incomplete, then re-raise.
             await _abandon_agent_task(
                 agent_ref, agent_task, "SSE task cancelled",
                 reap_source="api_server_sse_cancelled", await_cancel=False)
+            await st.persist_incomplete_if_needed()
             logger.info("SSE task cancelled; persisted incomplete snapshot for %s", response_id)
             raise
         except Exception as exc:
             # Unhandled agent error (BadRequestError, AuthenticationError, ...): emit
             # response.failed and end the stream cleanly (no TransferEncodingError).
             import traceback as _tb
-            st.persist_incomplete_if_needed()
+            await st.persist_incomplete_if_needed()
             st.agent_error = _redact_api_error_text(_tb.format_exc())
             with suppress(Exception):
                 await st.emit_crash(exc)
@@ -1287,10 +1479,10 @@ class OpenAICompatRoutesMixin:
             from gateway.platforms.api_server_response_admissions import request_binding
             response_store = self._current_response_store()
             binding = request_binding(self, request, durable_key)
-            if not response_store.request_key_matches(durable_key[0], binding):
+            matches, replay = await response_store.off_loop(_matching_replay, response_store, durable_key[0], binding)
+            if not matches:
                 return durable_key, idempotency_scope, idempotency_key, web.json_response(
                     _openai_error('admission_conflict', code='admission_conflict'), status=409)
-            replay = response_store.get(durable_key[0])
             if replay is not None:
                 if replay.get('fingerprint') != durable_key[1]:
                     return durable_key, idempotency_scope, idempotency_key, web.json_response(
@@ -1306,7 +1498,7 @@ class OpenAICompatRoutesMixin:
                     replay['response'], headers=replay.get('headers') or {})
         return durable_key, idempotency_scope, idempotency_key, None
 
-    async def _handle_responses(self, request: web.Request) -> web.Response:
+    async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _coerce_request_bool,
@@ -1338,11 +1530,11 @@ class OpenAICompatRoutesMixin:
         if replayed is not None:
             return replayed
         from gateway.platforms.api_server_response_admissions import prepare_context
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import AuthorityRefusal
         try:
             context, error = await prepare_context(
                 self, request, body, gateway_session_key, durable_key, idempotency_scope, idempotency_key)
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return store_error_response(_openai_error, exc)
@@ -1351,10 +1543,17 @@ class OpenAICompatRoutesMixin:
         session_id, user_message = context['session_id'], context['user_message']
         conversation_history, instructions = context['conversation_history'], context['instructions']
         run_kwargs, run_agent = context['run_kwargs'], context['run_agent']
-        response_id, created_at = _response_identity(self._current_response_store(), durable_key)
-        response_model = body.get('model', self._model_name)
+        response_store = self._current_response_store()
+        response_id, created_at = await _response_identity(response_store, durable_key)
+        # An admitted (durable) turn's selection lives in its settings; run_kwargs is then empty.
+        admitted = context.get('selection')
+        chosen = admitted if admitted is not None else run_kwargs
+        response_model, selection = self._planned_response_model(
+            body.get('model', self._model_name), chosen.get("route"), chosen,
+            session_id=session_id, gateway_session_key=gateway_session_key, accepted=admitted is not None)
         if durable_key:
-            response_model = self._current_response_store().request_model(durable_key[0], response_model)
+            # The label pinned at acceptance (already planned) survives route changes and retries.
+            response_model = await response_store.off_loop(response_store.request_model, durable_key[0], response_model)
         if stream:
             _stream_q = ThreadSafeAsyncQueue()
 
@@ -1387,7 +1586,8 @@ class OpenAICompatRoutesMixin:
                 conversation_history=conversation_history, user_message=user_message,
                 instructions=instructions, conversation=conversation, store=store,
                 session_id=session_id, gateway_session_key=gateway_session_key,
-                durable_key=durable_key, terminal_replay=context.get('terminal_replay', False))
+                durable_key=durable_key, terminal_replay=context.get('terminal_replay', False),
+                selection=selection)
 
         async def _compute_response():
             return await run_agent(**run_kwargs)
@@ -1398,10 +1598,13 @@ class OpenAICompatRoutesMixin:
         if err is not None:
             return err
         if durable_key is not None:
-            replay = self._current_response_store().get(durable_key[0])
+            response_store = self._current_response_store()
+            replay = await response_store.off_loop(response_store.get, durable_key[0])
             if _settled(replay):
                 return web.json_response(replay['response'], headers=replay.get('headers') or {})
         result, usage = outcome
+        if (not_found := self._requested_model_not_found(result, selection)) is not None:
+            return web.json_response(not_found, status=404)
         final_response = _resolve_media_to_data_urls(result.get("final_response", ""))
         if not final_response:
             final_response = _redact_api_error_text(result.get("error", "(No response generated)"))
@@ -1419,30 +1622,28 @@ class OpenAICompatRoutesMixin:
             conversation_history, user_message, result)
         response_data = {
             "id": response_id, "object": "response", "status": _response_status(result),
-            "created_at": created_at, "model": response_model,
+            "created_at": created_at, "model": self._effective_response_model(result, usage, response_model),
             "output": self._extract_output_items(result, start_index=output_start_index,
                 **({'response_id': response_id} if durable_key else {})),
             "usage": _responses_usage_payload(usage)}
+        response_store = self._current_response_store()  # at use time: the store can be swapped mid-turn
         if durable_key:
-            response_data['output'] = self._current_response_store().order_output(durable_key[0], response_data['output'])
+            response_data['output'] = await response_store.off_loop(
+                response_store.order_output, durable_key[0], response_data['output'])
         if response_data['status'] == 'failed':
             response_data['error'] = {'code': 'agent_error', 'message': _redact_api_error_text(
                 result.get('error') or 'The admitted turn failed.')}
-        if store:
-            response_store = self._current_response_store()
-            advance_conversation = conversation and (not context.get('terminal_replay')
-                or response_store.get_conversation(conversation) in (None, response_id))
-            response_store.put(response_id, {
-                "response": response_data, "conversation_history": full_history,
-                "instructions": instructions, "session_id": _effective_session_id})
-            if advance_conversation:
-                response_store.set_conversation(conversation, response_id)
+        snapshot = (response_id, {"response": response_data, "conversation_history": full_history,
+                    "instructions": instructions, "session_id": _effective_session_id}) if store else None
         response_headers = {"X-Hermes-Session-Id": _effective_session_id}
         if gateway_session_key:
             response_headers["X-Hermes-Session-Key"] = gateway_session_key
-        if durable_key is not None:
-            self._current_response_store().put(durable_key[0], {
-                'fingerprint': durable_key[1], 'response': response_data, 'headers': response_headers})
+        replay_record = (durable_key[0], {'fingerprint': durable_key[1], 'response': response_data,
+                         'headers': response_headers}) if durable_key is not None else None
+        if snapshot is not None or replay_record is not None:
+            # Awaited before answering, so the returned id (and its replay record) read back at once.
+            await response_store.off_loop(_store_nonstream_response, response_store, snapshot, replay_record,
+                                          conversation, bool(context.get('terminal_replay')))
         return web.json_response(response_data, headers=response_headers)
 
     async def _handle_get_response(self, request: web.Request) -> web.Response:
@@ -1452,7 +1653,8 @@ class OpenAICompatRoutesMixin:
         if auth_err:
             return auth_err
         response_id = request.match_info["response_id"]
-        stored = self._current_response_store().get(response_id)
+        store = self._current_response_store()
+        stored = await store.off_loop(store.get, response_id)
         if stored is None:
             return _error_response(f"Response not found: {response_id}", 404)
         return web.json_response(stored["response"])
@@ -1464,7 +1666,8 @@ class OpenAICompatRoutesMixin:
         if auth_err:
             return auth_err
         response_id = request.match_info["response_id"]
-        if not self._current_response_store().delete(response_id):
+        store = self._current_response_store()
+        if not await store.off_loop(store.delete, response_id):
             return _error_response(f"Response not found: {response_id}", 404)
         return web.json_response({"id": response_id, "object": "response", "deleted": True})
 
@@ -1497,7 +1700,8 @@ class OpenAICompatRoutesMixin:
                 history = prior + [current_user] + agent_messages
         else:
             history = prior + [current_user, {"role": "assistant", "content": final_response}]
-        return _cap_history_tool_outputs(history, tool_output_max_chars)
+        # A stored snapshot keeps no inline audio: chaining replays the omission marker instead.
+        return _cap_history_tool_outputs(history_without_audio(history), tool_output_max_chars)
 
     @staticmethod
     def _response_messages_turn_start_index(

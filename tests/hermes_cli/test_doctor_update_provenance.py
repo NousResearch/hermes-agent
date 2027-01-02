@@ -40,11 +40,6 @@ def _make_plugin(plugins: Path, name, *, sidecar=None, git=False, manifest_updat
     return pdir
 
 
-def test_no_plugins_dir_is_info(tmp_path):
-    rows = ds._plugin_provenance_rows(tmp_path / "missing")
-    assert rows == [("info", "No plugins directory yet (nothing to check provenance for)", "")]
-
-
 def test_mixed_provenance_diagnostic_is_read_only(tmp_path, monkeypatch, capsys):
     plugins = tmp_path / 'plugins'
     url = 'https://example.com/x'

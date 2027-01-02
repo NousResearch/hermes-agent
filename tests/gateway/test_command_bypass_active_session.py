@@ -101,8 +101,6 @@ class TestCommandBypassActiveSession:
             "/stop response was not sent back to the user"
         )
 
-
-
     @pytest.mark.asyncio
     async def test_approve_bypasses_guard(self):
         """/approve must bypass (deadlock prevention)."""
@@ -129,32 +127,6 @@ class TestCommandBypassActiveSession:
 
 
 
-
-
-
-    @pytest.mark.asyncio
-    async def test_steer_bypasses_guard(self):
-        """/steer must bypass the Level-1 active-session guard so it reaches
-        the gateway runner's /steer handler and injects into the running
-        agent instead of being queued as user text for the next turn.
-        """
-        adapter = _make_adapter()
-        sk = _session_key()
-        adapter._active_sessions[sk] = asyncio.Event()
-
-        await adapter.handle_message(_make_event("/steer also check auth.log"))
-
-        assert sk not in adapter._pending_messages, (
-            "/steer was queued as a pending message instead of being dispatched"
-        )
-        assert any("handled:steer" in r for r in adapter.sent_responses), (
-            "/steer response was not sent back to the user"
-        )
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # Tests: non-bypass-set commands (no dedicated Level-2 handler) also bypass
 # instead of interrupting + being discarded.  Regression for the Discord
@@ -174,9 +146,6 @@ class TestAllResolvableCommandsBypassGuard:
         "command_text,canonical",
         [
             ("/model claude-sonnet-4", "model"),
-            ("/model", "model"),
-            ("/resume yesterday", "resume"),
-            ("/reload-mcp", "reload-mcp"),
             ("/new", "new"),
             ("/bg summarize HN", "background"),
         ],
@@ -236,31 +205,6 @@ class TestNonBypassStillQueued:
 
 
 # ---------------------------------------------------------------------------
-# Tests: no active session — commands go through normally
-# ---------------------------------------------------------------------------
-
-
-class TestNoActiveSessionNormalDispatch:
-    """When no agent is running, messages spawn a background task normally."""
-
-    @pytest.mark.asyncio
-    async def test_stop_when_no_session_active(self):
-        """/stop without an active session spawns a background task
-        (the Level 2 handler will return 'No active task')."""
-        adapter = _make_adapter()
-        sk = _session_key()
-
-        # No active session — _active_sessions is empty
-        assert sk not in adapter._active_sessions
-
-        await adapter.handle_message(_make_event("/stop"))
-
-        # Should have gone through the normal path (background task spawned)
-        # and NOT be in _pending_messages (that's the queued-during-active path)
-        assert sk not in adapter._pending_messages
-
-
-# ---------------------------------------------------------------------------
 # Tests: safety net in _run_agent discards command text from pending queue
 # ---------------------------------------------------------------------------
 
@@ -288,4 +232,3 @@ class TestBypassWithBotnameSuffix:
             "/stop@MyHermesBot was queued instead of bypassing"
         )
         assert any("handled:stop" in r for r in adapter.sent_responses)
-

@@ -12,6 +12,26 @@ from argparse import Namespace
 import pytest
 
 
+@pytest.mark.platforms("windows")
+def test_cli_startup_does_not_query_uname_for_windows_detection():
+    # Use a fresh interpreter so an already imported module or a warm uname cache cannot mask a probe.
+    import subprocess
+    from pathlib import Path
+
+    code = """
+import os, platform, sys
+from unittest.mock import patch
+
+sys.path.insert(0, os.getcwd())
+with patch.object(platform, "uname", wraps=platform.uname) as uname:
+    from hermes_cli import main
+    main._set_process_title()
+    uname.assert_not_called()
+"""
+    subprocess.run([sys.executable, "-I", "-c", code], cwd=Path(__file__).resolve().parents[2],
+                   check=True, timeout=60)
+
+
 def _args(command):
     return Namespace(accept_hooks=True, command=command, cron_command=None, gateway_command=None,
                      mcp_action=None, tui=False, yolo=False, safe_mode=False, ignore_user_config=False)
@@ -59,7 +79,6 @@ def test_non_chat_agent_command_still_registers_hooks(monkeypatch):
 @pytest.mark.parametrize(("command", "subcommand", "interactive"), [
     ("gateway", {"gateway_command": "run"}, False),  # a service: a hidden console is not a person (#127822)
     ("cron", {"cron_command": "tick"}, False),       # scheduled: nobody at the console
-    ("mcp", {"mcp_action": "serve"}, False),         # stdin carries the protocol stream
     ("acp", {}, False),                              # stdin carries the protocol stream
     ("rl", {}, True),                                # a foreground command may still ask at its terminal
 ])
@@ -134,8 +153,7 @@ def test_session_store_open_runs_no_state_db_or_checkpoint_maintenance(monkeypat
     from cli import HermesCLI
     calls = []
     monkeypatch.setattr(cli_mod, "_run_state_db_auto_maintenance", lambda db: calls.append("state.db"))
-    monkeypatch.setattr(cli_mod, "_run_checkpoint_auto_maintenance", lambda: calls.append("checkpoints"))
-    import tools.checkpoint_maintenance as ckpt
+    import agent.checkpoints.maintenance as ckpt
     monkeypatch.setattr(ckpt, "auto_prune_from_config", lambda *a, **k: calls.append("checkpoints"))
     cli = types.SimpleNamespace()
     HermesCLI._init_session_store(cli)

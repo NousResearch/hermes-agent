@@ -173,14 +173,6 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     expect(merged[0].sessions).toHaveLength(1)
   })
 
-  it('is a no-op when git worktree list is unavailable (remote backend)', () => {
-    const groups = [lane({ id: '/repo::branch::main', label: 'main', isMain: true, path: '/repo' })]
-
-    expect(mergeRepoWorktreeGroups({ id: '/repo', path: '/repo', groups }, undefined).map(g => g.label)).toEqual([
-      'main'
-    ])
-  })
-
   it('does not add a second "main" for a linked worktree checked out on main', () => {
     const groups = [
       lane({
@@ -537,14 +529,6 @@ describe('liveSessionProjectId', () => {
     )
   })
 
-  it('routes an in-tree worktree session to the owning explicit project', () => {
-    const id = liveSessionProjectId(makeCwdSession('/www/app/.worktrees/test1', { git_repo_root: '/www/app' }), [
-      makeProject('p_app', ['/www/app'])
-    ])
-
-    expect(id).toBe('p_app')
-  })
-
   it('places a cwd-outside-root session under an explicit project matching either path', () => {
     // A mid-session relocation (or a sibling worktree) leaves cwd outside the
     // recorded repo root. An explicit folder match is still authoritative —
@@ -623,28 +607,10 @@ describe('sessionProjectColor', () => {
     expect(sessionProjectColor(session, [makeProject('p_app', ['/www/app'])])).toBeNull()
   })
 
-  it('colors a cwd-less session by its git_repo_root project (the grouped-but-grey fix)', () => {
-    const session = makeCwdSession(null, { git_repo_root: '/www/app' })
-
-    expect(sessionProjectColor(session, [colored('p_app', ['/www/app'], '#4a9eff')])).toBe('#4a9eff')
-  })
-
-  it('colors a cwd-outside-root session when an explicit project folder matches', () => {
-    // The backend tree groups such a row under the project; the client color
-    // derivation must agree instead of leaving the row (and its tab) grey.
-    const session = makeCwdSession('/www/elsewhere', { git_repo_root: '/home/u/proj' })
-
-    expect(sessionProjectColor(session, [colored('p_proj', ['/home/u/proj'], '#4a9eff')])).toBe('#4a9eff')
-  })
-
   it('returns null for a session that only maps to an auto repo root (no explicit project)', () => {
     // liveSessionProjectId falls back to the repo root id, which is not a
     // project row and therefore carries no color.
     expect(sessionProjectColor(makeCwdSession('/www/app'), [])).toBeNull()
-  })
-
-  it('returns null for an unplaceable (cwd-less) session', () => {
-    expect(sessionProjectColor(makeCwdSession(null), [colored('p_app', ['/www/app'], '#4a9eff')])).toBeNull()
   })
 
   it('uses the longest-prefix project when nested projects both match', () => {

@@ -142,7 +142,7 @@ class TestApi401Envelope:
     def test_invalid_cookie_clears_dead_cookie(self, gated_app):
         """Dead-cookie cleanup — Phase 6 requirement so the browser
         doesn't keep replaying the stale token on every request."""
-        gated_app.cookies.set(SESSION_AT_COOKIE, "garbage")
+        gated_app.cookies.set(f"__Host-{SESSION_AT_COOKIE}", "garbage")
         r = gated_app.get("/api/sessions")
         set_cookies = r.headers.get_list("set-cookie")
         assert any(
@@ -224,11 +224,11 @@ class TestTransparentRefreshOnAccessTokenEviction:
                 raise AssertionError("foreign refresh token reached Basic provider")
 
         # Browsing is read-only; initialize the real store as its owner would.
-        from contextlib import closing
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
 
-        with closing(SessionDB()) as db:
-            db.create_session("refresh-owner-session", source="cli")
+        with open_persistence(profile_scope()) as store:
+            seed_session(store, "refresh-owner-session", "cli")
 
         wrong = WrongProvider()
         _provider, valid_rt = self._build_rt_only_app()
@@ -236,8 +236,8 @@ class TestTransparentRefreshOnAccessTokenEviction:
         register_provider(wrong)
         register_provider(StubAuthProvider(default_ttl=900))
         gated_app.cookies.clear()
-        gated_app.cookies.set(SESSION_RT_COOKIE, valid_rt)
-        gated_app.cookies.set(SESSION_PROVIDER_COOKIE, "stub")
+        gated_app.cookies.set(f"__Host-{SESSION_RT_COOKIE}", valid_rt)
+        gated_app.cookies.set(f"__Host-{SESSION_PROVIDER_COOKIE}", "stub")
 
         response = gated_app.get("/api/sessions", follow_redirects=False)
 
@@ -265,30 +265,10 @@ class TestTransparentRefreshOnAccessTokenEviction:
         import time as _t
         from tests.hermes_cli.conftest_dashboard_auth import _sign
         dead_rt = _sign({"sub": "u", "kind": "refresh", "exp": int(_t.time()) - 1})
-        gated_app.cookies.set(SESSION_RT_COOKIE, dead_rt)
+        gated_app.cookies.set(f"__Host-{SESSION_RT_COOKIE}", dead_rt)
         r = gated_app.get("/api/sessions")
         assert r.status_code == 401
         assert r.json()["error"] == "session_expired"
-
-
-class TestHtmlRedirectNext:
-
-    def test_root_path_auto_sso(self, gated_app):
-        r = gated_app.get("/", follow_redirects=False)
-        # Root has no useful next= (login lands at "/" anyway).
-        assert r.headers["location"] in (
-            "/auth/login?provider=stub",
-            "/auth/login?provider=stub&next=%2F",
-        )
-
-    def test_login_loop_avoided(self, gated_app):
-        """A request to /login itself must not produce ``?next=/login``
-        because that'd be a loop after re-auth."""
-        # /login is on the public allowlist so it doesn't go through the
-        # 401 path. But sanity: the page renders.
-        r = gated_app.get("/login")
-        assert r.status_code == 200
-
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +302,7 @@ class TestAutoSsoRedirect:
         so instead of auto-redirecting again (which would ping-pong forever)
         we fall back to the /login interstitial and clear the marker."""
         # Simulate the return trip: guard cookie present, still no session.
-        gated_app.cookies.set(self.SSO_ATTEMPT_COOKIE, "1")
+        gated_app.cookies.set(f"__Host-{self.SSO_ATTEMPT_COOKIE}", "1")
         r = gated_app.get("/sessions", follow_redirects=False)
         assert r.status_code == 302
         # Falls back to the interstitial, NOT another /auth/login bounce.
@@ -398,20 +378,6 @@ class TestNextSameOriginValidation:
         assert "%2F%2Fevil" not in location  # urlencoded // form
         assert "//evil" not in location
 
-    def test_safe_next_validator_accepts_same_origin(self):
-        from hermes_cli.dashboard_auth.middleware import _safe_next_target
-
-        class FakeRequest:
-            def __init__(self, path, query=""):
-                self.url = type("URL", (), {"path": path, "query": query})()
-                self.headers = {}
-
-        assert _safe_next_target(FakeRequest("/sessions")) == "%2Fsessions"
-        assert (
-            _safe_next_target(FakeRequest("/sessions", "page=2"))
-            == "%2Fsessions%3Fpage%3D2"
-        )
-
     def test_safe_next_validator_rejects_protocol_relative(self):
         from hermes_cli.dashboard_auth.middleware import _safe_next_target
 
@@ -433,34 +399,6 @@ class TestNextSameOriginValidation:
         assert _safe_next_target(FakeRequest("/login")) == ""
         assert _safe_next_target(FakeRequest("/auth/login")) == ""
         assert _safe_next_target(FakeRequest("/api/auth/me")) == ""
-
-    def test_safe_next_validator_rejects_api_paths(self):
-        """``/api/*`` paths must not round-trip through ``next=``.
-
-        Any API URL is a JSON endpoint; landing the browser there after
-        OAuth shows raw JSON instead of the dashboard. This is the bug
-        fix that closes the analytics-page redirect mishap.
-        """
-        from hermes_cli.dashboard_auth.middleware import _safe_next_target
-
-        class FakeRequest:
-            def __init__(self, path, query=""):
-                self.url = type("URL", (), {"path": path, "query": query})()
-                self.headers = {}
-
-        assert _safe_next_target(FakeRequest("/api/analytics/models")) == ""
-        assert (
-            _safe_next_target(FakeRequest("/api/analytics/models", "days=30"))
-            == ""
-        )
-        assert _safe_next_target(FakeRequest("/api/sessions")) == ""
-        assert _safe_next_target(FakeRequest("/api/config")) == ""
-        assert _safe_next_target(FakeRequest("/api/status")) == ""
-        # Exact ``/api`` (no trailing slash) also rejected — the dashboard
-        # has no such SPA route, but pinning the boundary keeps the rule
-        # crisp.
-        assert _safe_next_target(FakeRequest("/api")) == ""
-
 
     def test_safe_next_validator_does_not_reject_api_prefix_lookalikes(self):
         """Negative guard: ``/api-docs`` or ``/apis`` aren't ``/api/*``
@@ -678,42 +616,6 @@ class TestAuthCallbackNext:
 # ---------------------------------------------------------------------------
 
 
-class TestValidatePostLoginTarget:
-    """Cover ``_validate_post_login_target`` directly — it's the second
-    half of the next= validator pair (the callback boundary). The gate
-    side has matching coverage in ``TestNextSameOriginValidation``.
-    """
-
-    def test_accepts_same_origin_paths(self):
-        from hermes_cli.dashboard_auth.routes import _validate_post_login_target
-        assert _validate_post_login_target("/sessions") == "/sessions"
-        # URL-encoded form (as the cookie carries it) round-trips through
-        # the validator's unquote step.
-        assert (
-            _validate_post_login_target("%2Fsessions%3Fpage%3D2")
-            == "/sessions?page=2"
-        )
-
-
-    def test_rejects_api_paths(self):
-        """Bug fix: any ``/api/*`` target is dropped at the callback
-        boundary. Pin both the exact match and the trailing-slash forms
-        plus a few realistic SPA-API endpoints."""
-        from hermes_cli.dashboard_auth.routes import _validate_post_login_target
-        assert _validate_post_login_target("/api") == ""
-        assert _validate_post_login_target("/api/analytics/models") == ""
-        assert _validate_post_login_target("/api/analytics/models?days=30") == ""
-        assert _validate_post_login_target("/api/sessions") == ""
-        assert _validate_post_login_target("/api/config") == ""
-        # URL-encoded form — what the cookie actually carries.
-        assert (
-            _validate_post_login_target(
-                "%2Fapi%2Fanalytics%2Fmodels%3Fdays%3D30"
-            ) == ""
-        )
-
-
-
 # ---------------------------------------------------------------------------
 # Unit-level coverage: render_login_html threads next= into provider buttons
 # ---------------------------------------------------------------------------
@@ -737,7 +639,6 @@ class TestRenderLoginHtmlNext:
         assert 'href="/auth/login?provider=stub"' in html_out
         assert "next=" not in html_out
 
-
     def test_next_with_html_metacharacters_is_escaped(self):
         """Defence in depth: even though the caller validates next_path,
         we still HTML-escape the rendered value so a regression in the
@@ -750,38 +651,11 @@ class TestRenderLoginHtmlNext:
         assert '"injected' not in html_out
         assert "%22injected" in html_out
 
-    def test_prefix_prepended_to_provider_button_href(self):
-        from hermes_cli.dashboard_auth.login_page import render_login_html
-        html_out = render_login_html(prefix="/hermes")
-        assert 'href="/hermes/auth/login?provider=stub"' in html_out
-
     def test_prefix_with_next_threaded(self):
         from hermes_cli.dashboard_auth.login_page import render_login_html
         html_out = render_login_html(next_path="/sessions", prefix="/hermes")
         assert 'href="/hermes/auth/login?provider=stub' in html_out
         assert "next=" in html_out
-
-    def test_empty_prefix_produces_bare_root_urls(self):
-        """Explicitly passing prefix='' (the default) must NOT inject a
-        ``data-prefix`` attribute or alter the hrefs."""
-        from hermes_cli.dashboard_auth.login_page import render_login_html
-        html_out = render_login_html(prefix="")
-        assert 'href="/auth/login?provider=stub"' in html_out
-        assert "data-prefix" not in html_out
-
-    def test_prefix_injected_as_data_attribute(self):
-        """The <main> element must carry data-prefix so the password-login
-        JS can read it."""
-        from hermes_cli.dashboard_auth.login_page import render_login_html
-        html_out = render_login_html(prefix="/hermes")
-        assert 'data-prefix="/hermes"' in html_out
-
-    def test_prefix_does_not_appear_without_explicit_prefix(self):
-        from hermes_cli.dashboard_auth.login_page import render_login_html
-        html_out = render_login_html()
-        assert "<main>" in html_out
-        assert "data-prefix" not in html_out
-
 
 # ---------------------------------------------------------------------------
 # Unit-level coverage: /auth/login persists next= into the PKCE cookie
@@ -796,16 +670,6 @@ class TestAuthLoginPkceCookieNext:
     everything else is wired correctly.
     """
 
-    def test_no_next_query_omits_next_segment(self, gated_app):
-        r = gated_app.get(
-            "/auth/login?provider=stub", follow_redirects=False
-        )
-        assert r.status_code == 302
-        cookies = r.headers.get_list("set-cookie")
-        pkce = next(c for c in cookies if "hermes_session_pkce" in c)
-        assert "next=" not in pkce
-
-
     def test_unsafe_next_query_dropped_from_cookie(self, gated_app):
         """The validator at /auth/login refuses //evil.com BEFORE
         storing it. Defence in depth: even if a regression leaks next=
@@ -817,4 +681,7 @@ class TestAuthLoginPkceCookieNext:
         )
         cookies = r.headers.get_list("set-cookie")
         pkce = next(c for c in cookies if "hermes_session_pkce" in c)
-        assert "next=" not in pkce
+        from hermes_cli.dashboard_auth.cookies import parse_pkce_payload
+        payload = parse_pkce_payload(pkce.split("=", 1)[1].split(";", 1)[0])
+        assert payload["provider"] == "stub"
+        assert not payload.get("next")

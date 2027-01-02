@@ -63,15 +63,37 @@ export function readInstallationCommit(root: string, origin: 'source' | 'bundled
   return z.string().regex(/^[0-9a-f]{40}$/).parse(commit)
 }
 
+/** The file the HEAD -> NEXT legs' synthetic commit adds (installer-common.sh::resolve_update_ref,
+ * windows-e2e.ps1::New-NextCommit). */
+const SYNTHETIC_NEXT_MARKER = '.hermes-e2e-next'
+
+/** The commit a reused packaged app may still report for an installed source checkout.
+ *
+ * `hermes update` keeps the packaged app when no desktop build input changed, and that app keeps
+ * naming the commit it was built from (hermes_cli/desktop_build_reuse.py). The harness can prove
+ * that case only for the synthetic NEXT commit, whose sole change is one marker file: there the
+ * parent is the commit the app may report. Any other installed commit, and any bundled install,
+ * returns undefined. */
+export function reusedDesktopBuildCommit(root: string, origin: 'source' | 'bundled', installed: string): string | undefined {
+  if (origin !== 'source') {
+    return undefined
+  }
+
+  const git: string = process.env.HERMES_E2E_REAL_GIT || 'git'
+  const parents = nativeText(git, ['-C', root, 'rev-list', '--parents', '-n', '1', installed]).split(/\s+/).slice(1)
+
+  if (parents.length !== 1) {
+    return undefined
+  }
+
+  const changed = nativeText(git, ['-C', root, 'diff', '--name-only', parents[0], installed])
+
+  return changed === SYNTHETIC_NEXT_MARKER ? parents[0] : undefined
+}
+
 const bundleEnvSchema = z.record(z.string(), z.string().nullable())
 
-/** The baked runtime defaults/clears of a bundled artifact, recorded in the
- * install stamp so the smoke driver can predict the app's resolved Hermes home
- * without reimplementing the banner. Absent for artifacts built before the
- * stamp carried it, and for source checkpoints. */
-export function readBundledBundleEnv(root: string): Record<string, string | null> | undefined {
-  const stampPath = path.join(root, '..', 'install-stamp.json')
-
+export function readBundledBundleEnvFromStamp(stampPath: string): Record<string, string | null> | undefined {
   // Absent for source checkpoints and artifacts built before the stamp carried
   // bundleEnv; treat as "no baked env" and fall back to the pinned home.
   if (!fs.existsSync(stampPath)) {
@@ -83,6 +105,14 @@ export function readBundledBundleEnv(root: string): Record<string, string | null
   )
 
   return stamp.bundleEnv
+}
+
+/** The baked runtime defaults/clears of a bundled artifact, recorded in the
+ * install stamp so the smoke driver can predict the app's resolved Hermes home
+ * without reimplementing the banner. Absent for artifacts built before the
+ * stamp carried it, and for source checkpoints. */
+export function readBundledBundleEnv(root: string): Record<string, string | null> | undefined {
+  return readBundledBundleEnvFromStamp(path.join(root, '..', 'install-stamp.json'))
 }
 
 const windowsProcesses = z.array(z.object({

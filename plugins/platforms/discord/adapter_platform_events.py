@@ -79,7 +79,8 @@ class DiscordPlatformEventsMixin:
     def _message_event_parts(self, message, extra_payload):
         """Shared normalizer for message edit/delete: (payload, source kwargs) or None."""
         author = getattr(message, "author", None)
-        if author is not None and getattr(author, "bot", False):
+        from plugins.platforms.discord.adapter_authorization import is_automated_message
+        if is_automated_message(message):
             return None  # bot's own progressive edits are noise, not user events
         thread_id, chat_id = self._thread_id_and_chat_for_channel(getattr(message, "channel", None))
         message_id = getattr(message, "id", None)

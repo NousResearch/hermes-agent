@@ -1,24 +1,28 @@
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
-import { sameAttachmentTurn, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { concatPartsByToolCall, keepWaitingToolCallsRunning } from '@/lib/chat-messages'
 import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  type GatewayEventPayload,
+  isTurnPrompt,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   textPart,
-  toChatMessages
+  toChatMessages,
+  withoutTurnRows
 } from '@/lib/chat-messages'
-import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { ownerOnAnotherMachine } from '@/store/locate-chats'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
-import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
-import { $projectTree } from '@/store/projects'
+import { allProjectTreeSessions } from '@/store/project-tree'
 import {
   $cronSessions,
   $currentCwd,
@@ -34,10 +38,8 @@ import {
   setCurrentBranch,
   setCurrentCwdTransient,
   setCurrentFastMode,
-  setCurrentModel,
   setCurrentModelTransient,
   setCurrentPersonality,
-  setCurrentProvider,
   setCurrentProviderTransient,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
@@ -50,6 +52,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { isOtherCopy } from '@/store/session-copy'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -57,7 +60,7 @@ import {
   tombstoneLifecycleChanged
 } from '@/store/session-removal'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { runtimeSessionOwner, sessionTileOwnerRoute } from '@/store/session-states'
+import { $sessionStates, runtimeSessionOwner, sessionTileOwnerRoute } from '@/store/session-states'
 
 // Re-exported for the many session-actions/tile call sites that already import
 // it from here; the canonical definition lives in @/store/session.
@@ -67,16 +70,59 @@ import { reportBackendContract, reportInstallMethodWarning } from '@/store/updat
 import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
+import { modelPickKey } from '../model-pick-ledger'
+import {
+  fenceRuntimeSnapshotPatch,
+  type SessionRuntimeStatePatch as RuntimeSnapshotPatch,
+  sessionInfoStatePatch
+} from '../use-message-stream/utils'
 
+import {
+  committedReplyCovers,
+  isSettledUnpersistedTail,
+  isStrictAnswerTextExtension,
+  lastFoldedResponseText,
+  livePlaceOnCommittedPage,
+  pageAccountsForReply,
+  replyAfterLastTool,
+  settledReplyPastTool
+} from './committed-reply'
+import { withEarlierRows } from './earlier-rows'
+import { listedSliceTarget } from './listed-rows'
+import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
+import {
+  isCommittedPrompt,
+  isGatewaySystemMarker,
+  isInflightUserAlreadyPersisted,
+  isLiveTailRow,
+  isPromptMessage as isPrompt,
+  latestPromptRunOf,
+  liveOptimisticUserRun,
+  optimisticUserPersistedOnPage,
+  refusedPromptCounterparts,
+  unstoredLiveRows,
+  withoutStoredOptimisticPrompts
+} from './optimistic-user-dedup'
+import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
-  persistedTurnsEquivalent,
+  placePreservedTurnRows,
+  receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
+import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
+import { carryRowIdentity } from './row-identity'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
-
-export { goneSessionVerdict, isSessionGoneError, resolveResumedBusy } from './resume-verdicts'
+import { publishSessionUsage, runtimeInfoUsage } from './session-usage'
+import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
+export {
+  chatMessageArraysEquivalent,
+  chatMessagesEquivalent,
+  chatPartsEquivalent,
+  chatReactionsEquivalent
+} from './message-equivalence'
+export { busyChangedDuringResume, goneSessionVerdict, isSessionGoneError, resolveResumedBusy } from './resume-verdicts'
 
 function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
   let appended = false
@@ -97,75 +143,6 @@ function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
 /** Reasoning / tool-call parts that the gateway inflight dump cannot express. */
 function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-/**
- * A live-turn row — the gateway's text-only `inflight` projection, a
- * still-streaming local bubble, or an interim row sealed inside the running
- * turn — as opposed to a committed transcript row.
- */
-function isLiveTailRow(message: ChatMessage): boolean {
-  return message.pending === true || isLiveTailReplyId(message.id) || message.interim === true
-}
-
-/**
- * True when `next` is a pure forward extension of the previous *answer* text.
- * Empty previous answer never accepts a dump as an extension — that is how the
- * mid-turn inflight flat dump used to sandwich structured rows (#76444).
- */
-export function isStrictAnswerTextExtension(next: string, previous: string): boolean {
-  const n = next.trim()
-  const p = previous.trim()
-
-  if (!p || !n) {
-    return false
-  }
-
-  return n.startsWith(p)
-}
-
-/**
- * Whether a committed bubble already holds the reply a stale live snapshot was
- * streaming. History folds a tool turn's narration, tools and answer into one
- * bubble while the snapshot carries the turn's whole text, so compare the
- * bubble's text with whitespace collapsed. The bubble must end in a reply: a
- * mid-turn commit ends on a tool call and the turn is still running.
- */
-function committedReplyCovers(message: ChatMessage, snapshot: string): boolean {
-  const text = message.parts
-    .flatMap(part => (part.type === 'text' ? [part.text] : []))
-    .join(' ')
-    .replace(/\s+/g, ' ')
-
-  return Boolean(replyAfterLastTool(message).trim()) && isStrictAnswerTextExtension(text, snapshot.replace(/\s+/g, ' '))
-}
-
-/** A folded tool-turn bubble's answer: its text after the last tool call. */
-function replyAfterLastTool(message: ChatMessage): string {
-  const lastTool = message.parts.findLastIndex(part => part.type === 'tool-call')
-
-  return chatMessageText({ ...message, parts: message.parts.slice(lastTool + 1) })
-}
-
-/**
- * Carry the durable row id and reactions from a same-turn `previous` row onto
- * `next` when it lacks them — reactions are keyed by row id, so they travel
- * together. Returns `next` itself when there is nothing to carry, else a NEW
- * object (the runtime repository caches normalized messages by identity).
- */
-function carryRowIdentity(next: ChatMessage, previous: ChatMessage): ChatMessage {
-  const rowId = next.rowId === undefined ? previous.rowId : undefined
-  const reactions = next.reactions === undefined && previous.reactions?.length ? previous.reactions : undefined
-
-  if (rowId === undefined && !reactions) {
-    return next
-  }
-
-  return {
-    ...next,
-    ...(rowId !== undefined ? { rowId } : {}),
-    ...(reactions ? { reactions: [...reactions] } : {})
-  }
 }
 
 /**
@@ -213,193 +190,6 @@ function preserveStructuralParts(message: ChatMessage, previous: ChatMessage): C
   return missing.length ? { ...message, parts: [...missing, ...message.parts] } : message
 }
 
-// Compile-time exhaustiveness guards. If a new field is added to ChatMessage
-// or a new part type appears in the ChatMessagePart union (e.g. @assistant-ui
-// ships one), these fail tsc until someone explicitly classifies it.
-//
-// COMPARED: fields whose change must trigger a re-render (setMessages).
-// Durable identity changes must publish too: view-side refresh reconciliation
-// must see an acknowledgement even when its visible text is unchanged.
-// IGNORED:  fields that are intentionally not compared — display-only metadata
-//           or reference identity the runtime already guarantees.
-//   attachmentRefs — composer-side metadata; already reconciled in reconcileResumeMessages
-//   serverRowSpan — backend rows the folded message covers; the older-page offset
-//                   accounting reads it, the transcript never paints it
-//
-// If your new field affects what the user sees in the transcript, add it to
-// COMPARED. If it's metadata that shouldn't trigger a re-render, add it to
-// IGNORED.
-const _chatMessageFieldsExhaustive: {
-  [K in Exclude<keyof ChatMessage, (typeof COMPARED_FIELDS)[number] | (typeof IGNORED_FIELDS)[number]>]: never
-} = {}
-
-const COMPARED_FIELDS = [
-  'rowId',
-  'persistedTurn',
-  'durableComplete',
-  'recovered',
-  'asyncResult',
-  'asyncResultKind',
-  'id',
-  'role',
-  'pending',
-  'error',
-  // Structured failure layer — drives the error card's title and action row,
-  // so a change (e.g. resume replay attaching the descriptor) must repaint.
-  'errorSurface',
-  'hidden',
-  'branchGroupId',
-  'interim',
-  'interrupted',
-  'reactions',
-  'timestamp',
-  'completedAt',
-  // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
-  // must re-render (set once at completion; stable afterwards).
-  'durationS'
-] as const
-
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'serverRowSpan'] as const
-
-// Compile-time check: every ChatMessagePart discriminant must be handled by
-// chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
-//   text, reasoning      → compared by .text
-//   tool-call             → compared by toolCallId/toolName + result presence
-//   source, image, file, data, generative-ui, audio, data-* → shallow primitive compare
-const _chatMessagePartTypesExhaustive: {
-  [T in Exclude<ChatMessage['parts'][number]['type'], (typeof HANDLED_PART_TYPES)[number]>]: never
-} = {}
-
-const HANDLED_PART_TYPES = [
-  'text',
-  'reasoning',
-  'tool-call',
-  'source',
-  'image',
-  'file',
-  'data',
-  'generative-ui',
-  'audio'
-] as const
-
-// Structural compare WITHOUT JSON.stringify — the only consumer asks "did
-// the transcript change, should I call setMessages?", so a slightly
-// conservative compare (occasionally false-negative → one extra idempotent
-// setMessages) is safe, but a false-POSITIVE (claiming equal when different)
-// would skip a needed update.
-export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: ChatMessage['parts'][number]): boolean {
-  // Reference equality fast-path
-  if (aPart === bPart) {
-    return true
-  }
-
-  if (aPart.type !== bPart.type) {
-    return false
-  }
-
-  if (aPart.timestamp !== bPart.timestamp || aPart.completedAt !== bPart.completedAt) {
-    return false
-  }
-
-  if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
-      return false
-    }
-
-    return (aPart as { text: string }).text === (bPart as { text: string }).text
-  }
-
-  if (aPart.type === 'tool-call') {
-    const aCall = aPart as { toolCallId?: string; toolName?: string; result?: unknown }
-    const bCall = bPart as { toolCallId?: string; toolName?: string; result?: unknown }
-
-    if (aCall.toolCallId !== bCall.toolCallId || aCall.toolName !== bCall.toolName) {
-      return false
-    }
-
-    // Compare whether result is present (undefined on both or defined on both)
-    const aHasResult = aCall.result !== undefined
-    const bHasResult = bCall.result !== undefined
-
-    return aHasResult === bHasResult
-  }
-
-  // For all other handled part types (source, image, file, data, generative-ui,
-  // audio, data-*), fall back to shallow primitive-key comparison — conservative:
-  // if we're not sure, claim not-equal (one extra setMessages is harmless, but
-  // skipping an update would break the UI).
-  // SAFETY: both parts already narrowed by `type` to flat primitive part kinds;
-  // the cast only exposes their keys for comparison, never reinterprets them.
-  const aPrimitive = aPart as unknown as Record<string, unknown>
-  // SAFETY: same narrowing as above; key comparison only.
-  const bPrimitive = bPart as unknown as Record<string, unknown>
-  const aKeys = Object.keys(aPrimitive).filter(k => typeof aPrimitive[k] !== 'object' || aPrimitive[k] === null)
-  const bKeys = Object.keys(bPrimitive).filter(k => typeof bPrimitive[k] !== 'object' || bPrimitive[k] === null)
-
-  if (aKeys.length !== bKeys.length) {
-    return false
-  }
-
-  return aKeys.every(k => aPrimitive[k] === bPrimitive[k])
-}
-
-export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMessage['reactions']): boolean {
-  const aList = a ?? []
-  const bList = b ?? []
-
-  if (aList === bList) {
-    return true
-  }
-
-  return (
-    aList.length === bList.length &&
-    aList.every((reaction, index) => reaction.emoji === bList[index].emoji && reaction.author === bList[index].author)
-  )
-}
-
-export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
-  if (
-    a.id !== b.id ||
-    a.rowId !== b.rowId ||
-    !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
-    a.role !== b.role ||
-    a.durableComplete !== b.durableComplete ||
-    a.recovered !== b.recovered ||
-    a.pending !== b.pending ||
-    a.error !== b.error ||
-    // Structural compare — the descriptor arrives as a fresh object per
-    // resume/replay, so identity comparison would repaint forever.
-    (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
-    (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
-    (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
-    a.hidden !== b.hidden ||
-    a.branchGroupId !== b.branchGroupId ||
-    a.timestamp !== b.timestamp ||
-    a.completedAt !== b.completedAt ||
-    // Interim gates the action footer, so flipping it must repaint (e.g. a
-    // previewed final settling onto a sealed interim bubble restores the bar).
-    (a.interim ?? false) !== (b.interim ?? false) ||
-    !chatReactionsEquivalent(a.reactions, b.reactions)
-  ) {
-    return false
-  }
-
-  if (a.parts.length !== b.parts.length) {
-    return false
-  }
-
-  return a.parts.every((part, index) => chatPartsEquivalent(part, b.parts[index]))
-}
-
-export function chatMessageArraysEquivalent(a: ChatMessage[], b: ChatMessage[]): boolean {
-  // Array-level identity fast-path (same reference)
-  if (a === b) {
-    return true
-  }
-
-  return a.length === b.length && a.every((message, index) => chatMessagesEquivalent(message, b[index]))
-}
-
 /**
  * Keep the CURRENT array when the replacement is content-equivalent.
  *
@@ -417,13 +207,12 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Durable history plus what only this window has: pending turn, assistant errors, command and review lines. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalAssistantErrors(withPendingTurn, previous)
+  return keepNoticesOfUnchangedTurns(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {
@@ -569,8 +358,6 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
  * row misses its committed copy and is appended a second time at the end of the
  * transcript — the duplicated user bubble of #67603.
  */
-const isGatewaySystemMarker = (message: ChatMessage): boolean =>
-  message.role === 'user' && chatMessageText(message).trimStart().startsWith('[System:')
 
 /**
  * Does the row carry anything a viewer would miss — streamed answer text, or
@@ -702,27 +489,6 @@ const settledReplyOverEmptyShell = (local: ChatMessage, authoritative: ChatMessa
 const withAuthoritativeTurnState = (local: ChatMessage, authoritative: ChatMessage): ChatMessage =>
   carryRowIdentity({ ...local, pending: authoritative.pending === true }, authoritative)
 
-/** Text of the response that follows a folded tool round, not the commentary before it. */
-function lastFoldedResponseText(message: ChatMessage): string {
-  let afterTool = false
-  let text = ''
-
-  for (const part of message.parts) {
-    if (part.type === 'tool-call') {
-      afterTool = true
-      text = ''
-
-      continue
-    }
-
-    if (afterTool && part.type === 'text') {
-      text = textWithoutReferenceLines(part.text).trim()
-    }
-  }
-
-  return afterTool ? text : ''
-}
-
 const toolCallIdsOf = (message: ChatMessage) =>
   message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
 
@@ -732,8 +498,6 @@ const textPartsOf = (message: ChatMessage) =>
 
     return text ? [text] : []
   })
-
-const isPrompt = (message: ChatMessage) => message.role === 'user' && !isGatewaySystemMarker(message)
 
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
@@ -771,19 +535,6 @@ function committedFoldsOfLocalTurn(candidates: ChatMessage[], previous: ChatMess
   )
 }
 
-const hasWholeLines = (haystack: string, needle: string) => `\n${haystack}\n`.includes(`\n${needle}\n`)
-
-/**
- * A fold carries sealed text verbatim as a text part, or inside Thinking when
- * the provider stored public commentary in `reasoning` (Codex Responses, #119716).
- */
-const foldCarriesText = (fold: ChatMessage, text: string) =>
-  fold.parts.some(part =>
-    part.type === 'text'
-      ? textWithoutReferenceLines(part.text).trim() === text
-      : part.type === 'reasoning' && hasWholeLines(part.text, text)
-  )
-
 /**
  * History folds a tool-heavy turn into one bubble, while the live stream sealed
  * each interim segment and the final answer as bubbles of their own. A sealed
@@ -792,12 +543,18 @@ const foldCarriesText = (fold: ChatMessage, text: string) =>
  * segment, #119540) or as the final answer, equal or extended (#118670). This
  * holds with a partial or missing completion receipt, where full-bubble
  * equality sees neither.
+ *
+ * A still-streaming bubble with tool calls is that occurrence only through its
+ * answer after the tools: a fold that committed that response (equal or
+ * extended) proves the tools before it finished. A reconnect resume can land
+ * the committed reply ahead of the turn's `message.complete`, and keeping the
+ * live bubble then drew the answer twice until the next refresh.
  */
 function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage): boolean {
   const liveToolIds = toolCallIdsOf(live)
   const sealed = live.pending !== true || live.interim === true
 
-  if (!folds.length || (liveToolIds.length && (!sealed || liveToolIds.some(id => !id)))) {
+  if (!folds.length || liveToolIds.some(id => !id)) {
     return false
   }
 
@@ -860,39 +617,7 @@ export function preserveLocalPendingTurnMessages(
   const nextIds = new Set(nextMessages.map(message => message.id))
   const previousRoleCounts = new Map<ChatMessage['role'], number>()
 
-  const newestOptimisticUser = [...previousMessages]
-    .reverse()
-    .find(message => message.role === 'user' && message.id.startsWith('user-'))
-
-  // A mid-turn redirect inserts its correction as a second optimistic user row
-  // directly before the live reply, so one turn can own a contiguous RUN of
-  // them. Preserving only the newest keeps the correction and drops the prompt
-  // that started the turn. Widen to the run — but only the contiguous one: any
-  // `user-*` row separated by an assistant reply is stale post-compression
-  // history, which is what the newest-only rule exists to discard.
-  const liveOptimisticUsers = new Set<ChatMessage>()
-
-  if (newestOptimisticUser) {
-    for (let index = previousMessages.indexOf(newestOptimisticUser); index > acknowledged.localIndex; index -= 1) {
-      const candidate = previousMessages[index]
-
-      if (candidate.role === 'user' && candidate.id.startsWith('user-')) {
-        liveOptimisticUsers.add(candidate)
-
-        continue
-      }
-
-      // Arrival-ordered mid-turn corrections sit BELOW the sealed live output
-      // (#73793): a live-tail assistant row between the prompt and its
-      // correction is still the same turn's run. Only a committed reply ends
-      // it — that is the post-compression staleness the rule exists to catch.
-      if (candidate.role === 'assistant' && isLiveTailRow(candidate)) {
-        continue
-      }
-
-      break
-    }
-  }
+  const liveOptimisticUsers = liveOptimisticUserRun(previousMessages, acknowledged.localIndex)
 
   // #121088: the acknowledged prompt's committed twin can sit anywhere in the
   // newly committed window — a compaction handoff or preserved-task notice
@@ -913,6 +638,9 @@ export function preserveLocalPendingTurnMessages(
       !isGatewaySystemMarker(message) &&
       (message.rowId !== undefined || message === newestAuthoritativeUser)
   )
+
+  const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
+  const hasCommittedNextUser = nextMessages.some(isCommittedPrompt)
 
   const preserved: ChatMessage[] = []
   // Authoritative id → richer local pending row. Replacing (not appending)
@@ -942,17 +670,6 @@ export function preserveLocalPendingTurnMessages(
     const isPendingAssistant =
       message.role === 'assistant' && (message.pending === true || message.id.startsWith('assistant-stream-'))
 
-    // A settled live-tail reply the backend has not committed yet is the only
-    // copy of that reply and must survive a stale refreshed page (#121613).
-    // Stream-id rows already enter through isPendingAssistant; this covers the
-    // settled rows that do not (an interim id the completion settled onto, or
-    // an appended `assistant-<ts>` bubble). Only the single newest row is
-    // guarded: anything with a newer local row after it (stale compression
-    // history, a superseded segment, the next turn's stream) belongs to the
-    // reconcile paths. Interim, hidden, and persisted rows stay out for the
-    // same reason: superseded interims, invisible rows, and fetchable rows
-    // are not the live tail.
-    //
     // A page that brings its own assistant row for this same reply ordinal has
     // rotated or compacted the transcript: that answer owns the slot, so the
     // cached row is superseded history rather than a live tail — resurrecting
@@ -960,14 +677,7 @@ export function preserveLocalPendingTurnMessages(
     // replacement. A stale page ends at the prompt (the reply is uncommitted),
     // so the ordinal stays empty there and the only copy still survives.
     const isSettledUnpersistedAssistant =
-      index === previousMessages.length - 1 &&
-      message.role === 'assistant' &&
-      message.pending !== true &&
-      message.interim !== true &&
-      message.hidden !== true &&
-      message.rowId === undefined &&
-      chatMessageText(message).trim() !== '' &&
-      !nextByRoleOrdinal.has(`assistant:${ordinal}`)
+      isSettledUnpersistedTail(previousMessages, index) && !nextByRoleOrdinal.has(`assistant:${ordinal}`)
 
     if (!isOptimisticUser && !isPendingAssistant && !isSettledUnpersistedAssistant) {
       continue
@@ -987,56 +697,31 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    if (isOptimisticUser && !liveOptimisticUsers.has(message)) {
-      continue
-    }
-
-    // The submit receipt already proved this row was saved. If the newest
-    // page has advanced beyond it, its absence is pagination, not unsent input.
-    if (isOptimisticUser && message.rowId !== undefined && message.rowId <= lastStoredRowId) {
-      continue
-    }
-
-    // Same for a reply whose completion receipt proved persistence: compaction
-    // can re-insert it under a newer id, so absence here is not loss. #117867
-    if (
-      isPendingAssistant &&
-      message.durableComplete === true &&
-      message.rowId !== undefined &&
-      message.rowId <= lastStoredRowId
-    ) {
-      continue
-    }
-
-    // A turn that compressed mid-flight earns only a partial receipt, which
-    // cannot vouch for the whole bubble. Once the store has moved past every
-    // row it names and holds none of them, a later compaction rewrote the turn.
-    const receiptRowIds = message.persistedTurn?.row_ids ?? []
-
-    if (
-      isPendingAssistant &&
-      message.pending !== true &&
-      receiptRowIds.length > 0 &&
-      receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
-      continue
-    }
-
     if (
       isOptimisticUser &&
-      acknowledgedUserCandidates.some(
-        candidate =>
-          // #122079: the tolerant arm widens the TEXT compare only — it stays
-          // inside the identity gate, so a rowId-bearing optimistic row is
-          // never swallowed by a committed row it provably is not (a genuine
-          // repeat of the same captioned paste). The rowId-less paste from
-          // #120978 carries no identity and keeps matching tolerantly.
-          !conflictingTranscriptIdentity(message, candidate) &&
-          (textWithoutReferenceLines(chatMessageText(candidate)) ===
-            textWithoutReferenceLines(chatMessageText(message)) ||
-            sameAttachmentTurn(candidate, message))
-      )
+      optimisticUserPersistedOnPage({
+        acknowledgedUserCandidates, hasCommittedNextUser, index, lastStoredRowId, liveOptimisticUsers,
+        message, nextMessages, previousMessages, refusedCounterparts: contentRefusedCounterparts
+      })
     ) {
+      continue
+    }
+
+    // Same for a reply whose completion receipt proved persistence. #117867 #168519
+    if (isPendingAssistant && pageAccountsForReply(nextMessages, storedRowIds, message)) {
+      continue
+    }
+
+    // The page was read between the turn's last tool result and its answer.
+    const answerPastTool = settledReplyPastTool(nextMessages, message)
+
+    if (answerPastTool) {
+      preserved.push(answerPastTool)
+
+      continue
+    }
+
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts, nextMessages)) {
       continue
     }
 
@@ -1045,12 +730,8 @@ export function preserveLocalPendingTurnMessages(
     const authoritative =
       ordinalMatch && !conflictingTranscriptIdentity(message, ordinalMatch) ? ordinalMatch : undefined
 
-    // A settled stream row (`pending: false` after message.complete) whose reply
-    // the authoritative transcript already carries under its committed id is
-    // stale: ordinal pairing can't see it, because the commit shifted the row
-    // one ordinal earlier, and re-appending it renders the same answer twice
-    // (#70209). Only text-identical rows are dropped — a settled row the backend
-    // has NOT committed yet is the only copy of that reply and must survive.
+    // A commit can move a settled answer one ordinal earlier (#70209).
+    // Drop an exact copy, never a different answer still missing from the page.
     if (
       (isPendingAssistant || isSettledUnpersistedAssistant) &&
       message.pending !== true &&
@@ -1151,10 +832,12 @@ export function preserveLocalPendingTurnMessages(
   const withReplacements =
     replacements.size > 0 ? nextMessages.map(message => replacements.get(message.id) ?? message) : nextMessages
 
-  // #120978: a kept run whose rowIds predate the whole hydrated page belongs
-  // earlier — splice it in front of the first newer row instead of appending it
-  // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return preserved.length ? spliceOlderPreservedRows(withReplacements, preserved) : withReplacements
+  return withoutStoredOptimisticPrompts(
+    keepWaitingToolCallsRunning(
+      withoutStoredLiveSteps(placePreservedTurnRows(withReplacements, previousMessages, preserved), previousMessages),
+      previousMessages
+    )
+  )
 }
 
 /**
@@ -1230,37 +913,26 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   // user rows count, live-tail assistant rows are skipped, and a committed
   // assistant reply ends the turn.
   const latestUserIndex = messages.map(message => message.role).lastIndexOf('user')
-  const latestUserRun: ChatMessage[] = []
-
-  for (let index = latestUserIndex; index >= 0; index -= 1) {
-    const candidate = messages[index]
-
-    if (candidate.role === 'user') {
-      latestUserRun.unshift(candidate)
-
-      continue
-    }
-
-    if (candidate.role === 'assistant' && isLiveTailRow(candidate)) {
-      continue
-    }
-
-    break
-  }
+  const { latestPromptIndex, latestPromptRun } = latestPromptRunOf(messages, projection.turn_started_at)
 
   const persistedInLatestRun = (text: string): boolean =>
-    latestUserRun.some(
+    latestPromptRun.some(
       message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(text)
     )
 
-  const inflightUserAlreadyPersisted =
-    projection[safelyPersistedInflightUser] === true || (Boolean(inflightUser) && persistedInLatestRun(inflightUser))
+  const inflightUserAlreadyPersisted = isInflightUserAlreadyPersisted({
+    inflightUser,
+    latestUserIndex: latestPromptIndex,
+    latestUserRun: latestPromptRun,
+    messages,
+    safelyPersisted: projection[safelyPersistedInflightUser],
+    turnStartedAt: projection.turn_started_at
+  })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
-    // Project the prompt through the same conversion history uses, so the live
-    // bubble matches its persisted twin: attachment refs lift into the chip row,
-    // and a synthetic starting prompt (process_complete, hidden, …) takes the
-    // display typing its row will get (#112144) — `hidden` yields nothing.
+    // Project the prompt through the same conversion history uses, so the live bubble matches its
+    // persisted twin: attachment refs lift into the chip row, and a synthetic starting prompt
+    // (process_complete, hidden, …) takes its row's display typing (#112144); `hidden` yields nothing.
     const displayKind = projection.inflight?.display_kind
 
     const typed = toChatMessages([
@@ -1268,13 +940,13 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
         role: 'user',
         content: inflightUser,
         ...(displayKind ? { display_kind: displayKind } : {}),
-        ...(displayKind && projection.inflight?.display_metadata !== undefined
+        ...(projection.inflight?.display_metadata !== undefined
           ? { display_metadata: projection.inflight.display_metadata }
           : {})
       }
     ])
 
-    projected.push(...typed.map(message => ({ ...message, id: `user-inflight-${sessionId}` })))
+    projected.push(...unstoredLiveRows(messages, typed, projection.turn_started_at, `user-inflight-${sessionId}`))
   }
 
   // Keep a pending assistant boundary even before the first delta when a
@@ -1621,21 +1293,17 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
-  return previousMessages.filter(
-    (_message, index) => index !== inflightUserIndex && index !== assistantIndex && index !== queuedUserIndex
-  )
+  return withoutTurnRows(previousMessages, [inflightUserIndex, assistantIndex, queuedUserIndex])
 }
 
-/**
- * Overlay messages that changed while activation waited on REST. Existing ids
- * replace the older activation row; only rows added or changed since the warm
- * cache baseline are appended. This is identity-based, never text-based.
- */
+/** Overlay messages that changed while activation waited on REST, by identity, never by text: a known id
+ *  replaces the older activation row, and rows new since the warm cache baseline are appended. */
 export function overlayConcurrentMessageChanges(
-  nextMessages: ChatMessage[],
+  page: ChatMessage[],
   baselineMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
+  const nextMessages = withEarlierRows(page, baselineMessages, currentMessages)
   const baselineById = new Map(baselineMessages.map(message => [message.id, message]))
   const nextIndexById = new Map(nextMessages.map((message, index) => [message.id, index]))
   let changed = false
@@ -1647,6 +1315,8 @@ export function overlayConcurrentMessageChanges(
       message.role === 'assistant' && message.id.startsWith('assistant-stream-') && !baselineById.has(message.id)
   )
 
+  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+
   // message.complete settled this stream row while REST was in flight, and
   // the page already carries the same reply under its committed id (#70209).
   // Only a row the page newly added counts: one already in the baseline is an
@@ -1654,18 +1324,13 @@ export function overlayConcurrentMessageChanges(
   // errored row carries a failure the committed text cannot show.
   const committedOnPage = (current: ChatMessage): boolean => {
     const text = textWithoutReferenceLines(chatMessageText(current)).trim()
-    const lastUser = overlaid.findLastIndex(message => message.role === 'user')
+    const lastUser = overlaid.findLastIndex(isTurnPrompt)
     const liveRows = transcriptRowIds(current)
 
     return (
       Boolean(text) &&
       overlaid.some((message, index) => {
-        if (
-          !(index > lastUser) ||
-          message.role !== 'assistant' ||
-          baselineById.has(message.id) ||
-          isLiveTailRow(message)
-        ) {
+        if (index <= lastUser || message.role !== 'assistant' || !committedNewRow(message)) {
           return false
         }
 
@@ -1709,6 +1374,8 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
+  const claimedBackgroundRows = claimedRowIds(currentMessages)
+
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
     // was composed from the baseline; the committed row replaces both.
@@ -1717,23 +1384,23 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // A completion receipt bound this optimistic prompt to its stored row
-    // while REST was in flight, so it differs from the pre-bind baseline only
-    // by that row id. The page already carries the stored row under its own
-    // id: the prompt is represented, not a new concurrent row.
-    (current.role === 'user' && representedByStoredRow(current))
+    // The receipt bound a prompt or background card while REST was in flight,
+    // or REST committed the stored background card before message.complete bound rowId.
+    (isTurnPrompt(current) && representedByStoredRow(current)) ||
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
 
-  for (const current of currentMessages) {
-    const baseline = baselineById.get(current.id)
-    const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
+  for (const live of withoutStoredPluginCards(nextMessages, currentMessages)) {
+    const baseline = baselineById.get(live.id)
 
-    if (!changedSinceBaseline) {
+    if (baseline && chatMessagesEquivalent(baseline, live)) {
       continue
     }
 
+    const tail = settledReplyPastTool(overlaid, live)
+    const current = tail ?? live
     const nextIndex = nextIndexById.get(current.id)
 
-    if (representedOnPage(current)) {
+    if (!tail && representedOnPage(current)) {
       if (nextIndex !== undefined) {
         dropped.add(current.id)
       }
@@ -1757,13 +1424,25 @@ export function overlayConcurrentMessageChanges(
 
       const replacement =
         activationText && !currentText.startsWith(activationText)
-          ? { ...current, parts: [...activationStream.parts, ...current.parts] }
+          ? { ...current, parts: concatPartsByToolCall(activationStream.parts, current.parts) }
           : current
 
       nextIndexById.delete(activationStream.id)
       nextIndexById.set(current.id, activationStreamIndex)
       overlaid[activationStreamIndex] = replacement
       activationStreamIndex = -1
+      changed = true
+
+      continue
+    }
+
+    // The page caught this turn's reply committed before its completion
+    // reached the live row: the live row takes that bubble's place.
+    const committed = livePlaceOnCommittedPage(overlaid, committedNewRow, current, currentMessages)
+
+    if (committed) {
+      nextIndexById.set(current.id, committed.index)
+      overlaid[committed.index] = committed.row
       changed = true
 
       continue
@@ -1782,11 +1461,11 @@ export function overlayConcurrentMessageChanges(
   const retired = (message: ChatMessage) =>
     dropped.has(message.id) || (isLiveTailRow(message) && baselineById.has(message.id) && !currentIds.has(message.id))
 
-  if (currentMessages.length && overlaid.some(retired)) {
-    return overlaid.filter(message => !retired(message))
-  }
+  const shown = changed ? overlaid : nextMessages
+  const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return changed ? overlaid : nextMessages
+  const kept = dropRetired ? overlaid.filter(message => !retired(message)) : shown
+  return withoutStoredOptimisticPrompts(withoutStoredLiveSteps(kept, currentMessages))
 }
 
 export interface BranchMessage {
@@ -1879,10 +1558,9 @@ export function upsertOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ) {
-  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner)
-
+  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner, forkMessageCount)
   if (owner) {
     setSessionOwnerHint(id, owner)
   }
@@ -1926,7 +1604,7 @@ function buildOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ): SessionInfo {
   const now = lastActive ?? Date.now() / 1000
   // Stamp the profile the session was just created on so the scoped sidebar
@@ -1957,7 +1635,7 @@ function buildOptimisticSession(
     model: created.info?.model ?? null,
     output_tokens: 0,
     parent_session_id: parentSessionId,
-    ...(parentSessionId ? { _branched_from: parentSessionId } : {}),
+    ...(parentSessionId ? { _branched_from: parentSessionId, ...(forkMessageCount !== undefined ? { fork_message_count: forkMessageCount } : {}) } : {}),
     preview,
     profile: profileKey,
     source: 'tui',
@@ -1978,76 +1656,7 @@ export function patchSessionWorkspace(sessionId: string, cwd: string | undefined
   setSessions(prev => prev.map(session => (session.id === sessionId ? { ...session, cwd } : session)))
 }
 
-export function sessionShouldHaveTranscript(session: SessionInfo | undefined): boolean {
-  return (session?.message_count ?? 0) > 0
-}
-
-export type ListedSessionSlice = 'cron' | 'messaging' | 'sessions'
-
-export function findListedSession(
-  storedSessionId: string
-): { session: SessionInfo; slice: ListedSessionSlice } | undefined {
-  const match = (session: SessionInfo) => sessionMatchesStoredId(session, storedSessionId)
-  const fromMessaging = $messagingSessions.get().find(match)
-
-  if (fromMessaging) {
-    return { session: fromMessaging, slice: 'messaging' }
-  }
-
-  const fromCron = $cronSessions.get().find(match)
-
-  if (fromCron) {
-    return { session: fromCron, slice: 'cron' }
-  }
-
-  const fromSessions = $sessions.get().find(match)
-
-  if (fromSessions) {
-    return { session: fromSessions, slice: 'sessions' }
-  }
-
-  return undefined
-}
-
-export function dropListedSession(storedSessionId: string): void {
-  const keep = (session: SessionInfo) => !sessionMatchesStoredId(session, storedSessionId)
-
-  setSessions(prev => prev.filter(keep))
-  setMessagingSessions(prev => prev.filter(keep))
-  setCronSessions(prev => prev.filter(keep))
-  setUnlistedSessionOwnerRows(prev => prev.filter(keep))
-}
-
-export function listedSliceTarget(session: SessionInfo): ListedSessionSlice {
-  return isMessagingSource(session.source)
-    ? 'messaging'
-    : normalizeSessionSource(session.source) === 'cron'
-      ? 'cron'
-      : 'sessions'
-}
-
-export function restoreListedSession(session: SessionInfo, slice?: ListedSessionSlice): void {
-  const target: ListedSessionSlice = slice ?? listedSliceTarget(session)
-
-  const prepend = (prev: SessionInfo[]) => [
-    session,
-    ...prev.filter(existing => !sessionMatchesStoredId(existing, session.id))
-  ]
-
-  if (target === 'messaging') {
-    setMessagingSessions(prepend)
-
-    return
-  }
-
-  if (target === 'cron') {
-    setCronSessions(prepend)
-
-    return
-  }
-
-  setSessions(prepend)
-}
+export { sessionShouldHaveTranscript } from './transcript-expectation'
 
 function upsertResolvedSession(
   session: SessionInfo,
@@ -2075,7 +1684,6 @@ function upsertResolvedSession(
   // resume-by-id can open archived history, and a later request after a
   // settled rollback can publish normally.
   if (
-    session.archived ||
     identities.some(id => (id ? removed.has(id) : false)) ||
     tombstoneLifecycleChanged(tombstoneGenerationsAtRequestStart, identities)
   ) {
@@ -2084,15 +1692,18 @@ function upsertResolvedSession(
 
   const lineage = session._lineage_root_id ?? session.id
 
-  // A hidden row (canonical Bot Chat, room plumbing) is unlisted by design:
-  // inserting it into $sessions paints a sidebar row until the next refresh,
-  // and the keep-list then holds it there (#113273). Park it on the off-list
-  // owner atom the draft stubs ride — owner resolution still finds it via
-  // ownerLookupSessionRows, the sidebar never does.
-  if (session.hidden) {
+  // A hidden row (canonical Bot Chat, room plumbing) or an ARCHIVED row is
+  // unlisted by design: inserting either into $sessions paints a sidebar row
+  // until the next refresh, and the keep-list then holds it there (#113273).
+  // Park it on the off-list owner atom the draft stubs ride — owner resolution
+  // still finds it via ownerLookupSessionRows, the sidebar never does. The tab
+  // of an archived chat reads its title from here: no listed slice has it.
+  if (session.hidden || session.archived) {
     setUnlistedSessionOwnerRows(prev => [
       session,
-      ...prev.filter(existing => (existing._lineage_root_id ?? existing.id) !== lineage)
+      ...prev.filter(
+        existing => (existing._lineage_root_id ?? existing.id) !== lineage || isOtherCopy(existing, session)
+      )
     ])
 
     return
@@ -2101,6 +1712,10 @@ function upsertResolvedSession(
   const prepend = (prev: SessionInfo[]) => [
     session,
     ...prev.filter(existing => {
+      if (isOtherCopy(existing, session)) {
+        return true
+      }
+
       if (sessionMatchesStoredId(existing, storedSessionId)) {
         return false
       }
@@ -2131,12 +1746,7 @@ function upsertResolvedSession(
 // the only rows guaranteed to name their owning profile (the gateway stamps
 // the request scope onto them), so owner resolution has to see them.
 function projectTreeSessions(): SessionInfo[] {
-  return $projectTree
-    .get()
-    .flatMap(project => [
-      ...(project.previewSessions ?? []),
-      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-    ])
+  return allProjectTreeSessions()
 }
 
 // The best cached row for a stored id, across every list that can hold one.
@@ -2158,8 +1768,6 @@ export function cachedSessionRow(storedSessionId: string): SessionInfo | undefin
   )
 }
 
-export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
-
 export async function resolveStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
@@ -2178,13 +1786,6 @@ export async function probeStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
 ): Promise<StoredSessionProbe> {
-  let allGone = true
-
-  const recordFailure = (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    allGone &&= /\b404\b/.test(message) && /session not found/i.test(message)
-  }
-
   // Snapshot BEFORE any await: a resolve that started before an archive/delete
   // must reject its own stale response (see upsertResolvedSession).
   const tombstoneGenerationsAtRequestStart = captureSessionTombstoneGenerations()
@@ -2192,15 +1793,18 @@ export async function probeStoredSession(
   const cached = cachedSessionRow(storedSessionId)
 
   if (ownerRoute) {
+    // The name its backend serves, which is the name the backend's own list rows carry.
     const scope = {
       connectionId: ownerRoute.connectionId,
       profile: ownerRoute.targetProfile || ownerRoute.profile
     }
 
+    const servedAs = normalizeProfileKey(scope.profile)
+
     const cachedOwnerMatches =
       cached &&
       cached.connection_id === ownerRoute.connectionId &&
-      (!cached.profile || normalizeProfileKey(cached.profile) === normalizeProfileKey(ownerRoute.profile))
+      (!cached.profile || normalizeProfileKey(cached.profile) === servedAs)
 
     if (cached && cachedOwnerMatches) {
       return { status: 'found', session: cached }
@@ -2208,7 +1812,7 @@ export async function probeStoredSession(
 
     try {
       const session = await getSession(storedSessionId, scope)
-      session.profile = normalizeProfileKey(ownerRoute.profile)
+      session.profile = servedAs
       session.connection_id = ownerRoute.connectionId
       upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
@@ -2216,9 +1820,7 @@ export async function probeStoredSession(
     } catch (error) {
       // An explicit owner is fail-closed. Probing the ambient or another
       // profile would turn a stale route into a cross-connection open.
-      recordFailure(error)
-
-      return { status: allGone ? 'gone' : 'inconclusive' }
+      return { status: saysChatIsGone(error) ? 'gone' : 'inconclusive' }
     }
   }
 
@@ -2232,57 +1834,16 @@ export async function probeStoredSession(
     return { status: 'found', session: cached }
   }
 
-  // Direct by-id on the active profile — one row lookup, no list scan. Electron
-  // routes an unscoped GET to the primary backend, which may not own the
-  // active profile. A 404 there used to skip that profile in the probes below,
-  // so the session was never found.
-  const activeKey = normalizeProfileKey($activeGatewayProfile.get())
-
-  try {
-    const session = await getSession(storedSessionId, activeKey)
-
-    // Older backends can omit `profile`; this request targeted the active
-    // profile, so back-fill that rather than caching an unowned row. A present
-    // stamp is preserved for backend compatibility.
-    session.profile ||= activeKey
-
+  const publish = (session: SessionInfo) =>
     upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
-    return { status: 'found', session }
-  } catch (error) {
-    // Not on the active profile — fall through to the cross-profile probe.
-    recordFailure(error)
+  if (!isBrowserHostedDesktop()) {
+    return askEachAgent(storedSessionId, publish)
   }
 
-  // Multi-profile only: probe each remaining profile by id (still one cheap
-  // lookup each) rather than pulling every profile's recent sessions. The
-  // first hit carries its owning `profile`, which routes the resume to the
-  // right backend. The active profile was already tried above.
-  const otherProfiles = $profiles
-    .get()
-    .map(profile => normalizeProfileKey(profile.name))
-    .filter(key => key !== activeKey)
+  const elsewhere = ownerOnAnotherMachine(storedSessionId)
 
-  for (const profile of otherProfiles) {
-    try {
-      const session = await getSession(storedSessionId, profile)
-
-      // Same ownership contract: the DESKTOP profile we explicitly probed is
-      // authoritative, whatever the scoped backend stamped (older backends
-      // omit the field; a per-profile remote override strips the alias before
-      // forwarding, so that backend answers as its own "default").
-      session.profile = profile
-
-      upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
-
-      return { status: 'found', session }
-    } catch (error) {
-      // Not on this profile; try the next.
-      recordFailure(error)
-    }
-  }
-
-  return { status: allGone && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
+  return elsewhere ? probeStoredSession(storedSessionId, elsewhere) : findOwnerlessChat(storedSessionId, publish)
 }
 
 /**
@@ -2338,23 +1899,7 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
   return sessionOwnerRouteFromRow(row) ?? (row?.profile?.trim() || undefined)
 }
 
-type SessionRuntimeStatePatch = Partial<
-  Pick<
-    ClientSessionState,
-    | 'branch'
-    | 'cwd'
-    | 'fast'
-    | 'model'
-    | 'personality'
-    | 'provider'
-    | 'reasoningEffort'
-    | 'reasoningEffortPending'
-    | 'reasoningEffortWire'
-    | 'serviceTier'
-    | 'usage'
-    | 'yolo'
-  >
->
+type SessionRuntimeStatePatch = RuntimeSnapshotPatch & Partial<Pick<ClientSessionState, 'usage'>>
 
 interface ApplyRuntimeInfoOptions {
   /**
@@ -2372,17 +1917,19 @@ interface ApplyRuntimeInfoOptions {
   foreground?: boolean
   /** The backend that produced `info` when it is not the ambient gateway. */
   owner?: SessionOwnerScope
+  /** The main-pane session `info` describes, when the cache may already hold a newer revision of it. */
+  sessionId?: string
 }
 
-/** Mirror a session's runtime state into the composer atoms the MAIN pane
- *  renders from. Foreground sessions only — see ApplyRuntimeInfoOptions. */
+/** Paint foreground runtime metadata without persisting its resolved provider
+ *  class/fallback over the user's sticky composer route. */
 function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
   if (state.model !== undefined) {
-    setCurrentModel(state.model)
+    setCurrentModelTransient(state.model)
   }
 
   if (state.provider !== undefined) {
-    setCurrentProvider(state.provider)
+    setCurrentProviderTransient(state.provider)
   }
 
   if (state.cwd !== undefined) {
@@ -2430,8 +1977,7 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
 /** Session-independent side effects of one runtime info snapshot. */
 function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwnerScope): void {
   if (info.stored_session_id) {
-    reconcilePendingSubmissions(info.stored_session_id, info.pending_submissions,
-      pendingSnapshotFence(info.replay_epoch, info.last_sequence))
+    reconcileRuntimeInfoPending(info.stored_session_id, info)
   }
 
   // App/profile-level reporting is session-independent — a tile's runtime
@@ -2447,7 +1993,7 @@ function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwner
 
 export function applyRuntimeInfo(
   info: SessionRuntimeInfo | undefined,
-  { foreground = true, owner }: ApplyRuntimeInfoOptions = {}
+  { foreground = true, owner, sessionId }: ApplyRuntimeInfoOptions = {}
 ): SessionRuntimeStatePatch | null {
   if (!info) {
     return null
@@ -2455,76 +2001,28 @@ export function applyRuntimeInfo(
 
   reportRuntimeInfoAppState(info, owner)
 
-  const sessionState: SessionRuntimeStatePatch = {}
+  const sessionState: SessionRuntimeStatePatch = sessionInfoStatePatch(info as GatewayEventPayload)
 
-  if (typeof info.model === 'string') {
-    sessionState.model = info.model
-  }
-
-  if (typeof info.provider === 'string') {
-    sessionState.provider = info.provider
-  }
-
-  // Empty string is authoritative, not "no opinion": a detached/bare session
-  // reports `cwd: ''`, and the truthy-only test left `$currentCwd` — and so the
-  // Files pane — pinned to the PREVIOUS project for the rest of the session
-  // (#71254). Empty is routed through ownership release below rather than
-  // persisted, so the pane hides a path it no longer owns instead of blanking.
-  if (typeof info.cwd === 'string') {
-    sessionState.cwd = info.cwd
+  if (sessionId) {
+    // Before publishing: the composer globals and the caller's spread both read this patch.
+    fenceRuntimeSnapshotPatch(sessionState, $sessionStates.get()[sessionId], modelPickKey(sessionId, null, null))
   }
 
   if (info.branch !== undefined) {
     sessionState.branch = info.branch || ''
   }
 
-  if (typeof info.personality === 'string') {
-    sessionState.personality = normalizePersonalityValue(info.personality)
-  }
-
-  if (typeof info.reasoning_effort === 'string') {
-    sessionState.reasoningEffort = info.reasoning_effort
-    sessionState.reasoningEffortPending = false
-  }
-
-  if (typeof info.reasoning_effort_wire === 'string') {
-    sessionState.reasoningEffortWire = info.reasoning_effort_wire
-  }
-
-  if (typeof info.service_tier === 'string') {
-    sessionState.serviceTier = info.service_tier
-  }
-
-  if (typeof info.fast === 'boolean') {
-    sessionState.fast = info.fast
-  }
-
-  if (typeof info.yolo === 'boolean') {
-    sessionState.yolo = info.yolo
-  }
-
   if (info.usage) {
-    // Runtime info is an authoritative snapshot. Keep a complete per-runtime
-    // usage object so a secondary tile can render immediately after create/resume;
-    // an omitted compression count intentionally clears a stale tile value.
-    sessionState.usage = {
-      ...info.usage,
-      calls: info.usage.calls ?? 0,
-      compressions: info.usage.compressions,
-      input: info.usage.input ?? 0,
-      output: info.usage.output ?? 0,
-      total: info.usage.total ?? 0
-    }
+    // Runtime info is an authoritative snapshot (`runtimeInfoUsage`); a lazy session's row usage overlays its own.
+    sessionState.usage = runtimeInfoUsage(info, sessionId ? $sessionStates.get()[sessionId]?.usage : undefined)
   }
 
   if (foreground) {
     publishRuntimeToComposer(sessionState)
 
     if (info.usage) {
-      // session.info/session.resume is an authoritative session snapshot, not a
-      // partial live tick. Clear a missing compression count so switching from
-      // a counted session to an older/cold runtime cannot leak the old value.
-      setCurrentUsage(current => ({ ...current, ...info.usage, compressions: info.usage?.compressions }))
+      // session.info/resume is an authoritative snapshot of THIS session: an omitted readout clears.
+      publishSessionUsage(sessionState.usage)
     }
   }
 
@@ -2533,12 +2031,12 @@ export function applyRuntimeInfo(
 
 export function applyStoredSessionPreviewRuntimeInfo(
   stored: { cwd?: null | string; model?: null | string } | undefined,
-  storedSessionId: null | string
+  storedSessionId: null | string,
+  options: { sameSession?: boolean } = {}
 ) {
-  // Compression count is live runtime state, not part of a durable session row.
-  // Drop the previous session's value immediately while the selected runtime
-  // resumes; the authoritative usage snapshot will repopulate it when present.
-  setCurrentUsage(current => ({ ...current, compressions: undefined }))
+  // Compressions, cache hit rate/miss ledger, t/s: live state; a switch drops them (#146430), a re-resume keeps them.
+  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined, cache_miss: undefined }
+  setCurrentUsage(current => ({ ...current, ...staleRates, compressions: undefined }))
   // Transient: this is a PREVIEW painted while `session.resume` is still in
   // flight. If the resume is abandoned (user starts a new chat before it
   // returns, or the row is switched away), nothing repairs the selection

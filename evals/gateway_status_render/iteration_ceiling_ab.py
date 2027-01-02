@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -44,8 +45,7 @@ async def _busy_ack(agent) -> str:
 
     gr._load_gateway_config = lambda: {"display": {"platforms": {"telegram": {"busy_ack_detail": True}}}}
     runner = object.__new__(gr.GatewayRunner)
-    runner._running_agents, runner._running_agents_ts = {}, {}
-    runner._pending_messages, runner._busy_ack_ts, runner._queued_events = {}, {}, {}
+    runner._running_agents, runner._pending_messages = {}, {}
     runner._draining, runner._busy_text_mode, runner._busy_input_mode = False, "interrupt", "interrupt"
     runner.adapters, runner.config, runner.session_store = {}, MagicMock(), None
     runner.config.group_sessions_per_user, runner.config.thread_sessions_per_user = True, False
@@ -61,7 +61,7 @@ async def _busy_ack(agent) -> str:
     adapter.config = MagicMock(); adapter.config.extra = {}
     adapter.platform = MagicMock(value="telegram")
     runner._running_agents[sk] = agent
-    runner._running_agents_ts[sk] = time.time() - 600
+    runner._session_state(sk).turn.started_ts = time.time() - 600
     runner.adapters[source.platform] = adapter
     await runner._handle_active_session_busy_message(event, sk)
     return adapter._send_with_retry.call_args.kwargs.get("content", "")
@@ -102,7 +102,7 @@ def main() -> None:
     sys.path.insert(0, os.getcwd())
     agent = _agent(args.finite)
     out = {
-        "head": os.popen("git rev-parse --short HEAD").read().strip(),
+        "head": subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=30, check=False).stdout.strip(),
         "max_iterations": agent.max_iterations,
         "busy_ack": asyncio.run(_busy_ack(agent)),
         "heartbeat": asyncio.run(_heartbeat(agent)),

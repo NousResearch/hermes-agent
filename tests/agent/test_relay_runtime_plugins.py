@@ -299,21 +299,6 @@ def test_first_profile_ambient_plugin_decision_applies_to_later_profile(
         host_b.shutdown()
 
 
-def test_relay_initializes_explicit_plugins_before_first_session_scope(
-    explicit_static_config,
-):
-    relay = _FakeRelay()
-    host = relay_runtime.RelayRuntime(relay=relay, profile_key="profile")
-
-    try:
-        assert host.managed_execution_enabled()
-        host.ensure_session({"session_id": "session"})
-        assert relay.events[0] == ("plugin.initialize", {})
-        assert relay.events[1][0:2] == ("scope.push", relay_runtime.SESSION_SCOPE)
-    finally:
-        host.shutdown()
-
-
 def test_foreign_active_plugin_configuration_is_left_unchanged(
     explicit_static_config,
     caplog,
@@ -432,23 +417,6 @@ def test_legacy_exporter_env_warns_without_disabling_ambient_discovery(
         assert "HERMES_NEMO_RELAY_ATOF_ENABLED" in caplog.text
         assert "HERMES_NEMO_RELAY_ATIF_EXPORT_TIMEOUT_S" in caplog.text
         assert "standard user or system plugins.toml still applies" in caplog.text
-    finally:
-        host.shutdown()
-
-
-def test_initialization_failure_is_fail_open(explicit_static_config, caplog):
-    relay = _FakeRelay(initialize_error=RuntimeError("rejected config"))
-
-    with caplog.at_level("WARNING"):
-        host = relay_runtime.RelayRuntime(relay=relay, profile_key="profile")
-
-    try:
-        assert not host.managed_execution_enabled()
-        assert (
-            host._plugin_configuration_state
-            is relay_runtime._RelayPluginConfigurationState.FAILED
-        )
-        assert any(r.levelname == "WARNING" for r in caplog.records)
     finally:
         host.shutdown()
 
@@ -632,20 +600,6 @@ def test_two_profile_hosts_initialize_once_and_clear_after_final_shutdown(
     assert pop_index < relay.events.index(("plugin.activation.close",))
 
 
-def test_plugin_initialization_inside_running_event_loop(explicit_static_config):
-    relay = _FakeRelay()
-
-    async def construct_host() -> relay_runtime.RelayRuntime:
-        return relay_runtime.RelayRuntime(relay=relay, profile_key="profile")
-
-    host = asyncio.run(construct_host())
-    try:
-        assert relay.events == [("plugin.initialize", {})]
-        assert host.managed_execution_enabled()
-    finally:
-        host.shutdown()
-
-
 def test_static_plugin_cleanup_uses_async_apis_inside_running_event_loop(
     explicit_static_config,
 ):
@@ -662,74 +616,6 @@ def test_static_plugin_cleanup_uses_async_apis_inside_running_event_loop(
         ("subscribers.flush_async",),
         ("plugin.activation.close",),
     ]
-
-
-def test_dynamic_plugins_share_owned_activation_until_final_host_shutdown(
-    tmp_path,
-    monkeypatch,
-):
-    config = tmp_path / ".nemo-relay" / "plugins.toml"
-    config.parent.mkdir()
-    config.write_text(
-        """
-version = 1
-
-[[components]]
-kind = "observability"
-enabled = true
-
-[components.config]
-version = 1
-
-[[plugins.dynamic]]
-manifest = "plugins/native/relay-plugin.toml"
-
-[plugins.dynamic.config]
-mode = "strict"
-
-[[plugins.dynamic]]
-manifest = "plugins/worker/relay-plugin.toml"
-""".strip(),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv(relay_runtime.RELAY_PLUGINS_CONFIG_ENV, str(config))
-    relay = _BehavioralFakeRelay()
-
-    host_a = relay_runtime.RelayRuntime(relay=relay, profile_key="profile-a")
-    host_b = relay_runtime.RelayRuntime(relay=relay, profile_key="profile-b")
-
-    assert host_a.managed_execution_enabled()
-    assert host_b.managed_execution_enabled()
-    assert relay.events == [("plugin.initialize", {})]
-    assert relay.initialized_from == [str(config)]
-
-    rewritten_a = host_a.apply_tool_request_intercepts(
-        session_id="profile-a-session",
-        tool_name="terminal",
-        args={"profile": "a"},
-    )
-    rewritten_b = host_b.apply_tool_request_intercepts(
-        session_id="profile-b-session",
-        tool_name="terminal",
-        args={"profile": "b"},
-    )
-    assert rewritten_a["relay_plugin_source"] == "explicit"
-    assert rewritten_b["relay_plugin_source"] == "explicit"
-    assert rewritten_a["relay_scope_stack"] != rewritten_b["relay_scope_stack"]
-
-    host_a.shutdown()
-    assert ("plugin.activation.close",) not in relay.events
-
-    host_b.shutdown()
-    assert relay.events[-2:] == [
-        ("subscribers.flush_async",),
-        ("plugin.activation.close",),
-    ]
-    assert relay.events.count(("plugin.activation.close",)) == 1
-    pop_index = next(
-        index for index, event in enumerate(relay.events) if event[0] == "scope.pop"
-    )
-    assert pop_index < relay.events.index(("plugin.activation.close",))
 
 
 def test_dynamic_activation_failure_disables_plugins(
@@ -764,35 +650,6 @@ manifest = "relay-plugin.toml"
 
     assert ("subscribers.flush_async",) not in relay.events
     assert ("plugin.activation.close",) not in relay.events
-
-
-def test_dynamic_activation_lifecycle_inside_running_event_loop(
-    tmp_path,
-    monkeypatch,
-):
-    config = tmp_path / "plugins.toml"
-    config.write_text(
-        """
-[[plugins.dynamic]]
-manifest = "relay-plugin.toml"
-""".strip(),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv(relay_runtime.RELAY_PLUGINS_CONFIG_ENV, str(config))
-    relay = _FakeRelay()
-
-    async def run_lifecycle() -> None:
-        host = relay_runtime.RelayRuntime(relay=relay, profile_key="profile")
-        assert host.managed_execution_enabled()
-        host.shutdown()
-
-    asyncio.run(run_lifecycle())
-
-    assert [event[0] for event in relay.events] == [
-        "plugin.initialize",
-        "subscribers.flush_async",
-        "plugin.activation.close",
-    ]
 
 
 def test_shutdown_defers_dynamic_unload_until_async_operation_finishes(

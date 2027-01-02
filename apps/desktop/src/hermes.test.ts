@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -30,6 +31,7 @@ import {
   setApiRequestProfile,
   setSttLease,
   speakText,
+  TOOL_OUTPUT_PREVIEW_CHARS,
   transcribeAudio,
   triggerCronJob
 } from './hermes'
@@ -410,6 +412,46 @@ describe('Hermes REST helpers', () => {
     expect(result.recents.sessions).toEqual([])
   })
 
+  it('keeps the endpoint-missing verdict on the gateway that 404d, not the one picked next', async () => {
+    api.mockImplementation(({ connectionId, path }: { connectionId?: string; path: string }) =>
+      path.startsWith('/api/profiles/sessions/sidebar') && connectionId === 'old-gateway'
+        ? Promise.reject(new Error('404: {"detail":"No such API endpoint: /api/profiles/sessions/sidebar"}'))
+        : Promise.resolve(
+            path.startsWith('/api/profiles/sessions/sidebar')
+              ? { recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] } }
+              : emptySessionsResponse
+          )
+    )
+
+    const req = {
+      recentsProfile: 'all' as const,
+      recentsLimit: 20,
+      recentsExclude: [],
+      cronLimit: 50,
+      messagingLimit: 100,
+      messagingExclude: []
+    }
+
+    const batchedProbesOn = (connectionId: string) =>
+      api.mock.calls.filter(call => {
+        const arg = call[0] as { connectionId?: string; path: string }
+
+        return arg.connectionId === connectionId && arg.path.startsWith('/api/profiles/sessions/sidebar')
+      })
+
+    setApiRequestConnection('old-gateway')
+    await listSidebarSessions(req)
+    // A sidebar gateway pick re-scopes requests in place; nothing resets.
+    setApiRequestConnection('new-gateway')
+    await listSidebarSessions(req)
+    await listSidebarSessions(req)
+    setApiRequestConnection('old-gateway')
+    await listSidebarSessions(req)
+
+    expect(batchedProbesOn('new-gateway')).toHaveLength(2)
+    expect(batchedProbesOn('old-gateway')).toHaveLength(1)
+  })
+
   it('does NOT fall back on transient failures — only endpoint-missing shapes trigger legacy mode', async () => {
     api.mockRejectedValue(new Error('Request timed out after 60000ms'))
 
@@ -479,9 +521,16 @@ describe('Hermes REST helpers', () => {
     // configured provider; it carries its own short budget rather than the
     // 60s startup timeout so Model Settings degrades instead of hanging
     // when the provider backend is unreachable (#63214).
+    //
+    // The backend bounds the same probe with _MODEL_INFO_PROBE_BUDGET_S = 5.0
+    // (hermes_cli/web_routers/models.py) and then answers with its fallback.
+    // The app budget must stay strictly above it, or an equal deadline rejects
+    // that valid fallback before it arrives.
+    const BACKEND_PROBE_BUDGET_MS = 5_000
     const call = api.mock.calls[0]?.[0] as { path: string; timeoutMs?: number }
     expect(call.path).toBe('/api/model/info')
-    expect(call.timeoutMs).toBe(5_000)
+    expect(call.timeoutMs).toBe(10_000)
+    expect(call.timeoutMs).toBeGreaterThan(BACKEND_PROBE_BUDGET_MS)
   })
 
   // Explicit profile/connection writes (deleting a profile) carry the foreground
@@ -544,7 +593,7 @@ describe('Hermes REST helpers', () => {
     await getLatestSessionMessages('session-1', 'xiaoxuxu')
 
     expect(api).toHaveBeenCalledWith({
-      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true`,
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`,
       profile: 'xiaoxuxu'
     })
   })
@@ -569,7 +618,18 @@ describe('Hermes REST helpers', () => {
     await getOlderSessionMessages('session-1', 'xiaoxuxu', 240)
 
     expect(api).toHaveBeenCalledWith({
-      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=240&order=latest&include_compacted=true`,
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=240&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`,
+      profile: 'xiaoxuxu'
+    })
+  })
+
+  it('requests older pages by before_cursor without offset when a cursor is supplied', async () => {
+    api.mockResolvedValue({ messages: [], session_id: 'session-1' })
+
+    await getOlderSessionMessages('session-1', 'xiaoxuxu', 240, LATEST_SESSION_MESSAGES_LIMIT, 'tok-240')
+
+    expect(api).toHaveBeenCalledWith({
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=tok-240`,
       profile: 'xiaoxuxu'
     })
   })
@@ -644,13 +704,28 @@ describe('Hermes REST helpers', () => {
     })
   })
 
+  // Safari before iOS 18.4 and macOS 15.4 decodes MP3 but not Ogg (#181559).
+  it.each([
+    ['plays Ogg', 'probably', { text: 'Hi' }],
+    ['cannot play Ogg', '', { plays_ogg: false, text: 'Hi' }]
+  ] as const)('a browser that %s asks for a spoken reply it can play', async (_name, ogg, body) => {
+    const canPlayType = vi
+      .spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation(type => (type.startsWith('audio/ogg') ? ogg : 'maybe'))
+
+    await speakText('Hi')
+    canPlayType.mockRestore()
+
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ body, path: '/api/audio/speak' }))
+  })
+
   it('bounds blocking transcription timeouts by payload length', () => {
     expect(audioTranscribeRequestTimeoutMs('data:audio/webm;base64,AA==')).toBe(AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeGreaterThan(
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeGreaterThan(
       AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS
     )
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(9_000_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(2_250_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
   })
 
   it('uses an extended timeout for blocking transcription', async () => {
@@ -793,15 +868,6 @@ describe('pluginSocket', () => {
 
     await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
     expect(getConnection).toHaveBeenCalledWith('work')
-
-    dispose()
-  })
-
-  it('passes null when no profile is scoped (single-profile / primary)', async () => {
-    const dispose = pluginSocket('kanban', '/events', () => {})
-
-    await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(getConnection).toHaveBeenCalledWith(null)
 
     dispose()
   })

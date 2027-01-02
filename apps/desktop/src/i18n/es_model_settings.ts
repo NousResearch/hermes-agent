@@ -1,6 +1,7 @@
 import type { TranslationOverride } from '@hermes/shared/i18n'
 
 import { esAuxTasks } from './es_aux_tasks'
+import { esDelegationRouting } from './es_delegation_routing'
 import type { ModelSettingsTranslations } from './types_model_settings'
 
 export const esModelSettings: TranslationOverride<ModelSettingsTranslations> = {
@@ -64,6 +65,8 @@ export const esModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: 'Agregador',
   moaAggregatorBilled: 'modelo que actúa · se factura por la ejecución',
   moaReferenceHint: 'asesora una vez por turno por defecto',
+  moaNotConnected: 'No conectado',
+  moaOpenProviders: 'Abrir proveedores',
   tasks: esAuxTasks,
   subagents: {
     inherit: 'Heredar del agente principal',
@@ -81,6 +84,7 @@ export const esModelSettings: TranslationOverride<ModelSettingsTranslations> = {
     directClear:
       'Aplicar esta ruta borra el endpoint directo y su clave guardada. El resto de ajustes de solicitud se conserva.',
     catalogFailed: 'Catálogo de modelos no disponible. Introduce un proveedor y un modelo manualmente, o reintenta.',
-    draftHint: 'Los cambios se quedan en local hasta que los apliques.'
+    draftHint: 'Los cambios se quedan en local hasta que los apliques.',
+    routing: esDelegationRouting
   }
 }

@@ -1,6 +1,6 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -26,6 +26,7 @@ import {
 } from './delegation-route-draft'
 import { ModelSelect } from './model-select'
 import { ListRow } from './primitives'
+import { useRefreshModels } from './use-refresh-models'
 
 export type { DelegationModelProviderValue } from './delegation-route-draft'
 export { INHERIT_VALUE, MODEL_ONLY_VALUE } from './delegation-route-draft'
@@ -49,12 +50,11 @@ export function DelegationModelProviderField(props: DelegationModelProviderField
 }
 
 /** Catalog rows for the owner being edited; custom ids enrich only providers returned for that owner. */
-function useOwnerCatalog(scope: ProfileScope | undefined) {
-  const query = useQuery({
-    queryKey: ['model-options', 'delegation', profileScopeKey(scope)],
-    queryFn: () => getGlobalModelOptions(undefined, scope),
-    retry: false
-  })
+export function useOwnerCatalog(scope: ProfileScope | undefined) {
+  const queryKey = ['model-options', 'delegation', profileScopeKey(scope)]
+  const query = useQuery({ queryKey, queryFn: () => getGlobalModelOptions(undefined, scope), retry: false })
+  const queryClient = useQueryClient()
+  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), { ownKey: queryKey })
 
   const customModels = useStore($customModels)
 
@@ -67,11 +67,11 @@ function useOwnerCatalog(scope: ProfileScope | undefined) {
     [query.data?.providers, customModels]
   )
 
-  return { providers, query }
+  return { providers, query, refreshModels }
 }
 
 /** A saved provider the catalog lacks (alias, display name, custom) stays visible as-is. */
-function displayProviders(
+export function displayProviders(
   providers: readonly ModelOptionProvider[],
   draftProvider: string
 ): readonly ModelOptionProvider[] {
@@ -92,7 +92,7 @@ function DelegationRouteEditor({
   scope,
   onChange
 }: DelegationModelProviderFieldProps) {
-  const { providers, query } = useOwnerCatalog(scope)
+  const { providers, query, refreshModels } = useOwnerCatalog(scope)
   const draft = useDelegationRouteDraft({ model, provider, baseUrl }, providers)
   const showsModel = draft.mode !== INHERIT_VALUE && !draft.useParentModel
 
@@ -103,7 +103,7 @@ function DelegationRouteEditor({
         draft={draft}
         providers={displayProviders(providers, draft.provider)}
       />
-      {showsModel && <ModelRow description={modelDescription} draft={draft} providers={providers} />}
+      {showsModel && <ModelRow description={modelDescription} draft={draft} onRefresh={refreshModels} providers={providers} />}
       <div className="grid justify-items-end gap-3 pb-3 text-right">
         <RouteNotes draft={draft} />
         {query.isError && <CatalogRetry fetching={query.isFetching} onRetry={() => void query.refetch()} />}
@@ -166,10 +166,12 @@ function ProviderRow({
 
 function ModelRow({
   draft,
+  onRefresh,
   providers,
   description
 }: {
   draft: DelegationRouteDraft
+  onRefresh: () => Promise<void>
   providers: readonly ModelOptionProvider[]
   description?: ReactNode
 }) {
@@ -186,6 +188,7 @@ function ModelRow({
           aria-label={s.modelLabel}
           className={cn(ROW_CONTROL, '[&_[data-slot=select-value]]:truncate')}
           models={selected?.models ?? []}
+          onRefresh={listed ? onRefresh : undefined}
           onValueChange={draft.setModel}
           provider={selected}
           providerSlug={listed ? draft.provider : ''}

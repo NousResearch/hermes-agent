@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { allPaneIds, group, split } from '../model'
 import { $layoutTree } from '../store'
@@ -77,7 +79,11 @@ function renderOneStrip() {
   const node = $layoutTree.get()!
   const zone = (node.type === 'split' ? node.children[0] : node) as never
 
-  render(<TreeGroup node={zone} parentAxis="row" />)
+  render(
+    <MemoryRouter>
+      <TreeGroup node={zone} parentAxis="row" />
+    </MemoryRouter>
+  )
 }
 
 const tabEl = (paneId: string) => document.querySelector<HTMLElement>(`[data-tree-tab="${paneId}"]`)
@@ -94,6 +100,36 @@ function middleClickCloses(paneId: string): boolean {
 
   return !allPaneIds($layoutTree.get()!).includes(paneId)
 }
+
+// The × of a tool or plugin tab sits in the lane of its leading icon (portal-shell.css), so the lane belongs to the
+// tab and never to the pane in front, and a plugin pane that names no icon has it too (#172602).
+it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats, pages and Logs none', () => {
+  $shellChoice.set(true)
+  disposers.push(
+    () => $shellChoice.set(null),
+    registry.register({ area: 'panes', data: { tabLead: () => <i /> }, id: 'files', render: () => null, title: 'Files' }),
+    registry.register({ area: 'panes', id: 'scribe:pane', render: () => null, source: 'plugin:scribe', title: 'Scribe' }),
+    registry.register({ area: 'panes', data: { conversation: true }, id: 'room', render: () => null, title: 'Room' }),
+    registry.register({ area: 'panes', id: 'route-tile:/artifacts', render: () => null, title: 'Artifacts' }),
+    registry.register({ area: 'panes', id: 'logs', render: () => null, title: 'Logs' })
+  )
+
+  const ids = ['files', 'scribe:pane', 'session-tile:abc', 'room', 'route-tile:/artifacts', 'logs']
+
+  for (const active of ids) {
+    const zone = group(ids, { active, id: 'grp-all' })
+    $layoutTree.set(split('row', [zone, group(['spacer'], { id: 'grp-spacer' })]))
+    render(
+      <MemoryRouter>
+        <TreeGroup node={zone as never} parentAxis="row" />
+      </MemoryRouter>
+    )
+
+    expect(ids.filter(id => tabEl(id)!.dataset.iconLane), `${active} in front`).toEqual(['files', 'scribe:pane'])
+    expect(ids.filter(id => tabEl(id)!.querySelector('.codicon-extensions'))).toEqual(['scribe:pane'])
+    cleanup()
+  }
+})
 
 describe('a tab advertises exactly the close gesture it honors', () => {
   for (const [paneId] of PANES) {

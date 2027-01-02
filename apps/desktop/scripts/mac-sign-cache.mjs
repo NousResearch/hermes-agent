@@ -26,6 +26,18 @@ function isMachO(file) {
   }
 }
 const sha256 = (/** @type {Buffer | string} */ bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/**
+ * Put signed bytes in place of a payload file and keep the file's own mode:
+ * copyFile carries the source's mode, and an entry restored from R2 has the
+ * runner's default, not the execute bit a payload command needs.
+ * @param {string} signed @param {string} file
+ */
+function copySigned(signed, file) {
+  const { mode } = fs.statSync(file)
+  fs.copyFileSync(signed, file)
+  fs.chmodSync(file, mode & 0o7777)
+}
 const BUNDLE = /\.(app|framework|bundle|plugin|xpc|appex)$/
 
 /** @typedef {{ key: string, files: string[] }} SignGroup */
@@ -152,7 +164,7 @@ export function createMacSignCache({ root, identity, keychain, teamId, entitleme
           fs.rmSync(entry(group.key), { recursive: true, force: true })
           continue
         }
-        for (const file of group.files) fs.copyFileSync(signed, file)
+        for (const file of group.files) copySigned(signed, file)
         restored += group.files.length
         groups.delete(group.key)
       }
@@ -185,7 +197,7 @@ export function createMacSignCache({ root, identity, keychain, teamId, entitleme
         } finally {
           fs.rmSync(temp, { recursive: true, force: true })
         }
-        for (const duplicate of group.files.slice(1)) fs.copyFileSync(file, duplicate)
+        for (const duplicate of group.files.slice(1)) copySigned(file, duplicate)
       }
     }
   }

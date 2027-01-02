@@ -1,6 +1,4 @@
-import { atom } from 'nanostores'
-
-import { persistString, storedString } from '@/lib/storage'
+import { persistentAtom } from '@/lib/persisted'
 
 const KEY = 'hermes.desktop.chat-text-scale.v1'
 const DEFAULT_CHAT_TEXT_SCALE = 110
@@ -12,7 +10,10 @@ function normalizeChatTextScale(value: unknown): ChatTextScale {
   return CHAT_TEXT_SCALE_PRESETS.find(preset => preset === Number(value)) ?? DEFAULT_CHAT_TEXT_SCALE
 }
 
-export const $chatTextScale = atom<ChatTextScale>(normalizeChatTextScale(storedString(KEY)))
+export const $chatTextScale = persistentAtom<ChatTextScale>(KEY, DEFAULT_CHAT_TEXT_SCALE, {
+  decode: normalizeChatTextScale,
+  encode: value => (value === DEFAULT_CHAT_TEXT_SCALE ? null : String(value))
+})
 
 export function setChatTextScale(value: number): void {
   $chatTextScale.set(normalizeChatTextScale(value))
@@ -22,6 +23,7 @@ export function setChatTextScale(value: number): void {
 if (typeof window !== 'undefined') {
   $chatTextScale.subscribe(value => {
     document.documentElement.style.setProperty('--chat-text-scale', String(value / 100))
-    persistString(KEY, value === DEFAULT_CHAT_TEXT_SCALE ? null : String(value))
+    // Relative to the Default preset: the redesign draws its Figma sizes at Default.
+    document.documentElement.style.setProperty('--chat-text-scale-relative', String(value / DEFAULT_CHAT_TEXT_SCALE))
   })
 }

@@ -101,9 +101,13 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
             for arch in ("64", "arm64"):
                 btbn_assets.append(
                     {"name": f"ffmpeg-n{version}-1-gabcdef-win{arch}-gpl-9.1.zip"})
+                btbn_assets.append(
+                    {"name": f"ffmpeg-n{version}-1-gabcdef-win{arch}-gpl-shared-9.1.zip"})
                 # Linux comes from BtbN too (Windows .zip, Linux .tar.xz).
                 btbn_assets.append(
                     {"name": f"ffmpeg-n{version}-1-gabcdef-linux{arch}-gpl-9.1.tar.xz"})
+                btbn_assets.append(
+                    {"name": f"ffmpeg-n{version}-1-gabcdef-linux{arch}-gpl-shared-9.1.tar.xz"})
             btbn_tag = f"autobuild-2026-{generation:02d}-28-12-00"
             payloads["/repos/BtbN/FFmpeg-Builds/releases?per_page=30&page=1"] = [
                 # Newest tag is the in-progress month's daily, never pinned.
@@ -159,7 +163,7 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         # Manual re-pinning also needs a short-lived index scope after removing
         # the old process-wide FFmpeg indexes. Pin real bytes into a real lock.
         failures.clear()
-        monkeypatch.setattr(package, "gaps", {**package.gaps, "linux-arm64-bionic": "separate supplier"})
+        monkeypatch.setattr(type(package), "gaps", {**package.gaps, "linux-arm64-bionic": "separate supplier"})
         body = b"advertised ffmpeg artifact"
         for urls in decision.artifact_updates.values():
             RangeHandler.payloads[urlsplit(urls[0]).path] = body

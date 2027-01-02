@@ -4,16 +4,16 @@ Python port (~170 LOC) of Merit-Systems/OpenInstinct's
 ``lib/manager/server/kernel-login-autofill.ts`` (MIT). Classifies visible
 input controls on a page into login-autofill tokens. The vault fill path
 uses the classification to select the single best current-password control
-(the identifier is agent-visible metadata and is typed by the agent
-itself via normal input tools).
+and, when asked, the login's identifier control.
 
 Scoring:
 - exact autocomplete-token match ................ 100
 - type=password (not new/confirm/create/repeat) .. 90
 - type=email / type=tel .......................... 85
 - label/name regex heuristics .................. 70-75
-Hard exclusions: autocomplete ``new-password`` / ``one-time-code``, and
-label/name text matching ``(new|confirm|create|repeat)\\s*password``.
+Hard exclusions: autocomplete ``new-password`` / ``one-time-code`` (checked
+first), and label/name text matching ``(new|confirm|create|repeat)\\s*password``
+(checked after a declared login token, which outranks the label).
 """
 
 from __future__ import annotations
@@ -47,6 +47,48 @@ _CHECKOUT_HEURISTICS = (
     (re.compile(r"\b(?:zip|postal|postcode)\b"), "postal-code"),
     (re.compile(r"\b(?:country)\b"), "country-name"),
 )
+# The card wording above also reads "card number" and "security code" off gift-card, coupon and
+# loyalty boxes, which sit on the same checkout page as the (often iframed, so unseen) payment fields.
+# Wording that one of these words directly qualifies ("gift card number", "discount card code", "gift
+# card PIN or security code") is not a card match, unless a payment card is named as the alternative
+# right beside it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
+# one). Only the words beside the match count, and only within one attribute: a gift-card ORDER
+# names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
+# "e" and "my" belong to the name, and like "MasterCard" and "AmEx" they may stand apart once camelCase is split.
+_OTHER_CARD = r"(?:(?:e|my)\s*)?(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+_CARDS = r"card(?:s|\s+s\b)?\s*"  # "card", "cards", "card(s)"
+_RE_OTHER_CARD_QUALIFIER = re.compile(
+    rf"\b{_OTHER_CARD}(?:{_CARDS}(?:\d+\b\s*)?)?(?:optional\s*)?"
+    r"(?:pin\s*|(?:or|and)\s*store\s*credit\s*)?(?:(?:or|and)\s*)*$")
+# An attribute that names the box itself another card ("Gift card (optional)", "txtGiftCardNumber", "Gift
+# card or voucher") rules out every card value, whatever the other attributes say. After the name and words
+# that only describe the box, it has to end or go on with a card value: an id such as "gift-card-order-cvv"
+# or "gift-card-details-cvv" names the page. The repeat is bounded: the page chooses the text.
+_RE_OTHER_CARD_NAME = re.compile(
+    rf"\b{_OTHER_CARD}{_CARDS}(?:{_OTHER_CARD}(?:{_CARDS})?|store\s*credit\s*"
+    r"|(?:or|and|input|field|box|entry|id|\d+)\b\s*){0,8}"
+    r"(?:(?:details?\s*)?(?:$|optional\b)|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
+_RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
+    r"(?<!store )\b(?:credit|debit|visa|master\s*card|am\s*ex|(?:payment|bank)(?=\s*card))\s*"
+    r"(?:cards?\s*)?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+$")
+# A wording that offers a payment card or another card. It outranks a one-word name or id that mentions
+# only the other card, so it has to name the payment card in full: "credit" alone may be a shop credit, and a
+# "Visa gift card" is a gift card.
+_PAYMENT_CARD = (r"(?<!store )\b(?:(?:credit|payment|bank)\s*(?:(?:or|and)\s*debit\s*)?cards?"
+                 r"|(?:debit|visa|master\s*card|am\s*ex)(?:\s*cards?)?)")
+_RE_PAYMENT_CARD_OFFERED = re.compile(
+    rf"{_PAYMENT_CARD}\s*(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_OTHER_CARD}"
+    rf"|\b{_OTHER_CARD}(?:{_CARDS})?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# The same offer right after the gift-card wording ("Gift card number or credit card number").
+_RE_PAYMENT_CARD_NEXT = re.compile(
+    rf"{_OTHER_CARD}{_CARDS}(?:number|no)\s*(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# Signs that stand for "or" between two kinds of card, but not the slash of "MM/YY". An alternative needs one of
+# them or the word: a "Visa gift card" is a gift card.
+_RE_OR_SIGN = re.compile(r"[&,|]|/(?!\s*yy)", re.IGNORECASE)
+# How much text around a match can qualify it. The page chooses the text, and rescanning all of it for every
+# match would take quadratic time.
+_WORDING_REACH = 160
+_RE_CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])")
 
 _EXCLUDED_AUTOCOMPLETE = {"new-password", "one-time-code"}
 
@@ -74,11 +116,15 @@ class LoginControl:
     name: str
     type: str
     max_length: Optional[int] = None
+    # Each attribute's own text (name, id, every label, placeholder, title); ``name`` and ``label``
+    # hold the same text joined. Empty for a descriptor from before the inspection reported it.
+    texts: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LoginControl:
         form_index = raw.get("formIndex", raw.get("form_index"))
         max_length = raw.get("maxLength", raw.get("max_length"))
+        texts = raw.get("texts")
         return cls(
             autocomplete=str(raw.get("autocomplete") or ""),
             form_index=int(form_index) if form_index is not None else None,
@@ -87,6 +133,7 @@ class LoginControl:
             name=str(raw.get("name") or ""),
             type=str(raw.get("type") or ""),
             max_length=int(max_length) if max_length is not None else None,
+            texts=tuple(str(t) for t in texts if t) if isinstance(texts, list) else (),
         )
 
 
@@ -97,23 +144,32 @@ class ClassifiedLoginControl:
     token: str
 
 
+def is_excluded_login_control(control: LoginControl) -> bool:
+    """The hard exclusions: a control that is never a login fill target, whatever else it says
+    (autocomplete ``new-password`` / ``one-time-code``, a new/confirm/create/repeat password label).
+    Any fallback that picks a login control without classifying it must honour these too."""
+    if any(t in _EXCLUDED_AUTOCOMPLETE for t in control.autocomplete.lower().split()):
+        return True
+    return bool(_RE_EXCLUDED_PASSWORD.search(_searchable(control)))
+
+
+def _searchable(control: LoginControl) -> str:
+    return _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+
+
 def classify_login_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control, or return None if it is not a login fill target."""
-    autocomplete_tokens = [
-        t for t in control.autocomplete.lower().split() if t
-    ]
+    autocomplete_tokens = control.autocomplete.lower().split()
     if any(t in _EXCLUDED_AUTOCOMPLETE for t in autocomplete_tokens):
         return None
-
+    # A login token the page declares outranks the label text, as before the shared helper existed.
     for token in LOGIN_AUTOFILL_TOKENS:
         if token in autocomplete_tokens:
             return ClassifiedLoginControl(control, 100, token)
-
-    searchable = _normalize_text(
-        " ".join(part for part in (control.name, control.label) if part)
-    )
-    if _RE_EXCLUDED_PASSWORD.search(searchable):
+    if is_excluded_login_control(control):
         return None
+
+    searchable = _searchable(control)
     if control.type == "password":
         return ClassifiedLoginControl(control, 90, "current-password")
     if control.type == "email":
@@ -159,11 +215,10 @@ def select_password_fill(
 ) -> list[dict[str, Any]]:
     """Select the single best current-password control to fill.
 
-    The vault fill path is password-only: the identifier is agent-visible
-    metadata and is typed by the agent via normal input tools. This picks
-    the highest-scoring ``current-password`` control (ties broken by DOM
-    order) and returns ``[{"index": int, "token": "current-password",
-    "value": password}]`` or ``[]`` when no password field exists.
+    This picks the highest-scoring ``current-password`` control (ties broken
+    by DOM order) and returns ``[{"index": int, "token": "current-password",
+    "value": password}]`` or ``[]`` when no password field exists. The
+    identifier is a separate fill: see the tool's identifier selection.
     """
     passwords = [c for c in classified if c.token == "current-password"]
     if not passwords or not password:
@@ -180,18 +235,56 @@ def select_password_fill(
 
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
-    label/name heuristic 70), or None. Password/email inputs are never checkout targets."""
+    label/name heuristic 70), or None. Without a declared token, password/email inputs are never
+    checkout targets, nor is a control for a card value that belongs to another kind of card."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
             return ClassifiedLoginControl(control, 100, "country-name" if token == "country" else token)
     if control.type in ("password", "email"):
         return None
-    searchable = _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+    attributes = [text for text in control.texts or (control.name, control.label) if _normalize_text(text)]
+    searchable = _normalize_text(" ".join(attributes))
     for pattern, token in _CHECKOUT_HEURISTICS:
-        if pattern.search(searchable):
-            return ClassifiedLoginControl(control, 70, token)
+        if not pattern.search(searchable):
+            continue
+        if token in PAYMENT_AUTOFILL_TOKENS and _is_for_another_card(attributes, pattern, token):
+            continue
+        return ClassifiedLoginControl(control, 70, token)
     return None
+
+
+def _is_for_another_card(attributes: list[str], pattern: re.Pattern[str], token: str) -> bool:
+    """Whether the attributes say that the value ``pattern`` words belongs to a gift, loyalty or coupon card:
+    one of them names the box such a card, or qualifies the wording that way."""
+    # The other card's name may sit inside a camelCase word ("txtGiftCardNumber", "eGift"); the payment
+    # wording is also read unsplit, as the heuristics spell it ("ccnumber").
+    whole = [_normalize_text(_RE_OR_SIGN.sub(" or ", text)) for text in attributes]
+    split = [_normalize_text(_RE_CAMEL_CASE.sub(" ", _RE_OR_SIGN.sub(" or ", text))) for text in attributes]
+    # A label offering both cards makes the box a card number field whatever its name or id says.
+    offered = token == "cc-number" and any(map(_RE_PAYMENT_CARD_OFFERED.search, whole))
+    counts = [not offered or len(text.split()) > 1 for text in attributes]
+    if any(_names_another_card(text, _RE_OTHER_CARD_NAME, token) for text in itertools.compress(split, counts)):
+        return True
+    for texts in (split, whole):
+        joined = " ".join(texts)
+        starts = list(itertools.accumulate((len(text) + 1 for text in texts[:-1]), initial=0))
+        for match in pattern.finditer(joined):
+            # What precedes the match inside the attribute it begins in (wording may run over two).
+            start, count = max(pair for pair in zip(starts, counts) if pair[0] <= match.start())
+            start = max(start, match.start() - _WORDING_REACH)
+            nearby = joined[start:match.start() + _WORDING_REACH]
+            if count and _names_another_card(nearby, _RE_OTHER_CARD_QUALIFIER, token, match.start() - start):
+                return True
+    return False
+
+
+def _names_another_card(text: str, pattern: re.Pattern[str], token: str, end: Optional[int] = None) -> bool:
+    """Whether ``pattern`` finds a gift, loyalty or coupon card in ``text`` (up to ``end``) with no payment card
+    named as the alternative right before it or, for the card number, right after it."""
+    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[max(0, m.start() - _WORDING_REACH):m.start()])
+               and not (token == "cc-number" and _RE_PAYMENT_CARD_NEXT.match(text, m.start()))
+               for m in pattern.finditer(text, 0, len(text) if end is None else end))
 
 
 def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict[str, str],
@@ -218,9 +311,12 @@ def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict
 
 # JS expression evaluated in the page to inspect candidate input controls.
 # Ported from OpenInstinct's nativeLoginControlInspectionExpression.
-# Inspection stamps every input with ``<nonce>:<index>`` under a per-inspection attribute; the fill
-# script resolves targets by the stamp of ITS OWN inspection instead of re-querying by position, so
-# neither a DOM reflow nor a second inspection in between can redirect the password into another field.
+# Inspection stamps every input with its index under an attribute named for the inspection's nonce
+# (``data-hermes-vault-slot-<nonce>``); the fill script resolves targets by the stamp of ITS OWN
+# inspection instead of re-querying by position, so neither a DOM reflow nor a second inspection in
+# between can redirect the password into another field. One attribute per operation: two operations
+# overlapping on one tab (a user fill beside an agent fill) neither overwrite nor remove each
+# other's stamps.
 INSPECTION_STAMP_ATTR = "data-hermes-vault-slot"
 
 
@@ -246,9 +342,21 @@ def build_inspection_js(nonce: str) -> str:
 
 _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
   const nonce = __NONCE__;
-  const elements = Array.from(document.querySelectorAll("input, select"));
-  const forms = Array.from(document.forms);
-  elements.forEach((element, index) => element.setAttribute("data-hermes-vault-slot", nonce + ":" + index));
+  // Shadow-piercing collect: many logins (Home Assistant, custom-element SPAs) render their
+  // form inside a shadow root, where document.querySelectorAll never sees it. Walk every
+  // element (shadow hosts can be anything, not just inputs) and recurse into open shadow roots.
+  // Forms are collected in the same walk: document.forms misses a <form> inside a shadow root, which
+  // would leave its controls ungrouped (formIndex null) and merge split OTP boxes across forms.
+  const elements = [];
+  const forms = [];
+  (function walk(root) {
+    for (const e of root.querySelectorAll("*")) {
+      if (e.tagName === "INPUT" || e.tagName === "SELECT") elements.push(e);
+      else if (e.tagName === "FORM") forms.push(e);
+      if (e.shadowRoot) walk(e.shadowRoot);
+    }
+  })(document);
+  elements.forEach((element, index) => element.setAttribute("data-hermes-vault-slot-" + nonce, String(index)));
   const out = elements.flatMap((element, index) => {
     if (element.disabled || element.readOnly) return [];
     if (["hidden", "submit", "button", "reset", "file", "image", "checkbox", "radio"].includes(element.type)) return [];
@@ -257,22 +365,27 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
     const labels = element.labels ? Array.from(element.labels, (l) => l.textContent || "") : [];
     const ariaText = (element.getAttribute("aria-labelledby") || "")
       .split(/\\s+/).filter(Boolean)
-      .map((id) => { const n = document.getElementById(id); return n ? (n.textContent || "") : ""; })
+      .map((id) => { const r = element.getRootNode(); const n = (r.getElementById ? r.getElementById(id) : null) || document.getElementById(id); return n ? (n.textContent || "") : ""; })
       .join(" ");
     const resolvedFormIndex = element.form ? forms.indexOf(element.form) : -1;
+    const labelTexts = [
+      ...labels,
+      element.getAttribute("aria-label") || "",
+      ariaText,
+      element.getAttribute("placeholder") || "",
+      element.getAttribute("title") || "",
+    ];
     return [{
-      autocomplete: element.autocomplete || "",
+      // The attribute, not the property: Chromium reports "" for a token list it rejects
+      // ("off one-time-code"), which would hide the token the exclusions look for.
+      autocomplete: element.getAttribute("autocomplete") || "",
       formIndex: resolvedFormIndex >= 0 ? resolvedFormIndex : null,
       index,
       maxLength: element.maxLength > 0 ? element.maxLength : null,
-      label: [
-        ...labels,
-        element.getAttribute("aria-label") || "",
-        ariaText,
-        element.getAttribute("placeholder") || "",
-        element.getAttribute("title") || "",
-      ].join(" "),
+      label: labelTexts.join(" "),
       name: [element.name, element.id].join(" "),
+      // Each attribute on its own: the last word of one must not qualify the first word of the next.
+      texts: [element.name, element.id, ...labelTexts].filter((t) => typeof t === "string" && t),
       type: element.tagName === "SELECT" ? "select" : (element.type || ""),
     }];
   });
@@ -287,46 +400,310 @@ def build_fill_js(fills: list[dict[str, Any]], expected_origin: str, nonce: str 
     ``expected_origin`` is asserted against ``window.location.origin`` synchronously inside the SAME
     evaluated script, immediately before any write. If the page navigated between inspection and fill
     (TOCTOU), the script writes nothing and returns ``{"refused": "origin_changed", "found": <actual>}``:
-    proof scope equals mutation scope (#88706). Targets resolve by the ``<nonce>:<index>`` stamp of
-    THIS inspection; a ``current-password`` fill additionally requires ``type=password``; ``<select>``
-    controls (country, state, expiry month) match an option by value or visible text. No marker is
-    left on filled controls so later model-driven DOM reads cannot address them deterministically.
+    proof scope equals mutation scope (#88706). Targets resolve by the stamp of THIS inspection
+    (``data-hermes-vault-slot-<nonce>="<index>"``); a ``current-password`` fill additionally
+    requires ``type=password``; ``<select>`` controls (country, state, expiry month) match an option by value or visible text. The stamps stay
+    for the read-back; every caller removes them afterwards (``build_unstamp_js``) so later
+    model-driven DOM reads cannot address the filled controls deterministically.
     """
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password"), "value": f["value"]} for f in fills]
     )
-    return (_FILL_JS_TEMPLATE.replace("__EXPECTED_ORIGIN__", json.dumps(expected_origin))
+    return (_guarded(_FILL_JS_TEMPLATE, expected_origin).replace("__OPTION_MATCH__", _OPTION_MATCH_JS)
             .replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce)))
 
 
+# The opening of every script that carries a vault value or decides where one is typed. Strict mode
+# first: a sloppy-mode function is reachable from any page function it calls through ``caller``, and
+# its source text, literal values included, with it. Then the origin, before any value is referenced:
+# a page that navigated (a login that submits on input, a retargeted tab) gets a refusal and nothing
+# else. ``window.location`` is unforgeable, so the page cannot answer this check for another origin.
+# Every script after this point returns its verdict as a null-prototype object literal, never through
+# a page-owned function: a page that replaced ``JSON.stringify`` or ``String`` would otherwise write
+# the answer (``{"focused": 1}`` from the redirected tab) the tool decides on. A literal's own data
+# properties are set without touching the page's prototypes, and CDP ``returnByValue`` serialises
+# them natively. ``__proto__: null`` is literal syntax, so no page code runs to build it, and it keeps
+# the verdict off ``Object.prototype``: a transport that awaits the result (CDP ``awaitPromise``, an
+# awaiting plugin backend) resolves an object with a ``then`` as a thenable, and a page-defined
+# ``Object.prototype.then`` would hand back its own verdict instead. Only the top-level value is
+# resolved that way, so the read-back's nested ``missing`` array is safe as an array.
+_ORIGIN_GUARD_JS = """  "use strict";
+  if (window.location.origin !== __EXPECTED_ORIGIN__) {
+    return { __proto__: null, refused: "origin_changed", found: window.location.origin };
+  }"""
+
+
+def _guarded(template: str, expected_origin: str) -> str:
+    return template.replace("__ORIGIN_GUARD__", _ORIGIN_GUARD_JS.replace(
+        "__EXPECTED_ORIGIN__", json.dumps(expected_origin)))
+
+
+# How a requested value names a <select> option: by value or visible text, trimmed and
+# case-insensitive, and an expiry month "07" also names option "7". The fill script picks the first
+# option this matches; the read-back accepts the selected option only if it matches too, so the two
+# can never disagree about what "the right option" is.
+_OPTION_MATCH_JS = """  const norm = (t) => String(t || "").trim().toLowerCase();
+  const optionMatches = (o, value) => {
+    const want = norm(value);
+    return [o.value, o.textContent].some((t) => norm(t) === want || norm(t) === want.replace(/^0/, ""));
+  };"""
+
+
 _FILL_JS_TEMPLATE = """(() => {
-  const expectedOrigin = __EXPECTED_ORIGIN__;
-  if (window.location.origin !== expectedOrigin) {
-    return JSON.stringify({ refused: "origin_changed", found: window.location.origin });
-  }
+__ORIGIN_GUARD__
   const fills = __FILLS__;
   const nonce = __NONCE__;
+  const slot = "data-hermes-vault-slot-" + nonce;
+  // Stamped controls may live inside a shadow root (see the inspection script's walk): collect the
+  // document and every open shadow root once, then look each stamp up in those roots.
+  const roots = [];
+  (function walk(root) {
+    roots.push(root);
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) walk(e.shadowRoot);
+  })(document);
+  const find = (selector) => roots.flatMap((r) => Array.from(r.querySelectorAll(selector)));
   let filled = 0;
-  const norm = (t) => String(t || "").trim().toLowerCase();
+__OPTION_MATCH__
   for (const f of fills) {
-    const el = document.querySelector('[data-hermes-vault-slot="' + nonce + ':' + f.index + '"]');
+    const el = find("[" + slot + '="' + f.index + '"]')[0];
     if (!el || (f.token === "current-password" && el.type !== "password")) continue;
     try {
       if (el.tagName === "SELECT") {
-        const want = norm(f.value);
-        const opt = Array.from(el.options).find((o) => [o.value, o.textContent].some((t) => norm(t) === want || norm(t) === want.replace(/^0/, "")));
-        if (opt) { el.value = opt.value; el.dispatchEvent(new Event("change", { bubbles: true })); filled += 1; }
+        const opt = Array.from(el.options).find((o) => optionMatches(o, f.value));
+        if (opt) { el.value = opt.value; el.dispatchEvent(new Event("change", { bubbles: true, composed: true })); filled += 1; }
         continue;
       }
       el.focus();
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
       // one-time-code split into single-character boxes: f.value is the slice for THIS box (see build_otp_fills)
       if (setter && setter.set) { setter.set.call(el, f.value); } else { el.value = f.value; }
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
+      // composed: a component listening on its shadow host must see the value change too.
+      // data: is what a framework-controlled input reads. React/Vue ignore an InputEvent without it
+      // and leave their own state empty, which reads as a filled DOM field the page still rejects.
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: f.value, inputType: "insertText" }));
+      el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
       if (el.value.length > 0) filled += 1;
     } catch (e) { /* skip */ }
   }
-  document.querySelectorAll("[data-hermes-vault-slot]").forEach((n) => n.removeAttribute("data-hermes-vault-slot"));
-  return JSON.stringify({ filled });
+  // Stamps stay on the controls: this script cannot tell whether a controlled input kept the value,
+  // because the framework re-renders after it returns. build_fill_verify_js reads back and unstamps.
+  return { __proto__: null, filled };
+})()"""
+
+
+def build_fill_verify_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_origin: str,
+                         unstamp: bool = True) -> str:
+    """Build a JS expression that reads the filled controls back and removes the inspection stamps.
+
+    It carries every expected value (the password too), so it opens with the fill script's origin
+    guard: on a page that left ``expected_origin`` it returns ``{"refused": "origin_changed"}`` before
+    any value is referenced. On the bound origin the page already holds the value it was typed, so
+    comparing in the clear there exposes nothing new.
+
+    The fill script's count is a claim about the write; this is the claim about the page. Called one
+    turn of the event loop later, it catches a framework that reverted the value, a field that was
+    re-rendered (stamp gone) and a partial write. Returns counts only — no value leaves the page.
+
+    ``unstamp=False`` keeps the inspection stamps: the trusted-typing path verifies ONE field
+    between two ``Input.insertText`` calls and must still find the next field by its stamp.
+
+    A ``<select>`` holds the value when its selected option matches it the way the fill script
+    picks options. A text control holds it when it reads back exactly — except that a value made only
+    of digits and separators also holds it when a display mask reformatted it without changing what
+    it says: a card number or postal code with the same digits regrouped (``4111 1111 …``), a phone
+    number with the same digits and the same leading ``+`` (``(555) 123-4567``), an expiry with the
+    same month and year (``7/29`` for ``07/29``; ``1/203`` is another date). A dropped or added digit,
+    any letter, and every other token (passwords, usernames, CVC) stay exact.
+    """
+    payload = json.dumps(
+        [{"index": f["index"], "token": f.get("token", "current-password"), "value": f["value"]} for f in fills]
+    )
+    return (_guarded(_VERIFY_JS_TEMPLATE, expected_origin).replace("__OPTION_MATCH__", _OPTION_MATCH_JS)
+            .replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce))
+            .replace("__UNSTAMP__", "true" if unstamp else "false"))
+
+
+def build_focus_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_origin: str,
+                   refocus: bool = True) -> str:
+    """Build a JS expression that focuses ONE stamped field and asserts it really holds focus.
+
+    ``Input.insertText`` types into whatever element currently has focus, so the caller MUST
+    know which element that is before typing a secret into it. This script focuses the element
+    stamped ``data-hermes-vault-slot-<nonce>="<index>"`` and only reports success when
+    ``document.activeElement`` IS that element — a page that moves focus (a re-render, a modal,
+    an autofocus elsewhere) is refused instead of receiving the secret.
+
+    Focus is read through open shadow roots (a focused input inside a component reports its HOST as
+    ``document.activeElement``), the same roots the inspection and fill scripts reach.
+    ``refocus=False`` only asserts: between the keys of one field the page must not have moved focus,
+    and pulling it back would hide that it did. The fill script's origin guard runs first: the next
+    keystroke goes wherever focus is, so focus is only vouched for on ``expected_origin``.
+
+    Takes the same ``fills`` shape as :func:`build_fill_js` but is meant for exactly one field, and
+    never a password: secrets go by :func:`build_fill_js` on their stamped control, not by keystroke.
+    Returns (by value): ``{"focused": <index>}`` or
+    ``{"refused": "focus_lost", "tag": <tag>, "found": <active tag or null>}`` /
+    ``{"refused": "not_found"}`` / ``{"refused": "origin_changed"}`` /
+    ``{"refused": "frame_on_page"}`` (a frame can take focus before the keystroke lands).
+    """
+    payload = json.dumps(
+        [{"index": f["index"], "token": f.get("token", "current-password")} for f in fills]
+    )
+    return (_guarded(_FOCUS_JS_TEMPLATE, expected_origin).replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce))
+            .replace("__REFOCUS__", "true" if refocus else "false"))
+
+
+_FOCUS_JS_TEMPLATE = """(() => {
+__ORIGIN_GUARD__
+  const fills = __FILLS__;
+  const nonce = __NONCE__;
+  const slot = "data-hermes-vault-slot-" + nonce;
+  const f = fills[0];
+  if (!f) return { __proto__: null, refused: "not_found" };
+  const roots = [];
+  (function walk(root) {
+    roots.push(root);
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) walk(e.shadowRoot);
+  })(document);
+  const find = (selector) => roots.flatMap((r) => Array.from(r.querySelectorAll(selector)));
+  const el = find("[" + slot + '="' + f.index + '"]')[0];
+  if (!el) return { __proto__: null, refused: "not_found" };
+  // Selecting the field's text makes the next Input.insertText replace a prefilled value, not prefix it.
+  if (__REFOCUS__) { try { el.focus(); el.select(); } catch (e) { /* focus can throw on a detached node */ } }
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  if (active !== el) return { __proto__: null, refused: "focus_lost", tag: el.tagName, found: active ? active.tagName : null };
+  // A frame runs in its own process and can take focus between this check and the keystroke, which
+  // Input.insertText then types into the frame's document: another origin.
+  const frameTags = ["IFRAME", "FRAME", "OBJECT", "EMBED"];
+  if (find("*").some((e) => frameTags.includes(e.tagName))) return { __proto__: null, refused: "frame_on_page" };
+  return { __proto__: null, focused: f.index };
+})()"""
+
+
+def build_origin_check_js(expected_origin: str) -> str:
+    """Build a JS expression that asserts the page's origin inside the page itself.
+
+    The trusted-typing path writes through CDP, outside any page script, so it needs the same
+    in-page origin assertion the JS fill path has: if the page navigated between the origin
+    pre-check and the keystrokes, nothing is typed.
+    """
+    return ("(() => { if (window.location.origin !== " + json.dumps(expected_origin) + ") "
+            "return { __proto__: null, refused: 'origin_changed', found: window.location.origin }; "
+            "return { __proto__: null, ok: true }; })()")
+
+
+def build_unstamp_js(nonce: str) -> str:
+    """Build a JS expression that removes the stamps of the inspection ``nonce`` from the page.
+
+    Every operation removes its own stamps when it ends (a read-back, enter_code, an abort): a stamp
+    left behind would let a later read address the control the fill just targeted. Another
+    operation's stamps on the same tab are left alone: it is still using them.
+    """
+    return ("(() => { const slot = " + json.dumps(f"{INSPECTION_STAMP_ATTR}-{nonce}") + "; const roots = []; "
+            "(function walk(root) { roots.push(root); "
+            "for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); "
+            "})(document); const find = (s) => roots.flatMap((r) => Array.from(r.querySelectorAll(s))); "
+            "find('[' + slot + ']').forEach((n) => n.removeAttribute(slot)); "
+            "return { __proto__: null, unstamped: true }; })()")
+
+
+_CLEAR_JS_TEMPLATE = """(() => {
+__ORIGIN_GUARD__
+  const fills = __FILLS__;
+  const nonce = __NONCE__;
+  const slot = "data-hermes-vault-slot-" + nonce;
+  const roots = [];
+  (function walk(root) {
+    roots.push(root);
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) walk(e.shadowRoot);
+  })(document);
+  const find = (selector) => roots.flatMap((r) => Array.from(r.querySelectorAll(selector)));
+  let cleared = 0;
+  for (const f of fills) {
+    const el = find("[" + slot + '="' + f.index + '"]')[0];
+    if (!el) continue;
+    if (el.tagName === "SELECT") continue;
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value");
+    if (setter && setter.set) setter.set.call(el, ""); else el.value = "";
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: "", inputType: "deleteContentBackward" }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    cleared += 1;
+  }
+  return { __proto__: null, cleared };
+})()"""
+
+
+def build_clear_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_origin: str) -> str:
+    """Build a JS expression that empties stamped text controls so they can be typed again.
+
+    A trusted bulk insert can land the wrong value in a field with an input mask (a phone number,
+    a date, a card): the mask drops or reformats characters as they stream in. The fill then reads
+    a mismatch, clears the field and retypes it key by key. Clearing goes through the native value
+    setter plus an ``input`` event carrying ``data: ""`` so a controlled input ends up consistent
+    with an empty field instead of holding a value its state does not know about. Like every
+    script of a fill it acts only on ``expected_origin``.
+    """
+    payload = json.dumps([{"index": f["index"]} for f in fills])
+    return (_guarded(_CLEAR_JS_TEMPLATE, expected_origin).replace("__FILLS__", payload)
+            .replace("__NONCE__", json.dumps(nonce)))
+
+
+_VERIFY_JS_TEMPLATE = r"""(() => {
+__ORIGIN_GUARD__
+  const fills = __FILLS__;
+  const nonce = __NONCE__;
+  const slot = "data-hermes-vault-slot-" + nonce;
+  const roots = [];
+  (function walk(root) {
+    roots.push(root);
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) walk(e.shadowRoot);
+  })(document);
+  const find = (selector) => roots.flatMap((r) => Array.from(r.querySelectorAll(selector)));
+__OPTION_MATCH__
+  const digitsAndSeparators = (v) => /^[\d\s()+\-./]*$/.test(v) && /\d/.test(v);
+  const digits = (v) => v.replace(/\D/g, "");
+  const groups = (v) => v.match(/\d+/g) || [];
+  const sameDigits = (want, shown) => digits(want) === digits(shown);
+  const international = (v) => /^\s*\(?\s*\+/.test(v);
+  // A + belongs to a number only as its leading character: one anywhere else is not formatting.
+  const plusOnlyLeads = (v) => (v.match(/\+/g) || []).length === (international(v) ? 1 : 0);
+  // Per token: when a display mask's rewrite still says the same thing.
+  const sameMeaning = {
+    "cc-number": sameDigits,
+    "postal-code": sameDigits,
+    // The + is part of the number: 15551234567 dials somewhere else than +15551234567. A mask may
+    // put the country code in parentheses, "(+48) 600 ...", so the + may follow one "(".
+    "tel": (want, shown) => plusOnlyLeads(want) && plusOnlyLeads(shown)
+      && international(want) === international(shown) && sameDigits(want, shown),
+    // Month and year stay two numbers (1/203 is not 12/03); a mask may drop the month's leading
+    // zero (7/29) or the separator (0729), never move a digit across it.
+    "cc-exp": (want, shown) => {
+      const w = groups(want), g = groups(shown);
+      if (g.length === 1) return g[0] === digits(want);
+      return g.length === w.length && w.every((part, i) => Number(part) === Number(g[i]));
+    },
+  };
+  const holds = (f, shown) => {
+    const want = String(f.value);
+    if (shown === want) return true;
+    const same = sameMeaning[f.token];
+    return Boolean(same) && digitsAndSeparators(want) && digitsAndSeparators(shown) && same(want, shown);
+  };
+  let landed = 0;
+  let reverted = 0;
+  const missing = [];
+  for (const f of fills) {
+    const el = find("[" + slot + '="' + f.index + '"]')[0];
+    if (!el) { missing.push(f.index); continue; }
+    if (el.tagName === "SELECT") {
+      const selected = el.options[el.selectedIndex];
+      if (selected && optionMatches(selected, f.value)) landed += 1; else reverted += 1;
+      continue;
+    }
+    if (holds(f, String(el.value))) landed += 1; else reverted += 1;
+  }
+  if (__UNSTAMP__) find("[" + slot + "]").forEach((n) => n.removeAttribute(slot));
+  return { __proto__: null, landed, reverted, missing };
 })()"""

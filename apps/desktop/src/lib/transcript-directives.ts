@@ -30,6 +30,13 @@ export interface TranscriptDirectiveProps {
   source: string
   /** True while the surrounding message is still streaming. */
   streaming: boolean
+  /** The session whose transcript renders this directive (stored id, else the
+   *  runtime id), or null while that chat has no session yet. Pass it to
+   *  `host.composer.*` so an action lands in THIS chat's composer rather than
+   *  whichever one is active. Hosts before this field omit it, so plugins
+   *  feature-detect (`props.sessionId !== undefined`) and keep their old
+   *  call otherwise. */
+  sessionId: null | string
 }
 
 /** Payload of a `transcript.directives` contribution's `data`. */
@@ -164,15 +171,15 @@ export function remarkTranscriptDirectives() {
   return (tree: MdNode) => foldDirectiveRuns(tree)
 }
 
-// `key="value"` pairs; single quotes accepted for model sloppiness.
-const ATTR_RE = /([a-z][\w-]{0,63})=(?:"([^"]*)"|'([^']*)')/gi
+// `key="value"` pairs; single quotes and the JSON spelling (`"key": "value"`) accepted for model sloppiness.
+const ATTR_RE = /(?:([a-z][\w-]{0,63})=|"([a-z][\w-]{0,63})"\s*:\s*)(?:"([^"]*)"|'([^']*)')/gi
 
 function parseAttrs(body: string | undefined): ParsedTranscriptDirective['attrs'] {
   const attrs: Record<string, string> = {}
 
   for (const pair of (body ?? '').matchAll(ATTR_RE)) {
     // Models copy the `<https://…>` autolink form into attributes too.
-    attrs[pair[1].toLowerCase()] = (pair[2] ?? pair[3] ?? '').replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
+    attrs[(pair[1] ?? pair[2]!).toLowerCase()] = (pair[3] ?? pair[4] ?? '').replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
   }
 
   return attrs

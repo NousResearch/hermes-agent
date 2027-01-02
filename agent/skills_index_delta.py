@@ -19,7 +19,7 @@ import logging
 import re
 from typing import Any
 
-from agent.message_content import flatten_message_text
+from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger("run_agent")
 
@@ -60,7 +60,9 @@ def _render(added: dict[str, str], removed: set[str]) -> str:
         return f"{_NOTE_PREFIX}{_ACCURATE_AGAIN}]"
     parts = [_NOTE_PREFIX]
     if added:
-        parts += [_ADDED_HEAD, *(added[name] or f"{_ROW}{name}" for name in sorted(added))]
+        # Rows re-indented to _ROW: a one-skill category's row sits at category depth in the index,
+        # and _parse reads names back only from _ROW lines.
+        parts += [_ADDED_HEAD, *(_ROW + (added[name].lstrip() or f"- {name}")[2:] for name in sorted(added))]
     if removed:
         parts.append(f"{_REMOVED_HEAD} {', '.join(sorted(removed))}")
     return "\n".join(parts) + "]"
@@ -71,10 +73,11 @@ def _parse(note: str) -> _Delta:
     lines = note.split("\n")
     added: set[str] = set()
     if _ADDED_HEAD in lines[1:2]:
-        for line in lines[2:]:
+        for line, following in zip(lines[2:], [*lines[3:], ""]):
             if not line.startswith(_ROW):
                 break
-            added.add(_row_name(line.removesuffix("]")))
+            # Only the note's last line carries its closing bracket; elsewhere a "]" belongs to the row.
+            added.add(_row_name(line if following.startswith((_ROW, _REMOVED_HEAD)) else line.removesuffix("]")))
     removed: set[str] = set()
     for line in lines[1:]:
         if line.startswith(_REMOVED_HEAD):
@@ -101,14 +104,16 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     """Stage a one-shot note when the skills this session can load differ from ``prompt``'s index
     by something the model has not been told yet. Returns whether it staged.
 
-    A prompt without an index is never compared: it has no baseline (skills tools off, a seeded or
-    embedder-supplied prompt), and announcing the whole catalog there would only add noise. MoA and
+    A prompt without an index is compared only when Hermes built it with no skills to list (it then
+    carries the no-skills help guidance): a seeded or embedder-supplied prompt has no baseline, and
+    announcing the whole catalog there would only add noise. MoA and
     codex_app_server turns never stamp the ``api_content`` sidecar, so the note could not be read
     back from the transcript; those modes skip it, like the surface-switch note."""
     if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
         return False
+    from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, _index_label  # health: allow PLC0415 -- gateway.session imports this module, and prompt_builder at module top pulls the approval package into that import
     stored = index_entries(prompt)
-    if not stored:
+    if not stored and not (isinstance(prompt, str) and HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS in prompt):
         return False
     try:
         from agent.system_prompt import _skills_prompt
@@ -116,6 +121,8 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     except Exception:
         logger.debug("skills index delta: current index unavailable", exc_info=True)
         return False
+    # A prompt built by an older version can list a name the index no longer shows: do not repeat it in a note.
+    stored = {name: row for name, row in stored.items() if name in current or _index_label(name)}
     told = getattr(agent, "_skills_index_told", None)
     key = hash(prompt)
     told_added, told_removed = told[1] if isinstance(told, tuple) and told[0] == key else _announced(conversation_history)

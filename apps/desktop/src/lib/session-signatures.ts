@@ -35,7 +35,12 @@ export function sameCronSignature(a: SessionInfo[], b: SessionInfo[]): boolean {
       // frozen copy forever. An idle conversation never moves any of the
       // fields above again, which is exactly when a pin gets toggled (#76919).
       session.pinned === other.pinned &&
-      session.archived === other.archived
+      session.archived === other.archived &&
+      // Read on another device: the watermark is the only thing that moved.
+      session.last_read_at === other.last_read_at &&
+      // Project membership filed on another device changes nothing else on the row. Strict
+      // equality also tells an absent field (older backend) from an explicit NULL.
+      session.project_id === other.project_id
     )
   })
 }

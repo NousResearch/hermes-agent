@@ -15,16 +15,32 @@ from gateway import run_idle_exit
 from gateway.config import Platform
 from gateway.runtime_bootstrap import TicketStore
 from gateway.session_authorities import SessionAuthorities
-from hermes_state import SessionDB
-from hermes_state_runtime import admit_session_input, begin_runtime_epoch, cancel_session_input
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
+
+# Storage interface handles the tests opened; closed after each test.
+_STORAGE_HANDLES = []
+
+
+@pytest.fixture(autouse=True)
+def _close_storage_handles():
+    yield
+    while _STORAGE_HANDLES:
+        _STORAGE_HANDLES.pop().close()
+
+
+def _authority(home):
+    """A served profile's authority stand-in: its ledger, read through a storage interface handle on ``home``'s state.db."""
+    _STORAGE_HANDLES.append(open_persistence(profile_scope(home=home)))
+    return SimpleNamespace(profile_id=str(home), persistence=_STORAGE_HANDLES[-1])
 
 
 def _runner(tmp_path, monkeypatch, *, window=0.2):
     home = tmp_path / "home"
     home.mkdir()
-    db = SessionDB(db_path=home / "state.db")
+    db = open_persistence(profile_scope(home=home))
     registry = SessionAuthorities(home)
-    registry.add(home, SimpleNamespace(profile_id=str(home), db=db))
+    registry.add(home, _authority(home))
     stops = []
 
     async def stop():
@@ -65,12 +81,12 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
     runner, home, db, _stops = _runner(tmp_path, monkeypatch)
     try:
         assert run_idle_exit.busy_reason(runner, window=0.2) is None
-        db.create_session("s", source="cli")
-        epoch = begin_runtime_epoch(db, instance_id="owner")
-        row = admit_session_input(db, epoch=epoch, principal_id="p", session_id="s", request_id="r",
-                                  payload={"text": "queued while idle"})
+        seed_session(db, "s", "cli")
+        epoch = db.runtime.begin_epoch(instance_id="owner")
+        row, _ = db.admissions.admit(epoch=epoch, principal_id="p", session_id="s", request_id="r",
+                                     payload={"text": "queued while idle"})
         assert "admissions pending" in run_idle_exit.busy_reason(runner, window=0.2)
-        cancel_session_input(db, epoch=epoch, admission_id=row["admission_id"])
+        db.admissions.cancel(epoch=epoch, admission_id=row.admission_id)
         with run_idle_exit.attached_client(runner):
             assert "client(s) attached" in run_idle_exit.busy_reason(runner, window=0.2)
         assert "client activity" in run_idle_exit.busy_reason(runner, window=60)
@@ -81,6 +97,10 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         runner.config.platforms[Platform.TELEGRAM] = SimpleNamespace(enabled=True)
         assert "messaging" in run_idle_exit.busy_reason(runner, window=0.2)
         runner.config.platforms.clear()
+        runner._app_triggers_wanted = True
+        assert "app trigger" in run_idle_exit.busy_reason(runner, window=0.2)
+        assert run_idle_exit.busy_reason(runner, window=0.2, count_clients=False) is None, "events wait out a restart"
+        runner._app_triggers_wanted = False
         from cron.jobs import create_job, use_cron_store
         with use_cron_store(home):
             create_job("ping", "every 1h", name="j")
@@ -91,14 +111,82 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         db.close()
 
 
+def test_a_subagent_owed_an_automatic_resume_keeps_it_up_only_while_this_gateway_can_resume_it(tmp_path, monkeypatch):
+    from persistence.authority.subagents import SubagentState, SubagentWrite
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    [authority] = runner.session_authorities
+
+    def child(sid, **document):
+        write = SubagentWrite(state=SubagentState.RESUMABLE, pinned=True, stop_cause=None, owner_pid=1,
+                              owner_started_at=1, document={"unit_id": f"u-{sid}", **document}, expires_at=None)
+        assert db.coordination.put_subagent(subagent_id=sid, write=write, expected=None)
+
+    def busy(**kwargs):
+        return run_idle_exit.busy_reason(runner, window=0.2, **kwargs)
+    try:
+        child("free")
+        child("gave-up", auto_promised=True, auto_gave_up="r")
+        assert busy() is None
+        runner._auto_resume_pass_running = True  # claimed, not dispatched yet
+        assert busy() == "subagent resume starting"
+        runner._auto_resume_pass_running = False
+        child("owed", auto_promised=True)
+        assert "subagent resume owed" in busy()
+        # A dependency restart: an attached client starts the gateway that takes the promise over; alone, nobody would.
+        assert "subagent resume owed" in busy(count_clients=False)
+        runner._idle_exit_clients = 1
+        assert busy(count_clients=False) is None
+        runner._idle_exit_clients = 0
+        authority.retiring = True  # no longer scheduled here: waiting would never end
+        assert busy() is None
+    finally:
+        db.close()
+
+
+def test_a_profile_still_starting_leaves_the_served_ledgers_readable(tmp_path, monkeypatch):
+    """Hot-serve reserves a starting profile's registry slot before its authority exists. The probe
+    still reads every built profile's ledger meanwhile, instead of failing on the slot."""
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    starting = tmp_path / "starting"
+    starting.mkdir()
+    runner.session_authorities.add(starting, None, name="starting")  # as serve_profile_runtime does
+    try:
+        seed_session(db, "s", "cli")
+        epoch = db.runtime.begin_epoch(instance_id="owner")
+        db.admissions.admit(epoch=epoch, principal_id="p", session_id="s", request_id="r",
+                            payload={"text": "queued while another profile starts"})
+        assert "admissions pending" in run_idle_exit.busy_reason(runner, window=0.2)
+    finally:
+        db.close()
+
+
+def test_a_profile_still_starting_keeps_an_otherwise_idle_gateway_up(tmp_path, monkeypatch):
+    """With every built ledger empty, a profile hot-serve is still building holds the gateway: its
+    queued admissions are recovered only once it starts. The hold ends with the start, filled or failed."""
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    registry = runner.session_authorities
+    starting = tmp_path / "starting"
+    starting.mkdir()
+    try:
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        registry.add(starting, None, name="starting")  # as serve_profile_runtime does
+        assert "profile starting" in run_idle_exit.busy_reason(runner, window=0.2)
+        registry.remove(starting)  # the build failed
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        registry.add(starting, None, name="starting")
+        registry.replace(starting, _authority(starting))
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+    finally:
+        db.close()
+
+
 def test_secondary_local_session_adapter_does_not_count_as_messaging(tmp_path, monkeypatch):
     """A secondary local session leaves an adapter map behind after the client disconnects."""
     runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
     secondary_home = tmp_path / "secondary"
     secondary_home.mkdir()
-    secondary_db = SessionDB(db_path=secondary_home / "state.db")
     runner.session_authorities.add(
-        secondary_home, SimpleNamespace(profile_id=str(secondary_home), db=secondary_db), name="secondary")
+        secondary_home, _authority(secondary_home), name="secondary")
     try:
         runner._profile_adapters["secondary"] = {Platform.LOCAL: object()}
         assert run_idle_exit.busy_reason(runner, window=0.2) is None
@@ -106,5 +194,4 @@ def test_secondary_local_session_adapter_does_not_count_as_messaging(tmp_path, m
         runner._profile_adapters["secondary"][Platform.TELEGRAM] = object()
         assert "telegram" in run_idle_exit.busy_reason(runner, window=0.2)
     finally:
-        secondary_db.close()
         db.close()

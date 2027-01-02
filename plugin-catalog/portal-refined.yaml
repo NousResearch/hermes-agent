@@ -1,0 +1,23 @@
+name: portal-refined
+title: Portal Refined
+repo: https://github.com/andylobban/hermes-portal-refined
+sha: cca849fed58cf78b621a7e44632b1b7b74bb5537
+version: "0.1.1"
+description: "A simpler sidebar and more room for conversations in Hermes Desktop. Keeps Portal’s light and dark colors, puts Search above Chats and draws machine icons from local connection names and types through the Desktop SDK. Styles the app layout through theme CSS. Disclosure — while this theme is active, its CSS restyles Hermes Desktop's own sidebar, header and status bar. It hides the sidebar's New chat button and the add-agent button on each machine, and removes the tinted background from the status bar's \"approvals off\" warning (the warning text stays). It reads your connection names and types through the Desktop SDK to draw machine icons. No network requests, file writes or shell commands."
+maintainer: andylobban
+tier: community
+category: desktop
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/andylobban/hermes-portal-refined/blob/cca849fed58cf78b621a7e44632b1b7b74bb5537/README.md
+screenshots:
+  - https://raw.githubusercontent.com/andylobban/hermes-portal-refined/cca849fed58cf78b621a7e44632b1b7b74bb5537/screenshots/portal-refined-light.png
+  - https://raw.githubusercontent.com/andylobban/hermes-portal-refined/cca849fed58cf78b621a7e44632b1b7b74bb5537/screenshots/portal-refined-dark.png
+known_issues:
+  - "Reload desktop plugins after changing a connection to refresh its machine icon."
+  - "When the sidebar is collapsed or partly open, Hermes skips the Search button in the Tab order and hides it from screen readers. The command palette shortcut still works."
+  - "Tested on macOS with Hermes Desktop 1.0.7. Changes to the Portal layout may affect the theme."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

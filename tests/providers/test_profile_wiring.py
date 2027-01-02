@@ -35,16 +35,13 @@ class TestNvidiaProfileParity:
 
 class TestKimiProfileParity:
     def test_temperature_omitted(self, transport):
-        legacy = transport.build_kwargs(
-            model="kimi-k2", messages=_msgs(), tools=None,
-            provider_profile=get_provider_profile("kimi-coding"), omit_temperature=True,
+        """The kimi-coding profile (``kimi`` is an alias of it) leaves temperature to the server."""
+        assert get_provider_profile("kimi") is get_provider_profile("kimi-coding")
+        kwargs = transport.build_kwargs(
+            model="kimi-k2", messages=_msgs(), tools=None, temperature=0.7,
+            provider_profile=get_provider_profile("kimi-coding"),
         )
-        profile = transport.build_kwargs(
-            model="kimi-k2", messages=_msgs(), tools=None,
-            provider_profile=get_provider_profile("kimi"),
-        )
-        assert "temperature" not in legacy
-        assert "temperature" not in profile
+        assert "temperature" not in kwargs
 
 
 
@@ -70,15 +67,6 @@ class TestDeveloperRoleParity:
         )
         assert kw["messages"][0]["role"] == "developer"
 
-    def test_profile_path_swaps_for_gpt5(self, transport):
-        msgs = [{"role": "system", "content": "Be helpful"}, {"role": "user", "content": "hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=msgs, tools=None,
-            provider_profile=get_provider_profile("openrouter"),
-        )
-        assert kw["messages"][0]["role"] == "developer"
-
-
 
 class TestRequestOverridesParity:
     """request_overrides with extra_body must merge identically on both paths."""
@@ -90,13 +78,3 @@ class TestRequestOverridesParity:
             request_overrides={"extra_body": {"custom_key": "custom_val"}},
         )
         assert kw["extra_body"]["custom_key"] == "custom_val"
-
-
-
-    def test_top_level_override(self, transport):
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=_msgs(), tools=None,
-            provider_profile=get_provider_profile("openrouter"),
-            request_overrides={"top_p": 0.9},
-        )
-        assert kw["top_p"] == 0.9

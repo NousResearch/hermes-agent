@@ -144,6 +144,191 @@ class TestPathTraversal:
         assert victim.read_text() == "ORIGINAL"
 
 
+def _tar_symlink(tf: tarfile.TarFile, member: str, target: str) -> None:
+    link = tarfile.TarInfo(member)
+    link.type = tarfile.SYMTYPE
+    link.linkname = target
+    tf.addfile(link)
+
+
+@posix_only
+class TestSymlinkChains:
+    """Each link's target is checked when it is created, but a later link can
+    change what an earlier one resolves through: ``a -> q/..`` passes while
+    ``q`` is absent (it resolves to dest), then ``q -> .`` passes too, and
+    together they leave ``a`` pointing at dest's parent. Containment has to be
+    judged again once every link exists."""
+
+    def _outside(self, tmp_path: Path) -> tuple[Path, Path]:
+        dest = tmp_path / "sub" / "dest"
+        secret = tmp_path / "sub" / "SECRET"
+        secret.parent.mkdir(parents=True)
+        secret.write_text("outside dest")
+        return dest, secret
+
+    def test_a_zip_link_chain_cannot_point_outside(self, tmp_path):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_file(zf, "ok.txt")
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+
+        extract(archive, dest)
+
+        assert not (dest / "a" / secret.name).exists()
+        for link in (p for p in dest.iterdir() if p.is_symlink()):
+            assert link.resolve().is_relative_to(dest.resolve()), link
+        assert (dest / "ok.txt").is_file()
+
+    def test_a_tar_link_chain_cannot_point_outside(self, tmp_path):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, "q", ".")
+
+        with pytest.raises(tarfile.FilterError):
+            extract(archive, dest)
+
+        assert not (dest / "a" / secret.name).exists()
+
+    def test_a_failed_extraction_leaves_no_chain_behind(self, tmp_path):
+        """The caller sees the original error, and no link in dest points outside."""
+        dest, secret = self._outside(tmp_path)
+        tar_archive = tmp_path / "fails.tar.gz"
+        with tarfile.open(tar_archive, "w:gz") as tf:
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, "q", ".")
+            tf.addfile(tarfile.TarInfo("a/x"))
+
+        with pytest.raises(tarfile.OutsideDestinationError):
+            extract(tar_archive, dest)
+        assert not (dest / "a" / secret.name).exists()
+
+        zip_archive = tmp_path / "fails.zip"
+        with zipfile.ZipFile(zip_archive, "w") as zf:
+            _add_file(zf, "taken/file")
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+            _add_symlink(zf, "taken", "file")
+
+        with pytest.raises(IsADirectoryError):
+            extract(zip_archive, dest)
+        assert (dest / "q").is_symlink()
+        assert not (dest / "a" / secret.name).exists()
+
+    @pytest.mark.parametrize("kind", ["tar", "zip"])
+    def test_a_failed_clean_up_keeps_the_extraction_error(self, tmp_path, monkeypatch, kind):
+        dest, _secret = self._outside(tmp_path)
+        if kind == "tar":
+            archive, original = tmp_path / "fails.tar.gz", tarfile.OutsideDestinationError
+            with tarfile.open(archive, "w:gz") as tf:
+                _tar_symlink(tf, "a", "q/..")
+                _tar_symlink(tf, "q", ".")
+                tf.addfile(tarfile.TarInfo("a/x"))
+        else:
+            archive, original = tmp_path / "fails.zip", IsADirectoryError
+            with zipfile.ZipFile(archive, "w") as zf:
+                _add_file(zf, "taken/file")
+                _add_symlink(zf, "a", "q/..")
+                _add_symlink(zf, "q", ".")
+                _add_symlink(zf, "taken", "file")
+        refused = []
+
+        def unlink(self, *args, **kwargs):
+            refused.append(self.name)
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        with pytest.raises(original):
+            extract(archive, dest)
+        assert refused == ["a"]
+
+    def test_a_zip_that_fails_to_close_leaves_no_chain_behind(self, tmp_path, monkeypatch):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+        real = zipfile.ZipFile.close
+
+        def close(self):
+            real(self)
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(zipfile.ZipFile, "close", close)
+        with pytest.raises(OSError, match="Input/output error"):
+            extract(archive, dest)
+        assert not (dest / "a" / secret.name).exists()
+
+    def test_the_recheck_never_removes_a_file_outside(self, tmp_path):
+        """A member placed through a link that is redirected later: its archive name now
+        leads to a file outside dest, which is not the extracted link."""
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "redirected.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            folder = tarfile.TarInfo("sub")
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+            tf.addfile(folder)
+            _tar_symlink(tf, "q", "sub")
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, f"a/{secret.name}", "sub")
+            _tar_symlink(tf, "q", ".")
+
+        with pytest.raises(tarfile.LinkOutsideDestinationError):
+            extract(archive, dest)
+
+        assert secret.read_text() == "outside dest"
+        assert (dest / secret.name).is_symlink() and not (dest / "a").is_symlink()
+
+    def test_a_hoisted_link_cannot_point_outside(self, tmp_path):
+        """``pkg/a -> ..`` is dest itself until the lone wrapper is hoisted away."""
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "wrapped.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            _tar_symlink(tf, "pkg/a", "..")
+            _tar_symlink(tf, "pkg/tool", "tool-1.2")
+            tf.addfile(tarfile.TarInfo("pkg/tool-1.2"))
+        extract(archive, dest)
+
+        flatten_single_dir(dest)
+
+        assert not (dest / "a" / secret.name).exists()
+        assert (dest / "tool").is_symlink() and (dest / "tool").is_file()
+
+    def test_honest_relative_links_survive(self, tmp_path):
+        """Shared-library style links, including one resolved through another
+        link, stay in place."""
+        archive = tmp_path / "libs.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_file(zf, "lib/libfoo.so.1.2", b"elf")
+            _add_symlink(zf, "lib/libfoo.so.1", "libfoo.so.1.2")
+            _add_symlink(zf, "lib/libfoo.so", "libfoo.so.1")
+            _add_symlink(zf, "current", "lib")
+        dest = tmp_path / "dest"
+
+        extract(archive, dest)
+
+        assert (dest / "lib" / "libfoo.so").read_bytes() == b"elf"
+        assert (dest / "current" / "libfoo.so.1").read_bytes() == b"elf"
+
+        tar_archive = tmp_path / "libs.tar.gz"
+        with tarfile.open(tar_archive, "w:gz") as tf:
+            data = b"elf"
+            entry = tarfile.TarInfo("lib/libfoo.so.1.2")
+            entry.size = len(data)
+            tf.addfile(entry, io.BytesIO(data))
+            _tar_symlink(tf, "lib/libfoo.so.1", "libfoo.so.1.2")
+            _tar_symlink(tf, "lib/libfoo.so", "libfoo.so.1")
+            _tar_symlink(tf, "current", "lib")
+        tar_dest = tmp_path / "tar-dest"
+
+        extract(tar_archive, tar_dest)
+
+        assert (tar_dest / "current" / "libfoo.so").read_bytes() == b"elf"
+
+
 class TestZipModeHandling:
     def test_a_traversing_entry_cannot_touch_a_file_outside(self, tmp_path):
         """The exec-bit restore must chmod the path zipfile actually
@@ -293,6 +478,26 @@ class TestTransientHolds:
         from pm import filesystem
 
         assert len(calls) == (1 if error.errno == 18 else len(filesystem._HELD_RETRY_DELAYS) + 1)
+
+    def test_a_held_duplicate_metadata_unlink_is_retried(self, tmp_path, monkeypatch):
+        dest = tmp_path / "dest"
+        members = {".DS_Store": b"outer", "pkg/.DS_Store": b"inner", "pkg/bin/tool": b"x"}
+        extract(_tar(tmp_path / "meta.tar.gz", members), dest)
+        calls = []
+        real = Path.unlink
+
+        def unlink(self, *args, **kwargs):
+            if self.name == ".DS_Store":
+                calls.append(self)
+                if len(calls) == 1:
+                    raise PermissionError(13, "Access is denied")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        flatten_single_dir(dest)
+
+        assert len(calls) == 2
+        assert (dest / ".DS_Store").read_bytes() == b"inner" and (dest / "bin" / "tool").is_file()
 
 
 class TestStoreIsolation:

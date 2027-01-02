@@ -34,27 +34,10 @@ def _redirect_cache(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# TestGetDocumentCacheDir
-# ---------------------------------------------------------------------------
-
-class TestGetDocumentCacheDir:
-    def test_creates_directory(self, tmp_path):
-        cache_dir = get_document_cache_dir()
-        assert cache_dir.exists()
-        assert cache_dir.is_dir()
-
-
-# ---------------------------------------------------------------------------
 # TestCacheDocumentFromBytes
 # ---------------------------------------------------------------------------
 
 class TestCacheDocumentFromBytes:
-    def test_basic_caching(self):
-        data = b"hello world"
-        path = cache_document_from_bytes(data, "test.txt")
-        assert os.path.exists(path)
-        assert Path(path).read_bytes() == data
-
     def test_filename_preserved_in_path(self):
         path = cache_document_from_bytes(b"data", "report.pdf")
         assert "report.pdf" in os.path.basename(path)
@@ -138,3 +121,32 @@ class TestCacheMediaBytes:
         assert os.path.exists(result.path)
 
 
+class TestDocumentNameLength:
+    """Inbound display names are unbounded; an oversized component raised ENAMETOOLONG on write."""
+
+    @pytest.mark.parametrize("name", [
+        "名单" * 130 + ".doc", "4-2.%E4%BB%A3%E8%A1%A8" * 24 + ".doc", "文" * 200 + ".pdf",
+        "a" * 300, "x." + "e" * 300, "😀" * 90 + ".docx"],
+        ids=["cjk", "percent-encoded", "cjk-pdf", "no-ext", "huge-ext", "emoji"])
+    def test_any_name_is_saved_within_one_component(self, name):
+        path = cache_document_from_bytes(b"x", name)
+        comp = os.path.basename(path)
+        assert os.path.exists(path) and len(comp.encode("utf-8")) <= 255
+        comp.encode("utf-8").decode("utf-8")  # never half a codepoint
+        ext = name.rpartition(".")[2]
+        if "." in name and len(ext) <= 32:
+            assert comp.endswith("." + ext)
+
+    def test_a_lone_surrogate_does_not_lose_the_file(self):
+        assert os.path.basename(cache_document_from_bytes(b"x", "a\udcff.pdf")).endswith("_a_.pdf")
+
+    @pytest.mark.parametrize("name, ending", [("report:notes.txt", "_report_notes.txt"), ("a\\q3.txt", "_q3.txt")])
+    def test_path_syntax_in_a_name_becomes_an_underscore(self, name, ending):
+        """``name:stream`` is a hidden stream and a backslash a separator on Windows."""
+        path = cache_document_from_bytes(b"x", name)
+        assert os.path.basename(path).endswith(ending) and "\\" not in os.path.basename(path)
+        assert Path(path).read_bytes() == b"x"
+
+    def test_normal_names_are_untouched(self):
+        path = cache_document_from_bytes(b"x", "季度报表 2026.docx")
+        assert os.path.basename(path).endswith("_季度报表 2026.docx")

@@ -31,10 +31,25 @@ logger = logging.getLogger(__name__)
 # home.
 EXECUTIONS_FILE: Optional[Path] = None
 MAX_TERMINAL_EXECUTIONS = 1000
+# Rows a job that still recurs keeps even when busier jobs fill the whole ledger. Deleted and one-time jobs get no such
+# share, so the ledger stays within MAX_TERMINAL_EXECUTIONS + this * recurring jobs.
+RETAINED_PER_RECURRING_JOB = 30
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
-_TERMINAL_STATES = ("completed", "failed", "unknown")
+# ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
+# ``missed``: never started — one row books every occurrence the scheduler skipped past.
+_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
+_STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled','missed')"
+# Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
+# dead-owner sweep must treat these as final, never replay or re-book them.
+FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+# Every write on this file waits out another writer this long before raising ``database is
+# locked``. The gateway and each restart-safe worker share the file, and a burst of synchronous
+# commits can hold the lock past ``open_db``'s 5 s default: the dispatch receipt then failed (the
+# occurrence was not run that tick) and a finished run's receipt was booked ``failed``. One
+# adoption grace, so gateway writes get the same budget as the worker's adoption retry.
+LEDGER_BUSY_TIMEOUT_MS = int(HANDOFF_ADOPTION_GRACE_SECONDS * 1000)
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
 
@@ -50,14 +65,15 @@ def _connect() -> sqlite3.Connection:
 
     path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    return open_db(path, db_label="cron/executions.db", busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
+                   synchronous_full=True, initialize=_initialize_schema)
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
     from hermes_cli.sqlite_util import add_column_if_missing
 
     conn.execute(
-        """CREATE TABLE IF NOT EXISTS executions (
+        f"""CREATE TABLE IF NOT EXISTS executions (
              id TEXT PRIMARY KEY,
              job_id TEXT NOT NULL,
              source TEXT NOT NULL,
@@ -65,7 +81,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              pid INTEGER NOT NULL,
              process_started_at INTEGER,
              status TEXT NOT NULL CHECK(status IN
-               ('claimed','running','completed','failed','unknown')),
+               {_STATUS_CHECK}),
              handoff_pending INTEGER NOT NULL DEFAULT 0,
              handoff_started_at REAL,
              claimed_at TEXT NOT NULL,
@@ -74,6 +90,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              error TEXT
            )"""
     )
+    _widen_status_check(conn)
     add_column_if_missing(
         conn, "executions", "handoff_pending",
         "handoff_pending INTEGER NOT NULL DEFAULT 0",
@@ -92,10 +109,40 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    # The text a failed delivery still owes, by its id in the gateway's delivery ledger.
+    add_column_if_missing(conn, "executions", "owed_obligation", "owed_obligation TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
     )
+
+
+def _widen_status_check(conn: sqlite3.Connection) -> None:
+    """Rebuild a ledger created before ``cancelled``/``missed`` existed: SQLite cannot alter a
+    CHECK constraint in place. Copies every column the old table has; runs once per file, and
+    re-reads the schema under the write lock so two processes opening it together rebuild once."""
+    def current_sql() -> Optional[str]:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='executions'").fetchone()
+        return row[0] if row is not None else None
+
+    if "'missed'" in (current_sql() or "'missed'"):
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        old_sql = current_sql() or "'missed'"
+        if "'missed'" not in old_sql:
+            columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(executions)"))
+            conn.execute("ALTER TABLE executions RENAME TO executions_pre_widen")
+            conn.execute(old_sql.replace("'unknown')", "'unknown','cancelled','missed')", 1))
+            conn.execute(
+                f"INSERT INTO executions ({columns}) SELECT {columns} FROM executions_pre_widen")
+            conn.execute("DROP TABLE executions_pre_widen")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 @contextmanager
@@ -198,16 +245,38 @@ def touch_execution_progress(execution_id: str) -> bool:
         return cur.rowcount == 1
 
 
+def _recurring_job_ids() -> Optional[list[str]]:
+    """Ids of this store's recurring jobs, or ``None`` when jobs.json cannot be read. Reads without the jobs lock:
+    a scheduler thread holding that lock may be waiting for the ledger this caller has locked."""
+    from cron.jobs import _peek_jobs_unlocked
+
+    jobs = _peek_jobs_unlocked()
+    if jobs is None:
+        return None
+    return [str(job.get("id")) for job in jobs if isinstance(job, dict)
+            and isinstance(schedule := job.get("schedule"), dict) and schedule.get("kind") in ("cron", "interval")
+            and job.get("state") != "completed"]
+
+
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """DELETE FROM executions WHERE id IN (
-             SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown')
-             ORDER BY julianday(finished_at) DESC, finished_at DESC,
-                      julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
-           )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
-    )
+    # Newest first by finish time: a long run that just finished outlives rows claimed after it.
+    newest = ("julianday(finished_at) DESC, finished_at DESC, julianday(claimed_at) DESC, claimed_at DESC, id DESC")
+    extra = conn.execute(
+        f"""SELECT id, job_id FROM executions
+            WHERE status IN ('completed','failed','unknown','cancelled','missed')
+            ORDER BY {newest} LIMIT -1 OFFSET ?""", (max(0, int(MAX_TERMINAL_EXECUTIONS)),)).fetchall()
+    if not extra:
+        return
+    recurring = _recurring_job_ids()
+    if recurring is None:
+        return  # which jobs still recur is unknown: a later finish prunes
+    kept: set[str] = set()
+    for job_id in {row["job_id"] for row in extra} & set(recurring):
+        kept.update(row["id"] for row in conn.execute(
+            f"""SELECT id FROM executions
+                WHERE job_id=? AND status IN ('completed','failed','unknown','cancelled','missed')
+                ORDER BY {newest} LIMIT ?""", (job_id, RETAINED_PER_RECURRING_JOB)))
+    conn.executemany("DELETE FROM executions WHERE id=?", [(row["id"],) for row in extra if row["id"] not in kept])
 
 
 def create_execution(
@@ -229,8 +298,9 @@ def create_execution(
              _process_start_time(pid), now, canonical_instant(scheduled_instant)),
         )
         record = _fetch(conn, execution_id)
+    assert record is not None
     _emit_execution_state(record)
-    return record  # type: ignore[return-value]
+    return record
 
 
 def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
@@ -311,7 +381,7 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
 
 def finish_execution(
     execution_id: str, *, success: bool, error: Optional[str] = None,
-    delivery_outcome: Optional[str] = None,
+    delivery_outcome: Optional[str] = None, cancelled: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Write a terminal result once; terminal attempts cannot be rewritten.
 
@@ -319,8 +389,12 @@ def finish_execution(
     settles through ``recover_receipted_execution``.
     """
     now = _hermes_now().isoformat()
-    status = "completed" if success else "failed"
+    status = "cancelled" if cancelled else ("completed" if success else "failed")
     detail = None if success else (str(error) if error else "unknown failure")
+    if detail is not None:
+        # executions.db is durable like jobs.json: scrub raw error text before it lands on disk.
+        from cron.jobs_error_text import sanitize_persisted_error
+        detail = sanitize_persisted_error(detail)
     with _transaction() as conn:
         owner = (_PROCESS_ID, os.getpid())
         cur = conn.execute(
@@ -340,13 +414,44 @@ def finish_execution(
     return record
 
 
+def record_missed_occurrences(
+    job_id: str, *, count: int, first_instant: Optional[str], detail: str,
+) -> Optional[dict[str, Any]]:
+    """Book occurrences the scheduler passed over without running as ONE terminal ``missed`` row
+    (``missed ×N``), so run history shows the gap instead of nothing. Never started, so no
+    owner fencing applies; ``first_instant`` is the earliest skipped slot."""
+    from cron.occurrences import scheduled_instant as canonical_instant
+
+    if count < 1:
+        return None
+    now = _hermes_now().isoformat()
+    execution_id = uuid.uuid4().hex
+    pid = os.getpid()
+    with _transaction() as conn:
+        conn.execute(
+            """INSERT INTO executions
+               (id, job_id, source, process_id, pid, process_started_at,
+                status, claimed_at, finished_at, error, scheduled_instant)
+               VALUES (?, ?, 'scheduler', ?, ?, ?, 'missed', ?, ?, ?, ?)""",
+            (execution_id, str(job_id), _PROCESS_ID, pid, _process_start_time(pid), now, now,
+             f"missed \u00d7{count} ({detail})", canonical_instant(first_instant)),
+        )
+        _prune_unlocked(conn)
+        record = _fetch(conn, execution_id)
+    _emit_execution_state(record)
+    return record
+
+
 def recover_receipted_execution(execution_id, job_id, *, success, error=None, delivery_outcome=None):
     """Settle a verified canonical receipt after owner loss, including its unknown audit row.
 
     Terminal verdicts stay immutable. A live firer still owns its bookkeeping
     (``execution_owner_live``).
     """
+    from cron.jobs_error_text import sanitize_persisted_error
+
     now = _hermes_now().isoformat()
+    detail = None if success else sanitize_persisted_error(str(error) if error else 'unknown failure')
     with _transaction() as conn:
         row = _recoverable_row(conn, execution_id, job_id)
         if row is None or _row_owner_live(row):
@@ -354,8 +459,7 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
         conn.execute(
             """UPDATE executions SET status=?, finished_at=?, error=?, handoff_pending=0,
                handoff_started_at=NULL, delivery_outcome=? WHERE id=?""",
-            ('completed' if success else 'failed', now, None if success else (str(error) if error else 'unknown failure'),
-             delivery_outcome, execution_id))
+            ('completed' if success else 'failed', now, detail, delivery_outcome, execution_id))
         _prune_unlocked(conn)
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
@@ -400,6 +504,37 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
             (outcome, execution_id),
         )
     return cur.rowcount == 1
+
+
+def book_owed_redelivery(execution_id: str, obligation_id: str) -> None:
+    """Link a run to the queued text whose arrival completes its failed delivery (#175701)."""
+    with _transaction() as conn:
+        conn.execute("UPDATE executions SET owed_obligation=? WHERE id=?", (obligation_id, str(execution_id)))
+
+
+def settle_owed_redelivery(obligation_id: str) -> Optional[dict[str, Any]]:
+    """*obligation_id* reached its chat: book its failed run ``delivered`` and return it. Runs of a job
+    that queued the same text share one obligation; which run's copy arrived is unknown, so none settles."""
+    with _transaction() as conn:
+        runs = conn.execute("SELECT id FROM executions WHERE owed_obligation=?", (obligation_id,)).fetchall()
+        conn.execute("UPDATE executions SET owed_obligation=NULL WHERE owed_obligation=?", (obligation_id,))
+        if len(runs) != 1 or conn.execute(
+                "UPDATE executions SET delivery_outcome='delivered' WHERE id=? AND delivery_outcome='failed'",
+                (runs[0]["id"],)).rowcount != 1:
+            return None
+        return _fetch(conn, runs[0]["id"])
+
+
+def latest_send_execution_id(job_id: str) -> Optional[str]:
+    """The job's latest attempt that is not a silent tick. One without an outcome counts: it is in
+    flight or was interrupted, and the job's delivery error may be its own."""
+    with _transaction() as conn:
+        row = conn.execute(
+            """SELECT id FROM executions WHERE job_id=?
+               AND COALESCE(delivery_outcome, '') NOT IN ('suppressed','suppressed_acked')
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1""",
+            (str(job_id),)).fetchone()
+    return row["id"] if row is not None else None
 
 
 _OWNER_GONE_REASON = (
@@ -622,12 +757,51 @@ def live_inflight_execution(job_id: str) -> Optional[dict[str, Any]]:
     heartbeat yet stays owned, while a run whose process died (watchdog kill, crash) does not.
     Read-only — unlike ``recover_interrupted_executions`` it never rewrites a row.
     """
-    record = latest_execution(job_id)
+    # A ``missed`` row is the due scan's note about skipped slots, not an attempt: one booked while
+    # a long run is still live (machine slept through its next slots) must not hide that run.
+    with _transaction() as conn:
+        row = conn.execute(
+            """SELECT * FROM executions WHERE job_id=? AND status != 'missed'
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1""",
+            (job_id,),
+        ).fetchone()
+    record = dict(row) if row is not None else None
     if not record or record.get("status") not in ("claimed", "running"):
         return None
     if not _owner_is_live(int(record["pid"]), record.get("process_started_at")):
         return None
     return record
+
+
+def cancellable_execution(job_id: str) -> Optional[dict[str, Any]]:
+    """The job's newest claimed/running attempt under a LIVE owner, even when it is not the latest row.
+
+    A Run-now refused while a run is live books its own newer ``failed`` row ("Fire claim was not
+    acquired"), so ``live_inflight_execution`` (latest row only) would call the live run idle and a
+    cancel would never reach it.
+    """
+    return live_executions([job_id]).get(str(job_id))
+
+
+def live_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Each job's newest claimed/running attempt under a live owner, in one query (see
+    ``cancellable_execution``). The job list carries it as ``live_execution`` so a Stop button
+    still finds a run that a refused Run-now's newer row hides from ``latest_execution``."""
+    clean = [str(job_id) for job_id in dict.fromkeys(job_ids) if job_id]
+    if not clean:
+        return {}
+    placeholders = ",".join("?" for _ in clean)
+    with _transaction() as conn:
+        rows = conn.execute(
+            f"""SELECT * FROM executions WHERE job_id IN ({placeholders}) AND status IN ('claimed', 'running')
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC""",
+            clean,
+        ).fetchall()
+    live: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row["job_id"] not in live and _row_owner_live(row):
+            live[row["job_id"]] = dict(row)
+    return live
 
 
 def latest_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:

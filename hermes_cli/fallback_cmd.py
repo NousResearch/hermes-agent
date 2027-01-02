@@ -1,25 +1,30 @@
 """hermes fallback — manage the fallback provider chain (tried in order when the primary fails).
 
-Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``.
+Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``, ``check``
+(readiness, in :mod:`hermes_cli.fallback_check`).
 """
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Dict, List, Optional
 
-from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
+from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
 
 # Normalized fallback chain (merges legacy ``fallback_model``); always a fresh copy.
 _read_chain = get_fallback_chain
 
 
 _MISSING_ACTIVE_PROVIDER = object()
+_ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
 def _identity(entry: dict[str, Any]):
     """BackendIdentity for a ``{provider, model, base_url?}`` entry."""
-    from agent.backend_identity import BackendIdentity
-    return BackendIdentity.build(provider=entry.get("provider"), model=entry.get("model"), base_url=entry.get("base_url"))
+    from agent.backend_identity import BackendIdentity, entry_credential
+    return BackendIdentity.build(provider=entry.get("provider"), model=entry.get("model"),
+                                 base_url=entry.get("base_url"), credential=entry_credential(entry))
 
 
 def _write_chain(config: dict[str, Any], chain: list[dict[str, Any]]) -> None:
@@ -35,7 +40,7 @@ def _format_entry(entry: dict[str, Any]) -> str:
 
 
 def _extract_fallback_from_model_cfg(model_cfg: Any) -> Optional[dict[str, Any]]:
-    """Pull the ``{provider, model, base_url?, api_mode?}`` dict from a ``config["model"]`` snapshot."""
+    """Pull the ``{provider, model, base_url?, api_mode?, key_env?|api_key?}`` dict from a ``config["model"]`` snapshot."""
     if not isinstance(model_cfg, dict):
         return None
     provider = (model_cfg.get("provider") or "").strip()
@@ -44,6 +49,16 @@ def _extract_fallback_from_model_cfg(model_cfg: Any) -> Optional[dict[str, Any]]
         return None
     entry: dict[str, Any] = {"provider": provider, "model": model}
     entry.update({key: value for key in ("base_url", "api_mode") if (value := (model_cfg.get(key) or "").strip())})
+    # ``resolve_entry_api_key`` returns ``api_key`` verbatim, so a ``${NAME}`` reference (what the
+    # custom-endpoint flow writes) must become ``key_env`` or the literal text is sent as the token.
+    api_key = str(model_cfg.get("api_key") or "").strip()
+    env_ref = _ENV_REF_RE.match(api_key)
+    if key_env := str(model_cfg.get("key_env") or model_cfg.get("api_key_env") or "").strip():
+        entry["key_env"] = key_env
+    elif env_ref:
+        entry["key_env"] = env_ref.group(1)
+    elif api_key:
+        entry["api_key"] = api_key
     return entry
 
 
@@ -105,12 +120,18 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
 
 
 def _load_chain(empty_message: str):
-    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty."""
+    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
+
+    Declared-but-unusable entries get the dropped-entry diagnostic instead of
+    ``empty_message``: 'nothing declared' and 'declared but 0 usable' are different states."""
     from hermes_cli.config import load_config
     config = load_config()
     chain = _read_chain(config)
     if not chain:
-        print(f"\n{empty_message}\n")
+        if dropped := describe_dropped_fallback_entries(config):
+            print_dropped_entries(dropped, 0)
+        else:
+            print(f"\n{empty_message}\n")
     return config, chain or None
 
 
@@ -134,6 +155,8 @@ def cmd_fallback_list(args) -> None:
     if primary := _describe_primary(config):
         print(f"  Primary:   {primary}\n")
     _print_chain("Fallback chain", chain)
+    if dropped := describe_dropped_fallback_entries(config):
+        print_dropped_entries(dropped, len(chain))
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
 
@@ -141,7 +164,7 @@ def cmd_fallback_list(args) -> None:
 def cmd_fallback_add(args) -> None:
     """Launch the same picker as `hermes model`, then append the selection to the chain."""
     from hermes_cli.main import _require_tty, select_provider_and_model
-    from hermes_cli.config import load_config, save_config
+    from hermes_cli.config import load_config, read_raw_config, save_config
     _require_tty("fallback add")
 
     # Snapshot BEFORE the picker runs; both route stores must be restored on every exit path.
@@ -152,9 +175,15 @@ def cmd_fallback_add(args) -> None:
 
     try:
         select_provider_and_model(args=args)
-        after_cfg = load_config()
-        model_after = after_cfg.get("model")
-        new_entry = _extract_fallback_from_model_cfg(model_after)
+        # Only the key is read raw: ``load_config()`` expands ``api_key: ${NAME}`` to the secret, which would
+        # then be written into ``fallback_providers`` in plain text. The route needs the loaded config, since
+        # a managed ``model.provider`` is not in the user's file.
+        raw_model = read_raw_config().get("model")
+        picked = load_config().get("model")
+        if isinstance(picked, dict):
+            keys = raw_model if isinstance(raw_model, dict) else {}
+            picked = {**picked, **{name: keys.get(name) for name in ("api_key", "key_env", "api_key_env")}}
+        new_entry = _extract_fallback_from_model_cfg(picked)
     except BaseException as picker_error:
         try:
             _restore_primary_route(model_before, active_provider_before)
@@ -241,7 +270,7 @@ def cmd_fallback(args) -> None:
     handler = _SUBCOMMANDS.get(sub)
     if handler is None:
         print(f"Unknown fallback subcommand: {sub}")
-        print("Use one of: list, add, remove, clear")
+        print("Use one of: list, add, remove, clear, check")
         raise SystemExit(2)
     handler(args)
 
@@ -249,4 +278,5 @@ def cmd_fallback(args) -> None:
 _SUBCOMMANDS = {
     **dict.fromkeys((None, "", "list", "ls"), cmd_fallback_list), "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove), "clear": cmd_fallback_clear,
+    "check": cmd_fallback_check,
 }

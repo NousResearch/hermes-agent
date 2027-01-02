@@ -46,7 +46,7 @@ export function useComposerScreenshot({ sessionKey, focusKey, onAttachImageBlob 
     })
 
     const offRequest = api.onRequest(requestId => {
-      if (busy || getActiveComposer() !== scope.target || getVisibleComposerSurfaceId(scope.target) !== surfaceId) {
+      if (busy || getActiveComposer('screenshot') !== scope.target || getVisibleComposerSurfaceId(scope.target) !== surfaceId) {
         return
       }
 
@@ -58,7 +58,9 @@ export function useComposerScreenshot({ sessionKey, focusKey, onAttachImageBlob 
 
       const capturedGeneration = generation
       const isCurrent = () => mounted && capturedGeneration === generation
-      const report = (message: string) => notify({ kind: 'error', title: latest.current.copy.enabledTitle, message })
+      const report = (message: string) =>
+        notify({ kind: 'error', durationMs: 0, title: latest.current.copy.enabledTitle, message })
+
       busy = true
 
       void (async () => {

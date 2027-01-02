@@ -12,7 +12,8 @@ from hermes_cli.nous_account import (
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 from utils import is_truthy_value
 from tools.tool_backend_helpers import (
-    fal_key_is_configured, has_direct_modal_credentials, normalize_browser_cloud_provider, normalize_modal_mode,
+    drop_overriding_gateway_flag,
+    coerce_modal_mode, fal_key_is_configured, has_direct_modal_credentials, normalize_browser_cloud_provider,
     resolve_modal_backend_state, resolve_openai_audio_api_key
 )
 
@@ -61,7 +62,7 @@ _FEATURES: dict[str, _FeatureSpec] = {
     ),
     "browser": _FeatureSpec(
         "Browser automation", True, "browser-use", "browser-use", ("browser", "cloud_provider"),
-        "Browser automation (Browser Use)", "Browser Use/Browserbase key or Camofox",
+        "Browser automation (Browser Use)", "Browser Use/Browserbase key",
         ("BROWSER_USE_API_KEY", "BROWSERBASE_API_KEY"),
     ),
     "modal": _FeatureSpec("Modal execution", False, "modal", "modal"),
@@ -144,7 +145,7 @@ def _select_nous(config: dict[str, object], key: str, model: Optional[str] = Non
     section_key, field = _GATEWAY_SECTION_FIELDS[key]
     section = _ensure_section(config, section_key)
     section[field] = "nous"
-    section.pop("use_gateway", None)
+    drop_overriding_gateway_flag(section)
     if model:
         section["model"] = model
 
@@ -159,7 +160,7 @@ def _provider_is_nous(config: dict[str, object]) -> bool:
 
 def _toolset_enabled(config: dict[str, object], toolset_key: str) -> bool:
     """True when some platform's configured toolsets cover every tool of ``toolset_key``."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     platform_toolsets = config.get("platform_toolsets")
     if not isinstance(platform_toolsets, dict) or not platform_toolsets:
@@ -184,36 +185,36 @@ def _toolset_enabled(config: dict[str, object], toolset_key: str) -> bool:
     return False
 
 
-def _has_agent_browser() -> bool:
-    # Read the runtime's choice; a broken resolver is not permission to
-    # advertise an unchecked binary through a second discovery ladder.
-    try:
-        from tools.browser_tool_install import _find_agent_browser
-        _find_agent_browser(validate=False)
-    except (ImportError, OSError):
-        return False
-    return True
+def _has_browser_harness() -> bool:
+    """browser_exec's engine (browser-harness, a core venv dependency) is importable: the only local
+    requirement for a cloud browser provider, which hosts its own Chromium."""
+    from tools.browser_use_cli import _find_cli
+
+    return _find_cli() is not None
 
 
-def _local_browser_runnable() -> bool:
-    """True when the *local* browser backend would actually start: the CLI must be present AND a
-    Chromium build on disk (else agent-browser hangs until the command timeout) unless the Lightpanda
-    engine is selected. Mirrors the local-mode tail of tools.browser_tool_install.check_browser_requirements."""
-    if not _has_agent_browser():
+def _local_browser_runnable(browser_cfg: dict[str, object]) -> bool:
+    """True when the *local* browser would actually start: browser-harness plus the engine it attaches
+    to — ``lightpanda serve`` when ``browser.engine`` selects it, else a Chromium the launcher can run
+    or will download on first use."""
+    if not _has_browser_harness():
         return False
-    try:
-        from tools.browser_tool_install import _chromium_installed
-        from tools.browser_tool_lightpanda_fallback import _using_lightpanda_engine
-    except Exception:
-        return True  # runtime probe unavailable: fall back to binary presence rather than crashing
-    return _using_lightpanda_engine() or _chromium_installed()
+    if str(browser_cfg.get("engine") or "auto").strip().lower() == "lightpanda":
+        return True
+    from hermes_cli.browser_runtime import resolved_chromium_executable
+
+    if resolved_chromium_executable() is not None:
+        return True
+    from browser.launcher import chromium_installs_on_first_use
+
+    return chromium_installs_on_first_use()
 
 
 # kind -> (default provider, provider -> display label)
 _PROVIDER_LABELS = {
     "browser": ("local", {
         "browserbase": "Browserbase", "browser-use": "Browser Use", "firecrawl": "Firecrawl",
-        "camofox": "Camofox", "local": "Local browser",
+        "local": "Local browser",
     }),
     "tts": ("edge", {
         "openai": "OpenAI TTS", "elevenlabs": "ElevenLabs", "edge": "Edge TTS", "xai": "xAI TTS",
@@ -221,7 +222,7 @@ _PROVIDER_LABELS = {
     }),
     "stt": ("local", {
         "openai": "OpenAI Whisper", "groq": "Groq Whisper", "mistral": "Mistral Voxtral Transcribe",
-        "local": "Local faster-whisper",
+        "local": "Local transcription",
     }),
 }
 
@@ -232,14 +233,26 @@ def _provider_label(kind: str, current_provider: str) -> str:
 
 
 def _local_stt_backend_available() -> bool:
-    """True when faster-whisper imports or a custom local STT command is configured."""
+    """True when the local speech engine is installed, or a custom local STT command is configured."""
     if get_env_value("HERMES_LOCAL_STT_COMMAND"):
         return True
     try:
-        from tools.transcription_tools import _HAS_FASTER_WHISPER
+        from speech.transcription.transcriber import _detect_local_backend
 
-        return bool(_HAS_FASTER_WHISPER)
-    except Exception:
+        return _detect_local_backend() is not None
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
+        return False
+
+
+def _local_stt_usable() -> bool:
+    """Does local speech-to-text run here, now or after its on-demand install?"""
+    if _local_stt_backend_available():
+        return True
+    try:
+        from speech.transcription.transcriber import _load_stt_config, _local_stt_installable
+
+        return _local_stt_installable(_load_stt_config())
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
         return False
 
 
@@ -324,11 +337,11 @@ def _audio_features(
     managed: dict[str, bool], selected: dict[str, Optional[str]], use_gateway: dict[str, bool],
 ) -> tuple[NousFeatureState, NousFeatureState]:
     tts_gw, stt_gw = use_gateway["tts"], use_gateway["stt"]
-    # STT default is "local" (faster-whisper, needs a pip install); Nous subscribers are routed to the
-    # managed audio gateway by apply_nous_managed_defaults. The "nous" selection is serviced by OpenAI
-    # — normalize so downstream vendor checks hold.
+    # Unset STT runs what the transcriber's autodetect runs: the local model, or the managed gateway
+    # on a machine where that can never run (an API key alone never selects a paid API).
+    # The "nous" selection is serviced by OpenAI — normalize so downstream vendor checks hold.
     tts_current = _audio_provider(tts_cfg, "edge", tts_gw)
-    stt_current = _audio_provider(stt_cfg, "local", stt_gw)
+    stt_current = _audio_provider(stt_cfg, "openai" if managed["stt"] and not _local_stt_usable() else "local", stt_gw)
     # Whisper reuses the TTS audio key (VOICE_TOOLS_OPENAI_KEY, falling back to OPENAI_API_KEY).
     audio_key = bool(resolve_openai_audio_api_key())
     direct_openai_tts, direct_openai_stt = audio_key and not tts_gw, audio_key and not stt_gw
@@ -352,40 +365,35 @@ def _audio_features(
     }.get(stt_current, False))
     stt = _state(
         "stt", available=stt_available, active=stt_available, toolset_enabled=True,
-        managed_by_nous=stt_current == "openai" and managed["stt"] and not direct_openai_stt,
+        # managed["stt"] holds only for an unset or "nous" selection, and both bill the gateway.
+        managed_by_nous=stt_current == "openai" and managed["stt"],
         current_provider=_provider_label("stt", stt_current), explicit_configured=selected["stt"] is not None,
     )
     return tts, stt
 
 
 def _browser_feature(
-    browser_cfg: dict[str, object], tool_enabled: bool, managed: bool, selected: Optional[str], browser_gw: bool, direct_firecrawl: bool,
+    browser_cfg: dict[str, object], tool_enabled: bool, managed: bool, browser_gw: bool, direct_firecrawl: bool,
 ) -> NousFeatureState:
     """Resolve browser availability using the same precedence as runtime."""
     explicit = "cloud_provider" in browser_cfg
     provider = normalize_browser_cloud_provider(browser_cfg.get("cloud_provider") if explicit else None)
     if provider == "nous" or browser_gw:
         provider = "browser-use"
-    # CAMOFOX_URL is the server address, not a selection: an explicit different choice wins over it.
-    direct_camofox = _any_env("CAMOFOX_URL") and (selected is None or selected == "camofox")
     direct_browserbase = bool(get_env_value("BROWSERBASE_API_KEY") and get_env_value("BROWSERBASE_PROJECT_ID")) and not browser_gw
     direct_browser_use = _any_env("BROWSER_USE_API_KEY") and not browser_gw
-    # local_available = the agent-browser CLI is present, the only local requirement for cloud providers.
-    local_available = _has_agent_browser()
-    local_runnable = _local_browser_runnable()
+    local_available = _has_browser_harness()
+    local_runnable = _local_browser_runnable(browser_cfg)
     browser_use_managed = bool(tool_enabled and local_available and managed and not direct_browser_use)
 
     if explicit:
         cloud_available = {
-            "camofox": direct_camofox, "browserbase": local_available and direct_browserbase,
+            "browserbase": local_available and direct_browserbase,
             "browser-use": local_available and (managed or direct_browser_use), "firecrawl": local_available and direct_firecrawl,
         }
         current = provider if provider in cloud_available else "local"
         available = bool(cloud_available.get(current, local_runnable))
         managed_now = browser_use_managed if current == "browser-use" else False
-    # Never-configured autodetect: CAMOFOX_URL activates Camofox when no selection was stored.
-    elif direct_camofox:
-        current, available, managed_now = "camofox", True, False
     elif managed or direct_browser_use:
         current, available, managed_now = "browser-use", bool(local_available), browser_use_managed
     elif direct_browserbase:
@@ -400,7 +408,7 @@ def _browser_feature(
 
 def _modal_feature(terminal_cfg: dict[str, object], tool_enabled: bool, managed: bool, managed_tools_flag: bool) -> NousFeatureState:
     terminal_backend = _norm(terminal_cfg.get("backend"), "local")
-    modal_mode = normalize_modal_mode(terminal_cfg.get("modal_mode"))
+    modal_mode = coerce_modal_mode(terminal_cfg.get("modal_mode"))
     direct_modal = has_direct_modal_credentials()
     modal_state = resolve_modal_backend_state(modal_mode, has_direct=direct_modal, managed_ready=managed, managed_enabled=managed_tools_flag)
     is_modal = terminal_backend == "modal"
@@ -424,6 +432,8 @@ def _modal_feature(terminal_cfg: dict[str, object], tool_enabled: bool, managed:
 def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *, force_fresh: bool = False) -> NousSubscriptionFeatures:
     if config is None:
         config = load_config() or {}
+    from hermes_cli.config_version_stamp import shown_config
+    config = shown_config(dict(config))  # an old Nous speech-to-text default a migration has yet to unset
     provider_is_nous = _provider_is_nous(config)
     account_info = _account_info_or_none(**({"force_fresh": True} if force_fresh else {}))
     # Coarse "entitled to any managed tool" gate: paid access OR a live free tool pool. Per-backend
@@ -464,7 +474,7 @@ def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *
         "tts": tts,
         "stt": stt,
         "browser": _browser_feature(
-            _section(config, "browser"), enabled["browser"], managed["browser"], selected["browser"], use_gateway["browser"], direct_firecrawl,
+            _section(config, "browser"), enabled["browser"], managed["browser"], use_gateway["browser"], direct_firecrawl,
         ),
         "modal": _modal_feature(_section(config, "terminal"), enabled["terminal"], managed["modal"], managed_tools_flag),
     }
@@ -500,10 +510,9 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
         if features.features[key].explicit_configured or _has_managed_default_direct(key):
             continue
         if key == "stt":
-            # STT is not toolset-gated. Skip when the user has a working local backend (strong signal
-            # "local" was a choice, not the DEFAULT_CONFIG seed) or isn't entitled to the managed
-            # "openai-audio" category (flipping would silently break transcription).
-            if _local_stt_backend_available() or not account_info.tool_gateway_entitled_for("openai-audio"):
+            # STT is not toolset-gated. Skip when the free local default runs here, or the account isn't
+            # entitled to the managed "openai-audio" category (flipping would silently break transcription).
+            if _local_stt_usable() or not account_info.tool_gateway_entitled_for("openai-audio"):
                 continue
         elif key not in selected_toolsets:
             continue
@@ -524,9 +533,10 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
 
 
 def _get_gateway_direct_credentials() -> dict[str, bool]:
-    """tool_key -> has_direct_credentials. Env-configured keyless local backends (SearXNG, CAMOFOX_URL)
+    """tool_key -> it already works without the gateway. Local speech-to-text needs no key. Env-configured keyless local backends (SearXNG, CAMOFOX_URL)
     count as configured so they are never classified "unconfigured" and pre-checked; Whisper shares
-    the audio key with TTS."""
+    the audio key with TTS. CAMOFOX_URL: the home browses through Camofox (the ``camofox`` plugin
+    since it left core), so the managed browser is offered, not pre-checked over it."""
     fal_direct = fal_key_is_configured()
     audio_direct = bool(resolve_openai_audio_api_key())
     return {
@@ -537,7 +547,7 @@ def _get_gateway_direct_credentials() -> dict[str, bool]:
         "image_gen": fal_direct,
         "video_gen": fal_direct,
         "tts": audio_direct or _any_env("ELEVENLABS_API_KEY"),
-        "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY"),
+        "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY") or _local_stt_usable(),
         "browser": (
             _any_env("BROWSER_USE_API_KEY", "CAMOFOX_URL")
             or bool(get_env_value("BROWSERBASE_API_KEY") and get_env_value("BROWSERBASE_PROJECT_ID"))
@@ -583,6 +593,9 @@ def apply_gateway_defaults(config: dict[str, object], tool_keys: list[str], acco
     changed = [key for key in _ALL_GATEWAY_KEYS if key in tool_keys]  # table order: config key order
     for key in changed:
         _select_nous(config, key, model=_krea_image_default(config, account_info) if key == "image_gen" else None)
+    if "stt" in changed:  # ticked by the user
+        from hermes_cli.config_version_stamp import record_nous_stt_choice
+        record_nous_stt_choice(config)
     return set(changed)
 
 
@@ -613,7 +626,9 @@ def prompt_enable_tool_gateway(config: dict[str, object], *, force_fresh: bool =
     declined: set[str] = {str(k) for k in declined_raw} if isinstance(declined_raw, list) else set()
     offer_keys: list[str] = list(unconfigured) + list(has_direct)
     labels = [_GATEWAY_TOOL_LABELS[k] for k in unconfigured] + [
-        f"{_GATEWAY_TOOL_LABELS[k]} — keep using your {_FEATURES[k].direct_label}" for k in has_direct
+        f"{_GATEWAY_TOOL_LABELS[k]} — keep using "
+        + ("the free model on this machine" if k == "stt" and _local_stt_usable() else f"your {_FEATURES[k].direct_label}")
+        for k in has_direct
     ]
     pre_selected = [i for i, k in enumerate(unconfigured) if k not in declined]
     title = (
@@ -708,6 +723,8 @@ def _run_nous_portal_login_only(*, capability: str) -> bool:
             auth_state = auth._try_import_shared_nous_state(timeout_seconds=15.0)
         if auth_state is None:
             auth_state = auth._nous_device_code_login()
+        from hermes_cli.anon_auth import settle_after_upgrade
+        from hermes_cli.guest_handoff import drain, result_lines
         with auth._auth_store_lock():
             auth_store = auth._load_auth_store()
             auth._save_provider_state(auth_store, "nous", auth_state)
@@ -716,9 +733,13 @@ def _run_nous_portal_login_only(*, capability: str) -> bool:
             else:
                 auth_store.pop("active_provider", None)
             auth._save_auth_store(auth_store)
-        auth._write_shared_nous_state(auth_state)
+        auth._write_shared_nous_state(auth_state, renewal=False)
+        handoff = drain()  # a replaced free tier hands its apps over once both saves land
         auth._sync_nous_pool_from_auth_store()
+        settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
         print("  Nous Portal login successful.")
+        for line in (line for view in handoff for line in result_lines(view)):
+            print(f"  {line}")
         return True
     except KeyboardInterrupt:
         print("\n  Login cancelled.")

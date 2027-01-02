@@ -15,12 +15,18 @@ import inspect
 import logging
 import os
 import signal
+import subprocess
 import sys
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
-from gateway.session import SessionSource, build_session_context
+from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
+from gateway.session import AsyncSessionStore, SessionSource, build_session_context
+from gateway.session_claim_return import give_back_claim
+
+if TYPE_CHECKING:
+    from hermes_cli.commands import CommandDef
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -29,24 +35,73 @@ logger = logging.getLogger("gateway.run")
 _EXEC_QUICK_COMMAND_TIMEOUT = 30
 
 
-async def _stop_exec_tree(proc) -> None:
-    """Kill an exec quick command's shell and everything it started, then reap the shell (bounded).
+def _stop_exec_tree(proc: subprocess.Popen) -> None:
+    """Kill an exec quick command's shell and everything it started.
 
     Killing only the shell leaves ``sleep 120 & wait``'s sleep running. ``kill_process_tree`` reaches
     descendants (``taskkill /T`` on Windows); on POSIX the group the shell led also catches members
-    that already outlived it."""
-    if proc.returncode is None:
+    that already outlived it. Synchronous on purpose: a repeated cancel or a closing event loop
+    (``asyncio.run`` cancels every task) cannot interrupt it. The reading thread reaps the shell."""
+    if proc.poll() is None:
         from agent.deadline import kill_process_tree
-        await asyncio.to_thread(kill_process_tree, proc.pid)
+        kill_process_tree(proc.pid)
     if sys.platform != "win32":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch; start_new_session made pid the pgid
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(proc.wait(), timeout=5)
+
+
+def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
+    """The command's shell, forked before this returns: sanitized env (the gateway process has every
+    API key in os.environ), in its own process group so cleanup reaches what the shell starts
+    (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
+    from terminal_backends.local import build_subprocess_env
+    return subprocess.Popen(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
+        exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
+        start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
+    )
+
+
+def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
+    """``proc.communicate()`` on a daemon thread, settled onto the running loop. Not the loop's
+    executor, and bounded: a pipe a stray descendant still holds must hold neither the loop's
+    shutdown nor the thread. The awaiting command times out first and kills the tree."""
+    from agent.memory_provider import spawn_context_thread
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def _settle(result, error) -> None:
+        if not done.done():
+            done.set_exception(error) if error is not None else done.set_result(result)
+
+    def _run() -> None:
+        try:
+            result, error = proc.communicate(timeout=_EXEC_QUICK_COMMAND_TIMEOUT + 5), None
+        except Exception as exc:  # health: allow BLE001 -- handed to the awaiting command, never lost
+            result, error = None, exc
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)  # reap the shell the timeout path killed
+        with contextlib.suppress(RuntimeError):  # the loop closed first: nobody awaits the output
+            loop.call_soon_threadsafe(_settle, result, error)
+
+    spawn_context_thread(_run, name="exec-quick-command").start()
+    return done
+
+
+def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
+    """``dataclasses.replace`` drops the adapter's private typed-answer attribute, and without it a
+    clarify reads the replied-to voice note's speech as the answer. Carry it: the plugin's rewritten
+    text is the answer, or the typed text when the plugin returned the text unchanged."""
+    attr = "_telegram_replied_voice_typed_text"  # read by _prepare_clarify_reply_text
+    if (typed := getattr(event, attr, None)) is not None:
+        setattr(rewritten, attr, typed if new_text == event.text else new_text.strip())
+    if event.typed_text is not None and new_text != event.text:
+        rewritten.typed_text = new_text.strip()
 
 
 class GatewayInboundHooksMixin:
     """Hook, quick-command and plugin-command dispatch for ``GatewayInboundMixin``."""
+
+    async_session_store: AsyncSessionStore
 
     async def _hm_post_admission_consume(
         self, event: MessageEvent, source: SessionSource, session_key: str
@@ -61,6 +116,26 @@ class GatewayInboundHooksMixin:
             return False, None
         from gateway.run_inbound_consumer import run_post_admission_hook
         return await run_post_admission_hook(self, event, source, session_key)
+
+    async def _hm_before_turn(
+        self, event: MessageEvent, source: SessionSource, session_key: str, is_internal: bool,
+        run_generation: int,
+    ) -> tuple[bool, Optional[str]]:
+        """The claimed slot's last gates before the turn starts: the post-admission consume (once
+        per external message), then the in-flight compression hold. ``(True, reply)`` ends the
+        message with ``reply``; ``(False, None)`` starts the turn."""
+        if not is_internal:
+            consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
+            if consumed:
+                return True, reply
+        # A live detached attempt can only defer this check to the freshly loaded history.
+        job = detached_hygiene(self, session_key)
+        if job is not None and job.marker.active():
+            vars(event)["_pending_hygiene_holder"] = job
+            return False, None
+        if not await hold_for_inflight_compression(self, session_key, run_generation):
+            return True, None
+        return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
         self, event: MessageEvent, source: SessionSource
@@ -103,9 +178,17 @@ class GatewayInboundHooksMixin:
                 _new_text = _result.get("text")
                 if isinstance(_new_text, str):
                     from gateway.session_ingress_context import carry_callback
-                    rewritten = dataclasses.replace(event, text=_new_text)
-                    carry_callback(event, rewritten)
-                    event = rewritten
+                    if getattr(event, '_busy_observed', False):
+                        # Its observer closes the hooks using this exact event. Replacing it loses
+                        # the process-local admission handle assigned after this hook returns.
+                        _carry_replied_voice_answer(event, event, _new_text)
+                        event.text = _new_text
+                    else:
+                        rewritten = dataclasses.replace(event, text=_new_text)
+                        carry_callback(event, rewritten)
+                        rewritten._rewritten_from = event  # accept_interrupt reaches the adapter's event
+                        _carry_replied_voice_answer(event, rewritten, _new_text)
+                        event = rewritten
                 break
             if _action == "allow":
                 break
@@ -116,6 +199,27 @@ class GatewayInboundHooksMixin:
         cfg = self.config
         qc = (cfg.get("quick_commands") if isinstance(cfg, dict) else getattr(cfg, "quick_commands", None)) or {}
         return qc if isinstance(qc, dict) else {}
+
+    def _hm_quick_command(self, command: Optional[str]) -> tuple[Optional[str], Optional[dict]]:
+        """The quick command typed as *command* → ``(registered name, entry)``; ``(command, None)``
+        when none. The exact spelling wins, so ``/report_now`` never runs a sibling ``report-now``."""
+        from hermes_cli.commands import registered_command_key
+        quick = self._hm_quick_commands()
+        key = registered_command_key(quick, command) if command else None
+        return (key, quick[key]) if key is not None else (command, None)
+
+    def _hm_canonical_command(self, command: Optional[str]) -> tuple[Optional[CommandDef], Optional[str]]:
+        """The command that runs for typed *command* → ``(built-in or None, registered name)``, so dispatch,
+        hook names and access checks don't depend on an alias or a ``_``/``-`` spelling. Dispatch's
+        precedence: built-in, quick command, plugin command; any other name is returned unchanged. A
+        CLI-only built-in is returned as well: ``is_gateway_known_command`` tells whether the gateway runs it."""
+        from hermes_cli.commands import resolve_command
+        if not command:
+            return None, command
+        if (definition := resolve_command(command)) is not None:
+            return definition, definition.name
+        name, quick = self._hm_quick_command(command)
+        return None, name if quick is not None else self._hm_registered_plugin_name(command)
 
     @staticmethod
     def _hm_expand_alias_quick_command(event: MessageEvent, qcmd: dict) -> Optional[str]:
@@ -175,31 +279,43 @@ class GatewayInboundHooksMixin:
                     return False, None, event.get_command()
         return False, None, None
 
-    async def _hm_run_exec_quick_command(self, command: str, exec_cmd: str, cwd: Optional[str] = None) -> str:
+    def _hm_quick_commands_home(self) -> Optional[str]:
+        """The home whose ``config.yaml`` names :meth:`_hm_quick_commands`: the default profile's for a
+        multiplexing gateway, whichever profile's process started it
+        (``load_gateway_config_for_runner``); None for this process's own."""
+        if not getattr(getattr(self, "config", None), "multiplex_profiles", False):
+            return None
+        from hermes_constants import get_default_hermes_root
+        return str(get_default_hermes_root())
+
+    async def _hm_run_exec_quick_command(
+        self, command: str, exec_cmd: str, cwd: Optional[str] = None, *, home: Optional[str] = None,
+    ) -> str:
         """Run a ``type: exec`` quick command as a host shell of the gateway process: sanitized env
         (the gateway process has every API key in os.environ), redacted output, its process tree
         killed after 30 s or when the awaiting task is cancelled (gateway shutdown).
-        ``cwd`` is a local session's folder; None keeps the gateway's own (messaging)."""
+        ``cwd`` is a local session's folder; None keeps the gateway's own (messaging).
+        ``home`` is the home whose config names the command; None is the one bound for the caller."""
+        from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
+        if refused := run_elsewhere_refusal(home):  # asked per command: this gateway may predate the marker
+            return refused
         proc = None
         try:
-            from tools.environments.local import build_subprocess_env
-            proc = await asyncio.create_subprocess_shell(
-                exec_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=build_subprocess_env(), cwd=cwd,
-                # Its own process group, so cleanup can reach what the shell started (POSIX;
-                # Windows ignores it and _stop_exec_tree walks the tree with taskkill /T).
-                start_new_session=True,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
+            # Spawned synchronously, not through asyncio: its shell runs before asyncio's spawn
+            # returns, and a cancel there (or a loop shutdown, which cancels the spawn's own task)
+            # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
+            proc = _spawn_exec_shell(exec_cmd, cwd)
+            stdout, stderr = await asyncio.wait_for(_communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
             output = (stdout or stderr).decode().strip()
             if output:
                 from agent.redact import redact_sensitive_text
                 output = redact_sensitive_text(output)
             return output or t("gateway.quick_command.no_output")
         except (TimeoutError, asyncio.CancelledError) as stopped:
-            # One cleanup for both: a cancelled await must not leave the command running either.
+            # One cleanup for both, with no await: a cancelled await must not leave the command
+            # running either, however often it is cancelled and whether or not the loop lives on.
             if proc is not None:
-                await asyncio.shield(_stop_exec_tree(proc))
+                _stop_exec_tree(proc)
             if isinstance(stopped, asyncio.CancelledError):
                 raise
             return t("gateway.quick_command.timed_out")
@@ -211,18 +327,19 @@ class GatewayInboundHooksMixin:
     ) -> tuple[bool, Optional[str], Optional[str]]:
         """Drain gate, user-defined quick commands (exec/alias) and plugin slash commands →
         ``(handled, result, command)``; an alias quick command rewrites ``command``."""
-        if self._draining:
+        if self._draining and getattr(event, "_admitted_before_drain", False) is not True:
+            await give_back_claim(event)
             return True, t("gateway.busy.drain_rejected_new_work", action=self._status_action_gerund()), command
 
         # User-defined quick commands (bypass agent loop, no LLM call)
-        qcmd = self._hm_quick_commands().get(command) if command else None
+        command, qcmd = self._hm_quick_command(command)
         if qcmd is not None:
             # Quick commands are slash capabilities too — and type:exec ones run a shell command in
             # the gateway process. They are never in the registry, so the early gate never fires for
             # them; apply the same admin/user policy to the raw typed name here.
             # The early gate above only fires for registry-known commands, so quick commands (never in the
             # registry) would otherwise reach this dispatch sink unchecked. (#44727)
-            _denied = self._check_slash_access(source, command)
+            _denied = self._check_slash_access(source, command.lower())  # the allowlist is stored lowercase
             if _denied is not None:
                 return True, _denied, command
             qtype = qcmd.get("type")
@@ -230,7 +347,8 @@ class GatewayInboundHooksMixin:
                 exec_cmd = qcmd.get("command", "")
                 if not exec_cmd:
                     return True, t("gateway.quick_command.no_command", command=command), command
-                return True, await self._hm_run_exec_quick_command(command, exec_cmd), command
+                reply = await self._hm_run_exec_quick_command(command, exec_cmd, home=self._hm_quick_commands_home())
+                return True, reply, command
             if qtype != "alias":
                 return True, t("gateway.quick_command.unsupported_type", command=command), command
             new_command = self._hm_expand_alias_quick_command(event, qcmd)
@@ -242,18 +360,103 @@ class GatewayInboundHooksMixin:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
 
+    def _hm_skill_slash_denied(self, event: MessageEvent, source: SessionSource, *keys: str) -> Optional[str]:
+        """The slash-access refusal for the resolved ``/slug`` keys of a bundle or of every skill a message
+        stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
+        never fires for them: under ``allow_admin_from`` a non-admin needs each one in
+        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``). Without an admin list
+        nobody does, bots included."""
+        from gateway.slash_access import admin_only_reply, policy_for_runner_source
+        if event._operator_loop:
+            return None
+        policy = policy_for_runner_source(self, source)
+        if policy.bots_only or policy.is_admin(source.user_id):
+            return None
+        for name in (key.lstrip("/") for key in keys):
+            if name.lower().replace("_", "-") not in policy.listed_names:
+                logger.info(
+                    "Skill command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
+                    name, source.platform.value if source.platform else "?", source.user_id,
+                )
+                return admin_only_reply(policy, name)
+        return None
+
+    def _hm_bundle_slash_rewrite(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
+    ) -> tuple[bool, Optional[str]]:
+        """Rewrite ``/<bundle>`` to the bundle invocation message → ``(handled, refusal)``.
+        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
+        try:
+            from agent.skill_bundles import (
+                build_bundle_invocation_message, resolve_bundle_command_key
+            )
+            bundle_key = resolve_bundle_command_key(command)
+            if bundle_key is None:
+                return False, None
+            if (denied := self._hm_skill_slash_denied(event, source, bundle_key)) is not None:
+                return True, denied
+            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
+            # scan-time disabled filter, and one gateway process serves several platforms, so
+            # env-var platform resolution can't be trusted here.
+            # Mirrors the stacked-skill gate (#58888).
+            bundle_result = build_bundle_invocation_message(
+                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
+                platform=source.platform.value if source.platform else None,
+            )
+            if not bundle_result:
+                return False, None
+            event.text, _loaded, missing = bundle_result
+            if missing:
+                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
+            return True, None  # Fall through to normal message processing with bundle content
+        except Exception as exc:
+            logger.warning("Bundle dispatch failed: %s", exc, exc_info=True)
+            return False, None
+
+    async def _hm_busy_plugin_command(
+        self, event: MessageEvent, source: SessionSource, command: Optional[str]
+    ) -> tuple[bool, Optional[str]]:
+        """A plugin command registered with ``busy_policy="dispatch"`` while the chat's turn runs →
+        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The owner
+        of the typed name is resolved once with idle dispatch's precedence: a quick command first (it
+        shadows a plugin command of the same name and never dispatches mid-turn), then
+        :func:`registered_plugin_command`, whose registered name decides the policy and, in
+        :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
+        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
+        if not command or self._hm_quick_command(command)[1] is not None:
+            return False, None
+        registered = registered_plugin_command(command)
+        if not plugin_command_runs_mid_turn(registered):
+            return False, None
+        handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
+        return handled, result
+
+    @staticmethod
+    def _hm_registered_plugin_name(command: str) -> str:
+        """The registered name of the plugin command typed as *command*, else *command* unchanged."""
+        try:
+            from hermes_cli.plugins import registered_plugin_command
+            return registered_plugin_command(command) or command
+        except Exception as e:  # health: allow BLE001 -- failed plugin discovery leaves every other command working, as at dispatch below
+            logger.debug("Plugin command lookup failed: %s", e, exc_info=True)
+            return command
+
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str
     ) -> tuple[bool, Optional[str], Optional[str]]:
         """Plugin-registered slash command *command* → ``(handled, result, command)``. No quick
         commands: a local session resolves those in its own profile before calling this."""
-        # Underscores normalize to hyphens so Telegram's underscored autocomplete form matches
-        # plugin commands registered with hyphens.
+        # The exact registered name first, then `_`/`-` folding (Telegram's underscored autocomplete
+        # form reaches a hyphen-registered plugin command).
         if command:
             try:
-                from hermes_cli.plugins import get_plugin_command_handler
-                plugin_handler = get_plugin_command_handler(command.replace("_", "-"))
+                from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
+                registered = registered_plugin_command(command)
+                plugin_handler = get_plugin_command_handler(registered) if registered else None
                 if plugin_handler:
+                    # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
+                    if (denied := self._check_slash_access(source, registered)) is not None:
+                        return True, denied, command
                     return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
             except Exception as e:
                 logger.warning("Plugin command dispatch failed: %s", e, exc_info=True)
@@ -284,12 +487,20 @@ class GatewayInboundHooksMixin:
         user_args = event.get_command_args().strip() if args is None else args
         from hermes_cli.plugin_command_dispatch import invoke_plugin_command
         from gateway.plugin_messages import bind_live_source
+        from gateway.plugin_command_choice import chat_choices
+        from gateway.session_detached import running_key
+        session_key = _plugin_context.session_key or ""
         call = functools.partial(
             invoke_plugin_command, plugin_handler, user_args, source=source,
-            session_id=_plugin_context.session_id or "", session_key=_plugin_context.session_key or "",
-            platform=source.platform.value)
-        # ctx.post_message from the handler reaches this chat even before its session is stored.
-        with self._session_env_scope(_plugin_context), bind_live_source(source):
+            session_id=_plugin_context.session_id or "", session_key=session_key,
+            platform=source.platform.value,
+            # The chat's live agent, if any, backs a handler's side_question_token.
+            session_agent=self._resident_agent_for(
+                running_key(self, session_key, _plugin_context.session_id)) if session_key else None)
+        # ctx.post_message from the handler reaches this chat even before its session is stored;
+        # ctx.ask_choice asks it with the clarify prompt.
+        with (self._session_env_scope(_plugin_context), bind_live_source(source),
+              chat_choices(self, source, self._session_key_for_source(source))):
             if inspect.iscoroutinefunction(plugin_handler):
                 result = await call()
             else:

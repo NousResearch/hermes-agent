@@ -41,6 +41,10 @@ class StandaloneSendPolicy:
     label: str = ""  # names the platform in "<label> plugin not registered ..." errors
     media: bool = False  # sends that carry media bypass the live adapter
     all_sends: bool = False  # every send bypasses it, text included (Discord)
+    # send_message may use the standalone sender while ``platforms.<name>`` is disabled or absent, when the
+    # entry's ``is_connected`` still sees credentials (a send-only home that never runs the poller: Weixin).
+    # Needs ``all_sends`` and a ``standalone_sender_fn``: only that sender ever runs for the platform.
+    sends_while_disabled: bool = False
     captionable: bool = False  # one captionable file + short text ride as the media caption
     # Non-final chunks get ``media_files=[]`` (True) or ``media_files=None`` (False).
     empty_list_between_chunks: bool = False
@@ -50,3 +54,9 @@ class StandaloneSendPolicy:
     # Generic text-only path: call the sender per chunk directly, skipping the live adapter and
     # any ``send_message_handler``.
     text_direct: bool = False
+    # A text needing more than this many messages goes out whole as one ``.md`` file through the
+    # sender's own upload (#152012); if that upload fails it is sent as messages. 0 = never.
+    reply_file_over: int = 0
+    # Media goes through the live gateway adapter (else the plugin's standalone sender), chunked, with
+    # the files on the final chunk (WeCom: media needs the bot's one live WebSocket).
+    media_via_adapter: bool = False

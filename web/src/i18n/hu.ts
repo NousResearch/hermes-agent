@@ -92,6 +92,14 @@ export const hu: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Aktív memóriaszolgáltató",
+    noProvider: "nincs — csak beépített",
+    builtinLayer: "Beépített réteg",
+    builtinNote: "A MEMORY.md és a USER.md a Hermes saját memóriája, független minden külső szolgáltatótól. Alapértelmezés szerint mindkettő betöltődik a munkamenetekbe; a (memory.memory_enabled / memory.user_profile_enabled) beállítások külön-külön kikapcsolják őket. A szolgáltató kiegészíti őket, de sosem helyettesíti.",
+  },
+
   status: {
     actionFailed: "Művelet sikertelen",
     actionFinished: "Befejezve",
@@ -141,6 +149,7 @@ export const hu: Translations = {
     noMatch: "Nincs a keresésnek megfelelő munkamenet",
     startConversation: "Indítson egy beszélgetést, hogy itt megjelenjen",
     noMessages: "Nincsenek üzenetek",
+    showEarlier: "Korábbi üzenetek megjelenítése",
     untitledSession: "Névtelen munkamenet",
     deleteSession: "Munkamenet törlése",
     confirmDeleteTitle: "Törli a munkamenetet?",
@@ -209,7 +218,6 @@ export const hu: Translations = {
 
   models: {
     modelsUsed: "Használt modellek",
-    estimatedCost: "Becsült költség",
     tokens: "tokenek",
     sessions: "munkamenetek",
     avgPerSession: "átlag/munkamenet",
@@ -362,6 +370,13 @@ export const hu: Translations = {
     authRequired: "Hitelesítés szükséges",
     authRequiredHint: "Futtassa ezt a parancsot a hitelesítéshez:",
     updateGit: "Git pull",
+    updateAll: "Összes frissítése",
+    updatingAll: "Bővítmények frissítése…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Frissítve ${updated}, ellenőrzést igényel ${needsReview}, sikertelen ${failed}`,
+    autoUpdate: "Automatikus frissítés",
+    autoUpdateDesc: (hours: number) =>
+      `A bővítményfrissítések automatikus alkalmazása, amikor az átjáró ellenőriz (${hours} óránként). A frissített kód új munkamenetekben töltődik be.`,
     versionBadge: "Verzió",
     showInSidebar: "Megjelenítés az oldalsávon",
     hideFromSidebar: "Elrejtés az oldalsávról",
@@ -783,5 +798,26 @@ export const hu: Translations = {
       "munkaterület útvonala (opcionális, üresen a felelősből származtatva)",
     logTruncated: "(az utolsó 100 KB látható — teljes napló: ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `A korábbi bejelentkezés továbbra is használatban van: ${name}.`,
+    keep: "Megtartás",
+    signOut: "Kijelentkezés",
+    signedOut: (name: string) => `Kijelentkezve innen: ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Telepíthető",
+    hint: "Üzenetküldő platformok a Hermes bővítménykatalógusából. A telepítés hozzáadja és engedélyezi a bővítményt, majd megnyitja a beállítását.",
+    badgeOfficial: "Hivatalos",
+    badgeVerified: "Ellenőrzött",
+    disclosure: "Közzététel:",
+    lazyInstallsOff: "Az automatikus bővítménytelepítés ki van kapcsolva (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Ehhez a bővítményhez a(z) ${module} Python-csomag szükséges, amely nincs telepítve. Frissítse vagy telepítse újra a bővítményt, majd indítsa újra az átjárót.`,
+    pluginNotLoaded: "Ezt a bővítményt nem sikerült betölteni. Az okot az átjáró naplójában találja.",
+    run: "Futtasd:",
+    install: "Telepítés",
+    installing: "Telepítés…",
+    installed: (title: string) => `${title} telepítve. Add meg a hitelesítő adatait a csatlakoztatáshoz.`,
+    installFailed: (title: string) => `Nem sikerült telepíteni: ${title}`,
   },
 };

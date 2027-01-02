@@ -1,10 +1,14 @@
+import base64
 import os
 import json
+import time
 from datetime import datetime, timedelta, timezone, UTC
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import sys
 from unittest.mock import patch
+
+import pytest
 
 from tools import managed_gateway_auth
 
@@ -97,10 +101,46 @@ def test_read_nous_access_token_refreshes_expiring_cached_token(tmp_path, monkey
     }))
     monkeypatch.setattr(
         "hermes_cli.auth.resolve_nous_access_token",
-        lambda refresh_skew_seconds=120: "fresh-token",
+        lambda **_kwargs: "fresh-token",
     )
 
     assert managed_tool_gateway.read_nous_access_token() == "fresh-token"
+
+
+def _jwt(exp_offset_seconds):
+    claims = json.dumps({"exp": int(time.time()) + exp_offset_seconds}).encode()
+    return "h." + base64.urlsafe_b64encode(claims).decode().rstrip("=") + ".s"
+
+
+def _refresh_fails(**_kwargs):
+    raise RuntimeError("portal unreachable")
+
+
+@pytest.mark.parametrize("held, expires_in, override, refused, resolver, expected", [
+    pytest.param(_jwt(-60), 3600, None, False, _refresh_fails, None, id="expired-jwt-stored-expiry-ahead"),
+    pytest.param("old-token", -30, None, False, _refresh_fails, None, id="expired-and-refresh-fails"),
+    pytest.param(None, 0, _jwt(-60), False, None, None, id="expired-jwt-override"),
+    pytest.param(None, 0, "custom-endpoint-token", False, None, "custom-endpoint-token", id="opaque-override"),
+    pytest.param("held-token", 3600, None, True,
+                 lambda **kw: "fresh-token" if kw["stale_access_token"] == "held-token" else "held-token",
+                 "fresh-token", id="refused-bearer-forces-refresh"),
+])
+def test_a_dead_bearer_is_never_returned(tmp_path, monkeypatch, held, expires_in, override, refused, resolver, expected):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    if override:
+        monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", override)
+    else:
+        monkeypatch.delenv("TOOL_GATEWAY_USER_TOKEN", raising=False)
+    if held:
+        expires_at = (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat()
+        (tmp_path / "auth.json").write_text(json.dumps({"providers": {"nous": {
+            "access_token": held, "refresh_token": "refresh-token", "expires_at": expires_at}}}))
+    if resolver:
+        monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", resolver)
+    if refused:
+        managed_tool_gateway.reject_nous_access_token(held)
+
+    assert managed_tool_gateway.read_nous_access_token() == expected
 
 
 def test_is_managed_tool_gateway_ready_skips_refresh_for_expired_cached_token(tmp_path, monkeypatch):
@@ -150,12 +190,12 @@ def test_connector_gateway_origin_pins_the_deployed_connectors_host():
             "https://connector-gateway.nousresearch.com"
         )
 
-def test_managed_gateway_origin_honors_the_harness_override():
+def test_tool_gateway_origin_honors_the_harness_override():
     # TOOL_GATEWAY_URL pins the full media origin (the e2e harness sets it to a
     # loopback gateway), and the bearer gate must accept exactly that origin.
     with patch.dict(os.environ, {"TOOL_GATEWAY_URL": "http://127.0.0.1:3009/"}, clear=False):
         os.environ.pop("CONNECTOR_GATEWAY_URL", None)
-        assert managed_gateway_auth.managed_gateway_origin() == "http://127.0.0.1:3009"
+        assert managed_gateway_auth.build_vendor_gateway_url("tool") == "http://127.0.0.1:3009"
         assert managed_gateway_auth.is_managed_nous_gateway_url(
             "http://127.0.0.1:3009/api/vendorx/generations"
         )
@@ -177,7 +217,7 @@ def test_connector_gateway_origin_honors_its_own_override():
     ):
         os.environ.pop("TOOL_GATEWAY_URL", None)
         assert managed_gateway_auth.connector_gateway_origin() == "http://127.0.0.1:3009"
-        assert managed_gateway_auth.managed_gateway_origin() == (
+        assert managed_gateway_auth.build_vendor_gateway_url("tool") == (
             "https://tool-gateway.nousresearch.com"
         )
         assert managed_gateway_auth.is_managed_nous_gateway_url(

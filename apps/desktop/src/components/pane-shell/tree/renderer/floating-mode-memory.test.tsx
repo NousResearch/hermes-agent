@@ -1,3 +1,10 @@
+// Loaded once at collection, outside every test's budget: vi.resetModules() keeps each module's
+// transformed code, so the fresh copy a test imports only re-evaluates it. Without this the first
+// test pays the cold transform of the whole graph and times out on a loaded runner.
+import '@/contrib/registry'
+import '@/store/interface-mode'
+import './floating-panes'
+
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -5,6 +12,8 @@ afterEach(cleanup)
 
 it.each([false, true])('restores floating geometry and collapse with keep-alive=%s', async keepAlive => {
   window.localStorage.clear()
+  // Pins the classic shell, whose layout keeps the keys asserted here.
+  window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
   vi.resetModules()
   window.localStorage.setItem('hermes.desktop.floatingPanes.v1', JSON.stringify({ card: { x: 37, y: 71 } }))
   const { registry } = await import('@/contrib/registry')

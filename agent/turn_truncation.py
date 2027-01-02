@@ -11,16 +11,24 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.error_classifier import FailoverReason
+from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
-from agent.turn_retry_state import TurnRetryState
+from agent.route_verdicts import count_failed_route_attempt
+from agent.stream_ending import responses_stream_ending
+from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
+from agent.turn_surface_tools import request_tool_names
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -38,16 +46,28 @@ _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
 # later request into the same overflow. End the turn via the recovery contract instead.
 _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "The request no longer fits the model's context window, so the partial "
-    "response was not continued. Continue in a fresh session (/new; gateway "
-    "chats are reset automatically)."
+    "response was not continued. Run /compress to shrink this session, or "
+    "/new to continue in a fresh one."
 )
+
+def loosen_open_seam(messages: list[dict[str, Any]], parts: list[tuple[str, bool]]) -> None:
+    """A tool call answered the pending cut: later text starts anew instead of resuming at it."""
+    if not parts:
+        return
+    parts[-1] = (parts[-1][0], True)
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("_length_continuation_fragment"):
+            message["_length_continuation_fragment"] = "loose"
+            return
+
 
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
     finish_reason: str, parts: Optional[list[str]] = None,
 ) -> str:
     """Drop this turn's ``_length_continuation_fragment``/``_nudge`` rows and append one
-    assistant row holding the joined, think-stripped partial; returns that text ("" none).
+    assistant row holding the joined, think-stripped partial (a held turn's rewrite); returns
+    that text ("" none).
 
     ``parts=None`` (retry exhaustion, #119001): the text comes from the fragment rows and
     nothing happens without a valid turn index or a trail — an unanswered synthetic nudge
@@ -59,7 +79,7 @@ def collapse_continuation_trail(
     if parts is None and not (valid_idx and idx < len(messages)):
         return ""
     turn_start = idx + 1 if valid_idx else 0
-    fragment_parts: list[str] = []
+    fragment_parts: list[tuple[str, bool]] = []
     retained: list[Any] = []
     found_trail = False
     for message in messages[turn_start:]:
@@ -69,7 +89,7 @@ def collapse_continuation_trail(
             found_trail = True
             content = message.get("content")
             if message.get("_length_continuation_fragment") and isinstance(content, str) and content:
-                fragment_parts.append(content)
+                fragment_parts.append((content, message["_length_continuation_fragment"] == "loose"))
             continue
         retained.append(message)
     if parts is None and not found_trail:
@@ -86,10 +106,20 @@ def collapse_continuation_trail(
     partial = agent._strip_think_blocks(
         _join_truncated_parts(join_parts)
     ).strip()
+    partial = transform_held_text(agent, partial)
     if partial:
         append_message(messages, {"role": "assistant", "content": partial, "finish_reason": finish_reason})
     agent._session_messages = messages
     return partial
+
+
+def transform_held_text(agent: Any, text: str) -> str:
+    """Text kept from a turn that ends early. A held turn showed none of it, so it reaches the user and the
+    stored row only through the turn's transform snapshot (fail closed: the withheld notice)."""
+    if not text or getattr(agent, "_hold_stream", False) is not True:
+        return text
+    from agent.turn_finalizer import apply_llm_output_transform
+    return apply_llm_output_transform(agent, text, turn_id=getattr(agent, "_current_turn_id", "") or "")[0]
 
 
 _THINKING_EXHAUSTED = (
@@ -99,7 +129,7 @@ _THINKING_EXHAUSTED = (
     "→ Lower reasoning effort: `/reasoning low` or `/reasoning minimal`\n"
     "→ Or switch to a larger/non-reasoning model with `/model`",
     "Model used all output tokens on reasoning with none left "
-    "for the response. Try lowering reasoning effort or increasing max_tokens.",
+    "for the response. Try lowering reasoning effort.",
 )
 
 def repetition_copy(stopping: str, outcome: str, refusal: str) -> tuple[str, str, str]:
@@ -127,7 +157,7 @@ _REPETITION_STREAM_CUT = repetition_copy(
 _CEILING_NO_TEXT = (
     "⚠️ **No visible answer was produced.** The model hit its output-token limit on every "
     "continuation attempt — its reasoning consumed the entire budget each time.\n\nTo fix this:\n"
-    "→ Lower reasoning effort: `/reasoning low` or `/reasoning none`\n→ Or raise max_tokens for this model"
+    "→ Lower reasoning effort: `/reasoning low` or `/reasoning none`\n→ Or switch to a different model with `/model`"
 )
 # Below this many free tokens the prompt itself filled the window: a continuation nudge +
 # fragment costs ~100 tokens per attempt, so retrying only shrinks the room (#106120).
@@ -156,29 +186,33 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
     """One OpenAI-style message from any transport; Anthropic strips the OAuth tool prefix."""
     if agent.api_mode == "anthropic_messages":
         return agent._get_transport().normalize_response(
-            response, strip_tool_prefix=agent._is_anthropic_oauth
+            response, strip_tool_prefix=agent._is_anthropic_oauth,
+            tool_names=request_tool_names(agent, getattr(agent, "valid_tool_names", None)),
         )
     return agent._get_transport().normalize_response(response)
 
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False, compression_exhausted: bool = False,
+    error: Optional[str] = None, *, failed: bool = False, answer_kept: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``. ``compression_exhausted`` carries the #98722 typed bit the gateway
-    consumes to reset/move future input to a clean session (see run_turn.py)."""
-    result = {
+    ``final_response``. ``answer_kept``: ``final_response`` holds model answer text, not only
+    Hermes's own notice; the producer alone knows which (see ``kept_answer_text``)."""
+    return {
         "final_response": final_response,
         "messages": messages,
         "api_calls": api_call_count,
         "completed": False,
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
+        "answer_kept": answer_kept,
     }
-    if compression_exhausted:
-        result["compression_exhausted"] = True
-    return result
+
+
+def is_partial_stream_stub(response: Any) -> bool:
+    """The stream delivered text and then stopped early: continue the answer, never take it as finished."""
+    return getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
 
 
 @dataclass
@@ -199,6 +233,11 @@ class TruncationVerdict:
     truncated_tool_call_retries: int
     retry_count: int
     compression_attempts: int
+
+
+def _cut_as_loop(response) -> bool:
+    """Hermes stopped this response itself because it was repeating."""
+    return bool(getattr(response, "_runaway_repetition", False))
 
 
 @dataclass(kw_only=True)
@@ -224,27 +263,27 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, compression_exhausted: bool = False,
-        failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True), answer_kept: bool = False,
     ) -> TruncationVerdict:
-        """Persist and end the turn as partial (or ``failed``).
-
-        ``compression_exhausted`` forwards the #98722 typed bit so the gateway can
-        move future input off a bloated session (run_turn.py consumes it). ``failure`` is
-        the ``(failure_reason, retryable)`` verdict for the UI descriptor.
-        """
+        """Persist and end the turn as partial (or ``failed``). ``failure`` is the
+        ``(failure_reason, retryable)`` verdict for the UI descriptor."""
         agent = self.agent
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
-        return self.done("return", stamp_failure(partial_result(
+        result = stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed, compression_exhausted=compression_exhausted,
-        ), *failure))
+            final_response, error, failed=failed, answer_kept=answer_kept,
+        ), *failure)
+        # ``failure_reason="truncated"`` also covers a dropped stream, a full context window and a loop
+        # Hermes cut itself; only this says the model's own output cap ended the turn (ACP ``max_tokens``).
+        result["output_capped"] = not (
+            self.is_stub or self.window_filled or _cut_as_loop(self.response))
+        return self.done("return", result)
 
     @property
     def is_stub(self) -> bool:
-        return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
+        return is_partial_stream_stub(self.response)
 
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:
@@ -277,7 +316,10 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         force=True, diagnostic=True,
     )
     agent._emit_diagnostic_status("Content filter terminated stream; switching to fallback...")
-    if agent._try_activate_fallback():
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
+        logger.warning("%sContent filter terminated the stream — switched to fallback", agent.log_prefix)
         # Roll partial content back to the last clean turn so the fallback gets a
         # coherent continuation point; unmark survivors (their text left the partial).
         if st.truncated_response_parts:
@@ -289,10 +331,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         agent._session_messages = st.messages
         st.length_continue_retries = 0
         st.truncated_response_parts = []
-        st.retry_count = 0
-        st.compression_attempts = 0
-        _retry.primary_recovery_attempted = False
-        _retry.restart_with_rebuilt_messages = True
+        st.retry_count, st.compression_attempts = _switched.restart_counters
         return st.done("break")
     agent._vprint(
         f"{agent.log_prefix}⚠️  No fallback provider configured — retrying with same provider "
@@ -313,15 +352,25 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     messages = st.messages
     st.length_continue_retries += 1
     n = st.length_continue_retries
-    _interim_content = getattr(assistant_message, "content", None)
+    _interim_content = assistant_message.content
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
+    if isinstance(_interim_content, str):
+        # Cut inside a leaked call: joined raw, its open tag would swallow the next piece.
+        _interim_content = strip_dsml_markup(_interim_content)
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
-        interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
+        # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
+        # too, for a turn that ends on an error and rebuilds the reply from the rows.
+        loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
+        interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
         append_message(messages, interim_msg)
-        st.truncated_response_parts.append((_interim_content, st.is_stub))
+        st.truncated_response_parts.append((_interim_content, loose_seam))
+        if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+            # This path skips the response intake: a real partial reply is the response boundary for
+            # every correction its request carried, even if the continuation then stalls (EDGE-031).
+            note_model_response(agent)
 
     filled = st.window_filled
     if n < 4 and filled is None:
@@ -360,23 +409,34 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
     if filled is not None:
         notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
-        return st.end_turn(
+        verdict = st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
+            answer_kept=bool(partial_response),
         )
+        if partial_response and verdict.result:
+            verdict.result["answer_text"] = partial_response  # without the notice: a public comment posts only this
+        return verdict
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",
+        answer_kept=bool(partial_response),
     )
 
 
 def _model_output_limit(agent: Any) -> Optional[int]:
-    """The model's real max output tokens when Hermes knows it, else None."""
-    if getattr(agent, "api_mode", None) != "anthropic_messages":
-        return None
-    # Local: only Anthropic-Messages turns need the adapter module.
-    from agent.anthropic_adapter import _get_anthropic_max_output
-    return _get_anthropic_max_output(getattr(agent, "model", None) or "")
+    """The model's real max output tokens when Hermes knows it, else None: Claude on the Messages wire
+    and on Bedrock Converse (the Converse builder sends that same ceiling when no cap is configured)."""
+    model = getattr(agent, "model", None) or ""
+    api_mode = getattr(agent, "api_mode", None)
+    # Local: only these wires need the adapter modules.
+    if api_mode == "anthropic_messages":
+        from agent.anthropic_adapter import _get_anthropic_max_output
+        return _get_anthropic_max_output(model)
+    if api_mode == "bedrock_converse":
+        from agent.bedrock_adapter import claude_output_ceiling
+        return claude_output_ceiling(model)
+    return None
 
 
 def boosted_output_cap(agent: Any, requested_cap: Optional[int], n: int, base: Optional[int] = None) -> int:
@@ -465,7 +525,7 @@ def recover_from_truncation(
         truncated_tool_call_retries=truncated_tool_call_retries, retry_count=retry_count,
         compression_attempts=compression_attempts,
     )
-    if getattr(response, "_runaway_repetition", False):
+    if _cut_as_loop(response):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
         # whatever the partial or its tool calls look like.
         line, user_response, error = _REPETITION_STREAM_CUT
@@ -483,6 +543,12 @@ def recover_from_truncation(
     else:
         _banner = "Response truncated (finish_reason='length') - model hit max output tokens"
     agent._vprint(f"{agent.log_prefix}⚠️  {_banner}", force=True, diagnostic=True)
+    logger.info(
+        "%sAPI call #%s truncated: finish_reason=%s out=%s cap=%s model=%s",
+        agent.log_prefix, api_call_count, finish_reason,
+        normalize_usage(getattr(response, "usage", None), provider=agent.provider, api_mode=agent.api_mode).output_tokens,
+        agent._requested_output_cap_from_api_kwargs(api_kwargs), agent.model,
+    )
 
     # #106260: a context-overflow error after partial delivery must not seed a
     # continuation. _partial_stream_stub marks such stubs _overflow_terminal and
@@ -501,14 +567,12 @@ def recover_from_truncation(
         # Prior tool batches can leave a tool-result tail; this path never reaches
         # finalize_turn (same as the truncated-tool-call terminal above).
         close_interrupted_tool_sequence(st.messages, _CONTEXT_OVERFLOW_PARTIAL_FINAL)
-        # Carry the #98722 typed exhaustion bit so the gateway resets/moves future
-        # input to a clean session instead of leaving this bloated one authoritative
-        # for the next turn.
+        # No compression ran, so nothing proves the session cannot shrink: keep it
+        # (no ``compression_exhausted``); the next turn's preflight compacts it.
         return st.end_turn(
             _CONTEXT_OVERFLOW_PARTIAL_FINAL,
             error=_CONTEXT_OVERFLOW_PARTIAL_FINAL,
             failed=True,
-            compression_exhausted=True,
             failure=("context_overflow", False),
         )
 
@@ -547,8 +611,23 @@ _CODEX_REPLAY_KEYS = (
     "codex_reasoning_items", "codex_message_items",
 )
 
+
+def _position_continuation_after_prior(prior: dict, incoming: dict) -> dict:
+    """A merged partial can keep a checkpoint from a different response's index space."""
+    fields = ("codex_reasoning_items", "codex_message_items")
+    last = max((i["_codex_output_index"] for key in fields for i in prior.get(key) or []
+                if isinstance(i, dict) and type(i.get("_codex_output_index")) is int), default=-1)
+    if last < 0:
+        return incoming
+    rebased = incoming.copy()
+    for key in fields:
+        if items := incoming.get(key):
+            rebased[key] = [dict(i, _codex_output_index=i["_codex_output_index"] + last + 1)
+                            if isinstance(i, dict) and type(i.get("_codex_output_index")) is int else i for i in items]
+    return rebased
+
 # Third return value of ``continue_codex_incomplete``: the reasoning-only stall was handed to a
-# fallback provider — the caller re-syncs the system prompt identity and continues the turn.
+# fallback provider — the caller continues the turn; ``prepare_iteration`` rebinds the prompt.
 CODEX_FALLBACK_ACTIVATED = "codex_fallback_activated"
 
 
@@ -580,7 +659,6 @@ def continue_codex_incomplete(
     cap — the same one-shot overrides the chat-completions length path uses — because
     re-sending the identical budget and effort re-burns the budget identically (#90393)."""
     from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
-    from agent.turn_response_check import _codex_finish_reason
 
     agent._codex_incomplete_retries += 1
     n = agent._codex_incomplete_retries
@@ -615,12 +693,16 @@ def continue_codex_incomplete(
             and same_visible_output
         ):
             # Duplicate: refresh replay state in place, no re-emitted commentary.
+            interim_msg = _position_continuation_after_prior(last_msg, interim_msg)
             for _key in _CODEX_REPLAY_KEYS:
                 if _key not in interim_msg:
                     continue
                 if _key == "codex_reasoning_items":
-                    from agent.native_compaction import merge_interim_reasoning_items
+                    from agent.compaction.modes.native import merge_interim_reasoning_items
                     last_msg[_key] = merge_interim_reasoning_items(last_msg.get(_key), interim_msg[_key])
+                    # The refreshed items are this response's: so is their replay price.
+                    from agent.message_metadata import stamp_reasoning_tokens, stamped_reasoning_tokens
+                    stamp_reasoning_tokens(last_msg, stamped_reasoning_tokens(interim_msg))
                 else:
                     last_msg[_key] = interim_msg[_key]
         else:
@@ -628,13 +710,10 @@ def continue_codex_incomplete(
             agent._emit_interim_assistant_message(interim_msg)
 
     if reasoning_only and streak >= 3:
-        if agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
-            # The trigger may have consumed the turn budget; without a grace call the loop
-            # exits before the fallback is ever asked.
-            if api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0:
-                agent._budget_grace_call = True
-            agent._codex_incomplete_retries = 0
-            agent._codex_reasoning_only_streak = 0
+        if activate_fallback_transition(
+                agent, FallbackResume.CODEX_STALL_HANDOFF, api_call_count=api_call_count,
+                reason=FailoverReason.incomplete_response) is not None:
+            logger.warning("%sCodex reasoning-only stall after %d attempts — switched to fallback", agent.log_prefix, streak)
             if not agent.quiet_mode:
                 agent._vprint(
                     f"{agent.log_prefix}↻ Codex reasoning-only stall after {streak} attempts — "
@@ -660,7 +739,8 @@ def continue_codex_incomplete(
                 # Alternation guard: the nudge may only follow an assistant row.
                 if not _already_nudged and _last_msg.get("role") == "assistant":
                     append_message(messages, {"role": "user", "content": _CODEX_INCOMPLETE_NUDGE})
-        if not interim_has_content and _codex_finish_reason(response) == "incomplete":
+        incomplete = responses_stream_ending(response).hit_output_cap
+        if not interim_has_content and incomplete:
             agent._ephemeral_reasoning_off = True
             # No configured cap means the provider's own ceiling was hit: the observed
             # output_tokens IS that ceiling, so seed the escalation from it (else 4096).
@@ -669,6 +749,13 @@ def continue_codex_incomplete(
             agent._ephemeral_max_output_tokens = boosted_output_cap(
                 agent, None, n, base=agent.max_tokens or int(observed or 0) or 4096
             )
+        # The only durable record of this extra request: quiet surfaces (gateway, TUI) skip
+        # ``_vprint``, so without it a turn whose first calls returned no visible output shows
+        # an unexplained prompt_built -> http_send gap (the trace folds the later call's send).
+        logger.info(
+            "%sCodex response incomplete (reasoning_only=%s streak=%d incomplete_status=%s) — continuing turn (attempt %d)",
+            agent.log_prefix, reasoning_only, streak, incomplete, n,
+        )
         if not agent.quiet_mode:
             agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({n}/3)", diagnostic=True)
         # Spinner/heartbeat notice: these retries can take minutes and otherwise look
@@ -690,33 +777,36 @@ def continue_codex_incomplete(
     agent._codex_incomplete_retries = 0
     agent._codex_reasoning_only_streak = 0
     agent._persist_session(messages, conversation_history)
-    return partial_result(
-        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts"
-    )
+    result = partial_result(
+        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts")
+    result["output_capped"] = responses_stream_ending(response).hit_output_cap
+    return result
 
 
 @dataclass
 class RefusalVerdict:
     """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
-    restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``). ``active_system_prompt``
-    is the possibly re-synced system prompt."""
+    ``transition`` holds the counters the caller resumes with) or ``"return"`` (the typed
+    content-policy result in ``result``)."""
 
     action: str
     result: Optional[dict[str, Any]]
-    active_system_prompt: Any
+    transition: Optional[PostFallbackTransition] = None
 
 
 def handle_content_policy_refusal(
     agent: Any, response: Any, _retry: TurnRetryState, *, thinking_spinner: Any,
-    messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
-    conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
+    messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
+    current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+    from agent.conversation_loop import _content_policy_blocked_result
+
+    # The refused request is a failed request on this route, counted before any fallback moves on.
+    failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
@@ -740,31 +830,65 @@ def handle_content_policy_refusal(
     )
     stop_thinking_spinner(agent, thinking_spinner)
 
-    if agent._has_pending_fallback():
-        agent._buffer_diagnostic_status("⚠️ Model declined to respond (safety refusal) — trying fallback...")
-    if agent._try_activate_fallback():
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        return RefusalVerdict("break", None, active_system_prompt)
-
-    agent._flush_status_buffer()
     _refusal_log = _refusal_text[:500] + "..." if len(_refusal_text) > 500 else _refusal_text
     # native_stop_reason tells an Anthropic classifier refusal (``refusal``) from a Bedrock guardrail
-    # block (``end_turn``); both arrive here as content_filter.
+    # block (``end_turn``); both arrive here as content_filter. Logged before the fallback try so a
+    # refusal the fallback answers still leaves its cause in agent.log (#124874).
     logger.warning(
         "%sModel declined to respond (finish_reason=content_filter). model=%s provider=%s "
         "native_stop_reason=%s stop_details=%s refusal=%s",
         agent.log_prefix, agent.model, agent.provider,
-        getattr(response, "stop_reason", None) or "n/a", _stop_details or "n/a",
+        getattr(response, "stop_reason", None) or "n/a", str(_stop_details or "n/a")[:500],
         _refusal_log or "(no text)",
     )
+    if agent._has_pending_fallback():
+        agent._buffer_diagnostic_status("⚠️ Model declined to respond (safety refusal) — trying fallback...")
+    # Name the cause: without a reason the switch notice reads "unavailable (provider failure)",
+    # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
+    # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
+        return RefusalVerdict("break", None, _switched)
+
+    agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
     _refusal_response = "⚠️ " + content_policy_copy(
         label=provider_label_for(agent.provider),
         summary=_refusal_text or "the model returned no explanation",
     )
+    _reset_read_dedup_caches(effective_task_id)  # the refused turn leaves the history, and what it read with it
     agent._cleanup_task_resources(effective_task_id)
-    agent._persist_session(messages, conversation_history)
+    # Do not persist the refused turn. A safety refusal is deterministic for the unchanged
+    # conversation (the filter judges the whole thread), so a durable refused turn re-trips the
+    # filter on every later message and locks the chat — the "stuck session" report. Hand the caller
+    # the PRE-refusal history so an in-memory surface (CLI/TUI/ACP keep ``result["messages"]`` as the
+    # live history) carries nothing forward, and flush token usage for the call that was made. The
+    # gateway reloads history from the durable transcript each turn, so it also drops the refused
+    # turn owner-side after the lease releases (``_drop_content_policy_refused_turn`` in
+    # run_turn_persistence) — a transcript mutation is refused while the turn lease is held, and a
+    # managed worker never mutates its own transcript. Mirrors the context_overflow no-grow rule
+    # (#1630); transient failures keep their persist-and-replay path, only a non-retryable block is
+    # dropped.
+    _db = getattr(agent, "_session_db", None)
+    if _db is not None:
+        from agent.agent_init_session import agent_interface
+        _store = agent_interface(agent)
+        with suppress(Exception):
+            if _store is not None:
+                _store.usage.flush_usage()
+            else:
+                _db.flush_token_counts()
+    # Hand back the CLEAN pre-refusal history, not the loop's ``conversation_history``: an in-place
+    # compaction this turn rewrote that baseline into ``list(messages)`` — the whole poisoned working
+    # set including the refused request + tool rounds — so returning it would re-poison CLI/ACP memory
+    # even after the owner cleans the durable transcript (#149708 review). Build it from the real
+    # turn boundary, and carry the refused run's durable boundary row so the owner drops the exact turn.
+    from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
+    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history, agent=agent)
+    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx, agent=agent)
     return RefusalVerdict("return", _content_policy_blocked_result(
-        messages, api_call_count, final_response=_refusal_response,
+        clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
-    ), active_system_prompt)
+        boundary_row_id=_boundary_row_id,
+    ) | {"failure_attempts": failed_on_route})

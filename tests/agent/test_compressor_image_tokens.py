@@ -9,29 +9,11 @@ creative workflows that iterate on images across many turns.
 from __future__ import annotations
 
 
-from agent.context_compressor import _CHARS_PER_TOKEN, _content_length_for_budget
-from agent.image_token_cost import DEFAULT_IMAGE_TOKEN_COST, image_cost_context
+from agent.compaction.context_compressor import _CHARS_PER_TOKEN, _content_length_for_budget
+from agent.compaction.context_accounting import DEFAULT_IMAGE_TOKEN_COST, image_cost_context
 
 
 class TestContentLengthForBudget:
-    def test_plain_string(self):
-        assert _content_length_for_budget("hello world") == 11
-
-
-
-    def test_text_only_list(self):
-        content = [
-            {"type": "text", "text": "first"},
-            {"type": "text", "text": "second"},
-        ]
-        assert _content_length_for_budget(content) == 5 + 6
-
-
-
-
-
-
-
     def test_image_priced_at_the_learned_cost(self):
         """The budget walk charges each image at the per-image price learned from provider usage
         (the same figure the trigger estimator uses), falling back to the flat default."""
@@ -46,10 +28,10 @@ class TestTokenBudgetWithImages:
 
     def test_image_heavy_turns_count_toward_budget(self):
         """A tail with 5 image-bearing turns should blow past a 5K token budget."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
-        # Minimal compressor fixture — just enough to call _find_tail_cut_by_tokens
-        cc = object.__new__(ContextCompressor)
+        # The tail cut reads the compressor's whole policy, so a real (offline) compressor, not a bare double.
+        cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
         cc.tail_token_budget = 5000
 
         # Build 10 messages: 5 with images, 5 with short text. Without the

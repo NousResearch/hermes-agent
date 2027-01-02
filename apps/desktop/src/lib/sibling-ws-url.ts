@@ -11,7 +11,14 @@
  * way chat does.
  */
 
-import { resolveGatewayWsUrl } from '@hermes/shared'
+import {
+  errorMessageOf,
+  GatewayReauthRequiredError,
+  isGatewayReauthRequired,
+  resolveGatewayWsUrl
+} from '@hermes/shared'
+
+import { localTicketWaitMs } from './with-timeout'
 
 const RESOLVE_TIMEOUT_MS = 15_000
 
@@ -25,7 +32,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       },
       error => {
         window.clearTimeout(timer)
-        reject(error instanceof Error ? error : new Error(String(error)))
+        reject(
+          error instanceof Error
+            ? error
+            : isGatewayReauthRequired(error)
+              ? new GatewayReauthRequiredError(errorMessageOf(error))
+              : new Error(errorMessageOf(error))
+        )
       }
     )
   })
@@ -35,6 +48,11 @@ export interface SiblingWsRoute {
   connectionId?: null | string
   profile?: null | string
 }
+
+type AudioSocketPath = '/api/audio/speak-stream' | '/api/audio/transcribe-stream'
+
+const isAudioSocketPath = (path: string): path is AudioSocketPath =>
+  path === '/api/audio/speak-stream' || path === '/api/audio/transcribe-stream'
 
 /**
  * Resolve `ws(s)://<gateway>/<path>` for `route`. `stripGatewayCredential`
@@ -55,6 +73,15 @@ export async function resolveSiblingWsUrl(
 
   const connectionId = route.connectionId?.trim() || null
   const profile = route.profile?.trim() || null
+
+  // A host whose gateway ticket opens only `/api/ws` mints a voice stream its own ticket.
+  if (desktop.getAudioWsUrl && isAudioSocketPath(path)) {
+    return withTimeout(
+      desktop.getAudioWsUrl({ connectionId, path, profile }),
+      RESOLVE_TIMEOUT_MS,
+      'Timed out minting the voice stream WebSocket URL'
+    )
+  }
 
   const conn =
     connectionId && desktop.getConnectionFor
@@ -78,7 +105,7 @@ export async function resolveSiblingWsUrl(
 
   const wsUrl = await withTimeout(
     resolveGatewayWsUrl(wsDeps, conn),
-    RESOLVE_TIMEOUT_MS,
+    RESOLVE_TIMEOUT_MS + localTicketWaitMs(conn),
     'Timed out minting the gateway WebSocket URL'
   )
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.hermes_cli import test_gateway_agent
-from tests.hermes_cli.test_gateway_agent import SID
+from tests.hermes_cli.test_gateway_agent import SID, _meter
 
 make_agent = test_gateway_agent.make_agent  # the shared fixture, bound here so pytest finds it
 
@@ -20,7 +20,7 @@ def six_rows():
 def _compress_with_mutate_reply(make_agent, reply=None):
     """Run main's ``compress_now`` against a scripted gateway whose ``session.resume`` answers the compacted
     transcript once ``session.mutate`` (answering ``reply``, or the fake's default) has run."""
-    from agent.conversation_compression_manual import CompressRequest, compress_now
+    from agent.compaction.modes.manual import CompressRequest, compress_now
     agent, client = make_agent([])
     if reply is not None:
         client.mutate_replies.append(reply)
@@ -46,7 +46,10 @@ def test_manual_compress_is_the_gateway_compress_mutation(make_agent):
     assert result.status == "compressed"
     assert result.after_messages == [{"role": "user", "content": "summary"}, {"role": "assistant", "content": "ok"}]
     assert result.summary["headline"] == "Compressed: 6 → 2 messages"
-    assert agent.context_compressor.compression_count == 1
+    meter = _meter(agent)
+    assert meter.compression_count == 1
+    # The pre-compaction reading priced the old transcript: no figure until the gateway's next frame.
+    assert meter.awaiting_real_usage and meter.prompt_tokens == 0 and not meter.has_reading
 
 
 FAILED_SUMMARY = {"_last_compress_aborted": True, "_last_summary_error": "provider exploded"}
@@ -61,13 +64,17 @@ def test_cli_compress_prints_the_gateways_noop_report_and_changes_nothing(make_a
     """The owner's ``noop`` answer (a failed summary, or nothing removable) committed nothing: the CLI
     prints the owner's report, keeps its history (an aborted ``here N`` tail is not doubled or lost),
     counts no compression and leaves the status-bar estimate alone."""
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.ui.display import summarize_manual_compression
     from cli import HermesCLI
     agent, client = make_agent([])
     history = six_rows()
-    report = summarize_manual_compression(history, history, 90, 90, compression_state=SimpleNamespace(**flags))
+    owner = ContextCompressor(model="gpt-4o", config_context_length=128000, quiet_mode=True)
+    for name, value in flags.items():
+        setattr(owner, name, value)
+    report = summarize_manual_compression(history, history, 90, 90, compression_state=owner)
     client.mutate_replies.append({"session_id": SID, "operation": "compress", "status": "noop", "summary": report})
-    agent.context_compressor.last_prompt_tokens = 229
+    agent.apply_session_usage({"last_prompt_tokens": 229, "context_length": 128000})
     cli = HermesCLI.__new__(HermesCLI)
     cli.conversation_history, cli.agent, cli.session_id = six_rows(), agent, SID
     cli._busy_command = lambda *_a, **_k: nullcontext()
@@ -76,8 +83,8 @@ def test_cli_compress_prints_the_gateways_noop_report_and_changes_nothing(make_a
     assert shown in out and "✅" not in out
     assert ("Reason: provider exploded" in out) is bool(flags)
     assert cli.conversation_history == history
-    assert agent.context_compressor.compression_count == 0
-    assert agent.context_compressor.last_prompt_tokens == 229
+    meter = _meter(agent)
+    assert meter.compression_count == 0 and meter.prompt_tokens == 229 and not meter.awaiting_real_usage
     assert [m for m, _ in client.calls].count("session.resume") == 1  # nothing committed: nothing adopted
 
 
@@ -91,4 +98,4 @@ def test_manual_compress_reports_the_gateways_committed_summary(make_agent):
         make_agent, {"session_id": SID, "operation": "compress", "revision": 10, "summary": fallback})
     assert result.summary == fallback
     assert len(result.after_messages) == 2
-    assert agent.context_compressor.compression_count == 1
+    assert _meter(agent).compression_count == 1

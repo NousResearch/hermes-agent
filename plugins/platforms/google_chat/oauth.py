@@ -25,7 +25,7 @@ from typing import Any, List, NoReturn, Optional, Tuple
 
 from packaging.requirements import Requirement
 
-from hermes_constants import display_hermes_home, get_hermes_home
+from hermes_constants import display_hermes_home, get_hermes_home, secure_parent_dir
 from utils import atomic_write_text
 
 # Pinned legacy logger name so operator log filters keep matching (see adapter.py).
@@ -43,13 +43,13 @@ SCOPES: list[str] = ["https://www.googleapis.com/auth/chat.messages.create"]
 # staleness probe so a half-synced interpreter is repaired instead of trusted.
 _DEPENDENCY_EXTRAS = ["google", "google-chat"]
 _REQUIRED_PACKAGES = [
-    "google-cloud-pubsub==2.39.0",
-    "google-api-python-client==2.194.0",
-    "google-auth==2.55.1",
-    "google-auth-oauthlib==1.3.1",
-    "google-auth-httplib2==0.3.1",
-    "httplib2==0.32.0",
-    "pyasn1==0.6.4",
+    "google-cloud-pubsub==2.44.1",
+    "google-api-python-client==2.204.1",
+    "google-auth==2.63.6",
+    "google-auth-oauthlib==1.5.0",
+    "google-auth-httplib2==0.4.4",
+    "httplib2==0.32.1",
+    "pyasn1==0.6.5",
 ]
 
 # Google deprecated the ``oob`` flow: use a localhost redirect that is expected
@@ -199,7 +199,7 @@ def _write_private_json(path: Path, data: Any) -> None:
     """Atomically write JSON with 0o600 permissions (0o700 parent) where supported."""
     from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(path.parent)
-    _chmod_quiet(path.parent, 0o700)
+    secure_parent_dir(path)  # the legacy files sit directly in HERMES_HOME, which may misresolve to ``/``
     # mkstemp's 0o600 temp + atomic rename never exposes the token at process umask.
     atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False), create_mode=0o600)
     _chmod_quiet(path, stat.S_IRUSR | stat.S_IWUSR)

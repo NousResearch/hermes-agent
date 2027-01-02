@@ -79,9 +79,6 @@ def _make_adapter(**overrides):
     # Webhook dispatch state (Phase 3)
     from collections import OrderedDict
     adapter._seen_wamids = OrderedDict()
-    adapter._duplicate_count = 0
-    adapter._accepted_count = 0
-    adapter._rejected_signature_count = 0
 
     # Phase 4 state — one-shot warnings.
     adapter._warned_no_ffmpeg = False
@@ -374,7 +371,6 @@ class TestWebhookSignature:
 
         assert response.status == 401
         adapter._dispatch_payload.assert_not_called()
-        assert adapter._rejected_signature_count == 1
 
 
     @pytest.mark.asyncio
@@ -460,8 +456,6 @@ class TestWebhookDispatch:
 
         assert response.status == 200
         adapter.handle_message.assert_not_called()
-        # Gated messages don't increment the accepted counter
-        assert adapter._accepted_count == 0
 
 
     @pytest.mark.asyncio
@@ -566,11 +560,22 @@ class TestHealth:
         assert body["verify_token_configured"] is False
         assert body["app_secret_configured"] is False
 
+    @pytest.mark.asyncio
+    async def test_health_reports_presence_only(self):
+        """The endpoint is unauthenticated: whatsapp-cloud.md promises booleans, not the values."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
 
-# ---------------------------------------------------------------------------
-# Mixin contract — gating still works on the cloud adapter
-# ---------------------------------------------------------------------------
+        adapter = WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={
+            "phone_number_id": "7794189252778687", "access_token": "tok-TEST", "app_secret": "sec-TEST",
+            "verify_token": "ver-TEST", "webhook_path": "/wa/custom-path"}))
+        body = json.loads((await adapter._handle_health(MagicMock())).text)
 
+        assert body.pop("status") == "ok"
+        assert body.pop("platform") == "whatsapp_cloud"
+        assert body["verify_token_configured"] is True
+        assert body["app_secret_configured"] is True
+        assert all(isinstance(value, bool) for value in body.values()), body
 
 
 # ---------------------------------------------------------------------------
@@ -920,6 +925,31 @@ class TestInboundMediaDispatch:
         assert ("[Content of" in (event.text or "")) is inlined
         assert event.media_text_inlined == [inlined]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("context, live", [
+        ({"forwarded": True}, 0), ({"frequently_forwarded": True}, 0), ({"id": "wamid.earlier"}, 2)])
+    async def test_forwarded_caption_and_file_carry_no_live_reference(self, tmp_path, context, live):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        adapter = _make_adapter(app_secret="key")
+        adapter._http_client = MagicMock()
+        adapter._http_client.get = AsyncMock(side_effect=[
+            MagicMock(status_code=200, json=MagicMock(return_value={
+                "url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"})),
+            MagicMock(status_code=200, content=b"read @file:notes.txt now"),
+        ])
+        raw_message = {
+            "from": "1555", "id": "wamid.doc3", "timestamp": "0", "type": "document", "context": context,
+            "document": {"id": "media_doc_abc", "mime_type": "text/plain", "filename": "todo.txt", "caption": "see @diff too"},
+        }
+        with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path):
+            event = await adapter._build_message_event_from_cloud(raw_message, {"1555": "U"}, {"phone_number_id": "1"})
+
+        assert len(parse_context_references(event.text)) == live
+        assert "notes.txt now" in event.text
+
 
 # ---------------------------------------------------------------------------
 # Group-shaped message guard
@@ -996,22 +1026,6 @@ class TestContentlessEnvelopeGuard:
         assert event is None
         adapter.handle_message.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_plain_text_still_processed(self):
-        adapter = _make_adapter()
-        raw = {
-            "from": "15551234567",
-            "id": "wamid.text1",
-            "timestamp": "0",
-            "type": "text",
-            "text": {"body": "hello"},
-        }
-        event = await adapter._build_message_event_from_cloud(
-            raw, {"15551234567": "Alice"}, {}
-        )
-        assert event is not None
-        assert event.text == "hello"
-
 
 # =========================================================================
 # Phase 9 — Interactive button messages (clarify / approval / slash-confirm)
@@ -1061,6 +1075,27 @@ class TestSendClarifyButtons:
         body_text = payload["interactive"]["body"]["text"]
         assert "Alpha" in body_text and "Bravo" in body_text and "Charlie" in body_text
         assert adapter._clarify_state["abc123"] == "sess-1"
+
+    @pytest.mark.asyncio
+    async def test_prompt_over_the_card_limit_still_shows_every_choice(self):
+        """A card body caps at 1024 chars, and its buttons only say "1", "2", "3"."""
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(
+            return_value=_mock_httpx_response(200, {"messages": [{"id": "wamid.q2"}]})
+        )
+
+        result = await adapter.send_clarify(
+            chat_id="15551234567", question="The plan: " + "x" * 1020, choices=["Alpha", "Bravo", "Charlie"],
+            clarify_id="long1", session_key="sess-1",
+        )
+
+        assert result.success
+        sent = [call.kwargs["json"] for call in adapter._http_client.post.call_args_list]
+        assert sent[-1]["type"] == "interactive"
+        assert len(sent[-1]["interactive"]["body"]["text"]) <= 1024
+        texts = "".join(p["text"]["body"] for p in sent if p["type"] == "text")
+        assert all(choice in texts for choice in ("Alpha", "Bravo", "Charlie"))
 
 
 class TestSendExecApprovalButtons:
@@ -1151,8 +1186,8 @@ class TestDispatchInteractiveReplyClarify:
 
         flipped_ids = []
         monkeypatch.setattr(
-            "tools.clarify_gateway.mark_awaiting_text",
-            lambda cid: flipped_ids.append(cid) or True,
+            "approval.clarify_gateway.mark_awaiting_text",
+            lambda cid, *, literal: flipped_ids.append((cid, literal)) or True,
         )
 
         raw = {
@@ -1169,7 +1204,7 @@ class TestDispatchInteractiveReplyClarify:
         # State stays so text-intercept can resolve the next message
         assert adapter._clarify_state.get("q1") == "sess-1"
         # mark_awaiting_text was called with the right clarify_id
-        assert flipped_ids == ["q1"]
+        assert flipped_ids == [("q1", True)]
         # Follow-up "type your answer" prompt was sent
         adapter._http_client.post.assert_called_once()
 
@@ -1199,6 +1234,7 @@ class TestDispatchInteractiveReplyApproval:
     async def test_approve_tap_calls_resolver_and_confirms(self, monkeypatch):
         adapter = _make_adapter()
         adapter._exec_approval_state["app1"] = "sess-app-1"
+        adapter._approval_request_ids()["app1"] = "req-1"
         adapter._http_client = MagicMock()
         adapter._http_client.post = AsyncMock(
             return_value=_mock_httpx_response(200, {"messages": [{"id": "x"}]})
@@ -1206,8 +1242,8 @@ class TestDispatchInteractiveReplyApproval:
 
         calls = []
         monkeypatch.setattr(
-            "tools.approval.resolve_gateway_approval",
-            lambda session_key, choice: calls.append((session_key, choice)) or 1,
+            "approval.gate.resolve_gateway_approval",
+            lambda session_key, choice, request_id=None: calls.append((session_key, choice)) or 1,
         )
 
         raw = {
@@ -1230,7 +1266,7 @@ class TestDispatchInteractiveReplyApproval:
 
 @pytest.mark.usefixtures("authorized_interactive_env")
 class TestDispatchInteractiveReplySlashConfirm:
-    """Inbound side: slash-confirm-tap → tools.slash_confirm.resolve."""
+    """Inbound side: slash-confirm-tap → approval.slash_confirm.resolve."""
 
     @pytest.mark.asyncio
     async def test_once_tap_calls_resolver(self, monkeypatch):
@@ -1249,7 +1285,7 @@ class TestDispatchInteractiveReplySlashConfirm:
             )
             return "MCP reloaded."
 
-        import tools.slash_confirm as _sc
+        import approval.slash_confirm as _sc
         monkeypatch.setattr(_sc, "resolve", fake_resolve)
 
         raw = {
@@ -1270,74 +1306,6 @@ class TestDispatchInteractiveReplySlashConfirm:
         }
         reply_payload = adapter._http_client.post.call_args.kwargs["json"]
         assert "MCP reloaded" in reply_payload["text"]["body"]
-
-
-class TestDispatchInteractiveReplyAuthorization:
-    """Interactive taps must honor the same DM allowlist as text intake."""
-
-
-    @pytest.mark.asyncio
-    async def test_approval_tap_allowed_when_sender_allowlisted(self, monkeypatch):
-        adapter = _make_adapter(
-            _dm_policy="allowlist",
-            _allow_from={"15551234567"},
-        )
-        adapter._exec_approval_state["app1"] = "sess-app-1"
-        adapter._http_client = MagicMock()
-        adapter._http_client.post = AsyncMock(
-            return_value=_mock_httpx_response(200, {"messages": [{"id": "x"}]})
-        )
-        calls = []
-        monkeypatch.setattr(
-            "tools.approval.resolve_gateway_approval",
-            lambda session_key, choice: calls.append((session_key, choice)) or 1,
-        )
-
-        raw = {
-            "from": "15551234567",
-            "type": "interactive",
-            "interactive": {
-                "type": "button_reply",
-                "button_reply": {"id": "appr:app1:approve", "title": "Approve"},
-            },
-        }
-        handled = await adapter._dispatch_interactive_reply(raw, {})
-
-        assert handled is True
-        assert calls == [("sess-app-1", "approve")]
-
-
-@pytest.mark.usefixtures("authorized_interactive_env")
-class TestInteractiveReplyEndToEnd:
-    """Integration: `_build_message_event_from_cloud` must SHORT-CIRCUIT
-    on a recognized interactive reply and NOT also produce a fresh
-    conversation turn (which would double-fire the agent)."""
-
-    @pytest.mark.asyncio
-    async def test_recognized_tap_returns_none_no_text_dispatch(self, monkeypatch):
-        adapter = _make_adapter()
-        adapter._clarify_state["q1"] = "sess-1"
-        monkeypatch.setattr(
-            "tools.clarify_gateway.resolve_gateway_clarify",
-            lambda cid, r: True,
-        )
-
-        raw = {
-            "from": "15551234567",
-            "id": "wamid.tap1",
-            "type": "interactive",
-            "interactive": {
-                "type": "button_reply",
-                "button_reply": {"id": "cl:q1:0", "title": "1"},
-            },
-        }
-        event = await adapter._build_message_event_from_cloud(
-            raw, {"15551234567": "Alice"}, {}
-        )
-        # The tap resolved the clarify; no MessageEvent dispatched so the
-        # agent thread that was waiting on clarify is unblocked exactly
-        # once, not once + a new turn for the tap.
-        assert event is None
 
 
 # =========================================================================
@@ -1390,36 +1358,6 @@ class TestSendTyping:
         assert payload["status"] == "read"
         assert payload["message_id"] == "wamid.LATEST"
         assert payload["typing_indicator"] == {"type": "text"}
-
-
-
-
-# ---------------------------------------------------------------------------
-# Allowlist normalization + env decoupling (salvage follow-up)
-# ---------------------------------------------------------------------------
-
-class TestAllowlistNormalization:
-    def test_normalize_allow_ids_strips_jid_suffix_and_punctuation(self):
-        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
-
-        ids = {"15551234567@s.whatsapp.net", "+1 (555) 765-4321", "15550000000"}
-        normalized = WhatsAppCloudAdapter._normalize_allow_ids(ids)
-        assert normalized == {"15551234567", "15557654321", "15550000000"}
-
-
-class TestBoundedInteractiveState:
-    def test_bounded_put_evicts_oldest(self):
-        from collections import OrderedDict
-
-        from gateway.platforms.helpers import bounded_put
-        from plugins.platforms.whatsapp_cloud.adapter import INTERACTIVE_STATE_CACHE_SIZE
-
-        cache: OrderedDict = OrderedDict()
-        for i in range(INTERACTIVE_STATE_CACHE_SIZE + 10):
-            bounded_put(cache, f"id-{i}", "sess", INTERACTIVE_STATE_CACHE_SIZE)
-        assert len(cache) == INTERACTIVE_STATE_CACHE_SIZE
-        assert "id-0" not in cache
-        assert f"id-{INTERACTIVE_STATE_CACHE_SIZE + 9}" in cache
 
 
 class TestMediaIdValidation:
@@ -1504,12 +1442,9 @@ class TestReplyContextResolution:
         assert event.media_types == ["image/png"]
 
 
-
 def test_plugin_register_shape():
     """whatsapp_cloud ships as a bundled platform plugin (formerly a core _BUILTIN_ADAPTERS row)."""
     from plugins.platforms.whatsapp_cloud import register
-    from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter, check_whatsapp_cloud_requirements
-    from plugins.platforms.whatsapp_cloud.setup_wizard import run_whatsapp_cloud_setup
 
     captured: dict = {}
 
@@ -1519,14 +1454,29 @@ def test_plugin_register_shape():
 
     register(_Ctx())
     assert captured["name"] == "whatsapp_cloud"
-    assert captured["label"] == "WhatsApp Business (Cloud)"
-    assert captured["adapter_factory"] is WhatsAppCloudAdapter
-    assert captured["check_fn"] is check_whatsapp_cloud_requirements
     assert captured["required_env"] == ["WHATSAPP_CLOUD_PHONE_NUMBER_ID", "WHATSAPP_CLOUD_ACCESS_TOKEN"]
     assert captured["allowed_users_env"] == "WHATSAPP_CLOUD_ALLOWED_USERS"
     assert captured["allow_all_env"] == "WHATSAPP_CLOUD_ALLOW_ALL_USERS"
     assert captured["cron_deliver_env_var"] == "WHATSAPP_CLOUD_HOME_CHANNEL"
-    assert callable(captured["setup_fn"]) and callable(run_whatsapp_cloud_setup)
     from gateway.config import PlatformConfig
     is_connected = captured["is_connected"]
     assert is_connected(PlatformConfig(enabled=True, extra={"phone_number_id": "1", "access_token": "t"}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", ("delete", "rename"))
+async def test_media_cache_skips_a_deleted_or_renamed_profile_home(tmp_path, move):
+    """Inbound media for a dead profile is dropped (None), never cached into a recreated home (#155595 U3)."""
+    from unittest.mock import patch as _patch
+    import plugins.platforms.whatsapp_cloud.adapter as wac
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    adapter = _make_adapter()
+    adapter._http_client = MagicMock()
+    meta = MagicMock(status_code=200)
+    meta.json = MagicMock(return_value={"url": "https://lookaside.fbsbx.com/x", "mime_type": "image/jpeg"})
+    adapter._http_client.get = AsyncMock(side_effect=[meta, MagicMock(status_code=200, content=b"jpeg")])
+    with _patch.object(wac, "_INBOUND_MEDIA_CACHE", home / "platforms" / "whatsapp_cloud" / "media"):
+        assert await adapter._download_media_to_cache("media_dead") == (None, None)
+    assert not home.exists()

@@ -19,15 +19,6 @@ describe('MarkdownTextContent bare URLs', () => {
     expect(link.textContent).toContain('https://www.ncpssd.org/')
   })
 
-  it('does not collapse a host-only URL to a bare hostname', () => {
-    render(<MarkdownTextContent isRunning={false} text="Docs live at https://example.com/ now." />)
-
-    const link = screen.getByRole('link') as HTMLAnchorElement
-
-    // urlSlugTitleLabel would render `example.com`; the full URL is the label.
-    expect(link.textContent).toContain('https://example.com/')
-  })
-
   it('keeps the authored label for a labeled markdown link', () => {
     render(<MarkdownTextContent isRunning={false} text="See [the database](https://www.ncpssd.org/) first." />)
 

@@ -1,8 +1,10 @@
 """Streamed tool-call delta assembly for the chat-completions stream (and Relay's accumulator)."""
 
+import json
 from typing import Optional
 
 from agent.reasoning_carriers import field
+from agent.repetition_guard import ToolArgsWhitespaceWatch
 
 
 class _ToolCallAccumulator:
@@ -11,7 +13,10 @@ class _ToolCallAccumulator:
     for every call in a parallel batch, distinguishing them only by id, so a new
     id at an already-seen raw index is redirected to a fresh slot."""
 
-    def __init__(self):
+    def __init__(self, *, abort_degenerate_args: bool = False):
+        # Live stream only (Relay's accumulator replays observed chunks and must not raise).
+        self._abort_degenerate_args = abort_degenerate_args
+        self._ws_watch: dict[int, ToolArgsWhitespaceWatch] = {}
         self.acc: dict = {}
         self._notified: set = set()
         self._last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
@@ -64,25 +69,32 @@ class _ToolCallAccumulator:
         self._arg_scan[slot] = (len(parts), depth, in_string, escaped, started)
         return started and depth == 0 and not in_string
 
+    def _slot_with_id(self, tc_delta, tc_id: Optional[str]) -> Optional[int]:
+        """The one call a delta without an index continues, by its id. None (treated as index 0) when
+        no call or several have that id, or when the delta opens a new call that reuses it."""
+        slots = [slot for slot, entry in self.acc.items() if tc_id and entry["id"] == tc_id]
+        return slots[0] if len(slots) == 1 and not self._starts_new_call(tc_delta, slots[0]) else None
+
     def feed(self, tc_delta) -> Optional[str]:
         """Merge one delta; return the tool name the first time it is complete."""
         raw_idx = getattr(tc_delta, "index", None)
-        if raw_idx is None:
-            raw_idx = 0
         tc_id = getattr(tc_delta, "id", None)
         delta_id = tc_id or ""
         if isinstance(tc_id, int):  # Poolside sends integer ids
             tc_id = str(tc_id)
 
-        self._active_slot_by_idx.setdefault(raw_idx, raw_idx)
-        if (
-            delta_id and raw_idx in self._last_id_at_idx and delta_id != self._last_id_at_idx[raw_idx]
-            and self._starts_new_call(tc_delta, self._active_slot_by_idx[raw_idx])
-        ):
-            self._active_slot_by_idx[raw_idx] = max(self.acc, default=-1) + 1
-        if delta_id:
-            self._last_id_at_idx[raw_idx] = delta_id
-        idx = self._active_slot_by_idx[raw_idx]
+        idx = self._slot_with_id(tc_delta, tc_id) if raw_idx is None else None
+        if idx is None:
+            raw_idx = raw_idx or 0
+            self._active_slot_by_idx.setdefault(raw_idx, raw_idx)
+            if (
+                delta_id and raw_idx in self._last_id_at_idx and delta_id != self._last_id_at_idx[raw_idx]
+                and self._starts_new_call(tc_delta, self._active_slot_by_idx[raw_idx])
+            ):
+                self._active_slot_by_idx[raw_idx] = max(self.acc, default=-1) + 1
+            if delta_id:
+                self._last_id_at_idx[raw_idx] = delta_id
+            idx = self._active_slot_by_idx[raw_idx]
 
         entry = self.acc.setdefault(
             idx, {"id": tc_id or "", "type": "function", "function": {"name": "", "arguments": ""}, "extra_content": None},
@@ -96,9 +108,13 @@ class _ToolCallAccumulator:
                 # Assignment, not +=: names arrive complete and some providers (MiniMax via
                 # NVIDIA NIM) resend the full name every chunk — += gives "read_fileread_file".
                 entry["function"]["name"] = tc_function.name
-            if getattr(tc_function, "arguments", None):
-                parts.append(tc_function.arguments)
-            # Copilot's Gemini 3 variant signs the call inside ``function``.
+            if args := getattr(tc_function, "arguments", None):
+                if not isinstance(args, str):  # some servers stream the decoded object, not JSON text
+                    args = json.dumps(args, ensure_ascii=False)
+                parts.append(args)
+                if self._abort_degenerate_args:
+                    self._ws_watch.setdefault(idx, ToolArgsWhitespaceWatch()).feed(args)
+            # Some gateways sign Gemini 3 calls inside ``function``.
             if isinstance(fn_sig := field(tc_function, "thought_signature"), str) and fn_sig:
                 entry["thought_signature"] = fn_sig
         extra = getattr(tc_delta, "extra_content", None)

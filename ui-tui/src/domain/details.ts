@@ -19,7 +19,7 @@ export const SECTION_NAMES = ['thinking', 'tools', 'subagents', 'activity'] as c
 //     Spawn trees stay under a chevron until a delegation actually happens.
 //
 // Opt out of any of these with `display.sections.<name>` in config.yaml
-// or at runtime via `/details <name> collapsed|hidden`.
+// or at runtime via `/verbose details <name> collapsed|hidden`.
 const SECTION_DEFAULTS: SectionVisibility = {
   thinking: 'expanded',
   tools: 'expanded',
@@ -60,7 +60,7 @@ export const resolveSections = (raw: unknown): SectionVisibility =>
 // Effective mode for one section: explicit override → global command mode →
 // built-in live-stream defaults → global config mode.
 //
-// The `commandOverride` flag is set for in-session `/details <mode>` changes.
+// The `commandOverride` flag is set for in-session `/verbose details <mode>` changes.
 // That command should immediately apply to every section, including sections
 // with built-in defaults like thinking/tools=expanded and activity=hidden. On
 // startup/config sync we keep those defaults layered above the persisted global

@@ -1,23 +1,17 @@
 name: sigrex
 repo: https://github.com/sigrexio/agent-plugin
-sha: c1d654b09a71709c00ca205a12210d868a4ec404
-image: https://raw.githubusercontent.com/sigrexio/agent-plugin/c1d654b09a71709c00ca205a12210d868a4ec404/assets/banner.png
-description: 'Build, run and manage sigrex.io trading automation (code and AI strategies, trading
-  bots, webhooks and signals across crypto exchanges, DEXs and prediction markets) through the
-  official Sigrex MCP server (Streamable HTTP at https://mcp.sigrex.io, OAuth sign-in, no keys in
-  config), with the sigrex workflow skill bundled. Portable Agent Plugins v1 package (mcp.json +
-  skills/), no Python or executables; needs a free Sigrex account. The connection has full account
-  access, including actions that can place live trades. Disclosure — the tool set is served by the remote MCP server at
-  runtime and is not covered by the pinned sha; the bundled skill instructs the agent to confirm before any
-  action that moves money or changes data.'
+sha: 13973fe4cf42d754e33ac8a6430e1ffae69fd7c1
+image: https://raw.githubusercontent.com/sigrexio/agent-plugin/13973fe4cf42d754e33ac8a6430e1ffae69fd7c1/assets/banner.png
+description: "Build, run and manage sigrex.io trading automation (code and AI strategies, trading bots, webhooks and signals across crypto exchanges, DEXs and prediction markets) through the official Sigrex MCP server (Streamable HTTP at https://mcp.sigrex.io, OAuth sign-in, no keys in config), with the sigrex workflow skill bundled. Portable Agent Plugins v1 package (mcp.json + skills/), no Python or executables; needs a free Sigrex account. The connection has full account access, including actions that can place live trades. Disclosure — the tool set is served by the remote MCP server at runtime and is not covered by the pinned sha; the bundled skills instruct the agent to confirm before any action that moves money or changes data; connecting an exchange or prediction-market account gives Sigrex that account's API key or wallet private key, which the skills tell the agent to leave to the user in the Sigrex dashboard. It can also set up and start Sigrex Agents (beta), AI traders that run on Sigrex's servers and, in live mode, place real orders on your exchange account on their own within limits you approve, without asking Hermes about each order; they keep running after the chat ends until stopped or expired, and stopping one does not close its open positions unless you ask for that. If you turn it on, an agent's paper trades can be sent to your bots, which then trade real money."
 maintainer: sigrexio
 tier: community
 category: tools
 docs_url: https://docs.sigrex.io/more/mcp-server
-version: "1.0.4"
+version: "1.7.1"
 platforms: []
 capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+requires_hermes: ">=1.0.0"

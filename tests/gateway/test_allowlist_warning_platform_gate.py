@@ -1,5 +1,7 @@
-"""The startup "No env user allowlists configured" reminder fires only when a messaging
-platform is enabled — an API-server-only gateway has no sender to gate (#115439)."""
+"""The startup "No env user allowlists configured" reminder fires only when a locally gated
+messaging platform is enabled — an API-server-only gateway has no sender to gate (#115439),
+and a relay-only gateway's senders are authorized by the connector before delivery
+(``RelayAdapter.authorization_is_upstream``, #180006)."""
 
 import logging
 
@@ -24,8 +26,14 @@ def _runner(platforms, tmp_path):
         ({Platform.API_SERVER: PlatformConfig(enabled=True, extra={"key": "k" * 40})}, False),
         ({Platform.API_SERVER: PlatformConfig(enabled=True), Platform.TELEGRAM: PlatformConfig(enabled=True)}, True),
         ({Platform.TELEGRAM: PlatformConfig(enabled=False)}, False),
+        ({Platform.RELAY: PlatformConfig(enabled=True)}, False),
+        ({Platform.RELAY: PlatformConfig(enabled=True), Platform.API_SERVER: PlatformConfig(enabled=True)}, False),
+        ({Platform.RELAY: PlatformConfig(enabled=True), Platform.TELEGRAM: PlatformConfig(enabled=True)}, True),
     ],
-    ids=["api_server_only", "api_server_plus_telegram", "telegram_disabled"],
+    ids=[
+        "api_server_only", "api_server_plus_telegram", "telegram_disabled",
+        "relay_only", "relay_plus_api_server", "relay_plus_telegram",
+    ],
 )
 def test_allowlist_warning_requires_an_enabled_messaging_platform(
     monkeypatch, tmp_path, caplog, platforms, expect_warning,

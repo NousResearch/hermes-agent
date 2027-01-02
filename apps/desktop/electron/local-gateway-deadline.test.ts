@@ -83,3 +83,28 @@ test('the default ensure client outlives the protocol deadline and reads a late 
   await expect(result).resolves.toEqual({ code: 5, stdout: '{"state":"starting","reason_code":"deadline"}', stderr: '' })
   expect(child.kill).not.toHaveBeenCalled()
 })
+
+// #172430: the machine sleeps right after the client starts. On wake every overdue timer fires at once while the
+// client, frozen with it, has run for a second or two and is about to answer.
+test('time spent asleep is not charged to the ensure client', async () => {
+  vi.useFakeTimers()
+
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(() => true)
+  })
+
+  vi.doMock('node:child_process', () => ({ spawn: () => child }))
+  const { runGatewayEnsure } = await import('./local-gateway')
+  const result = runGatewayEnsure({ command: 'owned-client', args: [], env: {}, shell: false }, '.', 'profile', {})
+  await vi.advanceTimersByTimeAsync(1_500)
+
+  // Asleep past the deadline: whatever was armed before is overdue on wake and fires once.
+  const armed = vi.getTimerCount()
+  for (let fired = 0; fired < armed; fired++) { vi.advanceTimersToNextTimer() }
+  expect(child.kill).not.toHaveBeenCalled()
+
+  child.stdout.emit('data', Buffer.from('{"state":"ready"}'))
+  child.emit('close', 0)
+  await expect(result).resolves.toEqual({ code: 0, stdout: '{"state":"ready"}', stderr: '' })
+  expect(vi.getTimerCount()).toBe(0)
+})

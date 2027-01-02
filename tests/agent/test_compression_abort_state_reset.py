@@ -30,7 +30,7 @@ def _make_agent(session_db):
             base_url="https://openrouter.ai/api/v1",
             model="test/model",
             quiet_mode=True,
-            session_db=session_db,
+            persistence=session_db,
             session_id="abort-state-session",
             skip_context_files=True,
             skip_memory=True,
@@ -57,10 +57,34 @@ class _InPlaceSuccessCompressor:
 
 
 class _BreakerBlockedCompressor(_InPlaceSuccessCompressor):
-    """Trips the pre-lock automatic-compression breaker gate."""
+    """Trips the pre-lock automatic-compression breaker gate (declares the ``CooldownEngine`` role the gate reads)."""
 
-    def _automatic_compression_blocked(self):
+    _consecutive_timeout_failures = 0
+    _fallback_compression_streak = 0
+
+    def _automatic_compression_blocked(self, *, ignore_cooldown=False):
         return True
+
+    def _compression_block_reason(self, *, ignore_cooldown=False):
+        return "ineffective"
+
+    def get_active_compression_failure_cooldown(self, *, refresh=False):
+        return None
+
+    def _record_compression_failure_cooldown(self, cooldown_seconds, error):
+        pass
+
+    def _clear_compression_failure_cooldown(self):
+        pass
+
+    def lift_structural_backoff_if_grown(self, n_messages):
+        pass
+
+    def record_timeout_failure(self, error, failure_kind="timeout"):
+        pass
+
+    def _record_structural_no_op(self, reason, n_messages=0):
+        pass
 
     def compress(self, messages, **_kwargs):  # pragma: no cover - must not run
         raise AssertionError("compress() must not be reached when blocked")
@@ -77,10 +101,8 @@ class _NoProgressCompressor(_InPlaceSuccessCompressor):
 
 class TestAbortPathsResetPerAttemptState:
     def _in_place_success(self, agent, messages):
-        from agent.conversation_compression import (
-            compress_context,
-            conversation_history_after_compression,
-        )
+        from agent.compaction.conversation_compression import compress_context
+        from agent.compaction.transcript_anchors import conversation_history_after_compression
         agent.context_compressor = _InPlaceSuccessCompressor()
         compacted, _ = compress_context(
             agent, messages, "system", approx_tokens=100_000
@@ -93,14 +115,12 @@ class TestAbortPathsResetPerAttemptState:
 
     def test_breaker_blocked_skip_retains_previous_baseline(self):
         """Pre-lock breaker skip after an in-place success must keep baseline."""
-        from agent.conversation_compression import (
-            compress_context,
-            conversation_history_after_compression,
-        )
-        from hermes_state import SessionDB
+        from agent.compaction.conversation_compression import compress_context
+        from agent.compaction.transcript_anchors import conversation_history_after_compression
+        from persistence_assembly import open_persistence, profile_scope
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = open_persistence(profile_scope(home=Path(tmpdir)))
             agent = _make_agent(db)
             agent.compression_in_place = True
             original = [

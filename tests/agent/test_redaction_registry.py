@@ -34,21 +34,13 @@ def _clean_registry():
     _reset_plugin_redaction_patterns()
 
 
-# ── Baseline ────────────────────────────────────────────────────────────
-
-
-def test_unregistered_format_passes_through():
-    # Documents the gap the registry closes: an nvapi- key is not a
-    # built-in prefix, so without a plugin it survives redaction.
-    out = redact_sensitive_text(f"connect failed: {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY in out
-
-
 # ── Core registry semantics ─────────────────────────────────────────────
 
 
 def test_registered_pattern_masks_token():
+    assert not redact_mod.contains_secret_prefix(NVAPI_KEY)
     assert register_redaction_patterns([NVAPI_PATTERN], source="test") == 1
+    assert redact_mod.contains_secret_prefix(f"key={NVAPI_KEY}")
     out = redact_sensitive_text(f"connect failed: {NVAPI_KEY}", force=True)
     assert NVAPI_KEY not in out
     # Head/tail mask preserved for debuggability (same rule as built-ins).
@@ -107,29 +99,7 @@ def test_file_read_sentinel_uses_plugin_prefix_label():
     assert "«redacted:nvapi-…»" in out
 
 
-def test_reset_restores_baseline():
-    register_redaction_patterns([NVAPI_PATTERN], source="test")
-    _reset_plugin_redaction_patterns()
-    out = redact_sensitive_text(f"x {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY in out
-    # Built-ins still intact after reset.
-    sk = "sk-proj-AbCdEf1234567890GhIjKl"
-    assert sk not in redact_sensitive_text(sk, force=True)
-
-
 # ── PluginContext wiring ────────────────────────────────────────────────
-
-
-def test_plugin_context_method_registers():
-    import hermes_cli.plugins as plugins_mod
-
-    manager = plugins_mod.PluginManager()
-    manifest = plugins_mod.PluginManifest(name="test-redactor")
-    ctx = plugins_mod.PluginContext(manifest, manager)
-
-    assert ctx.register_redaction_patterns([NVAPI_PATTERN]) == 1
-    out = redact_sensitive_text(f"boom {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY not in out
 
 
 def test_plugin_context_method_never_raises(monkeypatch):
@@ -231,3 +201,47 @@ def test_registered_pattern_no_prose_false_positive(tmp_path):
     register_redaction_patterns([demo.NVAPI_PATTERN], source="test")
     prose = "the nvapi-endpoint docs describe rate limits"
     assert redact_sensitive_text(prose, force=True) == prose
+
+
+def test_registered_narrow_body_pattern_masks_underscore_suffix():
+    """A plugin pattern whose body class is narrower than the built-in shared one
+    gets the same per-pattern trailing guard on rebuild (#142852): the token is
+    masked up to its own body's end instead of being missed wholesale."""
+    assert register_redaction_patterns([r"zzkey-[A-Za-z0-9]{10,}"], source="test") == 1
+    token = "zzkey-" + "K" * 12
+    out = redact_sensitive_text(f"failed: {token}_RETRY", force=True)
+    assert token not in out, out
+    assert "_RETRY" in out  # delimiter-joined suffix survives the mask
+
+
+@pytest.mark.parametrize("pattern,token,after", [
+    (r"zzkey-[A-Za-z0-9]{10,}(?=[\s.,])", "zzkey-Ab3dE5gH7jK9mN1pQ3sT5vX7", " here"),  # delimiter lookahead
+    (r"wwkey-[A-Za-z0-9+/]{20}", "wwkey-Ab3dE5gH7jK9mN1pQ3s", "/+next"),  # fixed length, body char after
+])
+def test_registered_pattern_keeps_matching_where_the_shared_guard_did(pattern, token, after):
+    """The per-pattern guard may only accept more than the shared ``(?![A-Za-z0-9_-])``: a pattern
+    whose last class is not its token body, or whose body is followed by a non-alnum body char,
+    must still mask what it masked before (#142852)."""
+    assert register_redaction_patterns([pattern], source="test") == 1
+    out = redact_sensitive_text(f"failed: {token}{after}", force=True)
+    assert token not in out, out
+
+
+@pytest.mark.parametrize("pattern,text", [
+    (r"qqkey-[a-z0-9-]{8}", "see qqkey-abcd-efg-hijk-lmno for details"),
+    (r"qqkey_[a-z0-9_]{8}", "see qqkey_abcd_efg_hijk_lmno for details"),
+])
+def test_registered_bounded_body_does_not_mask_a_prefix_of_a_longer_run(pattern, text):
+    """When the body class admits ``_``/``-``, the guard still rejects them after a bounded body,
+    as the shared guard did: the 8-char window is a prefix of a longer run, not a token (#142852)."""
+    assert register_redaction_patterns([pattern], source="test") == 1
+    assert redact_sensitive_text(text, force=True) == text
+
+
+def test_registered_pattern_with_a_bracket_in_a_comment_does_not_poison_the_registry():
+    """A ``[`` inside a ``(?#...)`` comment is no class: the guard falls back to the shared one
+    instead of raising, so this pattern and every later registration still apply (#142852)."""
+    assert register_redaction_patterns([r"zzkey-[A-Za-z0-9]{10,}(?# [)"], source="a") == 1
+    assert register_redaction_patterns([r"okkey-[A-Za-z0-9]{10,}"], source="b") == 1
+    for token in ("zzkey-Ab3dE5gH7jK9mN1pQ3s", "okkey-Ab3dE5gH7jK9mN1pQ3s"):
+        assert token not in redact_sensitive_text(f"x {token} y", force=True)

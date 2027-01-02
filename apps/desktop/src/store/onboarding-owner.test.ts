@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -8,7 +9,9 @@ import { makeOAuthProvider } from '@/test/oauth-provider'
 import {
   $desktopOnboarding,
   closeManualOnboarding,
+  completeDesktopOnboarding,
   type OnboardingContext,
+  requestDesktopOnboarding,
   saveOnboardingLocalEndpoint,
   setOnboardingCode,
   setOnboardingModel,
@@ -16,6 +19,7 @@ import {
   startProviderOAuth,
   submitOnboardingCode
 } from './onboarding'
+import { markOnboardingDecided } from './onboarding-presence'
 import { captureOnboardingScope, requestOnboardingGateway } from './onboarding-scope'
 
 const gatewayMocks = vi.hoisted(() => ({ requestGatewayForAgent: vi.fn(async () => ({ ok: true })) }))
@@ -28,11 +32,14 @@ vi.mock('@/store/gateway', async importOriginal => ({
 const owner = { connectionId: 'athena', profile: 'leverage-ai' }
 const requests: HermesApiRequest[] = []
 let authFlow: 'device_code' | 'pkce'
+// The sign-in long-poll asks at once, so a test that cancels a waiting flow keeps it pending.
+let pollStatus: 'approved' | 'pending'
 let deferStart: (() => Promise<void>) | undefined
 
 beforeEach(() => {
   vi.useFakeTimers()
   authFlow = 'device_code'
+  pollStatus = 'approved'
   deferStart = undefined
   requests.length = 0
   setApiRequestConnection(owner.connectionId)
@@ -63,7 +70,7 @@ beforeEach(() => {
         }
 
         if (path.includes('/poll/') || path.endsWith('/submit')) {
-          return { ok: true, status: 'approved' }
+          return { ok: true, status: path.endsWith('/submit') ? 'approved' : pollStatus }
         }
 
         if (path.startsWith('/api/model/options')) {
@@ -147,6 +154,7 @@ it.each(['device_code', 'pkce'] as const)(
 )
 
 it('cancels on the original owner after the foreground changes', async () => {
+  pollStatus = 'pending'
   const ctx = beginContext()
   await startProviderOAuth({ ...makeOAuthProvider('openai-codex'), flow: 'device_code' }, ctx)
   switchForeground()
@@ -220,4 +228,17 @@ it('keeps readiness on the same profile as REST writes when the owner has none',
   expect(gatewayMocks.requestGatewayForAgent).toHaveBeenLastCalledWith('athena', 'leverage-ai', 'setup.runtime_check', {
     profile: 'leverage-ai'
   })
+})
+
+it('sets up the agent whose chat needs a provider, and forgets it when setup is done', () => {
+  markOnboardingDecided()
+  requestDesktopOnboarding('No provider', { connectionId: 'studio', profile: 'research' })
+  vi.runAllTimers()
+  expect($desktopOnboarding.get()).toMatchObject({
+    requested: true,
+    targetScope: { connectionId: 'studio', profile: 'research' }
+  })
+
+  completeDesktopOnboarding(true)
+  expect($desktopOnboarding.get().targetScope).toBeUndefined()
 })

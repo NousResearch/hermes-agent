@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cleanPath, comparisonPath, isUnderPath, isWindowsAbsolutePath } from './path-compare'
+import { cleanPath, comparisonPath, isSamePath, isUnderPath, isWindowsAbsolutePath } from './path-compare'
 
 describe('isWindowsAbsolutePath', () => {
   it.each(['C:\\Users\\me', 'd:/work', '\\\\server\\share'])('accepts %s', path => {
@@ -28,6 +28,19 @@ describe('comparisonPath', () => {
     expect(comparisonPath('C:/Repos/App')).toBe('c:/repos/app')
     expect(comparisonPath('//server/Share')).toBe('//server/share')
     expect(comparisonPath('/home/User/Repo')).toBe('/home/User/Repo')
+  })
+})
+
+describe('isSamePath', () => {
+  it('matches one folder across separator, trailing slash and drive-letter case', () => {
+    expect(isSamePath('/home/user/repo/', '/home/user/repo')).toBe(true)
+    expect(isSamePath('C:\\Repos\\App\\', 'c:/repos/app')).toBe(true)
+  })
+
+  it('rejects a nested folder, a shared-prefix sibling and POSIX case differences', () => {
+    expect(isSamePath('/repos/app', '/repos/app/src')).toBe(false)
+    expect(isSamePath('/repos/app', '/repos/app-retry')).toBe(false)
+    expect(isSamePath('/home/user/repo', '/home/user/Repo')).toBe(false)
   })
 })
 

@@ -198,7 +198,7 @@ def test_gateway_query_credentials_never_reach_a_secondary_profiles_host(daemon,
 
 def test_secondary_plugin_socket_gets_a_named_refusal(daemon):
     """The host protocol carries no websockets yet: an admitted socket is refused by name (HTTP 501,
-    before accept), never run in-process. An unauthenticated dial gets the plain policy close."""
+    before accept), never run in-process. An unauthenticated dial is refused for its credential."""
     imported = _beta_plugin(daemon)
 
     with pytest.raises(WebSocketDenialResponse) as denied, \
@@ -210,7 +210,7 @@ def test_secondary_plugin_socket_gets_a_named_refusal(daemon):
     with pytest.raises(WebSocketDisconnect) as anonymous, \
             daemon.client.websocket_connect(f"{EVENTS}?profile=beta"):
         pass
-    assert not isinstance(anonymous.value, WebSocketDenialResponse) and anonymous.value.code == 1008
+    assert not isinstance(anonymous.value, WebSocketDenialResponse) and anonymous.value.code == 4401
     assert daemon.calls == [] and _never_imported(imported)
 
 
@@ -300,7 +300,7 @@ def test_secondary_consent_and_refusal_matrix(daemon, selector):
     assert enabled_http == (200, {"hosted": True}) and enabled_ws == ("denied", 501)
     refused = ((404, {"detail": "Plugin not found"}), ("closed", 1008), enabled_anonymous)
     assert outcomes == dict.fromkeys(outcomes, refused)
-    assert enabled_anonymous[1] == ("closed", 1008)
+    assert enabled_anonymous[1] == ("closed", 4401)
     assert [c.home for c in daemon.calls] == [daemon.beta]
     assert _never_imported(imported)
 
@@ -493,7 +493,6 @@ async def hang():
 def test_hung_hosted_request_answers_504_and_the_host_serves_the_next(daemon, monkeypatch):
     from hermes_cli import web_server_plugin_profiles
     monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
-    monkeypatch.setattr(web_server_plugin_profiles, "HOSTED_REQUEST_TIMEOUT_SECS", 1.0, raising=False)
     _beta_plugin(daemon)
     (daemon.beta / "plugins" / NAME / "dashboard" / "plugin_api.py").write_text(_HANG_API)
     selected = {"params": {"profile": "beta"}, "headers": daemon.owner}
@@ -502,11 +501,13 @@ def test_hung_hosted_request_answers_504_and_the_host_serves_the_next(daemon, mo
     async def scenario():
         async with _asgi_client() as client:
             try:
-                before = await client.get(whoami, **selected)
-                try:
-                    hung = await asyncio.wait_for(client.get(hang, **selected), 20)
-                except TimeoutError:
-                    hung = None
+                before = await client.get(whoami, **selected)  # starts the host: the real deadline
+                with monkeypatch.context() as short:  # only the hung request gets the 1 s one
+                    short.setattr(web_server_plugin_profiles, "HOSTED_REQUEST_TIMEOUT_SECS", 1.0)
+                    try:
+                        hung = await asyncio.wait_for(client.get(hang, **selected), 20)
+                    except TimeoutError:
+                        hung = None
                 after = await client.get(whoami, **selected)
             finally:
                 _shutdown_hosts()  # also frees a request still parked on the host

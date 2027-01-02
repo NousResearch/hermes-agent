@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+from urllib.parse import urlsplit
 
 from hermes_cli.browser_runtime import chromium_executable
 from hermes_cli.doctor import _section, check_info
@@ -29,6 +30,14 @@ _AUDIO_PROBES = {
     "groq": ("https://api.groq.com/openai/v1/models", "GROQ_API_KEY", "Bearer"),
     "elevenlabs": ("https://api.elevenlabs.io/v1/voices", "ELEVENLABS_API_KEY", "xi"),
 }
+# Where a backend's own endpoint override lives besides ``<tts|stt>.<provider>.base_url``.
+_KEYED_URL_ENV = {"Firecrawl": "FIRECRAWL_API_URL"}
+# (OPENAI_BASE_URL: streamed speech only, but OPENAI_API_KEY belongs to that server.)
+_AUDIO_URL_ENV = {("tts", "openai"): "OPENAI_BASE_URL",
+                  ("stt", "openai"): "STT_OPENAI_BASE_URL", ("stt", "groq"): "GROQ_BASE_URL",
+                  ("stt", "elevenlabs"): "ELEVENLABS_STT_BASE_URL"}
+_STREAMED_ONLY = ("(OPENAI_BASE_URL is for streamed speech only; other speech calls api.openai.com "
+                  "unless tts.openai.base_url is set; the key was not checked)")
 
 
 @dataclass
@@ -53,31 +62,23 @@ def _http_get(url: str, headers: Optional[dict] = None, timeout: Optional[float]
 
 
 def _browser_available() -> bool:
-    """Is the local browser automation backend (agent-browser) installed?"""
-    try:
-        from tools.browser_tool_install import _find_agent_browser
-        return bool(_find_agent_browser(validate=False))
-    except Exception:
-        return False
+    """Is there a Chromium for browser_exec's local launcher?"""
+    return chromium_executable() is not None
 
 
 def _launch_browser_probe(timeout: float) -> tuple:
-    """Launch a browser, open about:blank, close. Returns (ok, detail). Uses Playwright directly (what
-    agent-browser drives underneath) so the probe owns the full lifecycle and always cleans up."""
+    """Launch Chromium through browser_exec's own launcher, wait for its CDP endpoint, stop it.
+    Returns (ok, detail); the probe owns the whole lifecycle and always cleans up."""
+    from browser.launcher import launch_chromium, stop_browser
+
+    key = "doctor-live-probe"
     try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return (False, "playwright not installed")
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            channel="chromium", executable_path=chromium_executable(),
-            headless=True, timeout=timeout * 1000,
-        )
-        try:
-            browser.new_page().goto("about:blank", timeout=timeout * 1000)
-        finally:
-            browser.close()
-    return (True, "launched + about:blank + closed")
+        browser, error = launch_chromium(key, ephemeral=True, timeout=timeout)
+    finally:
+        stop_browser(key)
+    if browser is None:
+        return (False, error or "launch failed")
+    return (True, "launched + CDP ready + stopped")
 
 
 def _probe_mcp_server(name: str, config: dict, timeout: float):
@@ -95,11 +96,24 @@ def _classify_http(name: str, resp, key_hint: str) -> ProbeResult:
     return ProbeResult(name, "fail", f"(HTTP {code} — check {key_hint})" if code in (401, 403) else f"(HTTP {code})")
 
 
+def _self_hosted(configured: object, probe_url: str) -> str:
+    """The skip detail when *configured* names another host than the vendor's: the key belongs to that
+    server, so it must not be sent to the vendor. "" when the probe applies."""
+    url = str(configured or "").strip()
+    try:
+        same = not url or urlsplit(url).hostname == urlsplit(probe_url).hostname
+    except ValueError:
+        same = False
+    return "" if same else "(self-hosted endpoint configured; the vendor probe does not apply)"
+
+
 def _keyed_probe(name: str, url: str, env_var: str, scheme: str, timeout: float) -> ProbeResult:
     """Metadata GET authenticated by one env var (never a generation call)."""
     key = os.getenv(env_var, "").strip()
     if not key:
         return ProbeResult(name, "skip", "(not configured)")
+    if name in _KEYED_URL_ENV and (detail := _self_hosted(os.getenv(_KEYED_URL_ENV[name]), url)):
+        return ProbeResult(name, "skip", detail)
     resp = _http_get(url, headers={"Authorization": f"{scheme} {key}"}, timeout=timeout)
     return _classify_http(name, resp, env_var)
 
@@ -111,6 +125,19 @@ def _probe_browser(timeout: float) -> ProbeResult:
     return ProbeResult("Browser", "pass" if ok else "fail", f"({detail})")
 
 
+def _speech_has_key(kind: str, provider: str, env_var: str) -> bool:
+    """Whether speech itself finds a key: config, env and credential pool count, and a local
+    OpenAI-compatible transcription server needs none."""
+    if provider != "openai":
+        from tools.tool_backend_helpers import resolve_provider_secret
+        return bool(resolve_provider_secret(env_var, provider))
+    if kind == "tts":
+        from speech.synthesis.openai_compatible import _has_openai_audio_backend
+        return _has_openai_audio_backend()
+    from speech.transcription.transcriber import _openai_audio_unavailable_reason
+    return _openai_audio_unavailable_reason() is None
+
+
 def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     """Shared TTS/STT metadata probe (voices/models list GET only)."""
     name = kind.upper()
@@ -120,9 +147,18 @@ def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     if provider not in _AUDIO_PROBES:
         return ProbeResult(name, "skip", f"(provider '{provider}' — no live probe implemented)")
     url, env_var, scheme = _AUDIO_PROBES[provider]
+    section = (config.get(kind) or {}).get(provider)
+    # Groq transcription reads GROQ_BASE_URL only; a ``stt.groq.base_url`` changes nothing there.
+    base_url = section.get("base_url") if isinstance(section, dict) and provider != "groq" else None
+    base_url = str(base_url or "").strip()
+    skip = _self_hosted(base_url or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), ""), url)
+    if skip and not base_url and (kind, provider) == ("tts", "openai"):
+        skip = _STREAMED_ONLY
     key = os.getenv(env_var, "").strip()
-    if not key:
+    if not (_speech_has_key(kind, provider, env_var) if skip else key):
         return ProbeResult(name, "warn", f"(provider '{provider}' configured but {env_var} is not set)")
+    if skip:
+        return ProbeResult(name, "skip", f"({provider}) {skip}")
     headers = {"xi-api-key": key} if scheme == "xi" else {"Authorization": f"Bearer {key}"}
     result = _classify_http(name, _http_get(url, headers=headers, timeout=timeout), env_var)
     result.detail = f"({provider}) {result.detail}"
@@ -152,7 +188,8 @@ def _run_one(name: str, fn: Callable[[], ProbeResult], issues: list[str]) -> Pro
         result = ProbeResult(name, "fail", f"(timed out: {exc})")
     except Exception as exc:
         msg = str(exc) or exc.__class__.__name__
-        result = ProbeResult(name, "fail", f"(timed out: {msg})" if "time" in msg.lower() else f"({msg})")
+        reason = msg.partition("\nThe server wrote:\n")[0]  # an MCP server's own output says nothing about a timeout
+        result = ProbeResult(name, "fail", f"(timed out: {msg})" if "time" in reason.lower() else f"({msg})")
     _report(result, issues)
     return result
 
@@ -161,6 +198,7 @@ def run_live_checks(issues: list[str]) -> list[ProbeResult]:
     """Run one bounded, read-only probe per configured tool backend — sequential by design (predictable output
     ordering). Appends a remediation line to ``issues`` per failed probe; skipped backends never append."""
     from hermes_cli.config import load_config_readonly
+    from tools.mcp.models import mcp_server_enabled
     config = load_config_readonly()
     try:
         timeout = float((config.get("doctor") or {}).get("live_probe_timeout", DEFAULT_PROBE_TIMEOUT))
@@ -179,6 +217,8 @@ def run_live_checks(issues: list[str]) -> list[ProbeResult]:
             def _probe(n=name, e=servers[name]) -> ProbeResult:
                 if not isinstance(e, dict):
                     return ProbeResult(f"MCP: {n}", "skip", "(malformed config entry)")
+                if not mcp_server_enabled(e):
+                    return ProbeResult(f"MCP: {n}", "skip", "(turned off)")
                 return ProbeResult(f"MCP: {n}", "pass", f"({len(_probe_mcp_server(n, e, timeout))} tool(s))")
             results.append(_run_one(f"MCP: {name}", _probe, issues))
     else:

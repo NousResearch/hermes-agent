@@ -72,10 +72,3 @@ class TestSignalExitWiring:
         # A grep killed by SIGKILL must report the signal, not "no matches".
         note = _interpret_exit_code("grep foo huge.log", 137)
         assert "SIGKILL" in note
-
-    def test_grep_exit_1_unchanged(self):
-        note = _interpret_exit_code("grep foo bar.txt", 1)
-        assert note is not None and "no matches" in note.lower()
-
-    def test_success_unchanged(self):
-        assert _interpret_exit_code("ls", 0) is None

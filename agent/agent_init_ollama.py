@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from agent.agent_runtime_helpers import _ra
-from agent.model_metadata import is_local_endpoint, query_ollama_num_ctx
+import logging
+
+from agent.model_metadata import query_ollama_num_ctx
+from agent.process_transport import is_local_server
+
+logger = logging.getLogger("run_agent")
 
 
 def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
@@ -15,8 +19,8 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
         try:
             agent._ollama_num_ctx = int(_override)
         except (TypeError, ValueError):
-            _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
-    if agent._ollama_num_ctx is None and agent.base_url and is_local_endpoint(agent.base_url):
+            logger.debug("Invalid ollama_num_ctx config value: %r", _override)
+    if agent._ollama_num_ctx is None and is_local_server(agent.base_url, agent.provider):
         try:
             # api_key may be a callable (Entra token provider); detection needs a string.
             _key = agent.api_key if isinstance(agent.api_key, str) else ""
@@ -24,7 +28,7 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
             if _detected and _detected > 0:
                 agent._ollama_num_ctx = _detected
         except Exception as exc:
-            _ra().logger.debug("Local server num_ctx detection failed: %s", exc)
+            logger.debug("Local server num_ctx detection failed: %s", exc)
     # Cap auto-detected num_ctx to the explicit context_length (GGUF metadata can advertise
     # 256K+ and Ollama would allocate that much VRAM); never override an explicit num_ctx.
     if (
@@ -33,14 +37,14 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
         and _override is None
         and agent._ollama_num_ctx > _config_context_length
     ):
-        _ra().logger.info(
+        logger.info(
             "Ollama num_ctx capped: %d -> %d (model.context_length override)",
             agent._ollama_num_ctx, _config_context_length,
         )
         agent._ollama_num_ctx = _config_context_length
     if agent._ollama_num_ctx and not agent.quiet_mode:
         # Name the real source: a config override is honoured on any local server, /api/show is Ollama-only.
-        _ra().logger.info(
+        logger.info(
             "Local server num_ctx: will request %d tokens (%s)",
             agent._ollama_num_ctx,
             "model.ollama_num_ctx" if _override is not None else "model max from Ollama /api/show",
@@ -57,7 +61,7 @@ def _clamp_compressor_to_ollama_num_ctx(agent):
     # (Overlaps #60103's silent-clamp dead zone; this is the init-order half.)
     _cc_window = getattr(agent.context_compressor, "context_length", 0) or 0
     if agent._ollama_num_ctx and agent._ollama_num_ctx > 0 and _cc_window and agent._ollama_num_ctx < _cc_window:
-        _ra().logger.info(
+        logger.info(
             "Compressor window clamped to Ollama num_ctx: %d -> %d",
             _cc_window, agent._ollama_num_ctx,
         )

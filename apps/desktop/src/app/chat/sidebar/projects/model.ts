@@ -3,12 +3,15 @@ import { useEffect, useMemo, useState } from 'react'
 
 import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
-import { desktopGit } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor } from '@/lib/desktop-git'
 import { mapPool } from '@/lib/pool'
 import { $sidebarWorkspaceNodeOpen, toggleWorkspaceNodeCollapsed } from '@/store/layout'
 import { $worktreeRefreshToken } from '@/store/projects'
 
-import { sessionRecency, type SidebarProjectTree } from './workspace-groups'
+import { rankSessions } from '../order'
+
+import { projectOwnerRoute } from './gateway-project-rows'
+import { type SessionOwnerKey, sessionRecency, type SidebarProjectTree, uniqueConversations } from './workspace-groups'
 
 // Page size when revealing more already-loaded rows within a workspace group.
 export const SIDEBAR_GROUP_PAGE = 5
@@ -66,12 +69,22 @@ export const latestProjectSessions = (project: SidebarProjectTree, limit: number
 
 // The overview payload carries only the most-recent preview rows per project.
 // Once the user asks for the rest, the project's full lanes are fetched on
-// demand; fold them under the (live-overlaid) preview so a just-created
-// session keeps its place and nothing renders twice.
-export const expandedProjectSessions = (preview: SessionInfo[], hydrated: SidebarProjectTree): SessionInfo[] => {
-  const seen = new Set(preview.map(session => session.id))
+// demand. The live overlay wins on duplicates (a chat compressed since then has
+// a new id), but can include rows older than some hydrated rows, so order the
+// combined result, not just each half. Home lists several gateways' chats, which
+// can share an id: `ownerKey` keeps those apart.
+export const expandedProjectSessions = (
+  preview: SessionInfo[],
+  hydrated: SidebarProjectTree,
+  rankIds: readonly string[],
+  ownerKey?: SessionOwnerKey
+): SessionInfo[] => {
+  const rows = uniqueConversations([...preview, ...projectSessions(hydrated)], ownerKey)
 
-  return [...preview, ...latestProjectSessions(hydrated, Infinity).filter(session => !seen.has(session.id))]
+  return rankSessions(
+    rows.sort((a, b) => sessionRecency(b) - sessionRecency(a)),
+    rankIds
+  )
 }
 
 // Home is a fixture, not a project: it always leads the overview, above the
@@ -151,16 +164,24 @@ export function orderProjectsByIds(projects: SidebarProjectTree[], orderIds: str
 // payload currently loaded in memory.
 export function useRepoWorktreeMap(
   repoPaths: string[],
-  enabled: boolean
+  enabled: boolean,
+  /** The project the repos belong to: another gateway's are listed on that gateway. */
+  project?: Pick<SidebarProjectTree, 'connectionId' | 'profile'>
 ): [Record<string, HermesGitWorktree[]>, boolean] {
   const [map, setMap] = useState<Record<string, HermesGitWorktree[]>>({})
   const [loading, setLoading] = useState(false)
   const key = useMemo(() => pathListKey(repoPaths), [repoPaths])
   // Refetch when a worktree is added/removed so a new lane shows immediately.
   const refreshToken = useStore($worktreeRefreshToken)
+  const owner = project && projectOwnerRoute(project)
+  const ownerConnection = owner?.connectionId
+  const ownerProfile = owner?.profile
 
   useEffect(() => {
-    const git = desktopGit()
+    const git =
+      ownerConnection && ownerProfile
+        ? desktopGitFor({ connectionId: ownerConnection, profile: ownerProfile })
+        : desktopGit()
 
     if (!enabled || !repoPaths.length || !git?.worktreeList) {
       setMap({})
@@ -186,7 +207,7 @@ export function useRepoWorktreeMap(
     return () => {
       cancelled = true
     }
-  }, [enabled, key, repoPaths, refreshToken])
+  }, [enabled, key, ownerConnection, ownerProfile, repoPaths, refreshToken])
 
   return [map, loading]
 }

@@ -27,8 +27,7 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     # Bust the goal-module DB cache so it re-resolves HERMES_HOME.
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     yield home
     goals._DB_CACHE.clear()
@@ -227,7 +226,7 @@ def _exhaust_budget(session_key: str, goal_text: str = "finish the benchmark"):
     mgr = GoalManager(session_key)
     mgr.set(goal_text, max_turns=1)
     with patch(
-        "hermes_cli.goals.judge_goal",
+        "hermes_cli.goals.manager.judge_goal",
         return_value=("continue", "needs more steps", False, None, False),
     ):
         decision = mgr.evaluate_after_turn("worked a bit")
@@ -338,6 +337,33 @@ def test_iteration_limit_fallback_is_judged_and_can_continue(
 
 
 # ── active-goal recovery after compression exhaustion ───────────────
+
+
+def test_merged_queue_cannot_answer_a_later_goal_question(server, turn_env, monkeypatch):
+    from hermes_cli.goals import manager as goals
+
+    prompts, evidence = [], []
+
+    def run_conversation(message, **kwargs):
+        prompts.append(message)
+        return {"final_response": "OK"}
+
+    def judge(goal, reply):
+        evidence.append(reply)
+        return "continue", "wait", False, None, False
+
+    monkeypatch.setattr(goals, "judge_goal", judge)
+    agent = types.SimpleNamespace(session_id="queued", run_conversation=run_conversation, clear_interrupt=lambda: None)
+    session = _turn_session(agent, agent.session_id)
+    mgr = goals.GoalManager(agent.session_id)
+    mgr.set("publish")
+    server._handle_busy_submit("old", "sid", session, "yes", None, queued=True)
+    mgr._pause_state(goals.NEEDS_USER_PAUSE_PREFIX + "publish?")
+    server._handle_busy_submit("new", "sid", session, "not yet", None, queued=True)
+    session["running"] = False
+    assert server._drain_queued_prompt("r", "sid", session)
+    assert prompts == ["yes\n\nnot yet"]
+    assert evidence == ["User's reply:\nnot yet"]
 
 
 def test_active_goal_retries_once_without_judging_failed_turn(
@@ -538,12 +564,9 @@ def _write_moa_config(home, text):
 def test_goal_draft_uses_session_profile_without_blocking_rpc_reader(
     server, session, monkeypatch, tmp_path, method,
 ):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_constants import get_hermes_home
-    import hermes_state
 
-    # Restore call-time profile resolution; conftest pins this constant to one DB.
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", hermes_state._IMPORT_DEFAULT_DB_PATH)
     sid, key, record = session
     secondary = tmp_path / "secondary"
     secondary.mkdir()
@@ -564,7 +587,7 @@ def test_goal_draft_uses_session_profile_without_blocking_rpc_reader(
             replied.set()
         return True
 
-    monkeypatch.setattr(goals, "draft_contract", draft)
+    monkeypatch.setattr("hermes_cli.goals.draft_contract", draft)
     transport = types.SimpleNamespace(write=write)
     params = {"session_id": sid, "name": "goal", "arg": "draft profile objective"}
     if method == "slash.exec":

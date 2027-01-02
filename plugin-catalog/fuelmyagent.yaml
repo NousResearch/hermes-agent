@@ -1,0 +1,18 @@
+name: fuelmyagent
+title: FuelMyAgent
+repo: https://github.com/FuelMyAgent/fuelmyagent-hermes
+sha: 4fb71f82cd90237f87b70a9759c440b0df75f9ab
+version: "1.0.1"
+description: "Property, business-check, job-market and travel research from chat, one listing with four skill groups that are signed in to and switched on or off separately. Property (server property-research, 6 skills, 26 Actors): homes and commercial listings for sale and to rent in 11 countries, sold prices, assessor and permit records, agent and broker contacts, neighborhood reports. Business checks (business-records, 6 skills, 37 Actors): contractor and professional licenses, company registries and filings, UK sanctions screening, vendor due-diligence reports. Jobs (job-market-data, 6 skills, 17 Actors): open jobs on 13 job boards, company hiring checks, pay ranges, saved job digests, edX courses. Travel (travel-data, 8 skills, 20 Actors): train, bus and flight fares, cheapest day, hostels, restaurants, events, EV chargers, trip plans. The skills are for requests that name FuelMyAgent or one of its groups, or a task the user already chose it for, not for general questions. `hermes mcp login`, `enable` and `disable` work per group. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — every tool call goes to Apify's hosted MCP server at mcp.apify.com. Searches start a pay-per-result run of an Actor published by the plugin's author (Apify user muhammadafzal), who is paid for each run; runs are billed to the user's own Apify account. Prices: Property about USD 0.002 to 0.06 per row, USD 0.25 per Rightmove market report, plus up to USD 0.017 per run; Business checks about USD 0.0009 to 0.025 per record, USD 0.134 per Arizona ROC license, plus up to USD 0.026 per run; Jobs about USD 0.001 to 0.031 per result plus up to USD 0.006 per run; Travel about USD 0.001 to 0.0175 per result plus up to USD 0.10 per run. The README lists the price of every source. All four servers are declared `untrusted`, so Hermes asks before each call, and the skills name the paid Actor, show the cost and wait for a yes before the first paid run. Calls that need approval cannot run unattended: in cron, `hermes chat -q` or any run where nobody can answer, Hermes refuses them. Answering Always for a tool, or switching approvals off, removes that protection. Sent to Apify: places, filters, addresses or parcel IDs (Property); license numbers, business or person names, company identifiers and websites (Business checks); roles, places, company names and skills (Jobs); routes, dates, passenger counts and places (Travel). The Actors read public pages, registers and open data and never sign in to those sites; results are kept in the user's Apify datasets. Private property owners are shown only for the parcel the user asked about. Business checks are not a consumer report: the skills refuse employment, tenant, credit or insurance screening of individuals. Job skills never profile individuals. Travel only finds and compares, it never books or pays. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry. Independent tool, not affiliated with Apify or the sites and registers it reads. Results are informational, not valuations, certified verifications, or legal or travel advice."
+maintainer: FuelMyAgent
+tier: community
+category: tools
+docs_url: https://github.com/FuelMyAgent/fuelmyagent-hermes#readme
+requires_hermes: ">=1.0.2"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

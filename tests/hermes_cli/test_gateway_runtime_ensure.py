@@ -3,12 +3,29 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 
 import pytest
+
+import hermes_dir_acl
+from hermes_cli.gateway_runtime_service import remaining
+from hermes_cli.gateway_start_refusal import record_start_refusal
+from session_rules.state_compat import FEATURE_MARKER_PREFIX, REFUSAL_REASON
+from tests.waiting import wait_until
+
+_REAL_PROCESS_IS_ELEVATED = hermes_dir_acl.process_is_elevated
+
+
+@pytest.fixture(autouse=True)
+def _non_elevated_client(monkeypatch):
+    """Every start here is a normal client's. An elevated one is refused before any spawn
+    (client_elevated, test_gateway_runtime_elevated_client.py), and hosted Windows runners are elevated."""
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+
 
 def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypatch):
     from types import SimpleNamespace
@@ -22,7 +39,7 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
     monkeypatch.setattr(gateway_windows, 'windowless_gateway_restart_spec',
                         lambda command: (command, None, {'RUNTIME_TEST_OVERLAY': '1'}))
     captured = {}
-    child = SimpleNamespace(pid=123)
+    child = SimpleNamespace(pid=123, wait=lambda: 0)
     def spawn(command, **kwargs):
         captured.update(kwargs)
         return child
@@ -37,8 +54,6 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
 def test_ensure_waits_for_real_control_owner_without_claiming_pending_is_ready(tmp_path):
     from gateway.control_socket import GatewayControlServer
     from hermes_cli import gateway_runtime as runtime
-
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
 
     async def probe():
         home = tmp_path / "profile"
@@ -77,8 +92,6 @@ def test_ensure_waits_for_real_control_owner_without_claiming_pending_is_ready(t
 @pytest.mark.platforms("linux")
 def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(tmp_path, monkeypatch):
     from hermes_cli import gateway as gw, gateway_runtime as runtime
-
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
     from hermes_cli.gateway_runtime_service import service_suffix
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / "profile"
@@ -136,8 +149,6 @@ def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(
 
 @pytest.mark.platforms("linux")
 def test_public_ensure_json_deadline_and_invalid_invocation(tmp_path):
-    from hermes_cli import gateway_runtime as runtime
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
     home = tmp_path / "profile"
     home.mkdir(mode=0o700)
     # A LIVE claim (this test process, at its own incarnation) fences; a dead one would not.
@@ -188,8 +199,6 @@ def test_update_fence_follows_update_lock_judgement(tmp_path, monkeypatch):
 
 @pytest.mark.platforms("linux")
 def test_unmanaged_child_uses_explicit_home_and_survives_launcher_exit(tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_start as start
-    assert callable(getattr(start, "spawn_unmanaged_gateway", None))
     home = tmp_path / "profile"
     home.mkdir(mode=0o700)
     witness = home / "child.json"
@@ -241,7 +250,7 @@ def test_unmanaged_runtime_does_not_inherit_client_launch_flags(tmp_path, monkey
     executable.write_text(
         '#!' + sys.executable + '\nimport json, os, sys\nfrom pathlib import Path\n'
         + f'sys.path.insert(0, {str(repo)!r})\n'
-        + 'from tools import approval\n'
+        + 'from approval import gate as approval\n'
         + f'Path({str(witness)!r}).write_text(json.dumps('
         + "{'yolo': approval._YOLO_MODE_FROZEN, 'ignore_rules': os.environ.get('HERMES_IGNORE_RULES'),"
         + " 'sentinel': os.environ.get('RUNTIME_TEST_SENTINEL')}))\n",
@@ -283,7 +292,10 @@ def test_reserved_profile_without_pid_or_control_is_never_absent(tmp_path):
 
 
 @pytest.mark.platforms("windows")
-def test_native_windows_discovery_uses_same_user_pipe(tmp_path):
+def test_native_windows_discovery_uses_same_user_pipe(tmp_path, monkeypatch):
+    # The pipe server below runs on this process's own token, so both sides of the identity check
+    # read its real elevation: a pinned non-elevated client refuses its own elevated server.
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", _REAL_PROCESS_IS_ELEVATED)
     from gateway.runtime_bootstrap_windows import NativeControlServer
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
     home = tmp_path.resolve()
@@ -317,6 +329,53 @@ def test_native_windows_spawn_never_retries_without_breakaway(tmp_path, monkeypa
         start.spawn_unmanaged_gateway(tmp_path, deadline=time.monotonic()+5)
     assert len(calls) == 1
     assert calls[0]["creationflags"] == windows_detach_flags()
+
+
+def _absent_owner_home(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    return home
+
+
+@pytest.mark.platforms("windows")
+def test_breakaway_refusal_names_the_winerror(tmp_path, monkeypatch):
+    """A job that forbids breakaway reaches the client with the OS's own refusal, not a bare code."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_start as start
+    home = _absent_owner_home(tmp_path, monkeypatch)
+    def denied(argv, **kwargs):
+        raise OSError(13, "Access is denied", None, 5)  # CreateProcess in a job without BREAKAWAY_OK
+    monkeypatch.setattr(start.subprocess, "Popen", denied)
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    assert (result.state, result.reason_code, result.detail) == (
+        "inaccessible", "windows_breakaway_unavailable", "WinError 5: Access is denied")
+
+
+def test_unopenable_stdio_log_is_not_a_breakaway_refusal(tmp_path, monkeypatch):
+    """Only CreateProcess's refusal is the job's verdict: a start that cannot open its log says so."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_start as start
+    home = _absent_owner_home(tmp_path, monkeypatch)
+    (home / "logs" / "gateway-stdio.log").mkdir(parents=True)  # a directory: open("ab") fails on every host
+    spawned = []
+    # macOS tries a launchd job first; this test is about the direct spawn on every host.
+    monkeypatch.setattr(start, "start_gateway_job", lambda *a, **k: None)
+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    assert (result.state, result.reason_code) == ("inaccessible", "stdio_log_unavailable")
+    assert result.detail and not spawned
+
+
+def test_detached_restart_reports_a_spent_budget(monkeypatch, capsys, tmp_path):
+    """`gateway restart --detach` prints the deadline verdict, not a TimeoutError traceback, when its
+    budget runs out mid-start (spawn_unmanaged_gateway lets TimeoutError through for ensure)."""
+    from hermes_cli import gateway_runtime_start as start
+    def spent(*args, **kwargs):
+        raise TimeoutError
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spent)
+    assert start.start_detached_replacement(tmp_path) == 1
+    assert "Could not start the gateway in the background: deadline" in capsys.readouterr().err
 
 
 @pytest.mark.platforms("macos")
@@ -451,7 +510,7 @@ def _standalone_host(tmp_path, monkeypatch, record):
     spawned = []
     monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
-    monkeypatch.setattr(discovery, "missing_owner_state", lambda path: "starting" if Path(path).resolve() == root.resolve() else "absent")
+    monkeypatch.setattr(discovery, "missing_owner_state", lambda path, **_k: "starting" if Path(path).resolve() == root.resolve() else "absent")
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(Path(target)))
     return home, spawned
@@ -523,3 +582,392 @@ def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch
     assert "RuntimeError: boot failed with key" in result.detail, result.detail
     assert secret not in result.detail and "OLD_RUN_TRACEBACK" not in result.detail
     assert "gateway-stdio.log" in result.detail
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_dead_start_verdict_prefixes_every_report_line(tmp_path, monkeypatch):
+    """The verdict a client prints when a start died: the head, then one ``gateway <state>:`` line per
+    line of that launch's report, so a client that echoes verdict lines (Ink) shows the status line,
+    the redacted tail and ``Full log:`` rather than dropping the bare report lines."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    from hermes_cli.gateway_runtime_attach import failure_message
+
+    home = tmp_path / "profile"
+    (home / "logs").mkdir(parents=True, mode=0o700)
+    children = []
+
+    def dead_start(target, **kwargs):
+        log = (target / "logs" / "gateway-stdio.log").open("ab")
+        code = ("import sys; print('RuntimeError: no credentials'); sys.exit(78)")
+        children.append(subprocess.Popen([sys.executable, "-c", code], stdout=log, stderr=log))
+        return children[-1]
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", dead_start)
+    receipt = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (receipt.state, receipt.reason_code) == ("inaccessible", "runtime_exited")
+    assert len(children) == 1
+
+    lines = failure_message(receipt).splitlines()
+    assert lines[0] == "gateway inaccessible: runtime_exited"
+    assert len(lines) == 1 + len([line for line in receipt.detail.splitlines() if line.strip()])
+    assert all(line.startswith("gateway inaccessible: ") for line in lines), lines
+    assert any("exited with status 78" in line for line in lines), lines
+    assert any("RuntimeError: no credentials" in line for line in lines), lines
+    assert lines[-1].startswith("gateway inaccessible: Full log: "), lines
+
+
+def _refused_home(tmp_path):
+    """A profile whose store this build refuses to take over. Only the refusing gateway's own record may say so: the
+    same failure may have another cause, and the start may run a build that reads the store."""
+    from persistence_assembly import open_persistence, profile_scope
+    home = tmp_path / "profile"
+    (home / "logs").mkdir(parents=True, mode=0o700)
+    open_persistence(profile_scope(home=home), eager=True).close()
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("INSERT INTO state_meta(key, value) VALUES (?, '{}')", (FEATURE_MARKER_PREFIX + "pending_wait",))
+    return home
+
+
+def _refuse(home):
+    record_start_refusal(home, REFUSAL_REASON, "cannot read pending_wait")
+
+
+@pytest.mark.parametrize("refuses,reason,detail", [
+    (True, REFUSAL_REASON, "cannot read pending_wait"), (False, "runtime_exited", "status 3")])
+def test_a_start_that_died_is_a_refusal_only_when_that_gateway_recorded_one(
+        tmp_path, monkeypatch, refuses, reason, detail):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    home = _refused_home(tmp_path)
+    with monkeypatch.context() as earlier:  # an earlier start's record explains nothing about this one
+        earlier.setattr(time, "time", lambda: 1.0)
+        _refuse(home)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+
+    def spawn(*a, **k):
+        if refuses:
+            _refuse(home)
+        return subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (result.state, result.reason_code) == ("inaccessible", reason) and detail in result.detail
+
+
+def _service_starts(monkeypatch, start):
+    from hermes_cli import gateway_runtime_service as service
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda *a, **k: service.ExistingService("systemd", ("true",)))
+    monkeypatch.setattr(service, "start_existing_gateway_service", start)
+
+
+@pytest.mark.parametrize("refuses,timeout,verdict", [
+    (True, 60.0, ("inaccessible", REFUSAL_REASON)),
+    (False, 1.0, ("starting", "deadline")),  # any other crash may clear on the service manager's next start
+])
+def test_a_service_start_that_dies_ends_the_wait_only_for_its_recorded_refusal(
+        tmp_path, monkeypatch, refuses, timeout, verdict):
+    """A service manager hides the exit and may start it again, so the start is only seen to vanish."""
+    from hermes_cli import gateway_runtime as runtime
+    home = _refused_home(tmp_path)
+    states = iter(["absent", "absent", "starting"])  # before and after the service lookup, the start, then gone
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    _service_starts(monkeypatch, lambda *a, **k: _refuse(home) if refuses else None)
+    before = time.monotonic()
+    result = runtime.ensure_gateway_runtime(home, timeout=timeout)
+    assert (result.state, result.reason_code) == verdict
+    assert (time.monotonic() - before < timeout) is refuses
+
+
+@pytest.mark.parametrize("refuses,reason", [(True, REFUSAL_REASON), (False, "service_start_failed")])
+def test_a_service_manager_that_reports_the_failed_start_still_names_the_refusal(tmp_path, monkeypatch, refuses, reason):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _refused_home(tmp_path)
+
+    def failed(*a, **k):
+        if refuses:
+            _refuse(home)
+        raise service.RuntimeStartError("service_start_failed")
+    _service_starts(monkeypatch, failed)
+    assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == reason
+
+
+def test_a_retiring_owner_that_goes_is_replaced_not_reported_as_a_refused_start(tmp_path, monkeypatch):
+    """Its lock outlives its control socket, so it reads draining, starting, absent: the replacement may read the store."""
+    from hermes_cli import gateway_runtime as runtime
+    home = _refused_home(tmp_path)
+    answers = iter([("draining", "idle_exit"), ("starting", None), ("absent", None), ("absent", None)])
+    ready = runtime.GatewayDiscovery("ready", reason_code=None)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: (
+        runtime.GatewayDiscovery(got[0], reason_code=got[1]) if (got := next(answers, None)) else ready))
+    started = []
+    _service_starts(monkeypatch, lambda *a, **k: started.append(1))
+    assert runtime.ensure_gateway_runtime(home, timeout=10.0).state == "ready"
+    assert started == [1]
+
+
+@pytest.mark.parametrize("seen_by", ["first probe", "second probe"])
+@pytest.mark.parametrize("held,verdict", [
+    (True, ("inaccessible", REFUSAL_REASON)),
+    (False, ("starting", "deadline")),  # another gateway's: this profile's own start died of something else
+])
+def test_a_start_this_call_joins_is_refused_only_by_the_gateway_that_held_the_profile(
+        tmp_path, monkeypatch, seen_by, held, verdict):
+    """A gateway records its refusal in every home it holds, so who that gateway is never has to be worked out here."""
+    from hermes_cli import gateway_runtime as runtime
+    host, home = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    states = iter(["starting"] if seen_by == "first probe" else ["absent", "starting"])
+    # The default profile's gateway is starting too, whichever of the two holds this profile.
+    monkeypatch.setattr(runtime, "_owner_state", lambda *a, **k: "starting" if seen_by == "first probe" else "absent")
+
+    def observed(*a, **k):
+        state = next(states, "absent")
+        if state == "starting":
+            _refuse(host)
+            if held:
+                _refuse(home)
+        return runtime.GatewayDiscovery(state)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", observed)
+    _service_starts(monkeypatch, lambda *a, **k: None)
+    result = runtime.ensure_gateway_runtime(home, timeout=60.0 if held else 1.0)
+    assert (result.state, result.reason_code) == verdict
+
+
+def test_joining_a_named_gateway_does_not_need_the_default_profiles_config(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime
+    host, home = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    (host / "config.yaml").write_text("gateway: [unclosed\n", encoding="utf-8")
+    states = iter(["starting", "starting"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "ready")))
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).state == "ready"
+
+
+@pytest.mark.parametrize("running,reason", [
+    (True, REFUSAL_REASON),  # the service's own start, already under way: this call makes none
+    (False, "service_start_failed"),  # another caller's gateway, gone again before this call's own start
+])
+def test_a_refusal_before_the_start_explains_it_only_when_the_service_was_already_running(
+        tmp_path, monkeypatch, running, reason):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _refused_home(tmp_path)
+
+    def looked_up(*a, **k):
+        _refuse(home)
+        refused_by = time.time()
+        wait_until(lambda: time.time() > refused_by)
+        return service.ExistingService("systemd", (sys.executable, "-c", "raise SystemExit(1)"), running=running)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == reason
+
+
+def _starts_its_host(tmp_path, monkeypatch, start):
+    from hermes_cli import gateway_runtime_multiplex as multiplex
+    host, home = tmp_path / "host", tmp_path / "host" / "profiles" / "work"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda *_: host)
+    _service_starts(monkeypatch, lambda *a, **k: start(host, home))
+    return home
+
+
+def test_a_profile_awaiting_its_host_names_the_hosts_refusal(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime
+    home = _starts_its_host(tmp_path, monkeypatch, lambda host, home: _refuse(host))
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (result.state, result.reason_code) == ("inaccessible", REFUSAL_REASON)
+
+
+def test_a_host_that_fails_to_start_is_not_explained_by_the_profiles_own_gateway(tmp_path, monkeypatch):
+    """Someone else's ``--force`` start of the profile was refused meanwhile; this call never saw it."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+
+    def fails(host, home):
+        _refuse(home)
+        raise service.RuntimeStartError("service_start_failed")
+    home = _starts_its_host(tmp_path, monkeypatch, fails)
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
+
+
+def test_a_start_seen_and_gone_before_this_calls_own_no_longer_explains_it(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    states = iter(["absent", "starting"])  # the second probe sees someone else's start; it is gone by the third
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+
+    def fails(host, home):
+        raise service.RuntimeStartError("service_start_failed")
+    home = _starts_its_host(tmp_path, monkeypatch, fails)
+    found, lookups = service.discover_existing_gateway_service, []
+
+    def looked_up(*a, **k):
+        lookups.append(1)
+        if len(lookups) == 2:
+            _refuse(home)
+        return found(*a, **k)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
+    assert len(lookups) == 2
+
+
+@pytest.mark.parametrize("refused,verdict", [
+    ("after the start", ("inaccessible", REFUSAL_REASON)), ("before the start", ("starting", "deadline"))])
+def test_a_host_seen_holding_the_profile_is_awaited_there_from_its_own_start(tmp_path, monkeypatch, refused, verdict):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    states = iter(["absent", "absent", "starting"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    home = _starts_its_host(tmp_path, monkeypatch, lambda host, home: refused == "after the start" and _refuse(home))
+    found = service.discover_existing_gateway_service
+
+    def looked_up(*a, **k):
+        if refused == "before the start":
+            _refuse(home)
+            refused_by = time.time()
+            wait_until(lambda: time.time() > refused_by)
+        return found(*a, **k)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0 if refused == "after the start" else 1.0)
+    assert (result.state, result.reason_code) == verdict
+
+
+@pytest.fixture
+def fast_runway(monkeypatch):
+    """A real StartRunway on a sub-second scale: base 0.5 s, 0.2 s windows, cap 5 s."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_progress as progress
+    monkeypatch.setattr(runtime, "DEFAULT_ENSURE_TIMEOUT", 0.5)
+    monkeypatch.setattr(progress, "PROGRESS_WINDOW_S", 0.2)
+    monkeypatch.setattr(progress, "_SAMPLE_EVERY_S", 0.05)
+    monkeypatch.setattr(progress, "_LEAD_S", 1.0)
+    monkeypatch.setattr(progress, "MAX_ADAPTIVE_TIMEOUT", 5.0)
+    # The owner is found only where the real lookup would look: a home this call waits on, or its child.
+    # Like the real lookup, an owner only where this call waits: a home it names, or its own child.
+    monkeypatch.setattr(progress, "_starting_owner_pid", lambda homes, child: 4242 if homes or child else None)
+    monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
+    return runtime, progress
+
+
+def _a_probe_spends_the_budget(runtime, ready_after, *, seen_starting=True):
+    """A start this call waits on (first probe: ``starting``) whose next probe uses the whole budget
+    on a starved control loop. ``seen_starting=False``: the owner is never seen starting."""
+    probes = []
+    start = time.monotonic()
+
+    def observe(home, deadline, replaced):
+        remaining(deadline)  # like the real probe: an exhausted budget is the deadline verdict
+        probes.append(time.monotonic() - start)
+        if len(probes) == 1 and seen_starting:
+            return runtime.GatewayDiscovery("starting")
+        if len(probes) <= 2:
+            time.sleep(max(0.0, deadline - time.monotonic()))  # health: allow HX013 -- the probe using its whole budget IS the case under test
+            return runtime.GatewayDiscovery("inaccessible", reason_code="control_timeout")
+        return runtime.GatewayDiscovery("ready" if time.monotonic() - start >= ready_after else "starting")
+    return observe
+
+
+def test_a_progressing_start_whose_probe_spends_the_budget_is_still_awaited(fast_runway, tmp_path, monkeypatch):
+    runtime, progress = fast_runway
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _a_probe_spends_the_budget(runtime, ready_after=1.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())  # always burning CPU
+    assert runtime.ensure_gateway_runtime(tmp_path).state == "ready"
+
+
+def test_a_stalled_start_whose_probe_times_out_is_still_a_deadline(fast_runway, tmp_path, monkeypatch):
+    runtime, progress = fast_runway
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _a_probe_spends_the_budget(runtime, ready_after=60.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: 2.0)  # stopped: no CPU progress
+    before = time.monotonic()
+    result = runtime.ensure_gateway_runtime(tmp_path)
+    assert (result.state, result.reason_code) == ("starting", "deadline")
+    assert time.monotonic() - before < 2.0
+
+
+def test_a_wedged_owner_never_seen_starting_is_a_deadline_however_hard_it_spins(fast_runway, tmp_path,
+                                                                               monkeypatch):
+    """A READY gateway whose control loop stopped answering is not a start: its CPU (a spin loop)
+    never extends the wait past the base deadline, as on main."""
+    runtime, progress = fast_runway
+    monkeypatch.setattr(runtime, "_observe_replacing_stale",
+                        _a_probe_spends_the_budget(runtime, ready_after=60.0, seen_starting=False))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())  # spinning
+    before = time.monotonic()
+    result = runtime.ensure_gateway_runtime(tmp_path)
+    assert (result.state, result.reason_code) == ("starting", "deadline")
+    assert time.monotonic() - before < 2.0
+
+
+def _probes(runtime, *answers, ready_after):
+    """Primary probes answering ``answers`` in order ("budget": spend the whole budget, then answer
+    ``starting`` as a multiplexer's swallowed timeout does; "timeout": the same as control_timeout),
+    then ``ready`` once ``ready_after`` seconds passed (``starting`` until then)."""
+    start = time.monotonic()
+    queue = list(answers)
+
+    def observe(home, deadline, replaced):
+        remaining(deadline)  # like the real probe: an exhausted budget is the deadline verdict
+        answer = queue.pop(0) if queue else None
+        if answer in ("budget", "timeout"):
+            time.sleep(max(0.0, deadline - time.monotonic()))  # health: allow HX013 -- the probe using its whole budget IS the case under test
+            return runtime.GatewayDiscovery("inaccessible", reason_code="control_timeout") if answer == "timeout" \
+                else runtime.GatewayDiscovery("starting")
+        if answer is not None:
+            return runtime.GatewayDiscovery(answer)
+        return runtime.GatewayDiscovery("ready" if time.monotonic() - start >= ready_after else "starting")
+    return observe
+
+
+def _no_spawn_targets(monkeypatch, runtime, *, reserved=None, second="absent"):
+    from hermes_cli import gateway_runtime_multiplex as multiplex, gateway_runtime_service as service
+    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda home, **_k: reserved)
+    monkeypatch.setattr(runtime, "_standalone_multiplexer_reason", lambda root: None)
+    monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda home: None)
+    monkeypatch.setattr(multiplex, "implied_host_root", lambda home: None)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda home, timeout: runtime.GatewayDiscovery(second))
+    monkeypatch.setattr(runtime, "_missing_owner_verdict", lambda home, **_k: runtime.GatewayDiscovery(second))
+
+
+def test_a_start_seen_only_by_the_race_closing_probe_is_still_sampled(fast_runway, tmp_path, monkeypatch):
+    runtime, progress = fast_runway
+    _no_spawn_targets(monkeypatch, runtime, second="starting")
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _probes(runtime, "absent", "timeout", ready_after=1.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())
+    assert runtime.ensure_gateway_runtime(tmp_path).state == "ready"
+
+
+def test_a_profile_awaiting_its_multiplexer_samples_the_root_not_itself(fast_runway, tmp_path, monkeypatch):
+    """A named profile waiting on its root's pending reservation: the ROOT is the progressing owner."""
+    runtime, progress = fast_runway
+    root = tmp_path / "root"
+    _no_spawn_targets(monkeypatch, runtime, reserved=root)
+    monkeypatch.setattr(progress, "_starting_owner_pid", lambda homes, child: 4242 if root in homes else None)
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _probes(runtime, "absent", "timeout", ready_after=1.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())
+    assert runtime.ensure_gateway_runtime(tmp_path / "profile").state == "ready"
+
+
+def test_a_probe_that_spends_the_budget_without_a_control_timeout_still_gets_a_verdict_sample(
+        fast_runway, tmp_path, monkeypatch):
+    """A multiplexer's control timeout reaches the loop as ``starting`` (its root timeout is swallowed):
+    the exhausted budget still gets one progress sample before the deadline verdict, even when the
+    last sample is younger than the sampling interval."""
+    runtime, progress = fast_runway
+    monkeypatch.setattr(progress, "_SAMPLE_EVERY_S", 10.0)
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _probes(runtime, "starting", "budget", ready_after=1.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())
+    assert runtime.ensure_gateway_runtime(tmp_path).state == "ready"
+
+
+def test_a_root_that_refuses_after_the_profile_joined_it_parks_the_profile(fast_runway, tmp_path, monkeypatch):
+    """A root reserves before publishing its standalone refusal: the profile that joined it in between
+    gets ``profile_parked`` when the refusal appears, not the root's (sampled, busy) adaptive wait."""
+    runtime, progress = fast_runway
+    root = tmp_path / "root"
+    _no_spawn_targets(monkeypatch, runtime, reserved=root)
+    joined = time.monotonic()
+    monkeypatch.setattr(runtime, "_standalone_multiplexer_reason",
+                        lambda r: "standalone" if r == root and time.monotonic() - joined > 0.3 else None)
+    monkeypatch.setattr(runtime, "_observe_replacing_stale", _probes(runtime, "absent", ready_after=60.0))
+    monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())  # the root keeps burning CPU
+    result = runtime.ensure_gateway_runtime(tmp_path / "profile")
+    assert (result.state, result.reason_code, result.detail) == ("inaccessible", "profile_parked", "standalone")

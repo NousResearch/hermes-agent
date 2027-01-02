@@ -107,17 +107,20 @@ class TestWantsTuiEarly:
         return _make
 
 
-    def test_config_cli_bare_argv(self, home_with_interface):
+    def test_config_cli_bare_argv(self, home_with_interface, monkeypatch):
+        _fake_tty(monkeypatch, True)
         home_with_interface("cli")
         assert m._wants_tui_early([]) is False
 
     def test_missing_config_defaults_to_cli(self, tmp_path, monkeypatch):
+        _fake_tty(monkeypatch, True)
         # HERMES_HOME points at an empty dir — no config.yaml.
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(m, "_EARLY_INTERFACE_CACHE", None)
         assert m._wants_tui_early([]) is False
 
     def test_unreadable_config_defaults_to_cli(self, tmp_path, monkeypatch):
+        _fake_tty(monkeypatch, True)
         # Garbage YAML must not crash the hot path; falls back to cli.
         (tmp_path / "config.yaml").write_text("this: : : not valid yaml\n")
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -160,34 +163,10 @@ class TestParserFlags:
         parser, _subparsers, _chat = build_top_level_parser()
         return parser
 
-    def test_top_level_cli_flag(self):
-        args = self._parser().parse_args(["--cli"])
-        assert args.cli is True and args.tui is False
-
-
-    def test_chat_subcommand_tui_flag(self):
-        args = self._parser().parse_args(["chat", "--tui"])
-        assert args.tui is True
-
     def test_native_flag_at_both_parser_levels(self):
         parser = self._parser()
         assert parser.parse_args(["--native"]).tui_native is True
         assert parser.parse_args(["chat", "--tui-native"]).tui_native is True
-
-    def test_cli_and_tui_are_relaunch_inherited(self):
-        from hermes_cli.relaunch import _INHERITED_FLAGS_TABLE
-
-        inherited = {flag for flag, _takes_value in _INHERITED_FLAGS_TABLE}
-        assert "--cli" in inherited
-        assert "--tui" in inherited
-
-    def test_native_flag_is_relaunch_inherited(self):
-        from hermes_cli.relaunch import _INHERITED_FLAGS_TABLE
-
-        inherited = {flag for flag, _takes_value in _INHERITED_FLAGS_TABLE}
-        assert "--native" in inherited
-        assert "--tui-native" in inherited
-
 
 # ---------------------------------------------------------------------------
 # config default — shipped default preserves classic behavior

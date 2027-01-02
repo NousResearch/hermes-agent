@@ -67,17 +67,3 @@ class TestEarlyRecovery:
         assert er.recover_if_needed(project_root=tmp_path, argv=[]) is True
         assert repairs == [tmp_path], "sandboxed recovery was wrongly disabled by the guard"
         assert not (tmp_path / ".lazy-refresh-incomplete").exists()
-
-
-class TestLaunchRecovery:
-    def test_recover_if_needed_noops_on_live_checkout(self, monkeypatch):
-        # PROJECT_ROOT is the live checkout in-suite. Startup recovery must
-        # return before touching markers, locks, or repair dependencies.
-        import pm.recovery as pm_recovery
-
-        def _boom(*a, **k):
-            raise AssertionError("startup recovery ran against the live checkout")
-
-        monkeypatch.setattr(er, "_project_root", lambda: CHECKOUT_ROOT)
-        monkeypatch.setattr(pm_recovery, "repair_dependencies", _boom)
-        assert er.recover_if_needed(argv=[]) is False

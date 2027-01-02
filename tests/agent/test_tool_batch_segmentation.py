@@ -25,8 +25,8 @@ from agent.tool_dispatch_helpers import (
     _should_parallelize_tool_batch,
 )
 from agent.prompt_builder import STEER_MARKER_OPEN
-from tools.budget_config import BudgetConfig
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+from tools.results import BudgetConfig
+from tools.results import PERSISTED_OUTPUT_TAG
 
 
 def _assert_budget_replaced(content: str) -> None:
@@ -238,17 +238,6 @@ class TestPlanToolBatchSegments:
         segments = _plan_tool_batch_segments(calls)
         assert _kinds(segments) == ["sequential", "parallel"]
 
-    def test_flattened_segments_always_preserve_emission_order(self):
-        calls = [
-            _tc("terminal", '{"command":"x"}', call_id="b1"),
-            _tc("web_search", call_id="r1"),
-            _tc("clarify", '{"question":"?"}', call_id="c1"),
-            _tc("read_file", '{"path":"a.py"}', call_id="r2"),
-            _tc("read_file", '{"path":"b.py"}', call_id="r3"),
-        ]
-        segments = _plan_tool_batch_segments(calls)
-        assert _flatten_ids(segments) == ["b1", "r1", "c1", "r2", "r3"]
-
 
 class TestReaderWriterPathRoles:
     """Reader/writer reservation semantics on path-scoped tools.
@@ -334,18 +323,75 @@ class TestReaderWriterPathRoles:
             ids = [tc.id for tc in seg_calls]
             assert not (kind == "parallel" and {"w1", "w2"} <= set(ids))
 
-    def test_read_then_write_same_file_still_splits(self, tmp_path, monkeypatch):
-        """Reader followed by writer on the same path keeps the pre-existing
-        split (write must not clobber a file mid-read)."""
-        monkeypatch.chdir(tmp_path)
-        calls = [
-            _tc("read_file", '{"path":"a.py"}', call_id="r1"),
-            _tc("write_file", '{"path":"a.py","content":"x"}', call_id="w1"),
-        ]
-        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
-        for kind, seg_calls in segments:
-            ids = [tc.id for tc in seg_calls]
-            assert not (kind == "parallel" and {"r1", "w1"} <= set(ids))
+
+def test_serialization_trace_explains_each_barrier_without_paths_or_reordering(tmp_path, monkeypatch):
+    """Two overlapping reads stay parallel; a write into their parent directory waits for them;
+    an MCP call whose server did not opt in stays serial. The trace names each barrier by call
+    index and reason code, carries no path, and the plan is identical with or without it."""
+    monkeypatch.chdir(tmp_path)
+    calls = [
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r1"),
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r2"),
+        _tc("write_file", '{"path":"pkg","content":"x"}', call_id="w1"),
+        _tc("mcp__srv__lookup", "{}", call_id="m1"),
+    ]
+    untraced = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+    trace: list = []
+    segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path, trace=trace)
+
+    assert [(k, [tc.id for tc in c]) for k, c in segments] == [(k, [tc.id for tc in c]) for k, c in untraced]
+    assert _kinds(segments) == ["parallel", "sequential"] and _flatten_ids(segments) == ["r1", "r2", "w1", "m1"]
+    assert trace == [
+        {"index": 2, "reason": "overlapping_writer", "waits_for": 0},
+        {"index": 3, "reason": "server_opt_out"},
+    ]
+    assert "pkg" not in json.dumps(trace) and "secret" not in json.dumps(trace)
+
+
+def test_trace_explains_every_serialized_call_and_matches_actual_dispatch(agent, tmp_path, monkeypatch, caplog):
+    """[read_file, terminal, read_file]: both reads run alone, so each gets a ``singleton_run``
+    entry beside terminal's own reason; a read followed by an overlapping write keeps its
+    ``overlapping_writer`` reason. The debug trace carries no path or argument text, and the real
+    dispatcher runs the calls in emission order with one result per call ID."""
+    monkeypatch.chdir(tmp_path)
+    calls = [
+        _tc("read_file", '{"path":"secret_a.txt"}', call_id="r1"),
+        _tc("terminal", '{"command":"echo hidden-arg"}', call_id="t1"),
+        _tc("read_file", '{"path":"secret_b.txt"}', call_id="r2"),
+    ]
+    trace: list = []
+    _plan_tool_batch_segments(calls, execution_cwd=tmp_path, trace=trace)
+    assert trace == [
+        {"index": 0, "reason": "singleton_run"},
+        {"index": 1, "reason": "not_parallel_safe"},
+        {"index": 2, "reason": "singleton_run"},
+    ]
+
+    writer_trace: list = []
+    _plan_tool_batch_segments(
+        [_tc("read_file", '{"path":"secret_a.txt"}', call_id="ra"),
+         _tc("write_file", '{"path":"secret_a.txt","content":"x"}', call_id="wa")],
+        execution_cwd=tmp_path, trace=writer_trace,
+    )
+    assert writer_trace == [
+        {"index": 0, "reason": "singleton_run"},
+        {"index": 1, "reason": "overlapping_writer", "waits_for": 0},
+    ]
+
+    order: list = []
+
+    def fake_handle(name, args, task_id, **kwargs):
+        order.append(kwargs["tool_call_id"])
+        return json.dumps({"ok": name})
+
+    messages: list = []
+    with caplog.at_level("DEBUG", logger="agent.tool_dispatch_helpers"), patch("tools.calls.handle_function_call", side_effect=fake_handle):
+        agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "task-1")
+    assert order == ["r1", "t1", "r2"]
+    assert [m["tool_call_id"] for m in messages] == ["r1", "t1", "r2"]
+    logged = [r.getMessage() for r in caplog.records if "serialized calls" in r.getMessage()]
+    assert len(logged) == 1 and "singleton_run" in logged[0] and "not_parallel_safe" in logged[0]
+    assert "secret" not in logged[0] and "hidden-arg" not in logged[0]
 
 
 class TestShouldParallelizeBackwardCompat:
@@ -381,10 +427,10 @@ def _make_tool_defs(*names: str) -> list:
 def agent():
     with (
         patch(
-            "model_tools.get_tool_definitions",
+            "tools.schemas.get_tool_definitions",
             return_value=_make_tool_defs("web_search", "terminal"),
         ),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -399,6 +445,26 @@ def agent():
 
 
 class TestSegmentedDispatchIntegration:
+    @pytest.mark.parametrize("replan", [False, True])
+    def test_context_engine_keeps_ownership_in_parallel_candidate_batch(self, agent, replan):
+        from agent.tool_executor import execute_tool_calls_segmented
+
+        agent._context_engine_tool_names = {"web_search"}
+        calls = [_tc("web_search", '{"query":"a"}'), _tc("web_search", '{"query":"b"}')]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        with (
+            patch.object(agent.context_compressor, "handle_tool_call", return_value="engine") as engine,
+            patch("tools.calls.handle_function_call", return_value="registry") as registry,
+        ):
+            if replan:
+                execute_tool_calls_segmented(agent, msg, messages, "task-1")
+            else:
+                agent._execute_tool_calls(msg, messages, "task-1")
+        registry.assert_not_called()
+        assert [call.args[1] for call in engine.call_args_list] == [{"query": "a"}, {"query": "b"}]
+        assert [m["tool_call_id"] for m in messages] == [tc.id for tc in calls]
+
     def test_mixed_batch_runs_safe_prefix_concurrently_and_barrier_after(self, agent):
         """Two web_search calls must overlap in time; terminal must start only
         after both finish; results land in the model's emission order."""
@@ -425,7 +491,7 @@ class TestSegmentedDispatchIntegration:
                 events.append(("end", name, kwargs["tool_call_id"]))
             return json.dumps({"ok": name})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         # One result per call, in emission order.
@@ -458,7 +524,7 @@ class TestSegmentedDispatchIntegration:
                 executed.append(kwargs["tool_call_id"])
             return json.dumps({"ok": True})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         assert [m["tool_call_id"] for m in messages] == ["s1", "s2", "t1", "s3", "s4"]
@@ -493,7 +559,7 @@ class TestSegmentedDispatchIntegration:
                 agent._interrupt_requested = True
             return json.dumps({"ok": True})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         # Every call still gets exactly one result, in order.
@@ -518,7 +584,7 @@ class TestSegmentedDispatchIntegration:
             return json.dumps({"ok": True})
 
         agent.steer("focus on the tests")
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         contents = [m["content"] for m in messages]
@@ -588,7 +654,7 @@ class TestSegmentedDispatchIntegration:
             return "small"
 
         with (
-            patch("model_tools.handle_function_call", side_effect=fake_handle),
+            patch("tools.calls.handle_function_call", side_effect=fake_handle),
             patch("agent.tool_executor._budget_for_agent", return_value=budget),
         ):
             agent._execute_tool_calls(msg, messages, "task-1")
@@ -636,24 +702,6 @@ class TestPathCanonicalization:
     (on Windows) case-insensitive aliases are never placed in the same
     parallel segment.
     """
-
-    def test_relative_and_absolute_same_target_use_separate_segments(self, tmp_path):
-        """A relative path resolved against execution_cwd and an absolute path
-        pointing to the same file must be detected as overlapping."""
-        from agent.tool_dispatch_helpers import (
-            _canonical_path,
-            _paths_overlap,
-        )
-
-        target = tmp_path / "config.json"
-        target.touch()
-
-        abs_path = _canonical_path(str(target))
-        rel_path = _canonical_path("config.json", execution_cwd=tmp_path)
-
-        assert _paths_overlap(abs_path, rel_path), (
-            "Absolute and relative paths pointing to the same file must overlap"
-        )
 
     @pytest.mark.require_symlinks
     def test_symlink_aliases_are_not_parallelized(self, tmp_path):

@@ -1,4 +1,4 @@
-"""Real native bootstrap and dashboard login share one canonical worker, not identities."""
+"""Real native bootstrap and dashboard login share one canonical worker as one owner identity."""
 import json
 import os
 from pathlib import Path
@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
@@ -16,7 +17,7 @@ def test_operator_cross_surface_real_auth_fifo_and_attribution(tmp_path, creator
     home.mkdir(mode=0o700)
     user.mkdir()
     # Do not inherit credentials, plugins, provider configuration, or user state.
-    env = {key: os.environ[key] for key in ('PATH', 'LANG', 'TZ') if key in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED='1')
     result = subprocess.run(
@@ -26,6 +27,6 @@ def test_operator_cross_surface_real_auth_fifo_and_attribution(tmp_path, creator
     receipt = json.loads((home / 'operator-receipt.json').read_text())
     assert receipt['creator'] == creator
     assert receipt['model_requests'] == 2
-    assert receipt['distinct_attribution'] is True
+    assert receipt['owner_attribution'] is True
     assert receipt['disconnect_survived'] is True
     assert receipt['negative_boundaries'] is True

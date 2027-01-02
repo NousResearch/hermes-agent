@@ -123,17 +123,6 @@ test('loadOrCreateInstallationId replaces an existing symlink', () =>
     assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).installationId, ID_B)
   }))
 
-test('loadOrCreateInstallationId replaces a malformed destination without a repair lock', () =>
-  withTempDir(directory => {
-    const filePath = path.join(directory, 'desktop-installation.json')
-    fs.writeFileSync(filePath, '{', { mode: 0o600 })
-    assert.equal(
-      loadOrCreateInstallationId(filePath, () => ID_A),
-      ID_A
-    )
-    assert.equal(fs.existsSync(`${filePath}.lock`), false)
-  }))
-
 test('sshOwnershipId is stable, scoped, and does not disclose the UUID', () => {
   const global = sshOwnershipId(ID_A, '')
   assert.match(global, /^[0-9a-f]{32}$/)

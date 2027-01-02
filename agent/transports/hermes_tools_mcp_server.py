@@ -70,6 +70,9 @@ EXPOSED_TOOLS: tuple[str, ...] = (
     "kanban_complete", "kanban_block", "kanban_schedule", "kanban_request_review",
     "kanban_request_changes", "kanban_comment",
     "kanban_heartbeat", "kanban_show", "kanban_list",
+    # kanban_start_work lets a codex-runtime worker stamp work_started_at when its
+    # job actually begins running (so max_runtime_seconds counts only real work).
+    "kanban_start_work",
     # Orchestrator-only (the kanban tool gates them on HERMES_KANBAN_TASK unset).
     "kanban_create", "kanban_unblock", "kanban_link",
 )

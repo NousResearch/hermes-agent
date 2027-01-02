@@ -35,8 +35,8 @@ def _claimed_running(conn, *, pid: int, started_at, max_runtime=None) -> str:
     with kb.write_txn(conn):
         conn.execute("UPDATE tasks SET worker_started_at = ?, started_at = ?, claim_expires = ? WHERE id = ?",
                      (started_at, old, old, tid))
-        conn.execute("UPDATE task_runs SET started_at = ? WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
-                     (old, tid))
+        conn.execute("UPDATE task_runs SET started_at = ?, work_started_at = ? WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
+                     (old, old, tid))
     return tid
 
 
@@ -128,8 +128,8 @@ def test_unverified_fingerprint_capture_never_authorizes_a_signal(board, monkeyp
     old = int(time.time()) - 3600
     with kb.write_txn(conn):
         conn.execute("UPDATE tasks SET started_at = ?, claim_expires = ? WHERE id = ?", (old, old, tid))
-        conn.execute("UPDATE task_runs SET started_at = ? WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
-                     (old, tid))
+        conn.execute("UPDATE task_runs SET started_at = ?, work_started_at = ? WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
+                     (old, old, tid))
 
     sig = lambda pid, s: killed.append((pid, s))
     assert kbd.enforce_max_runtime(conn, signal_fn=sig) == []

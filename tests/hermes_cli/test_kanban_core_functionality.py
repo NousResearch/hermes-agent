@@ -280,6 +280,7 @@ def test_max_runtime_terminates_overrun_worker(kanban_home):
             kbd._set_worker_pid(conn, tid, os.getpid())   # any live pid works
             # Backdate both the task-level first-start timestamp and the active
             # run timestamp so elapsed > limit under the per-run runtime model.
+            # With work_started_at, we also need to set that to trigger enforcement.
             old_started = int(time.time()) - 30
             with kb.write_txn(conn):
                 conn.execute(
@@ -287,9 +288,9 @@ def test_max_runtime_terminates_overrun_worker(kanban_home):
                     (old_started, tid),
                 )
                 conn.execute(
-                    "UPDATE task_runs SET started_at = ? "
+                    "UPDATE task_runs SET started_at = ?, work_started_at = ? "
                     "WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
-                    (old_started, tid),
+                    (old_started, old_started, tid),
                 )
 
             timed_out = kbd.enforce_max_runtime(conn, signal_fn=_signal_fn)

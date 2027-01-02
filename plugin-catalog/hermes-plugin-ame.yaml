@@ -1,0 +1,42 @@
+name: hermes-plugin-ame
+title: "Artificial Mind Engine (AME)"
+repo: https://github.com/bearrhee/hermes-plugin-ame
+sha: 121b16e80b773726db09315f4e9cad58e27a1bed
+version: "0.2.1"
+description: >-
+  Standalone MIT safety sidecar (Mode 1, default) and exclusive stateful memory provider (Mode 2) for Nous Research
+  Hermes Agent (Python), using Python 3.11+ standard library only with zero local SQLite and zero mandatory
+  third-party dependencies. Supports selective memory erasure with verifiable receipts, egress checks, and
+  pre-compaction checkpoint read-back verification. Standalone community/vendor integration — not certified or endorsed
+  by Nous Research, and catalog listing or automated scans are not a security guarantee. Unrelated to Meta's Hermes
+  JavaScript engine. Disclosure: Hosted Free is NOT local-first — when configured against a hosted AME gateway
+  (including Hosted Free), prompts, tool-argument/output safety-check payloads, and (in exclusive_memory mode) memory
+  records are transmitted over HTTPS to the configured AME gateway using AME_API_KEY (or config_schema.api_key). Only
+  explicit loopback HTTP deployments (127.0.0.1, localhost, [::1]) keep all data on the local machine. Rejects private
+  IPs, cloud metadata hosts, embedded credentials, query strings, and HTTP redirects. No telemetry or self-updater.
+maintainer: bearrhee
+tier: community
+category: memory
+docs_url: https://github.com/bearrhee/hermes-plugin-ame/blob/121b16e80b773726db09315f4e9cad58e27a1bed/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - ame_forget_selective
+    - ame_verify_receipt
+    - ame_record_experience
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - transform_llm_output
+    - turn.end
+    - session.close
+    - on_session_end
+    - on_pre_compress
+  provides_middleware: []
+  requires_env:
+    - AME_API_KEY
+known_issues:
+  - "Mode 1 (safety_sidecar, default) intentionally refuses ame_forget_selective and does not register ame_record_experience until switched to Mode 2 (exclusive_memory) to prevent coexistence memory leakage."
+  - "Local offline Ed25519 erasure receipt verification requires the optional [crypto] extra (cryptography>=42.0.0); the zero-dependency install verifies receipts remotely via /v1/safety/receipts/verify."
+  - "Hard compaction blocking under org_enforce_safety=true relies on host propagation of on_pre_compress exceptions (PRE_COMPRESS_CHECKPOINT_API_VERSION = 2)."

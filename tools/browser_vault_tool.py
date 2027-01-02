@@ -316,13 +316,13 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
         with _bs_lease.agent_command(enabled=active_page() is None):
             return _page_eval(page, task_id, expression, secret=True)
     assert supervisor is not None
-    try:
-        with _bs_lease.agent_command():
+    with _bs_lease.agent_command():
+        try:
             sup = supervisor.evaluate_runtime(expression, session_id=session, await_promise=False)
-    except Exception as exc:  # health: allow BLE001 -- its text can quote the expression, i.e. the secret
-        logger.debug("vault fill: secret-bearing evaluate raised %s", type(exc).__name__)
-        return {"success": False, "error_type": "eval_failed",
-                "error": "The browser could not run the vault script."}
+        except Exception as exc:  # health: allow BLE001 -- its text can quote the expression, i.e. the secret
+            logger.debug("vault fill: secret-bearing evaluate raised %s", type(exc).__name__)
+            return {"success": False, "error_type": "eval_failed",
+                    "error": "The browser could not run the vault script."}
     if sup.get("ok"):
         return {"success": True, "result": sup.get("result"), "document": sup.get("document")}
     return {

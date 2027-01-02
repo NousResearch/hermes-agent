@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
+from browser.screen import lease as screen_lease
+
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("browser.supervisor")
 
@@ -151,6 +153,7 @@ class DialogSupervisionMixin:
     """Dialog event handling for ``CDPSupervisor`` (all methods run on its loop)."""
 
     _screen_home: str
+    dialog_policy: str
     _pending_dialogs: dict[str, PendingDialog]
     _dialog_responses: set[asyncio.Task]
     _dialog_watchdogs: dict[str, asyncio.TimerHandle]
@@ -217,13 +220,17 @@ class DialogSupervisionMixin:
             opened_at=time.time(), cdp_session_id=session_id or self._page_session_id or "",
             frame_id=frame_id, bridge_request_id=bridge_request_id,
         )
-        auto = {DIALOG_POLICY_AUTO_DISMISS: (False, ""), DIALOG_POLICY_AUTO_ACCEPT: (True, default_prompt)}.get(
-            self.dialog_policy
-        )
+        # Record permission before publishing the pending dialog. A handback
+        # can land before the scheduled responder gets its first turn.
+        accept_epoch = None
+        if self.dialog_policy == DIALOG_POLICY_AUTO_ACCEPT:
+            current = screen_lease.get(self._screen_home)
+            if current.holder == screen_lease.AGENT:
+                accept_epoch = current.epoch
         with self._state_lock:
             self._pending_dialogs[dialog.id] = dialog
-        if auto is not None:
-            task = asyncio.create_task(self._respond_quiet(dialog, accept=auto[0], prompt_text=auto[1], reason="auto_policy"))
+        if self.dialog_policy != DIALOG_POLICY_MUST_RESPOND:
+            task = asyncio.create_task(self._respond_quiet(dialog, accept_epoch=accept_epoch, reason="auto_policy"))
             self._dialog_responses.add(task)
             task.add_done_callback(self._dialog_responses.discard)
             return
@@ -256,18 +263,15 @@ class DialogSupervisionMixin:
             params["promptText"] = prompt_text
         await self._cdp("Page.handleJavaScriptDialog", params, session_id=session_id, timeout=5.0)
 
-    async def _respond_quiet(self, dialog: PendingDialog, *, accept: bool, prompt_text: Optional[str], reason: str) -> None:
-        """Archive just before answering. A withheld response stays pending for the agent after handback."""
-        from browser.screen import lease as screen_lease
-
+    async def _respond_quiet(self, dialog: PendingDialog, *, accept_epoch: Optional[int], reason: str) -> None:
+        """Only an uninterrupted agent lease may auto-accept a dialog."""
         try:
-            # Synchronous auto policies and timeouts must not accept a prompt for the
-            # person controlling the page. A late reply after handback is unsafe too.
-            with screen_lease.agent_command(profile_key=self._screen_home):
+            with screen_lease.agent_command(profile_key=self._screen_home) as admitted:
                 if dialog.id not in self._pending_dialogs:
                     return
+                accept = accept_epoch == admitted.epoch
                 self._retire_dialog(dialog.id, reason)
-                await self._respond(dialog, accept=accept, prompt_text=prompt_text)
+                await self._respond(dialog, accept=accept, prompt_text=dialog.default_prompt if accept else None)
         except screen_lease.HumanHasControl:
             # A paused synchronous bridge request blocks the page. Retry only
             # dismissal, never a delayed auto-accept after control changes.
@@ -293,7 +297,7 @@ class DialogSupervisionMixin:
             dialog = self._pending_dialogs.get(dialog_id)
         if dialog is None:
             return
-        await self._respond_quiet(dialog, accept=False, prompt_text=None, reason="watchdog")
+        await self._respond_quiet(dialog, accept_epoch=None, reason="watchdog")
 
     # ── Bookkeeping ──────────────────────────────────────────────────────────
 

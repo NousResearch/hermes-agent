@@ -698,3 +698,29 @@ async def test_watchdog_leaves_a_dialog_pending_during_control(tmp_path):
         assert sup._respond.await_args.kwargs["accept"] is False
     finally:
         reset_hermes_home_override(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["already_held", "between", "none"])
+async def test_auto_accept_never_crosses_a_handoff(tmp_path, handoff):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from browser.supervisor import CDPSupervisor
+
+    token = set_hermes_home_override(tmp_path)
+    try:
+        sup = CDPSupervisor("task", "ws://localhost:9222", dialog_policy="auto_accept")
+        sup._respond = AsyncMock()
+        if handoff == "already_held":
+            screen_lease.acquire("viewer")
+        sup._admit_dialog(type="confirm", message="Continue?", default_prompt="", session_id="s", frame_id=None)
+        # No yield before handback. The scheduled reply hasn't run yet.
+        if handoff == "between":
+            screen_lease.acquire("viewer")
+        if handoff != "none":
+            screen_lease.release("viewer")
+        await asyncio.gather(*sup._dialog_responses)
+        sup._respond.assert_awaited_once()
+        assert sup._respond.await_args.kwargs["accept"] is (handoff == "none")
+    finally:
+        reset_hermes_home_override(token)

@@ -70,3 +70,18 @@ def test_corrupt_lease_discards_a_result_even_at_epoch_zero(control, prompts):
     result = session.run_fenced({"features": {"local": True}}, command, prompts=prompts)
     assert result.get("code") == "human_has_control"
     assert "human input" not in json.dumps(result)
+
+
+def test_vault_preserves_retryable_gate_refusal_before_evaluation(monkeypatch):
+    from tools import browser_harness_lease as calls
+
+    supervisor = Mock()
+    monkeypatch.setattr(browser_vault_tool, "_ensure_supervisor", lambda task: supervisor)
+    monkeypatch.setattr(calls, "acquire", Mock(side_effect=calls.GateBusy("browser still active")))
+
+    def evaluate():
+        return json.dumps(browser_vault_tool._eval_js_secret("task", "void 0"))
+
+    result = json.loads(browser_vault_tool._fenced_page_op("task", evaluate))
+    supervisor.evaluate_runtime.assert_not_called()
+    assert not result["success"] and result.get("retryable")

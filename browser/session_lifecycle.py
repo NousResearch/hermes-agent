@@ -770,7 +770,9 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
     # A configured endpoint can have a supervisor without a managed session record.
     if not session_info:
         supervisor = SUPERVISOR_REGISTRY.get(cache_key)
-        session_info = {"cdp_url": getattr(supervisor, "cdp_url", None)}
+        url = getattr(supervisor, "cdp_url", None)
+        # A bare task supervisor can drive a profile-tagged local session.
+        session_info = bs.local_session_for_endpoint(url) or {"cdp_url": url}
     return bs.human_holds_shared_browser(session_info)
 
 

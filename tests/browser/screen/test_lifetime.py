@@ -101,9 +101,10 @@ def test_cleanup_respects_the_same_task_in_another_profile(home, tmp_path):
     assert SUPERVISOR_REGISTRY.get("chat") is not None
 
 
-@pytest.mark.parametrize("lease_held", [True, False])
-def test_agent_close_preserves_observed_session_until_handback(home, monkeypatch, lease_held):
+@pytest.mark.parametrize("source", ["viewer", "browser", "desktop"])
+def test_agent_close_preserves_observed_session_until_handback(home, monkeypatch, source):
     from agent import client_lifecycle
+    from bots.desktop import lease as desktop
     from browser.screen import lease
     from tools.computer_use import tool as computer_use
 
@@ -111,25 +112,30 @@ def test_agent_close_preserves_observed_session_until_handback(home, monkeypatch
     monkeypatch.setattr(computer_use, "release_computer_use_session", lambda task: None)
     url = "ws://localhost:9222/devtools/browser/watched"
     key = "chat@profile"
-    session._active_sessions[key] = {"cdp_url": url, "home_key": home}
+    session._active_sessions[key] = {"cdp_url": url, "home_key": home, "features": {"local": True}}
     session._active_sessions[key + "::local"] = {"cdp_url": "ws://localhost:9123/other", "home_key": home}
     for tracked in (key, "chat"):
         session._session_last_activity[tracked] = 0
         session._session_owner_homes[tracked] = home
     SUPERVISOR_REGISTRY._by_task["chat"] = CDPSupervisor(task_id="chat", cdp_url=url)
     SUPERVISOR_REGISTRY._home_by_task["chat"] = home
-    stream = activity.register_viewer(home, cdp_url=url)
-    if lease_held:
+    if source == "desktop":
+        desktop.acquire("holder")
+    elif source == "browser":
         lease.acquire("holder", endpoint_id=activity.endpoint_id(url))
-        activity.unregister_viewer(home, stream)
+    else:
+        stream = activity.register_viewer(home, cdp_url=url)
     try:
         client_lifecycle.ClientLifecycleMixin()._close_task_resources("chat")
         assert list(session._active_sessions) == [key]
         assert SUPERVISOR_REGISTRY.get("chat") is not None
     finally:
-        activity.unregister_viewer(home, stream)
-        if lease_held:
+        if source == "desktop":
+            desktop.release("holder")
+        elif source == "browser":
             lease.release("holder")
+        else:
+            activity.unregister_viewer(home, stream)
     session_lifecycle.cleanup_inactive_sessions()
     assert not session._active_sessions
     assert SUPERVISOR_REGISTRY.get("chat") is None

@@ -93,17 +93,24 @@ def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
 
 
 def project_command_env() -> dict[str, str]:
-    """The environment for the project's commands: the standard child env, and on a sealed Windows
-    package the terminal's PATH on top. There Hermes's PATH puts the packaged npm/node/Git first,
-    and a cmd.exe child may not start anything inside the package (#161495), so the commands get
-    the user's tools first, then Hermes's verified copies outside the package."""
-    from pm.user_facing import applies, git_path_for_children, user_facing_path
+    """The environment for the project's commands: the standard child env with the user's own tools
+    first, in the order of their shell, their active virtualenv or conda environment included.
+
+    On a sealed Windows package a cmd.exe child may not start anything inside the package (#161495),
+    so there it is the terminal's PATH, with Hermes's verified copies outside the package."""
+    from pm.user_facing import active_user_venv, applies, git_path_for_children, project_command_path, user_facing_path
 
     env = build_subprocess_env()
-    if not applies():
-        return env
     key = next((k for k in env if k.upper() == "PATH"), "PATH")
-    env[key] = git_path_for_children(user_facing_path(env.get(key, "")))
+    if applies():
+        env[key] = git_path_for_children(user_facing_path(env.get(key, "")))
+        return env
+    env[key] = project_command_path(env.get(key, ""))
+    # The standard env drops both as possibly Hermes's own; uv, poetry and conda read them.
+    if venv := active_user_venv(env[key]):
+        env["VIRTUAL_ENV"] = venv
+    if conda := os.environ.get("CONDA_PREFIX"):
+        env["CONDA_PREFIX"] = conda
     return env
 
 

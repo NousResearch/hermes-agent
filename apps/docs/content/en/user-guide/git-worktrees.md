@@ -364,8 +364,10 @@ to send a branch back to (`delegate_task` with `action="continue"`).
   hermes worktree land a b --check "python3 -m venv .venv && .venv/bin/pip install -e . pytest && .venv/bin/pytest"
   ```
 
+  It finds tools in the order of your own shell: your active virtualenv, `nvm` or
+  `pyenv` version comes first, and Hermes' own Node and Python are only a fallback.
   Single files listed in `.worktreeinclude` (such as `.env`) are copied in,
-  unless the branch tracks that file itself. Folders listed there (such as
+  unless git tracks that file. Folders listed there (such as
   `node_modules`) are not; when the base fails, the report names them.
 - If a run is killed or the machine goes down, no branch was made. Run the same
   command again: it checks the base afresh, takes over the checks that had

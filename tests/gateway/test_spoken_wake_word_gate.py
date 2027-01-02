@@ -155,6 +155,7 @@ async def test_whatsapp_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path,
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True, "group_policy": "open"})
     adapter._dm_policy, adapter._group_policy, adapter._allow_from, adapter._group_allow_from = "pairing", "open", set(), set()
     adapter._mention_patterns = adapter._compile_mention_patterns()
+    adapter._last_inbound_by_chat, adapter._profile_home = {}, tmp_path  # mirror __init__
     adapter._collect_bridge_media = AsyncMock(return_value=([str(clip)], ["audio/ogg"]))
     data = {"chatId": "123@g.us", "senderId": "1555@s.whatsapp.net", "isGroup": True, "body": "[ptt received]",
             "hasMedia": True, "mediaType": "ptt", "mime": "audio/ogg", "mediaUrls": [str(clip)], "messageId": "m1"}

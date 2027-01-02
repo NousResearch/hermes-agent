@@ -15,6 +15,7 @@ Subcommands
   list                             show the ledger
   render                           render a Sources block
   verify DRAFT                     check a draft's citations against the ledger
+  brief / resume                   (--report) amend the research brief mid-run
 
 Fact-checking is evidence-backed citation: ``quote`` only accepts text that
 literally appears in the fetched page text you point it at, ``verify
@@ -56,6 +57,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import citation_brief as brief_scope
 import citation_provenance as provenance
 from _hermes_home import get_hermes_home
 from citation_ledger import (
@@ -81,6 +83,7 @@ from citation_reports import (
     publish,
     report_ledger_path,
     report_lock,
+    report_store,
     reset_report,
     rewrite_worker_draft,
 )
@@ -291,6 +294,13 @@ def _add_report_parsers(sub: Any) -> None:
     p_pub.add_argument("--style", default="markdown", choices=["markdown", "plain", "evidence"])
     p_pub.add_argument("--limitations", action="store_true", help="append the source-limitations appendix")
     p_pub.add_argument("--receipt", action="store_true", help="append the inputs-used page")
+    p_brief = sub.add_parser("brief", help="show or amend the report's research brief")
+    p_brief.add_argument("--exclude", action="append", default=[], metavar="SITE",
+                         help="remove a site (example.com) or a path (example.com/blog) from scope")
+    p_brief.add_argument("--only", action="append", metavar="SITE", help="restrict scope to these sites")
+    p_brief.add_argument("--reason", default="", help="why the brief changed (required to amend)")
+    p_brief.add_argument("--draft", action="append", default=[], help="report draft whose sections to requeue")
+    sub.add_parser("resume", help="lift a brief amendment's pause once no queued section cites a retired source")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -422,6 +432,8 @@ def _provenance_mark(s: dict[str, Any]) -> str:
         bits.append(s["class"]["name"])
     if s.get("origin") not in (None, s["id"]):
         bits.append(f"copy of [{s['origin']}]")
+    if s.get("retired"):
+        bits.append(f"retired by brief revision {s['retired']['revision']} ({s['retired']['rule']})")
     return f"  {{{'; '.join(bits)}}}" if bits else ""
 
 
@@ -576,12 +588,55 @@ def _cmd_publish(args: argparse.Namespace, path: Path) -> int:
     return 0
 
 
+def _queue_lines(queue: list[dict[str, Any]]) -> list[str]:
+    return [f"  {Path(q['draft']).name} § {q['section']}: cites " + ", ".join(f"[{i}]" for i in q["ids"]) for q in queue]
+
+
+def _cmd_brief(args: argparse.Namespace, path: Path) -> int:
+    if not args.report or args.worker:
+        print("error: brief needs --report DIR (and no --worker)", file=sys.stderr)
+        return 2
+    manifest = ensure_report(args.report)
+    if args.exclude or args.only is not None:
+        current, retired = brief_scope.amend(
+            report_store(args.report), manifest, args.exclude, args.only, args.reason, args.draft
+        )
+        print(f"brief revision {current['revision']}: new retrieval paused")
+        for _, entry in retired:
+            print(f"retired [{entry['id']}] {entry['url']} ({entry['retired']['rule']})")
+    else:
+        current = brief_scope.current_brief(manifest)
+        print(f"brief revision {current['revision']}" + (" (retrieval paused)" if current.get("paused") else ""))
+    for key in ("exclude", "only"):
+        if current.get(key):
+            print(f"{key}: " + ", ".join(current[key]))
+    if current.get("queue"):
+        print("sections to recompute (no other section changes):")
+        print("\n".join(_queue_lines(current["queue"])))
+    return 0
+
+
+def _cmd_resume(args: argparse.Namespace, path: Path) -> int:
+    if not args.report or args.worker:
+        print("error: resume needs --report DIR (and no --worker)", file=sys.stderr)
+        return 2
+    manifest = ensure_report(args.report)
+    queue = brief_scope.resume(report_store(args.report), manifest)
+    if queue:
+        print("still paused: these sections cite retired sources")
+        print("\n".join(_queue_lines(queue)))
+        return 1
+    print(f"resumed under brief revision {brief_scope.current_brief(manifest)['revision']}")
+    return 0
+
+
 _COMMANDS: dict[str, Callable[[argparse.Namespace, Path], int]] = {
     "reset": _cmd_reset, "add": _cmd_add, "ingest": _cmd_ingest, "quote": _cmd_quote,
     "list": _cmd_list, "render": _cmd_render, "verify": _cmd_verify,
     "read": _cmd_read, "input": _cmd_input, "classify": _cmd_classify, "origin": _cmd_origin,
     "claim": _cmd_claim, "resolve": _cmd_resolve, "limitations": _cmd_limitations,
     "receipt": _cmd_receipt, "merge": _cmd_merge, "publish": _cmd_publish,
+    "brief": _cmd_brief, "resume": _cmd_resume,
 }
 
 
@@ -590,8 +645,13 @@ def main(argv: list[str] | None = None) -> int:
     path = resolve_ledger_path(args.ledger, args.report, args.worker)
     if args.report:
         with report_lock(args.report):
-            ensure_report(args.report)
-            return _COMMANDS[args.cmd](args, path)
+            manifest = ensure_report(args.report)
+            brief_scope.check_retrieval(manifest, args.cmd)
+            code = _COMMANDS[args.cmd](args, path)
+            # Late results from sources the brief excludes never become citable.
+            for name, entry in brief_scope.enforce(report_store(args.report), ensure_report(args.report)):
+                print(f"quarantined [{entry['id']}] in {name}: {entry['url']} ({entry['retired']['rule']})")
+            return code
     return _COMMANDS[args.cmd](args, path)
 
 

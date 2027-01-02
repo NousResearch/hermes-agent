@@ -425,6 +425,21 @@ skills:
 
 Paths support `~` expansion and `${VAR}` environment variable substitution.
 
+### Sharing skills with OpenClaw
+
+Installing OpenClaw alongside Hermes does not add its skills to Hermes. By default, Hermes skips OpenClaw directories during local and external skill discovery, even if you previously listed one in `skills.external_dirs`. To keep sharing those skills, enable `skills.allow_openclaw_external_dirs` in the active profile:
+
+```yaml
+skills:
+  allow_openclaw_external_dirs: true
+  external_dirs:
+    - ~/.openclaw/skills
+```
+
+The switch defaults to `false`. It also applies to the profile's own skills directory, `skills.create_dir`, trusted project skill roots and links to OpenClaw skills. If the destination for new skills is an OpenClaw directory, `skill_manage` rejects creation until you enable sharing or choose another destination.
+
+Hermes checks the resolved path for a `.openclaw` component and looks for `openclaw.json`, `clawdbot.json` or `moltbot.json` in the skill root or its immediate parent. Markers in the user's home or filesystem root are ignored. Other configured directories remain available.
+
 ### How it works
 
 - **Create locally, update in place**: New agent-created skills are written to `~/.hermes/skills/` (or `skills.create_dir` when configured — see below). Existing skills are modified where they are found, including skills under `external_dirs`, when the agent uses `skill_manage` actions such as `patch` (targeted or full rewrite), `write_file`, `remove_file`, or `delete`.

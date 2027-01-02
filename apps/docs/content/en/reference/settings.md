@@ -1182,9 +1182,10 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `skills.allow_openclaw_external_dirs` | `false` |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.auto_load` | empty |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `skills.create_dir` | empty |  |  | [Skills System](../user-guide/features/skills.md) |
-| `skills.external_dirs` | empty |  |  | [Creating Skills](../developer-guide/creating-skills.md) |
+| `skills.external_dirs` | empty |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.guard_agent_created` | `false` |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.index_desc_limit` | `60` |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.inline_shell` | `false` |  |  | [Creating Skills](../developer-guide/creating-skills.md) |

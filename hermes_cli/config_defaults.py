@@ -1351,9 +1351,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             }
         },
     },
-    # Skills — external skill directories shared across tools/agents. Paths are expanded (~, ${VAR})
-    # and resolved; read-only — creation goes to ~/.hermes/skills/ unless create_dir redirects it.
+    # Shared skill paths expand ~ and ${VAR}. New skills use the profile directory unless create_dir is set.
     "skills": {
+        "allow_openclaw_external_dirs": False,
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens
         # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills land here

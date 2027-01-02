@@ -36,7 +36,7 @@ from agent.skill_utils import (
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list, still_regular,
+    skill_matches_platform, skill_matches_platform_list, skill_root_allowed, still_regular,
 )
 from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
@@ -1169,6 +1169,8 @@ def warm_skill_headers(stopping) -> None:
     if stopping() or not can_read_skills() or _skills_prompt_snapshot_path().exists():
         return
     root = get_skills_dir()
+    if not skill_root_allowed(root):
+        return
     headers: _SkillHeaders = {}
     with _SKILLS_PROMPT_CACHE_LOCK:
         if _FIRST_INDEX_BUILD.is_set():
@@ -1314,13 +1316,14 @@ def build_skills_system_prompt(
     else:
         skills_dir = get_skills_dir()
     try:
-        # Every non-local root as (tier, dir) in the shared precedence order: trusted project dirs (cwd/trust
-        # are session-stable, so byte-stable), skills.create_dir, skills.external_dirs.
-        extra_roots = [(t, d) for t, d in get_skill_search_roots(skills_dir) if t != TIER_LOCAL]
-        if not skills_dir.exists() and not extra_roots:
+        roots = get_skill_search_roots(skills_dir)
+        extra_roots = [(t, d) for t, d in roots if t != TIER_LOCAL]
+        local_enabled = (TIER_LOCAL, skills_dir) in roots
+        if not extra_roots and (not local_enabled or not skills_dir.exists()):
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides,
+            local_enabled=local_enabled)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
@@ -1514,6 +1517,7 @@ def _oneshot_prompt_variant() -> bool:
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
     available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
+    *, local_enabled: bool = True,
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
@@ -1527,8 +1531,10 @@ def _build_skills_system_prompt_inner(
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
-    trees = {d: skill_tree(d) for d in (skills_dir, *(d for _, d in extra_roots))}
-    manifest = _build_skills_manifest(skills_dir, trees[skills_dir])
+    local_roots = [(TIER_LOCAL, skills_dir)] if local_enabled else []
+    roots = sorted(extra_roots + local_roots, key=lambda root: root[0])
+    trees = {d: skill_tree(d) for _, d in roots}
+    manifest = _build_skills_manifest(skills_dir, trees[skills_dir]) if local_enabled else {}
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
     extra_manifests = [(t, d, _build_skills_manifest(d, trees[d])) for t, d in extra_roots]
     files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
@@ -1536,7 +1542,7 @@ def _build_skills_system_prompt_inner(
         (path for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
          for path in _listed_skills(d, m)), skills_dir.parent, trees.values())
     cache_key = (
-        str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
+        str(skills_dir), tuple((t, str(d)) for t, d in roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
@@ -1560,7 +1566,7 @@ def _build_skills_system_prompt_inner(
             if cache_key in _SKILLS_PROMPT_CACHE:
                 _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         return cached[0]
-    snapshot = _load_skills_snapshot(skills_dir, manifest)
+    snapshot = _load_skills_snapshot(skills_dir, manifest) if local_enabled else None
 
     def hides(skill_name: str, conditions: dict) -> bool:
         """Per-build visibility rule shared by every skill source (snapshot, scan, project, external)."""
@@ -1580,7 +1586,7 @@ def _build_skills_system_prompt_inner(
             is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Cache only rows read from the bytes the key's manifests list (see scan_matches_manifest).
-    local_consistent = snapshot is not None or scan_matches_manifest(skills_dir, manifest, read)
+    local_consistent = not local_enabled or snapshot is not None or scan_matches_manifest(skills_dir, manifest, read)
     consistent = local_consistent
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
@@ -1625,7 +1631,6 @@ def _build_skills_system_prompt_inner(
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     # skill_view's root order: its lookup keeps the first path that reaches a file.
-    roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
     used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
@@ -1634,7 +1639,7 @@ def _build_skills_system_prompt_inner(
         if name not in listed and _index_label(name):
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
-    if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
+    if local_enabled and snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
                 "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),

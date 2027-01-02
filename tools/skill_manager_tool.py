@@ -38,6 +38,7 @@ from agent.skill_utils import (
     iter_skill_index_files,
     may_declare_name,
     parse_frontmatter as _parse_frontmatter,
+    skill_root_allowed,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_revocation, skill_usage
 from tools.builtin.files.lint import LINTERS_INPROC
@@ -565,6 +566,9 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
+    root = skill_dir.parent.parent if category else skill_dir.parent
+    if not skill_root_allowed(root) or (category and not skill_root_allowed(skill_dir.parent)):
+        return _err("OpenClaw skill directory disabled for this profile. Check skills.allow_openclaw_external_dirs.")
     from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(skill_dir.parent)
     try:

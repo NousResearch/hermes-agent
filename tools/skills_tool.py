@@ -88,11 +88,13 @@ def _walk_dir_tree_signature(
             continue
         with suppress(OSError):
             if entry_name == "SKILL.md":
+                if not skill_utils.skill_link_allowed(entry):
+                    continue
                 skill_st = entry.stat()
                 skill_md_stamp = (
                     skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
                 )
-            elif entry.is_dir():
+            elif entry.is_dir() and skill_utils.skill_link_allowed(entry):
                 names.append(entry_name)
     is_skill = skill_md_stamp is not None
     names.sort()
@@ -176,6 +178,9 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
     memo = _ROOT_SIG_MEMO.get()
+    # Linked skills inside a shared root can have a different visibility in each profile.
+    if memo is not None:
+        memo = memo.setdefault(("profile", str(_skills_dir())), {})
     sig: list = []
     for d in dirs_to_scan:
         key = str(d)
@@ -634,7 +639,9 @@ def _host_skills(fn):
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
-        _skills_dir().mkdir(parents=True, exist_ok=True)
+        local = _skills_dir()
+        if skill_utils.skill_root_allowed(local):
+            local.mkdir(parents=True, exist_ok=True)
         all_skills = find_all_skills()
         try:
             from hermes_cli.plugins import discover_plugins, get_plugin_manager
@@ -812,6 +819,8 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
         key = smd
         with suppress(Exception):
             key = smd.resolve()
+        if key != smd and not skill_utils.skill_root_allowed(key.parent):
+            return
         if key not in seen_md:
             seen_md.add(key)
             candidates.append((sd, smd))

@@ -232,9 +232,13 @@ def _iter_skill_mds(base: Path, *, local_only: bool) -> Iterator[tuple[str, Path
             yield read_skill_name(skill_md, fallback=skill_md.parent.name), skill_md
 
 
+def _has_local_skills(base: Path) -> bool:
+    return base.exists() and skill_utils.skill_root_allowed(base)
+
+
 def _scan_local_skills(keep: Callable[[str, Path, set[str], dict[str, Any]], bool]) -> list[str]:
     """Sorted local skill names passing *keep(name, skill_md, bundled, usage)*; hub/protected names never reach it."""
-    if not (base := _skills_dir()).exists():
+    if not _has_local_skills(base := _skills_dir()):
         return []
     hub, bundled, usage = _read_hub_installed_names(), _read_bundled_names(), load_usage()
     return sorted({name for name, skill_md in _iter_skill_mds(base, local_only=True)
@@ -772,17 +776,21 @@ def _find_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir by frontmatter ``name`` (flat or nested)."""
     from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
-    if not base.exists():
+    if not _has_local_skills(base):
         return None
     roots = external_skill_roots()
     return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md")
                              if not is_external_skill_path(p, roots)), skill_name)
 
 
+def _nonlocal_skill_dirs() -> list[Path]:
+    return [root for tier, root in skill_utils.get_skill_search_roots(include_project=False)
+            if tier != skill_utils.TIER_LOCAL]
+
+
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir under configured external dirs by frontmatter name."""
-    from agent.skill_utils import get_all_skills_dirs
-    return next((found for base in get_all_skills_dirs()[1:] if base.exists()
+    return next((found for base in _nonlocal_skill_dirs() if base.exists()
                  if (found := _match_skill_dir((p for p in base.rglob("SKILL.md") if not is_excluded_skill_path(p)),
                                                skill_name)) is not None), None)
 
@@ -813,7 +821,7 @@ class _ProvenanceIndex:
 def _local_skill_dirs() -> dict[str, Path]:
     """Every local skill's dir by frontmatter name, first match winning — one walk, the map form of ``_find_skill_dir``."""
     base = _skills_dir()
-    if not base.exists():
+    if not _has_local_skills(base):
         return {}
     roots = external_skill_roots()
     dirs: dict[str, Path] = {}
@@ -854,9 +862,8 @@ def is_external_only(skill_name: str) -> bool:
 def _external_skill_names() -> set:
     """Frontmatter names of all skills under configured external dirs (one scan per call; the
     router's set-based provenance uses this instead of a per-skill dir lookup)."""
-    from agent.skill_utils import get_all_skills_dirs
     names: set = set()
-    for base in get_all_skills_dirs()[1:]:
+    for base in _nonlocal_skill_dirs():
         if not base.exists():
             continue
         for skill_md in base.rglob("SKILL.md"):
@@ -893,7 +900,7 @@ def usage_report() -> list[dict[str, Any]]:
     data = load_usage()
     index = _provenance_index()
     names = ({name for name, _md in _iter_skill_mds(base, local_only=False)}
-             if (base := _skills_dir()).exists() else set())
+             if _has_local_skills(base := _skills_dir()) else set())
     rows = [_report_row(n, data.get(n), provenance=provenance(n, index=index), _persisted=n in data)
             for n in names]
     # Plugin skills live in the plugin's own directory and are counted under their qualified name

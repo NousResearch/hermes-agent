@@ -726,14 +726,12 @@ def test_curation_eligible_index_matches_the_scalar_lookup(skills_home, probe):
     assert mod.is_curation_eligible(probe, index=index) == mod.is_curation_eligible(probe)
 
 
-def test_usage_report_keeps_external_skills_distinct_from_local_copies(skills_home, monkeypatch):
-    from agent import skill_utils
+def test_usage_report_keeps_external_skills_distinct_from_local_copies(skills_home):
     from tools import skill_usage as mod
 
     local = skills_home / "skills"
     external = local / "mounted"
-    monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [external])
-    monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [local, external])
+    (skills_home / "config.yaml").write_text("skills:\n  external_dirs: [skills/mounted]\n", encoding="utf-8")
     _write_skill(external, "remote-only")
     _write_skill(external, "both")
     _write_skill(local, "both")
@@ -749,7 +747,7 @@ def test_library_scans_look_up_external_roots_once_and_walk_once(skills_home, mo
     from tools import skill_usage as mod
 
     counts = {"walks": 0, "roots": 0}
-    walk, roots = skill_utils.iter_skill_index_files, skill_utils.get_project_skills_dirs
+    walk, roots = skill_utils.iter_skill_index_files, skill_utils._trusted_project_skills_dirs
 
     def counted_walk(*args, **kwargs):
         counts["walks"] += 1
@@ -760,7 +758,7 @@ def test_library_scans_look_up_external_roots_once_and_walk_once(skills_home, mo
         return roots()
 
     monkeypatch.setattr(skill_utils, "iter_skill_index_files", counted_walk)
-    monkeypatch.setattr(skill_utils, "get_project_skills_dirs", counted_roots)
+    monkeypatch.setattr(skill_utils, "_trusted_project_skills_dirs", counted_roots)
     library = skills_home / "skills"
     scans = {"unmanaged": lambda: len(mod.list_unmanaged_skill_names()),
              "managed": lambda: len(mod.list_agent_created_skill_names()),

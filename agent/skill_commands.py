@@ -1129,9 +1129,12 @@ def warm_auto_load_lookup() -> None:
     again, so an edit shows up on the next chat. Loads no skill and records no use."""
     if not can_read_skills() or not resolve_auto_load_skills():
         return
-    from agent.skill_utils import iter_skill_index_files
+    from agent.skill_utils import iter_skill_index_files, skill_root_allowed
     from tools.skills_tool import _declared_skill_name, _skills_dir
-    for skill_md in iter_skill_index_files(_skills_dir(), "SKILL.md"):
+    local = _skills_dir()
+    if not skill_root_allowed(local):
+        return
+    for skill_md in iter_skill_index_files(local, "SKILL.md"):
         _declared_skill_name(skill_md)
 
 

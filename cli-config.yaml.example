@@ -1248,14 +1248,16 @@ skills:
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
-  # External skill directories — share skills across tools/agents without
-  # copying them into ~/.hermes/skills/.  Each path is expanded (~ and ${VAR})
-  # and resolved to an absolute path.  External dirs are read-only: skill
-  # creation always writes to ~/.hermes/skills/.  Local skills take precedence
-  # when names collide.
+  # Share skills across tools without copying them into ~/.hermes/skills/.
+  # Paths expand ~ and ${VAR}. Hermes can edit shared skills in place.
   # external_dirs:
   #   - ~/.agents/skills
   #   - /home/shared/team-skills
+
+  # To share OpenClaw skills, set this to true and add the directory
+  # (e.g. ~/.openclaw/skills) to external_dirs. This setting also applies
+  # when a local or linked skills directory resolves into OpenClaw.
+  allow_openclaw_external_dirs: false
 
 # =============================================================================
 # Agent Behavior

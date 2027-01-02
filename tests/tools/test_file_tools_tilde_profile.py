@@ -38,6 +38,13 @@ class TestExpandTilde:
             result = ft._expand_tilde("~/scratch/file.txt")
         assert result == "/opt/data/profiles/coder/home/scratch/file.txt"
 
+    def test_consecutive_slashes_after_tilde_stay_under_home(self):
+        """``~//foo`` must not let os.path.join discard home (os.path.join(home, '/foo') -> '/foo')."""
+        home = "/opt/data/profiles/coder/home"
+        with patch("hermes_constants.get_subprocess_home", return_value=home):
+            assert ft._expand_tilde("~//foo") == os.path.join(home, "foo")
+            assert ft._expand_tilde("~///bar") == os.path.join(home, "bar")
+
 
     def test_empty_path_unchanged(self):
         """Empty string returns empty."""

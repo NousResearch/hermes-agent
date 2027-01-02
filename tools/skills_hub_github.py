@@ -1,7 +1,9 @@
 """Skills Hub GitHub adapter: API auth, tap providers, and the Contents/Trees source."""
 
+import hashlib
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
@@ -60,8 +62,13 @@ def _provider_filter_of(source_filter: str) -> str:
 
 
 def _tap_cache_key(repo: str, path: str, bucket: Optional[str] = None) -> str:
-    """Disk-cache key for one tap's skill listing (tests seed that cache through it too)."""
-    return f"{repo}_{path}_{bucket or ''}".replace("/", "_").replace(" ", "_")
+    """Disk-cache key for one tap's skill listing (tests seed that cache through it too).
+    The key is a safe filename slug plus a hash of the exact (repo, path, bucket), so tap text
+    cannot inject path separators or collide two distinct taps onto one entry."""
+    raw = f"{repo}_{path}_{bucket or ''}"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._")[:80] or "tap"
+    digest = hashlib.sha256(json.dumps([repo, path, bucket or ""], ensure_ascii=False).encode("utf-8")).hexdigest()
+    return f"{slug}_{digest[:16]}"
 
 
 def _is_rate_limit_response(resp: httpx.Response) -> bool:

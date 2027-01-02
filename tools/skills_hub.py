@@ -11,8 +11,10 @@ siblings; import each name from its defining module.
 Used by hermes_cli/skills_hub.py for CLI commands and the /skills slash command.
 """
 
+import hashlib
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -300,8 +302,21 @@ def _read_json_if_fresh(path: Path, ttl: float) -> Optional[Any]:
         return None
 
 
+_SAFE_CACHE_KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+def _index_cache_path(key: str) -> Path:
+    """Path under index-cache for *key*. A cache key can carry tap-controlled repo/path text;
+    only plain filename keys keep their name, anything else (separators, backslashes, Windows
+    drive/ADS characters, traversal, long keys) is hashed so it cannot escape the cache dir."""
+    key = str(key)
+    safe = key if _SAFE_CACHE_KEY_RE.fullmatch(key) and not key.startswith(".") else (
+        "key_" + hashlib.sha256(key.encode("utf-8")).hexdigest())
+    return _index_cache_dir() / f"{safe}.json"
+
+
 def _read_index_cache(key: str) -> Optional[Any]:
-    return _read_json_if_fresh(_index_cache_dir() / f"{key}.json", INDEX_CACHE_TTL)
+    return _read_json_if_fresh(_index_cache_path(key), INDEX_CACHE_TTL)
 
 
 def _write_index_cache(key: str, data: Any) -> None:
@@ -316,7 +331,7 @@ def _write_index_cache(key: str, data: Any) -> None:
         except OSError:
             pass
     try:
-        (index_cache_dir / f"{key}.json").write_text(
+        _index_cache_path(key).write_text(
             json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8"
         )
     except OSError as e:

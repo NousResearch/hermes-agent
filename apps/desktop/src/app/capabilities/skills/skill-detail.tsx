@@ -26,7 +26,7 @@ import type { SkillInfo } from '@/types/hermes'
 
 import type { HubInstall } from '../catalog/skill-catalog-data'
 
-import { isEditableProvenance } from './skill-provenance'
+import { isArchivableProvenance, isEditableProvenance } from './skill-provenance'
 import { skillsQueryKey } from './skills-data'
 
 /** A hub skill's own lifecycle. The declared name is only shown; the recorded one is what gets acted on. */
@@ -148,21 +148,21 @@ export function SkillDetail({
       <div className="grid gap-1">
         <div className="flex items-center gap-2">
           {editable && (
-            <>
-              <Button
-                aria-pressed={editing}
-                className={cn(editing && 'text-foreground')}
-                disabled={editLoading}
-                onClick={onEdit}
-                size="xs"
-                variant="text"
-              >
-                {t.skills.edit}
-              </Button>
-              <Button className="text-destructive hover:text-destructive" onClick={onArchive} size="xs" variant="text">
-                {t.skills.archive}
-              </Button>
-            </>
+            <Button
+              aria-pressed={editing}
+              className={cn(editing && 'text-foreground')}
+              disabled={editLoading}
+              onClick={onEdit}
+              size="xs"
+              variant="text"
+            >
+              {t.skills.edit}
+            </Button>
+          )}
+          {isArchivableProvenance(skill.provenance) && (
+            <Button className="text-destructive hover:text-destructive" onClick={onArchive} size="xs" variant="text">
+              {t.skills.archive}
+            </Button>
           )}
           {hub?.updateIdentifier && !skill.revoked && (
             <Button

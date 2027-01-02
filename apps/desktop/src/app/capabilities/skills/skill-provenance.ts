@@ -24,8 +24,14 @@ export function catalogSourceFor(provenance: SkillInfo['provenance']): 'built-in
 }
 
 export function isEditableProvenance(provenance: SkillInfo['provenance']): boolean {
-  // Only learned/local skills are the user's to rewrite or archive — bundled and
+  // Only learned/local skills are the user's to rewrite — bundled and
   // hub skills are managed by their sources. External mounts stay editable in
   // place (the user pointed skills.external_dirs at them).
   return provenance === 'agent' || provenance === 'external'
+}
+
+export function isArchivableProvenance(provenance: SkillInfo['provenance']): boolean {
+  // The backend (tools/skill_usage.py archive_skill) refuses external mounts as read-only,
+  // so Archive is narrower than Edit.
+  return provenance === 'agent'
 }

@@ -48,10 +48,11 @@ _CURRENCY_WORDS = (
 )
 
 # Broad emoji / pictograph cleanup: most voice providers read emojis as awkward labels.
+# Consume a joiner after a pictograph, never a joiner inside a word.
 _EMOJI_RE = re.compile(
     "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001F5FF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF"
     "\U0001F700-\U0001F77F\U0001F780-\U0001F7FF\U0001F800-\U0001F8FF\U0001F900-\U0001F9FF"
-    "\U0001FA00-\U0001FAFF☀-➿]+",
+    "\U0001FA00-\U0001FAFF☀-➿]+\u200d?",
     flags=re.UNICODE)
 _VARIATION_SELECTOR_RE = re.compile("[︎️]")
 
@@ -303,6 +304,9 @@ def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:
                  prune_identifier_tokens_for_tts,
                  smooth_whitespace_for_tts, flatten_newlines_for_payload):
         spoken = step(spoken)
+    # "!" left of a lone emoji: no voice can say it, and most answer with an error, which ends the reply.
+    if not any(ch.isalnum() for ch in spoken):
+        return ""
     if max_chars is not None and max_chars > 0 and len(spoken) > max_chars:
         spoken = spoken[:max_chars].rstrip()
     return spoken

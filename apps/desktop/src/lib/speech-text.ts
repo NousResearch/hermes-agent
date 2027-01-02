@@ -407,11 +407,14 @@ export function sanitizeTextForSpeech(text: string): string {
       .replace(EMOJI_RE, ' ')
   )
 
-  return withoutIdentifiers
+  const spoken = withoutIdentifiers
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_~>#]/g, '')
     .replace(/^\s*[-+*]\s+/gm, '')
     .replace(/:\s*$/, '.') // colon orphaned when its link/code was stripped
     .replace(/\s+/g, ' ')
     .trim()
+
+  // "!" left of a lone emoji: no voice can say it, and most answer with an error, which ends the reply.
+  return /[\p{L}\p{N}]/u.test(spoken) ? spoken : ''
 }

@@ -94,6 +94,11 @@ Second sentence.`
     expect(sanitizeTextForSpeech(text)).toBe('The files are below. Bye.')
   })
 
+  it('is silent for text without a letter or digit, which voices refuse', () => {
+    expect(['🎉!', '👍 👍.', '—', '(...)'].map(sanitizeTextForSpeech)).toEqual(['', '', '', ''])
+    expect(['好!', '3?'].map(sanitizeTextForSpeech)).toEqual(['好!', '3?'])
+  })
+
   it('keeps the sentence break after an inline MEDIA token', () => {
     expect(sanitizeTextForSpeech('See MEDIA:/tmp/report-2026-q3.xlsx. Then reply.')).toBe('See. Then reply.')
   })

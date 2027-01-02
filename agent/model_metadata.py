@@ -2232,8 +2232,8 @@ def get_model_context_length(
     if local_ctx:
         return local_ctx
     # 8. Hardcoded defaults: `key in model` only — the reverse would let "claude-sonnet-4" match "claude-sonnet-4-6" and return 1M.
-    hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
-    if hit:
+    if hit := _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()):
+        mark_context_unconfirmed()  # a name match is a guess for the route, never its own confirmed window
         return hit[1]
     # 9. Default fallback — warn (deduped) so small-context models don't silently get 256K.
     _warn_context_length_fallback(model, base_url)

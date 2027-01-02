@@ -1942,6 +1942,33 @@ def test_endpoint_pricing_already_per_million_is_not_inflated():
     assert float(dollars_per_million["crof-a"].input_cost_per_million) == pytest.approx(0.04)
 
 
+def test_a_hardcoded_catalog_match_is_never_a_confirmed_window(tmp_path, monkeypatch):
+    """Step 8's name match is a guess for the route (a ``qwen`` catch-all serving an unlisted local model): a
+    turn runs on it, but it never confirms (or keeps confirmed) a window for the endpoint (#171933)."""
+    from agent import model_metadata
+    from agent.context_default_record import (
+        confirm_context_length, last_context_unconfirmed, was_context_confirmed,
+    )
+    from agent.model_metadata_http import offline
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    for name, value in (('fetch_model_metadata', {}), ('_resolve_provider_aware_context_length', None),
+                        ('get_cached_context_length', None), ('_load_model_metadata_disk_cache', {})):
+        monkeypatch.setattr(model_metadata, name, lambda *a, _value=value, **k: _value)
+    model = 'qwen4-35b-a3b-unlisted-8b'
+    window = DEFAULT_CONTEXT_LENGTHS['qwen']
+
+    # A normal (online) turn: a source had confirmed this window for the route, and the guess clears it.
+    confirm_context_length(window, model)
+    assert get_model_context_length(model) == window
+    assert last_context_unconfirmed() and not was_context_confirmed(window, model)
+
+    confirm_context_length(window, model)  # an idle read resolves offline: it reports to its caller only
+    with offline({}):
+        assert get_model_context_length(model) == window
+    assert last_context_unconfirmed() and was_context_confirmed(window, model)
+
+
 def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     """Control: per-token quotes (the OpenRouter convention) and per-request fees are left alone."""
     from agent import model_metadata as mm

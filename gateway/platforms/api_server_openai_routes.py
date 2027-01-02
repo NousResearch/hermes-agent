@@ -31,6 +31,52 @@ except ImportError:  # pragma: no cover - mirrors api_server's optional import
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
 
+
+# ── Tool result forwarding ──────────────────────────────────────────────────────
+# When a whitelisted tool completes with ``success: true``, selected fields
+# from the tool's result JSON are forwarded in the ``hermes.tool.progress``
+# (status=completed) SSE event so consumers (bridges, frontends,
+# observability) can act on tool output without scraping assistant prose.
+#
+# To add a new tool:
+#   1. Add an entry to _TOOL_RESULT_FIELDS below mapping the tool name to
+#      a frozenset of field names to forward.
+#   2. Add a test in tests/gateway/test_api_server_tool_result_forwarding.py
+#      covering:
+#      - Field forwarding on success
+#      - Skipping on failure (success=false)
+#      - Skipping for non-whitelisted tools with colliding field names
+#
+# Only success=true JSON results are unpacked.  Non-JSON results, failures,
+# and tools not in the whitelist emit the base {tool, toolCallId, status}
+# payload unchanged.
+#
+# Note: forwarded field values are sent verbatim in every SSE event.  Do
+# not whitelist fields that can carry large payloads (base64 blobs, long
+# text).  Keep forwarded values to identifier-sized data (URLs, IDs, short
+# tags).  Fields in _URL_RESULT_FIELDS are additionally dropped unless the
+# value is an HTTP(S) URL.
+_TOOL_RESULT_FIELDS: dict[str, frozenset[str]] = {
+    "image_generate": frozenset({"image"}),
+}
+
+# Forwarded fields that the docs advertise as fetchable URLs. Image backends may
+# return a host-local cache path instead (e.g. plugins/image_gen/openai-codex returns
+# str(saved_path)), which remote SSE consumers cannot fetch, so only HTTP(S) values
+# are forwarded.
+_URL_RESULT_FIELDS: frozenset[str] = frozenset({"image"})
+
+
+def _forwardable_tool_result_value(key: str, value: Any) -> Any:
+    """Return *value* to forward for *key*, or None to omit it from the event."""
+    if value is None:
+        return None
+    if key in _URL_RESULT_FIELDS:
+        if not isinstance(value, str) or not value.lower().startswith(("http://", "https://")):
+            return None
+    return value
+
+
 async def _iter_stream_items(stream_q, agent_task, response):
     """Yield agent stream items until EOS, writing SSE keepalives while idle.
 
@@ -1091,11 +1137,43 @@ class OpenAICompatRoutesMixin:
                     "toolCallId": tool_call_id, "status": "running"}))
 
             def _on_tool_complete(tool_call_id, function_name, function_args, function_result):
+                """``hermes.tool.progress`` status=completed.
+
+                Dropped if the start was filtered (internal tool, missing
+                id, or never seen) so clients never get an orphaned
+                ``completed`` they can't correlate to a prior ``running``.
+
+                When *function_name* is in ``_TOOL_RESULT_FIELDS`` and the
+                result is a JSON object with ``"success": true``, the
+                configured fields are forwarded so SSE consumers can act on
+                tool output without scraping assistant prose. URL fields
+                (``_URL_RESULT_FIELDS``) are forwarded only for HTTP(S) URLs.
+                """
                 if not tool_call_id or tool_call_id not in _started_tool_call_ids:
                     return
                 _started_tool_call_ids.discard(tool_call_id)
-                _stream_q.put_threadsafe(("__tool_progress__", {
-                    "tool": function_name, "toolCallId": tool_call_id, "status": "completed"}))
+
+                payload: dict = {
+                    "tool": function_name,
+                    "toolCallId": tool_call_id,
+                    "status": "completed",
+                }
+
+                fields = _TOOL_RESULT_FIELDS.get(function_name)
+                if fields and isinstance(function_result, str):
+                    try:
+                        parsed = json.loads(function_result)
+                    except (json.JSONDecodeError, TypeError):
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get("success") is True:
+                        for key in fields:
+                            if key in {"tool", "toolCallId", "status"}:
+                                continue  # never overwrite base payload keys
+                            value = _forwardable_tool_result_value(key, parsed.get(key))
+                            if value is not None:
+                                payload[key] = value
+
+                _stream_q.put_threadsafe(("__tool_progress__", payload))
 
             # tool_progress_callback deliberately NOT wired: it would duplicate the structured
             # start/complete callbacks (which carry the tool_call id).

@@ -5,11 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from agent.subagents.toolsets import _resolve_child_toolsets
-from agent.swarm_mode import (
+from agent.swarm import (
     SWARM_COORDINATOR_BRIEF,
     bind_turn_swarm_state,
     finish_turn_swarm_state,
+    handle_swarm_command,
     load_state,
+    record_session_worker_progress,
     set_pending_turn_kind,
     toggle_session,
     update_session_status,
@@ -24,8 +26,14 @@ from session_rules.swarm_mode import (
     SwarmState,
     apply_status_update,
     begin_turn,
+    budget_status,
     complete_turn,
     decide_tool_call,
+    mark_work_reviewed,
+    pending_review_by_topic,
+    reconcile_snapshot,
+    record_worker_progress,
+    set_budget,
     toggle_swarm,
 )
 
@@ -198,3 +206,53 @@ def test_persisted_session_roundtrip_and_live_demotion(tmp_path) -> None:
 
         outcome = finish_turn_swarm_state(agent, user_visible_sent=False, interrupted_or_failed=False)
         assert outcome is not None and outcome.schedule_nudge is False
+
+
+def test_work_item_review_topic_grouping_budget_and_sequence_fence() -> None:
+    s0 = set_budget(toggle_swarm(SwarmState(), "swarm").state, 0.50)
+    s1 = record_worker_progress(s0, task_id="w1", topic="auth", completed=True, steps=6, cost_usd=0.20, tokens=4000)
+    s2 = record_worker_progress(s1, task_id="w2", topic="auth", completed=False, steps=3, cost_usd=0.10, tokens=2000)
+    s3 = record_worker_progress(s2, task_id="w3", topic="docs", completed=True, steps=10, cost_usd=0.25, tokens=5000)
+
+    # Done != Read: completed workers land in pending_review grouped by topic.
+    pending = pending_review_by_topic(s3)
+    assert set(pending.keys()) == {"auth", "docs"}
+    assert [it.task_id for it in pending["auth"]] == ["w1"]
+    assert [it.task_id for it in pending["docs"]] == ["w3"]
+
+    # Budget derived view reports spend, steps, tokens, and cap exceeded without altering models.
+    b = budget_status(s3)
+    assert b.spent_usd == 0.55
+    assert b.total_steps == 19
+    assert b.total_tokens == 11000
+    assert b.exceeded is True
+
+    # Sequence-fenced reconciliation ignores older snapshots.
+    assert reconcile_snapshot(s3, s1) == s3
+    assert reconcile_snapshot(s1, s3) == s3
+
+    # Marking one topic reviewed sets read_at and leaves other topics pending.
+    s4 = mark_work_reviewed(s3, topic="auth", read_at=1234.5)
+    assert set(pending_review_by_topic(s4).keys()) == {"docs"}
+    w1 = next(it for it in s4.work_items if it.task_id == "w1")
+    assert w1.review_state == "reviewed" and w1.read_at == 1234.5
+
+
+def test_swarm_command_review_and_budget_persisted(tmp_path) -> None:
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        sid = "sess_swarm_cmd"
+        seed_session(store, sid, "cli")
+
+        assert "enabled" in handle_swarm_command(store, sid, "on", persistence=store)
+        assert "$1.50" in handle_swarm_command(store, sid, "budget 1.5", persistence=store)
+        record_session_worker_progress(
+            store, sid, task_id="t1", topic="api", completed=True, steps=4, cost_usd=0.35, tokens=3000, persistence=store
+        )
+        status_out = handle_swarm_command(store, sid, "status", persistence=store)
+        assert "Pending review: api (1)" in status_out
+        assert "$1.50 cap" in status_out
+
+        review_out = handle_swarm_command(store, sid, "review api", persistence=store)
+        assert "0 remaining" in review_out
+        assert "Pending review" not in handle_swarm_command(store, sid, "status", persistence=store)
+        assert "cleared" in handle_swarm_command(store, sid, "budget off", persistence=store)

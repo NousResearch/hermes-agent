@@ -1666,7 +1666,8 @@ The curator is an auxiliary-model background task that periodically reviews agen
 
 | Subcommand | Description |
 |------------|-------------|
-| `status` | Show curator status and skill stats |
+| `status` | Show curator status and skill stats; `--audit` adds near-duplicate counts |
+| `audit` | Read-only near-duplicate skill candidates with evidence; `--json` emits the full report |
 | `usage` | Usage telemetry for every skill (built-in, hub, agent, plugin) with its provenance. `--provenance agent\|bundled\|hub\|external\|plugin` filters by origin, `--sort activity\|recent\|name` orders the table, `--json` prints the full report. |
 | `run` | Trigger a curator review now (blocks until the LLM pass finishes) |
 | `run --background` | Start the LLM pass in a background thread and return immediately |

@@ -96,6 +96,9 @@ Earlier releases used a one-off `curator.auxiliary.{provider,model}` block. That
 
 ```bash
 hermes curator status         # last run, counts, pinned list, LRU top 5
+hermes curator status --audit # also count possible duplicate pairs
+hermes curator audit          # report near-duplicate candidates (read-only)
+hermes curator audit --json   # same report as JSON
 hermes curator usage          # usage counts for every skill, with where each came from
 hermes curator usage --provenance plugin  # only skills of one origin: agent, bundled, hub, external or plugin
 hermes curator usage --sort recent --json # sort by activity (default), recent or name; --json for the full report
@@ -126,6 +129,22 @@ hermes curator ledger --skill <name> --limit 50  # filter/paginate ledger entrie
 hermes curator rollback <entry-id>  # undo a single mutation from the ledger
 hermes curator purge [--days N] [--dry-run]  # delete archived skills older than the TTL (explicit only)
 ```
+
+## Duplicate audit
+
+The LLM consolidation pass is off by default, so a registry can accumulate skills
+with overlapping purposes. `hermes curator audit` compares active skill documents
+locally without a model call, a network request, or any write to the library.
+
+Candidates include their confidence, matching signals, and ownership/curator
+management context. Matching names, distinctive headings, descriptions, and
+normalized body hashes are lexical evidence, not merge decisions. Common template
+headings are discounted; pairs are never chained into clusters. Archived skills
+are excluded, and mounted external skills remain read-only to the curator.
+
+Run `hermes curator audit --json` for structured output. Ordinary
+`hermes curator status` does not scan for duplicates; explicitly use
+`hermes curator status --audit` for counts without ownership lookups.
 
 ## Backups and rollback
 

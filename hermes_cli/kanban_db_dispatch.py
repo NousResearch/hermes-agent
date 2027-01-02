@@ -1340,18 +1340,26 @@ def _record_task_failure(
     end_run: bool = False,
     event_payload_extra: Optional[dict] = None,
     infrastructure: bool = False,
+    expected_run_id: Optional[int] = None,
+    expected_claim_lock: Optional[str] = None,
 ) -> bool:
     """Record a non-success outcome and maybe trip the circuit breaker; every
     non-success path funnels through here so ``consecutive_failures`` stays
     consistent. Returns True when the task was auto-blocked.
 
-    ``release_claim=True, end_run=True``: spawn-failure path (task still
-    running with an open run — restore source phase or ``blocked``, release
-    claim, close run). Both False: timeout/crash path (caller already restored
-    the phase and closed the run; only the counter moves, a trip flips to
-    ``blocked`` + ``gave_up``). Threshold: per-task ``max_retries`` >
+    ``release_claim=True, end_run=True``: spawn-failure / worker-timeout path
+    (task still running with an open run — restore source phase or ``blocked``,
+    release claim, close run). Both False: timeout/crash path (caller already
+    restored the phase and closed the run; only the counter moves, a trip flips
+    to ``blocked`` + ``gave_up``). Threshold: per-task ``max_retries`` >
     ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``. ``force_trip`` trips
     unconditionally (caller applied its own bounded-retry policy).
+
+    ``expected_run_id`` / ``expected_claim_lock`` guard ownership inside the
+    write transaction: when supplied, a stale caller whose run has already been
+    closed or replaced by a newer run is a clean no-op (prevents a stale worker
+    from releasing a live successor's claim or spuriously tripping the breaker,
+    #177332).
 
     ``infrastructure=True``: the host refused the spawn (no restart-safe scope,
     #114720) or its gateway never answered the worker — nothing about the card ran, so the run and event are recorded
@@ -1364,10 +1372,22 @@ def _record_task_failure(
     error = error[:500]
     with _kb.write_txn(conn):
         row = conn.execute(
-            "SELECT consecutive_failures, status, max_retries, current_run_id "
+            "SELECT consecutive_failures, status, max_retries, current_run_id, claim_lock "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if row is None:
+            return False
+        if release_claim and row["status"] != "running":
+            return False
+        if expected_run_id is not None:
+            if row["current_run_id"] is None or int(row["current_run_id"]) != int(expected_run_id):
+                return False
+            run_row = conn.execute(
+                "SELECT ended_at FROM task_runs WHERE id = ?", (int(expected_run_id),),
+            ).fetchone()
+            if run_row is None or run_row["ended_at"] is not None:
+                return False
+        if expected_claim_lock is not None and (row["claim_lock"] or "") != expected_claim_lock:
             return False
         retry_status = (
             _kb._retry_status_for_run(conn, task_id, row["current_run_id"])
@@ -1383,16 +1403,28 @@ def _record_task_failure(
         else:
             effective_limit, limit_source = int(failure_limit), "dispatcher"
 
+        ownership_clauses: list[str] = []
+        ownership_params: list[Any] = []
+        if expected_run_id is not None:
+            ownership_clauses.append("current_run_id = ?")
+            ownership_params.append(int(expected_run_id))
+        if expected_claim_lock is not None:
+            ownership_clauses.append("claim_lock = ?")
+            ownership_params.append(expected_claim_lock)
+
         if infrastructure or not (force_trip or failures >= effective_limit):
             if release_claim:
-                # Spawn path: restore the claimed source phase + clear claim.
-                conn.execute(
+                # Spawn / worker-timeout path: restore the claimed source phase + clear claim.
+                where_sql = " AND ".join(["id = ?", "status = 'running'", *ownership_clauses])
+                cur = conn.execute(
                     "UPDATE tasks SET status = ?, claim_lock = NULL, "
                     "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                     "consecutive_failures = ?, last_failure_error = ? "
-                    "WHERE id = ? AND status = 'running'",
-                    (retry_status, failures, error, task_id),
+                    f"WHERE {where_sql}",
+                    (retry_status, failures, error, task_id, *ownership_params),
                 )
+                if cur.rowcount != 1:
+                    return False
             else:
                 conn.execute(
                     "UPDATE tasks SET consecutive_failures = ?, "
@@ -1410,16 +1442,20 @@ def _record_task_failure(
                 _kb._append_event(conn, task_id, outcome, {"error": error, **detail}, run_id=run_id)
             return False
 
-        # Spawn path (release_claim) is still running and also clears claim
-        # state; the timeout/crash path already did.
-        conn.execute(
+        # Spawn / worker-timeout path (release_claim) is still running and also
+        # clears claim state; the timeout/crash path already did.
+        status_clause = "status = 'running'" if release_claim else "status IN ('running', 'ready', 'review')"
+        where_sql = " AND ".join(["id = ?", status_clause, *ownership_clauses])
+        cur = conn.execute(
             "UPDATE tasks SET status = 'blocked', "
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                if release_claim else "")
             + "consecutive_failures = ?, last_failure_error = ? "
-            "WHERE id = ? AND status IN ('running', 'ready', 'review')",
-            (failures, error, task_id),
+            f"WHERE {where_sql}",
+            (failures, error, task_id, *ownership_params),
         )
+        if release_claim and cur.rowcount != 1:
+            return False
         payload = {
             "failures": failures,
             "effective_limit": effective_limit,
@@ -1430,7 +1466,7 @@ def _record_task_failure(
         }
         run_id = None
         if end_run:
-            # Only the spawn path has an open run to close.
+            # Only the spawn / worker-timeout path has an open run to close.
             run_id = _kb._end_run(
                 conn, task_id, outcome="gave_up", status="gave_up", error=error,
                 metadata={
@@ -1950,6 +1986,7 @@ def _dispatch_lane_task(
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
+            expected_run_id=claimed.current_run_id, expected_claim_lock=claimed.claim_lock,
         ):
             result.auto_blocked.append(claimed.id)
         return False
@@ -1988,6 +2025,7 @@ def _dispatch_lane_task(
             conn, claimed.id, str(exc),
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
             infrastructure=infrastructure,
+            expected_run_id=claimed.current_run_id, expected_claim_lock=claimed.claim_lock,
         ):
             result.auto_blocked.append(claimed.id)
         return False

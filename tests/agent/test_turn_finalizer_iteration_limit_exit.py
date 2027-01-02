@@ -456,3 +456,214 @@ def test_model_text_at_the_cap_still_reads_as_kept(monkeypatch):
     assert "answer_kept" not in result
     _outcome, stored = prepare_result({"payload": {}}, result["final_response"], "completed", {"result": result})
     assert stored["result"].get("partial") is True
+
+
+# ---------------------------------------------------------------------------
+# #177332: run/claim ownership guard on _record_kanban_budget_exhausted
+# ---------------------------------------------------------------------------
+
+
+def test_budget_exhausted_stale_worker_does_not_clobber_successor_run(tmp_path, monkeypatch):
+    """A stale worker whose run was reclaimed and replaced by a newer run must not
+    close the successor's run, release its claim (ghost worker), increment its
+    failure count, or spuriously trip the circuit breaker (#177332)."""
+    import logging
+    from agent.turn_finalizer import _record_kanban_budget_exhausted
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+
+    db_path = tmp_path / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+
+    with kbc.connect_closing(db_path) as conn:
+        tid = kb.create_task(conn, title="Ownership race", assignee="builder", max_retries=2)
+        run1 = kb.claim_task(conn, tid, claimer="worker:1")
+        assert run1 is not None and run1.current_run_id is not None and run1.claim_lock
+        r1_id, r1_lock = run1.current_run_id, run1.claim_lock
+
+        assert kb.reclaim_task(conn, tid, reason="stale")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET consecutive_failures = 1 WHERE id = ?", (tid,))
+        run2 = kb.claim_task(conn, tid, claimer="worker:2")
+        assert run2 is not None and run2.current_run_id is not None and run2.claim_lock
+        r2_id, r2_lock = run2.current_run_id, run2.claim_lock
+        assert r2_id != r1_id
+        events_before = len(kb.list_events(conn, tid))
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(r1_id))
+        monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", r1_lock)
+
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == "running"
+        assert task.current_run_id == r2_id
+        assert task.claim_lock == r2_lock
+        assert task.consecutive_failures == 1
+
+        r2_row = conn.execute(
+            "SELECT status, outcome, ended_at FROM task_runs WHERE id = ?", (r2_id,),
+        ).fetchone()
+        assert r2_row["status"] == "running"
+        assert r2_row["outcome"] is None
+        assert r2_row["ended_at"] is None
+        assert len(kb.list_events(conn, tid)) == events_before
+
+
+@pytest.mark.parametrize("final_status", ["done", "review", "ready"])
+@pytest.mark.parametrize("pin_env", [True, False])
+def test_budget_exhausted_stale_worker_does_not_block_already_settled_task(
+    tmp_path, monkeypatch, final_status, pin_env,
+):
+    """Once a task has left ``running`` (completed, sent to review, or reclaimed to
+    ready), a late budget-exhausted fallback must be a complete no-op even when
+    ``consecutive_failures`` is one step below ``max_retries`` (#177332)."""
+    import logging
+    from agent.turn_finalizer import _record_kanban_budget_exhausted
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+
+    db_path = tmp_path / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+
+    with kbc.connect_closing(db_path) as conn:
+        tid = kb.create_task(conn, title="Already settled", assignee="builder", max_retries=2)
+        run1 = kb.claim_task(conn, tid, claimer="worker:1")
+        assert run1 is not None and run1.current_run_id is not None and run1.claim_lock
+
+        if final_status == "done":
+            assert kb.complete_task(conn, tid, summary="finished", expected_run_id=run1.current_run_id)
+        elif final_status == "review":
+            assert kb.request_review(conn, tid, summary="ready for review", expected_run_id=run1.current_run_id)
+        else:
+            assert kb.reclaim_task(conn, tid, reason="reclaimed")
+
+        # Put the failure counter right on the breaker edge (1/2) to catch spurious trips.
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET consecutive_failures = 1 WHERE id = ?", (tid,))
+        events_before = len(kb.list_events(conn, tid))
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        if pin_env:
+            monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run1.current_run_id))
+            monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", run1.claim_lock)
+        else:
+            monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
+            monkeypatch.delenv("HERMES_KANBAN_CLAIM_LOCK", raising=False)
+
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == final_status
+        assert task.consecutive_failures == 1
+        assert len(kb.list_events(conn, tid)) == events_before
+
+
+def test_budget_exhausted_live_owner_records_once_and_is_idempotent(tmp_path, monkeypatch):
+    """A live worker that still owns its run records ``timed_out`` once, closes its
+    run, and releases its claim; a repeat call is a pure no-op."""
+    import logging
+    from agent.turn_finalizer import _record_kanban_budget_exhausted
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+
+    db_path = tmp_path / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+
+    with kbc.connect_closing(db_path) as conn:
+        tid = kb.create_task(conn, title="Live owner", assignee="builder", max_retries=3)
+        run1 = kb.claim_task(conn, tid, claimer="worker:1")
+        assert run1 is not None and run1.current_run_id is not None and run1.claim_lock
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run1.current_run_id))
+        monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", run1.claim_lock)
+
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == "ready"
+        assert task.current_run_id is None
+        assert task.claim_lock is None
+        assert task.consecutive_failures == 1
+        run_row = conn.execute(
+            "SELECT status, outcome, ended_at FROM task_runs WHERE id = ?", (run1.current_run_id,),
+        ).fetchone()
+        assert run_row["status"] == "timed_out"
+        assert run_row["outcome"] == "timed_out"
+        assert run_row["ended_at"] is not None
+        events_after_first = len(kb.list_events(conn, tid))
+
+        # Second call for the same closed run must not double-count or append another event.
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        task2 = kb.get_task(conn, tid)
+        assert task2 is not None
+        assert task2.status == "ready"
+        assert task2.consecutive_failures == 1
+        assert len(kb.list_events(conn, tid)) == events_after_first
+
+
+def test_budget_exhausted_rejects_mismatched_claim_lock_and_invalid_run_id(tmp_path, monkeypatch):
+    """Mismatched claim_lock or malformed HERMES_KANBAN_RUN_ID fails closed without
+    mutating the live run (#177332)."""
+    import logging
+    from agent.turn_finalizer import _record_kanban_budget_exhausted
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+
+    db_path = tmp_path / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+
+    with kbc.connect_closing(db_path) as conn:
+        tid = kb.create_task(conn, title="Guard check", assignee="builder", max_retries=2)
+        run1 = kb.claim_task(conn, tid, claimer="worker:1")
+        assert run1 is not None and run1.current_run_id is not None and run1.claim_lock
+        events_before = len(kb.list_events(conn, tid))
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        # 1. Right run_id, wrong claim_lock -> must not mutate.
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run1.current_run_id))
+        monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", "wrong-lock")
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        # 2. Malformed run_id -> must fail closed before touching the DB.
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "not-an-int")
+        monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", run1.claim_lock)
+        _record_kanban_budget_exhausted(tid, 60, 60, logging.getLogger("test"))
+
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == "running"
+        assert task.current_run_id == run1.current_run_id
+        assert task.claim_lock == run1.claim_lock
+        assert task.consecutive_failures == 0
+        assert len(kb.list_events(conn, tid)) == events_before
+
+
+def test_finalize_turn_forwards_run_id_and_claim_lock_on_budget_exhausted(monkeypatch):
+    """finalize_turn forwards the pinned HERMES_KANBAN_RUN_ID and HERMES_KANBAN_CLAIM_LOCK
+    to _record_task_failure so the DB write is ownership-checked."""
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "task-own")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "42")
+    monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", "lock-42")
+    record = MagicMock(name="record_task_failure")
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
+    agent = _LimitAgent()
+
+    _finalize(agent, final_response=None, exit_reason="unknown", pending_verification_response="report")
+
+    record.assert_called_once_with(
+        conn,
+        "task-own",
+        error=ANY,
+        outcome="timed_out",
+        release_claim=True,
+        end_run=True,
+        event_payload_extra={"budget_used": 60, "budget_max": 60},
+        expected_run_id=42,
+        expected_claim_lock="lock-42",
+    )

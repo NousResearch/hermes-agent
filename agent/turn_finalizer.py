@@ -54,15 +54,31 @@ def _record_kanban_budget_exhausted(
     """Record a terminal ``timed_out`` outcome for a kanban worker out of budget.
 
     Routed via ``_record_task_failure`` (not ``kanban_block``) so it counts toward the
-    consecutive-failure circuit breaker. Idempotent via the ``_end_run`` CAS
-    (``WHERE ended_at IS NULL``), so safe from multiple exit paths.
-
-    This is a bounded fallback (#87096): the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``)
-    guarantees idempotence — if another path already closed the run this is a no-op — so it is safe to call
-    from multiple exit paths.
+    consecutive-failure circuit breaker. Scoped to the dispatcher-pinned run/claim
+    carrier (``HERMES_KANBAN_RUN_ID`` / ``HERMES_KANBAN_CLAIM_LOCK``) so a stale
+    worker whose run has already ended or been reclaimed by a successor cannot close
+    the wrong run, release a live worker's claim, or spuriously trip the circuit
+    breaker (#177332).
     """
+    raw_run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    expected_run_id: Optional[int] = None
+    if raw_run_id:
+        try:
+            expected_run_id = int(raw_run_id)
+        except ValueError:
+            logger.warning(
+                "Refusing to record budget-exhausted failure for task %s: invalid HERMES_KANBAN_RUN_ID=%r",
+                kanban_task,
+                raw_run_id,
+            )
+            return
+    expected_claim_lock = (os.environ.get("HERMES_KANBAN_CLAIM_LOCK") or "").strip() or None
+    ownership_kwargs: dict[str, Any] = {}
+    if expected_run_id is not None:
+        ownership_kwargs["expected_run_id"] = expected_run_id
+    if expected_claim_lock is not None:
+        ownership_kwargs["expected_claim_lock"] = expected_claim_lock
     try:
-        from hermes_cli import kanban_db as _kb
         from hermes_cli import kanban_db_connect as _kbc
         from hermes_cli import kanban_db_dispatch as _kbd
         _conn = _kbc.connect()
@@ -78,6 +94,7 @@ def _record_kanban_budget_exhausted(
                 release_claim=True,
                 end_run=True,
                 event_payload_extra={"budget_used": api_call_count, "budget_max": max_iterations},
+                **ownership_kwargs,
             )
         finally:
             with suppress(Exception):
@@ -205,7 +222,7 @@ def _resolve_budget_fallback(
     # inherits ``HERMES_KANBAN_TASK`` via os.environ but exhausting ITS budget must not
     # close the parent's run and release its claim (#112817).
     _kanban_task = (
-        os.environ.get("HERMES_KANBAN_TASK")
+        (os.environ.get("HERMES_KANBAN_TASK") or "").strip() or None
         if budget_exhausted and is_dispatcher_owned_worker_context() else None
     )
     # If running as a kanban worker, signal the dispatcher that the worker could not complete (rather than

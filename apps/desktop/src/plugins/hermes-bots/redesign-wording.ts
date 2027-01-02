@@ -234,7 +234,7 @@ const en: BotsWording = {
   screen: {
     holderAgent: 'Agent',
     agentControls: 'Agent is in control',
-    autoOpenMenu: 'Auto-open Screen',
+    autoOpenMenu: 'Auto-open Overview',
     imageSwitchBody: (current, target) =>
       `Your sandbox still runs ${current}, which has no desktop. Switching to ${target} recreates the container the next time the agent uses its terminal: files in /root and /workspace stay on this machine, packages installed inside the container are reinstalled on demand.`,
     installHint: 'Runs on the machine as the user Hermes runs as; sudo is asked for once, through Hermes.',
@@ -475,7 +475,7 @@ const ja: BotsWording = {
   screen: {
     holderAgent: 'エージェント',
     agentControls: 'エージェントが操作中',
-    autoOpenMenu: 'Screen を自動で開く',
+    autoOpenMenu: 'Overview を自動で開く',
     imageSwitchBody: (current, target) =>
       `サンドボックスはまだ ${current} で動作しており、デスクトップがありません。${target} に切り替えると、エージェントが次にターミナルを使うときにコンテナが再作成されます。/root と /workspace のファイルはこのマシンに残り、コンテナ内にインストールしたパッケージは必要に応じて再インストールされます。`,
     installHint:
@@ -691,7 +691,7 @@ const zh: BotsWording = {
   screen: {
     holderAgent: '智能体',
     agentControls: '智能体正在控制',
-    autoOpenMenu: '智能体使用屏幕时自动打开',
+    autoOpenMenu: '智能体使用屏幕时自动打开 Overview',
     imageSwitchBody: (current, target) =>
       `沙箱仍在运行 ${current}，其中没有桌面。切换到 ${target} 后，智能体下次使用终端时会重建容器：/root 和 /workspace 中的文件保留在本机，容器内安装的软件包会按需重新安装。`,
     installHint: '在机器上以运行 Hermes 的用户身份执行；sudo 只会通过 Hermes 询问一次。',
@@ -908,7 +908,7 @@ const zhHant: BotsWording = {
   screen: {
     holderAgent: '智慧體',
     agentControls: '智慧體正在控制',
-    autoOpenMenu: '智慧體使用螢幕時自動開啟',
+    autoOpenMenu: '智慧體使用螢幕時自動開啟 Overview',
     imageSwitchBody: (current, target) =>
       `沙箱仍在執行 ${current}，其中沒有桌面。切換到 ${target} 後，智慧體下次使用終端時會重建容器：/root 和 /workspace 中的檔案保留在本機，容器內安裝的套件會按需重新安裝。`,
     installHint: '在機器上以執行 Hermes 的使用者身分執行；sudo 只會透過 Hermes 詢問一次。',
@@ -1090,8 +1090,8 @@ const ar: BotsWording = {
   },
   screen: {
     attachTimedOut: 'لم تتصل الشاشة في الوقت المتوقع. حاول مرة أخرى أو أعد تحميل هذه النافذة.',
-    autoOpenMenu: 'فتح الشاشة عندما يستخدمها الوكيل',
-    autoOpenOnToast: name => `تُفتح شاشة ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`,
+    autoOpenMenu: 'فتح Overview عندما يستخدم الوكيل شاشته',
+    autoOpenOnToast: name => `يُفتح Overview الخاص بـ ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`,
     reconnect: 'إعادة الاتصال',
     viewerLoadFailed: 'تعذر تحميل عارض الشاشة. أعد تحميل هذه النافذة ثم حاول مرة أخرى.'
   },
@@ -1261,8 +1261,8 @@ const ru: BotsWording = {
   },
   screen: {
     attachTimedOut: 'Экран не подключился вовремя. Повторите попытку или перезагрузите это окно.',
-    autoOpenMenu: 'Открывать экран, когда агент его использует',
-    autoOpenOnToast: name => `Экран ${name} открывается, когда агент начинает использовать рабочий стол`,
+    autoOpenMenu: 'Открывать Overview, когда агент использует экран',
+    autoOpenOnToast: name => `Overview агента ${name} открывается, когда агент начинает использовать рабочий стол`,
     reconnect: 'Подключиться снова',
     viewerLoadFailed: 'Не удалось загрузить просмотр экрана. Перезагрузите это окно и повторите попытку.'
   },
@@ -1435,8 +1435,8 @@ const fr: BotsWording = {
   },
   screen: {
     attachTimedOut: 'L’écran ne s’est pas connecté à temps. Réessayez ou rechargez cette fenêtre.',
-    autoOpenMenu: 'Ouvrir l’écran lorsque l’agent l’utilise',
-    autoOpenOnToast: name => `L’écran de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`,
+    autoOpenMenu: 'Ouvrir Overview lorsque l’agent utilise son écran',
+    autoOpenOnToast: name => `Overview de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`,
     reconnect: 'Se reconnecter',
     viewerLoadFailed: 'Impossible de charger l’affichage de l’écran. Rechargez cette fenêtre, puis réessayez.'
   },
@@ -1611,8 +1611,8 @@ const de: BotsWording = {
   },
   screen: {
     attachTimedOut: 'Der Bildschirm wurde nicht rechtzeitig verbunden. Versuche es erneut oder lade dieses Fenster neu.',
-    autoOpenMenu: 'Bildschirm öffnen, wenn der Agent ihn verwendet',
-    autoOpenOnToast: name => `Der Bildschirm von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`,
+    autoOpenMenu: 'Overview öffnen, wenn der Agent seinen Bildschirm verwendet',
+    autoOpenOnToast: name => `Overview von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`,
     reconnect: 'Neu verbinden',
     viewerLoadFailed: 'Die Bildschirmanzeige konnte nicht geladen werden. Lade dieses Fenster neu und versuche es erneut.'
   },
@@ -1782,8 +1782,8 @@ const es: BotsWording = {
   },
   screen: {
     attachTimedOut: 'La pantalla no se conectó a tiempo. Inténtalo de nuevo o recarga esta ventana.',
-    autoOpenMenu: 'Abrir la pantalla cuando el agente la use',
-    autoOpenOnToast: name => `La pantalla de ${name} se abre cuando el agente empieza a usar su escritorio`,
+    autoOpenMenu: 'Abrir Overview cuando el agente use su pantalla',
+    autoOpenOnToast: name => `Overview de ${name} se abre cuando el agente empieza a usar su escritorio`,
     reconnect: 'Reconectar',
     viewerLoadFailed: 'No se pudo cargar el visor de pantalla. Recarga esta ventana e inténtalo de nuevo.'
   },

@@ -17,6 +17,9 @@ vi.mock('@hermes/plugin-sdk', async () => {
       <button {...props}>{children}</button>
     ),
     Codicon: () => null,
+    Dialog: ({ children }: { children: ReactNode }) => <>{children}</>,
+    DialogContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+    DialogTitle: () => null,
     GlyphSpinner: () => null,
     onBrowserZoomSettled: () => () => {},
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,

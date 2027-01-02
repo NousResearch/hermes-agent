@@ -1,10 +1,11 @@
 import type * as BotsI18n from '@/plugins/hermes-bots/i18n'
 import type * as ScreenPortal from '@/plugins/hermes-bots/screen-portal'
 
-/** What a test steers and reads of Bot Mode's Screen: the tone the state hook reports and the rows
- *  it was asked about. */
+/** What a test steers and reads of Bot Mode's Screen: the tone and status the state hook reports and
+ *  the rows it was asked about. */
 export interface ScreenPluginSpy {
   bots?: unknown[]
+  status?: unknown
   tone?: string
 }
 
@@ -22,7 +23,7 @@ export async function screenPortalMock(original: () => Promise<unknown>, plugin:
     useScreenPortalState: (bot: unknown) => {
       plugin.bots?.push(bot)
 
-      return { lease: null, status: null, tone: plugin.tone ?? 'unknown' }
+      return { lease: null, status: plugin.status ?? null, tone: plugin.tone ?? 'unknown' }
     }
   }
 }

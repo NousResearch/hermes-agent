@@ -15,6 +15,9 @@
 import {
   Button,
   Codicon,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   EmptyState,
   GlyphSpinner,
   host,
@@ -23,6 +26,7 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
+import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useBots } from './i18n'
@@ -203,7 +207,76 @@ function ScreenHolderBadge({
  *  answer, which can come late, never takes away the reason a connection failed. */
 const shownError = (failure: null | string, statusError: null | string) => failure ?? statusError
 
-export function BotScreenPane({ bot }: { bot: RosterRow }) {
+/** On the stage, a primary press that goes down and comes up on the empty backdrop (not the screen, not the bar)
+ *  leaves it. Judged on pointerup, whose target is what lies under the release, so a drag between the backdrop and the
+ *  remote screen, either way, is never a press here. */
+function useBackdropPress(leave: () => void) {
+  const pressed = useRef<null | number>(null)
+  const onBackdrop = (event: ReactPointerEvent<HTMLElement>) =>
+    event.button === 0 && event.target === event.currentTarget
+
+  return {
+    onPointerCancel: () => void (pressed.current = null),
+    onPointerDown: (event: ReactPointerEvent<HTMLElement>) =>
+      void (pressed.current = onBackdrop(event) ? event.pointerId : null),
+    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => {
+      if (pressed.current === event.pointerId && onBackdrop(event)) {
+        leave()
+      }
+
+      pressed.current = null
+    }
+  }
+}
+
+/** The way out, in the window's top right corner whatever the stage shows, clear of Windows/Linux caption buttons. */
+function StageExit({ label, onExit }: { label: string; onExit: () => void }) {
+  return (
+    <Button
+      className="absolute top-4 right-[max(1rem,calc(var(--window-controls-right,0px)+0.5rem))]"
+      data-slot="bot-screen-exit"
+      onClick={onExit}
+      size="sm"
+      variant="floating"
+    >
+      <Codicon name="close" />
+      {label}
+    </Button>
+  )
+}
+
+/** A screen with nothing to show yet (unavailable, not installed): the pane's state card, in the middle of the stage. */
+function StageCard({ children }: { children: ReactNode }) {
+  return (
+    <div className="m-auto max-w-[calc(100%-2rem)]" data-slot="bot-screen-state-card">
+      {children}
+    </div>
+  )
+}
+
+/** The remote screen's width over its height, from the status's "WxH"; 16:10 until the screen says. */
+export function screenAspect(geometry: null | string | undefined): number {
+  const [width, height] = (geometry ?? '').split('x').map(Number)
+
+  return width > 0 && height > 0 ? width / height : 16 / 10
+}
+
+/** The frame takes the screen's shape at the largest size that leaves room around it and for the bar below, so its
+ *  edge, the red ring and the picture line up: noVNC letterboxes the screen inside a frame of any other shape. The
+ *  web app's UI scale enlarges a viewport unit with everything else, so each is divided back to the window. */
+function stageFrameStyle(geometry: null | string | undefined) {
+  const aspect = screenAspect(geometry)
+  const vw = 'calc(88vw / var(--browser-ui-scale, 1))'
+  const vh = 'calc(100dvh / var(--browser-ui-scale, 1))'
+
+  return { aspectRatio: String(aspect), width: `min(${vw}, calc((${vh} - 9rem) * ${aspect}))` }
+}
+
+const noExit = () => {}
+
+/** The Screen, always over the window (the stage) while it is open: `onExit` closes it, and closing it hands control
+ *  back if you hold it. */
+export function BotScreenPane({ bot, onExit = noExit }: { bot: RosterRow; onExit?: () => void }) {
   const t = useBots()
   const screen = useValue($screenState)
   const state = screenStateFor(screen, bot)
@@ -232,6 +305,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const attachGeneration = useRef(0)
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
+  const backdrop = useBackdropPress(onExit)
 
   const refresh = useCallback(async () => {
     // A reply that a newer request, a start result or a pushed event overtook is dropped by
@@ -565,27 +639,69 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     [bot, viewer?.id]
   )
 
+  // One root for every state, so React keeps the dialog as the state changes: the app's own dialog, covering the
+  // window, so it stacks with the app's other overlays (a sudo prompt, tips, toasts) and owns focus and Escape. Escape
+  // typed into the remote screen you control is the remote desktop's; no hold on it opens an app menu.
+  const stage = (body: ReactNode) => (
+    <Dialog onOpenChange={open => void (open || onExit())} open>
+      <DialogContent
+        aria-describedby={undefined}
+        blurBackdrop={false}
+        bodyClassName="relative flex-1 flex flex-col gap-0 overflow-hidden p-0"
+        className="inset-0 top-0 left-0 h-full max-h-none w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 bg-(--portal-surface-canvas,var(--ui-bg-chrome)) shadow-none"
+        data-context-menu-skip=""
+        data-slot="bot-screen-pane"
+        onEscapeKeyDown={event => {
+          if (iHold && event.target instanceof Element && event.target.closest('[data-remote-screen]')) {
+            event.preventDefault()
+          }
+        }}
+        onInteractOutside={event => event.preventDefault()}
+        showCloseButton={false}
+      >
+        <DialogTitle className="sr-only">{t.screen.title}</DialogTitle>
+        <StageExit label={t.screen.exit} onExit={onExit} />
+        {/* Scrolls when a card is taller than the window (the install card's log, say). */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" {...backdrop}>
+          {body}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+
   if (state?.unavailable) {
     // A managed (Hermes Cloud) backend cannot be self-updated: its release is the platform's
     // choice, so say Screen has not reached it yet instead of an update instruction (#120852).
     const description = isManagedBackend(bot) ? t.screen.portalUnavailableManaged : t.screen.portalUnavailable
 
-    return <EmptyState description={description} title={t.screen.unavailableTitle} />
+    return stage(
+      <StageCard>
+        <EmptyState description={description} title={t.screen.unavailableTitle} />
+      </StageCard>
+    )
   }
 
   if (status && !status.supported) {
-    return <EmptyState description={t.screen.unsupportedBody} title={t.screen.unsupportedTitle} />
+    return stage(
+      <StageCard>
+        <EmptyState description={t.screen.unsupportedBody} title={t.screen.unsupportedTitle} />
+      </StageCard>
+    )
   }
 
   if (status && !status.installed) {
-    return <ScreenNotInstalled bot={bot} onInstalled={next => setScreenStatus(bot, next)} status={status} />
+    return stage(
+      <StageCard>
+        <ScreenNotInstalled bot={bot} onInstalled={next => setScreenStatus(bot, next)} status={status} />
+      </StageCard>
+    )
   }
 
   if (status && !status.running && status.image_switch) {
     const sw = status.image_switch
 
-    return (
-      <div className="grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
+    return stage(
+      <div className="m-auto grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
         <div className="flex max-w-md flex-col items-center gap-2" data-slot="bot-screen-state-card">
           <div className="text-sm font-medium" data-slot="bot-screen-state-title">
             {t.screen.imageSwitchTitle}
@@ -613,8 +729,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   }
 
   if (status && !status.running) {
-    return (
-      <div className="grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
+    return stage(
+      <div className="m-auto grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
         <div className="flex flex-col items-center gap-2" data-slot="bot-screen-state-card">
           <div className="text-sm font-medium" data-slot="bot-screen-state-title">
             {t.screen.stoppedTitle}
@@ -638,18 +754,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
 
   const humanOther = lease?.holder === 'human' && !iHold
 
-  return (
-    <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
-      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
-        <Codicon name="device-desktop" />
-        <span className="font-medium" data-slot="bot-screen-title">
-          {t.screen.title}
-        </span>
-        {status?.display ? (
-          <span className="text-muted-foreground" data-slot="bot-screen-meta">
-            {status.display} · {status.geometry}
-          </span>
-        ) : null}
+  return stage(
+    <>
+      {/* The bar under the screen (order-last): who has it and why, Take over or Hand back, and Reconnect. */}
+      <div
+        className="order-last mx-auto mt-4 mb-auto flex max-w-[calc(100%-2rem)] shrink-0 flex-wrap items-center justify-center gap-2 rounded-(--portal-radius-floating,0.75rem) border border-(--portal-stroke-floating,var(--ui-stroke-secondary)) bg-(--portal-surface-elevated,var(--ui-bg-elevated)) p-1 text-xs text-(--portal-text-primary,var(--ui-text-primary)) shadow-(--portal-shadow-floating,var(--shadow-lg))"
+        data-slot="bot-screen-header"
+      >
         {status?.placement?.startsWith('terminal:') ? (
           // Where the desktop lives matters for what a takeover can reach: inside the terminal's sandbox,
           // not on the gateway host.
@@ -661,7 +772,6 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             {t.screen.placementSandbox(status.placement.slice('terminal:'.length))}
           </span>
         ) : null}
-        <span className="grow" />
         {lease?.holder === 'human' && lease.reason ? (
           // Why control was taken stays readable while the human acts.
           <span
@@ -707,14 +817,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </Button>
         </Tip>
       </div>
-      {/* The inset ring sits on the always-black remote screen, not on a themed surface, so it keeps a
-          fixed bright red rather than the light/dark ds- status roles. */}
+      {/* A frame of the screen's own shape, ringed red while you hold it. The picture fills it exactly, so an inset ring
+          would sit under it: its edge is an outline, which takes no room from it. */}
       <div
-        className={
-          iHold ? 'relative min-h-0 grow bg-black ring-2 ring-inset ring-red-500/70' : 'relative min-h-0 grow bg-black'
-        }
+        className={`relative mx-auto mt-auto shrink-0 overflow-hidden rounded-(--portal-radius-floating,0.75rem) bg-black shadow-(--portal-shadow-floating,var(--shadow-lg)) outline ${iHold ? 'outline-2 outline-ds-danger' : 'outline-1 outline-(--portal-stroke-floating,var(--ui-stroke-secondary))'}`}
         data-holding={iHold || undefined}
         data-slot="bot-screen-stage"
+        style={stageFrameStyle(status?.geometry)}
       >
         {/* data-terminal: the same keyboard-ownership marker the terminal pane uses, so the app's
             type-to-focus / bare-key shortcuts never steal keystrokes meant for the remote screen.
@@ -748,6 +857,6 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         />
         <ScreenNeedsHttps label={t.screen.needsHttps} />
       </div>
-    </div>
+    </>
   )
 }

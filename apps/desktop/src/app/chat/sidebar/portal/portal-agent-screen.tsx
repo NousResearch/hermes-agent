@@ -2,14 +2,17 @@ import { Codicon, host } from '@hermes/plugin-sdk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { togglePaneReveal } from '@/components/pane-shell'
+import { Button } from '@/components/ui/button'
+import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { RowButton } from '@/components/ui/row-button'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { withTimeout } from '@/lib/with-timeout'
 import { $lastRoster, botSelectionKey } from '@/plugins/hermes-bots/data'
 import { botsText, useBots } from '@/plugins/hermes-bots/i18n'
 import { displayRequest, type DisplayThumbnail } from '@/plugins/hermes-bots/screen-connection'
 import { ScreenHero } from '@/plugins/hermes-bots/screen-hero'
-import { openBotScreen } from '@/plugins/hermes-bots/screen-open'
+import { openBotScreen, startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import {
   type PortalTone,
   screenBotOwnFirst,
@@ -30,6 +33,8 @@ interface AgentScreen {
   says?: string
   /** For a running screen, the short word for who holds it. */
   holder?: string
+  /** Installed, off, and nothing for the person to settle first (a blocker, a pending image switch). */
+  canStart: boolean
   /** Opens the Screen; resolves to whether it did (a failure is reported, not thrown). */
   open: () => Promise<boolean>
 }
@@ -75,10 +80,11 @@ export function useScreenBot(connectionId: null | string, profile: string): Rost
 export function useAgentScreen(connectionId: null | string, profile: string): AgentScreen {
   const b = useBots()
   const bot = useScreenBot(connectionId, profile)
-  const { tone } = useScreenPortalState(bot)
+  const { status, tone } = useScreenPortalState(bot)
   const { phrase, holder } = screenTonePhrase(b, tone)
+  const canStart = tone === 'off' && !status?.blocker && !status?.image_switch
 
-  return { bot, tone, says: phrase, holder, open: () => openAgentScreen(connectionId, profile) }
+  return { bot, tone, says: phrase, holder, canStart, open: () => openAgentScreen(connectionId, profile) }
 }
 
 /** The row's mark, in a chat row's own states: the agent at work on its screen, or someone holding it. */
@@ -168,8 +174,8 @@ function LiveScreenRow({ mark, screen }: { mark: 'needs-input' | 'working'; scre
 
 /** The agent's screen itself: the plugin's live thumbnail (a frame every few seconds while it is on
  *  screen, none once it is gone), for a screen that is running. Mount it only then: it draws its own
- *  placeholders otherwise. Its click opens the Screen in the right-hand tool panel (HADESK-194), so
- *  the chat stays visible beside it; `onOpened` hears that click, and only when a Screen could open. */
+ *  placeholders otherwise. Its click opens the Screen over the window; `onOpened` hears that click,
+ *  and only when a Screen could open. */
 export function AgentScreenThumbnail({ bot, onOpened }: { bot: RosterRow; onOpened: () => void }) {
   return (
     // The thumbnail is the control; this only hears its click on the way up.
@@ -250,10 +256,51 @@ function useLastScreengrab(bot: RosterRow, running: boolean): null | string {
   return grab.key === key ? grab.url : (lastScreengrabs.get(key) ?? null)
 }
 
+/** Starting a desktop session can take a while on a cold machine; past this it is not coming. */
+const START_SCREEN_TIMEOUT_MS = 60_000
+
+/** Start an agent's screen from a page: one request at a time (a press after the wait ran out waits on the one still
+ *  out), its failure said, under `label`, only while the page is still shown. */
+export function useStartScreen(bot: RosterRow, profile: string, label: string) {
+  const b = useBots()
+  const page = useRef({ shown: true })
+  const request = useRef<Promise<void> | null>(null)
+  const [starting, setStarting] = useState(false)
+
+  useEffect(() => {
+    const state = page.current
+
+    state.shown = true
+
+    return () => {
+      state.shown = false
+    }
+  }, [])
+
+  const start = async () => {
+    setStarting(true)
+    request.current ??= startBotScreen(bot).finally(() => {
+      request.current = null
+    })
+
+    try {
+      await withTimeout(request.current, START_SCREEN_TIMEOUT_MS, b.bot.openReasonTimeout(profile))
+    } catch (error) {
+      if (page.current.shown) {
+        notifyError(error, label)
+      }
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  return { start, starting }
+}
+
 /** The still last-screengrab preview for the right-hand Overview pane (HADESK-442): as long as this
  *  agent has a screen (running or not), the pane shows the last picture it saw and says where the
- *  screen stands. Clicking the preview, or its heading, opens or focuses `<Bot> · Screen` in the
- *  right-hand tool panel beside Overview, where the desktop itself is interactive. */
+ *  screen stands. Clicking the preview, or its heading, opens or focuses `<Bot> · Screen` over the
+ *  window, where the desktop itself is interactive. */
 export function OverviewAgentScreen({ connectionId, profile }: { connectionId: null | string; profile: string }) {
   const botMode = useBotModeLoaded()
 
@@ -261,7 +308,8 @@ export function OverviewAgentScreen({ connectionId, profile }: { connectionId: n
     return null
   }
 
-  return <OverviewAgentScreenPreview connectionId={connectionId} profile={profile} />
+  // Keyed by agent: a Start still going for one agent never shows on the next one's picture.
+  return <OverviewAgentScreenPreview connectionId={connectionId} key={`${connectionId}:${profile}`} profile={profile} />
 }
 
 function OverviewAgentScreenPreview({ connectionId, profile }: { connectionId: null | string; profile: string }) {
@@ -269,6 +317,9 @@ function OverviewAgentScreenPreview({ connectionId, profile }: { connectionId: n
   const screen = useAgentScreen(connectionId, profile)
   const running = screen.tone === 'live' || screen.tone === 'human' || screen.tone === 'other'
   const frame = useLastScreengrab(screen.bot, running)
+  // A screen that is installed and off starts right here, the same way its Screen's card starts it; one with
+  // something to settle first opens its Screen's card from the picture instead.
+  const { start, starting } = useStartScreen(screen.bot, profile, b.screen.start)
 
   // Until the status settles, and for a host with no screen or a backend too old to have one,
   // there is nothing honest to preview and no Screen tab to open: no section.
@@ -305,20 +356,31 @@ function OverviewAgentScreenPreview({ connectionId, profile }: { connectionId: n
         </button>
       </h3>
       <div className="portal-overview-screen">
-        <button
-          aria-label={`${b.screen.portalTitle}: ${caption}`}
-          className="portal-overview-screen-preview"
-          onClick={() => void screen.open()}
-          type="button"
-        >
-          {frame ? (
-            <img alt="" data-seen={running ? 'live' : 'last'} draggable={false} src={frame} />
-          ) : (
-            <span className="portal-overview-screen-placeholder">
-              <Codicon name={screen.tone === 'missing' ? 'cloud-download' : 'device-desktop'} />
+        <div className="portal-overview-screen-frame">
+          <button
+            aria-label={`${b.screen.portalTitle}: ${caption}`}
+            className="portal-overview-screen-preview"
+            onClick={() => void screen.open()}
+            type="button"
+          >
+            {frame ? (
+              <img alt="" data-seen={running ? 'live' : 'last'} draggable={false} src={frame} />
+            ) : (
+              <span className="portal-overview-screen-placeholder">
+                <Codicon name={screen.tone === 'missing' ? 'cloud-download' : 'device-desktop'} />
+              </span>
+            )}
+          </button>
+          {screen.canStart ? (
+            // The wrapper takes a press on the disabled button while it starts, so it never reaches the picture.
+            <span className="portal-overview-screen-start">
+              <Button disabled={starting} onClick={() => void start()} size="sm">
+                {starting ? <GlyphSpinner /> : <Codicon name="play" />}
+                {b.screen.start}
+              </Button>
             </span>
-          )}
-        </button>
+          ) : null}
+        </div>
         <p className="portal-overview-screen-caption">
           <span aria-hidden className="portal-overview-screen-dot" data-status={dot} />
           <span>{caption}</span>

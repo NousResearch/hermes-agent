@@ -373,6 +373,8 @@ export type BotsMessages = {
     streamLost: string
     reconnect: string
     takeOver: string
+    /** The stage's short word for leaving it. */
+    exit: string
     handBack: string
     handBackForce: string
     handBackForceHint: string

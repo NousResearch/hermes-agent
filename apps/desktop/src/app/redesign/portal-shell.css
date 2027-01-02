@@ -2142,24 +2142,10 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
    its own utility styling untouched. */
 :root[data-shell='portal'] [data-slot='bot-screen-header'] {
   gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border-bottom-color: var(--portal-stroke-divider);
   background-color: var(--portal-surface-elevated);
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
-}
-
-:root[data-shell='portal'] [data-slot='bot-screen-title'] {
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-medium);
-}
-
-:root[data-shell='portal'] [data-slot='bot-screen-meta'] {
-  color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-signal);
-  font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-badge'] {
@@ -2185,10 +2171,6 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 :root[data-shell='portal'] [data-slot='bot-screen-badge'][data-tone='reason'] {
   background-color: var(--portal-surface-brand-selected);
   color: var(--portal-text-brand);
-}
-
-:root[data-shell='portal'] [data-slot='bot-screen-stage'][data-holding] {
-  box-shadow: inset 0 0 0 2px var(--portal-stroke-danger);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-banner'][data-tone='error'] {

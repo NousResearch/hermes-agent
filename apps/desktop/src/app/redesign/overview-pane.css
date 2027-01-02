@@ -388,6 +388,17 @@
   cursor: pointer;
 }
 
+/* Holds the still and, for a screen that is off, its Start over the middle of it. */
+.portal-overview-screen-frame {
+  position: relative;
+}
+
+.portal-overview-screen-start {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+}
+
 .portal-overview-screen-preview:hover {
   border-color: var(--portal-stroke-strong);
 }

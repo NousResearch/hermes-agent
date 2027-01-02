@@ -139,30 +139,31 @@ Every agent's computer is one click away in three places of Hermes Desktop:
   control; click the picture to expand into live access. While the screen is off
   or not installed the same box says so and offers Start / Install.
 - **Agents → right-click an agent → Open Screen**. The same menu has **Auto-open
-  Screen**: with it checked, the Screen tab comes forward on the
-  agent's first `computer_use` or browser call of a run, so you watch it work
-  instead of finding out afterwards. Off by default, per agent. It raises the
-  tab without taking your keyboard focus, never fires for replayed history,
-  at most once every 30 seconds, and if you close the tab mid-run it stays
-  closed until the agent's next run.
+  Overview**: with it checked, the Overview pane, which shows the agent's screen,
+  opens on the agent's first `computer_use` or browser call of a run while that
+  agent's chat is the one in front, so you watch it work instead of finding out
+  afterwards. Off by default, per agent. It never fires for replayed history,
+  fires at most once every 30 seconds, and if you close the Screen mid-run it
+  stays closed until the agent's next run.
 - **Sessions sidebar**, grouped by machine / agent: the same **Screen** box
   sits under each agent's header, so an agent's screen is reachable from
   its conversations too.
 
 1. Open the Screen with any of the entries above.
    The screen is **off by default** and nothing starts it for you: click
-   **Start screen** in the pane, run `hermes computer-use screen start` on the
+   **Start screen** in the Screen or on its picture in the Overview, run `hermes computer-use screen start` on the
    host, or set `bot_desktop.auto_start: true` if you want a headless host to
    start the screen by itself on the agent's first `computer_use` call or first
    headed browser use (`browser.headed: true`) — off so that installing
    TigerVNC never yields a screen nobody asked for. A headed browser opens on
    the screen once it is running.
-2. The pane streams the agent's desktop. The chip in the header says who is in
-   control: **Agent is in control** by default.
+2. The Screen opens over the window and streams the agent's desktop. The bar
+   under it says who is in control: **Agent is in control** by default.
+   **Exit**, Escape or a click on the space around the screen closes it.
 3. Click **Take over**. The border turns red, your keyboard and mouse now drive
    the agent's screen. Sign in, solve the CAPTCHA, approve the payment.
 4. Click **Hand back**. The agent regains control and re-captures the screen
-   before continuing. Closing the pane also hands control back. A *dropped*
+   before continuing. Closing the Screen also hands control back. A *dropped*
    connection is different: if your laptop lid closes or Wi-Fi drops while you
    hold control, you keep it — the agent stays locked out of a screen you may be
    mid-login on — until you reconnect and hand back. If you come back after a

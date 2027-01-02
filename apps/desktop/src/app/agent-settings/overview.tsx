@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { AgentScreenThumbnail, useAgentScreen, useStartScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -20,16 +20,13 @@ import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import { platformInUse, platformStatusTone } from '@/lib/platform-status'
-import { withTimeout } from '@/lib/with-timeout'
 import { useBots } from '@/plugins/hermes-bots/i18n'
-import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { reconnectSecondaryGateways } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode } from '@/store/interface-mode'
-import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessionProfilesUsage } from '@/store/session'
@@ -450,9 +447,6 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   )
 }
 
-/** Starting a desktop session can take a while on a cold machine; past this it is not coming. */
-const START_SCREEN_TIMEOUT_MS = 60_000
-
 /** The agent's Screen (Bot Mode: its own desktop) on the Overview as its own titled section:
  *  a live thumbnail while it runs, a Start row while it is installed and off, nothing otherwise. */
 export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: AgentRouteOwner }) {
@@ -460,8 +454,7 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
   const { bot, tone, says, open } = useAgentScreen(owner.connectionId, owner.profile)
   // Opening waits on a route lookup: by then the page may be gone, or a second click be waiting too.
   const page = useRef({ closed: false, shown: true })
-  const [starting, setStarting] = useState(false)
-  const startRequest = useRef<Promise<void> | null>(null)
+  const { start, starting } = useStartScreen(bot, owner.profile, b.screen.heroStart)
 
   useEffect(() => {
     const state = page.current
@@ -475,25 +468,6 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
 
   if (tone === 'unsupported' || tone === 'unavailable') {
     return null
-  }
-
-  const start = async () => {
-    setStarting(true)
-
-    // One request at a time: a press after the wait ran out waits on the one still out.
-    startRequest.current ??= startBotScreen(bot).finally(() => {
-      startRequest.current = null
-    })
-
-    try {
-      await withTimeout(startRequest.current, START_SCREEN_TIMEOUT_MS, b.bot.openReasonTimeout(owner.profile))
-    } catch (error) {
-      if (page.current.shown) {
-        notifyError(error, b.screen.heroStart)
-      }
-    } finally {
-      setStarting(false)
-    }
   }
 
   const opened = (did: boolean) => {

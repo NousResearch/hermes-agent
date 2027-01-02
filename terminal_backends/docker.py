@@ -843,7 +843,7 @@ class DockerEnvironment(BaseEnvironment):
         else:  # it never stopped, so no teardown stripped what it left
             strip_sandbox_privileges(self._docker_exe, self._container_id)
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
-        register_egress_sandbox(self._docker_exe, self._container_id, task_id, egress_label)
+        register_egress_sandbox(self._docker_exe, self._container_id or "", task_id, egress_label)
 
         # Init-time env forwarding args seed the snapshot.
         self._init_env_args = self._build_init_env_args()
@@ -1274,6 +1274,8 @@ class DockerEnvironment(BaseEnvironment):
                 logger.error("Recovery: failed to create new container: %s", e)
                 return False
 
+        register_egress_sandbox(self._docker_exe, self._container_id or "", self._task_id,
+                                self._labels.get(_EGRESS_LABEL_KEY, "off"))
         try:
             self._snapshot_ready = False
             self.init_session()
@@ -1281,8 +1283,6 @@ class DockerEnvironment(BaseEnvironment):
             logger.error("Recovery: init_session failed in new container: %s", e)
             return False
 
-        register_egress_sandbox(self._docker_exe, self._container_id or "", self._task_id,
-                                self._labels.get(_EGRESS_LABEL_KEY, "off"))
         logger.info("Recovery successful — new container %s", (self._container_id or "")[:12])
         self._mark_recreated()
         return True

@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+
+import pytest
 
 from hermes_cli import proxy_cli
 from hermes_constants import get_hermes_home
+from terminal_backends import docker as docker_env
+from terminal_backends import docker_egress
+from tools import terminal_tool
 
 _SECRET_PATH_TOKEN = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
 
@@ -79,3 +85,57 @@ def test_egress_off_exposes_no_request_log(capsys, monkeypatch):
 
     assert out[0][:3] == ["Egress", "is", "disabled"]
     assert "httpbin.org" not in str(out)
+
+
+def test_profile_shared_sandbox_rows_show_in_every_session(capsys, monkeypatch):
+    """Persistent Docker (the default) shares one container per profile, keyed ``default`` or
+    ``profile:<name>``: its rows belong to each session of the profile. A session-keyed
+    container's, or an image-override rollout's, rows stay with that task."""
+    _write_egress_state(enabled=True)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    ip = {}
+    monkeypatch.setattr(docker_egress, "run_capture", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, stdout=ip["next"] + " ", stderr=""))
+    terminal_tool.register_task_env_overrides("rollout_1", {"docker_image": "bench:1"})
+    try:
+        for persistent, task, addr in (("true", "profile:work", "172.17.0.9"), ("false", "sess_C", "172.17.0.10"),
+                                       ("false", "default", "172.17.0.11"), ("true", "rollout_1", "172.17.0.12")):
+            monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+            ip["next"] = addr
+            docker_egress.register_egress_sandbox("docker", "abcdef123456", task, "on")
+    finally:
+        terminal_tool.clear_task_env_overrides("rollout_1")
+    with (get_hermes_home() / "proxy" / "iron-proxy.log").open("a", encoding="utf-8") as f:
+        for n, addr in enumerate(("172.17.0.9", "172.17.0.10", "172.17.0.11", "172.17.0.12")):
+            f.write(_line(f"2999-01-01T00:00:1{n}.000000000-08:00", f"{addr}:7001", "GET", "httpbin.org",
+                          f"/from/{addr}", 200) + "\n")
+
+    def paths(session):
+        return [row[3] for row in _egress_log(capsys, monkeypatch, "--session", session)[1:]]
+
+    assert paths("20261117_any") == ["/from/172.17.0.11", "/from/172.17.0.9"]
+    assert paths("sess_C") == ["/from/172.17.0.11", "/from/172.17.0.10", "/from/172.17.0.9"]
+    assert paths("rollout_1") == ["/from/172.17.0.12", "/from/172.17.0.11", "/from/172.17.0.9"]
+
+
+@pytest.mark.platforms("posix")
+def test_recovery_registers_the_new_container_before_its_startup_requests(monkeypatch):
+    """A login script may call out while recovery initialises the shell; a request older than the
+    registration would belong to nobody. The registry is private even when restored group-readable."""
+    _write_egress_state(enabled=True)
+    registry = get_hermes_home() / "proxy" / "sandboxes.jsonl"
+    registry.chmod(0o644)
+    env = docker_env.DockerEnvironment.__new__(docker_env.DockerEnvironment)
+    env._container_id, env._image, env._docker_exe, env._task_id = "old", "", "docker", "default"
+    env._labels = {"hermes-egress": "on"}
+    monkeypatch.setattr(docker_env.DockerEnvironment, "_find_reusable_container",
+                        lambda self, *a: ("newcid", "running"))
+    monkeypatch.setattr(docker_egress, "run_capture", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, stdout="172.17.0.20 ", stderr=""))
+    at_init = []
+    monkeypatch.setattr(docker_env.DockerEnvironment, "init_session",
+                        lambda self: at_init.append(registry.read_text(encoding="utf-8").splitlines()[-1]))
+
+    assert env._recreate_container() is True
+    assert json.loads(at_init[0])["ip"] == "172.17.0.20"
+    assert registry.stat().st_mode & 0o777 == 0o600

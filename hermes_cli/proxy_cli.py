@@ -7,7 +7,7 @@ import os
 import shutil
 import sys
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 from rich.console import Console
 from rich.panel import Panel
@@ -27,7 +27,7 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
     sub = parent_parser.add_subparsers(dest="egress_command")
     # (name, help, handler, [(flag, add_argument kwargs), ...]) — declaration order is the
     # ``--help`` order, so keep it stable.
-    commands = [
+    commands: list[tuple[str, str, Callable[[argparse.Namespace], int], list[tuple[str, dict[str, Any]]]]] = [
         ("install", "Install the PM-pinned iron-proxy binary", cmd_install, [
             ("--force", dict(action="store_true", help="Verify and repair the managed copy")),
         ]),

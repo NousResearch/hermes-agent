@@ -10,7 +10,7 @@ through forced secret redaction, because a token can live in a path segment.
 
 Attribution. Proxy tokens are minted per provider and shared by every sandbox, so the token cannot
 name a session. The finest real key in the record is ``remote_addr``: the sandbox container's bridge
-IP. The Docker backend records ``{ip, task_id, container}`` in ``sandboxes.jsonl`` when it starts an
+IP. The Docker backend records ``{ip, task_id, container, shared}`` in ``sandboxes.jsonl`` when it starts an
 egress-routed container; a request belongs to the newest registration of its IP made before it.
 With ``container_persistent: false`` the task id is the session id, so the log is per session; with
 a persistent (profile-shared) container every session of the profile shares one IP and the rows
@@ -56,6 +56,12 @@ class _Record:
     remote_ip: str
 
 
+@dataclass(frozen=True)
+class _Owner:
+    task_id: str
+    shared: bool
+
+
 def _safe_path(raw: object) -> str:
     path = str(raw or "").split("?", 1)[0].split("#", 1)[0]
     return redact_sensitive_text(path, force=True) if path else ""
@@ -96,11 +102,15 @@ def _registry_path() -> Path:
     return ip._proxy_state_dir_ro() / _REGISTRY_NAME
 
 
-def record_sandbox(addr: str, task_id: str, container_id: str) -> None:
-    """Remember which task an egress-routed sandbox IP belongs to from now on (0o600, append-only)."""
-    line = json.dumps({"ts": time.time(), "ip": addr, "task_id": task_id, "container": container_id[:12]})
+def record_sandbox(addr: str, task_id: str, container_id: str, *, shared: bool = False) -> None:
+    """Remember which task an egress-routed sandbox IP belongs to from now on (0o600, append-only).
+    ``shared``: one container serves every session of the profile (persistent Docker)."""
+    line = json.dumps({"ts": time.time(), "ip": addr, "task_id": task_id, "container": container_id[:12],
+                       "shared": shared})
     fd = ip._open_private_append(ip._proxy_state_dir() / _REGISTRY_NAME, strict_chmod=False)
     try:
+        if not ip._fd_owned_by_us(fd):
+            raise PermissionError(f"{_REGISTRY_NAME} is owned by another user")
         os.write(fd, (line + "\n").encode("utf-8"))
     finally:
         os.close(fd)
@@ -118,30 +128,32 @@ def _read_lines(path: Path, tail_bytes: int) -> list[str]:
     return lines[1:] if len(data) == tail_bytes and lines else lines
 
 
-def _registrations() -> dict[str, tuple[list[float], list[str]]]:
-    """ip -> (ascending registration times, task ids) for an O(log n) lookup per record."""
-    out: dict[str, tuple[list[float], list[str]]] = {}
+def _registrations() -> dict[str, tuple[list[float], list[_Owner]]]:
+    """ip -> (ascending registration times, owners) for an O(log n) lookup per record."""
+    out: dict[str, tuple[list[float], list[_Owner]]] = {}
     for line in _read_lines(_registry_path(), _LOG_TAIL_BYTES):
         try:
             row = json.loads(line)
             addr, ts, task = str(row["ip"]), float(row["ts"]), str(row["task_id"])
         except (ValueError, KeyError, TypeError):
             continue
-        times, tasks = out.setdefault(addr, ([], []))
+        times, owners = out.setdefault(addr, ([], []))
         times.append(ts)
-        tasks.append(task)
+        owners.append(_Owner(task, row.get("shared") is True))
     return out
 
 
-def _owner(regs: dict[str, tuple[list[float], list[str]]], record: _Record) -> Optional[str]:
-    times, tasks = regs.get(record.remote_ip, ([], []))
+def _owner(regs: dict[str, tuple[list[float], list[_Owner]]], record: _Record) -> Optional[_Owner]:
+    times, owners = regs.get(record.remote_ip, ([], []))
     i = bisect_right(times, record.request.ts)
-    return tasks[i - 1] if i else None
+    return owners[i - 1] if i else None
 
 
-def _task_matches(task_id: Optional[str], session_id: str) -> bool:
-    # Routed profiles qualify the container key as ``<scope>:<session_id>``.
-    return task_id is not None and (task_id == session_id or task_id.endswith(":" + session_id))
+def _task_matches(owner: Optional[_Owner], session_id: str) -> bool:
+    # A shared (profile-wide) sandbox's rows belong to every session; routed profiles qualify a
+    # per-session container key as ``<scope>:<session_id>``.
+    return owner is not None and (
+        owner.shared or owner.task_id == session_id or owner.task_id.endswith(":" + session_id))
 
 
 def read_requests(*, session_id: Optional[str] = None, limit: int = _DEFAULT_LIMIT) -> list[EgressRequest]:

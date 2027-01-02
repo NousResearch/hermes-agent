@@ -12,6 +12,9 @@ import json
 import logging
 import subprocess
 
+from agent.proxy_sources.request_log import record_sandbox
+from terminal_backends.remote_common import run_capture
+
 logger = logging.getLogger("terminal_backends.docker")
 
 _EGRESS_LABEL_KEY = "hermes-egress"
@@ -305,8 +308,13 @@ def register_egress_sandbox(docker_exe: str, container_id: str, task_id: str, eg
     the container was built without egress. Best-effort: a failed inspect only loses attribution."""
     if egress_label == "off" or not container_id:
         return
-    from agent.proxy_sources.request_log import record_sandbox
-    from terminal_backends.remote_common import run_capture
+    # health: allow PLC0415 -- terminal_tool loads backend modules
+    from tools.terminal_tool import _docker_session_isolation_enabled, _has_isolation_overrides
+
+    # Persistent Docker (the default) keys one container per profile, not per session; an
+    # image-override rollout keeps its own per-task sandbox either way.
+    shared = not _has_isolation_overrides(task_id) and (
+        task_id == "default" or not _docker_session_isolation_enabled())
 
     try:
         out = run_capture([docker_exe, "inspect", "--format",
@@ -316,6 +324,6 @@ def register_egress_sandbox(docker_exe: str, container_id: str, task_id: str, eg
         return
     for ip in out.stdout.split() if out.returncode == 0 else []:
         try:
-            record_sandbox(ip, task_id, container_id)
+            record_sandbox(ip, task_id, container_id, shared=shared)
         except OSError as exc:
             logger.debug("egress request log: could not record sandbox %s: %s", container_id[:12], exc)

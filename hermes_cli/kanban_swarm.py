@@ -22,6 +22,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli.swarm_board import evidence as ev
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
 
@@ -119,8 +120,13 @@ def create_swarm(
     workspace_path: Optional[str] = None,
     priority: int = 0,
     idempotency_key: Optional[str] = None,
+    evidence_policy: Optional[ev.EvidencePolicy] = None,
 ) -> SwarmCreated:
-    """Atomically create a durable, immediately dispatchable Kanban swarm."""
+    """Atomically create a durable, immediately dispatchable Kanban swarm.
+
+    ``evidence_policy`` (optional) is the owner-approved verification depth:
+    its selected checks are compiled into the verifier card and enforced when
+    that card completes (:mod:`hermes_cli.swarm_board.evidence`)."""
     activation_summary = "Swarm topology planned; root remains the shared blackboard."
     activated = False
     with kb.write_txn(conn):
@@ -129,7 +135,7 @@ def create_swarm(
             synthesizer_assignee=synthesizer_assignee, root_title=root_title,
             verifier_title=verifier_title, synthesizer_title=synthesizer_title, tenant=tenant,
             created_by=created_by, workspace_kind=workspace_kind, workspace_path=workspace_path,
-            priority=priority, idempotency_key=idempotency_key,
+            priority=priority, idempotency_key=idempotency_key, evidence_policy=evidence_policy,
         )
         root = kb.get_task(conn, created.root_id)
         if root is not None and root.status == "blocked":
@@ -167,6 +173,7 @@ def _create_swarm_uncommitted(
     verifier_assignee: str, synthesizer_assignee: str, root_title: Optional[str],
     verifier_title: str, synthesizer_title: str, tenant: Optional[str], created_by: str,
     workspace_kind: Optional[str], workspace_path: Optional[str], priority: int, idempotency_key: Optional[str],
+    evidence_policy: Optional[ev.EvidencePolicy] = None,
 ) -> SwarmCreated:
     """Create the swarm graph inside the caller's transaction: planning root
     (``blocked`` until the caller activates it), parallel workers, a verifier
@@ -226,11 +233,12 @@ def _create_swarm_uncommitted(
     verifier = kb.create_task(
         conn,
         title=verifier_title,
-        body=(
+        body=ev.with_section(
             "Review every worker handoff and blackboard update. Gate the swarm: "
             "complete only with metadata {\"gate\": \"pass\"} when evidence is "
             "sufficient; otherwise block with exact missing work."
-            + context_suffix
+            + context_suffix,
+            evidence_policy, worker_ids,
         ),
         assignee=verifier_assignee,
         parents=worker_ids,
@@ -253,6 +261,8 @@ def _create_swarm_uncommitted(
         **common,
     )
 
+    if evidence_policy is not None:
+        ev.record_policy(conn, verifier, evidence_policy, approved_by=created_by, root_id=root)
     created = SwarmCreated(root, worker_ids, verifier, synthesizer)
     post_blackboard_update(conn, root, author=created_by, key="topology", value=created.as_dict() | {"goal": goal})
     return created
@@ -289,6 +299,22 @@ def latest_blackboard(conn: sqlite3.Connection, root_id: str) -> dict[str, Any]:
     if authors:
         merged["_authors"] = authors
     return merged
+
+
+def set_evidence_policy(
+    conn: sqlite3.Connection, root_id: str, policy: Optional[ev.EvidencePolicy], *, approved_by: str,
+) -> ev.PolicyChange:
+    """Approve (or clear, with None) the evidence policy of the swarm rooted at ``root_id``."""
+    return ev.change_policy(conn, root_id, swarm_review_card(conn, root_id), policy, approved_by=approved_by)
+
+
+def swarm_review_card(conn: sqlite3.Connection, root_id: str) -> str:
+    """The verifier card of the swarm rooted at ``root_id``."""
+    topology = latest_blackboard(conn, root_id).get("topology")
+    review_id = topology.get("verifier_id") if isinstance(topology, dict) else None
+    if not review_id:
+        raise ValueError(f"{root_id} is not a swarm root (no topology on its blackboard)")
+    return str(review_id)
 
 
 def parse_worker_arg(raw: str) -> SwarmWorkerSpec:

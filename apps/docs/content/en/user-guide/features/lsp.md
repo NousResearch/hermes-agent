@@ -317,7 +317,46 @@ hermes lsp install <id>    # eagerly install one server
 hermes lsp install-all     # try every server with a known recipe
 hermes lsp restart         # tear down running clients
 hermes lsp which <id>      # print resolved binary path
+hermes lsp inspect <file>  # disk diagnostics; --editor-mcp NAME adds editor inspections
 ```
+
+## Editor inspections
+
+Hermes' language servers read the saved file. Your editor also inspects the
+unsaved buffer, and may run inspections no language server has. When the
+editor runs an MCP server that offers its inspections, you can see both side
+by side:
+
+```
+hermes lsp inspect src/app.yaml --editor-mcp ide
+```
+
+`ide` is a server name from `mcp_servers` in `config.yaml`. Naming it on the
+command line is your consent for that one request. Hermes calls only the
+editor's read-only inspection tool, `getDiagnostics` (IDE MCP servers) or
+`get_file_problems` (the JetBrains MCP server), and no other tool.
+
+```
+<diagnostics file="src/app.yaml" source="lsp:yaml-language-server" text="saved file on disk">
+ERROR [3:1-3:13] Map keys must be unique [0] (YAML) — also reported by the editor
+</diagnostics>
+<editor-inspections file="src/app.yaml" source="editor:ide/getDiagnostics" text="editor buffer" version="12">
+WARN [4:15-4:19] TODO comment in unsaved change (IDE inspection: TodoComment)
+</editor-inspections>
+```
+
+- Each block names where its results came from. The editor block also shows
+  the document version the editor reported, or `not reported`.
+- When the editor and the language server report the same finding (same start
+  position and message), it is listed once, under the disk results, marked
+  `also reported by the editor`.
+- If the editor cannot answer (it has no inspection tool, isn't running, or
+  isn't configured), the command prints `editor inspections unavailable` and
+  the reason. If no language server runs for the file, it prints
+  `disk diagnostics unavailable`. Neither case is shown as a clean file.
+
+ACP has no diagnostics method of its own. JetBrains `get_file_problems`
+reports a position rather than a range, so its findings show a single point.
 
 `hermes lsp status` is the best starting point — it shows which
 languages will get semantic diagnostics today and which need a

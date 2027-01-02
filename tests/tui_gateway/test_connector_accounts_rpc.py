@@ -158,3 +158,18 @@ def test_rename_to_a_name_another_account_holds_is_alias_taken(monkeypatch):
     monkeypatch.setattr("tools.connectors.portal.client.PortalConnectorClient.rename_account", taken)
     reply = _rpc("connectors.accounts.rename", connection_id="ca_1", alias="home")
     assert reply["error"]["data"]["reason"] == "ALIAS_TAKEN"
+
+
+def test_removing_a_watched_account_turns_its_watching_off(monkeypatch):
+    from awareness import consent
+    from hermes_cli.config import save_config
+
+    class Portal:
+        def delete_account(self, connection_id):
+            return {"connectionId": connection_id, "connector": "gmail", "status": "removed"}
+
+    monkeypatch.setattr("tools.connectors.portal.client.PortalConnectorClient", Portal)
+    save_config({"tools": {"connectors": {"watch": ["gmail/work@ca_1", "slack@ca_2"]}}})
+    reply = _rpc("connectors.accounts.remove", connection_id="ca_1")
+    assert reply["result"]["connection_id"] == "ca_1"
+    assert [account.key for account in consent.watched()] == ["slack@ca_2"]

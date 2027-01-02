@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
+from cron.builtin import validate_builtin
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
 from cron.output_retention import prune_job_output
@@ -430,7 +431,7 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
 # update could leak ``../escape``/absolute/nested values into output writes/deletes; ``owner_plugin``
 # binds ownership of a plugin-created job and must stay fixed once recorded.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin", "builtin"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -1817,6 +1818,7 @@ def create_job(
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
     owner_plugin: Optional[str] = None,
+    builtin: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1916,6 +1918,7 @@ def create_job(
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
         ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
+        ("builtin", validate_builtin(builtin)),
     ):
         if value is not None:
             job[key] = value

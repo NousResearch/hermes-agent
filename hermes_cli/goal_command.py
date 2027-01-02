@@ -194,7 +194,7 @@ _BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "stat
 _RESUME_VERBS = frozenset({"resume", "continue", "unpause"})
 _TURN_COUNT = re.compile(r"[+-]?\d+")
 # First words that make a command goal control (the gateway busy path dispatches these).
-_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
+_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", "edit", *_SUBGOAL_HANDLERS}
 
 
 def _bare_control(mgr, verb, rest, render):
@@ -224,6 +224,34 @@ def _gate(mgr, arg, authorize_gate):
         return GoalCommandResult(f"/goal gate {operation}: {exc}", error=True)
 
 
+def _typed_goal(arg, expand):
+    """``(headline, contract or None)`` of typed goal text, collapsed pastes in the contract unfolded;
+    the headline is empty when only contract lines were typed."""
+    headline, contract = goals.parse_contract(arg)
+    if contract.is_empty():
+        return headline or arg, None
+    if expand:
+        contract = replace(contract, **{field: expand(text) for field, text in contract.to_dict().items()})
+    return headline, contract
+
+
+def _edit(mgr, arg, expand=None):
+    # A control verb (dispatched mid-run), so it never sets a new goal: that would race the turn.
+    if not arg:
+        return GoalCommandResult("Usage: /goal edit <new goal text>", error=True)
+    if not mgr.has_goal():
+        return GoalCommandResult("No goal to edit. Set one with /goal <text> "
+                                 "(/goal -- edit … for a goal that starts with 'edit').", error=True)
+    previous = mgr.state.goal
+    typed, contract = _typed_goal(arg, expand)
+    state = mgr.edit((expand(typed) if expand else typed) if typed else previous, contract=contract)
+    output = (f"✎ Goal updated ({state.status}, {state.turns_used}/{state.max_turns} turns kept): "
+              f"{typed if typed and expand else state.goal}" + (f"\n  was: {previous}" if typed else ""))
+    if contract:
+        output += f"\nCompletion contract:\n{state.contract.render_block()}"
+    return GoalCommandResult(output)
+
+
 def _set(mgr, arg, *, drafting, last_user_message, render, progress, expand=None):
     if drafting:
         if not arg:
@@ -235,14 +263,11 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress, expand=None
         except Exception as exc:
             logger.debug("goal draft failed: %s", exc)
             contract = None
-        headline = arg
+        typed = arg
     else:
-        headline, contract = goals.parse_contract(arg)
-        contract = contract if not contract.is_empty() else None
+        typed, contract = _typed_goal(arg, expand)
+        typed = typed or arg
     previous = mgr.state.goal if mgr.has_goal() else ""
-    typed = headline or arg
-    if expand and contract:
-        contract = replace(contract, **{field: expand(text) for field, text in contract.to_dict().items()})
     state = mgr.set(expand(typed) if expand else typed, contract=contract)
     output = render("gateway.goal.set", "⊙ Goal set ({budget}-turn budget): {goal}",
                     budget=state.max_turns, goal=typed if expand else state.goal)
@@ -321,6 +346,9 @@ def dispatch_goal_command(
             if not mgr.has_goal():
                 return _subgoals(mgr, "", render)
             return subgoal_handler(mgr, rest, render)
+        if verb == "edit":
+            prefix = "/goal edit"
+            return _edit(mgr, rest, expand)
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
                     render=render, progress=progress, expand=None if verb == "draft" else expand)

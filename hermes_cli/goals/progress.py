@@ -11,8 +11,12 @@ if TYPE_CHECKING:
 
 
 def objective_changed_only(previous: dict, current: dict) -> bool:
-    """Only a rewording (including edit then revert) can inherit the old turn's progress."""
-    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"])
+    """Only a rewording (including edit then revert, and the contract ``/goal edit`` replaces with it) can
+    inherit the old turn's progress."""
+    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"],
+                  contract=current["contract"])
+    if current["contract"] != previous["contract"]:
+        edited["evidence"] = {}
     return current["status"] == "active" and edited != previous and edited == current
 
 

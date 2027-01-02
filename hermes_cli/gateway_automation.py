@@ -105,6 +105,13 @@ class GatewayGoalManager(_Remote):
             kwargs["contract"] = contract.to_dict()
         return self._rpc("set", goal, **kwargs)
 
+    def edit(self, goal, *, contract=None):
+        kwargs = {"contract": contract.to_dict()} if contract is not None else {}
+        state = self._rpc("edit", goal, **kwargs)
+        if state is None:  # a gateway older than this CLI refuses the call; nothing was saved
+            raise RuntimeError("the gateway did not apply the edit (restart it if Hermes was just updated)")
+        return state
+
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
 

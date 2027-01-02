@@ -1,0 +1,9 @@
+account,symbol,quantity
+Brokerage,VTI,120
+Brokerage,BND,300
+Brokerage,VXUS,150
+IRA,VTI,40
+IRA,BNDX,100
+IRA,ZZQX,75
+Brokerage,CASH,5250.00
+IRA,GLDM,60

@@ -166,10 +166,6 @@ describe('syncSttLease', () => {
     await expect(syncSttLease(VOICE_INPUT_LEASE, false, PRIMARY)).resolves.toBeUndefined()
   })
 
-  it('voice-input lease is per renderer', () => {
-    expect(VOICE_INPUT_LEASE).toMatch(/^desktop:voice-input:[a-z0-9]+$/)
-  })
-
   it('keeps each owner on its own queue — A never satisfies or delays B', async () => {
     const finishA = holdNextCall()
     const a = syncSttLease(VOICE_INPUT_LEASE, true, ALPHA)

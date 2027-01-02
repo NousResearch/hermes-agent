@@ -6,18 +6,23 @@ import { Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
+import { fileSelectionOwnsChord } from '@/app/chat/composer/selection-chord'
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $previewTarget } from '@/store/preview'
 import { useTheme } from '@/themes/context'
 
 import { $terminalInjection, $terminalTakeover } from '../store'
 
+import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
+import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
+import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
 import {
@@ -28,12 +33,14 @@ import {
   terminalTheme
 } from './selection'
 import { createSnapshotPersister } from './snapshot-persister'
+import { useTerminalApiStage } from './terminal-api-stage'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
+import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
-import { redrawAllTerminals, registerWebglRefresh } from './terminals'
+import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
 // ⌘/Ctrl+L is a global shortcut, so a text selection in the file preview pane
@@ -86,6 +93,8 @@ export function useTerminalSession({
     bootMark.hook = performance.now()
   }
 
+  const apiStage = useTerminalApiStage(id)
+
   // Key off renderedMode (the painted surface type), not resolvedMode (the
   // clicked switch) — a skin can keep a light surface in "dark" mode, and we
   // must match the surface or the ANSI palette inverts against it. themeName
@@ -102,6 +111,7 @@ export function useTerminalSession({
   const termRef = useRef<Terminal | null>(null)
   const webglRef = useRef<WebglAddon | null>(null)
   const sessionIdRef = useRef<string | null>(null)
+  const terminalApiRef = useRef<Window['hermesDesktop']['terminal'] | undefined>(undefined)
   // Snapshot the revive buffer once: live snapshots feed updateTerminalReviveBuffer
   // and would otherwise re-arm replay on every store-driven re-render.
   const initialReviveBufferRef = useRef(reviveBuffer)
@@ -122,6 +132,9 @@ export function useTerminalSession({
   // Re-fit on activation: a tab hidden via display:none has a 0×0 host, so its
   // last fit is stale by the time it's shown again.
   const fitRef = useRef<(() => void) | null>(null)
+  // Start-or-fit for a box change. Inactive tabs never observe their box; the
+  // one active tab (and activation itself) drives this.
+  const resizeRef = useRef<(() => void) | null>(null)
   // The deferred WebGL attach lives inside the mount effect. A reveal that
   // hides the pane before that frame runs has to resume it from here.
   const scheduleWebglRef = useRef<(() => void) | null>(null)
@@ -134,6 +147,30 @@ export function useTerminalSession({
     if (active && webglPendingRef.current) {
       scheduleWebglRef.current?.()
     }
+  }, [active])
+
+  // Only the visible tab observes its own box. A ResizeObserver per mounted tab
+  // meant a four-tab strip ran four FitAddons and sent four SIGWINCHes to four
+  // PTYs for every sash or window drag — the background shells had no reason to
+  // refit and their grids are refitted when they are fronted. The helper absorbs
+  // the observer's initial delivery (activation fits the current box) and
+  // coalesces later bursts to one fit per frame.
+  useEffect(() => {
+    const host = hostRef.current
+
+    if (!active || !host) {
+      return
+    }
+
+    return observeActiveTerminalResize(host, {
+      // Activation *is* the first resize, and the helper already runs it on
+      // the activation frame. Calling back directly (instead of a scheduler)
+      // is what keeps that fit on frame 1 and inside the helper's cancellation
+      // when the tab is switched away before the frame runs.
+      fitOnActivate: false,
+      onActivate: () => resizeRef.current?.(),
+      onFit: () => resizeRef.current?.()
+    })
   }, [active])
 
   const { latestFontFamilyRef, mountedRef } = useTerminalFontController({ fitRef, termRef, webglRef })
@@ -194,7 +231,8 @@ export function useTerminalSession({
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isComposerChord(event)) {
+      // A file on screen sends its own selection, as lines.
+      if (!isComposerChord(event) || event.defaultPrevented || fileSelectionOwnsChord()) {
         return
       }
 
@@ -217,7 +255,24 @@ export function useTerminalSession({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
-    const terminalApi = window.hermesDesktop?.terminal
+
+    // A remote tab binds nothing until the connection list says what its machine is.
+    if (apiStage === 'pending') {
+      setStatus('starting')
+
+      return
+    }
+
+    // The tab's machine picks the API: a URL or Cloud gateway's host terminal, else Electron's PTYs.
+    const tab = $terminals.get().find(entry => entry.id === id)
+    const gateway = terminalGatewayOf(tab) ?? defaultTerminalGateway()
+
+    const terminalApi =
+      apiStage === 'unresolved' && gateway
+        ? unavailableTerminalApi('unresolved', gateway.connectionId)
+        : terminalApiFor(gateway, $connectionsRegistry.get())
+
+    terminalApiRef.current = terminalApi
 
     if (!host || !terminalApi) {
       setStatus('closed')
@@ -260,7 +315,7 @@ export function useTerminalSession({
       // OSC 8 hyperlinks (gh, cargo, npm, ls --hyperlink) activate through this
       // handler; without it xterm shows a raw confirm() and then a window.open
       // Electron denies.
-      linkHandler: terminalLinkHandler,
+      linkHandler: terminalLinkHandler(gateway ?? null),
       // Full-screen TUIs (hermes --tui, vim) grab the mouse, so a plain drag
       // can't select — ⌥-drag (macOS) / Shift-drag (else) forces a native
       // selection over mouse-mode apps, which ⌘/Ctrl+L then sends to chat.
@@ -283,7 +338,7 @@ export function useTerminalSession({
     term.loadAddon(fit)
     term.loadAddon(serialize)
     term.loadAddon(new Unicode11Addon())
-    term.loadAddon(terminalWebLinksAddon())
+    term.loadAddon(terminalWebLinksAddon(gateway ?? null))
     term.unicode.activeVersion = '11'
 
     const stripBootGap = createBootGapFilter()
@@ -345,13 +400,19 @@ export function useTerminalSession({
       isPersistent: session.isPersistent,
       probeCwd: cwdTracker.probe,
       reviveBuffer: initialReviveBuffer,
-      serialize
+      serialize,
+      unusedRows: history.unusedRows
     })
 
     cleanup.push(snapshots.cancel)
 
     const markActivity = () => {
       hasSessionActivityRef.current = true
+
+      // A key pressed before the shell is there reaches nothing.
+      if (sessionIdRef.current) {
+        history.settle()
+      }
     }
 
     cleanup.push(
@@ -562,42 +623,34 @@ export function useTerminalSession({
       scheduleWebgl()
     }
 
-    // Coalesce ResizeObserver bursts through rAF — running fit.fit()
-    // synchronously while sibling panes are mid-transition (e.g. file browser
-    // collapsing to 0px) crashes the WebGL renderer mid texture-atlas rebuild.
-    let pendingFrame = 0
-
-    const scheduleResize = () => {
-      if (pendingFrame) {
+    // Start-or-fit the active tab's box. observeActiveTerminalResize owns the
+    // frame and its cancellation, so this does the work NOW: queueing another
+    // frame here fitted one frame late and let a stale fit fire after the tab
+    // was switched away. Running fit.fit() inside the helper's frame still
+    // keeps siblings mid-transition (e.g. the file browser collapsing to 0px)
+    // from crashing the WebGL renderer during an atlas rebuild, and only the
+    // ACTIVE tab observes its box at all (see observeActiveTerminalResize).
+    const resizeNow = () => {
+      if (disposed) {
         return
       }
 
-      pendingFrame = window.requestAnimationFrame(() => {
-        pendingFrame = 0
+      if (!shellStarted) {
+        startShell()
+      } else {
+        fitAndResize()
+      }
 
-        if (disposed) {
-          return
-        }
-
-        if (!shellStarted) {
-          startShell()
-        } else {
-          fitAndResize()
-        }
-
-        if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
-          scheduleWebgl()
-        }
-      })
+      if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
+        scheduleWebgl()
+      }
     }
 
-    const resizeObserver = new ResizeObserver(scheduleResize)
-    resizeObserver.observe(host)
-    cleanup.push(() => {
-      resizeObserver.disconnect()
+    resizeRef.current = resizeNow
 
-      if (pendingFrame) {
-        window.cancelAnimationFrame(pendingFrame)
+    cleanup.push(() => {
+      if (resizeRef.current === resizeNow) {
+        resizeRef.current = null
       }
     })
 
@@ -655,7 +708,10 @@ export function useTerminalSession({
 
       mountedRef.current = true
       mounted = true
-      term.focus()
+
+      if (!terminalFocusHeld()) {
+        term.focus()
+      }
 
       // Join the shared-atlas refresh fan-out before WebGL exists. The getter
       // reads webglRef, so a sibling clear in the gap is a no-op and the DOM
@@ -739,7 +795,8 @@ export function useTerminalSession({
     // `id` is stable for the instance's life (keyed by tab id), so listing it
     // doesn't re-create the shell — it just satisfies the deps check for the
     // store writes keyed by it.
-  }, [addSelectionToChat, cwd, id, latestFontFamilyRef, mountedRef])
+    // `apiStage` re-runs it once: when the connection list arrives, or the machine is removed.
+  }, [addSelectionToChat, apiStage, cwd, id, latestFontFamilyRef, mountedRef])
 
   useEffect(() => {
     const term = termRef.current
@@ -762,7 +819,9 @@ export function useTerminalSession({
     })
 
     return () => cancelAnimationFrame(raf)
-  }, [activeTheme, themeName])
+    // `apiStage`: a tab that waited for the connection list creates its terminal later, from the
+    // first render's theme; this repaints it with the current one.
+  }, [activeTheme, apiStage, themeName])
 
   // Expose this terminal's buffer to the agent's `read_terminal` tool, keyed by
   // id. The tab selection (setActiveTerminalId) decides which one it reads, so
@@ -777,13 +836,13 @@ export function useTerminalSession({
     return term ? registerTerminalReader(id, makeTerminalReader(term)) : undefined
   }, [id, status])
 
-  // On (re)activation: a WebGL terminal doesn't paint while visibility:hidden, so
-  // it reveals a stale/garbled frame. Refit, rebuild the glyph atlas, and force a
-  // full redraw against the live buffer, then focus. The atlas is shared across
-  // every terminal with the same render config, so rebuild ALL of them (see
-  // redrawAllTerminals) — refreshing only this one leaves its siblings drawing
-  // from wiped atlas pages. Also covers the first open: status flips to 'open'
-  // once the shell attaches.
+  // On (re)activation, a WebGL terminal doesn't paint while hidden, so it comes
+  // back showing a stale frame: rebuild the glyph tables and repaint, then take
+  // focus. The fit belongs to observeActiveTerminalResize (its activation frame
+  // runs the start-or-fit), so this effect must not fit a second time. The glyph
+  // tables are shared across every terminal with the same render config, so
+  // rebuild ALL of them (see redrawAllTerminals) — refreshing only this one
+  // leaves its siblings drawing from wiped atlas pages.
   useEffect(() => {
     if (!active || status !== 'open') {
       return
@@ -792,14 +851,15 @@ export function useTerminalSession({
     const frame = requestAnimationFrame(() => {
       const term = termRef.current
 
-      fitRef.current?.()
-
       if (webglPendingRef.current) {
         scheduleWebglRef.current?.()
       }
 
       redrawAllTerminals()
-      term?.focus()
+
+      if (!terminalFocusHeld()) {
+        term?.focus()
+      }
     })
 
     return () => cancelAnimationFrame(frame)
@@ -816,19 +876,21 @@ export function useTerminalSession({
       return
     }
 
-    return $terminalInjection.subscribe(command => {
+    return $terminalInjection.subscribe(injection => {
       const sessionId = sessionIdRef.current
 
-      if (!command || !sessionId) {
+      // Only the tab it was queued for runs it: the tab in front may be another one (on another
+      // machine, or running another program) until the selection renders.
+      if (!injection || !sessionId || injection.terminalId !== id) {
         return
       }
 
       hasSessionActivityRef.current = true
-      void window.hermesDesktop?.terminal?.write(sessionId, `${command}\r`)
+      void terminalApiRef.current?.write(sessionId, `${injection.command}\r`)
       $terminalInjection.set(null)
       termRef.current?.focus()
     })
-  }, [active, status])
+  }, [active, id, status])
 
   return {
     addSelectionToChat,

@@ -3,7 +3,7 @@
 A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its own line, when
 ``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, or when the
 ``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
-``hermes_cli/goals.py``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
+``hermes_cli/goals/``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
 """
 
 from __future__ import annotations
@@ -11,11 +11,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import mimetypes
+import os
 import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from hermes_cli.goals.rotation import claimed_write, live_session
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
 
@@ -42,6 +45,12 @@ _LOOP_COMPLETE_RE = re.compile(
 _INTERVAL_TOKEN_RE = re.compile(
     r"^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$", re.IGNORECASE
 )
+
+
+# References a client puts on their own lines ahead of the typed text (``@file:<path>``): they would
+# otherwise hide the interval and the control words. Only a line that is nothing but one reference counts:
+# ``@file:TODO.md finish the next item`` is a prompt.
+_LEADING_REFS_RE = re.compile(r"""(?:@(?:file|folder|git|url):(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s`"']\S*)[ \t]*\n)+\n*""", re.IGNORECASE)
 
 
 WAKEUP_PROMPT_TEMPLATE = (
@@ -138,6 +147,53 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     return {**result, "interval_seconds": interval, "prompt": raw, "times": times, "until": until}
 
 
+def _split_refs(args: str) -> tuple[list[str], str]:
+    """``(leading references, the typed arguments)``."""
+    args = (args or "").strip()
+    refs = _LEADING_REFS_RE.match(args)
+    return (refs.group().split("\n"), args[refs.end():].strip()) if refs else ([], args)
+
+
+def loop_takes_files(args: str) -> bool:
+    """Whether ``/loop <args>`` starts a loop whose runs an agent reads: not a control word or bad input, and
+    not a loop over a command that sends the agent nothing (``/loop 10m /recap``; a skill does)."""
+    _refs, arg = _split_refs(args)
+    if arg.lower() in _CONTROL_COMMANDS:
+        return False
+    parsed = parse_loop_args(arg)
+    if parsed["error"]:
+        return False
+    if not parsed["prompt"].startswith("/"):
+        return True
+    from agent.skill_commands import resolve_skill_command_key
+
+    words = parsed["prompt"][1:].split(None, 1)
+    return bool(words) and resolve_skill_command_key(words[0], interactive=True) is not None
+
+
+def _file_notes(files: list[dict[str, str]]) -> str:
+    """The notes that point a run's agent at the loop's files. Notes, not inline media: up to 100 runs in one
+    conversation would each add the same image to it."""
+    # Never ``gateway.run``: importing it moves the classic CLI's working directory (its config bridge).
+    from gateway.run_inbound import GatewayInboundMixin
+    from gateway.run_inbound_media import _build_document_context_note
+    from gateway.session_busy_controls import steer_media_text
+
+    media, notes = [], []
+    for path, mime in ((f["path"], f["mime"]) for f in files):
+        name, visible = GatewayInboundMixin._inbound_attachment_display_name(path)
+        if not os.path.isfile(path):
+            notes.append(f"[The file {name} the user attached to this loop is no longer available.]")
+        elif mime.startswith(("image/", "audio/", "video/")):
+            media.append((path, mime))
+        else:
+            kind = mime or mimetypes.guess_type(path)[0] or "application/octet-stream"
+            notes.append(_build_document_context_note(name, visible, kind, content_inlined=False))
+    if media:
+        notes.insert(0, steer_media_text("", [p for p, _m in media], [m for _p, m in media]))
+    return "\n\n".join(notes)
+
+
 def format_interval(seconds: float) -> str:
     """Render seconds as a compact human interval (``90`` → ``1m30s``)."""
     h, rem = divmod(int(max(0, round(seconds))), 3600)
@@ -217,7 +273,7 @@ def _get_session_db() -> Optional[Any]:
     write (the /goal bug class, #88965).
     """
     try:
-        from hermes_cli.goals import _get_session_db as _goals_db
+        from hermes_cli.goals.manager import _get_session_db as _goals_db
     except Exception as exc:  # pragma: no cover
         logger.debug("LoopManager: store bootstrap failed (%s)", exc)
         return None
@@ -263,7 +319,7 @@ def save_loop(session_id: str, state: LoopState) -> None:
         return
     db = _get_session_db()
     if db is None:
-        from hermes_cli.goals import _warn_dropped_write
+        from hermes_cli.goals.manager import _warn_dropped_write
 
         _warn_dropped_write("LoopManager", "loop", session_id)
         return
@@ -375,7 +431,9 @@ class LoopManager:
         return self._state
 
     def refresh(self) -> None:
-        """Re-read state from the DB (cross-process safety for the gateway)."""
+        """Re-read state from the DB (cross-process safety for the gateway); a loop a compression moved
+        on is re-read where it now lives, never as the archived parent's ``cleared`` copy."""
+        self.session_id = live_session(_get_session_db(), self.session_id, _meta_key)
         self._state, self._raw = _load_raw(self.session_id)
 
     def is_active(self) -> bool:
@@ -399,8 +457,14 @@ class LoopManager:
         new = self._state.to_json()
         if db is None or self._raw is None:
             return False
-        if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
-            self._raw = new
+        # A manual compress may rotate the conversation while this tick is judged, even between the lookup and
+        # the write: the identical claimed row is followed to the continuation, so the decision lands there
+        # exactly once (or not at all if the row changed).
+        expected = self._raw
+        landed = claimed_write(db, self.session_id, _meta_key, lambda raw: raw == expected, lambda sid, raw: _db_op(
+            "replace_meta", lambda: db.state_meta.replace(_meta_key(sid), raw, new), False))
+        if landed:
+            self.session_id, self._raw = landed, new
             return True
         self.refresh()
         return False
@@ -421,7 +485,7 @@ class LoopManager:
         elif s.max_ticks:
             caps = [f"{s.ticks_fired}/{s.max_ticks} budget"]
         else:
-            caps = ["no limit", fired] if s.ticks_fired else ["no limit"]
+            caps = ["no limit", fired]
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
@@ -445,9 +509,11 @@ class LoopManager:
         route: Optional[dict[str, str]] = None,
         forever: bool = False,
         later: bool = False,
+        files: Optional[list[dict[str, str]]] = None,
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
-        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay)."""
+        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
+        ``files`` (``keep_files``' result) are named in every run."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
@@ -467,11 +533,18 @@ class LoopManager:
             next_due_at=now,
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
+            files=list(files or ()),
         )
         if later:
             state.next_due_at = now + state.current_delay
         self._state = state
         return self._save()
+
+    def keep_files(self, files: list[tuple[str, str]]) -> list[dict[str, str]]:
+        """``[(path, mime)]`` -> copies the loop can still open after the originals are cleaned up."""
+        from gateway.session_ingress_media import retain_files
+
+        return retain_files(files)
 
     def pause(self, reason: str = "user-paused") -> Optional[LoopState]:
         s = self._state
@@ -529,18 +602,24 @@ class LoopManager:
             return None
 
         if s.prompt.lstrip().startswith("/"):
-            return s.prompt.strip()
-        cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
-        template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
-        return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+            text = s.prompt.strip()
+        else:
+            cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
+            template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
+            text = template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+        return f"{text}\n\n{_file_notes(s.files)}" if s.files else text
 
-    def abandon_tick(self) -> None:
-        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone."""
+    def abandon_tick(self, *, keep_due: bool = False) -> None:
+        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone.
+        ``keep_due``: the tick never started (held back by ``hermes pause``), so it stays due instead of
+        waiting out the interval ``fire_tick`` scheduled provisionally."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
         s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
+        if keep_due:
+            s.next_due_at = s.last_fired_at
         self._save_claimed()
 
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
@@ -562,6 +641,11 @@ class LoopManager:
         s = self._state
         return {"status": s.status if s else None, "stopped": False, "reason": "tick claim lost", "message": ""}
 
+    def judges_tick(self, last_response: str) -> bool:
+        """Whether ``complete_tick(last_response)`` can call the --until judge: only then does the
+        caller need the session's model route."""
+        return bool(self._state is not None and self._state.until and (last_response or "").strip())
+
     def complete_tick(self, last_response: str) -> dict[str, Any]:
         """Evaluate the finished wakeup turn and schedule what's next.
 
@@ -581,7 +665,7 @@ class LoopManager:
                               f"✓ Loop finished after {ticks} — task complete.")
 
         # 2. Evidence-based --until judge (reuses the /goal judge; fail-open).
-        if s.until and (last_response or "").strip():
+        if self.judges_tick(last_response):
             try:
                 from hermes_cli.goals import judge_goal
 
@@ -591,8 +675,8 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict == "blocked":
-                # Unachievable stop condition: pause so the user can re-scope, don't spin.
+            if verdict in ("blocked", "needs_user", "needs_external"):
+                # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")
@@ -627,17 +711,27 @@ class LoopManager:
         return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
 
 
-def goal_blocks_loop_tick(session_id: str) -> bool:
+def goal_blocks_loop_tick(session_id: str, *, settle: bool = True) -> bool:
     """True when an ACTIVE, non-parked /goal should defer this session's /loop tick.
 
     Both features inject synthetic turns at idle boundaries; interleaving them would burn the
     goal's turn budget. Parked (waiting), paused, or done goals do NOT block the loop.
+
+    The answer settles a satisfied barrier (``is_waiting``'s lazy auto-clear), which is the goal's own
+    decision to resume: a caller that must not spend a wait the goal cannot retry skips the tick before
+    asking (the gateway's idle scan does, for a goal wake it could not admit).
+
+    ``settle=False`` reads the barrier WITHOUT clearing it (``barrier_still``): a deadline that expires
+    between the goal scan and this loop scan is still the goal's wake to run, so the loop waits one tick
+    for it instead of spending the barrier the goal cannot retry.
     """
     try:
-        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals import GoalManager, barrier_still
 
         mgr = GoalManager(session_id=session_id)
-        return mgr.is_active() and not mgr.is_waiting()
+        if not mgr.is_active():
+            return False
+        return not (mgr.is_waiting() if settle else barrier_still(session_id, mgr.state))
     except Exception:
         return False
 
@@ -726,15 +820,17 @@ def dispatch_loop_command(
     *,
     route: Optional[dict[str, str]] = None,
     heartbeat: Any = None,
+    files: Optional[list[tuple[str, str]]] = None,
 ) -> dict[str, Any]:
     """Surface-agnostic handler for ``/loop <args>`` → ``{"output": str, "created": bool}``.
 
     ``output`` is printed/sent verbatim by each surface. ``route`` is stored on new loops so the
     gateway's idle watcher can inject wakeups into the right chat; CLI/TUI pass None. ``heartbeat`` is the
     session's ``HeartbeatManager``: a control word that acted on it adds ``"heartbeat": <word>`` so the
-    surface can (re)start or drop its heartbeat driver.
+    surface can (re)start or drop its heartbeat driver. ``files`` (``[(path, mime)]``) and references ahead of
+    the arguments go to every run; ``files_used`` says a new loop took what the command carried.
     """
-    arg = (args or "").strip()
+    refs, arg = _split_refs(args)
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}
@@ -746,6 +842,14 @@ def dispatch_loop_command(
         return {"output": f"/loop: {parsed['error']}", "created": False}
 
     replacing = mgr.has_loop()
+    takes_files = bool(files or refs) and loop_takes_files(arg)
+    if refs and takes_files:
+        parsed["prompt"] = " ".join([parsed["prompt"], *filter(None, refs)])
+    try:
+        kept = mgr.keep_files(files) if files and takes_files else []
+    except (OSError, ValueError) as exc:
+        return {"output": f"/loop: the attached files could not be read ({getattr(exc, 'detail', None) or exc}). "
+                          "No loop was set.", "created": False}
     try:
         state = mgr.set(
             parsed["prompt"],
@@ -755,13 +859,19 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            **({"files": kept} if kept else {}),
         )
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
+    if state is None:  # the classic CLI's gateway did not answer, or refused the files
+        return {"output": "/loop: the gateway did not save the loop.", "created": False}
 
     lines = [f"↻ Loop set ({state.cadence_label()}): {state.prompt}"]
     if replacing:
         lines.append("(replaced the previous loop for this session)")
+    if kept:
+        lines.append(f"Every run gets the {len(kept)} attached files." if len(kept) > 1
+                     else "Every run gets the attached file.")
     if parsed["interval_seconds"] is not None and parsed["interval_seconds"] < state.interval_seconds:
         lines.append(
             f"(interval raised to the {format_interval(state.interval_seconds)} minimum — "
@@ -783,7 +893,7 @@ def dispatch_loop_command(
     first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
              else f"in {format_interval(state.next_due_at - state.created_at)}")
     lines.append(f"First wakeup {first}. Controls: /loop status · pause · resume · stop.")
-    return {"output": "\n".join(lines), "created": True}
+    return {"output": "\n".join(lines), "created": True, "files_used": takes_files}
 
 
 __all__ = [
@@ -801,6 +911,7 @@ __all__ = [
     "heartbeat_control_output",
     "list_active_loops",
     "load_loop",
+    "loop_takes_files",
     "migrate_loop_to_session",
     "parse_interval_token",
     "parse_loop_args",

@@ -40,14 +40,18 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+async def _admit_local_delivery(authority, chat_id, text, metadata) -> str | None:
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
     from gateway.session_local_recovery import local_adapter_map, restore_local_session
+    from gateway.session_persistence import authority_persistence
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
         live = authority.sessions.get(chat_id)
+        if live is None:  # a job may name a segment its chat was compressed past: the owner takes it
+            chat_id = authority_persistence(authority).bindings.lineage_owner(chat_id)
+            live = authority.sessions.get(chat_id)
         if live is None and mountable(authority, chat_id):
             # A messaging conversation a reminder set from the app names (gateway/session_detached.py),
             # not mounted (a restart): it mounts off the chat, or on it when the chat names it again.
@@ -59,7 +63,8 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        admitted = await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
@@ -72,12 +77,14 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+    from gateway.session_local_recovery import LocalSessionGone
     try:
-        admitted = asyncio.run_coroutine_threadsafe(
+        return asyncio.run_coroutine_threadsafe(
             _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+    except LocalSessionGone:
+        return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
-    return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def current_execution():
@@ -104,7 +111,8 @@ def _actor(authority, actor):
 
 
 def _create(authority, actor, params):
-    from cron.jobs import get_job
+    from cron.executions import get_execution
+    from cron.jobs import get_job, is_job_runnable
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_policy import build_policy, bind_launch_key
@@ -132,6 +140,12 @@ def _create(authority, actor, params):
     job = get_job(jid)
     if job is None or job.get('no_agent'):
         raise AuthorityRefusal('not_found')
+    if not is_job_runnable(job):
+        # Paused after the claim. Only a scheduled fire carries its slot in the ledger: a manual run,
+        # which the user asked for, still goes ahead.
+        fire = get_execution(execution_id)
+        if fire is not None and fire['scheduled_instant']:
+            raise AuthorityRefusal('job_paused')
     config = _load_gateway_config()
     private = {}
     launch = {'source': 'cli', 'request_id': request_id, 'toolsets': []}
@@ -181,6 +195,16 @@ async def operation(authority, name, params, actor=None):
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
+            # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
+            # journal (cron/scheduler_pregate.py) AND sees that firer's journal: it echoes the
+            # nonce the firer just wrote beside it, so a remote owner (or a stale marker) never matches.
+            from cron.scheduler_authority import journal_path
+            try:
+                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8-sig')
+            except OSError:
+                nonce = ''
+            if nonce:
+                return {'status': 'missing', 'result': None, 'consumes_prepared': nonce}
             return {'status': 'missing', 'result': None}
         state = await operation(authority, 'status', {'session_id': sid, 'admission_id': row.admission_id}, actor)
         from gateway.session_local_recovery import restore_local_session
@@ -212,10 +236,15 @@ async def operation(authority, name, params, actor=None):
             ref = restore_local_session(authority, ref['session_id'])
         from gateway.session_authority import admission_row
         store = authority_persistence(authority)
-        receipt = await tracked_write(authority, lambda: admission_row(store.admissions.admit(
-            epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
-            payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0]),
-            then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
+
+        def admit():
+            from gateway.session_queued_controls import read_launch_source
+            read_launch_source(authority, ref.session_id)
+            return admission_row(store.admissions.admit(
+                epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
+                payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0])
+        receipt = await tracked_write(
+            authority, admit, then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
         return {'session_id': ref.session_id, 'admission_id': receipt.admission_id}
     if set(params) != {'session_id', 'admission_id'} or name not in {'status', 'cancel'}:
         raise AuthorityRefusal('invalid_params')
@@ -314,8 +343,10 @@ def _local_cron_policy(authority, source):
 
 def refuses_input(authority, ref, row, policy=None):
     """Whether *row* is input a scheduled job's session refuses read-only: anything but that session's
-    own frozen fire. With no *policy* given, the session's current one decides; a session that is not
-    (or no longer, once an Inbox item is continued) a scheduled job's refuses nothing here."""
+    own frozen fire. ``execute`` then forks a person's row into an ordinary chat
+    (``session_cron_fork``) and settles only the rest with the card. With no *policy* given, the
+    session's current one decides; a session that is not (or no longer, once an Inbox item is
+    continued) a scheduled job's refuses nothing here."""
     source = getattr(authority.sessions.get(ref.session_id), 'source', None)
     if policy is None:
         policy = _local_cron_policy(authority, source)
@@ -333,14 +364,11 @@ async def execute(authority, ref, row, policy):
     from gateway.run import _profile_runtime_scope
     data = json.loads(policy.request_json)
     if refuses_input(authority, ref, row, policy):
-        # A cron session only runs its own frozen fire; anything else typed into it fails with a
-        # descriptor the viewer can render (and offer a new chat for), never a generic failure.
-        from agent.i18n import t
-        text = t('gateway.errors.cron_session_read_only')
-        authority.pending_results[row['admission_id']] = {'result': {
-            'final_response': '', 'messages': [], 'failed': True, 'completed': False,
-            'error': text, 'error_surface': dict(CRON_SESSION_READ_ONLY_SURFACE)},
-            'usage': {}}
+        # A cron session only runs its own frozen fire. A person's reply continues in a new chat; anything
+        # else fails with a descriptor the viewer can render, never a generic failure.
+        from gateway.session_cron_fork import continue_elsewhere
+        text, result = await continue_elsewhere(authority, ref, row, data)
+        authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return text
     cancellations = _cancellations(authority)
     cancel = cancellations.setdefault(row['admission_id'], threading.Event())

@@ -15,12 +15,12 @@ from persistence.authority.bindings import SessionBinding
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
-from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
+from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
-from session_rules.local_create import same_create_retry
+from session_rules.local_create import refused_retry_detail, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
-from ._runtime import _epoch, _json
+from ._runtime import _epoch, _json, _sqlite_payload_json
 
 
 def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
@@ -32,7 +32,7 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             # Lost (a copy): never judge a retry by this attempt's own filtered map instead.
             raise AuthorityRefusal('invalid_params')
         request = {}
-    encoded = _json(receipt)
+    encoded = _sqlite_payload_json(receipt)
     receipt = json.loads(encoded)
     sid, route = receipt['session_id'], receipt['route']
     from ..conversation._store.local import POLICY_PREFIX
@@ -45,11 +45,15 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 saved = json.loads(old[0])
                 same = all(saved[k] == receipt[k] for k in (
                     'profile_id', 'principal_id', 'request_id', 'session_id', 'route'))
-                same = same and same_create_retry(saved['policy'], receipt['policy']['request_json'], request)
+                detail = None
+                if same and not same_create_retry(saved['policy'], receipt['policy']['request_json'], request):
+                    detail = refused_retry_detail(saved['policy'], receipt['policy']['request_json'], request)
             except (ValueError, TypeError, KeyError) as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
             if not same:
                 raise AuthorityRefusal('invalid_params')
+            if detail:
+                raise AuthorityRefusal('invalid_params', field='request_id', detail=detail)
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
@@ -97,7 +101,9 @@ def _row_cwd(policy):
     except (TypeError, ValueError):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
-    return policy['cwd'] if not isinstance(value, str) else (value or None)
+    cwd = policy['cwd'] if not isinstance(value, str) else (value or None)
+    from persistence.conversation.sessions import path_text
+    return path_text(cwd)
 
 
 def _row_project_id(policy):
@@ -225,12 +231,17 @@ def local_receipt_ids(holder):
             _BOOT_RECEIPTS_SQL, (start, CLOSE_PREFIX, start))]
 
 
-def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
+def end_idle_local_session(holder, *, epoch, session_id, target_id, reason, require_current_target=False):
     """Stamp ``ended_at`` on *target_id* only while the logical *session_id*'s FIFO is idle.
 
     The idle check and the stamp share one owner write txn, so an admission committed first keeps
-    the row open; one committed after is reopened by the drain (``reopen_local_session``)."""
+    the row open; one committed after is reopened by the drain (``reopen_local_session``).
+    ``require_current_target`` also demands that the receipt still name *target_id*: a sweep that read
+    the target before its first write must not stamp a conversation a hand-off moved or retired since."""
     from ..conversation._store.sessions import _end_and_bump
+    stale = (' AND EXISTS (SELECT 1 FROM state_meta INDEXED BY idx_state_meta_local_policy_target'
+             f' WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} AND key=? AND {local_policy_target_expr()}=?)'
+             if require_current_target else '')
     def write(conn):
         _epoch(conn, epoch)
         if conn.execute("SELECT 1 FROM session_admissions WHERE target_session_id=? AND status IN ('queued','started','unknown')",
@@ -239,8 +250,19 @@ def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
         if conn.execute("SELECT 1 FROM worker_executions WHERE session_id IN (?,?) AND status IN ('registered','running','unknown')",
                         (session_id, target_id)).fetchone():
             return 0
-        return _end_and_bump(holder, conn, 'UPDATE sessions SET ended_at=?, end_reason=? WHERE id=? AND ended_at IS NULL',
-                             (time.time(), reason, target_id), target_id, reason)
+        sql, params = 'UPDATE sessions SET ended_at=?, end_reason=? WHERE id=? AND ended_at IS NULL', (time.time(), reason, target_id)
+        if stale:
+            sql += stale
+            params += (POLICY_PREFIX + session_id, target_id)
+        stamped = _end_and_bump(holder, conn, sql, params, target_id, reason)
+        if not stamped and reason not in ("ws_orphan_reap", "startup_orphan_reap"):
+            # A close someone asked for supersedes the reaper's stamp: the ended_at stays (the
+            # conversation never reopened) and no generation is bumped, so returning 0 keeps the
+            # close's own finalization from running a second time.
+            conn.execute(
+                "UPDATE sessions SET end_reason=? WHERE id=? AND ended_at IS NOT NULL "
+                "AND end_reason IN ('ws_orphan_reap','startup_orphan_reap')" + stale, params[1:])
+        return stamped
     return holder._execute_write(write)
 
 
@@ -409,6 +431,32 @@ def local_session_ids(holder):
             'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
 
 
+# The ACP sessions an idle sweep ends, with the target each receipt names, in one read: the indexed
+# ``sessions`` rows narrow the join to ACP candidates (a receipt with ``policy.source='acp'`` creates its
+# row as ``source='acp'``; a peer refresh relabels that row ``source='local'`` with ``created_source='acp'``
+# and leaves the receipt's policy alone, ``session_policy.STORED_AS_LOCAL``; a row written before
+# ``created_source`` existed says nothing either way, so an OPEN one holding a receipt is a candidate too
+# and closed legacy history is never read). The receipt's own policy and ``entry.session_id`` then decide,
+# so every other surface's receipt blob is never read or parsed (#180415).
+_ACP_RECEIPT_TARGETS_SQL = (
+    f"SELECT m.key, {local_policy_target_expr('m.value')} FROM sessions s JOIN state_meta m "
+    "ON m.key = ? || s.id "
+    "WHERE (CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.policy.source') END) = 'acp' "
+    "AND (CASE WHEN json_valid(m.value) THEN json_type(m.value, '$.entry.session_id') END) = 'text' "
+    "AND (s.source = 'acp' OR (s.source = 'local' AND (s.created_source = 'acp' OR ("
+    "s.created_source IS NULL AND s.ended_at IS NULL AND EXISTS ("
+    "SELECT 1 FROM state_meta k WHERE k.key = ? || s.id)))))")
+
+
+def acp_receipt_targets(holder):
+    """``(logical_id, target_id)`` of every ACP policy receipt, in one read: a receipt another source
+    turned out to hold, an undecodable one and one naming no text target are skipped."""
+    from ..conversation._store.local import POLICY_PREFIX
+    with holder._read_ctx() as conn:
+        rows = conn.execute(_ACP_RECEIPT_TARGETS_SQL, (POLICY_PREFIX, POLICY_PREFIX)).fetchall()
+    return [(row[0][len(POLICY_PREFIX):], row[1]) for row in rows if isinstance(row[1], str) and row[1]]
+
+
 def local_lineages(holder):
     """``(owner, lineage)`` of every receipt, as the catalog reads them: an undecodable receipt, a non-string owner
     or a non-list lineage is skipped, and non-string members are dropped."""
@@ -445,6 +493,22 @@ def lineage_owner(holder, session_id):
     from ..conversation._store.local import local_lineage_owner
     with holder._read_ctx() as conn:
         return local_lineage_owner(conn, session_id)
+
+
+def delete_owner(holder, session_id):
+    """``(owner, principal_id, route)`` in one read: ``delete_lineage_owner`` and what its stored receipt names."""
+    from ..conversation._store.local import POLICY_PREFIX, delete_lineage_owner
+    with holder._read_ctx() as conn:
+        owner = delete_lineage_owner(conn, session_id)
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + owner,)).fetchone()
+    try:
+        receipt = json.loads(saved[0]) if saved else None
+    except (TypeError, ValueError):
+        receipt = None
+    if not isinstance(receipt, dict):
+        return owner, None, None
+    principal, route = receipt.get('principal_id'), receipt.get('route')
+    return owner, principal if isinstance(principal, str) else None, route if isinstance(route, str) else None
 
 
 def conversation_ids(holder, session_id):

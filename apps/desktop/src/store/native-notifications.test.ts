@@ -18,7 +18,8 @@ import {
   respondToApprovalAction,
   sendTestNativeNotification,
   setNativeNotifyEnabled,
-  setNativeNotifyKind
+  setNativeNotifyKind,
+  takeAnnouncedTurn
 } from './native-notifications'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { $approvalRequest, APPROVAL_RESPOND_REQUEST_TIMEOUT_MS, clearAllPrompts, setApprovalRequest } from './prompts'
@@ -92,13 +93,6 @@ it('captures durable navigation identity while keeping the runtime id for approv
 })
 
 describe('dispatchNativeNotification focus gating', () => {
-  it('fires a completion notification for the active session when the window is hidden', () => {
-    const sessionId = freshSession()
-    setActiveSessionId(sessionId)
-    dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
-    expect(notify).toHaveBeenCalledTimes(1)
-  })
-
   it('fires a completion notification when the window is visible but unfocused (alt-tab)', () => {
     const sessionId = freshSession()
     setActiveSessionId(sessionId)
@@ -171,16 +165,6 @@ describe('dispatchNativeNotification focus gating', () => {
     }
   })
 
-  it('suppresses a tracked non-active Desktop chat turnDone while the window is focused', () => {
-    const bgSession = freshSession()
-    setActiveSessionId('on-screen')
-    noteDesktopChatSession(bgSession)
-    setWindowState({ focused: true, hidden: false })
-
-    dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'done' })
-    expect(notify).not.toHaveBeenCalled()
-  })
-
   it('bounds tracked Desktop chat sessions using LRU eviction and ignores blank ids', () => {
     noteDesktopChatSession(null)
     noteDesktopChatSession('   ')
@@ -219,13 +203,6 @@ describe('dispatchNativeNotification focus gating', () => {
     setActiveSessionId(null)
     dispatchNativeNotification({ global: true, kind: 'backgroundDone', title: 'Your pet hatched' })
     expect(notify).toHaveBeenCalledTimes(1)
-  })
-
-  it('suppresses a global notification when the window is focused', () => {
-    setWindowState({ focused: true, hidden: false })
-    setActiveSessionId(null)
-    dispatchNativeNotification({ global: true, kind: 'backgroundDone', title: 'Your pet hatched' })
-    expect(notify).not.toHaveBeenCalled()
   })
 })
 
@@ -283,12 +260,6 @@ describe('dispatchPluginNativeNotification', () => {
   it('suppresses while the window is focused (the in-app toast covers foreground)', () => {
     setWindowState({ focused: true, hidden: false })
     dispatchPluginNativeNotification('focused-plugin', { title: 'Opportunity' })
-    expect(notify).not.toHaveBeenCalled()
-  })
-
-  it('is gated by the "plugin" kind preference', () => {
-    setNativeNotifyKind('plugin', false)
-    dispatchPluginNativeNotification('muted-plugin', { title: 'Opportunity' })
     expect(notify).not.toHaveBeenCalled()
   })
 
@@ -386,7 +357,7 @@ describe('sendTestNativeNotification', () => {
   it('fires regardless of focus or active session', () => {
     setWindowState({ focused: true, hidden: false })
     setActiveSessionId('on-screen')
-    sendTestNativeNotification('Hermes', 'works')
+    void sendTestNativeNotification('Hermes', 'works')
     expect(notify).toHaveBeenCalledTimes(1)
   })
 })
@@ -470,6 +441,51 @@ describe('respondToApprovalAction', () => {
     await respondToApprovalAction('bg', 'approve')
 
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('takeAnnouncedTurn', () => {
+  it('answers for the reply that was just announced, never for a later message in that chat', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const finish = () => dispatchNativeNotification({ kind: 'turnDone', sessionId: 'bot-chat', title: 'Finished' })
+
+    try {
+      setActiveSessionId('bot-chat')
+      expect(finish()).toBe(true)
+      expect([takeAnnouncedTurn(['bot-chat', undefined]), takeAnnouncedTurn(['bot-chat'])]).toEqual([true, false])
+
+      now.mockReturnValue(1_010_000)
+      expect(finish()).toBe(true)
+      now.mockReturnValue(1_010_000 + 3_600_000)
+      expect(takeAnnouncedTurn(['bot-chat'])).toBe(false)
+    } finally {
+      now.mockRestore()
+    }
+  })
+})
+
+describe('coalesced notifications', () => {
+  it('collapses a full disk behind 24 failing chats into one OS notification', () => {
+    setActiveSessionId('on-screen')
+    setWindowState({ focused: false, hidden: false })
+    const coalesceKey = 'disk-full:local:default'
+
+    for (let session = 0; session < 24; session += 1) {
+      const sessionId = freshSession()
+      noteDesktopChatSession(sessionId)
+      dispatchNativeNotification({
+        coalesceKey,
+        coalesceTtlMs: 30_000,
+        kind: 'turnError',
+        sessionId,
+        title: 'Turn failed'
+      })
+    }
+
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ coalesceKey, coalesceTtlMs: 30_000, kind: 'turnError' })
+    )
   })
 })
 

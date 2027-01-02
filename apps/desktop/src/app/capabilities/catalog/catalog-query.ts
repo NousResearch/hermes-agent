@@ -3,7 +3,7 @@ import { sortCatalogPlugins } from '@hermes/shared'
 import { memoArgs } from '@/lib/memo-args'
 
 import { PLUGIN_TIER_ORDER, pluginTier } from './catalog-curation'
-import { type CatalogEntry, type CatalogKind, searchText } from './catalog-data'
+import { type CatalogEntry, type CatalogViewKind, searchText } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 
 export type CatalogSort = 'relevance' | 'discover' | 'usage' | 'stars' | 'newest' | 'updated' | 'name'
@@ -14,10 +14,10 @@ export type CatalogSortChoice = CatalogSort | 'auto'
 
 /** Browse default when the user has not picked a sort: curated feed order for skills, the
  *  pre-sorted (stars) feed for plugins. Searching amends this to `relevance`. */
-export const catalogDefaultSort = (kind: CatalogKind): CatalogSort => (kind === 'plugins' ? 'stars' : 'discover')
+export const catalogDefaultSort = (kind: CatalogViewKind): CatalogSort => (kind === 'plugins' ? 'stars' : 'discover')
 
 /** The concrete order `choice` means for this kind and query. */
-export const resolveCatalogSort = (choice: CatalogSortChoice, kind: CatalogKind, query: string): CatalogSort =>
+export const resolveCatalogSort = (choice: CatalogSortChoice, kind: CatalogViewKind, query: string): CatalogSort =>
   choice === 'auto' || (!query && choice === 'relevance') ? (query ? 'relevance' : catalogDefaultSort(kind)) : choice
 
 export interface CatalogFacets {
@@ -31,17 +31,21 @@ export interface CatalogFacets {
 export const EMPTY_FACETS: CatalogFacets = { sources: [], categories: [], tags: [], installedOnly: false, updatesOnly: false }
 
 /** Facet value an entry files under: the normalized tier for plugins, the registry for skills. */
-export const facetSource = (entry: CatalogEntry, kind: CatalogKind) => (kind === 'plugins' ? pluginTier(entry) : entry.source)
+export const facetSource = (entry: CatalogEntry, kind: CatalogViewKind) => (kind === 'plugins' ? pluginTier(entry) : entry.source)
 
 // The facet rows below each walk the whole feed (~100k skills). They are memoized on the arguments'
 // identities, so a revisit, or a render that changes nothing they read, reuses the last rows.
 
 /** Source facet rows; for plugins, the tiers present, in trust order. */
-export const catalogSources = memoArgs((entries: CatalogEntry[], kind: CatalogKind) => {
+export const catalogSources = memoArgs((entries: CatalogEntry[], kind: CatalogViewKind) => {
   const present = new Set(entries.map(entry => facetSource(entry, kind)))
 
   return kind === 'plugins' ? PLUGIN_TIER_ORDER.filter(tier => present.has(tier)) : [...present]
 })
+
+export function sourceFacetValues(entries: CatalogEntry[], kind: CatalogViewKind, sources: Record<string, string> = {}) {
+  return [...new Set([...catalogSources(entries, kind), ...Object.keys(sources)])]
+}
 
 /** Category facet rows with counts, A–Z with "Other" last. */
 export const catalogCategories = memoArgs((entries: CatalogEntry[]) => {
@@ -85,7 +89,7 @@ export function filterCatalog(
   facets: CatalogFacets,
   query: string,
   isInstalled: (entry: CatalogEntry) => boolean,
-  kind: CatalogKind
+  kind: CatalogViewKind
 ) {
   const { sources, categories, tags, installedOnly, updatesOnly } = facets
 
@@ -110,7 +114,7 @@ export function filterCatalog(
 /** Returns a new array; `discover` keeps the feed's curated order. `relevance` is most starred
  *  first, keeping feed order among equal or unknown stars; rankCatalogMatches puts the name-first
  *  search tiers on top of whichever order is chosen. */
-export function sortCatalog(entries: CatalogEntry[], sort: CatalogSort, kind: CatalogKind) {
+export function sortCatalog(entries: CatalogEntry[], sort: CatalogSort, kind: CatalogViewKind) {
   if (sort === 'discover') {
     return entries
   }
@@ -246,12 +250,12 @@ export function relatedEntries(entries: CatalogEntry[], entry: CatalogEntry, lim
 
 /** Sort orders this catalog can actually offer, best-fit first: each is backed by a real field
  *  (usage, stars, dates) or by the catalog itself (skills' curated `discover`, `name`). */
-export function catalogSortValues(entries: CatalogEntry[], kind: CatalogKind, query?: string): CatalogSort[] {
+export function catalogSortValues(entries: CatalogEntry[], kind: CatalogViewKind, query?: string): CatalogSort[] {
   const available: Record<CatalogSort, boolean> = {
     // Relevance exists only while a search is active: it is what the query defaults to and what
     // "switch back to the search ranking" means after picking another order.
     relevance: Boolean(query),
-    discover: kind === 'skills',
+    discover: kind !== 'plugins',
     usage: entries.some(entry => (entry.usage ?? 0) > 0),
     stars: entries.some(entry => entry.stars !== null),
     newest: entries.some(entry => entry.addedAt),
@@ -272,7 +276,7 @@ export const checkedCatalogSort = (values: CatalogSort[], value: CatalogSort): C
 
 export function catalogSortOptions(
   entries: CatalogEntry[],
-  kind: CatalogKind,
+  kind: CatalogViewKind,
   labels: Record<CatalogSort, string>,
   query?: string
 ) {

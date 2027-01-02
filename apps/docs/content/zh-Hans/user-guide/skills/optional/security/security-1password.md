@@ -16,7 +16,7 @@ description: "设置并使用 1Password CLI (op)"
 |---|---|
 | 来源 | 可选 — 通过 `hermes skills install official/security/1password` 安装 |
 | 路径 | `optional-skills/security/1password` |
-| 版本 | `1.0.0` |
+| 版本 | `1.2.0` |
 | 作者 | arceus77-7，由 Hermes Agent 增强 |
 | 许可证 | MIT |
 | 平台 | linux, macos, windows |
@@ -36,8 +36,14 @@ description: "设置并使用 1Password CLI (op)"
 
 - 1Password 账户
 - 已安装 1Password CLI（`op`）
-- 以下之一：桌面应用集成、服务账户令牌（`OP_SERVICE_ACCOUNT_TOKEN`）或 Connect 服务器
-- `tmux` 可用，用于在 Hermes 终端调用期间保持稳定的已认证会话（仅限桌面应用流程）
+- 在 Hermes 终端中使用 `op`：桌面应用集成（在应用中授权访问）
+- `tmux` 可用，用于在 Hermes 终端调用期间保持稳定的已认证会话
+
+模型运行的命令（终端、`execute_code`、MCP 服务器）不会继承 1Password 凭据：不继承
+`OP_SERVICE_ACCOUNT_TOKEN`，不继承 Connect 设置（`OP_CONNECT_HOST`、`OP_CONNECT_TOKEN`），也不继承
+`op signin` 的会话变量（`OP_SESSION`、`OP_SESSION_<account>`），即使它们位于 `.env`、Hermes 启动时的环境
+或 `terminal.env_passthrough` 中。令牌或会话可读取其账户被授予的全部内容。Hermes 自身的 1Password 查询（为其提供商密钥解析
+`op://` 引用，`hermes secrets onepassword setup`）仍会使用它们；如需自己用它们运行 `op`，请在你自己的 shell 中进行。
 
 ## 使用场景
 
@@ -49,23 +55,26 @@ description: "设置并使用 1Password CLI (op)"
 
 ## 认证方式
 
-### 服务账户（推荐用于 Hermes）
+### 桌面应用集成（Hermes 终端）
 
-在 `~/.hermes/.env` 中设置 `OP_SERVICE_ACCOUNT_TOKEN`（skill 首次加载时会提示输入）。
-无需桌面应用。支持 `op read`、`op inject`、`op run`。
+1. 在 1Password 桌面应用中启用：设置 → 开发者 → 与 1Password CLI 集成
+2. 确保应用已解锁
+3. 运行 `op signin` 并在应用中批准提示；授权过期后会再次询问
+
+### 服务账户（Hermes 自身的密钥解析，或你自己的 shell）
+
+`${HERMES_HOME:-~/.hermes}/.env` 中的服务账户令牌让 Hermes 在启动时为其提供商密钥解析 `op://` 引用
+（`hermes secrets onepassword setup`）。它会从 agent 启动的进程中移除，因此通过 Hermes 终端运行的 `op`
+看不到它。如需直接用该令牌运行 `op`，请在 Hermes 之外你自己的 shell 中执行：
 
 ```bash
 export OP_SERVICE_ACCOUNT_TOKEN="your-token-here"
 op whoami  # verify — should show Type: SERVICE_ACCOUNT
 ```
 
-### 桌面应用集成（交互式）
+### Connect 服务器（自托管；你自己的 shell）
 
-1. 在 1Password 桌面应用中启用：设置 → 开发者 → 与 1Password CLI 集成
-2. 确保应用已解锁
-3. 运行 `op signin` 并通过生物识别提示授权
-
-### Connect 服务器（自托管）
+与服务账户令牌一样，Connect 设置不会传给 Hermes 终端。请在 Hermes 之外你自己的 shell 中设置：
 
 ```bash
 export OP_CONNECT_HOST="http://localhost:8080"
@@ -100,7 +109,7 @@ op --version
 Hermes 终端命令默认为非交互式，且在多次调用之间可能丢失认证上下文。
 若要在桌面应用集成下可靠使用 `op`，请在专用 tmux 会话中执行登录和密钥操作。
 
-注意：使用 `OP_SERVICE_ACCOUNT_TOKEN` 时**无需**此操作 — 令牌会在终端调用之间自动持久化。
+注意：Hermes 启动前 `op signin` 产生的会话变量、服务账户令牌和 Connect 设置在这里都不可用（见前置要求）。请在 tmux 会话中登录。
 
 ```bash
 SOCKET_DIR="${TMPDIR:-/tmp}/hermes-tmux-sockets"
@@ -158,12 +167,12 @@ op run -- sh -c '[ -n "$DB_PASSWORD" ] && echo "DB_PASSWORD is set" || echo "DB_
 - 除非用户明确请求该值，否则不得将原始密钥打印给用户。
 - 优先使用 `op run` / `op inject`，而非将密钥写入文件。
 - 若命令报错"account is not signed in"，请在同一 tmux 会话中重新运行 `op signin`。
-- 若桌面应用集成不可用（无头环境/CI），请使用服务账户令牌流程。
+- 若桌面应用集成不可用（无头环境/CI），则无法在 Hermes 终端中运行 `op`：请在用户自己的 shell 中运行（服务账户或 Connect），或让 Hermes 自行解析 `op://` 引用。
 
 ## CI / 无头环境说明
 
-非交互式使用时，请通过 `OP_SERVICE_ACCOUNT_TOKEN` 进行认证，避免使用交互式 `op signin`。
-服务账户需要 CLI v2.18.0+。
+在 Hermes 之外非交互式使用时，请通过 `OP_SERVICE_ACCOUNT_TOKEN` 或 Connect 服务器进行认证，避免使用交互式 `op signin`。
+服务账户需要 CLI v2.18.0+。两者都不会传到 Hermes 终端。
 
 ## 参考资料
 

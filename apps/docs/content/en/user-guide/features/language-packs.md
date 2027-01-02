@@ -84,6 +84,11 @@ When the manifest declares `provides_locales`, the plugin loader registers every
 - **`pl.tui.yaml` / `pl.desktop.yaml`** mirror the English catalogs of the TUI and Desktop apps. The key
   sets are exported to `locales/_keys.tui.json` and `locales/_keys.desktop.json` in the Hermes repo,
   which is what the validator checks against.
+- The redesigned Desktop interface keeps some of its wording outside the catalog, one area at a time.
+  `pl.desktop.yaml` translates it under `redesign.<area>.*` (for example
+  `redesign.settingsHome.sections.account.title` or `redesign.connections.page.title`). These keys
+  are in `_keys.desktop.json` too. A list entry takes its position as the last key segment
+  (`redesign.pinnedEmpty.0`).
 - YAML values must be **text**. A number, list, `true`/`false` or empty value is rejected.
 - Never use YAML reserved words (`on`, `off`, `yes`, `no`) as keys.
 
@@ -108,7 +113,18 @@ exist in the English catalog for that surface (they are harmless but do nothing)
 
 ### Register from Python (optional)
 
-A plugin that already has Python code can register catalogs itself:
+A plugin that already has Python code can publish a folder of catalogs itself with
+[`plugin.locale_dir`](../../developer-guide/plugins/sdk/plugin.md#plugin-locale-dir). Start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md):
+
+```python
+from hermes_sdk import Plugin
+
+plugin = Plugin()
+plugin.locale_dir("locales")  # every <lang>[.tui|.desktop].yaml in the package's locales/ folder
+```
+
+Registering one file or a dict from Python is legacy only, and the SDK
+[does not cover it yet](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk):
 
 ```python
 from pathlib import Path

@@ -51,7 +51,7 @@ ORIGINAL_ARGS=("$@")
 INSTALL_ROOT="" BRANCH="main" CHANNEL="" DESKTOP_PID=0 RELAUNCH_TARGET=""
 BRANCH_EXPLICIT=0
 RELAUNCH_CWD="" SANDBOX_FALLBACK=0 RELAUNCH_ARGS=()
-NO_GATEWAY=0
+NO_GATEWAY=0 FORCE_FLAG=""
 NO_UI=0 NO_MARKER_CLEANUP=0 SELF_TEST_UI=0 SELF_TEST_GATE=0 SELF_TEST_MARKER=0
 SELF_TEST_TCC_HEAL=0 SELF_TEST_SWAP=0
 HANDOFF_DAEMONIZED=0 HANDOFF_RUN="" MARKER_OP=""
@@ -73,6 +73,8 @@ while [ $# -gt 0 ]; do
     --relaunch-cwd) RELAUNCH_CWD="$2"; shift 2 ;;
     --sandbox-fallback) SANDBOX_FALLBACK=1; shift ;;
     --no-gateway) NO_GATEWAY=1; shift ;;
+    # Stop running work instead of waiting for it. The Desktop looks for this line before passing it.
+    --force) FORCE_FLAG="--force"; shift ;;
     --no-ui) NO_UI=1; shift ;;
     --no-marker-cleanup) NO_MARKER_CLEANUP=1; shift ;;
     --self-test-ui) SELF_TEST_UI=1; shift ;;
@@ -102,7 +104,7 @@ MARKER="$HERMES_HOME/.hermes-update-in-progress"
 LOG_DIR="$HERMES_HOME/logs"; mkdir -p "$LOG_DIR" 2>/dev/null || true
 LOG="$LOG_DIR/desktop-update-handoff.log"
 RESULT="$HERMES_HOME/.hermes-update-result.json"
-STATUS="${TMPDIR:-/tmp}/hermes-update-status.$$"
+RUN_DIR="" STATUS=""  # set by open_run_dir once this process owns the run
 STARTED_AT="$(date +%s)"  # the shim's elapsed clock; see serve-ui.py
 # Separate identity from both heartbeat time and adopt-only HANDOFF_RUN.
 # Old Desktop / direct launches need an ID too, without changing claim rules.
@@ -368,7 +370,21 @@ notify_fallback() { # status message — renderer-free recovery surface.
   log "NOTICE: no notification surface accepted; outcome reaches the user via the result dialog on next launch: $2"
 }
 
+open_run_dir() {
+  # The status JSON the progress window renders and its .tmp/.port siblings live in a fresh
+  # mktemp -d (0700, unpredictable name), never at fixed names in a shared /tmp that another
+  # local user could pre-create or symlink. Children find it via HERMES_UPDATE_STATUS_FILE; the
+  # start-of-run sweep reaps a killed run's dir by the pid in its name. No dir means no UI,
+  # never a failed update.
+  if RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hermes-update-run-$$-XXXXXXXX" 2>/dev/null)"; then
+    STATUS="$RUN_DIR/status.json"
+  else
+    RUN_DIR="" STATUS=""; log "shim: could not allocate a private status dir; continuing without UI"
+  fi
+}
+
 write_status() { # status message -- atomic replace; the server reads per poll
+  [ -n "$STATUS" ] || return 0  # no private dir: no UI
   printf '{"status":"%s","message":"%s"}' "$(json_escape "$1")" "$(json_escape "$2")" > "$STATUS.tmp" \
     && mv -f "$STATUS.tmp" "$STATUS" 2>/dev/null || true
 }
@@ -381,7 +397,12 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
-  [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
+  # Relaunch has already happened. Let the panel render success before teardown.
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+    sleep 1
+  fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
@@ -433,10 +454,9 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   # (syntax, headless session) just means no UI, exactly as before. The panel
   # polls $STATUS itself and self-exits after a terminal state, so this pid
   # only needs killing on OUR early teardown paths.
-  local py="$1" panel="$SCRIPT_DIR/update-panel.js"
-  [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
-  "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+  local panel="$SCRIPT_DIR/update-panel.js"
+  /usr/bin/perl -MPOSIX=setsid -e 'setsid() or exit 70; $SIG{TERM} = "IGNORE"; exec { $ARGV[0] } @ARGV or exit 127' \
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" "$SCRIPT_DIR/ui.html" >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }
@@ -444,7 +464,7 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
 }
 
 start_ui() {
-  [ "$NO_UI" -eq 1 ] && return
+  { [ "$NO_UI" -eq 1 ] || [ -z "$STATUS" ]; } && return
   local html="$SCRIPT_DIR/ui.html" py browser port="" i
   py="${INSTALL_ROOT:+$INSTALL_ROOT/venv/bin/python3}"
   [ -x "${py:-/nonexistent}" ] || py="$(command -v python3 2>/dev/null)"
@@ -457,7 +477,7 @@ start_ui() {
     # No Chromium renderer may host ui.html (Safari/Firefox default, or no
     # Chrome): draw the same progress as a native panel instead. Reads the
     # same $STATUS JSON — no server, no browser, no other-app scripting.
-    start_status_panel "$py"
+    start_status_panel
     [ -n "$UI_PANEL_PID" ] && return
     log "shim: status panel did not start; continuing without UI"
   fi
@@ -590,9 +610,22 @@ linux_gate() {
   GATE=manual GATE_MSG="Update complete, but the rebuilt app can't relaunch itself (its sandbox helper needs root ownership). Reopen Hermes to finish."
 }
 
+mac_stage_dir() { # bundle path [suffix] -> hidden folder beside it, which holds the staged copy
+  printf '%s/.%s.%s' "${1%/*}" "${1##*/}" "${2:-update-new}"
+}
+
+MAC_LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+mac_stage_drop() { # bundle path [suffix] -- nonzero when there was nothing to remove
+  local stage; stage="$(mac_stage_dir "$@")"
+  [ -e "$stage" ] || [ -L "$stage" ] || return 1
+  # Launchers register the copy while it is written, and the record outlives the folder.
+  [ ! -x "$MAC_LSREGISTER" ] || run_bounded 15 "$MAC_LSREGISTER" -u "$stage/${1##*/}" >/dev/null 2>&1
+  rm -rf "$stage" 2>/dev/null
+}
+
 mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
-  # Start-of-run recovery for BOTH bundle swappers (this script's .old/.new and
-  # `hermes desktop`'s .hermes-update-old/-new). The update marker serialises
+  # Start-of-run recovery for BOTH bundle swappers (this script's .old/.update-new and
+  # `hermes desktop`'s .hermes-update-old/-new, plus older releases' .new). The update marker serialises
   # swappers, so anything left here belongs to a dead run. A missing bundle
   # with its aside copy present means the swap died between its two renames:
   # put the previous app back (the staged copy may be partial). A present
@@ -614,6 +647,9 @@ mac_bundle_recover() { # bundle path -- finish or roll back an interrupted swap
       rm -rf "$staged" 2>/dev/null && log "removed a leftover $staged"
     fi
   done
+  for staged in update-new hermes-update-new; do
+    if mac_stage_drop "$target" "$staged"; then log "removed a leftover $(mac_stage_dir "$target" "$staged")"; fi
+  done
 }
 
 # Test seams of mac_swap, inert in a real run: --self-test-swap-interrupt
@@ -627,7 +663,7 @@ swap_checkpoint() { # step
 }
 
 mac_swap() {
-  local rebuilt="" c
+  local rebuilt="" c stage staged
   for c in "$INSTALL_ROOT/apps/desktop/release/mac-arm64/Hermes.app" \
            "$INSTALL_ROOT/apps/desktop/release/mac/Hermes.app"; do
     [ -d "$c" ] && { rebuilt="$c"; break; }
@@ -643,8 +679,10 @@ mac_swap() {
     publish_stage "Installing the new app"
     mac_bundle_recover "$RELAUNCH_TARGET"
     swap_checkpoint start
-    if ! "$MAC_DITTO" "$rebuilt" "$RELAUNCH_TARGET.new"; then
-      rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+    # Spotlight can keep the name a bundle was copied under, so stage it under its final name.
+    stage="$(mac_stage_dir "$RELAUNCH_TARGET")" staged="$stage/${RELAUNCH_TARGET##*/}"
+    if ! mkdir -m 700 "$stage" || ! "$MAC_DITTO" "$rebuilt" "$staged"; then
+      mac_stage_drop "$RELAUNCH_TARGET"
       DONE_NOTE="Hermes was updated, but the new app could not be staged; the previous app was kept. Run the update again."
       add_warning "app-swap" "bundle copy failed; previous app kept"
       return
@@ -655,12 +693,12 @@ mac_swap() {
     trap '' HUP INT QUIT TERM
     swap_checkpoint staged
     if ! mv "$RELAUNCH_TARGET" "$RELAUNCH_TARGET.old"; then
-      rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+      mac_stage_drop "$RELAUNCH_TARGET"
       DONE_NOTE="Hermes was updated, but the new app could not replace the old one; the previous app was kept. Run the update again."
       add_warning "app-swap" "could not move the old bundle aside; previous app kept"
-    elif swap_checkpoint aside; ! mv "$RELAUNCH_TARGET.new" "$RELAUNCH_TARGET"; then
+    elif swap_checkpoint aside; ! mv "$staged" "$RELAUNCH_TARGET"; then
       if mv "$RELAUNCH_TARGET.old" "$RELAUNCH_TARGET"; then
-        rm -rf "$RELAUNCH_TARGET.new" 2>/dev/null || true
+        mac_stage_drop "$RELAUNCH_TARGET"
         DONE_NOTE="Hermes was updated, but the new app could not be installed; the previous app was restored. Run the update again."
         add_warning "app-swap" "bundle install failed; rolled back to the previous app"
       else
@@ -670,6 +708,7 @@ mac_swap() {
     else
       swap_checkpoint installed
       rm -rf "$RELAUNCH_TARGET.old" 2>/dev/null || true
+      mac_stage_drop "$RELAUNCH_TARGET"
       log "swapped app bundle"
     fi
     trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal QUIT' QUIT; trap 'on_signal TERM' TERM
@@ -726,14 +765,16 @@ launch_app() { # attempted BEFORE the terminal event (launch acceptance is
     # spawn, then confirm the child is still alive shortly after — an
     # immediate exec failure (ENOENT, ELF mismatch, dead sandbox) dies
     # within the window and downgrades to manual instead of lying.
-    (cd "${RELAUNCH_CWD:-/}" 2>/dev/null || cd /
-     # The relaunched app must not inherit the hand-off's update env.
+    # $(...) carries the pid back without a file; the app's stdio is /dev/null, so the
+    # substitution returns as soon as the wrapper subshell exits. The relaunched app must not
+    # inherit the hand-off's update env. Keep comments OUT of the $(...) body: bash 3.2
+    # (macOS /bin/bash) mis-parses an apostrophe in a comment there as an open quote.
+    local lp
+    lp="$(cd "${RELAUNCH_CWD:-/}" 2>/dev/null || cd /
      restore_user_proxy_env
      env -u HERMES_UPDATE_STATUS_FILE -u HERMES_UPDATE_STARTED_AT -u HERMES_UPDATE_HANDOFF_PID -u PYTHONUNBUFFERED \
        setsid "$RELAUNCH_TARGET" ${RELAUNCH_ARGS[@]+"${RELAUNCH_ARGS[@]}"} >/dev/null 2>&1 &
-     echo $! > "$STATUS.launchpid") || { log "WARNING: relaunch spawn failed"; return 1; }
-    local lp
-    lp="$(cat "$STATUS.launchpid" 2>/dev/null)"; rm -f "$STATUS.launchpid" 2>/dev/null
+     echo $!)" || { log "WARNING: relaunch spawn failed"; return 1; }
     [ -n "$lp" ] || { log "WARNING: relaunch pid unknown"; return 1; }
     sleep 1.5
     kill -0 "$lp" 2>/dev/null || { log "WARNING: relaunched app exited immediately"; return 1; }
@@ -785,7 +826,7 @@ finish() {
   if [ "$FINAL_CODE" -ne 0 ]; then
     publish "error" "$FINAL_MSG"; stop_ui leave-window
     launch_app || true   # error path still tries to bring the app back
-    rm -f "$STATUS" "$STATUS.tmp" "$STATUS.port" 2>/dev/null || true
+    rm -rf "$RUN_DIR" 2>/dev/null || true
     return
   fi
 
@@ -812,7 +853,7 @@ finish() {
     write_result
     publish "manual" "$FINAL_MSG"; stop_ui leave-window
   fi
-  rm -f "$STATUS" "$STATUS.tmp" "$STATUS.port" 2>/dev/null || true
+  rm -rf "$RUN_DIR" 2>/dev/null || true
 }
 trap finish EXIT
 
@@ -983,6 +1024,7 @@ if [ "$SELF_TEST_GATE" -eq 1 ]; then
 fi
 
 if [ "$SELF_TEST_UI" -eq 1 ]; then
+  open_run_dir
   start_ui
   log "SELF-TEST: shim simulation (no update will run)"
   sleep "${HERMES_SELFTEST_HOLD_SECONDS:-6}"
@@ -1027,17 +1069,19 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   # re-trapped by bash, so every child (hermes update, gateways it starts, the
   # relaunched app) inherited it. The daemon has no terminal after setsid:
   # restore the default before exec.
-  /usr/bin/nohup /usr/bin/python3 -c '
-import os, signal, sys
-env = os.environ.copy()
-os.setsid()
-signal.signal(signal.SIGHUP, signal.SIG_DFL)
-os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)
-' "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
+  # macOS detaches with perl, which marker.sh already needs there: its
+  # /usr/bin/python3 is an Xcode shim that exits 69 until the license is accepted.
+  if [ "$(uname)" = "Darwin" ]; then
+    unset SDKROOT
+    DETACH=(/usr/bin/perl -MPOSIX=setsid -e 'setsid() or exit 70; $SIG{HUP} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127')
+  else
+    DETACH=(/usr/bin/python3 -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])')
+  fi
+  /usr/bin/nohup "${DETACH[@]}" /bin/bash "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
   DAEMON_PID=$!
   # Contract C2: the hand-off has started only once the daemon has claimed
-  # the marker. Report a daemon that never got that far (no /usr/bin/python3,
-  # a refused claim) as a failed launch so the Desktop stays up.
+  # the marker. Report a daemon that never got that far (no interpreter to
+  # detach with, a refused claim) as a failed launch so the Desktop stays up.
   for _ in $(seq 1 100); do
     marker_names_handoff "$DAEMON_PID" && exit 0
     if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
@@ -1087,6 +1131,7 @@ if [ "$SELF_TEST_MARKER" -eq 1 ]; then
   trap - EXIT
   exit 0
 fi
+open_run_dir
 marker_refresher_start
 
 # Start-of-run recovery of litter only a dead hand-off can leave (we hold the
@@ -1095,7 +1140,8 @@ marker_refresher_start
 case "$RELAUNCH_TARGET" in *.app) mac_bundle_recover "$RELAUNCH_TARGET" ;; esac
 for _stale in "$INSTALL_ROOT"/venv/bin/*.tcc-heal-old.* "$INSTALL_ROOT"/venv/bin/*.tcc-heal-new.* \
     "${TMPDIR:-/tmp}"/hermes-update-status.[0-9]* "${TMPDIR:-/tmp}"/hermes-update-probe.[0-9]* \
-    "${TMPDIR:-/tmp}"/hermes-update-go.[0-9]* \
+    "${TMPDIR:-/tmp}"/hermes-update-go.[0-9]* "$HERMES_HOME"/.hermes-update-go.[0-9]* \
+    "${TMPDIR:-/tmp}"/hermes-update-run-[0-9]*-* \
     "${TMPDIR:-/tmp}"/hermes-update-ui-[0-9]*-*; do
   [ -e "$_stale" ] || [ -L "$_stale" ] || continue
   case "$_stale" in
@@ -1226,6 +1272,17 @@ if [ "$NO_GATEWAY" -eq 1 ]; then
   log "update requested without --gateway (remote-served Desktop)"
 fi
 
+# Ask git itself: `xcodebuild -checkFirstLaunchStatus` also fails on an Xcode whose tools run.
+# Set for the update child only, so the relaunched app keeps the user's own selection.
+UPDATE_DEVELOPER_DIR=""
+CLT_DIR="/Library/Developer/CommandLineTools"
+if [ "$(uname)" = "Darwin" ] && [ -x "$CLT_DIR/usr/bin/git" ] \
+    && ! run_bounded 60 /usr/bin/git --version >/dev/null \
+    && run_bounded 60 /usr/bin/env DEVELOPER_DIR="$CLT_DIR" /usr/bin/git --version >/dev/null; then
+  UPDATE_DEVELOPER_DIR="$CLT_DIR"
+  log "Apple's developer tools refuse to run (is the Xcode license accepted?); updating with $CLT_DIR"
+fi
+
 run_update() { # streams straight into the log (a killed run keeps its output);
   # OUT = this run's slice of the log. TERM goes back to default for the child
   # so neither it nor anything it starts (gateways) inherits our SIG_IGN.
@@ -1236,14 +1293,15 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   # but the marker names neither a live owner nor a live delegate. A
   # HUP/INT/QUIT that lands meanwhile is handled once it exits, exactly like a
   # foreground child.
-  local offset pid sig go="${TMPDIR:-/tmp}/hermes-update-go.$$"
+  local offset pid sig go="$HERMES_HOME/.hermes-update-go.$$"  # beside the marker it gates
   offset="$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')"
   PENDING_SIGNAL=""
   for sig in HUP INT QUIT; do trap "PENDING_SIGNAL=\${PENDING_SIGNAL:-$sig}" "$sig"; done
   rm -f "$go" 2>/dev/null
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
-    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
+    [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
+    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then
     : > "$go"
@@ -1266,7 +1324,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   [ -z "$PENDING_SIGNAL" ] || on_signal "$PENDING_SIGNAL"
 }
 
-log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
+log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
 publish_stage "Updating code and dependencies"
 run_update
 log "hermes update exit code: $CODE"
@@ -1342,6 +1400,11 @@ else
   # original generic copy, byte-identical).
   FAIL_EXCERPT="$(update_output_tail | tr '\n' ' ' | sed 's/ *$//')"
   [ -z "$FAIL_EXCERPT" ] || FINAL_MSG="$FINAL_MSG Last output: $FAIL_EXCERPT"
+  # GitHub never answered (outage, timeout, no network): retrying later is the whole fix, so say
+  # that instead of an exit code (update_cmd_git.GITHUB_UNREACHABLE_NOTICE prints it).
+  if printf '%s\n' "$OUT" | grep -q "GitHub couldn't be reached"; then
+    FINAL_MSG="Update failed: GitHub couldn't be reached. There may be an outage, or your internet connection isn't working. Nothing was changed. Try again later."
+  fi
   # The bricked-venv class is fixable and must not read as a generic exit 1:
   # a dead interpreter with a failed/impossible heal means retrying can never
   # succeed — tell the user what is actually wrong (#95759).

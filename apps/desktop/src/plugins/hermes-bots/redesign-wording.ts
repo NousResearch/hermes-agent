@@ -128,16 +128,13 @@ const en: BotsWording = {
     untitled: 'Untitled schedule'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `Runs on ${local ? 'this device' : owner}, including when this Desktop is closed. Only text is sent to agents on other computers.`,
+    textOnlyPeers: 'Only text is sent to agents on other computers.',
     ownerCannotSeatPeers: place =>
       `Hermes on ${place} can’t seat agents from other computers yet. Update Hermes there and run its gateway (hermes gateway run), then retry.`,
     peerGatewayChanged: place =>
       `${place} now runs a different Hermes installation than this agent came from. Reconnect it, then retry.`,
     peerRouteMissing: 'A selected agent’s computer isn’t connected. Reconnect it, then retry.',
-    pickBots: max => `Pick 2–${max} agents.`,
-    selectionElsewhere: connection =>
-      `These agents all live on ${connection}. Add an agent from this connection, or switch to ${connection} to start a group of its agents.`
+    pickBots: max => `Pick 2–${max} agents.`
   },
   editor: {
     cloneFrom: 'Clone from agent',
@@ -160,7 +157,7 @@ const en: BotsWording = {
       `The agent is created on ${target} and appears in the roster as a Connections agent. Chat routes to that machine.`,
     shareKeys: 'Share keys & accounts with the main agent',
     shareKeysHint:
-      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead.',
+      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead, unless the copy has its own saved login for that provider.',
     shareKeysOn: target => `Share keys & accounts with the default agent on ${target}`
   },
   group: {
@@ -218,6 +215,7 @@ const en: BotsWording = {
     emptyDesc: 'Create your first agent.',
     emptyTitle: 'No agents yet',
     gatewayRemoved: 'Machine removed',
+    loadingGatewayBots: 'Loading machine agents',
     newBotOrGroup: 'New agent or group chat',
     noHiddenMatch: 'No hidden agents match these filters.',
     noMatchFilters: 'No agents or group chats match these filters.',
@@ -367,16 +365,13 @@ const ja: BotsWording = {
     untitled: '無題のスケジュール'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `このデスクトップを閉じていても ${local ? 'このデバイス' : owner} で動作します。ほかのコンピューターのエージェントはテキストのみを受け取ります。`,
+    textOnlyPeers: 'ほかのコンピューターのエージェントにはテキストのみが送信されます。',
     ownerCannotSeatPeers: place =>
       `${place} の Hermes は、まだほかのコンピューターのエージェントを参加させられません。そこで Hermes を更新し、ゲートウェイ（hermes gateway run）を実行してから、再試行してください。`,
     peerGatewayChanged: place =>
       `${place} は、このエージェントとは別の Hermes インストールで動作しています。再接続してから、再試行してください。`,
     peerRouteMissing: '選択したエージェントのコンピューターが接続されていません。再接続してから、再試行してください。',
-    pickBots: max => `2〜${max} 個のエージェントを選択してください。`,
-    selectionElsewhere: connection =>
-      `これらのエージェントはすべて ${connection} にあります。この接続のエージェントを追加するか、${connection} に切り替えてそのエージェントだけのグループを作成してください。`
+    pickBots: max => `2〜${max} 個のエージェントを選択してください。`
   },
   editor: {
     cloneFrom: '複製元のエージェント',
@@ -461,6 +456,7 @@ const ja: BotsWording = {
     emptyDesc: '最初のエージェントを作成しましょう。',
     emptyTitle: 'エージェントはまだありません',
     gatewayRemoved: 'マシンが削除されました',
+    loadingGatewayBots: 'マシンのエージェントを読み込み中',
     newBotOrGroup: '新しいエージェントまたはグループチャット',
     noHiddenMatch: 'これらのフィルタに一致する非表示エージェントはありません。',
     noMatchFilters: 'これらのフィルタに一致するエージェントやグループチャットはありません。',
@@ -600,15 +596,12 @@ const zh: BotsWording = {
     untitled: '未命名计划'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `在 ${local ? '此设备' : owner} 上运行，即使此桌面端已关闭。其他电脑上的智能体仅接收文本。`,
+    textOnlyPeers: '其他电脑上的智能体仅接收文本。',
     ownerCannotSeatPeers: place =>
       `${place} 上的 Hermes 暂时无法让其他电脑上的智能体加入。请在那里更新 Hermes 并运行其网关（hermes gateway run），然后重试。`,
     peerGatewayChanged: place => `${place} 现在运行的 Hermes 安装与此智能体来源的不同。请重新连接，然后重试。`,
     peerRouteMissing: '所选智能体的电脑未连接。请重新连接，然后重试。',
-    pickBots: max => `选择 2–${max} 个智能体。`,
-    selectionElsewhere: connection =>
-      `这些智能体都在 ${connection} 上。请添加一个此连接上的智能体，或切换到 ${connection} 来创建只包含其智能体的群组。`
+    pickBots: max => `选择 2–${max} 个智能体。`
   },
   editor: {
     cloneFrom: '从智能体克隆',
@@ -681,6 +674,7 @@ const zh: BotsWording = {
     emptyDesc: '创建你的第一个智能体。',
     emptyTitle: '还没有智能体',
     gatewayRemoved: '机器已移除',
+    loadingGatewayBots: '正在加载机器智能体',
     newBotOrGroup: '新建智能体或群聊',
     noHiddenMatch: '没有已隐藏的智能体匹配这些筛选条件。',
     noMatchFilters: '没有智能体或群聊匹配这些筛选条件。',
@@ -812,15 +806,12 @@ const zhHant: BotsWording = {
     untitled: '未命名排程'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `在 ${local ? '此裝置' : owner} 上執行，即使此桌面端已關閉。其他電腦上的智慧體僅接收文字。`,
+    textOnlyPeers: '其他電腦上的智慧體僅接收文字。',
     ownerCannotSeatPeers: place =>
       `${place} 上的 Hermes 暫時無法讓其他電腦上的智慧體加入。請在那裡更新 Hermes 並執行其閘道（hermes gateway run），然後再試一次。`,
     peerGatewayChanged: place => `${place} 現在執行的 Hermes 安裝與此智慧體來源的不同。請重新連線，然後再試一次。`,
     peerRouteMissing: '所選智慧體的電腦未連線。請重新連線，然後再試一次。',
-    pickBots: max => `選擇 2–${max} 個智慧體。`,
-    selectionElsewhere: connection =>
-      `這些智慧體都在 ${connection} 上。請加入一個此連線上的智慧體，或切換到 ${connection} 來建立只包含其智慧體的群組。`
+    pickBots: max => `選擇 2–${max} 個智慧體。`
   },
   editor: {
     cloneFrom: '從智慧體複製',
@@ -899,6 +890,7 @@ const zhHant: BotsWording = {
     emptyDesc: '建立你的第一個智慧體。',
     emptyTitle: '還沒有智慧體',
     gatewayRemoved: '機器已移除',
+    loadingGatewayBots: '正在載入機器智慧體',
     newBotOrGroup: '新增智慧體或群組聊天',
     noHiddenMatch: '沒有已隱藏的智慧體符合這些篩選條件。',
     noMatchFilters: '沒有智慧體或群組聊天符合這些篩選條件。',
@@ -1014,15 +1006,12 @@ const ar: BotsWording = {
     turnNoAnswer: 'لم يستجب الوكيل في الوقت المناسب'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `تعمل على ${local ? 'هذا الجهاز' : owner} حتى عند إغلاق سطح المكتب هذا. تقبل الوكلاء على الأجهزة الأخرى النص فقط.`,
+    textOnlyPeers: 'لا يُرسل إلى الوكلاء على الأجهزة الأخرى سوى النص.',
     ownerCannotSeatPeers: place =>
       `لا يستطيع Hermes على ${place} بعدُ ضمّ وكلاء من أجهزة أخرى. حدّث Hermes هناك وشغّل بوابته (hermes gateway run)، ثم أعد المحاولة.`,
     peerGatewayChanged: place =>
       `يعمل ${place} الآن بتثبيت Hermes مختلف عن الذي جاء منه هذا الوكيل. أعد الاتصال به، ثم أعد المحاولة.`,
-    peerRouteMissing: 'جهاز أحد الوكلاء المحددة غير متصل. أعد الاتصال به، ثم أعد المحاولة.',
-    selectionElsewhere: connection =>
-      `كل هذه الوكلاء موجودة على ${connection}. أضف وكيلًا من هذا الاتصال، أو انتقل إلى ${connection} لبدء مجموعة من وكلاءه.`
+    peerRouteMissing: 'جهاز أحد الوكلاء المحددة غير متصل. أعد الاتصال به، ثم أعد المحاولة.'
   },
   group: {
     disbandTitle: 'حذف محادثة المجموعة؟',
@@ -1084,6 +1073,7 @@ const ar: BotsWording = {
     emptyDesc: 'أنشئ وكيلك الأول.',
     emptyTitle: 'لا توجد وكلاء بعد',
     gatewayRemoved: 'أُزيل الجهاز',
+    loadingGatewayBots: 'جارٍ تحميل وكلاء الجهاز',
     newBotOrGroup: 'وكيل أو محادثة مجموعة جديدة',
     noHiddenMatch: 'لا توجد وكلاء مخفية تطابق هذه المرشحات.',
     noMatchFilters: 'لا توجد وكلاء أو محادثات مجموعات تطابق هذه المرشحات.',
@@ -1099,8 +1089,11 @@ const ar: BotsWording = {
     waitingForGateway: 'في انتظار الاتصال بالجهاز… (قد تستغرق الأجهزة البعيدة بضع ثوانٍ؛ تُعاد المحاولة تلقائيًا)'
   },
   screen: {
+    attachTimedOut: 'لم تتصل الشاشة في الوقت المتوقع. حاول مرة أخرى أو أعد تحميل هذه النافذة.',
     autoOpenMenu: 'فتح الشاشة عندما يستخدمها الوكيل',
-    autoOpenOnToast: name => `تُفتح شاشة ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`
+    autoOpenOnToast: name => `تُفتح شاشة ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`,
+    reconnect: 'إعادة الاتصال',
+    viewerLoadFailed: 'تعذر تحميل عارض الشاشة. أعد تحميل هذه النافذة ثم حاول مرة أخرى.'
   },
   sections: {
     deleted: (name, count) => (count === 0 ? `تم حذف «${name}»` : `تم حذف «${name}» — عدد الوكلاء دون قسم: ${count}`),
@@ -1185,16 +1178,13 @@ const ru: BotsWording = {
     turnNoAnswer: 'агент не ответил вовремя'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `Работает на ${local ? 'этом устройстве' : owner}, даже когда этот Desktop закрыт. На других компьютерах агенты принимают только текст.`,
+    textOnlyPeers: 'Агентам на других компьютерах отправляется только текст.',
     ownerCannotSeatPeers: place =>
       `Hermes на ${place} пока не может принимать агентов с других компьютеров. Обновите там Hermes, запустите его шлюз (hermes gateway run) и повторите.`,
     peerGatewayChanged: place =>
       `На ${place} теперь работает другая установка Hermes, не та, из которой этот агент. Переподключите его и повторите.`,
     peerRouteMissing: 'Компьютер одного из выбранных агентов не подключён. Переподключите его и повторите.',
-    pickBots: max => `Выберите от 2 до ${max} агентов.`,
-    selectionElsewhere: connection =>
-      `Все эти агенты находятся на ${connection}. Добавьте агента из этого подключения или переключитесь на ${connection}, чтобы создать группу из его агентов.`
+    pickBots: max => `Выберите от 2 до ${max} агентов.`
   },
   group: {
     disbandTitle: 'Удалить групповой чат?',
@@ -1253,6 +1243,7 @@ const ru: BotsWording = {
     emptyDesc: 'Создайте первого агента.',
     emptyTitle: 'Агентов пока нет',
     gatewayRemoved: 'Компьютер удалён',
+    loadingGatewayBots: 'Загрузка агентов компьютера',
     newBotOrGroup: 'Новый агент или групповой чат',
     noHiddenMatch: 'Нет скрытых агентов с такими фильтрами.',
     noMatchFilters: 'Нет агентов или групповых чатов с такими фильтрами.',
@@ -1269,8 +1260,11 @@ const ru: BotsWording = {
       'Ожидание подключения к компьютеру… (удалённые компьютеры могут отвечать несколько секунд; повторная попытка автоматически)'
   },
   screen: {
+    attachTimedOut: 'Экран не подключился вовремя. Повторите попытку или перезагрузите это окно.',
     autoOpenMenu: 'Открывать экран, когда агент его использует',
-    autoOpenOnToast: name => `Экран ${name} открывается, когда агент начинает использовать рабочий стол`
+    autoOpenOnToast: name => `Экран ${name} открывается, когда агент начинает использовать рабочий стол`,
+    reconnect: 'Подключиться снова',
+    viewerLoadFailed: 'Не удалось загрузить просмотр экрана. Перезагрузите это окно и повторите попытку.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1357,16 +1351,13 @@ const fr: BotsWording = {
     turnNoAnswer: 'l’agent n’a pas répondu à temps'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `Fonctionne sur ${local ? 'cet appareil' : owner}, même lorsque ce Desktop est fermé. Les agents des autres ordinateurs acceptent uniquement du texte.`,
+    textOnlyPeers: 'Seul le texte est envoyé aux agents des autres ordinateurs.',
     ownerCannotSeatPeers: place =>
       `Hermes sur ${place} ne peut pas encore accueillir de agents d’autres ordinateurs. Mettez-y Hermes à jour et lancez sa passerelle (hermes gateway run), puis réessayez.`,
     peerGatewayChanged: place =>
       `${place} exécute maintenant une autre installation de Hermes que celle de cet agent. Reconnectez-le, puis réessayez.`,
     peerRouteMissing: 'L’ordinateur d’un agent sélectionné n’est pas connecté. Reconnectez-le, puis réessayez.',
-    pickBots: max => `Choisissez de 2 à ${max} agents.`,
-    selectionElsewhere: connection =>
-      `Ces agents se trouvent tous sur ${connection}. Ajoutez un agent de cette connexion, ou passez sur ${connection} pour créer un groupe avec ses agents.`
+    pickBots: max => `Choisissez de 2 à ${max} agents.`
   },
   group: {
     disbandTitle: 'Supprimer la discussion de groupe ?',
@@ -1425,6 +1416,7 @@ const fr: BotsWording = {
     emptyDesc: 'Créez votre premier agent.',
     emptyTitle: 'Aucun agent pour le moment',
     gatewayRemoved: 'Machine supprimée',
+    loadingGatewayBots: 'Chargement des agents de la machine',
     newBotOrGroup: 'Nouvel agent ou discussion de groupe',
     noHiddenMatch: 'Aucun agent masqué ne correspond à ces filtres.',
     noMatchFilters: 'Aucun agent ni discussion de groupe ne correspond à ces filtres.',
@@ -1442,8 +1434,11 @@ const fr: BotsWording = {
       'En attente de la connexion à la machine… (les machines distantes peuvent prendre quelques secondes ; nouvelle tentative automatique)'
   },
   screen: {
+    attachTimedOut: 'L’écran ne s’est pas connecté à temps. Réessayez ou rechargez cette fenêtre.',
     autoOpenMenu: 'Ouvrir l’écran lorsque l’agent l’utilise',
-    autoOpenOnToast: name => `L’écran de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`
+    autoOpenOnToast: name => `L’écran de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`,
+    reconnect: 'Se reconnecter',
+    viewerLoadFailed: 'Impossible de charger l’affichage de l’écran. Rechargez cette fenêtre, puis réessayez.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1532,17 +1527,14 @@ const de: BotsWording = {
     turnNoAnswer: 'der Agent hat nicht rechtzeitig geantwortet'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `Läuft auf ${local ? 'diesem Gerät' : owner}, auch wenn dieser Desktop geschlossen ist. Auf anderen Computern empfangen Agenten nur Text.`,
+    textOnlyPeers: 'An Agenten auf anderen Computern wird nur Text gesendet.',
     ownerCannotSeatPeers: place =>
       `Hermes auf ${place} kann noch keine Agenten anderer Computer aufnehmen. Aktualisieren Sie Hermes dort, starten Sie sein Gateway (hermes gateway run) und versuchen Sie es erneut.`,
     peerGatewayChanged: place =>
       `Auf ${place} läuft jetzt eine andere Hermes-Installation als die, von der dieser Agent stammt. Verbinden Sie ihn neu und versuchen Sie es erneut.`,
     peerRouteMissing:
       'Der Computer eines ausgewählten Agenten ist nicht verbunden. Verbinden Sie ihn neu und versuchen Sie es erneut.',
-    pickBots: max => `Wählen Sie 2–${max} Agenten.`,
-    selectionElsewhere: connection =>
-      `Diese Agenten liegen alle auf ${connection}. Füge einen Agenten dieser Verbindung hinzu oder wechsle zu ${connection}, um eine Gruppe mit dessen Agenten zu starten.`
+    pickBots: max => `Wählen Sie 2–${max} Agenten.`
   },
   group: {
     disbandTitle: 'Gruppenchat löschen?',
@@ -1601,6 +1593,7 @@ const de: BotsWording = {
     emptyDesc: 'Erstelle deinen ersten Agenten.',
     emptyTitle: 'Noch keine Agenten',
     gatewayRemoved: 'Rechner entfernt',
+    loadingGatewayBots: 'Rechner-Agenten werden geladen',
     newBotOrGroup: 'Neuer Agent oder Gruppenchat',
     noHiddenMatch: 'Keine ausgeblendeten Agenten entsprechen diesen Filtern.',
     noMatchFilters: 'Keine Agenten oder Gruppenchats entsprechen diesen Filtern.',
@@ -1617,8 +1610,11 @@ const de: BotsWording = {
       'Warte auf die Verbindung zum Rechner… (entfernte Rechner können einige Sekunden benötigen; automatischer neuer Versuch)'
   },
   screen: {
+    attachTimedOut: 'Der Bildschirm wurde nicht rechtzeitig verbunden. Versuche es erneut oder lade dieses Fenster neu.',
     autoOpenMenu: 'Bildschirm öffnen, wenn der Agent ihn verwendet',
-    autoOpenOnToast: name => `Der Bildschirm von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`
+    autoOpenOnToast: name => `Der Bildschirm von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`,
+    reconnect: 'Neu verbinden',
+    viewerLoadFailed: 'Die Bildschirmanzeige konnte nicht geladen werden. Lade dieses Fenster neu und versuche es erneut.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1705,17 +1701,14 @@ const es: BotsWording = {
     turnNoAnswer: 'el agente no respondió a tiempo'
   },
   crossGateway: {
-    gatewayPeer: (owner, local = false) =>
-      `Funciona en ${local ? 'este dispositivo' : owner}, incluso cuando este Desktop está cerrado. Los agentes de otros equipos solo reciben texto.`,
+    textOnlyPeers: 'A los agentes de otros equipos solo se les envía texto.',
     ownerCannotSeatPeers: place =>
       `Hermes en ${place} todavía no puede incorporar agentes de otros equipos. Actualiza Hermes allí, ejecuta su pasarela (hermes gateway run) y vuelve a intentarlo.`,
     peerGatewayChanged: place =>
       `${place} ejecuta ahora otra instalación de Hermes distinta de la de este agente. Vuelve a conectarlo y vuelve a intentarlo.`,
     peerRouteMissing:
       'El equipo de un agente seleccionado no está conectado. Vuelve a conectarlo y vuelve a intentarlo.',
-    pickBots: max => `Elige de 2 a ${max} agentes.`,
-    selectionElsewhere: connection =>
-      `Todos estos agentes están en ${connection}. Añade un agente de esta conexión o cambia a ${connection} para crear un grupo con sus agentes.`
+    pickBots: max => `Elige de 2 a ${max} agentes.`
   },
   group: {
     disbandTitle: '¿Eliminar el chat de grupo?',
@@ -1771,6 +1764,7 @@ const es: BotsWording = {
     emptyDesc: 'Crea tu primer agente.',
     emptyTitle: 'Aún no hay agentes',
     gatewayRemoved: 'Máquina eliminada',
+    loadingGatewayBots: 'Cargando agentes de la máquina',
     newBotOrGroup: 'Nuevo agente o chat de grupo',
     noHiddenMatch: 'Ningún agente oculto coincide con estos filtros.',
     noMatchFilters: 'Ningún agente ni chat de grupo coincide con estos filtros.',
@@ -1787,8 +1781,11 @@ const es: BotsWording = {
       'Esperando la conexión con la máquina… (las máquinas remotas pueden tardar unos segundos; se reintenta automáticamente)'
   },
   screen: {
+    attachTimedOut: 'La pantalla no se conectó a tiempo. Inténtalo de nuevo o recarga esta ventana.',
     autoOpenMenu: 'Abrir la pantalla cuando el agente la use',
-    autoOpenOnToast: name => `La pantalla de ${name} se abre cuando el agente empieza a usar su escritorio`
+    autoOpenOnToast: name => `La pantalla de ${name} se abre cuando el agente empieza a usar su escritorio`,
+    reconnect: 'Reconectar',
+    viewerLoadFailed: 'No se pudo cargar el visor de pantalla. Recarga esta ventana e inténtalo de nuevo.'
   },
   sections: {
     deleted: (name, count) =>

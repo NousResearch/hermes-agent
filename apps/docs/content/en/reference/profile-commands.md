@@ -27,7 +27,9 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `export` | Export an agent to a tar.gz archive. |
 | `import` | Import an agent from a tar.gz archive. |
 | `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
-| `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
+| `update` | Re-pull a distribution-managed agent and re-apply its bundle. For an agent from Hermes Market, review the update first. |
+| `setup` | Review or retry the plugins of an agent from Hermes Market. |
+| `validate` | Check an agent package before submitting it to the Marketplace. |
 | `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
 ## `hermes profile list`
@@ -80,9 +82,13 @@ Creates a new agent.
 | Argument / Option | Description |
 |-------------------|-------------|
 | `<name>` | Name for the new agent. Must be a valid directory name (alphanumeric, hyphens, underscores). |
-| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. |
-| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
+| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. Messaging bot tokens and allowlists are left behind unless you add `--clone-channels`. |
+| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). `shared-plugin-data/` is skipped too, because every agent already uses the one copy at the root. |
 | `--clone-from <profile>` | Clone config/skills/SOUL from a specific agent instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
+| `--clone-channels` | Also copy the source agent's messaging channels (bot tokens, allowlists, platform sections). Two agents holding one bot token collide, so this is refused while a running multiplexed gateway serves the source. See [Messaging channels are never cloned](../user-guide/profiles.md#messaging-channels-are-never-cloned---clone-channels-to-opt-in). |
+| `--sync-imports` | With `--clone` / `--clone-from`: also carry over the [`hermes import-agent`](../user-guide/import-from-other-agents.md) sync manifest, so the new agent stays registered against the same Claude Code / Codex trees (`hermes -p <name> import-agent --sync`). Config is never synced from the source agent. |
+| `--isolated-auth` | Copy the logins (`auth.json`) once instead of sharing the default agent's. Single-use OAuth logins are left out of the copy and read from the default agent, unless the copy kept another credential for that provider (an API key, or for Nous an agent key). Cloning from a named agent always copies its logins this way. |
+| `--no-credentials` | Copy no API keys, logins or model from the launch agent; run `<name> setup` afterwards. Not combinable with `--clone*`, which copies the source's keys. The default agent's logins stay readable for any provider the new agent has not signed in to. |
 | `--no-alias` | Skip wrapper script creation. |
 | `--description "<text>"` | One- or two-sentence description of what this agent is good at. Used by the kanban orchestrator to route tasks based on role instead of agent name alone. Skip and add later via `hermes profile describe`. Persisted in `<profile_dir>/profile.yaml`. |
 | `--no-skills` | Create an **empty** agent with zero bundled skills enabled. Writes a `.no-bundled-skills` marker into the agent so future `hermes update` runs won't re-seed the bundled set, and refuses to combine with `--clone`, `--clone-from`, or `--clone-all` (which would copy skills in anyway). Useful for narrow orchestrator agents or sandbox agents that should not inherit the full skill catalog. To toggle this on an already-created agent (including the default `~/.hermes`), use `hermes skills opt-out` / `hermes skills opt-in`. |
@@ -256,6 +262,15 @@ live inside the agent directory is rekeyed to their new path as well, so it stay
 after the rename; `hermes profile migrate-identity` retries that step too if it was reported as
 failed.
 
+The agent keeps its seat in the group chats of every agent of the installation, with its tag, its memory of the
+group and its pending work. An agent you create later under the old name is a new one: it gets none of them.
+A group that still has the seat of a deleted agent with the new name stays as it is, and the command names it:
+remove that seat in Manage members, then run `hermes profile migrate-identity <old-name> <new-name>`.
+The same command finishes the move when `hosted_rooms.profiles` already maps the new name to another home (the
+rename never overwrites that entry; change or remove it first) or when a running gateway could not make it.
+Group chats left with the old name by a rename made before this version are repaired when the gateway starts, if
+no agent has that name now and only one agent had it before.
+
 ## `hermes profile migrate-identity`
 
 ```bash
@@ -327,18 +342,18 @@ hermes profile export <name> [options]
 
 Exports an agent as a compressed tar.gz archive — a portable snapshot you can back up, move to another machine, or hand to someone else. `auth.json`, `.env` and the other credential stores are always excluded; see [what an export file contains](../user-guide/profile-distributions.md#what-an-export-file-contains).
 
-Also available in chat as [`/export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
+Also available in chat as [`/backup export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
 
 | Argument / Option | Description |
 |-------------------|-------------|
 | `<name>` | Agent to export. |
-| `-o`, `--output <path>` | Output file path (default: `<name>.tar.gz`). |
+| `-o`, `--output <path>` | Output file path. Default: `~/.hermes/profile-exports/<name>-<timestamp>.tar.gz` (under the default Hermes home, never the current directory). If that directory sits inside a Git checkout, Hermes uses `~/.hermes-profile-exports/` or a per-user temp directory instead, and refuses with an error if every candidate is inside a checkout; pass `-o` in that case. |
 
 **Example:**
 
 ```bash
 hermes profile export work
-# Creates work.tar.gz in the current directory
+# Creates ~/.hermes/profile-exports/work-<timestamp>.tar.gz and prints the path
 
 hermes profile export work -o ./work-2026-03-29.tar.gz
 ```
@@ -353,7 +368,7 @@ hermes profile import <archive> [options]
 
 Imports an agent from a tar.gz archive, as a new agent. Refuses to overwrite an existing agent, and cannot import as `default` (the built-in root agent) — pass `--name` in either case. A shell wrapper is created when the name doesn't collide with an existing command.
 
-Also available in chat as [`/import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent.
+Also available in chat as [`/backup import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent. It leaves out sign-ins (`auth.json`, MCP sign-ins) that an archive made by an older release may hold, because a copied sign-in stops working in one of the two agents; an archive's `.env` is kept.
 
 | Argument / Option | Description |
 |-------------------|-------------|
@@ -388,7 +403,7 @@ The recipient's user data (memories, sessions, auth, their own edits to
 updates.
 
 :::info
-Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/export` and `/import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
+Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/backup export` and `/backup import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
 :::
 
 ### `hermes profile install`
@@ -427,6 +442,22 @@ hermes profile install git@github.com:kyle/telemetry-distribution.git
 hermes profile install ./telemetry/
 ```
 
+### `hermes profile validate`
+
+```bash
+hermes profile validate <path> [--catalog-entry FILE] [--json]
+```
+
+Runs the agent catalog's admission checks on a package directory: private files, symlinks, keys, unreadable
+files, hidden text, `distribution.yaml`, plugins, MCP servers and the security scan. It reads every file,
+runs none of them, and lists all files, scripts and web addresses. Exits 1 when a check fails. See
+[Submitting an agent](../developer-guide/agent-catalog-submission.md).
+
+| Option | Description |
+|--------|-------------|
+| `--catalog-entry FILE` | The `agent-catalog/<name>.yaml` you will submit. Also checks that it matches the package and pins the commit checked out here. |
+| `--json` | Print the report as JSON. |
+
 ### `hermes profile update`
 
 ```bash
@@ -443,6 +474,39 @@ directory and re-run.
 
 `config.yaml` is preserved by default to keep your local overrides.
 Pass `--force-config` to reset it to the distribution's shipped config.
+
+#### Agents from Hermes Market [#update-a-market-agent]
+
+For an agent you added from Hermes Market, the same command shows a review
+first: the old and new version, what changes, which of your edits are kept,
+and each changed routine before and after. It then asks:
+
+1. Whether to use the new source, if the agent now comes from another
+   repository. Its routines are then paused.
+2. Whether to keep each changed routine running, where you can choose. If you
+   say no, the update pauses it.
+3. Whether to apply the update.
+
+Every question defaults to no. The command needs an interactive terminal to
+apply an update. Without one, it prints the review and exits with status 1. It
+refuses `--yes` and `--force-config`. If the new version requires a plugin
+that is not ready, set that plugin up in Hermes Market first.
+
+### `hermes profile setup`
+
+```bash
+hermes profile setup <name>
+```
+
+Shows the plugins an agent from Hermes Market asks for and whether each one is
+ready. In a terminal, it offers to install or enable each plugin separately;
+the default is no. Without a terminal, it only reports. An install uses the
+plugin catalog's current version. A plugin already installed from an earlier
+catalog version still counts.
+
+It covers plugins only. It lists missing plugin keys but does not ask for them;
+set those in the agent's **Keys** settings. The command exits with status 1
+when a required plugin is not ready.
 
 ### `hermes profile info`
 

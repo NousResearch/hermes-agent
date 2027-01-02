@@ -33,7 +33,7 @@ const hermes = vi.hoisted(() => ({
   getLocalModelsStatus: vi.fn(async () => ({ loading: {} }))
 }))
 
-vi.mock('@/hermes', () => hermes)
+vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<object>()), ...hermes }))
 vi.mock('@/lib/model-options', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestModelOptions: vi.fn()
@@ -157,7 +157,7 @@ function renderMenu(controller = makeController()) {
       <I18nProvider>
         <DropdownMenu open>
           <DropdownMenuContent>
-            <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow />} />
+            <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow owner={{ profile: 'default' }} />} />
           </DropdownMenuContent>
         </DropdownMenu>
       </I18nProvider>
@@ -170,11 +170,7 @@ function renderMenu(controller = makeController()) {
 describe('Webapp (no Electron preload flag): configured Local models are selectable', () => {
   beforeEach(() => setHost('browser'))
 
-  it.each([
-    ['Portal', true],
-    ['Classic', false]
-  ] as const)('%s shell: ModelPickerDialog shows and selects the advertised Local model', async (_shell, portal) => {
-    $shellChoice.set(portal)
+  it('ModelPickerDialog shows and selects the advertised Local model', async () => {
     const onSelect = renderPicker()
 
     const row = await screen.findByText(LOCAL_MODEL)
@@ -245,7 +241,7 @@ describe('Webapp (no Electron preload flag): configured Local models are selecta
         <I18nProvider>
           <DropdownMenu open>
             <DropdownMenuContent>
-              <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow />} />
+              <ModelCatalogMenu controller={controller} header={<LocalSetupMenuRow owner={{ profile: 'default' }} />} />
             </DropdownMenuContent>
           </DropdownMenu>
         </I18nProvider>

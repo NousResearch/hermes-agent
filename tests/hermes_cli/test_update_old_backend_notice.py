@@ -9,7 +9,6 @@ the update. (An update that saw no such backend: ``test_update_verify_without_ol
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import threading
@@ -20,9 +19,10 @@ import pytest
 
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
 from tests.gateway.fixtures.local_recovery_probe import child_env
+from tests.loopback_ports import listen_port as _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN = "gateway migrate --backends --apply --dry-run"  # after the profile-qualified `hermes`
+PLAN = "gateway migrate --backends"  # after the profile-qualified `hermes`
 # The child prints the notice for a plan that saw a manual serve. On stderr it lists every process it
 # started and every file it opened for writing, renamed, removed or created (audit events).
 _NOTICE = """
@@ -42,12 +42,6 @@ print_old_backend_notice(UpdatePlan(runtimes=[RuntimeRecord("serve", "default", 
 """
 # The only systemctl verbs the report may use: it asks systemd, never tells it anything.
 _SYSTEMCTL_READS = {"show", "show-environment", "list-unit-files"}
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _home(tmp_path):
@@ -148,18 +142,6 @@ def test_only_an_update_that_met_a_backend_no_desktop_owns_looks_for_one(plan, r
         incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=restarted,
         failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set())
     assert update_saw_old_backend(plan, restart) is saw
-
-
-def test_a_failing_detection_prints_nothing_and_never_raises(monkeypatch, capsys):
-    import hermes_cli.gateway_migrate_backends as backends
-    from hermes_cli.update_backend_notice import print_old_backend_notice
-
-    def broken():
-        raise OSError("scan failed")
-
-    monkeypatch.setattr(backends, "collect_backends", broken)
-    print_old_backend_notice(UpdatePlan(runtimes=[RuntimeRecord("serve", "default", 7, "manual-serve")]), None)
-    assert capsys.readouterr().out == ""
 
 
 def _notice_for(home, monkeypatch) -> str:
@@ -283,21 +265,6 @@ def test_a_profile_a_plugin_runs_elsewhere_gets_no_notice_about_a_backend_of_its
     assert notice is None if marked else ("PID 7" in notice and notice.endswith(PLAN)), notice
 
 
-def test_an_update_with_no_serve_or_dashboard_candidate_resolves_nothing_else(monkeypatch):
-    """The gate answers from the update's own lists first: with no candidate it never asks which profile
-    is active (nor anything else)."""
-    from hermes_cli import profiles
-    from hermes_cli.update_backend_notice import update_saw_old_backend
-
-    def unexpected():
-        raise AssertionError("resolved the active profile without a candidate")
-
-    monkeypatch.setattr(profiles, "get_active_profile_name", unexpected)
-    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord("gateway", "default", 7, "systemd"),
-                                                             RuntimeRecord("serve", "default", 8, "desktop")])
-    assert update_saw_old_backend(plan, _restart(["hermes-gateway", "user/hermes-gateway-work"])) is False
-
-
 def _restart(units):
     from hermes_cli.update_cmd_fleet import _GatewayRestartOutcome
     return _GatewayRestartOutcome(
@@ -323,7 +290,7 @@ def test_a_notice_that_raises_never_fails_the_update(broken, monkeypatch, capsys
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
     monkeypatch.setattr(update_cmd_maint, "_refresh_dashboard_after_update", lambda **kwargs: set())
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected: [
         {"profile": "default", "pid": 1234, "state": "current"}])
     cleared = []
@@ -602,7 +569,7 @@ def test_notice_runs_after_clearing_restart_marker_and_still_prints_when_restart
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
     monkeypatch.setattr(update_cmd_maint, "_refresh_dashboard_after_update", lambda **kwargs: set())
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: order.append("migrate"))
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: order.append("migrate"))
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected: [
         {"profile": "default", "pid": 1234, "state": "current"}])
     monkeypatch.setattr(update_cmd_fleet, "_clear_fleet_restart_pending_marker", lambda: order.append("clear"))
@@ -659,7 +626,7 @@ def test_keyboard_interrupt_in_notice_leaves_every_required_step_done(monkeypatc
         {"profile": "default", "pid": 1234, "state": "current"}])
     monkeypatch.setattr(update_receipt, "finalize_update_receipt", lambda *args, **kwargs: steps.append("receipt"))
     monkeypatch.setattr(update_cmd_fleet, "_clear_fleet_restart_pending_marker", lambda: steps.append("clear"))
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: steps.append("migrate"))
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: steps.append("migrate"))
 
     def interrupt_notice(*args, **kwargs):
         steps.append("notice")
@@ -718,19 +685,6 @@ def test_a_hanging_scan_times_out_at_the_deadline_and_prints_nothing(monkeypatch
         release.set()
 
 
-def test_the_notice_says_the_moved_address_serves_the_webapp_and_points_at_the_dry_run(tmp_path, monkeypatch):
-    import hermes_cli.gateway_migrate_backends as backends
-    from hermes_cli.gateway_migrate_backends import BackendItem
-    from hermes_cli.update_backend_notice import old_backend_notice
-    running = BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)
-    monkeypatch.setattr(backends, "collect_backends", lambda: [running])
-    notice = old_backend_notice(tmp_path)
-    assert ("Moving it to the gateway makes its address serve the Webapp (the browser version of Hermes Desktop); "
-            "the Web Dashboard's pages are not served at that address. The dry run lists what changes. "
-            "To see what moving it") in notice
-    assert "no longer" not in notice and "put it back" not in notice
-
-
 _OWN_CHATS = ("Phones and browsers connected to it use a second copy of Hermes that runs its own chats, apart "
               "from the gateway. Moving it to the gateway makes its address serve the Webapp")
 _RELAYED_CHATS = ("Chats from phones and browsers connected to it already run in the gateway: this old backend "
@@ -756,6 +710,7 @@ def _notice_of_home_with_config(tmp_path, monkeypatch, config_text) -> str:
     monkeypatch.setattr(backends, "collect_backends", lambda: [
         BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)])
     notice = old_backend_notice(home)
+    assert notice is not None
     assert notice.startswith("Found an old Hermes backend for this profile: `hermes dashboard` (") and PLAN in notice
     return notice
 

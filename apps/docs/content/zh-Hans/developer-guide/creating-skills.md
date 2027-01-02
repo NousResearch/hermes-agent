@@ -34,7 +34,7 @@ skills/
 │       └── scripts/              # 可选：辅助脚本
 │           └── search_arxiv.py
 ├── productivity/
-│   └── ocr-and-documents/
+│   └── pdf/
 │       ├── SKILL.md
 │       ├── scripts/
 │       └── references/
@@ -256,7 +256,7 @@ required_credential_files:
 对简单的 API key 和 token（存储在 `~/.hermes/.env` 中的字符串）使用 `required_environment_variables`。对 OAuth token 文件、客户端密钥、服务账号 JSON、证书或任何以磁盘文件形式存在的凭证使用 `required_credential_files`。
 :::
 
-完整示例请参见 `skills/productivity/google-workspace/SKILL.md`，其中同时使用了两者。
+完整示例请参见 `optional-skills/productivity/google-workspace/SKILL.md`，其中同时使用了两者。
 
 ## Skill 规范
 
@@ -369,7 +369,8 @@ hermes skills tap add owner/repo
 
 Hermes 现在可以通过多种外部发现模型使用第三方 skill：
 - 直接 GitHub 标识符（例如 `openai/skills/k8s`）
-- `skills.sh` 标识符（例如 `skills-sh/vercel-labs/json-render/json-render-react`）
 - 从 `/.well-known/skills/index.json` 提供的知名端点
+
+`skills.sh` 目录和 ClawHub 已被排除：Hermes 拒绝对其进行搜索、浏览、安装、查看和更新检查，因此 skills.sh 标识符（`skills-sh/...`）不再可安装。请改为发布到 GitHub 仓库——普通的 `owner/repo/skill` 标识符通过 GitHub 解析。
 
 如果你希望 skill 无需 GitHub 专属安装器即可被发现，除了在仓库或市场中发布外，还可以考虑通过知名端点提供服务。

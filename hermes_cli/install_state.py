@@ -24,6 +24,7 @@ from functools import cache, cached_property
 from glob import glob
 from pathlib import Path
 from typing import Any
+from hermes_cli.profile_env import load_env_file
 
 _MAX_FILE_BYTES = 1 << 20
 
@@ -400,8 +401,6 @@ _USER_ENV_CATEGORIES = frozenset({"provider", "tool", "messaging", "skill"})
 
 def _provider_key(home: _Root) -> bool:
     from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
-
-    from agent.secret_scope import load_env_file
 
     path = home.file(".env")
     if not path.is_file():

@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
+import type { SkillInfo } from '@/types/hermes'
 
-import { PageSearchShell, PageStickySecondaryTrailing } from '../../page-search-shell'
+import { PageSearchShell } from '../../page-search-shell'
 
 import { CatalogBrowser } from './catalog-browser'
 import { type CatalogEntry, type CatalogKind, parseCatalog } from './catalog-data'
+import { buildSkillCatalog } from './skill-catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
@@ -25,7 +27,15 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[], headerActions?: ReactNode) {
+function setup(
+  kind: CatalogKind,
+  agentLayout = false,
+  portal = false,
+  rows?: CatalogEntry[],
+  headerActions?: ReactNode,
+  installedEntries?: CatalogEntry[],
+  onUpdateAll?: () => void
+) {
   const entries =
     rows ??
     parseCatalog(
@@ -67,11 +77,13 @@ function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: Ca
             agentLayout={agentLayout}
             drilldownActive={drilldown}
             headerActions={headerActions}
+            installedEntries={installedEntries}
             isInstalled={entry => entry.name === 'beta'}
             kind={kind}
             onDrilldownChange={setDrilldown}
             onInstall={onInstall}
             onQueryChange={setQuery}
+            onUpdateAll={onUpdateAll}
             query={query}
           />
         </PageSearchShell>
@@ -170,46 +182,36 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     expect($catalogCardView.get()).toBe(false)
   })
 
-  it('keeps row 1 empty and puts the tab tools in the second row', () => {
+  it('puts the tab actions on the tab row and the view/filter toolbar below them', () => {
     $shellChoice.set(true)
-
-    setup(kind, false, true)
-
-    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
-    expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
-    expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
-    expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
-  })
-
-  it('stands Sort directly beside Filters and keeps the ··· menu last on the right', () => {
-    $shellChoice.set(true)
-    const { container } = setup(
+    setup(
       kind,
       false,
       true,
       undefined,
       <>
         <button type="button">Install from Git</button>
-        <PageStickySecondaryTrailing>
-          <button aria-label="Show more" type="button">
-            ···
-          </button>
-        </PageStickySecondaryTrailing>
+        <button aria-label="Plugin options" type="button">
+          ···
+        </button>
       </>
     )
 
-    const tools = container.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
-    const filterTrigger = within(tools).getByRole('button', { name: 'Filters' }).parentElement!
-    const sort = within(tools).getByRole('button', { name: 'Sort by' })
+    const row = globalThis.document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    const tools = globalThis.document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
 
-    // Sort shares the filter row, immediately after the Filters trigger.
-    expect(filterTrigger.nextElementSibling?.contains(sort)).toBe(true)
+    // HADESK-624: the tab's own management actions end the tab row.
+    const tabActions = row.querySelector<HTMLElement>('[data-slot="page-sticky-row-tab-trailing"]')!
+    expect(within(tabActions).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(within(tabActions).getByRole('button', { name: 'Plugin options' })).toBeTruthy()
 
-    // The overflow menu portals into the trailing slot, after the page's own action (the scope).
-    const trailing = tools.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary-trailing"]')!
-    expect(trailing.contains(within(tools).getByRole('button', { name: 'Show more' }))).toBe(true)
-    expect(tools.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
+    // Row 2 is the query toolbar: search, quick filters, Filters/Sort icons — never the tab's own
+    // setup actions.
+    expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
+    expect(within(tools).getByRole('button', { name: 'All' })).toBeTruthy()
+    expect(within(tools).getByRole('button', { name: 'Filters' })).toBeTruthy()
+    expect(within(tools).getByRole('button', { name: 'Sort by' })).toBeTruthy()
+    expect(within(tools).queryByRole('button', { name: 'Install from Git' })).toBeNull()
   })
 
   it('defaults to Relevance while searching and keeps name matches first under an explicit order', async () => {
@@ -404,12 +406,20 @@ it('keeps the category trail and Back when the category page has no results', as
   await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
 })
 
+/** The redesigned toolbar's facet pickers live in its Filters popover. */
+const openFiltersPanel = async () => {
+  fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+
+  return within(await screen.findByRole('dialog', { name: 'Filters' }))
+}
+
 it('leaves the drill-down through a filter chip without a ghost trail', async () => {
   $shellChoice.set(true)
-  const { container } = setup('skills', false, true, memoryShelf())
+  setup('skills', false, true, memoryShelf())
   await drillIntoMemory()
 
-  const chip = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
+  const filters = await openFiltersPanel()
+  const chip = () => filters.getByRole('button', { name: 'Memory' })
 
   expect(chip().getAttribute('aria-pressed')).toBe('true')
   fireEvent.click(chip())
@@ -439,8 +449,8 @@ it('keeps both shelves when Back leaves a multi-category drill-down', async () =
   $shellChoice.set(true)
   const { container } = setup('skills', false, true, mixedShelves())
 
-  const chip = (name: string) =>
-    within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name })
+  const filters = await openFiltersPanel()
+  const chip = (name: string) => filters.getByRole('button', { name })
   fireEvent.click(chip('Memory'))
   fireEvent.click(chip('Tools'))
 
@@ -458,20 +468,19 @@ it('keeps both shelves when Back leaves a multi-category drill-down', async () =
 it('treats a merged category as one flat view', async () => {
   $shellChoice.set(true)
   const { container } = setup('skills', false, true, ecommerceShelf())
-  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+  const filters = await openFiltersPanel()
 
-  fireEvent.click(filters().getByRole('button', { name: 'E-commerce' }))
+  fireEvent.click(filters.getByRole('button', { name: 'E-commerce' }))
 
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
   expect(container.querySelector('.catalog-filtered-results')).not.toBeNull()
   expect(container.querySelector('[data-catalog-section]')).toBeNull()
-  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
 })
 
 it('drills every folded key of a merged category and clears them in one click', async () => {
   $shellChoice.set(true)
-  const { container } = setup('skills', false, true, ecommerceShelf())
-  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+  setup('skills', false, true, ecommerceShelf())
 
   await waitFor(() => expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0))
   fireEvent.click(screen.getAllByRole('button', { name: 'See all' })[0])
@@ -480,16 +489,16 @@ it('drills every folded key of a merged category and clears them in one click', 
   expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'E-commerce', level: 1 })).toBeTruthy()
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
-  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
 
-  fireEvent.click(filters().getByRole('button', { name: 'E-commerce' }))
+  const filters = await openFiltersPanel()
+  fireEvent.click(filters.getByRole('button', { name: 'E-commerce' }))
   await waitFor(() => expect(breadcrumb()).toBeNull())
 })
 
 it('drills a label-aliased merged category as one canonical category', async () => {
   $shellChoice.set(true)
-  const { container } = setup('skills', false, true, aiAgentsShelf())
-  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+  setup('skills', false, true, aiAgentsShelf())
 
   await waitFor(() => expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0))
   fireEvent.click(screen.getAllByRole('button', { name: 'See all' })[0])
@@ -498,9 +507,10 @@ it('drills a label-aliased merged category as one canonical category', async () 
   expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'AI Agents', level: 1 })).toBeTruthy()
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
-  expect(container.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
-  expect(filters().getByRole('button', { name: 'AI Agents' }).getAttribute('aria-pressed')).toBe('true')
-  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+  expect(globalThis.document.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
+  const filters = await openFiltersPanel()
+  expect(filters.getByRole('button', { name: 'AI Agents' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
 })
 
 it('returns focus to the visible drilled card, never the hidden shelf copy', async () => {
@@ -535,7 +545,7 @@ it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering 
 })
 
 const openSortMenu = () =>
-  fireEvent.pointerDown(screen.getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+  fireEvent.pointerDown(screen.getByRole('button', { name: /^Sort/ }), { button: 0, pointerType: 'mouse' })
 
 // An explicit sort must leave the discovery shelves: their packBento re-sorts rows by stars, which
 // would ignore the order the user just picked.
@@ -616,4 +626,244 @@ it('checks the first available sort when a plugin feed has no stars', async () =
 
   expect(screen.queryByRole('menuitemradio', { name: 'Most starred' })).toBeNull()
   expect((await screen.findByRole('menuitemradio', { name: 'Name' })).getAttribute('aria-checked')).toBe('true')
+})
+
+// ── The redesigned toolbar's read-only query grammar (HADESK-624) ──
+
+describe('redesigned toolbar (HADESK-624)', () => {
+  const toolbar = () => globalThis.document.querySelector<HTMLElement>('[data-catalog-toolbar]')!
+
+  it('toggles Installed from the quick filter group beside the search', async () => {
+    $shellChoice.set(true)
+    setup('skills', false, true)
+
+    expect(screen.getAllByRole('article')).toHaveLength(2)
+    fireEvent.click(within(toolbar()).getByRole('button', { name: /^Installed/ }))
+
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+    expect(within(card('beta')).getByRole('button', { name: 'Added beta' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'alpha' })).toBeNull()
+  })
+
+  it('names the Filters control with its active count and chips every facet', async () => {
+    $shellChoice.set(true)
+    setup('skills', false, true)
+
+    const filters = await openFiltersPanel()
+    fireEvent.click(filters.getByRole('button', { name: 'Memory' }))
+    fireEvent.keyDown(globalThis.document.body, { key: 'Escape' })
+
+    expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
+    // A non-colour cue: the active constraints row carries the chip and a Clear control.
+    const constraints = globalThis.document.querySelector<HTMLElement>('[data-catalog-constraints]')!
+    expect(within(constraints).getByText('Memory')).toBeTruthy()
+    expect(within(constraints).getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+
+    fireEvent.click(within(constraints).getByRole('button', { name: 'Remove: Memory' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Filters (1 active)' })).toBeNull())
+    expect(globalThis.document.querySelector('[data-catalog-constraints]')).toBeNull()
+  })
+
+  it('marks a non-default sort with an active dot, a chip, and a reset through the chip', async () => {
+    $shellChoice.set(true)
+    setup('skills', false, true)
+
+    openSortMenu()
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+
+    const sort = await screen.findByRole('button', { name: 'Sort: Name' })
+    expect(sort.getAttribute('data-active')).toBe('true')
+
+    const constraints = globalThis.document.querySelector<HTMLElement>('[data-catalog-constraints]')!
+    expect(within(constraints).getByText('Sort: Name')).toBeTruthy()
+
+    fireEvent.click(within(constraints).getByRole('button', { name: 'Remove: Sort: Name' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sort by' })).toBeTruthy())
+    expect(globalThis.document.querySelector('[data-catalog-constraints]')).toBeNull()
+  })
+
+  it('announces the filtered result count politely', async () => {
+    $shellChoice.set(true)
+    setup('skills', false, true)
+
+    const live = toolbar().querySelector('[aria-live="polite"]')!
+    expect(live.textContent).toBe('2 results')
+
+    fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+      target: { value: 'alpha workflow' }
+    })
+
+    await waitFor(() => expect(live.textContent).toBe('1 result'))
+  })
+
+  it('surfaces Update all in a contextual bar while Updates is filtered', async () => {
+    $shellChoice.set(true)
+    const installed = parseCatalog('plugins', [
+      {
+        name: 'alpha',
+        category: 'memory',
+        description: 'alpha workflow',
+        identifier: 'official/alpha',
+        source: 'official',
+        tags: [],
+        tier: 'official'
+      }
+    ]).map(entry => ({ ...entry, id: `installed:${entry.identifier}`, updateAvailable: true }))
+    const onUpdateAll = vi.fn()
+    setup('plugins', false, true, undefined, undefined, installed, onUpdateAll)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Updates 1' }))
+
+    const bar = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-catalog-updates-bar]')!)
+    fireEvent.click(within(bar).getByRole('button', { name: 'Update all (1)' }))
+
+    expect(onUpdateAll).toHaveBeenCalledOnce()
+  })
+})
+
+it.each(['skills', 'plugins'] as const)('the %s detail waits for a linked entry, then closes with it', async kind => {
+  const [other, linked] = parseCatalog(
+    kind,
+    ['alpha', 'beta'].map(name => ({ category: 'memory', description: '', identifier: name, name, source: 'official' }))
+  ).map(entry => ({ ...entry, id: `installed:${entry.name}` }))
+
+  queryClient.setQueryData(['public-catalog', kind], [other])
+
+  const view = (installedEntries: CatalogEntry[]) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PageSearchShell onSearchChange={() => {}} searchPlaceholder="Search catalog" searchValue="">
+          <CatalogBrowser
+            installedEntries={installedEntries}
+            isInstalled={entry => entry.id === linked.id}
+            kind={kind}
+            onInstall={() => {}}
+            selectedEntryId={linked.id}
+          />
+        </PageSearchShell>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const { rerender } = render(view([]))
+  rerender(view([linked]))
+  expect(await screen.findByRole('dialog', { name: 'beta' })).toBeTruthy()
+
+  rerender(view([]))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy()
+})
+
+describe('an open detail follows its entry', () => {
+  const [other, linked] = parseCatalog(
+    'skills',
+    ['alpha', 'field-notes'].map(name => ({
+      category: 'memory',
+      description: '',
+      identifier: `owner/${name}`,
+      installIdentifier: `owner/${name}`,
+      name,
+      source: 'github'
+    }))
+  )
+
+  const local = (name: string, hub_name: null | string): SkillInfo => ({
+    category: 'memory',
+    description: '',
+    enabled: true,
+    hub_name,
+    name,
+    provenance: hub_name ? 'hub' : 'agent'
+  })
+
+  const record = { 'owner/field-notes': { name: 'field-notes' } }
+
+  function open(entryId: string, first: SkillInfo[], installed: Record<string, { name: string }> = {}) {
+    queryClient.setQueryData(['public-catalog', 'skills'], [other, linked])
+
+    const view = (skills: SkillInfo[], installed: Record<string, { name: string }>, pending = false) => {
+      const catalog = buildSkillCatalog(skills, { installed } as never, { skills: [] }, { updates: [] }, [])
+
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <PageSearchShell onSearchChange={() => {}} searchPlaceholder="Search catalog" searchValue="">
+              <CatalogBrowser
+                installedEntries={catalog.entries}
+                installedPending={pending}
+                isInstalled={entry => catalog.skillsById.has(entry.id)}
+                isSuperseded={entry => !entry.id.startsWith('installed:') && catalog.skillsByName.has(entry.name)}
+                kind="skills"
+                matchInstalled={catalog.matchInstalled}
+                onInstall={() => {}}
+                renderInstalledDetail={entry => <p>{`page of ${entry.id}`}</p>}
+                selectedEntryId={entryId}
+              />
+            </PageSearchShell>
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+    }
+
+    const { rerender } = render(view(first, installed))
+
+    return (...args: Parameters<typeof view>) => rerender(view(...args))
+  }
+
+  const page = () => screen.queryByRole('dialog')?.textContent ?? ''
+
+  it.each(['field-notes', 'Field Notes'])('stays on the skill an install lists as "%s"', async declared => {
+    const show = open(linked.id, [])
+    await waitFor(() => expect(page()).toContain(`page of ${linked.id}`))
+
+    // The skill list answers before the lock map that ties the row to its library entry.
+    show([local(declared, 'field-notes')], {})
+    expect(page()).toContain('page of')
+    expect(page()).toContain('field-notes')
+
+    show([local(declared, 'field-notes')], record)
+    await waitFor(() => expect(page()).toContain('page of installed:hub::field-notes'))
+
+    // An update may change the declared name.
+    show([local('Renamed Notes', 'field-notes')], record)
+    expect(page()).toContain('page of installed:hub::field-notes')
+
+    show([local('mine', null)], {})
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('outlives a list that is loading or empty for a moment, not one that stays empty', async () => {
+    const show = open('installed:mine', [local('mine', null)])
+    await waitFor(() => expect(page()).toContain('page of installed:mine'))
+
+    show([], {}, true)
+    expect(page()).toContain('page of installed:mine')
+    show([], {})
+    expect(page()).toContain('page of installed:mine')
+    show([local('mine', null)], {})
+    expect(page()).toContain('page of installed:mine')
+
+    show([], {})
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 4000 })
+  })
+
+  it('stays on an installed skill whose hub record arrives later', async () => {
+    const early = { ...local('Field Notes', null), path: '/skills/field-notes' }
+    const show = open('installed:Field Notes', [local('mine', null), early])
+    await waitFor(() => expect(page()).toContain('page of installed:Field Notes'))
+
+    show([local('mine', null), { ...early, hub_name: 'field-notes', provenance: 'hub' }], record)
+    await waitFor(() => expect(page()).toContain('page of installed:hub::field-notes'))
+  })
+
+  it('closes on a removed skill instead of moving to the install that has its name in the library', async () => {
+    // `field-notes` is the user's own skill here; the hub install in the folder of that name declares `Journal`.
+    const journal = { ...local('Journal', 'field-notes'), path: '/skills/field-notes' }
+    const own = { ...local('owner/field-notes', null), path: '/project/field-notes' }
+    const show = open('installed:owner/field-notes', [journal, own], record)
+    await waitFor(() => expect(page()).toContain('page of installed:owner/field-notes'))
+
+    show([journal], record)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
 })

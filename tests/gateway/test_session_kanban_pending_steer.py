@@ -61,7 +61,7 @@ def _claim_proofs(monkeypatch, *answers):
 
 
 def _judge_continues(monkeypatch):
-    monkeypatch.setattr("hermes_cli.goals.judge_goal",
+    monkeypatch.setattr("hermes_cli.goals.kanban_loop.judge_goal",
                         lambda *a, **k: ("continue", "keep going", False, False, False))
 
 

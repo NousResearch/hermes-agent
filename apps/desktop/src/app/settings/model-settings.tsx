@@ -1,4 +1,4 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -35,11 +35,17 @@ import type {
 import { useI18n } from '@/i18n'
 import { isCodeSkewRestartRequired } from '@/lib/code-skew-error'
 import { AlertTriangle, Cpu, Loader2 } from '@/lib/icons'
-import { catalogProviderMatches, connectableInProviders, findCatalogProvider } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  connectableInProviders,
+  findCatalogProvider,
+  persistentReasoningOffered
+} from '@/lib/model-options'
 import { composerServiceTier } from '@/lib/model-status-label'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { followNewMainModel, setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -49,6 +55,7 @@ import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-co
 import { agentSettingsSearch } from '../agent-settings/settings-routes'
 import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+import { useSaveOnLeave } from '../hooks/use-save-on-leave'
 import { PanelEmpty } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
@@ -56,6 +63,7 @@ import {
   AUX_FOLLOW_BASE,
   AuxFollowBaseButton,
   auxMainRoute,
+  type AuxTaskMeta,
   AuxTaskRouteSummary,
   useAuxTaskRows
 } from './aux-task-rows'
@@ -68,6 +76,7 @@ import { useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
+import { useRefreshModels } from './use-refresh-models'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -432,6 +441,7 @@ interface ModelSettingsProps {
 }
 
 interface MainModelDefaultsProps {
+  agentLayout?: boolean
   config: HermesConfigRecord
   extraRows?: ReactNode
   mainModel: { model: string; provider: string }
@@ -440,7 +450,23 @@ interface MainModelDefaultsProps {
   unifiedLayout?: boolean
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function mainEffortSelection(raw: string, persistentOffered: boolean) {
+  if (raw === 'persistent' && !persistentOffered) {
+    return ''
+  }
+
+  return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
+}
+
+function MainModelDefaults({
+  agentLayout,
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -453,6 +479,11 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     return row?.capabilities?.[mainModel.model]
   }, [providers, mainModel])
 
+  const mainPersistent = persistentReasoningOffered(
+    findCatalogProvider(providers, mainModel.provider)?.capabilities,
+    mainModel.model
+  )
+
   const reasoningSupported = mainCaps?.reasoning ?? true
   const fastSupported = mainCaps?.fast ?? false
   const ultrafastSupported = mainCaps?.ultrafast ?? false
@@ -463,7 +494,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     .trim()
     .toLowerCase()
 
-  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
+  const effortValue = mainEffortSelection(rawEffort, mainPersistent)
 
   // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
   // only shows as a choice on models that offer it.
@@ -482,10 +513,10 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
           action={
             <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue}>
               <SelectTrigger aria-label={m.reasoning} className={cn('min-w-28', CONTROL_TEXT)}>
-                <SelectValue />
+                <SelectValue placeholder={t.shell.modelOptions.persistent} />
               </SelectTrigger>
               <SelectContent>
-                {REASONING_EFFORT_VALUES.map(value => (
+                {offeredEfforts(REASONING_EFFORT_VALUES, mainPersistent).map(value => (
                   <SelectItem key={value} value={value}>
                     {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                   </SelectItem>
@@ -540,12 +571,259 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     )
   }
 
+  // The agent page keeps the everyday main-model tuning visible above Advanced.
+  if (agentLayout) {
+    return (
+      <SettingsGroup title={m.defaultsLabel}>
+        <SettingsCard>{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
   return (
     <div className="mt-6 grid gap-1">
       <p className="mb-1 text-xs text-muted-foreground">{m.defaultsLabel}</p>
       {rows}
     </div>
   )
+}
+
+interface AuxiliaryModelsSectionProps {
+  applying: boolean
+  auxDraft: { model: string; provider: string; reasoningEffort: string }
+  auxDraftProviderModels: readonly string[]
+  auxRows: AuxTaskMeta[]
+  auxiliary: AuxiliaryModelsResponse | null
+  auxiliaryTaskLabel: (key: string) => string
+  editingAuxTask: null | string
+  endpointForProvider: (provider: string) => object
+  mainModel: { model: string; provider: string } | null
+  onApplyDraft: (task: string) => void
+  onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
+  onBeginEdit: (task: string) => void
+  onDismissStale: () => void
+  onRefreshModels: () => Promise<void>
+  onReset: () => void
+  onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
+  onSetEditing: (task: null | string) => void
+  persistentStaleAux: readonly StaleAuxAssignment[]
+  providerOptions: readonly ModelOptionProvider[]
+  providers: readonly ModelOptionProvider[]
+  showMain: boolean
+  staleAuxDismissed: boolean
+  subpage?: string
+  switchStaleAux: readonly StaleAuxAssignment[]
+}
+
+/** Settings › Models › Auxiliary models: one Portal card of task rows (classic keeps the bare grid),
+ *  with the section description and its "Reset all to main" action on the shared header. */
+function AuxiliaryModelsSection({
+  applying,
+  auxDraft,
+  auxDraftProviderModels,
+  auxiliary,
+  auxiliaryTaskLabel,
+  auxRows,
+  editingAuxTask,
+  endpointForProvider,
+  mainModel,
+  onApplyDraft,
+  onAssign,
+  onBeginEdit,
+  onDismissStale,
+  onRefreshModels,
+  onReset,
+  onSetDraft,
+  onSetEditing,
+  persistentStaleAux,
+  providerOptions,
+  providers,
+  showMain,
+  staleAuxDismissed,
+  subpage,
+  switchStaleAux
+}: AuxiliaryModelsSectionProps) {
+  const { t } = useI18n()
+  const m = t.settings.model
+  const portal = usePortalShell()
+
+  return (
+    <SettingsGroup
+      action={
+        portal ? (
+          <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="secondary">
+            {m.resetAllToMain}
+          </Button>
+        ) : undefined
+      }
+      description={portal ? m.auxiliaryDesc : undefined}
+      title={subpage === undefined ? m.auxiliaryTitle : undefined}
+    >
+      {!portal && (
+        <>
+          <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
+            {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
+            <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="textStrong">
+              {m.resetAllToMain}
+            </Button>
+          </div>
+          <p className="mb-2 text-xs text-muted-foreground">{m.auxiliaryDesc}</p>
+        </>
+      )}
+      {(switchStaleAux.length === 0 || !showMain) && persistentStaleAux.length > 0 && !staleAuxDismissed && (
+        <div className="mb-2.5">
+          <StaleAuxWarning
+            applying={applying}
+            onDismiss={onDismissStale}
+            onReset={onReset}
+            slots={persistentStaleAux}
+            taskLabel={auxiliaryTaskLabel}
+          />
+        </div>
+      )}
+      <SettingsCard classicClassName="grid gap-1">
+        {auxRows.map(meta => {
+            const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
+            const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
+            const isAuto = !current || !current.provider || current.provider === 'auto'
+            const isEditing = editingAuxTask === meta.key
+
+            return (
+              <div className="scroll-mt-6 rounded-lg" id={`aux-task-${meta.key}`} key={meta.key}>
+                <ListRow
+                  action={
+                    !isEditing && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {meta.inheritFrom && !isAuto && (
+                          <AuxFollowBaseButton
+                            baseLabel={auxiliaryTaskLabel(meta.inheritFrom)}
+                            disabled={applying}
+                            onFollow={() => onAssign(meta.key, AUX_FOLLOW_BASE)}
+                          />
+                        )}
+                        <Button
+                          disabled={!mainModel || applying}
+                          onClick={() => mainModel && onAssign(meta.key, auxMainRoute(mainModel, endpointForProvider))}
+                          size="sm"
+                          variant={portal ? 'ghost' : 'text'}
+                        >
+                          {m.setToMain}
+                        </Button>
+                        <Button
+                          disabled={!providers.length || applying}
+                          onClick={() => onBeginEdit(meta.key)}
+                          size="sm"
+                          variant={portal ? 'secondary' : 'textStrong'}
+                        >
+                          {m.change}
+                        </Button>
+                      </div>
+                    )
+                  }
+                  below={
+                    isEditing && (
+                      <div className="mt-2 grid gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Select
+                            onValueChange={value => onSetDraft(prev => ({ ...prev, provider: value, model: '' }))}
+                            value={findCatalogProvider(providers, auxDraft.provider)?.slug ?? auxDraft.provider}
+                          >
+                            <SelectTrigger aria-label={`${copy.label} provider`} className={cn('min-w-32', CONTROL_TEXT)}>
+                              <SelectValue placeholder={m.provider} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {providerOptions.map(provider => (
+                                <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
+                                  {provider.name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <ModelSelect
+                            aria-label={`${copy.label} model`}
+                            className="min-w-48"
+                            models={auxDraftProviderModels}
+                            onRefresh={onRefreshModels}
+                            onValueChange={value => onSetDraft(prev => ({ ...prev, model: value }))}
+                            provider={findCatalogProvider(providers, auxDraft.provider)}
+                            providerSlug={auxDraft.provider}
+                            value={auxDraft.model}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-muted-foreground">{m.reasoning}</span>
+                          <Select
+                            onValueChange={value => onSetDraft(prev => ({ ...prev, reasoningEffort: value }))}
+                            value={auxDraft.reasoningEffort}
+                          >
+                            <SelectTrigger
+                              aria-label={`${copy.label} reasoning effort`}
+                              className={cn('min-w-32', CONTROL_TEXT)}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
+                              {offeredEfforts(REASONING_EFFORT_VALUES, false).map(value => (
+                                <SelectItem key={value} value={value}>
+                                  {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
+                            {t.common.cancel}
+                          </Button>
+                          <Button
+                            disabled={!auxDraft.provider || !auxDraft.model || applying}
+                            onClick={() => onApplyDraft(meta.key)}
+                            size="sm"
+                          >
+                            {applying ? m.applying : t.common.apply}
+                          </Button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  description={
+                    <AuxTaskRouteSummary
+                      current={current}
+                      inheritLabel={meta.inheritFrom ? auxiliaryTaskLabel(meta.inheritFrom) : undefined}
+                    />
+                  }
+                  title={
+                    <span className="flex items-baseline gap-2">
+                      {copy.label}
+                      <Pill>{copy.hint}</Pill>
+                    </span>
+                  }
+                />
+              </div>
+            )
+        })}
+      </SettingsCard>
+    </SettingsGroup>
+  )
+}
+
+/** The page's catalog rows, and the "Refresh models" of its lists. */
+function useProviderCatalog(scopeProfile: ProfileScope | undefined, epoch: { readonly current: number }) {
+  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
+  // Slugs typed into any picker ride along as rows of their provider, so a
+  // model added from the composer is selectable here too.
+  const customModels = useStore($customModels)
+  const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
+  // Counts "Refresh models" answers: a page read that started before one holds an older, shorter list.
+  const refreshed = useRef(0)
+  const apply = useCallback((options: ModelOptionsResult) => {
+    refreshed.current += 1
+    setCatalogProviders(options.providers || [])
+  }, [])
+  const refreshModels = useRefreshModels(scopeProfile, apply, { epoch })
+
+  return { providers, refreshed, refreshModels, setCatalogProviders }
 }
 
 export function ModelSettings({
@@ -572,11 +850,6 @@ export function ModelSettings({
   const [skewRestart, setSkewRestart] = useState(false)
   const [restartingBackend, setRestartingBackend] = useState(false)
   const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
-  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
-  // Slugs typed into any picker ride along as rows of their provider, so a
-  // model added from the composer is selectable here too.
-  const customModels = useStore($customModels)
-  const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
@@ -611,6 +884,7 @@ export function ModelSettings({
   // so a request in flight when the user switches profiles can't paint profile
   // A's models/providers into profile B (or fire onMainModelChanged for A).
   const profileEpoch = useRef(0)
+  const { providers, refreshed, refreshModels, setCatalogProviders } = useProviderCatalog(scopeProfile, profileEpoch)
   useEffect(
     () => () => {
       profileEpoch.current += 1
@@ -630,6 +904,7 @@ export function ModelSettings({
   const refresh = useCallback(
     async ({ replaceSelection = false }: { replaceSelection?: boolean } = {}) => {
       const epoch = profileEpoch.current
+      const listed = refreshed.current
       setLoading(true)
       setError('')
       setSkewRestart(false)
@@ -683,7 +958,7 @@ export function ModelSettings({
           }
         }
 
-        if (modelOptions) {
+        if (modelOptions && refreshed.current === listed) {
           setCatalogProviders(modelOptions.providers || [])
         }
 
@@ -711,7 +986,7 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, refreshed, scopeProfile, setCatalogProviders, setCaughtError]
   )
 
   useEffect(() => {
@@ -746,7 +1021,7 @@ export function ModelSettings({
         setSelectedProvider,
         setSelectedModel
       ),
-    [providers, scopeProfile]
+    [providers, scopeProfile, setCatalogProviders]
   )
 
   // MoA reference/aggregator slots must never be the moa virtual provider —
@@ -801,14 +1076,15 @@ export function ModelSettings({
 
   const moaSaveTimer = useRef<number | null>(null)
 
-  useEffect(
-    () => () => {
-      if (moaSaveTimer.current) {
-        window.clearTimeout(moaSaveTimer.current)
-      }
-    },
-    []
-  )
+  const mounted = useRef(true)
+  useSaveOnLeave(() => moaPendingSave.current?.())
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mount flag, not an atom mirror
+  useEffect(() => {
+    mounted.current = true
+
+    return () => void (mounted.current = false)
+  }, [])
 
   // Guard against stale save responses overwriting newer state.
   const moaSaveGeneration = useRef(0)
@@ -850,8 +1126,15 @@ export function ModelSettings({
             }
           })
           .catch(err => {
-            if (moaSaveGeneration.current === generation) {
+            if (moaSaveGeneration.current !== generation) {
+              return
+            }
+
+            // The inline error is gone with the page: tell the user where they are now.
+            if (mounted.current) {
               setCaughtError(err, m.loadFailed)
+            } else {
+              notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 })
             }
           })
       }
@@ -859,7 +1142,7 @@ export function ModelSettings({
       moaPendingSave.current = save
       moaSaveTimer.current = window.setTimeout(save, 600)
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, scopeProfile, setCaughtError, t.settings.config.autosaveFailed]
   )
 
   const updateMoaPreset = useCallback(
@@ -955,6 +1238,13 @@ export function ModelSettings({
     persistentStaleAux.length > 0 &&
     dismissedStaleAux === staleAuxFingerprint(mainModel?.provider ?? '', persistentStaleAux)
 
+  const dismissPersistentAux = useCallback(() => {
+    const mainProvider = mainModel?.provider ?? ''
+
+    dismissStaleAux(scopeProfile, mainProvider, persistentStaleAux)
+    setDismissedStaleAux(staleAuxFingerprint(mainProvider, persistentStaleAux))
+  }, [mainModel?.provider, persistentStaleAux, scopeProfile])
+
   // Persist a single agent.* default as a sparse patch (PUT /api/config
   // deep-merges onto disk). Never send the whole cached record: it is a
   // default-expanded snapshot, and echoing it back rewrites every key another
@@ -1027,7 +1317,7 @@ export function ModelSettings({
     } finally {
       setActivating(false)
     }
-  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
+  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCatalogProviders, setCaughtError])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1088,6 +1378,8 @@ export function ModelSettings({
       // profile or machine must not repaint them.
       if (editsActiveAgent) {
         onMainModelChanged?.(provider, model)
+      } else {
+        followNewMainModel(scopeProfile, provider, model)
       }
 
       await refresh()
@@ -1179,7 +1471,7 @@ export function ModelSettings({
         current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
 
       const initialModel = current?.model || mainModel?.model || ''
-      const initialReasoningEffort = current?.reasoning_effort ?? '__inherit__'
+      const initialReasoningEffort = current?.reasoning_effort === 'persistent' ? '__inherit__' : (current?.reasoning_effort ?? '__inherit__')
       setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
       setEditingAuxTask(task)
     },
@@ -1262,6 +1554,7 @@ export function ModelSettings({
   )
 
   const mainDefaults = renderMainModelDefaults({
+    agentLayout,
     config,
     defaultsExtra,
     defaultsLabel: m.defaultsLabel,
@@ -1292,6 +1585,7 @@ export function ModelSettings({
           onActivateApiKey={() => void activateApiKeyProvider()}
           onApiKeyDraftChange={setApiKeyDraft}
           onApply={() => void applyMainModel()}
+          onRefreshModels={refreshModels}
           onSelectModel={setSelectedModel}
           onStartProviderSetup={startProviderSetup}
           onSwitchProvider={switchProvider}
@@ -1304,171 +1598,38 @@ export function ModelSettings({
         />
       )}
       {mainFooter}
-      {unifiedLayout && mainDefaults}
+      {(unifiedLayout || agentLayout) && mainDefaults}
       {shouldShowMoreModelSettings(unifiedLayout, agentLayout, advancedOpen) && moreModelSettings}
       <ModelAdvanced enabled={agentLayout} open={advancedOpen} title={t.settings.sections.advanced}>
-        {agentLayout && mainDefaults}
         {advancedChildren}
 
         {showAuxiliary && (
-          <section>
-            <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
-              {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
-              <Button
-                disabled={!mainModel || applying}
-                onClick={() => void resetAuxiliaryModels()}
-                size="sm"
-                variant="textStrong"
-              >
-                {m.resetAllToMain}
-              </Button>
-            </div>
-            <p className="mb-2 text-xs text-muted-foreground">{m.auxiliaryDesc}</p>
-            {(switchStaleAux.length === 0 || !showMain) && persistentStaleAux.length > 0 && !staleAuxDismissed && (
-              <div className="mb-2.5">
-                <StaleAuxWarning
-                  applying={applying}
-                  onDismiss={() => {
-                    const mainProvider = mainModel?.provider ?? ''
-
-                    dismissStaleAux(scopeProfile, mainProvider, persistentStaleAux)
-                    setDismissedStaleAux(staleAuxFingerprint(mainProvider, persistentStaleAux))
-                  }}
-                  onReset={() => void resetAuxiliaryModels()}
-                  slots={persistentStaleAux}
-                  taskLabel={auxiliaryTaskLabel}
-                />
-              </div>
-            )}
-            <div className="grid gap-1">
-              {auxRows.map(meta => {
-                const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
-                const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
-                const isAuto = !current || !current.provider || current.provider === 'auto'
-                const isEditing = editingAuxTask === meta.key
-
-                return (
-                  <div className="scroll-mt-6 rounded-lg" id={`aux-task-${meta.key}`} key={meta.key}>
-                    <ListRow
-                      action={
-                        !isEditing && (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {meta.inheritFrom && !isAuto && (
-                              <AuxFollowBaseButton
-                                baseLabel={auxiliaryTaskLabel(meta.inheritFrom)}
-                                disabled={applying}
-                                onFollow={() => void assignAuxiliary(meta.key, AUX_FOLLOW_BASE)}
-                              />
-                            )}
-                            <Button
-                              disabled={!mainModel || applying}
-                              onClick={() =>
-                                mainModel &&
-                                void assignAuxiliary(meta.key, auxMainRoute(mainModel, endpointForProvider))
-                              }
-                              size="sm"
-                              variant="text"
-                            >
-                              {m.setToMain}
-                            </Button>
-                            <Button
-                              disabled={!providers.length || applying}
-                              onClick={() => beginAuxiliaryEdit(meta.key)}
-                              size="sm"
-                              variant="textStrong"
-                            >
-                              {m.change}
-                            </Button>
-                          </div>
-                        )
-                      }
-                      below={
-                        isEditing && (
-                          <div className="mt-2 grid gap-2 pt-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Select
-                                onValueChange={value => setAuxDraft(prev => ({ ...prev, provider: value, model: '' }))}
-                                value={findCatalogProvider(providers, auxDraft.provider)?.slug ?? auxDraft.provider}
-                              >
-                                <SelectTrigger
-                                  aria-label={`${copy.label} provider`}
-                                  className={cn('min-w-32', CONTROL_TEXT)}
-                                >
-                                  <SelectValue placeholder={m.provider} />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {providerOptions.map(provider => (
-                                    <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
-                                      {provider.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              <ModelSelect
-                                aria-label={`${copy.label} model`}
-                                className="min-w-48"
-                                models={auxDraftProviderModels}
-                                onValueChange={value => setAuxDraft(prev => ({ ...prev, model: value }))}
-                                provider={findCatalogProvider(providers, auxDraft.provider)}
-                                providerSlug={auxDraft.provider}
-                                value={auxDraft.model}
-                              />
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="text-muted-foreground">{m.reasoning}</span>
-                              <Select
-                                onValueChange={value => setAuxDraft(prev => ({ ...prev, reasoningEffort: value }))}
-                                value={auxDraft.reasoningEffort}
-                              >
-                                <SelectTrigger
-                                  aria-label={`${copy.label} reasoning effort`}
-                                  className={cn('min-w-32', CONTROL_TEXT)}
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                                  {REASONING_EFFORT_VALUES.map(value => (
-                                    <SelectItem key={value} value={value}>
-                                      {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                disabled={!auxDraft.provider || !auxDraft.model || applying}
-                                onClick={() => void applyAuxiliaryDraft(meta.key)}
-                                size="sm"
-                              >
-                                {applying ? m.applying : t.common.apply}
-                              </Button>
-                              <Button onClick={() => setEditingAuxTask(null)} size="sm" variant="ghost">
-                                {t.common.cancel}
-                              </Button>
-                            </div>
-                          </div>
-                        )
-                      }
-                      description={
-                        <AuxTaskRouteSummary
-                          current={current}
-                          inheritLabel={meta.inheritFrom ? auxiliaryTaskLabel(meta.inheritFrom) : undefined}
-                        />
-                      }
-                      title={
-                        <span className="flex items-baseline gap-2">
-                          {copy.label}
-                          <Pill>{copy.hint}</Pill>
-                        </span>
-                      }
-                    />
-                  </div>
-                )
-              })}
-            </div>
-          </section>
+          <AuxiliaryModelsSection
+            applying={applying}
+            auxDraft={auxDraft}
+            auxDraftProviderModels={auxDraftProviderModels}
+            auxiliary={auxiliary}
+            auxiliaryTaskLabel={auxiliaryTaskLabel}
+            auxRows={auxRows}
+            editingAuxTask={editingAuxTask}
+            endpointForProvider={endpointForProvider}
+            mainModel={mainModel}
+            onApplyDraft={task => void applyAuxiliaryDraft(task)}
+            onAssign={(task, route) => void assignAuxiliary(task, route)}
+            onBeginEdit={beginAuxiliaryEdit}
+            onDismissStale={dismissPersistentAux}
+            onRefreshModels={refreshModels}
+            onReset={() => void resetAuxiliaryModels()}
+            onSetDraft={setAuxDraft}
+            onSetEditing={setEditingAuxTask}
+            persistentStaleAux={persistentStaleAux}
+            providerOptions={providerOptions}
+            providers={providers}
+            showMain={showMain}
+            staleAuxDismissed={staleAuxDismissed}
+            subpage={subpage}
+            switchStaleAux={switchStaleAux}
+          />
         )}
         {showMoa && moa && currentMoaPreset && (
           <section>
@@ -1621,6 +1782,7 @@ export function ModelSettings({
                       <ModelSelect
                         className="min-w-48"
                         models={modelsForProvider(slot.provider)}
+                        onRefresh={refreshModels}
                         onValueChange={value =>
                           updateMoaPreset(prev => ({
                             ...prev,
@@ -1699,6 +1861,7 @@ export function ModelSettings({
                     <ModelSelect
                       className="min-w-48"
                       models={modelsForProvider(currentMoaPreset.aggregator.provider)}
+                      onRefresh={refreshModels}
                       onValueChange={value =>
                         updateMoaPreset(prev => ({
                           ...prev,
@@ -1769,6 +1932,7 @@ function shouldShowMoreModelSettings(
 }
 
 function renderMainModelDefaults({
+  agentLayout,
   config,
   defaultsExtra,
   defaultsLabel,
@@ -1777,6 +1941,7 @@ function renderMainModelDefaults({
   providers,
   unifiedLayout
 }: {
+  agentLayout?: boolean
   config: HermesConfigRecord | undefined
   defaultsExtra: ReactNode
   defaultsLabel: string
@@ -1788,8 +1953,9 @@ function renderMainModelDefaults({
   if (config && mainModel) {
     return (
       <MainModelDefaults
+        agentLayout={agentLayout}
         config={config}
-        extraRows={unifiedLayout ? defaultsExtra : undefined}
+        extraRows={unifiedLayout || agentLayout ? defaultsExtra : undefined}
         mainModel={mainModel}
         onChange={onChange}
         providers={providers}
@@ -1798,10 +1964,12 @@ function renderMainModelDefaults({
     )
   }
 
-  if (unifiedLayout && defaultsExtra) {
+  if ((unifiedLayout || agentLayout) && defaultsExtra) {
     return (
       <SettingsGroup title={defaultsLabel}>
-        <SettingsCard data-slot="unified-model-defaults-card">{defaultsExtra}</SettingsCard>
+        <SettingsCard data-slot={unifiedLayout ? 'unified-model-defaults-card' : undefined}>
+          {defaultsExtra}
+        </SettingsCard>
       </SettingsGroup>
     )
   }

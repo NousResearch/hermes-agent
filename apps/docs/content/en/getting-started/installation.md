@@ -17,12 +17,10 @@ platform-gated features are supported), see **[Platform Support](./platform-supp
 ## Quick Install
 ### Desktop packages on macOS, Windows, and Linux
 
-Download the macOS or Windows package from the
-[Hermes website](https://hermesagent.com/). Linux AppImages are
-built on canary and opt-in `--with linux` stable releases, but no download page
-lists them yet. Until one does, install Hermes on Linux with
-[`install.sh`](#linux--macos--wsl2), or build an AppImage yourself with
-`scripts/build-bundle.sh` (see the
+Download **Stable** for macOS or Windows from the
+[Hermes website](https://hermesagent.com/). On Linux, use
+[`install.sh`](#linux--macos--wsl2) if your Stable release doesn't list an
+AppImage. You can also build an AppImage with `scripts/build-bundle.sh` (see the
 [desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)).
 A local build is a one-off commit build: its CLI command is
 `hermes-<short-sha>`, and it does not update itself.
@@ -46,11 +44,10 @@ A local build is a one-off commit build: its CLI command is
   (`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
   symlinks (`~/.local/bin/`) and the background gateway remain usable after the
   AppImage exits. An extracted AppImage makes no copy and runs the payload in
-  place (see the note below). A daily canary updates the Linux in-app updater
-  feeds only when both AppImages pass its install smoke. A stable release cut
-  with `--with linux` moves them only after it publishes, and only when the
-  stable sequencer's reconcile finds the receipt recording that both passed;
-  otherwise the stable feeds stay where they were.
+  place (see the note below). Canary lists the AppImages and updates the Linux
+  feeds only after both architectures pass install and chat checks. Stable
+  releases include Linux only when built with `--with linux`; the Stable feeds
+  advance only after publication and verification of both builds.
 
 Bundled packages contain the agent, Python, supported dependencies, and prebuilt
 interfaces. First launch does not build that base runtime. Provider access and
@@ -58,13 +55,23 @@ optional integrations can still require network access. See
 [Bundled desktop updates](./updating.md#bundled-desktop-updates) for package
 sizes and expected download versus local install/swap times.
 
+**[Canary (nightly builds)](./updating.md#canary-nightly-builds)** installs
+alongside Stable as **Hermes Agent Canary** (`hermes-canary`). Back up your
+Hermes home before trying it: both apps share your agents, configuration, and
+sessions. The [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+lists macOS and Windows packages and, when available, Linux AppImages.
+
 A `Hermes-Setup` bootstrap installer is different: it downloads a source
 installation and builds the desktop app. See [Hermes Desktop](../user-guide/desktop.md).
 
-There is no separate remote-only Desktop download. To use Desktop with a Hermes
+Stable has no separate remote-only download. To use Desktop with a Hermes
 backend on another machine, install one of the packages above and connect it
 from **Settings → Machines**; see
 [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
+Canary also offers **Hermes Light**, a smaller app that asks for a remote
+connection on its welcome screen. On Linux you can add a local agent to it from
+the welcome screen or **Settings → Machines**. The agent updates with the app,
+and removing it keeps your chats, memory and settings.
 
 :::note[Desktop bundle OS requirements and fallbacks]
 - **macOS Desktop Bundle:** requires **macOS 13 Ventura or later on Apple Silicon (`arm64`)**. Intel (x86_64) Macs and macOS 12 Monterey or earlier are not supported by the desktop bundle — use the [CLI / source installer (`install.sh`)](#linux--macos--wsl2) below.
@@ -128,6 +135,16 @@ The scripts create a launcher and prepare the data directory. Interactive runs
 also invoke setup and gateway configuration. `--non-interactive` on POSIX, or
 `-NonInteractive` on Windows, skips stages that need input. The optional
 `--include-desktop` / `-IncludeDesktop` stage builds the desktop from source.
+
+To decide about the background gateway service up front, pass
+`--install-gateway-service` / `-InstallGatewayService` or
+`--no-gateway-service` / `-NoGatewayService`; both work with
+`--non-interactive`. The first runs
+`hermes gateway install --if-missing --start-on-login --no-start-now`: the
+gateway is set to start at your next login (or with `hermes gateway start`),
+but the installer does not start it. A host with no service manager (a
+container, Termux) prints a warning and the install still succeeds. The second
+records that you do not want the service and installs nothing.
 
 On a terminal the scripts show one status line per step and write the output
 of git, uv and the builds to `logs/install.log` under the Hermes data
@@ -255,7 +272,7 @@ configuration, and launcher must belong to that user.
 
 4. Run `hermes doctor` from that account. Use the installed wrapper, not a
    hardcoded `venv/bin/hermes` path.
-5. For a Linux user service that must survive logout, enable lingering as an administrator:
+5. For a Linux user service that must survive logout, `hermes gateway install` tries non-root `loginctl enable-linger` automatically first. If your system denies non-root lingering, enable it once as an administrator:
 
    ```bash
    sudo loginctl enable-linger SERVICE_USER

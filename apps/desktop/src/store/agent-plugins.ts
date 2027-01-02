@@ -7,6 +7,7 @@ import {
   prunePendingRestartForList,
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
+import { checkDesktopHalves, followDesktopHalves, followerFor } from '@/store/follow-desktop-halves'
 import { notifyError } from '@/store/notifications'
 
 /**
@@ -53,6 +54,9 @@ export interface AgentPluginRow {
   /** Curated-catalog provenance (from the install sidecar), when present. */
   catalog_name?: string
   catalog_tier?: string
+  catalog_default?: boolean | null
+  /** The repository it was installed from, `url` or `url#subdir` (the installer's record). */
+  installed_source?: string
   installed_sha?: string
   /** Current catalog pin for this entry (backend-computed). */
   catalog_sha?: string
@@ -148,6 +152,14 @@ export const isDesktopRelevantPlugin = (row: AgentPluginRow): boolean => {
     return MANAGEABLE_BUNDLED_KEYS.has(row.key ?? row.name)
   }
 
+  // The prefix list below is the legacy-backend fallback: a row that carries a
+  // `source` is classified by it, so a user install under a category dir
+  // (`plugins/model-providers/<name>` → key `model-providers/<name>`) stays
+  // visible instead of being swallowed by the prefix match (#164936).
+  if (row.source) {
+    return true
+  }
+
   const key = row.key
 
   return !key || !HIDDEN_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
@@ -193,6 +205,8 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsStatus.set('loading')
     }
 
+    const follower = followerFor(request.ownerKey, scope)
+
     try {
       const result = await request<{ plugins?: AgentPluginRow[] }>(
         'plugins.manage',
@@ -211,6 +225,12 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
       prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
+
+      // A list that named no agent may be another agent's than the window's: ask again by name.
+      void (follower || request.ownerKey || scope
+        ? followDesktopHalves(normalizedRows, follower)
+        : checkDesktopHalves(request)
+      ).catch(() => undefined)
 
       return true
     } catch (e) {
@@ -336,6 +356,17 @@ export async function toggleAgentPlugin(
   }
 }
 
+export interface PluginCapabilityDisclosure {
+  declared: string[]
+  hash: string
+  descriptions: Record<string, string>
+}
+
+export interface PluginCapabilityConsent {
+  sha: string
+  hash: string
+}
+
 export interface AgentPluginInstallResult {
   ok: boolean
   /** The client stopped waiting; the backend may still finish the install. */
@@ -357,6 +388,8 @@ export interface AgentPluginInstallResult {
   live: AgentPluginLiveNow
   /** Python tools or prompt sections that wait for the next chat (`activation.deferred`). */
   nextChat: boolean
+  /** Only an explicit gateway restart requirement, independent of next-chat deferrals. */
+  restartRequired?: true
 }
 
 export interface AgentPluginLiveServer {
@@ -385,6 +418,7 @@ interface InstallReply {
   warnings?: string[]
   missing_env?: string[]
   enabled?: boolean
+  restart_required?: boolean | null
   activation?: {
     live_now?: {
       mcp_servers?: AgentPluginLiveServer[]
@@ -442,6 +476,7 @@ export async function installAgentPlugin(
     /** The commit the install dialog inspected: a custom source with no `ref` whose branch moved since is
      *  refused by the backend, never installed at the new tip. */
     inspectedSha?: string
+    capabilityConsent?: PluginCapabilityConsent
     /** Target profile's HERMES_HOME (null/undefined = backend launch profile). */
     profile?: string | null
   }
@@ -454,7 +489,8 @@ export async function installAgentPlugin(
       enable: opts.enable ?? true,
       ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
-      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {})
+      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {}),
+      ...(opts.capabilityConsent ? { capability_consent: opts.capabilityConsent } : {})
     },
     opts.profile
   )
@@ -474,6 +510,7 @@ export async function installAgentPlugin(
       warnings: result.warnings,
       missingEnv: result.missing_env,
       enabled: result.enabled,
+      ...(result.restart_required === true ? { restartRequired: true } : {}),
       skillIds: liveSkills.map(skill => skill.name),
       live: {
         mcpServers: result.activation?.live_now?.mcp_servers ?? [],
@@ -500,6 +537,7 @@ export async function installAgentPlugin(
 /** What a repository holds, the shape native Desktop's `probePluginRepo` answers. `unavailable`: the
  *  backend cannot inspect at all (it predates `plugins.manage inspect`), which no retry changes. */
 export interface AgentPluginInspection {
+  capabilities?: PluginCapabilityDisclosure
   ok: boolean
   agent: boolean
   desktop: boolean
@@ -525,7 +563,7 @@ const INSTALL_DESKTOP_UNSUPPORTED_CODES = new Set([4017, -32601])
  *  (the browser-hosted app); native Desktop inspects in Electron. Never rejects. */
 export async function inspectAgentPlugin(
   request: GatewayRequest,
-  opts: { identifier: string; catalogName?: string; profile?: string | null }
+  opts: { identifier: string; catalogName?: string; profile?: string | null; ref?: string }
 ): Promise<AgentPluginInspection> {
   try {
     const result = await request<{
@@ -537,6 +575,7 @@ export async function inspectAgentPlugin(
       sha?: string | null
       warnings?: string[]
       insecure?: boolean
+      capabilities?: PluginCapabilityDisclosure
       error?: string
     }>(
       'plugins.manage',
@@ -544,7 +583,7 @@ export async function inspectAgentPlugin(
         {
           action: 'inspect',
           identifier: opts.identifier,
-          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {})
+          ...(opts.catalogName ? { catalog_name: opts.catalogName } : opts.ref ? { ref: opts.ref } : {})
         },
         opts.profile
       ),
@@ -563,6 +602,7 @@ export async function inspectAgentPlugin(
       desktopName: result?.desktop_name ?? null,
       warnings: result?.warnings ?? [],
       insecure: Boolean(result?.insecure),
+      ...(result.capabilities ? { capabilities: result.capabilities } : {}),
       ...(ok && typeof result.sha === 'string' && COMMIT_SHA_RE.test(result.sha)
         ? { sha: result.sha.toLowerCase() }
         : {}),

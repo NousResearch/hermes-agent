@@ -460,7 +460,8 @@ def real_profile_launches(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_lightpanda, "using_lightpanda_engine", lambda: False)
     monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "chrome")
     monkeypatch.setattr(bc, "chromium_executable", lambda name, system=None: "/usr/bin/chrome")
-    monkeypatch.setattr(bc, "snapshot_real_profile", lambda name: (str(get_hermes_home() / "rp-copy"), None))
+    monkeypatch.setattr(bc, "real_profile_data_dir", lambda name, system=None: str(tmp_path / "chrome-data"))
+    monkeypatch.setattr(bc, "_snapshot_source", lambda copy_dir: "Default")  # the fake launch copies nothing
     stopped = []
     monkeypatch.setattr(launcher, "_terminate", lambda pid, start_time, proc: stopped.append(pid))
 

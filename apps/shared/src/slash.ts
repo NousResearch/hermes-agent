@@ -6,6 +6,8 @@
  * once instead of landing in whichever copy the reporter happened to use.
  */
 
+import type { ReplySegment, ReplyStyle } from './gateway-contract.generated.js'
+
 /** A slash COMMAND invocation: `/` at position 0, a bare name, then whitespace
  *  or end. `/usr/local` (second slash) and `run /clean` (not at 0) are prose. */
 export const SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/
@@ -91,6 +93,8 @@ export function parseSlashCommand(command: string): ParsedSlashCommand {
 
 export interface ExecCommandDispatchResponse {
   output?: string
+  /** `output` as styled runs, when the gateway sent them. */
+  segments?: ReplySegment[]
   type: 'exec' | 'plugin'
 }
 
@@ -109,6 +113,7 @@ export interface SkillCommandDispatchResponse {
 }
 
 export interface SendCommandDispatchResponse {
+  goalResume?: string
   /** Set for a skill-bundle send: see SkillCommandDispatchResponse.display. */
   display?: string
   message: string
@@ -129,6 +134,31 @@ export type CommandDispatchResponse =
   | SendCommandDispatchResponse
   | SkillCommandDispatchResponse
 
+const REPLY_STYLES: Record<ReplyStyle, true> = { code: true, em: true, link: true, strong: true }
+
+const isReplyStyle = (value: unknown): value is ReplyStyle =>
+  typeof value === 'string' && Object.hasOwn(REPLY_STYLES, value)
+
+/** The styled runs of an answer. A style this client does not know is plain text; a run without text
+ *  would lose words, so then there are no runs and `output` is shown. */
+function replySegments(value: unknown): ReplySegment[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+
+  const segments: ReplySegment[] = []
+
+  for (const row of value as ({ style?: unknown; text?: unknown } | null)[]) {
+    if (typeof row?.text !== 'string') {
+      return undefined
+    }
+
+    segments.push(isReplyStyle(row.style) ? { style: row.style, text: row.text } : { text: row.text })
+  }
+
+  return segments
+}
+
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined)
 
 /** Narrow a raw `command.dispatch` result to the union, or null when the
@@ -146,15 +176,24 @@ export function parseCommandDispatch(raw: unknown): CommandDispatchResponse | nu
 
     case 'exec':
 
-    case 'plugin':
-      return { output: str(row.output), type: row.type }
+    case 'plugin': {
+      const segments = replySegments(row.segments)
+
+      return { output: str(row.output), ...(segments && { segments }), type: row.type }
+    }
 
     case 'prefill':
       return typeof row.message === 'string' ? { message: row.message, notice: str(row.notice), type: 'prefill' } : null
 
     case 'send':
       return typeof row.message === 'string'
-        ? { display: str(row.display), message: row.message, notice: str(row.notice), type: 'send' }
+        ? {
+            display: str(row.display),
+            ...(typeof row.goal_resume === 'string' && { goalResume: row.goal_resume }),
+            message: row.message,
+            notice: str(row.notice),
+            type: 'send'
+          }
         : null
 
     case 'skill':

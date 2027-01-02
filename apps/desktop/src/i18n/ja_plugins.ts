@@ -17,6 +17,23 @@ export const jaPluginSettings = {
   plugins: {
     openFolder: 'デスクトッププラグインフォルダーを開く',
     installModal: {
+      sourceHeading: 'ソースコード',
+      viewRepository: 'リポジトリを表示',
+      viewPluginFiles: 'プラグインのファイルを表示',
+      includesHeading: 'このパッケージの内容',
+      agentLabel: 'エージェントプラグイン',
+      desktopLabel: 'デスクトップ UI',
+      profileLabel: 'インストール先のプロファイル',
+      agentTargetLocal: (profile, dir) => `${profile} バックエンドにインストールします（${dir}）`,
+      agentTargetRemote: profile => `接続中の ${profile} バックエンドにインストールします`,
+      desktopTarget: 'このアプリのローカル desktop-plugins フォルダーにインストールします',
+      desktopTargetFromPackage: '上のパッケージからこのアプリに読み込みます。すべてのプロファイルで共通です',
+      desktopOnlyNote: 'デスクトップ専用のパッケージは、バックエンドのエージェントプラグインをインストールしません。',
+      desktopUnavailable: 'この環境ではデスクトッププラグインをインストールできません。',
+      insecureWarning: 'この URL は安全でないスキームまたはローカルのスキームを使っています。本番環境では https:// または git@ を使ってください。',
+      install: 'インストール',
+      installing: 'インストール中…',
+      probing: 'リポジトリを確認中…',
       runInBackground: 'バックグラウンドで実行',
       installUncertain:
         'Hermes はインストール結果の待機を終了しましたが、プラグインのインストールはまだ進行中の可能性があります。この画面を閉じ、再インストールする前にプラグイン一覧を再スキャンしてください。',
@@ -56,6 +73,9 @@ export const jaPluginSettings = {
 
 /** Japanese copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const jaPluginsTab = {
+  capabilitiesTitle: 'ホストの権限',
+  pinInspectionFailed: (pin, reason) => `コミット ${pin} を検査できませんでした: ${reason}`,
+  pinInspectionMismatch: pin => `コミット ${pin} は未検査です。インストール前に再確認してください。`,
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',
@@ -67,7 +87,8 @@ export const jaPluginsTab = {
       : `${count} 個のプラグインを反映するには Hermes の再起動が必要です：${names}。`,
   folderAccess: {
     title: 'フォルダーへのアクセス',
-    hint: (name: string) => `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
+    hint: (name: string) =>
+      `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
     revoke: '取り消す',
     revokeLabel: (path: string) => `${path} へのアクセスを取り消す`,
     revoked: (name: string, path: string) => `${name} は ${path} を使用できなくなりました。`,
@@ -77,5 +98,14 @@ export const jaPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} はこのフォルダーを使用できません。Hermes の設定、キー、またはプラグインデータが含まれています。それらを含まないフォルダーを選択してください。`,
     loadFailed: (name: string) => `${name} と共有しているフォルダーを読み込めませんでした。`
+  },
+  leftoverAccess: {
+    title: '保存されたアクセス権が残っています',
+    message: (name: string, ids: string) =>
+      `${name} を削除しましたが、次の ID のフォルダーまたはページへのアクセス権が保存されたままです: ${ids}。これを使用しているインストール済みプラグインは確認されていません。`,
+    uncertain: '別のプラグインのものである可能性があります。',
+    clear: 'アクセス権を消去',
+    cleared: '保存されたアクセス権を消去しました。',
+    clearFailed: '保存されたアクセス権を消去できませんでした'
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

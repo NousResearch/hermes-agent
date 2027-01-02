@@ -410,7 +410,7 @@ async function sweepBotProfileSessions(nowSeconds = Date.now() / 1000) {
     // remote-only profiles onto the local gateway.
     try {
       const activeConnectionId = String(host.state.connectionId?.get?.() || '').trim()
-      const activeProfile = String(host.state.profile?.get?.() || 'default').trim() || 'default'
+      const activeProfile = String(host.state.gatewayProfile?.get?.() || 'default').trim() || 'default'
       const activeBot = activeConnectionId
         ? {
             connectionId: activeConnectionId,

@@ -68,6 +68,10 @@ for `install.ps1`, or set `HERMES_INSTALL_CHANNEL=main` before an
 Windows Store, MSIX and bundled desktop installs are unaffected; their channel
 is baked into the package (see below).
 
+:::tip
+`hermes update` automatically detects new configuration options and prompts you to add them. If you skipped that prompt, you can manually run `hermes config check` to see missing options, then `hermes config migrate` to interactively add them.
+:::
+
 ### Bundled desktop updates
 
 Packaged desktop bundles require **macOS 13 Ventura or later on Apple Silicon
@@ -87,6 +91,11 @@ the updated version. A detached waiter attempts automatic relaunch after the
 package version changes. A waiter-registration failure produces a manual-reopen
 warning.
 
+Windows can replace the app only once its gateway has stopped. If Hermes is
+working when you choose **Restart to update**, the update dialog lists that work
+first. Hermes then closes, waits up to 10 minutes for the work to finish, updates
+and reopens. Anything still running after 10 minutes is stopped.
+
 #### Background update pre-staging
 
 On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
@@ -95,6 +104,11 @@ background by default while the app stays interactive, never restarting on its
 own. Once staging finishes, the update button switches from **Update now** to
 **Restart to update**. Microsoft Store installs and source checkouts do not use
 background pre-staging.
+
+On Linux, staging also unpacks the new version's runtime beside the current one,
+so the restart only has to switch to it. Until the old version's copy is removed,
+this takes about 2.8 GB of disk space. If less than about 4 GB is free, the new
+version unpacks on its first launch instead, which takes longer to open.
 
 To opt out (deferring download and staging until you click **Update now**),
 turn off **Settings → About → Prepare updates in the background**, or set
@@ -111,14 +125,16 @@ through `electron-updater` (`AppImageUpdater`). Apply first checks that the
 AppImage's folder is writable; if it is not, Apply stops and asks you to download
 the new AppImage and replace the file yourself. Otherwise it downloads the update
 (a differential download against the AppImage's embedded blockmap when the feed
-entry lists its `blockMapSize`, else, or if that fails, the full image), stops app-owned
-backends, moves the new AppImage into the same folder, and relaunches into the
-new version (which, when it runs from its FUSE mount, unpacks its `agent-payload`
-into a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
-directory and updates CLI links). A versioned file name such as
+entry lists its `blockMapSize`, else, or if that fails, the full image), unpacks its
+`agent-payload` into a new
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/` directory (when
+Hermes runs from its FUSE mount), stops app-owned backends, moves the new AppImage
+into the same folder, and relaunches into the new version, which updates CLI links. A versioned file name such as
 `HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
-file name, and the old file is removed once the new one is in place; a file name
-without a version number is kept.
+file name; a file name without a version number is kept.
+The version you had stays in its folder with `-previous` added to its name until
+the new version's window has opened and connected, then Hermes removes it. If the
+new version cannot start, quit Hermes and open the `-previous` file to go back.
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 
@@ -148,32 +164,68 @@ time. The sizes below are approximate and change between releases:
   image. Either is followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
   on its first FUSE-mounted launch.
 
-Stable and canary desktop bundles are separate applications. Installing canary
-does not replace stable, including on Windows with MSIX. Each application keeps
-its own desktop state and updates within the channel baked into its build;
-changing channels means installing the other application, not changing a setting.
-The canary icon has a yellow background (dark yellow in dark mode), and its CLI
-command is `hermes-canary`.
+#### One-off commit bundles
 
 One-off commit bundles are separate from both release channels and from other
-commit bundles. Their red icons show the short build SHA, also used in the
+commit bundles. They share your Hermes home, so back up your data before
+testing one. Their red icons show the short build SHA, also used in the
 `hermes-<short-sha>` CLI command. They do not check for or install updates,
 including through `hermes update` or `hermes update --check`. They explain:
 
 > This build doesn't get updates. Ask the developer who gave it to you for a new build.
 
-Separate applications still share Hermes agents, configuration, and sessions
-under the same Hermes home. Running different builds against one agent is not
-schema isolation: newer builds can change stored data that an older build cannot
-read. Back up shared data before testing. The desktop and standalone CLI warn
-when another live installation uses the same agent; this is advisory, not a
-lock. Desktop post-update notices are scoped to the application, so launching
-canary cannot consume stable's pending notice. The `hermes://` URL scheme remains
-shared; the application that most recently registered it handles links.
+### Canary (nightly builds) [#canary-nightly-builds]
 
-:::tip
-`hermes update` automatically detects new configuration options and prompts you to add them. If you skipped that prompt, you can manually run `hermes config check` to see missing options, then `hermes config migrate` to interactively add them.
+**Hermes Agent Canary** (`hermes-canary`) is the nightly preview of Hermes
+Desktop. It installs alongside **Hermes Agent** ([Stable](https://hermesagent.com/),
+`hermes`) without replacing it, even on Windows. Look for Canary's yellow icon
+(dark yellow in dark mode). Each app keeps its own desktop state and update
+feed. To switch channels, open the other app. You can't change a bundled
+app's channel in Settings or with `hermes update --set-channel`.
+
+:::warning[Back up your Hermes home before trying Canary]
+Stable and Canary share your agents, configuration, and sessions. Canary can
+change stored data in ways an older build can't read. **Reopening Stable does
+not roll back your data.** Run [`hermes backup`](../reference/cli-commands.md#hermes-backup)
+before you first open Canary. Keep the archive private because it includes
+credentials.
+
+The default home is `~/.hermes/` on macOS and Linux and `%LOCALAPPDATA%\hermes\`
+on Windows, or the location set in `HERMES_HOME`. The backup covers
+that home and its named profiles, not just the active one. It skips folders
+that are symlinks or Windows junctions, so back up linked profiles separately.
+On an older Windows installation that still keeps its data in
+`%USERPROFILE%\.hermes\`, set it in PowerShell before running the backup:
+`$env:HERMES_HOME = "$env:USERPROFILE\.hermes"`.
 :::
+
+Download it from the [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
+Choose **Hermes Desktop** to run the agent on this computer. **Hermes Light** is
+a smaller app that connects to an agent already running on another computer
+or server. On Linux you can also add a local agent to it later. To install Hermes Desktop:
+
+- **macOS (Apple Silicon, macOS 13 or later):** open the DMG and copy
+  `Hermes Agent Canary.app` to Applications. In-app updates use the signed ZIP
+  from `canary-mac.yml`.
+- **Windows 11 22H2 or later (x64 or ARM64):** open
+  [`canary.appinstaller`](https://hermes-assets.nousresearch.com/releases/win32/canary/canary.appinstaller)
+  with Windows App Installer, which also delivers updates. Canary installs
+  outside the Microsoft Store. The Store still manages updates for Stable if
+  you installed it there.
+- **Linux:** when AppImages are listed, download the `x86_64` or `arm64` image,
+  [make it executable](./installation.md#desktop-packages-on-macos-windows-and-linux)
+  and run it. The update feeds are `canary-linux.yml` and
+  `canary-linux-arm64.yml`, respectively. Both builds must pass install and
+  chat checks before they appear on the page.
+
+Canary builds run nightly, but not every night produces a new download. If a
+Stable release moves ahead of Canary's base version, a catch-up build can
+arrive between nightlies. It updates Canary without switching you to Stable.
+
+Desktop and the standalone CLI warn when another installation is using the
+same agent. The warning doesn't prevent both apps from writing to it. Each app
+shows its own post-update notices, but the last app to register `hermes://`
+handles those links for both.
 
 ### Passive update notices
 
@@ -233,6 +285,11 @@ API, ACP, cron, agent chat). What an existing install sees on its first update:
   with `/discard <admission_id>` in `hermes chat` (or the Desktop/TUI equivalent), or from a
   script with `hermes sessions discard <session> --yes`, before later inputs run. A cron delivery a gateway had claimed but not finished is likewise
   fenced `unknown` and recorded `delivery_failed`.
+- **A gateway from v2026.8.19 or older is not replaced for you.** It cannot say what it is still
+  running, so the Desktop app and `hermes chat` leave it alone and show the command to run once its
+  work is done: `hermes gateway stop`, or `hermes gateway uninstall` when a login service runs it.
+  Then open Hermes again. To start the current gateway at login, turn **Settings → System → Startup
+  → Run Hermes in the background at login** off and on again.
 - **Rolling back is unsupported once the new gateway has written `state.db`.** See
   [Rolling back to an older release](#rolling-back-to-an-older-release).
 
@@ -252,13 +309,20 @@ that could do it refuses instead of corrupting history:
   batch.
 - **A running gateway** whose checkout is moved back to such a release stops itself
   within about 30 seconds, so the older release can start its own.
+- **A gateway starting on a store a newer release marked as holding work this release
+  cannot read** (a saved-state feature it does not know) refuses to take the store over
+  before it recovers, replays or runs any of that work. For the launch profile the boot
+  fails with `incompatible_saved_state` and names the blocking features; a served secondary
+  profile is parked and the others are served. Desktop, the TUI and the CLI name this reason
+  when they cannot start the gateway. Go back to the newer release to finish or
+  cancel that work, or restore the pre-update state as below.
 
 To go back anyway, restore the state from before the update instead of running the
 older release on the upgraded database:
 
 1. `hermes gateway stop`
 2. Check out the older release.
-3. Restore the newest pre-update snapshot (`/snapshot restore <id>`), or a full backup
+3. Restore the newest pre-update snapshot (`/backup snapshot restore <id>`), or a full backup
    taken with `hermes update --backup` (`hermes import <backup.zip>`). Quick snapshots
    skip a `state.db` larger than 1 GiB; large stores need the full backup.
 
@@ -277,6 +341,8 @@ The restart happens when the gateway is idle: the running gateway keeps serving 
 ```
 
 Chat turns show their session key, model and current tool; cron jobs show the job id, name and the process running them (an external restart-safe worker on systemd installs, otherwise the gateway itself). `hermes gateway status` lists the same units while the gateway is draining. To stop waiting, finish or kill the listed work, or start the update with `hermes update --force`, which stops every gateway at once and interrupts that work (see [Gateway downtime during an update](#gateway-downtime-during-an-update)). A second `hermes update --force` cannot cut short an update that is already waiting: that update holds the update lock, so the second one is refused until it finishes.
+
+On Linux and macOS the update also waits like this before it changes any files. During that first wait you can still open Hermes in a terminal: it connects to the running gateway as usual. Once the files are about to change, new connections are refused until the update finishes. The Desktop app is the exception: on the computer being updated it stays closed until the update is done.
 
 The updater's wait is bounded (the `draining (up to …)` figure), the work is not: when that wait runs out on a gateway that is still doing work, the updater and the gateway restart command leave it running and print one line naming what it is still doing. The gateway keeps its restart pending and exits at its first idle moment; its service (systemd, launchd or an external supervisor) then starts it on the new code, and the update's fleet check lists it as `restart pending`, not stale. A gateway started by hand with `gateway run` exits the same way and needs starting again. The pre-swap pause works the same way: it stops nothing that is still working and the update carries on without the pause.
 
@@ -464,6 +530,10 @@ git stash apply stash@{0}
 
 You can pass `--keep-stash` to a terminal `hermes update` too if you want the same never-reapply behavior interactively.
 
+### Unattended updates: `--yes`
+
+`hermes update --yes` (or `-y`) runs without stopping at any prompt, which is what you want for a script or a cron job. It applies the config migration (skipping API-key entry; run `hermes config migrate` afterwards to fill those in), skips the fork-upstream prompt without adding a remote, and handles local source changes the same way as a non-interactive update: `updates.non_interactive_local_changes` decides whether they are restored or discarded.
+
 ### Preview-only: `hermes update --check`
 
 `hermes update --check` compares the checkout with the selected channel's
@@ -561,6 +631,14 @@ detected, and `--force-venv` mutates the venv while other processes hold it.
 Neither is a normal update instruction or a guarantee that an OS file lock can be
 bypassed. Inspect `hermes update --plan`, the update log, and `hermes pm status`
 before retrying a failed update.
+
+To see exactly which processes are holding the install's Python environment,
+run `hermes update --list-venv-holders`. It changes nothing: it prints the
+processes the update would refuse on as a JSON list of `{pid, exe, argv, kind}`
+entries (`kind` is `gateway`, `backend` for a Desktop backend,
+`hermes:<subcommand>`, or `python`) and exits `0` when the environment is free
+or `3` when holders are present. A scheduled update can stop exactly those
+processes and retry. On Linux and macOS the list is always empty.
 
 ### Recommended Post-Update Validation
 
@@ -699,6 +777,16 @@ For source installs, review `hermes uninstall --dry-run` before removal.
 The default removal can preserve configuration and user data. `--full` also
 removes data. `--data` removes user data without deleting package-owned code.
 These modes are destructive; make a backup first.
+
+The default removal also deletes the tools and Python environments Hermes
+downloaded (`tools/`, `installs/`, `environments/` and the `uv`, `pnpm` and
+`partials` folders in `cache/`, all under the default Hermes home), usually a
+few GB. It removes only entries Hermes created, does not
+follow links, and prints what it keeps and why. The shared folders stay when
+another Hermes install or a bundled Desktop app may still use them, or when a
+Hermes process is still running. A tool folder you moved with
+`HERMES_RUNTIME_DIR` is named but not deleted. What you chose not to install, such
+as the browser, is remembered for a reinstall in the same place.
 
 Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
 with the reason (nothing removed) when the directory is a filesystem root, your

@@ -504,6 +504,138 @@ def test_worker_death_reports_transport_failure(client, monkeypatch, isolated_py
         client.ensure("node", explicit=True)
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_worker_dead_before_the_request_write_reports_transport_failure(client, monkeypatch, isolated_python, shared):
+    """A worker already gone when the request is written fails as the transport, not BrokenPipeError."""
+    marker = "import os; os._exit(7)"
+    monkeypatch.setattr(client, "runtime_command", lambda path, **kwargs: [str(isolated_python), "-I", "-c", marker])
+    real_popen = subprocess.Popen
+
+    def popen_after_worker_exit(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        if kwargs.get("stdin") is subprocess.PIPE and marker in args[0]:
+            process.wait()  # the worker's death lands before the request is written
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen_after_worker_exit)
+    with pytest.raises(InstallError, match="worker.*result"):
+        if shared:
+            with client.one_worker():
+                client.ensure("node", explicit=True)
+        else:
+            client.ensure("node", explicit=True)
+
+
+@pytest.fixture
+def refused_python(client, tmp_path, monkeypatch, isolated_python):
+    """A Store build: Windows refuses to start the PM Python it ships. Yields what did start, the
+    writable store, and a ``lazy(allowed)`` switch for ``security.allow_lazy_installs``."""
+    from types import SimpleNamespace
+
+    from pm import registry, runtime, user_facing
+    from pm.lock import Facts, Lockfile
+    from pm.packages import Python
+    from pm.store import current_target, tree_digest
+
+    shipped, writable = tmp_path / "payload" / "tools", tmp_path / "home" / "tools"
+    package, target, sha = Python(), current_target(), "3" * 64
+    package.verify = lambda entry, target: ""
+    monkeypatch.setitem(registry._packages, "python", package)
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("python", "test", {target: {"url": "https://test.invalid", "sha256": sha}})
+    lock.save()
+    entry = shipped / package.store_entry("test", target)
+    packaged = package.binary(entry, target)
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(f'#!/bin/sh\nexec "{isolated_python}" "$@"\n')
+    packaged.chmod(0o755)
+    Facts(shipped / "facts.json").record("python", "test", entry.name, package.env(entry, target), shipped,
+                                         target=target, artifacts=[sha], digest=tree_digest(entry))
+    site = next((isolated_python.parent.parent / "lib").glob("python*/site-packages"))
+    _current_environment(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(paths, "store_root", lambda: shipped)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: writable)
+    monkeypatch.setattr(runtime, "_resident_runtime", lambda: (packaged, site))
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(user_facing, "applies", lambda: True)
+    monkeypatch.setattr(user_facing, "in_package", lambda: True)
+    real_popen, started = subprocess.Popen, []
+
+    def windows_popen(argv, *args, **kwargs):
+        if Path(argv[0]).is_relative_to(tmp_path / "payload"):
+            raise PermissionError(13, "Access is denied")
+        started.append(Path(argv[0]))
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", windows_popen)
+
+    def lazy(allowed):
+        monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: allowed)
+
+    return SimpleNamespace(started=started, writable=writable, lazy=lazy)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_a_packaged_python_windows_refuses_to_start_runs_from_its_copy(client, monkeypatch, refused_python, shared):
+    """What the user asked for makes PM's copy even with lazy installs off, a check only uses it, and
+    the check then answers instead of raising "Access is denied" (#178013)."""
+    from contextlib import nullcontext
+
+    from pm import user_facing
+    from pm.runtime import run_cli
+
+    refused_python.lazy(True)
+    assert client.venv_is_current(plugins=Members([])) is False
+    with pytest.raises(InstallError, match="hermes pm install"):
+        run_cli(["status"])
+    assert not refused_python.started and not refused_python.writable.exists()  # checks copied nothing
+
+    refused_python.lazy(False)
+    with pytest.raises(InstallError, match="lazy installs are disabled"):
+        client.sync_venv()
+    assert not refused_python.started
+
+    with client.one_worker() if shared else nullcontext():
+        with pytest.raises(InstallError, match="not in the lockfile"):  # the worker's own answer
+            client.ensure("node", explicit=True)
+        assert client.venv_is_current(plugins=Members([])) is True
+    assert refused_python.started
+    assert all(python.is_relative_to(refused_python.writable) for python in refused_python.started)
+
+    # No copy to run (not a Store build): callers see PM's own runtime missing, not an OS error.
+    monkeypatch.setattr(user_facing, "in_package", lambda: False)
+    assert client.venv_is_current(plugins=Members([])) is False
+
+
+@pytest.mark.platforms("posix")
+def test_hermes_pm_install_makes_the_copy_a_refused_python_needs(refused_python):
+    from pm.runtime import run_cli
+
+    refused_python.lazy(False)
+    assert run_cli(["install", "no-such-tool"]) == 1  # PM itself ran and answered
+    assert refused_python.started[-1].is_relative_to(refused_python.writable)
+
+
+def test_a_temporary_start_failure_is_not_a_missing_runtime(client, monkeypatch):
+    """Out of processes says nothing about the dependencies: callers get the OS error, and only a
+    missing interpreter reads as PM's runtime missing."""
+    import errno
+
+    failure: list[OSError] = [BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")]
+
+    def popen(*args, **kwargs):
+        raise failure[-1]
+
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(client, "runtime_command", lambda script, **kwargs: ["python", str(script)])
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    with pytest.raises(BlockingIOError):
+        client.venv_is_current()
+    failure.append(FileNotFoundError(errno.ENOENT, "No such file"))
+    assert client.venv_is_current() is False
+
+
 def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monkeypatch, isolated_python):
     from pm import venv_is_current
     from pm.environments import selected_venv, runtime_facts_path

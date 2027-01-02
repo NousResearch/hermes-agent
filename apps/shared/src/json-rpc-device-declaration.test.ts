@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { UserDeviceDescriptor } from './gateway-contract.generated.js'
 import { JsonRpcGatewayClient } from './json-rpc-gateway'
+import type { UserDeviceDescriptor } from './user-device'
 
 class FakeWebSocket extends EventTarget {
   static OPEN = 1
@@ -71,7 +71,13 @@ class DeviceClient extends JsonRpcGatewayClient {
 
 const ready = { jsonrpc: '2.0', method: 'event', params: { payload: { heartbeat: false }, type: 'gateway.ready' } }
 
-async function connected(client: DeviceClient, deviceBridge: boolean) {
+async function connected(
+  client: DeviceClient,
+  deviceBridge: boolean,
+  deviceProfiles = false,
+  deviceConnections = false,
+  hardware = false
+) {
   const dial = client.connect('ws://x')
   const socket = FakeWebSocket.instances.at(-1)!
 
@@ -81,7 +87,13 @@ async function connected(client: DeviceClient, deviceBridge: boolean) {
 
   const probe = socket.requests().find(r => r.method === 'client.capabilities' && r.params.server_requests)!
 
-  socket.answer(probe, { device_bridge: deviceBridge, server_requests: [] })
+  socket.answer(probe, {
+    device_bridge: deviceBridge,
+    device_bridge_connections: deviceConnections,
+    device_bridge_hardware: hardware,
+    device_bridge_profiles: deviceProfiles,
+    server_requests: []
+  })
   await client.waitForCapabilities()
 
   return socket
@@ -127,6 +139,37 @@ describe('user device declaration', () => {
     client.redeclareDevice()
 
     await vi.waitFor(() => expect(declarations(socket)).toEqual([DEVICE, { ...DEVICE, mode: 'always' }, null]))
+  })
+
+  it('names the agents it is Off for, and its connection, only to a backend that reads each', async () => {
+    const perAgent = { ...DEVICE, connection_id: 'spark', off_profiles: ['code-review'] }
+    const sockets = []
+
+    for (const reads of [[false, false], [true, false], [true, true]]) {
+      const client = makeClient()
+
+      client.device = perAgent
+      sockets.push(await connected(client, true, ...reads))
+    }
+
+    const [older, profilesOnly, current] = sockets
+
+    await vi.waitFor(() => expect(declarations(older!)).toEqual([DEVICE]))
+    await vi.waitFor(() => expect(declarations(profilesOnly!)).toEqual([{ ...DEVICE, off_profiles: ['code-review'] }]))
+    await vi.waitFor(() => expect(declarations(current!)).toEqual([perAgent]))
+  })
+
+  it('sends the hardware only to a backend that reads it', async () => {
+    const hardware = { cores: 32, cpu: 'Ryzen', gpus: ['RTX 4090 (24 GB)'], memory_gb: 254 }
+
+    for (const reads of [false, true]) {
+      const client = makeClient()
+
+      client.device = { ...DEVICE, hardware }
+      const socket = await connected(client, true, true, true, reads)
+
+      await vi.waitFor(() => expect(declarations(socket)).toEqual([reads ? { ...DEVICE, hardware } : DEVICE]))
+    }
   })
 
   it('sends nothing to a backend without device_bridge, and no withdrawal where nothing was declared', async () => {

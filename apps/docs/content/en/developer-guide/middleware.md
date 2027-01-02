@@ -5,6 +5,11 @@ description: "Behavior-changing plugin middleware for LLM and tool calls: contra
 
 # Hermes Middleware
 
+:::caution[Legacy native API]
+`ctx.register_middleware` is deprecated for Python plugins. Use `@plugin.middleware(...)` with the [middleware targets](./plugins/sdk/middleware.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
 Hermes middleware is the behavior-changing companion to observer hooks.
 Observer hooks report what happened. Middleware can change what happens by
 rewriting a request before execution or by wrapping the execution callback
@@ -105,12 +110,16 @@ Responses API `input`, model settings, tool definitions, stream options, and
 provider-specific options. Execution middleware receives the same effective
 request plus `next_call`.
 
-`llm_execution` also receives `enabled_toolsets` and `disabled_toolsets` as
-keyword arguments. Each is a read-only tuple of the session's toolset names,
-or `None` when the corresponding selection is unset. For `enabled_toolsets`,
-`None` selects the default toolsets and an empty tuple means the session
-explicitly selected none. A plugin can use these hints before proposing a
-deferred tool call. The tool executor checks availability when the call runs.
+On ordinary turns and iteration-limit summaries, native `llm_execution`
+callbacks also receive `enabled_toolsets` and `disabled_toolsets` as keyword
+arguments. Each is a tuple snapshot of the session's selection, or `None`
+when unset. For `enabled_toolsets`, `None` means no explicit allowlist.
+Hermes considers all toolsets without platform restrictions, then subtracts
+disabled selections. An empty tuple `()` means an explicitly empty selection.
+
+A plugin can use these hints before proposing a deferred tool. They are
+separate from the provider request. The executor checks actual availability
+when dispatching the tool.
 
 ### Tool Calls
 

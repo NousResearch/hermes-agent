@@ -1,4 +1,5 @@
 import type { PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
@@ -40,11 +41,15 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`
   // throws "An object could not be cloned" before ipcRenderer.send ever runs
   // and the button silently does nothing.
-  return (
+  return createPortal(
     <div
       aria-label="Window controls"
+      // The cluster sits at the physical top-right in every language, so × must stay the outermost
+      // button. A flex row follows the document direction and would put minimize in the corner
+      // under <html dir="rtl">, the order of a cluster that sits at the top-left.
       className="pointer-events-auto fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px] select-none [-webkit-app-region:no-drag]"
       data-window-controls=""
+      dir="ltr"
       role="group"
     >
       <button
@@ -78,6 +83,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
       >
         <Codicon name="chrome-close" size="0.75rem" />
       </button>
-    </div>
+    </div>,
+    document.body
   )
 }

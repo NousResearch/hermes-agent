@@ -1,5 +1,6 @@
 import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -8,12 +9,14 @@ import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import {
   CLOUD_WAKE_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   SOURCE_SWITCH_DIAL_TIMEOUT_MS,
   withTimeout
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -86,6 +89,10 @@ export interface Secondary {
   /** Consecutive automatic dials that stalled (slot wait / dial timeout)
    *  rather than failing fast; see SECONDARY_STALLED_DIAL_BUDGET. */
   stalledDials: number
+  /** Consecutive stall parkings since the last open; paces the keeper's slow retry. */
+  stallParks: number
+  /** When the keeper may retry a stall-parked scope; null when not stall-parked. */
+  stallRetryAt: null | number
   reconnecting: boolean
   /** A material connection edit is waiting for live owners to drain. */
   pendingConnectionRedial: boolean
@@ -110,6 +117,8 @@ export interface Secondary {
    * see retainGatewayForRelay.
    */
   relayRetainCount: number
+  /** A one-off request on this dial went unanswered: its close line is never skipped (`noteOneOff`). */
+  unansweredRequest?: boolean
   // While true the entry auto-reconnects on drop; pruning flips it off so a
   // deliberate close doesn't trigger the backoff loop.
   wantOpen: boolean
@@ -234,7 +243,7 @@ export function mintSecondaryWsUrl(
 ): Promise<string> {
   return withTimeout(
     resolveGatewayWsUrl(deps, conn),
-    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
     `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
   )
 }
@@ -243,9 +252,24 @@ export function mintSecondaryWsUrl(
  *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
 export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
   keptRouteOpened(entry.connectionId, entry.profile)
+  machineSignedIn(entry.connectionId)
   const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
 
   if ($notifications.get().some(notice => notice.id === prompt)) {
     dismissNotification(prompt)
   }
 }
+
+/** What a secondary declares for: its descriptor under the connection id its requests are tagged with (a legacy
+ *  profile route's descriptor may name a registry connection the app does not judge them as). */
+export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
+  entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }
+
+let readFocusedRuntimeId: () => string | null | undefined = () => null
+
+/** Called by the renderer boot owner so secondary gateways read focus without a gateway -> session-states cycle. */
+export function setFocusedRuntimeIdReader(reader: () => string | null | undefined): void {
+  readFocusedRuntimeId = reader
+}
+
+export const getFocusedRuntimeId = (): string | null | undefined => readFocusedRuntimeId()

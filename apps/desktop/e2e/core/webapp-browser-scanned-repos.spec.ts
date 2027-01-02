@@ -178,9 +178,11 @@ test('Webapp discovers server-scanned git repositories in Portal and Classic whi
 
     initGitRepo(addedRepo)
     await page.goto(`${origin}/#/settings?tab=config:workspace&page=projects`)
-    await expect(page.getByRole('heading', { name: 'Projects & discovery' })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('tab', { name: 'Projects & discovery', selected: true })).toBeVisible({
+      timeout: 30_000
+    })
 
-    const rootsInput = page.getByRole('textbox', { name: 'comma-separated values' }).first()
+    const rootsInput = page.getByRole('textbox', { name: 'Repository Discovery Roots' })
 
     await expect(rootsInput).toHaveValue('~/scanned-repos', { timeout: 15_000 })
 

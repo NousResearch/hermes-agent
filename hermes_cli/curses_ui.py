@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 
+from hermes_cli.cli_typeahead import keep_as_draft
 from hermes_cli.colors import Colors, color
 
 # Rich radiolist rows: (text, style). style is None | "yellow" | "dim" | "green" | "red". Plain ``str`` works too.
@@ -215,17 +216,10 @@ def _is_boundary(target: str, index: int) -> bool:
         prev == prev.lower() and cur != cur.lower() and cur == cur.upper())
 
 
-def _token_score(orig: str, lower: str, token: str) -> float | None:
-    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
-    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
-    boundary detection uses ``orig`` for camelCase."""
+def _score_positions(orig: str, lower: str, token: str, positions: list[int]) -> float:
+    """Score one alignment of ``token`` in ``lower`` (mirrors ``scorePositions`` in ``fuzzy.ts``)."""
     score, prev = 0.0, -1
-    positions: list[int] = []
-    for ch in token:
-        idx = lower.find(ch, prev + 1)
-        if idx < 0:
-            return None
-        positions.append(idx)
+    for idx in positions:
         score += 1
         if prev >= 0 and idx == prev + 1:
             score += 5
@@ -241,6 +235,37 @@ def _token_score(orig: str, lower: str, token: str) -> float | None:
     if lower == token:
         score += 20  # exact match dominates
     return score - len(lower) * 0.01  # slightly prefer shorter targets
+
+
+def _align_from(lower: str, token: str, start: int) -> list[int] | None:
+    """Each token character at its first occurrence from ``start`` on; None when one is missing."""
+    positions: list[int] = []
+    for ch in token:
+        start = lower.find(ch, start) + 1
+        if not start:
+            return None
+        positions.append(start - 1)
+    return positions
+
+
+def _token_score(orig: str, lower: str, token: str) -> float | None:
+    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
+    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
+    boundary detection uses ``orig`` for camelCase."""
+    positions = _align_from(lower, token, 0)
+    if positions is None:
+        return None
+    best = _score_positions(orig, lower, token, positions)
+    # The greedy alignment can scatter the token over an earlier, unrelated part of the label (``opus55``
+    # via ``anthropic``/``claude`` in ``anthropic/claude-opus-5.5``). Also align from every occurrence of
+    # its leading run of letters or digits (``opus``), else of the whole token, and keep the best.
+    lead = re.match(r"[a-z]{2,}|[0-9]{2,}", token)
+    anchor = lead.group() if lead else token
+    start = lower.find(anchor)
+    while start >= 0 and (positions := _align_from(lower, token, start)):
+        best = max(best, _score_positions(orig, lower, token, positions))
+        start = lower.find(anchor, start + 1)
+    return best
 
 
 def _fuzzy_score(label: str, query: str) -> float | None:
@@ -317,7 +342,9 @@ def _handle_active_search_key(
 
 def flush_stdin() -> None:
     """Drain stray stdin bytes after ``curses.wrapper()`` and before the next ``input()``:
-    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer."""
+    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer. A menu shown before the
+    chat prompt is a startup question, so what a startup probe already read only becomes a draft."""
+    keep_as_draft()
     try:
         if sys.stdin.isatty():
             import termios
@@ -536,6 +563,9 @@ def _run_curses_menu(
     # (the numbered fallback is only for curses errors on a real TTY).
     if not sys.stdin.isatty():
         return cancel_value
+    # A menu before the chat prompt is a startup question, whether curses draws it, the numbered fallback
+    # asks it or Ctrl+C leaves it: what a startup probe already read only becomes a draft.
+    keep_as_draft()
     use_search = searchable and search_labels is not None and len(search_labels) == item_count
 
     def _run_fallback():

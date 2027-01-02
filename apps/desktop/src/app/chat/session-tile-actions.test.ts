@@ -4,6 +4,7 @@ import { renderHook } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
@@ -13,6 +14,7 @@ const requestGatewayMock = vi.hoisted(() => vi.fn())
 
 const { $activeSessionId, $sessions, setSessions } = await import('@/store/session')
 const { $confirmRequest, settleConfirm } = await import('@/store/confirm')
+const { $notifications, clearNotifications } = await import('@/store/notifications')
 
 const { $sessionStates, $sessionTiles, clearAllSessionStates, publishSessionState, setSessionTileDelegate } =
   await import('@/store/session-states')
@@ -76,6 +78,15 @@ describe('session tile optimistic owner metadata', () => {
       profile: 'default'
     })
   })
+})
+
+it('hands a tab the same submit across renders, so a hidden chat does not redraw on a switch', () => {
+  const { rerender, result } = renderTileActions()
+  const first = result.current.submitText
+
+  rerender()
+
+  expect(result.current.submitText).toBe(first)
 })
 
 // A tile's cancelRun/steerPrompt/reloadFromMessage each build their own
@@ -155,9 +166,9 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
 
     // First interrupt (stale id) → session.resume (stored id) → retry interrupt (fresh id).
     expect(calls.map(c => c.method)).toEqual(['session.interrupt', 'session.resume', 'session.interrupt'])
-    expect(calls[0]?.params).toEqual({ session_id: RUNTIME_SESSION_ID })
+    expect(calls[0]?.params).toEqual({ session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     expect(calls[1]?.params).toMatchObject({ session_id: STORED_SESSION_ID, source: 'desktop', omit_messages: true })
-    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID })
+    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, [USER_STOP]: true })
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
   })
 
@@ -214,6 +225,21 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
     expect(calls.map(c => c.method)).toEqual(['session.redirect', 'session.resume', 'session.redirect'])
     expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'actually use Postgres' })
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
+  })
+
+  it('sends hidden widget text to the tile as a prompt even when it resembles a command', async () => {
+    requestGatewayMock.mockResolvedValue({ status: 'started' })
+    const { result } = renderTileActions()
+
+    await act(async () => {
+      await result.current.submitText('/status', { displayKind: 'hidden' })
+    })
+
+    expect(requestGatewayMock).toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ session_id: RUNTIME_SESSION_ID, display_kind: 'hidden', text: '/status' }),
+      expect.anything()
+    )
   })
 
   it('rebinds prompt.submit recovery to the tile without changing the foreground session', async () => {
@@ -380,6 +406,45 @@ describe('useSessionTileActions reloadFromMessage failed-submit rollback (#95745
       truncate_before_row_id: 501
     })
   })
+
+  // #177124: the newest prompt is not stored yet, and an earlier one has the same words.
+  it.each(['edit', 'restore', 'regenerate'] as const)(
+    '%s of a prompt it cannot identify changes nothing and says so',
+    async action => {
+      const live = { ...seed[0], id: 'user-live', submissionId: 'live', attachmentRefs: ['@file:notes.txt'] }
+      const messages = [{ ...seed[0], rowId: 11 }, ...seed.slice(1), live]
+      publishSessionState(RUNTIME_SESSION_ID, createClientSessionState(STORED_SESSION_ID, messages as never))
+      const before = $sessionStates.get()[RUNTIME_SESSION_ID]
+      requestGatewayMock.mockResolvedValue({ messages: [{ role: 'user', text: 'first', row_id: 11 }] })
+      clearNotifications()
+      const { result } = renderTileActions()
+      let outcome: unknown
+
+      await act(async () => {
+        const run = {
+          edit: () =>
+            result.current.editMessage({
+              role: 'user',
+              sourceId: live.id,
+              parentId: null,
+              content: [{ type: 'text', text: 'correction' }]
+            } as never),
+          regenerate: () => result.current.reloadFromMessage(live.id),
+          restore: () => result.current.restoreToMessage(live.id)
+        }[action]
+
+        outcome = await run().catch((error: Error) => error.message)
+      })
+
+      expect(requestGatewayMock.mock.calls.map(([method]) => method)).toEqual(['session.history'])
+      expect($sessionStates.get()[RUNTIME_SESSION_ID]).toBe(before)
+
+      // An edit answers `false`, which reopens the editor with the typed text; a restore throws its reason.
+      const said = action === 'restore' ? outcome : $notifications.get()[0]?.message
+      expect(said).toMatch(/couldn't find this message/)
+      expect(outcome).toBe(action === 'edit' ? false : action === 'restore' ? said : undefined)
+    }
+  )
 
   it('drops a deep regenerate whose transcript changed while the confirm was open', async () => {
     requestGatewayMock.mockImplementation(async () => ({}))

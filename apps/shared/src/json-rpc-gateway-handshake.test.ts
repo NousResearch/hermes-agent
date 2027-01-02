@@ -161,6 +161,45 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
+  it('declares the control-refusal fence once the owner advertises it', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+    socket.answer(socket.requestFor('client.hello')!, {
+      capabilities_result: { server_requests: [], declines_not_shown: true, control_refusal_generation: true },
+      skin_etag: 'etag-1',
+      open_requests: [],
+      per_session_replay: []
+    })
+
+    // A call of its own, so an older owner that refuses the key loses only this frame.
+    await client.waitForCapabilities()
+    expect(socket.requests().filter(request =>
+      request.method === 'client.capabilities' && request.params.control_refusal_generation === true
+    )).toHaveLength(1)
+    client.close()
+  })
+
+  it('declares no control-refusal fence to an owner that does not advertise it', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+    socket.answer(socket.requestFor('client.hello')!, {
+      capabilities_result: { server_requests: [], declines_not_shown: true },
+      skin_etag: 'etag-1',
+      open_requests: [],
+      per_session_replay: []
+    })
+
+    await client.waitForCapabilities()
+    expect(socket.requests().some(request => 'control_refusal_generation' in request.params)).toBe(false)
+    client.close()
+  })
+
   it('falls back to the legacy sequence on the SAME socket when the backend answers -32601', async () => {
     const client = makeClient()
     const socket = await reconnectWithWatermarks(client)
@@ -187,6 +226,47 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     }
 
     await expect(client.sessionReplayBarrier('s1')).resolves.toBe(true)
+    client.close()
+  })
+
+  it('retires a fan-out cursor on receipt_missing and keeps it on storage_unavailable', async () => {
+    const client = makeClient()
+    const first = client.connect('ws://x')
+    let socket = sockets[sockets.length - 1]
+    socket.open()
+    await first
+    socket.serverFrame(readyFrame(false))
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 4 } })
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's2', seq: 7 } })
+    client.invalidate('drop')
+
+    const second = client.connect('ws://x')
+    socket = sockets[sockets.length - 1]
+    socket.open()
+    await second
+
+    await vi.waitFor(() =>
+      expect(socket.requests().filter(request => request.method === 'session.events.since')).toHaveLength(2)
+    )
+    const since = socket.requests().filter(request => request.method === 'session.events.since')
+    const requestFor = (sid: string) =>
+      since.find(request => (request.params as { session_id?: string }).session_id === sid)!
+    const s1Barrier = client.sessionReplayBarrier('s1')
+
+    socket.serverFrame({
+      jsonrpc: '2.0',
+      id: requestFor('s1').id,
+      error: { code: 4001, message: 'receipt_missing', data: { reason: 'receipt_missing' } }
+    })
+    socket.serverFrame({
+      jsonrpc: '2.0',
+      id: requestFor('s2').id,
+      error: { code: 5001, message: 'storage_unavailable', data: { reason: 'storage_unavailable' } }
+    })
+
+    await expect(s1Barrier).resolves.toBe(true)
+    // The purged session's missing receipt is terminal, so its cursor retires; the outage keeps s2's.
+    await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ s2: 7 }))
     client.close()
   })
 
@@ -293,6 +373,28 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
+  it('retires a folded replay cursor on receipt_missing and keeps it on storage_unavailable', async () => {
+    const client = makeClient()
+    const socket = await reconnectWithWatermarks(client)
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+
+    const hello = socket.requestFor('client.hello')!
+    socket.answer(hello, {
+      capabilities_result: { server_requests: [] },
+      skin_etag: '',
+      open_requests: [],
+      per_session_replay: [
+        { session_id: 's1', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'receipt_missing' },
+        { session_id: 's2', events: [], latest_seq: 0, last_sequence: 0, epoch: '', replay_epoch: '', truncated: false, snapshot_required: false, count: 0, error: 'storage_unavailable' }
+      ]
+    })
+
+    await expect(client.sessionReplayBarrier('s1')).resolves.toBe(true)
+    expect(client.getSeqWatermarks()).toEqual({ s2: 7 })
+    client.close()
+  })
+
   it('re-delivers the folded open_requests to the request handlers', async () => {
     const client = makeClient()
     const seen: string[] = []
@@ -327,6 +429,10 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
 
     // The label follows the hello in a call of its own, exactly as it follows the capabilities probe.
     await vi.waitFor(() => expect(socket.requestFor('client.capabilities')?.params).toEqual({ client: { name: 'hermes-webapp', kind: 'webapp' } }))
+    expect(socket.requestFor('client.hello')?.params.capabilities).toEqual({
+      server_requests: true,
+      client: { name: 'hermes-webapp', kind: 'webapp' }
+    })
     expect(socket.requests().filter(r => r.method === 'client.capabilities')).toHaveLength(1)
 
     let settled = false
@@ -498,5 +604,63 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
       vi.useRealTimers()
       client.close()
     }
+  })
+
+  it('uses clientIdentitySync in client.hello without blocking on async clientIdentity and notifies onCapabilitiesChange', async () => {
+    let resolveAsync: (value: CanonicalClientIdentity) => void = () => undefined
+
+    class AsyncIdentityClient extends JsonRpcGatewayClient {
+      protected override clientIdentitySync(): CanonicalClientIdentity {
+        return { kind: 'desktop', name: 'hermes-desktop' }
+      }
+
+      protected override clientIdentity(): Promise<CanonicalClientIdentity> {
+        return new Promise(resolve => {
+          resolveAsync = resolve
+        })
+      }
+    }
+
+    const client = new AsyncIdentityClient({
+      socketFactory: url => new FakeWebSocket(url) as unknown as WebSocket,
+      heartbeatIntervalMs: 0,
+      heartbeatDeadlineMs: 0,
+      connectTimeoutMs: 1000
+    })
+
+    const onCap = vi.fn()
+    const offCap = client.onCapabilitiesChange(onCap)
+    const connected = client.connect('ws://x')
+    const socket = sockets[sockets.length - 1]
+    socket.open()
+    await connected
+    socket.serverFrame(readyFrame(true))
+
+    const hello = socket.requestFor('client.hello')
+    expect(hello?.params.capabilities).toEqual({
+      server_requests: true,
+      client: { kind: 'desktop', name: 'hermes-desktop' }
+    })
+    // Async version has not settled yet, so client.capabilities has not been sent yet.
+    expect(socket.requestFor('client.capabilities')).toBeUndefined()
+
+    socket.answer(hello!, {
+      capabilities_result: { server_requests: [], client_activity: true, client_activity_connection: true },
+      skin_etag: '',
+      open_requests: [],
+      per_session_replay: []
+    })
+    await vi.waitFor(() => expect(onCap).toHaveBeenCalledTimes(1))
+
+    // Once the async version resolves, client.capabilities announces the versioned identity.
+    resolveAsync({ kind: 'desktop', name: 'hermes-desktop', version: '0.25.0' })
+    await vi.waitFor(() =>
+      expect(socket.requestFor('client.capabilities')?.params).toEqual({
+        client: { kind: 'desktop', name: 'hermes-desktop', version: '0.25.0' }
+      })
+    )
+
+    offCap()
+    client.close()
   })
 })

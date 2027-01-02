@@ -15,12 +15,19 @@ idempotent and never rewrites a later run's status.
 from __future__ import annotations
 
 import logging
+import sqlite3
+from contextlib import closing
 from typing import Optional
+
+from cron.delivery_queue import queue_path
+from hermes_cli.sqlite_safe_read import connect_tracked
+from sqlite_support import read_only_db_uri
 
 logger = logging.getLogger(__name__)
 
 # Queue terminal status -> ledger delivery_outcome. ``unknown`` (owner died mid-send, never
-# retried) is surfaced as a failure: the user cannot be told the result arrived.
+# retried) is stored as ``failed`` (the ledger has no ``unknown`` outcome); ``reported_outcomes``
+# restores ``unknown`` for readers.
 _LEDGER_OUTCOME = {
     "delivered": "delivered", "suppressed": "suppressed", "failed": "failed", "unknown": "failed",
 }
@@ -64,9 +71,9 @@ def _terminal(execution_id: str) -> Optional[tuple[str, Optional[str]]]:
     row = get_status(str(execution_id))
     if not row or row["status"] not in _LEDGER_OUTCOME:
         return None
-    from cron.bot_chat_legacy import parked_execution
-    if row["status"] == "delivered" and parked_execution(str(execution_id)):
-        return None  # a parked Bot Chat send reached nobody yet; its hand-off settles the run
+    from cron.bot_chat_legacy import parked_outcome
+    if row["status"] == "delivered" and (parked := parked_outcome(str(execution_id))):
+        return None if parked[0] == "queued" else parked
     delivery_error = None
     if row["status"] in ("failed", "unknown"):
         delivery_error = str(row.get("error") or f"delivery {row['status']}")
@@ -181,8 +188,11 @@ def record_delivery_result(
         return
     try:
         if not delivery_error:
+            from cron.bot_chat_legacy import parked_outcome
             from cron.incidents import resolve_delivery_incidents
 
+            if job.get("_bot_chat_delivery_receipts") and parked_outcome(execution_id):
+                return  # A queue hand-off is not a recovery while parked or refused.
             resolve_delivery_incidents(job["id"])
             return
         lane, built = _notice_lane(job)
@@ -202,7 +212,8 @@ def record_delivery_result(
             uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
+        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id,
+                          _delivery_failure_notice=True)
         if built:
             # Bare platforms this code put in the lane would each resolve as a mirror-eligible
             # "home" target the user never addressed, so that notice never mirrors into chat
@@ -217,16 +228,63 @@ def record_delivery_result(
                        exc_info=True)
 
 
-# Ledger outcome of the previous message-bearing run -> the caveat the next run's continuity
-# block carries. Silent ticks (``suppressed``) never produced the archive continuity reads.
+# Reported outcome (``reported_outcomes``) of the previous message-bearing run -> the caveat the
+# next run's continuity block carries. Silent ticks (``suppressed``) never produced the archive
+# continuity reads.
 _UNDELIVERED_NOTES = {
     "failed": ("That output was NOT delivered: the platform refused it{reason}. The user has not "
                "seen it, so do not treat it as already reported."),
     "not_configured": ("That output was not delivered anywhere (the job had no delivery target). "
                        "The user has not seen it."),
     "queued": "Delivery of that output was never confirmed; the user may not have seen it.",
+    "unknown": ("Delivery of that output is unknown. It may already have reached the user. "
+                "Do not resend it solely because confirmation is missing."),
+    "unverified": ("Sending that output failed or was cut off{reason}, and the delivery queue could "
+                   "not be read to tell which. The user may not have seen it."),
 }
 _SILENT_OUTCOMES = (None, "suppressed", "suppressed_acked")
+
+
+def _unknown_deliveries(execution_ids: list[str]) -> set[str]:
+    """Read one execution page without opening a writer or racing retention between tables.
+
+    Raises OSError / sqlite3.Error when the queue exists but cannot be read."""
+    if not execution_ids:
+        return set()
+    path = queue_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return set()  # Inline-only homes have no queue.
+    keys = ",".join(f"?{i}" for i in range(1, len(execution_ids) + 1))
+    with closing(connect_tracked(read_only_db_uri(path), tracking_path=path, uri=True, timeout=0.1)) as conn:
+        rows = conn.execute(
+            f"""SELECT execution_id FROM deliveries
+                WHERE execution_id IN ({keys}) AND status='unknown'
+                UNION ALL SELECT execution_id FROM delivery_tombstones
+                WHERE execution_id IN ({keys}) AND terminal_status='unknown'""",
+            execution_ids,
+        )
+        return {row[0] for row in rows}
+
+
+def reported_outcomes(rows: list[dict]) -> dict[str, Optional[str]]:
+    """A fenced send is stored as failed, which is not proof the platform refused it.
+
+    A ``failed`` run the queue cannot be read for is ``unverified``: it may be a refusal or a
+    fenced send, so neither "the user has not seen it" nor "it may have arrived" is true."""
+    outcomes = {row["id"]: row.get("delivery_outcome") for row in rows}
+    candidates = [key for key, value in outcomes.items() if value in ("failed", "queued")]
+    try:
+        unknown = _unknown_deliveries(candidates)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(
+            "Cron delivery queue %s could not be read (%s); failed sends are shown as 'failed or "
+            "cut off' until it can. Check the file's permissions and integrity.", queue_path(), exc)
+        return {key: "unverified" if value == "failed" else value for key, value in outcomes.items()}
+    for key in unknown:
+        outcomes[key] = "unknown"
+    return outcomes
 
 
 def _last_message_outcome(job_id: str) -> Optional[str]:
@@ -240,7 +298,7 @@ def _last_message_outcome(job_id: str) -> Optional[str]:
         rows = list_executions(job_id=job_id, limit=500, before_claimed_at=cursor)
         for row in rows:
             if row.get("delivery_outcome") not in _SILENT_OUTCOMES:
-                return row.get("delivery_outcome")
+                return reported_outcomes([row])[row["id"]]
         if len(rows) < 500:
             return None
         cursor = rows[-1]["claimed_at"]
@@ -281,3 +339,31 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         settle_queued_delivery(job_id, execution_id)
     except Exception:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
+
+
+def settle_redelivered(obligation_id: str) -> None:
+    """A text the live adapter had refused arrived through the gateway's delivery ledger (#175701).
+
+    Its run is booked delivered. The job's status and its delivery incident follow only while that
+    run is the job's latest send, checked under the job lock every newer run's bookkeeping takes."""
+    from cron.delivery_queue import mark_redelivered
+    from cron.executions import latest_send_execution_id, settle_owed_redelivery
+    from cron.incidents import resolve_delivery_incidents
+    from cron.jobs import _with_job, save_jobs
+
+    run = settle_owed_redelivery(obligation_id)
+    if run is None:
+        return
+    mark_redelivered(run["id"])
+
+    def apply(jobs, _i, job):
+        if latest_send_execution_id(run["job_id"]) != run["id"]:
+            return
+        if job.get("last_status") == "delivery_failed":
+            job["last_status"] = "ok"
+        job["last_delivery_error"] = None
+        save_jobs(jobs)
+        if run["status"] == "completed":  # a failed run's text was its failure notice, not output
+            resolve_delivery_incidents(run["job_id"])
+
+    _with_job(run["job_id"], apply)

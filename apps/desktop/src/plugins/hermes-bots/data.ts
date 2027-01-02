@@ -8,24 +8,17 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, queryClient, useQuery, useValue } from '@hermes/plugin-sdk'
+import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { displayName } from './labels'
-import {
-  aliasIdentityFor,
-  beginAliasRouteIndex,
-  botConnectionRoute,
-  botRosterMeta,
-  botRouteKey,
-  botWorkspaceOwnerKey,
-  indexAliasRoutes,
-  requestForBot,
-  resolveBotConnectionRoute,
-  setBotsWorkspaceOwner
-} from './routing'
+import { defaultBotMachineName, displayName, reconcileTitle, titleSource } from './labels'
+import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
+import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
+import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
+import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
-import { getPluginCtx, ID } from './shared'
+import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
   AttentionClass,
   BotMeta,
@@ -37,10 +30,11 @@ import type {
   SessionPreview
 } from './types'
 
+export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
 // first success, so a stalled profiles.list (live state.db write lock, SSH
-// flap) leaves the Bots sidebar on a spinner with no error card. The 5s
+// flap) leaves the Bots sidebar on a spinner with no error card. The
 // refetchInterval and the gateway-open effect already recover drops.
 const ROSTER_QUERY_RETRY = 2
 
@@ -168,11 +162,10 @@ export function clearBotAttention(key: string) {
   $botAttention.set(next)
 }
 
-/** The persisted record adds two keys the shared domain model deliberately
- *  omits: `chat`, the dead canonical-chat pointer that mergeServerMeta strips
- *  on sight, and `pet`, the extracted pet icon that stays local and is never
- *  sent to the server. */
+// Legacy chat pointers, pet images and deletion revisions belong only to the local cache.
 interface StoredBotMeta extends BotMeta {
+  /** Last deletion observed here. Never sent in profiles.configure. */
+  localDeletionRevision?: number
   chat?: unknown
   pet?: unknown
 }
@@ -387,8 +380,14 @@ async function persistBotMetaPatch(
       return null
     }
 
-    const { chat: _chat, ...base } = server.meta
-    const { image: _image, pet: _pet, ...fields } = rebase ? rebase(server.meta) : patch
+    const { chat: _chat, localClearedTitle: _old, localDeletionRevision: _local, ...base } = server.meta
+    const {
+      image: _image,
+      localClearedTitle: _cleared,
+      localDeletionRevision: _revision,
+      pet: _pet,
+      ...fields
+    } = rebase ? rebase(server.meta) : patch
 
     const params: Record<string, unknown> = {
       name,
@@ -452,13 +451,12 @@ async function settleServerOutcome(
 /** Rewrite this window's copy of one bot's metadata (and its plugin storage) without touching
  *  the bot's backend: the local half of a save, and how a caller mirrors a server value it read. */
 function writeLocalBotMeta(key: string, route: null | ProfileRoute, patch: StoredBotMeta): Promise<void> {
-  const next = {
-    ...$botMeta.get(),
-    [key]: {
-      ...($botMeta.get()[key] || {}),
-      ...patch
-    }
+  const held = $botMeta.get()[key]
+  const record = { ...held, ...patch }
+  if (route && typeof patch.title === 'string') {
+    reconcileTitle(record, held, patch.title.trim())
   }
+  const next = { ...$botMeta.get(), [key]: record }
 
   noteBotMetaWrite(key)
   $botMeta.set(next)
@@ -514,7 +512,8 @@ const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ?
 export function mirrorOrbAppearanceToPortal(
   name: string,
   patch: Pick<BotMeta, 'color' | 'image' | 'shape'>,
-  connectionId?: null | string
+  connectionId?: null | string,
+  edited?: true
 ): void {
   if (!name) {
     return
@@ -547,7 +546,8 @@ export function mirrorOrbAppearanceToPortal(
         ...colorPatch,
         ...imagePatch
       },
-      connectionId
+      connectionId,
+      ...(edited ? [edited] : [])
     )
   }
 }
@@ -559,8 +559,15 @@ export async function saveBotMeta(
 ): Promise<BotMetaSaveResult> {
   const { bot, key, name, route } = botOwner(owner)
   const prevMeta = $botMeta.get()[key] || {}
-  const localPersistence = writeLocalBotMeta(key, route, patch)
-  mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined)
+  // A pin can be the first local edit after a deletion, before this
+  // window has any local metadata for reconciliation to update.
+  const deleted = !bot.ui_meta?.['hermes-bots'] && bot.ui_meta_revisions?.['hermes-bots']
+  const localPersistence = writeLocalBotMeta(
+    key,
+    route,
+    deleted && deleted > (prevMeta.localDeletionRevision ?? 0) ? { ...patch, localDeletionRevision: deleted } : patch
+  )
+  mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined, true)
 
   // Server-side (source of truth when supported): profile.yaml ui_meta,
   // namespaced under this plugin's id — every client machine sees the same
@@ -581,11 +588,12 @@ export async function saveBotMeta(
 
   // Avatar image → profile asset store (feature-detected; local storage
   // remains the fallback rendering source on older gateways) — but only when
-  // the image actually CHANGED. Every Edit Profile save sends the image key
-  // (changed or not); a no-op `clear` from one machine can race another
-  // machine's just-pushed avatar and wipe it server-side, and a no-op
-  // `data` push re-uploads the full data URL for nothing.
-  if ('image' in patch && patch.image !== (prevMeta.image ?? null)) {
+  // the image actually CHANGED: a no-op `clear` can race another machine's
+  // just-pushed avatar and wipe it, a no-op `data` re-uploads it for nothing.
+  // This window may not have read a stored photo yet, so the row's word counts.
+  const storedPhoto = Boolean(prevMeta.image || prevMeta.imageKind === 'photo' || bot.has_avatar)
+
+  if ('image' in patch && (patch.image ? patch.image !== prevMeta.image : storedPhoto)) {
     try {
       const req = patch.image
         ? route
@@ -617,20 +625,8 @@ export async function saveBotMeta(
     }
   }
 
-  // Three-way outcome so callers can tell a REAL remote failure from the
-  // documented legacy fallback ("older gateways reject the param shape;
-  // that's fine, local wins"):
-  //   'persisted'   — gateway confirmed applied.ui_meta === true
-  //   'unsupported' — older gateway: request rejected, or response carries
-  //                   no `applied` contract at all. Silent local fallback;
-  //                   an error toast here would fire on EVERY save forever.
-  //   'failed'      — gateway speaks the contract and explicitly reported
-  //                   the ui_meta write did NOT apply.
-  //   'unreachable' — a routed (other-machine) row whose gateway never
-  //                   answered the read: nothing landed there, and its
-  //                   unchanged ui_meta wins again on reconnect.
-  // A routed row that answered the read but whose write then failed for any
-  // reason other than a missing method is 'failed', never 'unsupported'.
+  // Older gateways without the metadata API keep local edits silently.
+  // Distinguish them from an unreachable machine or a rejected write.
   const serverOutcome = serverRequest ? await settleServerOutcome(serverRequest, Boolean(route), progress) : 'unsupported'
 
   if (serverRequest) {
@@ -847,6 +843,7 @@ interface RosterSnapshot {
   bot_mode_protocol?: boolean
   /** Time the request was ISSUED, the conservative bound mergeServerMeta wants. */
   fetchedAt?: number
+  fleetPending?: boolean
   primaryConnectionId?: string
   profiles?: RosterRow[]
   sources?: GatewaySource[]
@@ -859,9 +856,7 @@ interface UnionAgentRow {
   connectionLabel?: string
   handle?: string
   profile?: string
-  /** Credential-free metadata Electron enumerates alongside the name — the
-   *  only source of a REMOTE row's title, since profiles.list is asked of the
-   *  active gateway alone. */
+  /** Credential-free presentation metadata, independent of optional session reads. */
   profileMetadata?: Pick<RosterRow, 'description' | 'display_name' | 'has_avatar' | 'title' | 'ui_meta'>
   /** False when the source lists the profile but does not serve it. */
   reachable?: boolean
@@ -905,16 +900,11 @@ function traceRosterSnapshot(
   )
 }
 
-/** One roster snapshot for `activeConnectionId` — the pane's query and the
- *  composer's cold-cache prime (`primeRoster`) share it, so both see the same
- *  cross-connection rows. */
-async function fetchRosterSnapshot(activeConnectionId: null | string | undefined): Promise<RosterSnapshot> {
-  // Stamp the ISSUE time on the snapshot: mergeServerMeta compares it
-  // against each bot's last local meta write, and a fetch issued before
-  // a write can only carry pre-write ui_meta. (Issue time is the
-  // conservative bound — the server answered no earlier than this.)
-  const issuedAt = Date.now()
-
+/** Read rich profiles only through the captured connection's verified routes. */
+async function readActiveRoster(
+  activeConnectionId: null | string | undefined,
+  checkOwner: () => void
+): Promise<RosterSnapshot> {
   // Rich rows (last_session, canonical_session, ui_meta, has_avatar)
   // come from the ACTIVE gateway's profiles.list — the canonical Bot
   // Chat is resolved server-side by NAME (the "Bot Chat" registry row),
@@ -930,8 +920,9 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
     const epoch = beginAliasRouteIndex()
 
     try {
-      routes = await host.profileRoutes()
-      indexAliasRoutes(routes, epoch)
+      routes = await host.profileRoutes(activeConnectionId || undefined)
+      checkOwner()
+      indexAliasRoutes(routes, epoch, activeConnectionId || undefined)
     } catch {
       /* keep the previous alias index */
     }
@@ -942,12 +933,10 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
   // the window just switched away from would otherwise be answered by the
   // one it switched to and cached under the old key — the cross-machine
   // swap that relabelled a VPS bot with the local bot's title.
-  if ((host.state.connectionId?.get?.() || null) !== (activeConnectionId || null)) {
-    throw new Error('Bot roster query outlived its connection')
-  }
+  checkOwner()
 
   const activeBot = {
-    name: String(host.state.profile?.get?.() || 'default').trim() || 'default'
+    name: String(host.state.gatewayProfile?.get?.() || 'default').trim() || 'default'
   }
 
   // Ask the keyed connection by name rather than the ambient socket, which
@@ -957,14 +946,100 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
     ? routes.find(r => r?.connectionId === activeConnectionId && r?.profile === activeBot.name)
     : undefined
 
-  const local = route
+  const revision = rosterRevision
+  const response = route
     ? await host.requestProfile<RosterSnapshot>(route, 'profiles.list', {})
     : await requestForBot<RosterSnapshot>(activeBot, 'profiles.list', {})
 
-  // Newer backends inject the teammate-messaging protocol into every
-  // session's system prompt (agent.bot_mode_protocol) — SOUL.md must not
-  // carry a second copy. Older gateways lack the flag: keep appending.
+  checkOwner()
+
+  // Publish only server-read rows, with the same keyed routes used for the
+  // authoritative read. Cached presentation never chooses a canonical chat.
+  const local: RosterSnapshot = {
+    ...response,
+    profiles: (Array.isArray(response?.profiles) ? response.profiles : []).map(row => {
+      const exact = routes.find(
+        candidate => candidate.connectionId === activeConnectionId && candidate.profile === row.name
+      )
+
+      const targets = routes.filter(
+        candidate => candidate.connectionId === activeConnectionId && candidate.targetProfile === row.name
+      )
+
+      const owner = exact || (targets.length === 1 ? targets[0] : undefined)
+      const observed = row.canonical_session === undefined ? row : { ...row, rosterRevision: revision }
+      return owner
+        ? {
+            ...observed,
+            connectionId: owner.connectionId,
+            connectionKind: owner.mode,
+            targetProfile: owner.targetProfile || row.name,
+            route: owner,
+            sourceScoped: true
+          }
+        : observed
+    })
+  }
+
+  return local
+}
+
+async function fetchRosterSnapshot(
+  activeConnectionId: null | string | undefined,
+  publish?: (snapshot: RosterSnapshot) => void,
+  signal?: AbortSignal
+): Promise<RosterSnapshot> {
+  // Stamp the ISSUE time on the snapshot: mergeServerMeta compares it
+  // against each bot's last local meta write, and a fetch issued before
+  // a write can only carry pre-write ui_meta. (Issue time is the
+  // conservative bound — the server answered no earlier than this.)
+  const issuedAt = Date.now()
+
+  const checkOwner = () => {
+    if (signal?.aborted || (host.state.connectionId?.get?.() || null) !== (activeConnectionId || null)) {
+      throw new Error('Bot roster query outlived its connection')
+    }
+  }
+
+  checkOwner()
+
+  // Discover the wider fleet alongside the active source. A dead remote may
+  // delay enrichment, but cannot hold the active source's rows off screen.
+  let fleetPending = typeof host.agents === 'function'
+
+  const unionRead =
+    typeof host.agents === 'function'
+      ? Promise.resolve()
+          .then(() => host.agents())
+          .catch(() => null)
+          .then(union => {
+            fleetPending = Boolean(
+              union?.sources?.some(
+                source => source.connectionId !== activeConnectionId && source.reachable && !source.error
+              )
+            )
+
+            return union as UnionRoster | null
+          })
+      : null
+
+  const local = await readActiveRoster(activeConnectionId, checkOwner)
+  // A backend-owned teammate protocol must be known before early rows can
+  // trigger the pane's SOUL.md backfill.
   serverInjectsProtocol = Boolean(local?.bot_mode_protocol)
+
+  if (publish && fleetPending) {
+    const previous = $lastRoster.get().filter(row => !row?.ghost)
+
+    const verified = (local.profiles || []).filter(
+      row => typeof host.profileRoutes !== 'function' || row.connectionId === activeConnectionId
+    )
+
+    const early = mergeMultiSourceRoster({ ...local, profiles: verified }, null, activeConnectionId, previous)
+    await reconcileBotMeta(verified, issuedAt, checkOwner)
+    checkOwner()
+    publish({ ...early, fetchedAt: issuedAt, fleetPending: true })
+  }
 
   // Multi-source desktops (hermes-agent #86875) also expose the union
   // agent roster across every registered connection. Merge agents from
@@ -973,13 +1048,21 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
   // the local list exactly as it was.
   if (typeof host.agents === 'function') {
     try {
-      const union = await host.agents()
+      const union = await unionRead
+      checkOwner()
+
+      if (!union) {
+        throw new Error('Bot roster inventory unavailable')
+      }
+
       const previous: RosterRow[] = $lastRoster.get().filter(row => !row?.ghost)
       const merged = mergeMultiSourceRoster(local, union, activeConnectionId, previous)
       const sources = Array.isArray(union?.sources) ? union.sources : []
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
-      const profiles = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
-      await reconcileBotMeta(profiles, issuedAt)
+      const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
+      // A relayed pop-out keeps the inventory but leaves other machines' background reads to the opener.
+      const profiles = isRelayedBrowserSecondaryWindow() ? annotated : await hydrateRemoteRoster(annotated, checkOwner)
+      await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {
         ...merged,
@@ -988,6 +1071,7 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
         fetchedAt: issuedAt
       }
     } catch {
+      checkOwner()
       /* Aggregate-roster failure, not a registry change: keep the
        * previously painted remote rows on the roster as unreachable
        * instead of repainting Bot Mode local-only (#98844). `sources`
@@ -1000,7 +1084,7 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
         row?.remoteSource ? { ...row, sourceReachable: false } : row
       )
 
-      await reconcileBotMeta(profiles, issuedAt)
+      await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {
         ...merged,
@@ -1011,7 +1095,7 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
   }
 
   const profiles = claimDefaultHandles(Array.isArray(local?.profiles) ? local.profiles : [])
-  await reconcileBotMeta(profiles, issuedAt)
+  await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
   return {
     ...(local && typeof local === 'object' ? local : {}),
@@ -1020,35 +1104,49 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
   }
 }
 
-/** Every fresh snapshot corrects the cached names before anyone reads them —
- *  the Bots pane's query and the composer's cold `primeRoster` alike. Run only
- *  from the pane's effect, a launch that never opened Bots kept a stale cached
- *  title ahead of the backend's own in mentions and group prompts. Late import:
- *  profile-ops imports this module. */
-async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number): Promise<void> {
+/** Reconcile server names before query publication, including cold composer
+ *  reads. Recheck ownership after the late import, which avoids a module cycle. */
+async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner: () => void): Promise<void> {
   const { mergeServerMeta } = await import('./profile-ops')
 
+  checkOwner()
   mergeServerMeta(
     rows.filter(row => !row?.ghost),
     fetchedAt
   )
 }
 
-/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
- *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
-export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+/** The live roster query for one connection with caller-scoped polling and error backoff. */
+export function rosterQueryOptions(activeConnectionId: null | string | undefined, options?: RosterQueryOptions) {
+  const basePollMs = options?.pollMs === undefined ? ROSTER_POLL_VISIBLE_MS : options.pollMs
+
   return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
-    queryFn: () => fetchRosterSnapshot(activeConnectionId),
-    refetchInterval: 5000,
-    staleTime: 5000,
+    queryFn: ({ client, queryKey, signal }: QueryFunctionContext) =>
+      fetchRosterSnapshot(
+        activeConnectionId,
+        snapshot => {
+          if (!signal.aborted && !client.getQueryData<RosterSnapshot>(queryKey)?.profiles?.length) {
+            client.setQueryData(queryKey, snapshot)
+            host.traceIdentityChange?.(
+              'bot-roster',
+              'active-ready',
+              `connection=${activeConnectionId || 'local'} rows=${snapshot.profiles?.length || 0} duration_ms=${Date.now() - (snapshot.fetchedAt || Date.now())}`
+            )
+          }
+        },
+        signal
+      ),
+    refetchInterval: rosterRefetchInterval(basePollMs),
+    refetchOnWindowFocus: true,
+    staleTime: ROSTER_STALE_MS,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
   }
 }
 
-export function useRoster() {
-  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
+export function useRoster(options?: RosterQueryOptions) {
+  return useQuery(rosterQueryOptions(useValue(host.state.connectionId), options))
 }
 
 /** Fill the live connection's roster cache entry without mounting the Bots
@@ -1063,7 +1161,16 @@ export async function primeRoster(): Promise<void> {
   try {
     await queryClient.fetchQuery({
       queryKey: [...ROSTER_KEY, connectionId],
-      queryFn: () => fetchRosterSnapshot(connectionId),
+      queryFn: ({ client, queryKey, signal }) =>
+        fetchRosterSnapshot(
+          connectionId,
+          snapshot => {
+            if (!signal.aborted && !client.getQueryData<RosterSnapshot>(queryKey)?.profiles?.length) {
+              client.setQueryData(queryKey, snapshot)
+            }
+          },
+          signal
+        ),
       staleTime: 5000
     })
   } catch {
@@ -1129,12 +1236,15 @@ function activeSourceRosterRow(profile: RosterRow, name: string, activeId: strin
     return { ...profile, name }
   }
 
-  const route = {
-    connectionId: activeId,
-    mode: activeId === 'local' ? ('local' as const) : ('remote' as const),
-    profile: name,
-    targetProfile: String(profile?.targetProfile || name).trim() || name
-  }
+  const route =
+    profile.route?.connectionId === activeId
+      ? profile.route
+      : {
+          connectionId: activeId,
+          mode: activeId === 'local' ? ('local' as const) : ('remote' as const),
+          profile: name,
+          targetProfile: String(profile?.targetProfile || name).trim() || name
+        }
 
   // Keep single-device local rows untagged on `connectionId` / `sourceScoped`
   // when the union is empty (preserving legacy single-source roster identity),
@@ -1416,8 +1526,7 @@ export function mentionNameForms(value: null | string | undefined): string[] {
  *  resolving after handoff. */
 export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Array<null | string | undefined> {
   const metaByName: Record<string, BotMeta | undefined> | null = typeof $botMeta !== 'undefined' ? $botMeta.get() : null
-  const ownKey = bot ? botMetaKey(bot) : undefined
-  const localTitle = ownKey ? metaByName?.[ownKey]?.title : null
+  const local = bot ? metaByName?.[botMetaKey(bot) ?? ''] : null
   const alias = aliasIdentityFor(bot)
 
   const aliasTitle = alias
@@ -1425,7 +1534,14 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       alias.name
     : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name]
+  // An untitled default answers to its Cloud machine's name too (`@spark`), after every explicit name.
+  const machineName = defaultBotMachineName(bot)
+
+  const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
+
+  const own = titleSource(bot, local) // a sleeping machine's cached title never outranks the record held here
+
+  return [own?.ui_meta?.['hermes-bots']?.title, local?.title, aliasTitle, own?.title, explicitDisplayName, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when
@@ -1468,7 +1584,8 @@ export function isActiveRosterBot(
     return Boolean(activeId) && activeId === botId && botName === activeName
   }
 
-  if (activeId && activeId !== 'local' && botId && activeId !== botId) {
+  // 'local' is a machine like any other; only an unknown id falls back to the name.
+  if (activeId && botId && activeId !== botId) {
     return false
   }
 
@@ -1610,6 +1727,9 @@ export function resolveRosterMentions(
     }
   }
 
+  const own = members.find(bot => bot?.name && isActiveRosterBot(bot, active))
+  keepOwnMentionForms(byForm, formsByBot, own, active.connectionId)
+
   const mentioned: RosterRow[] = []
   const seen = new Set<string>()
 
@@ -1625,9 +1745,7 @@ export function resolveRosterMentions(
     }
 
     const bot = connection
-      ? [...formsByBot].find(
-          ([row, forms]) => String(row.connectionId || '').toLowerCase() === connection && forms.has(token)
-        )?.[0]
+      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
       : byForm.get(token)
 
     if (!bot) {

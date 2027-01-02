@@ -8,6 +8,8 @@ import {
   type ProfileRouteOptions
 } from './connection-config'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
+import { assertLocalBackendAllowed } from './install-stamp'
+import { assertBackendProfileArg } from './profile-id-guard'
 import { assertProfileMayRunLocally, readRunElsewhereMarker } from './profile-runs-elsewhere'
 
 // What this host still does for a profile a plugin runs elsewhere (a launched
@@ -83,14 +85,9 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
     }
   }
 
-  // The backend that lists this host's profiles: the primary's, or when a
-  // plugin runs the primary profile, the backend of the first local profile
-  // that runs here (resolveProfileBackendRoute pools it on this host).
-  const ensureHostBackend = async (): Promise<Backend> => {
-    if (!isLaunched(deps.primaryProfile())) {
-      return deps.startPrimary()
-    }
-
+  // The profile whose backend lists this host's profiles while a plugin runs the primary profile: the
+  // first local one that runs here (resolveProfileBackendRoute pools it on this host).
+  const hostListingProfile = (): string => {
     const hostProfile = localProfileNames().find(runsHere)
 
     if (!hostProfile) {
@@ -99,12 +96,17 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
       )
     }
 
-    return deps.ensureProfileBackend(hostProfile)
+    return hostProfile
   }
 
-  // The backend a roster source lists from: for this computer, the host's while a plugin runs the primary.
-  const rosterBackend = (kind: unknown, dial: () => Promise<Backend>): Promise<Backend> =>
-    kind === 'local' && isLaunched(deps.primaryProfile()) ? ensureHostBackend() : dial()
+  // The backend that lists this host's profiles.
+  const ensureHostBackend = async (): Promise<Backend> =>
+    isLaunched(deps.primaryProfile()) ? deps.ensureProfileBackend(hostListingProfile()) : deps.startPrimary()
+
+  // The backend a roster source lists from. `dial` gets the profile to dial and claims under that same name; null is
+  // the connection's own. A claim under any other name would be shared with the plugin's backend.
+  const rosterBackend = async (kind: unknown, dial: (profile: null | string) => Promise<Backend>): Promise<Backend> =>
+    dial(kind === 'local' && isLaunched(deps.primaryProfile()) ? hostListingProfile() : null)
 
   // The sticky CLI profile (`hermes profile use`), as /api/profiles/active reports it.
   const stickyActiveProfile = (): string => {
@@ -137,7 +139,7 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
         return { active: stickyActiveProfile(), current: profile }
       }
 
-      const backend = pinned ? rosterBackend('local', pinned.dial) : ensureHostBackend()
+      const backend = pinned && !isLaunched(deps.primaryProfile()) ? pinned.dial() : ensureHostBackend()
 
       return deps.fetchJson(await backend, String(request.path), {
         method: 'GET',
@@ -163,13 +165,17 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
     /**
      * Start (or attach to) `profile`'s backend on this computer through
      * `start`. A profile core marks as run elsewhere is refused first: `start`
-     * is never called, and the rejection names the profile and the plugin.
+     * is never called, and the rejection names the profile and the plugin. So
+     * is a name that is not a profile id: `start` puts it after `--profile`,
+     * and the folder check before it also passes for `<anything>/..`.
      */
     async startLocally<Args extends unknown[], Result>(
       profile: null | string | undefined,
       start: (...args: Args) => Promise<Result> | Result,
       ...args: Args
     ): Promise<Result> {
+      assertLocalBackendAllowed()
+      assertBackendProfileArg(profile)
       assertProfileMayRunLocally(deps.hermesHome, profile)
 
       return start(...args)

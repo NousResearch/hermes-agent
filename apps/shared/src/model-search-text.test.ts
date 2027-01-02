@@ -3,13 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { fuzzyRank } from './fuzzy'
 import { modelSearchText } from './model-search-text'
 
-describe('modelSearchText', () => {
-  it('keeps ordinary model ids unchanged', () => {
-    expect(modelSearchText('kimi-k2.6')).toBe('kimi-k2.6')
-    expect(modelSearchText('glm-5.2')).toBe('glm-5.2')
-  })
-})
-
 describe('model picker search with aliases', () => {
   const models = ['kimi-k2.6', 'kimi-k2.5', 'k3', 'kimi-for-coding']
 

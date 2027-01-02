@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
+import { ROLLBACK_DOCS_URL } from '@/lib/docs'
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { fakeLocalAgent } from '@/test/fake-local-agent'
 
 import { BootFailureOverlay, StartupOverlay } from './boot-failure-overlay'
 
@@ -92,6 +94,49 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('BootFailureOverlay', () => {
+  it.each([true, false])('Light recovery never suggests a local fallback (envOverride=%s)', async envOverride => {
+    const restore = stubDesktop({ ...remoteToken, envOverride }, { remoteOnlyBackend: true })
+    try {
+      await act(async () => { render(<BootFailureOverlay />) })
+      expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
+      expect(screen.queryByText(/local gateway|repair install|local machine/i)).toBeNull()
+      expect(Boolean(screen.queryByRole('button', { name: en.install.connectExistingTitle }))).toBe(!envOverride)
+      if (envOverride) {
+        expect(screen.getByText(en.settings.gateway.envOverrideTitle)).toBeTruthy()
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+        expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: /^close$/i })).toBeNull()
+      }
+    } finally {
+      restore()
+    }
+  })
+
+  it('retries the boot once a broken local agent is removed on Light', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, reload } })
+    const agent = fakeLocalAgent({ status: 'damaged' })
+    const restore = stubDesktop(
+      { ...remoteToken, mode: 'local' },
+      { localAgent: agent.bridge, remoteOnlyBackend: true, resetBootstrap }
+    )
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+      await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+      expect(resetBootstrap).toHaveBeenCalledOnce()
+    } finally {
+      cleanup()
+      Object.defineProperty(window, 'location', originalLocation)
+      restore()
+    }
+  })
+
   it('keeps keyboard focus inside the recovery surface', () => {
     render(
       <>
@@ -195,6 +240,35 @@ describe('BootFailureOverlay', () => {
     expect(screen.queryByRole('button', { name: en.boot.failure.useLocalGateway })).toBeNull()
   })
 
+  it.each([true, false])('leads with the way back when saved work is unreadable (bundled=%s)', async bundled => {
+    const openExternal = vi.fn()
+
+    const restore = stubDesktop(
+      { mode: 'local' },
+      { getBootstrapState: async () => ({ bundled }), openExternal }
+    )
+
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error: 'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/.hermes/state.db.'
+    })
+
+    try {
+      await act(async () => { render(<BootFailureOverlay />) })
+      expect(screen.getByText(en.boot.causes.savedState)).toBeTruthy()
+      expect(screen.getByText(en.boot.failure.savedStateHint)).toBeTruthy()
+      // Reinstalling this version cannot read the newer saved work either.
+      expect(screen.queryByRole('button', { name: /repair|reinstall/i })).toBeNull()
+      // Still there for after the user has restored or updated.
+      expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: en.boot.failure.savedStateGuide }))
+      expect(openExternal).toHaveBeenCalledWith(ROLLBACK_DOCS_URL)
+    } finally {
+      restore()
+    }
+  })
+
   it('leads with Gateway settings and drops Repair for a remote (token) failure', async () => {
     const restore = stubDesktop(remoteToken)
 
@@ -250,6 +324,31 @@ describe('BootFailureOverlay', () => {
       expect(logout).toHaveBeenCalledTimes(1)
       expect(logout).toHaveBeenCalledWith(gatewayUrl)
       expect(login).toHaveBeenCalledTimes(1)
+    } finally {
+      restore()
+    }
+  })
+
+  it.each([
+    ['The remote Hermes machine uses OAuth, but you are not signed in.', true],
+    ['[object Object]', false]
+  ])('with the session still shown connected, "%s" offers the direct sign-in: %s', async (error, offered) => {
+    const restore = stubDesktop(
+      {
+        ...remoteToken,
+        remoteAuthMode: 'oauth',
+        remoteOauthConnected: true,
+        remoteTokenSet: false,
+        remoteUrl: 'http://100.116.104.53:9191'
+      },
+      { probeConnectionConfig: vi.fn().mockResolvedValue({ providers: [{ id: 'basic', type: 'password' }] }) }
+    )
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), error, phase: 'renderer.error', running: false, visible: true })
+      render(<BootFailureOverlay />)
+      await screen.findByRole('button', { name: /retry/i })
+      expect(screen.queryByRole('button', { name: /sign out & sign in/i }) !== null).toBe(offered)
     } finally {
       restore()
     }

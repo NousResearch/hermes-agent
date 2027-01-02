@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { useRootAttribute } from '@/lib/root-attribute'
+import { cn } from '@/lib/utils'
 import { $butterbarItems, type ButterbarItem, dismissButterbar, isButterbarCloseable } from '@/store/butterbar'
 
 const DEFAULT_DWELL_MS = 3000
@@ -41,6 +42,7 @@ export function Butterbar() {
   }, [index, item, items, multiple, paused])
 
   useRootAttribute('data-butterbar', Boolean(item))
+  useRootAttribute('data-butterbar-holds', Boolean(item?.holds))
 
   if (!item) {
     return null
@@ -48,7 +50,11 @@ export function Butterbar() {
 
   return (
     <div
-      className="grid h-6 shrink-0 grid-cols-[1fr_minmax(0,max-content)_1fr] items-center gap-2 px-2.5 text-[0.6875rem] leading-4 [-webkit-app-region:no-drag]"
+      className={cn(
+        'grid h-6 shrink-0 grid-cols-[1fr_minmax(0,max-content)_1fr] items-center gap-2 px-2.5 text-[0.6875rem] leading-4 [-webkit-app-region:no-drag]',
+        // Above full pages, sheets and menus, which cover any other notice.
+        item.holds && 'relative z-51'
+      )}
       data-slot="butterbar"
       data-tone={item.tone ?? 'accent'}
       data-variant={item.variant ?? 'soft'}

@@ -1,7 +1,22 @@
+import path from 'node:path'
+
+import { localAgentSupported } from './install-stamp'
 import { resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
+import { readPayloadInstallStamp } from './stable-bundle-guard'
 import { discoverUserLauncherInstall, type UserLauncherDiscovery } from './updater-process'
 
 export type InstalledRuntimeGate = ReturnType<typeof createInstalledRuntimeGate>
+
+/** Light borrows a bundled payload as one, after checking it. Its CLI link must not bring it back as source. */
+function isPayloadLightJudges(root: string): boolean {
+  const payload = path.dirname(root)
+
+  return (
+    localAgentSupported() &&
+    path.basename(payload) === 'agent-payload' &&
+    readPayloadInstallStamp(payload)?.payload === 'bundled'
+  )
+}
 
 interface PublishedLauncherRungOptions {
   activeRoot: string
@@ -22,7 +37,7 @@ export async function resolvePublishedLauncherInstall(
   backendArgs: string[],
   { activeRoot, hermesHome, isWindows, log }: PublishedLauncherRungOptions
 ): Promise<SourceBackend | null> {
-  const discovery: UserLauncherDiscovery = discoverUserLauncherInstall(isWindows, hermesHome)
+  const discovery: UserLauncherDiscovery = discoverUserLauncherInstall(isWindows, hermesHome, isPayloadLightJudges)
   const userInstall: UserLauncherDiscovery['found'] = discovery.found
 
   if (!userInstall) {

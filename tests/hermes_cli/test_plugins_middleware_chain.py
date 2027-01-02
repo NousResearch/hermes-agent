@@ -106,8 +106,8 @@ def test_llm_execution_receives_session_toolsets(monkeypatch, enabled, disabled,
     def legacy(next_call):
         return "legacy", next_call()
 
-    def inspect_context(**context):
-        return {key: context[key] for key in ("enabled_toolsets", "disabled_toolsets") if key in context}
+    def inspect_context(request, *, enabled_toolsets, disabled_toolsets):
+        return enabled_toolsets, disabled_toolsets, set(request)
 
     manager = PluginManager()
     manager._middleware["llm_execution"] = [legacy, inspect_context]
@@ -124,4 +124,4 @@ def test_llm_execution_receives_session_toolsets(monkeypatch, enabled, disabled,
         api_call_count=1, api_request_id="req", effective_task_id=None, turn_id="turn", interrupted=False,
     )
 
-    assert verdict.response == ("legacy", {"enabled_toolsets": expected[0], "disabled_toolsets": expected[1]})
+    assert verdict.response == ("legacy", (*expected, {"tools"}))

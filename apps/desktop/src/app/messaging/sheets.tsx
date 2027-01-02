@@ -3,6 +3,7 @@ import './messaging.css'
 import type * as React from 'react'
 import { useState } from 'react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { ErrorBanner } from '@/components/ui/error-state'
@@ -22,7 +23,9 @@ import {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Trash2 } from '@/lib/icons'
+import { platformLoadFailed } from '@/lib/platform-status'
 import { useRootAttribute } from '@/lib/root-attribute'
 
 import { PageCard } from '../redesign/page-section'
@@ -32,8 +35,7 @@ import { ListRow } from '../settings/primitives'
 
 import { AllowlistField } from './allowlist-field'
 import { type CatalogInstallHandlers, CatalogPlatformDetail } from './catalog-platforms'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
-import { PlatformAvatar } from './platform-icon'
+import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { MessagingChips } from './portal-list'
 import { RelayLinkSetup } from './relay-link'
 import { TelegramQrSetup } from './telegram-qr-setup'
@@ -64,7 +66,13 @@ export function MessagingField({
       {field.url && (
         <Tip label={m.openDocs}>
           <Button asChild className="size-9 shrink-0" variant="ghost">
-            <a href={field.url} rel="noreferrer" target="_blank">
+            <a
+              href={field.url}
+              onAuxClick={event => handleExternalAnchorAuxClick(event, field.url)}
+              onClick={event => handleExternalAnchorClick(event, field.url)}
+              rel="noreferrer"
+              target="_blank"
+            >
               <ExternalLink className="size-3.5" />
             </a>
           </Button>
@@ -181,7 +189,7 @@ export function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) 
     )
   }
 
-  if (!platform.enabled || platform.state === 'connected') {
+  if (!platform.enabled || platform.state === 'connected' || platformLoadFailed(platform)) {
     return null
   }
 
@@ -275,6 +283,7 @@ export function PlatformSheet({
 }: PlatformSheetProps) {
   const { t } = useI18n()
   const m = t.messaging
+  const errorText = platformError(platform, m)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [telegramReady, setTelegramReady] = useState(false)
   const [telegramFooter, setTelegramFooter] = useState<HTMLElement | null>(null)
@@ -304,7 +313,13 @@ export function PlatformSheet({
       >
         <div className="msg-sheet-scroll" data-sheet-scroll="">
           <header className="msg-sheet-head">
-            <div className="msg-sheet-toprow">
+            <div className="msg-sheet-titlerow">
+              <div className="msg-sheet-titlegroup">
+                <SheetTitle asChild>
+                  <h2 className="msg-sheet-title">{platform.name}</h2>
+                </SheetTitle>
+                <MessagingChips pending={pending.length} platform={platform} />
+              </div>
               <SheetCloseButton
                 aria-label={t.common.close}
                 asDialogClose
@@ -312,26 +327,9 @@ export function PlatformSheet({
                 srLabel={t.common.close}
               />
             </div>
-            <div className="msg-sheet-identity">
-              <span className="msg-sheet-logo">
-                <PlatformAvatar
-                  className="conn-logo-mark"
-                  platformId={platform.id}
-                  platformName={platform.name}
-                />
-              </span>
-              <div className="msg-sheet-heading">
-                <div className="msg-sheet-titlerow">
-                  <SheetTitle asChild>
-                    <h2 className="msg-sheet-title">{platform.name}</h2>
-                  </SheetTitle>
-                  <MessagingChips pending={pending.length} platform={platform} />
-                </div>
-                <p className="msg-sheet-desc">{platform.description}</p>
-                <PlatformHint platform={platform} />
-              </div>
-            </div>
-            {platform.error_message ? <ErrorBanner className="msg-sheet-error">{platform.error_message}</ErrorBanner> : null}
+            <p className="msg-sheet-desc">{platform.description}</p>
+            <PlatformHint platform={platform} />
+            {errorText ? <ErrorBanner className="msg-sheet-error">{errorText}</ErrorBanner> : null}
           </header>
 
           <div className="msg-sheet-body">
@@ -504,6 +502,10 @@ function SheetSetupSections({
     <>
       {platform.id === 'telegram' ? (
         <section className="msg-sheet-section" data-sheet-section="quick-setup">
+          <h3 className="msg-sheet-section-title msg-quick-setup-head">
+            {m.telegramQr.quickSetup}
+            <Badge variant="success">{m.telegramQr.recommended}</Badge>
+          </h3>
           <div className="msg-sheet-card">
             <TelegramQrSetup
               actionsSlot={footerSlot}

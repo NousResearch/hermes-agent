@@ -20,13 +20,15 @@ from agent.credential_pool import (
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
+from agent.credential_pool.entries import _signed_out_on_request
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_cli.login_inheritance import reads_default_profile_login
+from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home, profile_name_for_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 
@@ -614,6 +616,13 @@ def _is_free_tier_entry(entry) -> bool:
     return is_guest_state(getattr(entry, "extra", None))
 
 
+def _print_default_profile_login(provider: str) -> None:
+    """Say when the login shown is the default profile's: requests here run, and bill, on that account."""
+    if reads_default_profile_login(provider):
+        name = profile_name_for_home(get_hermes_home()) or "<profile>"
+        print(f"  inherited from the default profile; `hermes -p {name} auth add {provider}` gives this profile its own")
+
+
 def auth_list_command(args) -> None:
     provider_filter = _typed_provider(getattr(args, "provider", "") or "", listed=True)
     if provider_filter:
@@ -638,6 +647,7 @@ def auth_list_command(args) -> None:
             print()
             continue
         print(f"{provider} ({len(entries)} credentials):")
+        _print_default_profile_login(provider)
         for idx, entry in enumerate(entries, start=1):
             marker = "← " if current is not None and entry.id == current.id else "  "
             status = _format_exhausted_status(entry)
@@ -658,9 +668,13 @@ def auth_list_command(args) -> None:
 
 def _print_external_login_notice() -> None:
     """One line telling the user why no Codex CLI / Claude Code login shows up when adoption is off."""
-    from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
+    from agent.credential_sources import (
+        EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled, cli_login_served_by)
     if not adopt_external_logins_enabled():
         print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)
+    elif served_by := cli_login_served_by("claude_code"):
+        print(f"anthropic: the Claude Code login is used by {served_by}, not borrowed for this provider. "
+              "Run `hermes auth add anthropic` to give it a login of its own.")
 
 
     _print_oauth_heal_notices()
@@ -684,7 +698,13 @@ def auth_remove_command(args) -> None:
     if removed is None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
     print(f"Removed {provider} credential #{index} ({removed.label})")
+    for line in release_removed_source(provider, removed):
+        print(line)
 
+
+def release_removed_source(provider: str, removed) -> list[str]:
+    """Clean up and suppress the source a removed pool row came from, so the next load does not seed it
+    back; the lines to tell the user."""
     from agent.credential_sources import find_removal_step
     canonical = _normalize_provider(provider)
     if canonical != provider:
@@ -692,24 +712,21 @@ def auth_remove_command(args) -> None:
         # canonical pool, so clearing it would sign the working credential out. Only the row goes,
         # and the source is suppressed under the alias key alone so the alias pool's reload does
         # not seed it back.
-        if find_removal_step(canonical, removed.source) is not None:
-            auth_mod.suppress_credential_source(provider, removed.source)
-            print(f"Left {removed.source} in place: {canonical} still reads it.")
-        return
+        if find_removal_step(canonical, removed.source) is None:
+            return []
+        auth_mod.suppress_credential_source(provider, removed.source)
+        return [f"Left {removed.source} in place: {canonical} still reads it."]
 
     # Every credential source Hermes reads from (env vars, external OAuth files, auth.json blocks,
     # custom config) has a RemovalStep in agent.credential_sources; it does the source-specific
     # cleanup while suppression + user-facing output are centralised here.
     step = find_removal_step(provider, removed.source)
     if step is None:  # unregistered source, e.g. "manual": nothing external to clean up
-        return
+        return []
     result = step.remove_fn(provider, removed)
-    for line in result.cleaned:
-        print(line)
     if result.suppress:
         auth_mod.suppress_credential_source(provider, removed.source)
-    for line in result.hints:
-        print(line)
+    return [*result.cleaned, *result.hints]
 
 
 def auth_reset_command(args) -> None:
@@ -779,6 +796,9 @@ def auth_refresh_command(args) -> None:
     refreshed = pool.try_refresh_matching(credential_id=matched.id)
     if refreshed is None:
         after = next((e for e in pool.entries() if e.id == matched.id), None)
+        if after is not None and _signed_out_on_request(after):
+            raise SystemExit(f"{provider} credential #{index} ({matched.label}) was signed out on request. "
+                             f"Put it back in rotation with `hermes auth reset {provider} {index}`.")
         label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
         state = ("it was removed from the pool" if after is None
                  else "the saved session is no longer valid")
@@ -825,6 +845,7 @@ def auth_status_command(args) -> None:
             _print_external_login_notice()
         return
     print(f"{provider}: logged in")
+    _print_default_profile_login(provider)
     for key in ("auth_type", "client_id", "redirect_uri", "scope", "expires_at", "api_base_url"):
         value = status.get(key)
         if value:
@@ -1031,7 +1052,7 @@ def _interactive_add() -> None:
 def _interactive_remove() -> None:
     provider = _pick_provider("Provider to remove credential from", prefer_stored_pool=True)
     pool = load_pool(provider)
-    if not pool.has_credentials():
+    if not pool.entries():
         print(f"No credentials for {provider}.")
         return
     for i, e in enumerate(pool.entries(), 1):

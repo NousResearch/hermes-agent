@@ -935,44 +935,44 @@ class ProactivePruneMixin:
         self, result: list[Message], prune_boundary: int, protect_tail_tokens: int,
         calls: dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
     ) -> int:
-        """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
-        budget (#61932). Keeps a short recent floor and the ``spared`` pending tool round verbatim; overrides
-        the skill guard (else the dead-end recurs). Tool-call arguments stay byte-exact. Returns the number of
-        tool results demoted."""
+        """Pass 4: shrink an over-budget protected tail, keeping tool arguments and the spared round intact.
+        Only unread rounds above their hard share can break a tail made up entirely of recent rows."""
         cc = _cc()
         soft_ceiling = self._tail_soft_ceiling(protect_tail_tokens)
         demote_end = len(result) - min(cc._PRESSURE_KEEP_RECENT_MESSAGES, len(result))
         start = max(0, prune_boundary)
-        # Every row of the round the model has not read yet, hard-share or not: when the round is too big to
-        # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
-        rows = [i for i in range(start, len(result)) if i not in spared]
-        # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
-        region_tokens = _rows_tokens(result[start:])
-        if demote_end <= prune_boundary or region_tokens <= soft_ceiling:
+        if start < demote_end:
+            rows = [i for i in range(start, len(result)) if i not in spared]
+            first = [i for i in rows if i < demote_end]
+            region_tokens = _rows_tokens(result[start:])
+        else:
+            # Price just the unread results. Try the largest first to spare small parallel results.
+            rows = []
+            eligible = (i for i in range(start, len(result)) if i in pending_round and i not in spared)
+            first = sorted(eligible, key=lambda i: cc._estimate_msg_budget_tokens(result[i]), reverse=True)
+            region_tokens = _rows_tokens(result[i] for i in first)
+        if region_tokens <= soft_ceiling:
             return 0
         demoted = 0
 
         def _shrink_at(i: int) -> None:
             nonlocal demoted, region_tokens
-            # An unread row keeps a head/tail excerpt so the model can page it: a one-line stub for output it
-            # never saw invites a blind answer or a re-run (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
             original = result[i]
             if demote(result, i, calls, min_prune_chars):
                 demoted += 1
                 region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        for i in rows:
-            if i >= demote_end or region_tokens <= soft_ceiling:
+        for i in first:
+            if region_tokens <= soft_ceiling:
                 break
             _shrink_at(i)
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
         last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), -1)
         for i in [i for i in rows if i != last_tool_idx] if region_tokens > soft_ceiling else ():
             _shrink_at(i)
-        # Last resort, unless it is the spared pending round: the newest body may exceed the soft budget
-        # alone (one 200KB read) and must still give way.
+        # Last resort: even the newest body may exceed the ceiling alone (one 200KB read).
         if region_tokens > soft_ceiling and last_tool_idx in rows:
             _shrink_at(last_tool_idx)
         if demoted and not self.quiet_mode:

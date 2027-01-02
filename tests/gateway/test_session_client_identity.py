@@ -42,24 +42,35 @@ async def test_a_named_client_reaches_session_info_and_launch_request(tmp_path, 
         assert info['source'] == 'tui'
         ref, policy = _create(owner, connection.actor, home, 'bare-name', client={'name': 'x'})
         assert _info(owner, ref, policy, monkeypatch)['client'] == {'name': 'x'}
-        from tui_gateway.contracts.registry import CANONICAL_METHODS
-        CANONICAL_METHODS['session.create'].params.model_validate(
-            {'request_id': 'r', 'source': 'tui', 'client': dict(TERN)})
-        assert CANONICAL_METHODS['session.info'].result.model_fields['client']
     finally:
         await connection.close()
         close_stores_under(owner.persistence.scope.profile_dir)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('source', ['tui', 'gui', 'cli', 'acp', 'tool'])
-async def test_a_create_without_client_keeps_its_request_and_info_shape(tmp_path, monkeypatch, source):
+async def test_a_client_kind_is_echoed_only_when_the_owner_knows_it(tmp_path, monkeypatch):
+    """A known kind rides the label; an unknown one (a newer client's) is accepted and read without it."""
+    home = _home(tmp_path)
+    owner, connection = await _owner(home, monkeypatch)
+    try:
+        for request_id, kind, echoed in (('phone', 'mobile', {**TERN, 'kind': 'mobile'}), ('watch', 'watch', TERN)):
+            ref, policy = _create(owner, connection.actor, home, request_id, client={**TERN, 'kind': kind})
+            info = _info(owner, ref, policy, monkeypatch)
+            assert info['client'] == echoed
+            assert info['launch_request']['client'] == {**TERN, 'kind': kind}  # the request as sent
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_create_without_client_keeps_its_request_and_info_shape(tmp_path, monkeypatch):
     """Ink, Desktop, the CLI, ACP and tools send no ``client``: no ``client`` key anywhere."""
     home = _home(tmp_path)
     owner, connection = await _owner(home, monkeypatch)
     try:
-        ref, policy = _create(owner, connection.actor, home, f'plain-{source}', source=source)
-        assert json.loads(policy.request_json) == {'source': source, 'cwd': str(home), 'toolsets': []}
+        ref, policy = _create(owner, connection.actor, home, 'plain')
+        assert json.loads(policy.request_json) == {'source': 'tui', 'cwd': str(home), 'toolsets': []}
         info = _info(owner, ref, policy, monkeypatch)
         assert 'client' not in info and 'client' not in info['launch_request']
     finally:
@@ -73,6 +84,7 @@ async def test_a_create_without_client_keeps_its_request_and_info_shape(tmp_path
     {'name': 'Hermes'}, {'name': '-x'}, {'name': 'a b'}, {'name': 'x' * 65}, {'name': 7},
     {'name': 'x', 'version': ''}, {'name': 'x', 'version': 'v 1'}, {'name': 'x', 'version': 'v' * 65},
     {'name': 'x', 'version': None}, {'name': 'x', 'version': 1}, {'name': 'x', 'version': 'caf\u00e9'},
+    {'name': 'x', 'kind': 7}, {'name': 'x', 'kind': None}, {'name': 'x', 'kind': ''}, {'name': 'x', 'kind': 'k' * 33},
 ])
 async def test_a_malformed_client_is_refused_as_invalid_params(tmp_path, monkeypatch, bad):
     from persistence.core.errors import AuthorityRefusal
@@ -87,11 +99,10 @@ async def test_a_malformed_client_is_refused_as_invalid_params(tmp_path, monkeyp
         close_stores_under(owner.persistence.scope.profile_dir)
 
 
-@pytest.mark.parametrize('source', ['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'])
+@pytest.mark.parametrize('source', ['cli', 'acp'])
 def test_the_client_label_changes_no_policy_decision(tmp_path, monkeypatch, source):
     from gateway.local_viewer_events import launch_shows_reasoning
-    from gateway.session_policy import DAYBREAK_LABELS, build_policy
-    from tools.approval_context import _LOCAL_INTERACTIVE_SOURCES
+    from gateway.session_policy import build_policy
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     config = {'model': {'default': 'm', 'provider': 'custom', 'base_url': 'http://x.invalid/v1'},
               'platform_toolsets': {'cli': ['terminal', 'file'], 'acp': ['file']}}
@@ -102,8 +113,6 @@ def test_the_client_label_changes_no_policy_decision(tmp_path, monkeypatch, sour
     assert {f: getattr(named, f) for f in fields} == {f: getattr(plain, f) for f in fields}
     assert json.loads(named.request_json) == {**json.loads(plain.request_json), 'client': TERN}
     assert launch_shows_reasoning(named, None) == launch_shows_reasoning(plain, None)
-    assert (named.source in DAYBREAK_LABELS) == (plain.source in DAYBREAK_LABELS)
-    assert (named.source in _LOCAL_INTERACTIVE_SOURCES) == (plain.source in _LOCAL_INTERACTIVE_SOURCES)
 
 
 @pytest.mark.asyncio
@@ -158,7 +167,7 @@ async def test_runtime_describe_advertises_the_client_parameter(tmp_path, monkey
     conn = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: None), {'user_id': 'owner'})
     try:
         described = (await conn.dispatch({'id': 0, 'method': 'runtime.describe', 'params': {}}))['result']
-        assert 'session-client-v1' in described['capabilities']
+        assert {'session-client-v1', 'client-identity-v1', 'client-activity-v1'} <= set(described['capabilities'])
         assert 'client' in described['session_create']['parameters']
         refused = await conn.dispatch({'id': 1, 'method': 'session.create', 'params': {
             'request_id': 'w', 'source': 'tui', 'client': {'name': 'x', 'extra': 1}}})

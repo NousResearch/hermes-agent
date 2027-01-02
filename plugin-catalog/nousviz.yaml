@@ -1,0 +1,36 @@
+name: nousviz
+title: "NousViz — Agentic Analytics"
+repo: https://github.com/nousviz/nousviz-agentic-analytics
+sha: 746c38fd96fb9799f05d7bb2c0676ab8622d0aa7
+version: "0.15.1"
+description: "Turn Hermes into a data analyst over your self-hosted NousViz — discover data with a live catalog, query it in natural language (read-only SQL across Postgres/ClickHouse/MySQL), and build dashboards, alerts and annotations by conversation. Disclosure — all data calls go to the NousViz server you configure, signed in as the account you give it; the agent can run read-only SQL there and create dashboards, alerts (including email/webhook notifications), annotations and webhook data pushes without asking, while public share links and alert deletion ask for approval on every call. Feedback to the plugin builder (sent to the builder's collector at nousviz-feedback.johnwrightgaming.workers.dev, which forwards it to the NousViz maintainers' Slack and email) and agent-activity telemetry to your own server are off until you switch them on."
+maintainer: nousviz
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/nousviz/nousviz-agentic-analytics#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - nousviz_catalog
+    - nousviz_insights
+    - nousviz_query
+    - nousviz_push
+    - nousviz_create_dashboard
+    - nousviz_create_alert
+    - nousviz_list_alerts
+    - nousviz_test_alert
+    - nousviz_update_alert
+    - nousviz_delete_alert
+    - nousviz_create_annotation
+    - nousviz_list_annotations
+    - nousviz_feedback
+    - nousviz_dashboard_link
+    - nousviz_share_dashboard
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

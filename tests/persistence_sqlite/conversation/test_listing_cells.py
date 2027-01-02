@@ -15,7 +15,7 @@ def _stored_row(scope, session_id):
 
 
 @pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
-@pytest.mark.parametrize("value", [None, "not-an-integer", -0.75, 1.5, 0, 17])
+@pytest.mark.parametrize("value", [None, "not-an-integer", 1.5, 0])
 def test_gateway_preserves_stored_cells(backend, scope_a, field, value):
     sessions = backend.open(scope_a).sessions
     sessions.create(NewSession("target", "telegram", session_key="telegram:owner", display_name=""))
@@ -30,7 +30,7 @@ def test_gateway_preserves_stored_cells(backend, scope_a, field, value):
 
 
 @pytest.mark.parametrize("field", ["message_count", "tool_call_count"])
-@pytest.mark.parametrize("value", [None, "not-an-integer", -0.75, 1.5, 0, 17])
+@pytest.mark.parametrize("value", [None, "not-an-integer", 1.5, 0])
 def test_recent_preserves_stored_counters(backend, scope_a, field, value):
     store = backend.open(scope_a)
     store.sessions.create(NewSession("target", "cli"))

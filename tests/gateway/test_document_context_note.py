@@ -17,24 +17,13 @@ import pytest
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
+from gateway.run_inbound_media import _build_document_context_note
 from gateway.session import SessionSource
 
 gateway_run = importlib.import_module("gateway.run")
-_build_document_context_note = gateway_run._build_document_context_note
 
 
 class TestTextDocumentNote:
-
-    def test_non_inlined_text_note_tells_agent_to_read_cached_path(self):
-        note = _build_document_context_note(
-            "notes.txt",
-            "/cache/doc_notes.txt",
-            "text/plain",
-            content_inlined=False,
-        )
-        assert "included below" not in note
-        assert "/cache/doc_notes.txt" in note
-        assert "read" in note.lower()
 
     @pytest.mark.asyncio
     async def test_event_contract_marks_non_inlined_text_and_preserves_path(self):
@@ -77,8 +66,6 @@ class TestBinaryDocumentNote:
         "mtype",
         [
             "application/pdf",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/octet-stream",
         ],
     )

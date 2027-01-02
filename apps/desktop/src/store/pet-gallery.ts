@@ -1,7 +1,10 @@
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $focusedMachineInDoubt, $focusedMachineOutOfReach } from '@/store/focused-agent'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -58,11 +61,20 @@ export type GatewayRequest = <T>(
   signal?: AbortSignal
 ) => Promise<T>
 
-/** Profile-scoped pet RPC. Pets are per-profile, so every call carries the active
- *  profile (the gateway no-ops it for the launch profile). One chokepoint so no
- *  call site can forget it. */
-const petRpc = <T>(request: GatewayRequest, method: string, params: Record<string, unknown> = {}): Promise<T> =>
-  request<T>(method, { ...params, profile: petProfile() })
+/** Profile-scoped pet RPC. Pets are per-profile, so every call carries the shown
+ *  pet's profile (the gateway no-ops it for the launch profile). One chokepoint so
+ *  no call site can forget it. An operation that awaits or defers passes the
+ *  profile it started for: the shown pet follows the focused chat, so a later
+ *  `petProfile()` can name another agent. */
+const petRpc = <T>(
+  request: GatewayRequest,
+  method: string,
+  params: Record<string, unknown> = {},
+  profile: string = petProfile()
+): Promise<T> => request<T>(method, { ...params, profile })
+
+/** Whether `profile`'s pet is still the one on screen (a reply for another agent must not paint it). */
+const stillShown = (profile: string): boolean => petProfile() === profile
 
 /** A JSON-RPC "method not found" — the backend predates the pet RPCs. */
 export const $petGallery = atom<PetGallery | null>(null)
@@ -114,12 +126,17 @@ export function loadPetThumb(request: GatewayRequest, slug: string, url?: string
  */
 export function loadPetGallery(request: GatewayRequest, options: { force?: boolean } = {}): Promise<void> {
   if (!options.force && $petGallery.get() && $petGalleryStatus.get() === 'ready') {
+    // Reopened: what refused the last change may no longer hold.
+    $petGalleryError.set(null)
+
     return Promise.resolve()
   }
 
   if (galleryLoad) {
     return galleryLoad
   }
+
+  const owner = petProfile()
 
   galleryLoad = (async () => {
     if (!$petGallery.get()) {
@@ -132,9 +149,13 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
       // Phase 1: local pets only — instant, never blocks on the remote petdex
       // manifest. The user's own/generated pets render right away.
       const [local] = await Promise.all([
-        petRpc<PetGallery>(request, 'pet.gallery', { localOnly: true }),
-        syncInfo(request)
+        petRpc<PetGallery>(request, 'pet.gallery', { localOnly: true }, owner),
+        syncInfo(request, owner)
       ])
+
+      if (!stillShown(owner)) {
+        return
+      }
 
       if (local) {
         $petGallery.set(local)
@@ -159,9 +180,9 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
     // manifest fetch never hides the local pets shown in phase 1.
     if (localOk) {
       try {
-        const full = await petRpc<PetGallery>(request, 'pet.gallery')
+        const full = await petRpc<PetGallery>(request, 'pet.gallery', {}, owner)
 
-        if (full) {
+        if (full && stillShown(owner)) {
           $petGallery.set(full)
           $petGalleryStatus.set('ready')
         }
@@ -176,27 +197,27 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
 
 // Push the live mascot state (cheap, local config read) without re-pulling the
 // network gallery — the floating pet repaints, the picker keeps its cache.
-async function syncInfo(request: GatewayRequest): Promise<void> {
+async function syncInfo(request: GatewayRequest, owner: string = petProfile()): Promise<void> {
   try {
     let meta: PetInfoMeta | null = null
 
     try {
-      meta = await petRpc<PetInfoMeta>(request, 'pet.info.meta')
+      meta = await petRpc<PetInfoMeta>(request, 'pet.info.meta', {}, owner)
     } catch (e) {
       if (!isMissingRpcMethod(e)) {
         throw e
       }
 
-      const info = await petRpc<PetInfo>(request, 'pet.info')
+      const info = await petRpc<PetInfo>(request, 'pet.info', {}, owner)
 
-      if (info) {
+      if (info && stillShown(owner)) {
         setPetInfo(info)
       }
 
       return
     }
 
-    if (!meta) {
+    if (!meta || !stillShown(owner)) {
       return
     }
 
@@ -218,9 +239,9 @@ async function syncInfo(request: GatewayRequest): Promise<void> {
       return
     }
 
-    const info = await petRpc<PetInfo>(request, 'pet.info')
+    const info = await petRpc<PetInfo>(request, 'pet.info', {}, owner)
 
-    if (info) {
+    if (info && stillShown(owner)) {
       setPetInfo(info)
     }
   } catch {
@@ -287,6 +308,31 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
   }
 }
 
+/** Why no pet may be changed now, or null. Pet RPCs go out on the window's own connection, so with a chat of
+ *  another machine in front a write would change the window agent's pet behind the user's back. */
+export function petChangeRefusal(): null | string {
+  const machine = $focusedMachineOutOfReach.get()
+
+  if (machine) {
+    return translateNow('commandCenter.pets.otherConnection', machineLabel(machine))
+  }
+
+  return $focusedMachineInDoubt.get() ? translateNow('commandCenter.pets.unclearConnection') : null
+}
+
+export const machineLabel = (machine: string): string =>
+  $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label || machine
+
+function refuseForeignOwner(): boolean {
+  const refusal = petChangeRefusal()
+
+  if (refusal) {
+    $petGalleryError.set(refusal)
+  }
+
+  return refusal !== null
+}
+
 /** Shared mutation wrapper: spin, fire, patch on success, surface failures. */
 async function mutate(
   busyKey: string,
@@ -294,6 +340,10 @@ async function mutate(
   request: GatewayRequest,
   run: () => Promise<void>
 ): Promise<boolean> {
+  if (refuseForeignOwner()) {
+    return false
+  }
+
   $petBusy.set(busyKey)
   $petGalleryError.set(null)
 
@@ -398,15 +448,18 @@ let scalePersist: ReturnType<typeof setTimeout> | undefined
  */
 export function setPetScale(request: GatewayRequest, scale: number): void {
   const next = clampPetScale(scale)
+  // The resize belongs to the pet on screen NOW; the debounced write must not land on
+  // whichever agent's chat is focused 200 ms later.
+  const owner = petProfile()
 
   setPetInfo({ ...$petInfo.get(), scale: next })
 
   clearTimeout(scalePersist)
   scalePersist = setTimeout(() => {
-    petRpc<{ ok: boolean; scale?: number }>(request, 'pet.scale', { scale: next })
+    petRpc<{ ok: boolean; scale?: number }>(request, 'pet.scale', { scale: next }, owner)
       .then(result => {
         // Reconcile with the server's clamp (cheap; only matters at the bounds).
-        if (typeof result?.scale === 'number' && result.scale !== $petInfo.get().scale) {
+        if (typeof result?.scale === 'number' && stillShown(owner) && result.scale !== $petInfo.get().scale) {
           setPetInfo({ ...$petInfo.get(), scale: result.scale })
         }
       })
@@ -455,7 +508,7 @@ export async function exportPet(request: GatewayRequest, slug: string, fallback:
 export function renamePet(request: GatewayRequest, slug: string, name: string, fallback: string): Promise<boolean> {
   const trimmed = name.trim()
 
-  if (!trimmed) {
+  if (!trimmed || refuseForeignOwner()) {
     return Promise.resolve(false)
   }
 

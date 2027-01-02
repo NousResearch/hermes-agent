@@ -112,20 +112,68 @@ async function withApp(
  * only meaningful while the view sits at the newest turn: nothing here scrolls,
  * and a view that stopped following is the symptom itself (a settled turn's
  * row-height jump read as a scroll-up), reported as such.
+ *
+ * Opening a "Worked for" line at the end of a chat holds the view on purpose, so
+ * the distance is taken before any line is opened, and every line is closed again
+ * after the read: that lets the view follow, and the next sample sees what a
+ * reader who touched nothing would.
  */
 async function turnShape(
   page: Page,
   markers: string[]
 ): Promise<{ counts: number[]; doubled: string[]; offBottom: number; ordered: boolean }> {
-  const { offBottom, text } = await page.evaluate(() => {
-    const el = ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
-      node => node.getClientRects().length > 0
-    )
+  // The narration before each call folds into "Worked for" (532a8133ae01); open the folds so it
+  // is read in place. A doubled or misordered marker stays doubled or misordered when open.
+  //
+  // When a page merge binds a stopped turn's live bubbles to its stored rows, the turn's "Worked
+  // for" line is (re)built, closed. That can land between an `openWorkFolds` click and a separate
+  // read, so the read saw the narration folded away (x0) while nothing was doubled or out of
+  // order. Open and read in one task instead: re-open any fold that is closed, and read only once
+  // every fold in the view is open. A fold that will not open still reads folded, so a narration
+  // that really vanished keeps failing.
+  const { offBottom, text } = await page.evaluate(async () => {
+    const view = () =>
+      ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
+        node => node.getClientRects().length > 0
+      )
 
-    return {
-      offBottom: el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1,
-      text: el ? el.innerText.replace(/\s+/g, ' ') : ''
+    const toggleAll = async (from: 'closed' | 'open') => {
+      const pending = () => [
+        ...(view()?.querySelectorAll<HTMLElement>(
+          `[data-slot="aui_turn-work-summary"] [aria-expanded="${from === 'open'}"]`
+        ) ?? [])
+      ]
+
+      for (let pass = 0; pass < 10 && pending().length; pass += 1) {
+        for (const toggle of pending()) {
+          toggle.click()
+        }
+
+        // Let the toggled rows commit before checking again.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      }
     }
+
+    const el = view()
+    const offBottom = el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1
+
+    await toggleAll('closed')
+    const flat = (node: HTMLElement | undefined) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim()
+    let text = flat(view())
+
+    // The line reveal (response-reveal.tsx) paints a reply from copies while the reply itself is fully
+    // transparent: take those copies out once. Any other repeat of the text still counts.
+    for (const copies of view()?.querySelectorAll<HTMLElement>('.response-reveal__slices') ?? []) {
+      const reply = copies.previousElementSibling
+
+      if (reply && getComputedStyle(reply).opacity === '0') {
+        text = text.replace(flat(copies), '')
+      }
+    }
+
+    await toggleAll('open')
+
+    return { offBottom, text }
   })
 
   const counts = markers.map(marker => text.split(marker).length - 1)

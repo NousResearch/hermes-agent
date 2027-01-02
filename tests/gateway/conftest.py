@@ -32,6 +32,7 @@ incident.
 """
 
 import ast
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -75,33 +76,6 @@ def private_db_probe_cleanup(tmp_path):
             if Path(key).is_relative_to(tmp_path):
                 fd, _dev, _ino = fds.pop(key)
                 os.close(fd)
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _bind_lark_sdk_globals_when_installed():
-    """Bind the feishu adapter's lark SDK globals once per test session.
-
-    The adapter defers ``import lark_oapi`` to first use
-    (``_load_lark_oapi`` — called from connect()/probe_bot()/standalone
-    send), so the request-builder globals (``CreateMessageRequestBody``
-    etc.) stay ``None`` at module import time. Feishu tests across many
-    files inject a mock ``_client`` and skip connect() entirely, then call
-    send paths that reference those globals. Bind them eagerly when the
-    SDK is installed; when it isn't, the affected tests already skip via
-    their own ``skipUnless`` guards.
-    """
-    try:
-        import lark_oapi
-    except ImportError:
-        yield
-        return
-    try:
-        from plugins.platforms.feishu.adapter import _load_lark_oapi
-
-        _load_lark_oapi()
-    except Exception:
-        pass  # adapter not importable in this environment — tests will skip
-    yield
 
 
 class _FakeEnumMember(str):
@@ -148,7 +122,9 @@ def _ensure_telegram_mock() -> None:
     already cached a module with ``ChatType = None``.
     """
     if "telegram" in sys.modules and hasattr(sys.modules["telegram"], "__file__"):
-        return  # Real library is installed — nothing to mock
+        return  # Real library is already imported — nothing to mock
+    if "telegram" not in sys.modules and importlib.util.find_spec("telegram") is not None:
+        return  # Real library is installed — let real imports succeed
 
     mod = MagicMock()
     mod.ext.ContextTypes.DEFAULT_TYPE = type(None)
@@ -224,7 +200,9 @@ def _ensure_discord_mock() -> None:
     maintaining their own mock setup.
     """
     if "discord" in sys.modules and hasattr(sys.modules["discord"], "__file__"):
-        return  # Real library is installed — nothing to mock
+        return  # Real library is already imported — nothing to mock
+    if "discord" not in sys.modules and importlib.util.find_spec("discord") is not None:
+        return  # Real library is installed — let real imports succeed
 
     from types import SimpleNamespace
 
@@ -737,6 +715,11 @@ def api(owner, tmp_path, monkeypatch):
     adapter._run_idempotency_store.close()
 
 
+def _refuse_admission(ref, row):
+    from persistence.core.errors import AuthorityRefusal
+    raise AuthorityRefusal('permission_denied')
+
+
 @pytest.fixture
 def hosted_owner(tmp_path, monkeypatch):
     """A hosted-room source authority on its own loop thread: ``(authority, loop, principal, agent)``."""
@@ -770,9 +753,22 @@ def hosted_owner(tmp_path, monkeypatch):
     thread.start()
     authority = asyncio.run_coroutine_threadsafe(initialize_session_authority(runner, profile_id='owned', instance_id='first'), loop).result()
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    # A gateway whose groups are ready; a test of the service itself sets its own.
+    authority.hosted_room_service = SimpleNamespace(settle_seats=lambda: False, check_admission=_refuse_admission)
     principal = SessionActor('durable-room-owner', 'owned', frozenset({'session:create', 'session:read', 'session:submit', 'session:control', 'session:approve'}), 'room-worker')
     yield authority, loop, principal, agent
     loop.call_soon_threadsafe(loop.stop)
     thread.join()
     loop.close()
     close_stores_under(store.persistence.scope.profile_dir)
+
+
+@pytest.fixture
+def reply_clock(monkeypatch):
+    """Only advance the reply-latency metric's clock. Real ledger writes can take seconds on a busy runner."""
+    from itertools import count
+    from types import SimpleNamespace
+
+    from hermes_cli.observability import shared_metrics_gateway as smg
+
+    monkeypatch.setattr(smg, "time", SimpleNamespace(monotonic=count(100, 0.1).__next__))

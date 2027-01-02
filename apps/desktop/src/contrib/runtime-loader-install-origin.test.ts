@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
@@ -134,6 +135,28 @@ describe('a standalone plugin installed from the catalog', () => {
     await discoverRuntimePlugins()
 
     expect(watch).toHaveBeenCalledWith('/dev/accent/desktop/plugin.js')
+  })
+
+  it('a reload after adopting another linked checkout moves the source watch to it', async () => {
+    const marker = (source: string) => JSON.stringify({ linked: true, package: 'pick-pkg', source })
+    const files: Record<string, string> = {
+      'plugin.js': OFF_BY_DEFAULT,
+      '.hermes-package.json': marker('/dev/a/desktop')
+    }
+    stubDisk([folder('linked-pick', files)])
+    await discoverRuntimePlugins()
+    const watch = vi.mocked(window.hermesDesktop.watchPreviewFile)
+    const stop = vi.mocked(window.hermesDesktop.stopPreviewFileWatch)
+    expect(watch).toHaveBeenCalledWith('/dev/a/desktop/plugin.js')
+    watch.mockClear()
+    stop.mockClear()
+
+    // "Use vX in the app" copied the half from another agent's linked checkout.
+    files['.hermes-package.json'] = marker('/dev/b/desktop')
+    await discoverRuntimePlugins()
+
+    expect(watch).toHaveBeenCalledWith('/dev/b/desktop/plugin.js')
+    expect(stop).toHaveBeenCalled()
   })
 
   it('a reload asked for during a scan waits for it and then reads the disk again', async () => {

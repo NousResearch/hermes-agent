@@ -1,0 +1,21 @@
+{
+  "jobs": [
+    {
+      "id": "5a03f8a7b2a4",
+      "name": "Daily X Pulse",
+      "prompt": "Use x-pulse-search and hermes-on-x to cover public X discussion of Nous Research’s Hermes Agent over the last 24 hours. Give the full community report in English with a linked lead story, first-hand wins, friction, international community buzz, highly liked posts and specific requests worth a reply. Aim for 10–15 distinct linked stories when supported. Compare with the prior report and skip unchanged posts. This is an automated delivery: never ask questions or schedule anything. If the search fails, explain the coverage gap. If a successful search finds nothing new, return exactly [SILENT].",
+      "skills": [
+        "hermes-on-x",
+        "x-pulse-delivery",
+        "x-pulse-search"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 8 * * *",
+        "display": "0 8 * * *"
+      },
+      "schedule_display": "0 8 * * *",
+      "deliver": "inbox"
+    }
+  ]
+}

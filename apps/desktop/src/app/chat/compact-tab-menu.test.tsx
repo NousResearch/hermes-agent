@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { $confirmRequest } from '@/store/confirm'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -45,7 +48,12 @@ let disposeWorkspace = () => {}
 function Host() {
   const node = useStore($layoutTree)
 
-  return <MemoryRouter>{node?.type === 'group' && <TreeGroup node={node} />}</MemoryRouter>
+  return (
+    <MemoryRouter>
+      {node?.type === 'group' && <TreeGroup node={node} />}
+      <ConfirmHost />
+    </MemoryRouter>
+  )
 }
 
 /** Opens the phone picker, then the given tab's own menu from its row. */
@@ -61,6 +69,8 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  // The phone tab picker belongs to the explicit classic rollback.
+  $shellChoice.set(false)
   stubResizeObserver()
   stubMenuDomApis()
   vi.stubGlobal('CSS', { escape: (value: string) => value })
@@ -86,6 +96,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $confirmRequest.set(null)
+  $shellChoice.set(null)
   disposeWorkspace()
   $layoutTree.set(null)
   $narrowViewport.set(false)
@@ -100,13 +112,13 @@ it('archives and deletes a background tab from the phone picker, delete behind i
 
   openTabMenu('Trip plan')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
-  expect(delegate.archiveSession).toHaveBeenCalledWith('s2')
+  expect(delegate.archiveSession).toHaveBeenCalledWith('s2', expect.objectContaining({ id: 's2' }))
 
   openTabMenu('Old draft')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
   expect(delegate.deleteSession).not.toHaveBeenCalled()
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
-  await waitFor(() => expect(delegate.deleteSession).toHaveBeenCalledWith('s3'))
+  await waitFor(() => expect(delegate.deleteSession).toHaveBeenCalledWith('s3', expect.objectContaining({ id: 's3' })))
 
   // Neither verb touched the tab the user was on.
   expect($layoutTree.get()).toMatchObject({ active: 'workspace' })
@@ -136,7 +148,7 @@ it("offers the main tab's menu only once it holds a session, and targets that se
   act(() => $selectedStoredSessionId.set('s1'))
   openTabMenu('Main chat')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
-  expect(delegate.archiveSession).toHaveBeenCalledWith('s1')
+  expect(delegate.archiveSession).toHaveBeenCalledWith('s1', expect.objectContaining({ id: 's1' }))
 })
 
 it('hands focus back to the picker when a tab menu closes without a dialog', async () => {

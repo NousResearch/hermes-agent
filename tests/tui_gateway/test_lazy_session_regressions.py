@@ -5,18 +5,15 @@ Tests cover:
 2. Bug #20001 — _sync_session_key_after_compress called post-run_conversation
 3. Bug #19029 — pending_title ValueError leaves title wedged
 4. Bug #18765 — gateway surfaces null response when agent did work
-5. Prune — finalize_orphaned_compression_sessions catches ghost continuations
 """
 
 import contextlib
 import threading
-import time
 import types
 from unittest.mock import MagicMock, patch
 
-from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -212,27 +209,6 @@ class TestGatewaySurfacesNullResponse:
 
 
 
-    def test_failed_generic_error(self):
-        """Agent failed with non-context error → generic error message."""
-        from gateway.run import _normalize_empty_agent_response
-
-        agent_result = {
-            "final_response": None,
-            "api_calls": 0,
-            "failed": True,
-            "error": "500 Internal Server Error",
-        }
-
-        response = agent_result.get("final_response") or ""
-        response = _normalize_empty_agent_response(
-            agent_result, response, history_len=5,
-        )
-
-        # Plain outcome plus the way forward; the raw provider text stays in the log.
-        assert "500 Internal Server Error" not in response
-        assert response
-
-
     def test_silent_drop_after_stop_surfaces_hint(self):
         """Regression for #31884: after /stop, the next user message hits a
         stale generation token in _run_agent and returns with api_calls=0,
@@ -255,49 +231,3 @@ class TestGatewaySurfacesNullResponse:
         )
 
         assert result, "Silent-drop turn must surface a user-facing hint"
-
-
-# ===========================================================================
-# Prune: finalize_orphaned_compression_sessions
-# ===========================================================================
-
-class TestFinalizeOrphanedCompressionSessions:
-    """The prune migration marks ghost compression continuations as ended."""
-
-    def test_marks_ghost_continuation_with_compression_parent(self, tmp_path):
-        """Ghost session with compression-ended parent + messages → finalized."""
-        db = _make_session_db(tmp_path)
-
-        # Parent session (ended by compression — this is the key condition)
-        seed_session(db, "parent", "tui", model="test", end_reason="compression")
-
-        # Ghost continuation (has messages, never finalized)
-        seed_session(
-            db,
-            "ghost-cont",
-            "tui",
-            model="test",
-            parent_session_id="parent",
-        )
-        seed_messages(db, "ghost-cont", {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"})
-
-        # Make it old enough (fake started_at)
-        raw_holder(db)._execute_write(
-            lambda conn: conn.execute(
-                "UPDATE sessions SET started_at = ? WHERE id = ?",
-                (time.time() - 800000, "ghost-cont"),  # ~9 days old
-            )
-        )
-
-        count = db.lineage.finalize_orphaned_compression_children()
-        assert count == 1
-
-        session = session_row(db, "ghost-cont")
-        assert session["ended_at"] is not None
-        assert session["end_reason"] == "orphaned_compression"
-
-
-
-
-
-

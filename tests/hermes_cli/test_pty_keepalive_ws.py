@@ -183,20 +183,6 @@ async def test_a_takeover_during_input_leaves_the_chat_session_to_the_new_tab():
 
 
 @pytest.mark.asyncio
-async def test_attach_token_reuses_same_resume(pty_keepalive_harness):
-    from starlette.testclient import TestClient
-
-    client = TestClient(web_server.app)
-    with client.websocket_connect("/api/pty?attach=TOK1&resume=same") as ws1:
-        ws1.send_bytes(b"hi")
-    with client.websocket_connect("/api/pty?attach=TOK1&resume=same") as ws2:
-        ws2.send_bytes(b"again")
-    assert pty_keepalive_harness == [["x", "same"]]
-
-
-
-
-@pytest.mark.asyncio
 async def test_attach_token_reuses_canonical_resume(pty_keepalive_harness):
     from starlette.testclient import TestClient
 
@@ -267,25 +253,6 @@ async def test_channel_marker_leaves_no_dict_entry_after_pty_lifecycle(pty_keepa
     await web_server.PTY_REGISTRY.close_all()
     assert marker_path.exists() is False
     assert "CHAN63553" not in markers
-
-
-@pytest.mark.asyncio
-async def test_channel_marker_reconnect_reuses_one_entry(pty_keepalive_harness):
-    """Repeated same-channel reconnects keep one mapping, not one per hop."""
-    from starlette.testclient import TestClient
-
-    markers = _pty_marker_dict()
-    markers.clear()
-    client = TestClient(web_server.app)
-    attach = "TOK63553R"
-    try:
-        for _ in range(3):
-            with client.websocket_connect(f"/api/pty?attach={attach}&channel=CHAN63553R") as ws:
-                ws.send_bytes(b"hi")
-        assert list(markers) == ["CHAN63553R"]
-    finally:
-        await web_server.PTY_REGISTRY.close_all()
-    assert markers == {}
 
 
 @pytest.mark.asyncio

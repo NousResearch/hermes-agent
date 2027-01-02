@@ -1,0 +1,40 @@
+{
+  "jobs": [
+    {
+      "id": "pr-ci-watch",
+      "name": "PR & CI watch",
+      "prompt": "First check the setup. You need the saved GitHub repo (OWNER/REPO). Look only in this prompt and your memory. Saved memory is already in your context; if you see none there, it is empty, so don’t open files to check. If there is none, use no other tools; your whole answer is this message, with nothing added and never [SILENT]: “I don’t have a repo to watch yet. Tell me in chat which GitHub repo to watch, and whether to follow your pull requests or the whole team’s.” Never pick a repo yourself or search the disk for one. Otherwise continue. Use pr-watch on the saved repo and tracked PRs. Compare current heads, failed check runs and review comment IDs with the last successful watch. Link only new failures and new or edited review comments that need attention. Report incomplete coverage separately. Keep the repo read-only and do not post. Use only GitHub access that Hermes already gives you, such as a signed-in gh or the GitHub connector. If there is none, read what is public and say in the report that access is missing. Never search files, the environment or .env for a token. If nothing changed, return exactly [SILENT].",
+      "skills": [
+        "ci-triage",
+        "pr-watch",
+        "release-check",
+        "repo-onboarding"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9-18 * * 1-5",
+        "display": "0 9-18 * * 1-5"
+      },
+      "schedule_display": "0 9-18 * * 1-5",
+      "deliver": "inbox"
+    },
+    {
+      "id": "morning-repo-digest",
+      "name": "Morning repo digest",
+      "prompt": "First check the setup. You need the saved GitHub repo (OWNER/REPO). Look only in this prompt and your memory. Saved memory is already in your context; if you see none there, it is empty, so don’t open files to check. If there is none, use no other tools; your whole answer is this message, with nothing added and never [SILENT]: “I don’t have a repo for the morning digest yet. Tell me in chat which GitHub repo to check, and after how many days a branch counts as stale.” Never pick a repo yourself or search the disk for one. Otherwise continue. Use pr-watch to check the saved repo for pending reviews, failing checks and stale branches. Group by next action, link each PR or branch once and give the last activity date. Keep this read-only. Use only GitHub access that Hermes already gives you, such as a signed-in gh or the GitHub connector. If there is none, read what is public and say in the report that access is missing. Never search files, the environment or .env for a token. Flag any missing coverage. If the queue is clean, return exactly [SILENT].",
+      "skills": [
+        "ci-triage",
+        "pr-watch",
+        "release-check",
+        "repo-onboarding"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1-5",
+        "display": "0 9 * * 1-5"
+      },
+      "schedule_display": "0 9 * * 1-5",
+      "deliver": "inbox"
+    }
+  ]
+}

@@ -62,13 +62,6 @@ describe('ScrollToBottomButton', () => {
     stopSecond()
   })
 
-  it('does not light a sibling pane when only one visible session scrolls up', () => {
-    setThreadAtBottom(false, 'sess-a')
-    render(<ScrollToBottomButton sessionId="sess-b" />)
-
-    expect(screen.queryByRole('button')).toBeNull()
-  })
-
   it("keeps each visible pane's message count when its sibling publishes or unmounts", () => {
     setThreadAtBottom(false, 'sess-a')
     setThreadAtBottom(false, 'sess-b')
@@ -88,10 +81,74 @@ describe('ScrollToBottomButton', () => {
     expect(screen.queryByRole('button', { name: 'Scroll to bottom · 3 messages' })).toBeNull()
   })
 
-  it('stays hidden while parked at the bottom', () => {
+  it('mounts idle instead of replaying the exit animation after a session switch', () => {
+    setThreadAtBottom(false, 'sess-a')
+    const view = render(<ScrollToBottomButton sessionId="sess-a" />)
+    const pill = () => window.document.querySelector('.thread-jump-button')
+
+    expect(pill()?.getAttribute('data-state')).toBe('in')
+
+    view.rerender(<ScrollToBottomButton sessionId="sess-b" />)
+
+    expect(pill()?.getAttribute('data-state')).toBe('idle')
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('paints a scroll-sweep count in place instead of animating it through frames', async () => {
+    setThreadAtBottom(false, 'sess-1')
+    publishThreadMessagesBelow(4, { paneVisible: true, sessionId: 'sess-1' })
     render(<ScrollToBottomButton sessionId="sess-1" />)
 
-    expect(screen.queryByRole('button')).toBeNull()
+    const button = screen.getByRole('button')
+    const printed = () => button.querySelector('span.tabular-nums')?.textContent
+    expect(printed()).toBe('4 messages')
+
+    // The sweep's next frame publishes the new count from the transcript. An eased
+    // counter rewrites this text once per animation frame — each write dirties
+    // layout for the next frame's transcript geometry read — so the label must be
+    // painted from the published value and then left alone.
+    const painted: string[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === 'characterData') {
+          painted.push(record.target.nodeValue ?? '')
+        }
+      }
+    })
+
+    observer.observe(button, { characterData: true, childList: true, subtree: true })
+
+    act(() => publishThreadMessagesBelow(9, { paneVisible: true, sessionId: 'sess-1' }))
+    expect(printed()).toBe('9 messages')
+
+    // jsdom's rAF is a 16ms pump (src/test/reset-desktop-state.ts), so real time
+    // runs the animation frames an eased counter would have used.
+    const frames = Promise.withResolvers<void>()
+    setTimeout(frames.resolve, 120)
+    await frames.promise
+    observer.disconnect()
+
+    expect(printed()).toBe('9 messages')
+    // One paint of the published value, then silence: no frame re-rendered an
+    // in-between count (4 → 5 → 6 … → 9).
+    expect(painted).toEqual(['9 messages'])
+  })
+
+  it('keeps a message that lands while parked scrolled up in step with the store', async () => {
+    setThreadAtBottom(false, 'sess-1')
+    publishThreadMessagesBelow(4, { paneVisible: true, sessionId: 'sess-1' })
+    render(<ScrollToBottomButton sessionId="sess-1" />)
+
+    act(() => publishThreadMessagesBelow(5, { paneVisible: true, sessionId: 'sess-1' }))
+
+    const pill = () => screen.getByRole('button')
+    expect(pill().getAttribute('aria-label')).toBe('Scroll to bottom · 5 messages')
+    expect(pill().textContent).toBe('5 messages')
+
+    const frames = Promise.withResolvers<void>()
+    setTimeout(frames.resolve, 120)
+    await frames.promise
+    expect(pill().textContent).toBe('5 messages')
   })
 
   it('shows the messages below the viewport when scrolled up with no approval', () => {
@@ -101,15 +158,6 @@ describe('ScrollToBottomButton', () => {
 
     expect(screen.getByRole('button', { name: 'Scroll to bottom · 12 messages' }).textContent).toBe('12 messages')
     expect(screen.queryByText('Approval needed')).toBeNull()
-  })
-
-  it('morphs into the approval pill when scrolled up with a pending approval', () => {
-    pendingApproval()
-    setThreadAtBottom(false, 'sess-1')
-    render(<ScrollToBottomButton sessionId="sess-1" />)
-
-    expect(screen.getByRole('button', { name: 'Approval needed' })).toBeTruthy()
-    expect(screen.getByText('Approval needed')).toBeTruthy()
   })
 
   it('does not morph while a pending approval is still in view (at bottom)', () => {

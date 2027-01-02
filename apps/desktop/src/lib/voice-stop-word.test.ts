@@ -1,8 +1,23 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
-import { interceptsTypedVoiceStop, isVoiceStopCommand } from './voice-stop-word'
+import { isSttSilenceHallucination } from './voice-client-direct'
+import { interceptsTypedVoiceStop, isVoiceStatusQuestion, isVoiceStopCommand } from './voice-stop-word'
+
+// The CLI, TUI and gateway run the same table (tests/speech/test_voice_stop_phrase.py).
+const sharedCases = JSON.parse(
+  readFileSync(resolve(__dirname, '../../../../tests/fixtures/voice_stop_phrases.json'), 'utf8')
+) as { phrases: string[]; said: string; stop: boolean }[]
 
 describe('isVoiceStopCommand', () => {
+  it.each(sharedCases)('$phrases, "$said" → $stop', ({ phrases, said, stop }) => {
+    expect(isVoiceStopCommand(said, { mode: 'custom', phrases })).toBe(stop)
+    // The made-up-words filter keeps exactly what ends the chat: this one would drop everything else.
+    expect(isSttSilenceHallucination(said, { keep: phrases, phrases: [], repeat_regex: '^' })).toBe(!stop)
+  })
+
   it('matches bare stop commands', () => {
     for (const phrase of ['stop', 'Stop', 'STOP', 'stop.', 'stop!', ' stop ', 'stop…']) {
       expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(true)
@@ -50,12 +65,6 @@ describe('isVoiceStopCommand', () => {
 
   it('does not match bare address words or empty input', () => {
     for (const phrase of ['', '  ', 'hermes', 'hey hermes', 'ok', 'okay', 'hey']) {
-      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
-    }
-  })
-
-  it('does not match unrelated short utterances', () => {
-    for (const phrase of ['hello', 'yes', 'what time is it', 'thanks']) {
       expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
     }
   })
@@ -112,5 +121,37 @@ describe('interceptsTypedVoiceStop', () => {
 
   it('passes through when attachments ride along (real payload)', () => {
     expect(interceptsTypedVoiceStop(true, 'stop', 1)).toBe(false)
+  })
+})
+
+describe('isVoiceStatusQuestion', () => {
+  it('matches a whole-utterance question about how the task is going', () => {
+    for (const phrase of [
+      'How far along are you?',
+      'How far on are you',
+      'How far are you',
+      "how's it going?",
+      'So, how is that coming along?',
+      'Are you done yet?',
+      'Is it finished?',
+      'Any update?',
+      "What's the status?",
+      'Still working on it?',
+      'How much longer?'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(true)
+    }
+  })
+
+  it('does not match a request or a question about something else', () => {
+    for (const phrase of [
+      'How far is it to Muir Woods?',
+      'How is the weather going to be on Sunday?',
+      'Are you done with the hike plan? Then email it to Sam.',
+      'Any update on the Warriors game?',
+      'And save it to a file called hike plan dot md'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(false)
+    }
   })
 })

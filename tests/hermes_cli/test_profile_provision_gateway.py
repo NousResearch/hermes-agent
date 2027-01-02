@@ -38,13 +38,6 @@ def _raise(exc):
     return fail
 
 
-def test_the_contract_carries_the_cli_receipt_itself():
-    """One definition: the contract's ``receipt`` is the dataclass the CLI builds and reads back."""
-    from typing import Optional
-    from tui_gateway.contracts.profiles_vault_complete_foreign_subagents import ProfilesCreateResult
-    assert ProfilesCreateResult.model_fields["receipt"].annotation == Optional[ProfileCreateReceipt]
-
-
 def test_clone_config_copies_the_callers_profile_and_reports_it(root):
     """``--clone`` sends ``clone_config`` with no ``clone_from``: the gateway copies the profile it runs
     in, and ``report`` returns what the CLI prints."""
@@ -231,6 +224,18 @@ def test_a_windows_publish_onto_an_existing_profile_is_already_exists(root, held
         with pytest.raises(FileExistsError, match="A profile named 'racer' already exists"):
             publish_staging(staging, dest, lambda: profiles._profile_exists_error("racer"))
     assert (dest / "config.yaml").read_text() == "model: {}\n"
+
+
+@pytest.mark.platforms("windows")
+def test_a_windows_publish_with_a_file_held_and_no_profile_stays_raw(root):
+    """WinError 5 with nothing at the destination is not a lost race (a scanner holding a staged file, say):
+    the error stays raw instead of naming a profile that does not exist."""
+    from hermes_cli.profiles_initialization import publish_staging
+    staging = root / "profiles" / ".racer.staging-1"
+    staging.mkdir(parents=True)
+    with open(staging / "held.txt", "w"), pytest.raises(PermissionError) as caught:
+        publish_staging(staging, root / "profiles" / "racer", lambda: profiles._profile_exists_error("racer"))
+    assert "already exists" not in str(caught.value)
 
 
 @pytest.mark.platforms("posix")

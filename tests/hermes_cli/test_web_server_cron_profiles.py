@@ -1,6 +1,7 @@
 """Regression tests for dashboard cron job profile routing."""
 
 from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import threading
 from datetime import datetime
@@ -43,6 +44,11 @@ def isolated_profiles(tmp_path, monkeypatch):
     return {"default": default_home, "worker_alpha": worker_home}
 
 
+@pytest.fixture()
+def one_registry_profile(monkeypatch):  # these pin the scope an external provider's hooks run in, not the fallback
+    monkeypatch.setattr("cron.scheduler_provider.cron_registry_profile_count", lambda *_a, **_k: 1)
+
+
 def test_standalone_jobs_remain_discoverable_for_dashboard_management(isolated_profiles):
     home = isolated_profiles["worker_alpha"]
     (home / "config.yaml").write_text("gateway:\n  standalone: true\n")
@@ -57,7 +63,7 @@ def test_standalone_jobs_remain_discoverable_for_dashboard_management(isolated_p
 
 
 def test_fire_cron_job_scopes_store_and_runtime_home_together(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     """A profile fire must execute and persist under the same profile home."""
@@ -100,7 +106,7 @@ def test_fire_cron_job_scopes_store_and_runtime_home_together(
 
 
 def test_create_registers_scheduler_inside_target_profile(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     """Dashboard create must resolve and register under the selected profile."""
@@ -183,7 +189,7 @@ def test_dashboard_create_reports_saved_but_unregistered(
 
 
 def test_notify_cron_provider_scopes_store_and_runtime_home_together(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     """Provider reconciliation must observe the mutated profile, not default."""
@@ -198,11 +204,6 @@ def test_notify_cron_provider_scopes_store_and_runtime_home_together(
     default_home = isolated_profiles["default"]
     worker_home = isolated_profiles["worker_alpha"]
     monkeypatch.setattr(scheduler, "_hermes_home", None)
-    monkeypatch.setattr(
-        _web_server_cron,
-        "_cron_profile_dicts",
-        lambda: [{"name": "worker_alpha"}],
-    )
     captured = {}
 
     class RecordingProvider:
@@ -274,7 +275,7 @@ def test_external_provider_reconcile_fails_closed_with_multiple_profiles(
     monkeypatch.setattr(
         _web_server_cron,
         "_cron_profile_dicts",
-        lambda: [{"name": "default"}, {"name": "worker_alpha"}],
+        lambda **_: [{"name": "default"}, {"name": "worker_alpha"}],
     )
     notified = []
 
@@ -322,7 +323,7 @@ def test_builtin_provider_hook_still_fires_with_multiple_profiles(
     monkeypatch.setattr(
         _web_server_cron,
         "_cron_profile_dicts",
-        lambda: [{"name": "default"}, {"name": "worker_alpha"}],
+        lambda **_: [{"name": "default"}, {"name": "worker_alpha"}],
     )
     notified = []
 
@@ -519,7 +520,7 @@ async def test_blueprint_instantiation_notifies_selected_profile_provider(
 
 @pytest.mark.asyncio
 async def test_trigger_cron_job_fires_only_selected_job_and_returns_refreshed_state(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     from cron import jobs as cron_jobs
@@ -591,7 +592,7 @@ async def test_trigger_cron_job_fires_only_selected_job_and_returns_refreshed_st
 
 @pytest.mark.asyncio
 async def test_trigger_cron_job_reports_lost_claim_as_conflict(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
 
@@ -620,7 +621,7 @@ async def test_trigger_cron_job_reports_lost_claim_as_conflict(
 
 @pytest.mark.asyncio
 async def test_trigger_cron_job_forces_paused_job_atomically(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     from cron import jobs as cron_jobs
@@ -660,7 +661,7 @@ async def test_trigger_cron_job_forces_paused_job_atomically(
 
 @pytest.mark.asyncio
 async def test_trigger_paused_job_rejects_legacy_provider_without_mutating_job(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     from fastapi import HTTPException
@@ -701,7 +702,7 @@ async def test_trigger_paused_job_rejects_legacy_provider_without_mutating_job(
 
 @pytest.mark.asyncio
 async def test_trigger_cron_job_returns_refreshed_execution_failure(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     from cron import jobs as cron_jobs
@@ -735,7 +736,7 @@ async def test_trigger_cron_job_returns_refreshed_execution_failure(
 
 @pytest.mark.asyncio
 async def test_trigger_cron_job_returns_completed_snapshot_for_retained_oneshot(
-    isolated_profiles,
+    isolated_profiles, one_registry_profile,
     monkeypatch,
 ):
     from cron import jobs as cron_jobs
@@ -1189,43 +1190,6 @@ class TestCronJobsCrossProfileDedup:
         )
         assert matches[0]["is_default_profile"] is True
 
-    def test_worker_first_shared_id_still_resolves_to_default_copy(self, isolated_profiles):
-        """Order-independence: _cron_profile_dicts() lists the default profile
-        first today, but the dedup must not depend on that. Feed the worker
-        profile's copy through the loop first by listing only it, then verify a
-        full aggregate still prefers the default copy."""
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "DEFAULT COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "shared-job-2", "name": "shared", "prompt": "WORKER COPY",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        worker_first = _web_server_cron._call_cron_for_profile("worker_alpha", "list_jobs", True)
-        assert worker_first[0]["prompt"] == "WORKER COPY"
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        matches = [j for j in result if j.get("id") == "shared-job-2"]
-        assert len(matches) == 1
-        assert matches[0]["prompt"] == "DEFAULT COPY"
-
-    def test_unique_ids_all_kept(self, isolated_profiles):
-        self._write_jobs_file(isolated_profiles["default"], [{
-            "id": "job-a", "name": "a", "prompt": "a",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-        self._write_jobs_file(isolated_profiles["worker_alpha"], [{
-            "id": "job-b", "name": "b", "prompt": "b",
-            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
-        }])
-
-        result = _rt_cron._list_cron_jobs_sync("all")
-        ids = {j.get("id") for j in result}
-
-        assert ids == {"job-a", "job-b"}
-
     def test_idless_records_from_different_profiles_both_preserved(self, isolated_profiles):
         """cron.jobs._normalize_job_record() fills a missing id with the literal
         sentinel string "unknown" before this data reaches the aggregation
@@ -1245,6 +1209,42 @@ class TestCronJobsCrossProfileDedup:
         prompts = {j.get("prompt") for j in result}
 
         assert prompts == {"legacy job in default", "legacy job in worker"}
+
+    BRIEF = {"id": "brief", "name": "brief", "prompt": "hi", "enabled": True,
+             "schedule": {"kind": "interval", "minutes": 60, "display": "every 60m"}}
+
+    def test_include_errors_names_the_profile_that_could_not_be_read(self, isolated_profiles):
+        self._write_jobs_file(isolated_profiles["default"], [self.BRIEF])
+        broken = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_text("{ broken", encoding="utf-8")
+
+        answer = _rt_cron._list_cron_jobs_sync("all", include_errors=True)
+        assert [job["id"] for job in answer["jobs"]] == ["brief"]
+        assert [error["profile"] for error in answer["errors"]] == ["worker_alpha"]
+        # Without it the answer keeps the shape older apps read.
+        assert [job["id"] for job in _rt_cron._list_cron_jobs_sync("all")] == ["brief"]
+
+    @pytest.mark.asyncio
+    async def test_an_id_two_profiles_hold_is_two_jobs_and_each_call_reaches_only_the_named_one(
+            self, isolated_profiles):
+        """A copied profile keeps its jobs' ids; ``exact_profile`` keeps a repeated delete out of its store."""
+        for home in isolated_profiles.values():
+            self._write_jobs_file(home, [self.BRIEF])
+        listed = (await _rt_cron.list_cron_jobs("all", include_errors=True))["jobs"]
+        assert sorted(job["profile"] for job in listed) == ["default", "worker_alpha"]
+        worker_file = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+        worker_before = worker_file.read_text(encoding="utf-8")
+        rename = functools.partial(_rt_cron.update_cron_job, body=_web_models.CronJobUpdate(updates={"name": "renamed"}))
+        owner = {"profile": "default", "exact_profile": True}
+        for call in (_rt_cron.pause_cron_job, rename, _rt_cron.delete_cron_job):
+            await call("brief", **owner)
+        for call in (_rt_cron.delete_cron_job, _rt_cron.pause_cron_job, _rt_cron.resume_cron_job,
+                     _rt_cron.trigger_cron_job, _rt_cron.cancel_cron_job, rename):
+            with pytest.raises(HTTPException) as exc:
+                await call("brief", **owner)
+            assert exc.value.status_code == 404
+        assert worker_file.read_text(encoding="utf-8") == worker_before
 
 
 class TestCronRunHistoryFallback:

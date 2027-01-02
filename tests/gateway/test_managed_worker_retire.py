@@ -8,7 +8,7 @@ def test_retire_agent_flushes_pending_memory_before_shutdown():
 
     class Manager:
         def flush_pending(self, timeout=None):
-            calls.append(('flush', timeout))
+            calls.append('flush')
             return True
 
     class Agent:
@@ -16,10 +16,11 @@ def test_retire_agent_flushes_pending_memory_before_shutdown():
         _session_messages = [{'role': 'user', 'content': 'hi'}]
 
         def shutdown_memory_provider(self, messages):
-            calls.append(('shutdown', len(messages)))
+            assert messages == self._session_messages
+            calls.append('shutdown')
 
         def release_clients(self):
-            calls.append(('release',))
+            calls.append('release')
 
     retire_agent(Agent())
-    assert calls == [('flush', 10), ('shutdown', 1), ('release',)]
+    assert calls == ['flush', 'shutdown', 'release']

@@ -57,7 +57,7 @@ _DROP_PRIVILEGES = textwrap.dedent(r"""
 """)
 
 # SeBackup/SeRestore are REMOVED from the process token first (as in
-# tests/tools/test_bot_live_delivery_windows_acl.py): CPython opens with FILE_FLAG_BACKUP_SEMANTICS, so an
+# tests/bots/test_bot_live_delivery_windows_acl.py): CPython opens with FILE_FLAG_BACKUP_SEMANTICS, so an
 # elevated runner token that kept either would bypass every ACE even under the restricted token.
 _FILTERED_TOKEN = _DROP_PRIVILEGES + textwrap.dedent(r"""
     import subprocess
@@ -228,13 +228,17 @@ def test_elevated_update_step_makes_a_stranded_home_usable(reporters_parent, mon
         print(json.dumps({"nested": usable(sys.argv[1]), "locks": usable(sys.argv[2]),
                           "home": usable(sys.argv[3])}))
     """, str(nested), str(old), str(reporters_parent))
-    assert after == {"nested": True, "locks": True, "home": True}, after
+    from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type
+    # Ruling on #143124: a Default token (UAC off / built-in Administrator) has no filtered twin, so
+    # the step skips the repair there and the stand-in filtered child stays refused.
+    repaired = process_elevation_type() != TOKEN_ELEVATION_TYPE_DEFAULT
+    assert after == {"nested": repaired, "locks": repaired, "home": repaired}, after
 
 
 def test_token_lock_on_an_unusable_lock_dir_parks_with_one_named_warning(tmp_path):
     """W2: the gateway meets a ``gateway-locks`` it may not create in.
 
-    Same shape as ``tests/tools/test_bot_live_delivery_windows_acl.py`` (proven on the hosted
+    Same shape as ``tests/bots/test_bot_live_delivery_windows_acl.py`` (proven on the hosted
     runner): an Everyone DENY ACE that no identity escapes, and a child with SeBackup/SeRestore
     removed so ``os.open`` has no bypass. Needs no elevation."""
     lock_dir = tmp_path / "gateway-locks"

@@ -228,14 +228,19 @@ def _stdio_log() -> str:
     return str(logs / "gateway-stdio.log")
 
 
-def exit_if_handed_to_shell(exit_diag) -> None:
-    """Relaunch an elevated detached gateway under the desktop shell's token and exit 0 (the logon
-    task's launcher reads 0 as a clean stop); return to run as it is otherwise.
+def prepare_detached_gateway(exit_diag) -> None:
+    """Drop the launching worker's context, then hand an elevated start to the desktop.
 
-    *exit_diag* records the decision in ``logs/gateway-exit-diag.log`` for every elevated start, so
-    a gateway that stays elevated says why."""
+    Exit 0 after a successful handoff so the logon task does not restart the gateway.
+    Otherwise continue here, recording why an elevated start stayed elevated.
+    """
     if sys.platform != "win32" or os.environ.get("HERMES_GATEWAY_DETACHED") != "1":
         return
+    # Already-installed CMD/VBS launchers, direct starts and update restarts converge
+    # here. Do this before a desktop handoff copies the environment a second time.
+    from hermes_cli.gateway_runtime_start import clear_gateway_worker_context
+    clear_gateway_worker_context()
+
     from gateway.runtime_bootstrap_windows import _session_of
     from hermes_dir_acl import process_elevation
 

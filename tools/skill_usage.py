@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
+from pm.filesystem import is_junction
 from agent import skill_utils
 from agent.skill_utils import (
     external_skill_roots, is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds)
@@ -672,6 +673,9 @@ def forget(skill_name: str) -> None:
 def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwargs: Any) -> tuple[bool, str]:
     """Move *src* to *dest* for *action* ("archive" | "restore") inside a best-effort audit-ledger entry, then apply
     suppression + state side effects; rename falls back to shutil.move across devices."""
+    if Path(skill_name).name != skill_name or skill_name in (".", ".."):
+        # *dest* is built from the frontmatter name: a "../x" name would land outside the skills folder.
+        return False, f"skill name '{skill_name}' is not a plain name; refusing to {action}"
     try:
         from tools import skill_ledger as _ledger
         _ledger_before = _ledger.capture_before(src, **capture_kwargs)
@@ -723,6 +727,12 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
         return False, f"skill '{skill_name}' not found"
     if is_external_skill_path(skill_dir):
         return False, _external_read_only_message(skill_name)
+    # Reached through a linked parent, the rename would move the real directory (or, for a linked skill dir, the
+    # link entry) out of its owner's tree. A linked skill dir is fine only when its link lives in our tree;
+    # a Windows junction is such a link, but is_symlink() does not report it.
+    anchor = skill_dir.parent if skill_dir.is_symlink() or is_junction(skill_dir) else skill_dir
+    if not anchor.resolve().is_relative_to(_skills_dir().resolve()):
+        return False, f"skill '{skill_name}' resolves outside {_skills_dir()}; refusing to move it"
     # Flatten under the skill NAME, not the directory name: `mlops/training/accelerate` is the skill
     # `huggingface-accelerate`, and restore/list/purge all key on the name.
     dest = _archive_dir() / skill_name

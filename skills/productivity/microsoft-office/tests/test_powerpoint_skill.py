@@ -153,6 +153,36 @@ def test_image_export(deck, workdir):
         assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
 
 
+def test_read_picture_in_placeholder(workdir, sample_png):
+    from pptx import Presentation
+
+    prs = Presentation()
+    layout = prs.slide_layouts.get_by_name("Picture with Caption")
+    slide = prs.slides.add_slide(layout)
+    slide.placeholders[1].insert_picture(sample_png)
+    src = str(workdir / "placeholder_picture.pptx")
+    prs.save(src)
+
+    images = run("pptx_read.py", src)["slides"][0]["images"]
+    assert [img["ext"] for img in images] == ["png"]
+    out = run("pptx_read.py", src, "--images", str(workdir / "ph_images"))
+    assert len(out["exported"]) == 1
+
+    import base64
+    blue = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg"
+        "YPj/HwADAgH/p5UronAAAAAASUVORK5CYII=")
+    blue_path = workdir / "ph_blue.png"
+    blue_path.write_bytes(blue)
+    name = Presentation(src).slides[0].placeholders[1].name
+    swapped = workdir / "ph_swapped.pptx"
+    run("pptx_edit.py", src, "--output", str(swapped),
+        "--swap-image", "0", name, str(blue_path))
+    result = run("pptx_read.py", str(swapped), "--images", str(workdir / "ph_swapped_images"))
+    with open(result["exported"][0], "rb") as fh:
+        assert fh.read() == blue
+
+
 def test_template_fill_non_ascii(workdir):
     """Template token fill with non-ASCII values, forced under LC_ALL=C."""
     tpl_spec = workdir / "tpl.json"

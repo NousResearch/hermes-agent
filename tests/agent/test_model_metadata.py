@@ -1942,6 +1942,19 @@ def test_endpoint_pricing_already_per_million_is_not_inflated():
     assert float(dollars_per_million["crof-a"].input_cost_per_million) == pytest.approx(0.04)
 
 
+def test_a_hardcoded_catalog_match_is_never_a_confirmed_window():
+    """Step 8's name match is a guess for the route (a ``qwen`` catch-all serving an unlisted local model): a
+    turn still runs on it, but nothing may record it as the endpoint's own window (#171933)."""
+    from agent.context_default_record import last_context_unconfirmed, was_context_confirmed
+    from agent.model_metadata_http import offline
+
+    model = 'qwen4-35b-a3b-unlisted-8b'
+    with offline({}):
+        assert get_model_context_length(model) == DEFAULT_CONTEXT_LENGTHS['qwen'] == 131_072
+        assert last_context_unconfirmed()
+    assert not was_context_confirmed(DEFAULT_CONTEXT_LENGTHS['qwen'], model)
+
+
 def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     """Control: per-token quotes (the OpenRouter convention) and per-request fees are left alone."""
     from agent import model_metadata as mm

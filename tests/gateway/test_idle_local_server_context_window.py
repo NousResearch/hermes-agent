@@ -84,6 +84,36 @@ async def test_an_idle_chat_on_a_named_provider_shows_that_providers_window(owne
     assert (await owner.call('session.context_breakdown', session_id=sid))['context_max'] == 400_000
 
 
+def test_a_cold_chat_on_a_named_provider_keeps_that_providers_window(tmp_path, monkeypatch):
+    """The profile default is another provider, so a turn's ``custom`` bucket never equals it: the row's own
+    pick names the entry the chat runs on, and the window is that entry's, not the default route's catalog
+    catch-all (#171933)."""
+    from gateway.session_tui_reads import _idle_route
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url = 'http://127.0.0.1:18085/v1'
+    config = {'model': {'default': 'deepseek-v4', 'provider': 'openrouter'},
+              'providers': {'basalt-pc': {'api': url, 'context_length': 900_000}}}
+    # A Desktop model pick: the row holds the entry, the turn recorded the bare ``custom`` bucket.
+    picked = SimpleNamespace(model_config={
+        'model': MODEL, 'provider': 'basalt-pc', 'base_url': url,
+        'gateway_runtime': {'model': MODEL, 'provider': 'basalt-pc', 'base_url': url},
+        CONTEXT_ROUTE_MODEL_CONFIG_KEY: {'model': MODEL, 'provider': 'custom', 'base_url': url,
+                                         'requested_provider': 'basalt-pc'}})
+    assert _idle_route(config, MODEL, picked) == ('basalt-pc', url)
+    assert _idle_lookup(config, MODEL, picked) == 900_000
+    # A CLI ``-m`` chat: only the pick (no route beside the call), so the entry's address answers.
+    recorded = SimpleNamespace(model_config={
+        'provider': 'basalt-pc',
+        CONTEXT_ROUTE_MODEL_CONFIG_KEY: {'model': MODEL, 'provider': 'custom', 'base_url': url}})
+    assert _idle_lookup(config, MODEL, recorded) == 900_000
+    # The entry's address moved after the turn: the saved reading is not its window any more.
+    moved = {**config, 'providers': {'basalt-pc': {'api': 'http://127.0.0.1:18086/v1', 'context_length': 900_000}}}
+    assert _idle_route(moved, MODEL, picked) == ('basalt-pc', 'http://127.0.0.1:18085/v1')
+    assert _idle_lookup(moved, MODEL, picked) == 0
+
+
 def test_idle_local_window_does_not_seed_a_credential_pool(tmp_path, monkeypatch):
     """The status-bar meter runs without a resolved route identity. Looking up a local cache row must
     not resolve (and persist) the route's credential pool: the chat answers from what it saved."""

@@ -34,11 +34,13 @@ import {
   $cronChangeTick,
   $projectsChangeTick,
   $sessionsChangeTick,
+  notifyProjectsChanged,
   projectsChangeNoticeForTick,
   projectsNoticeMatchesOwner,
   sessionsChangeNoticeForTick,
   sessionsNoticeMatchesOwner
 } from '@/store/live-sync'
+import { onPeerChange } from '@/store/peer-windows'
 import { syncAllProfileAvatarsFromGateway } from '@/store/portal-agent-avatar-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
@@ -84,6 +86,7 @@ import {
   setSessionStalled,
   writeSessionState
 } from '@/store/session-states'
+import { onSessionsChanged } from '@/store/session-sync'
 import { noteLiveSessionSource } from '@/store/session-unread'
 import {
   clearActiveSessionTodos,
@@ -1785,10 +1788,14 @@ export function useBackgroundSync({
       () => void refreshLiveStatuses()
     )
 
+    // Another window saw a turn end: ask now, not at the end of the gap above.
+    const unsubscribePeers = onSessionsChanged(() => void refreshLiveStatuses())
+
     void refreshLiveStatuses()
 
     return () => {
       cancelled = true
+      unsubscribePeers()
 
       if (tickTimer !== null) {
         window.clearTimeout(tickTimer)
@@ -1871,7 +1878,11 @@ export function useBackgroundSync({
       return
     }
 
-    return $projectsChangeTick.listen(tick => {
+    const unsubscribePeers = onPeerChange('projects', ({ connectionId, profile }) =>
+      notifyProjectsChanged({ profiles: [profile] }, { connectionId })
+    )
+
+    const unsubscribe = $projectsChangeTick.listen(tick => {
       if (tick <= 0) {
         return
       }
@@ -1887,6 +1898,11 @@ export function useBackgroundSync({
         void refreshProjectTree()
       }
     })
+
+    return () => {
+      unsubscribePeers()
+      unsubscribe()
+    }
   }, [activeConnectionId, activeGatewayProfile, gatewayState])
 
   // Preserve the pre-existing messaging behavior: refresh once when a

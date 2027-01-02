@@ -69,6 +69,20 @@ describe('markSessionUnread', () => {
     expect($sessions.get()[0].unread).toBe(false)
   })
 
+  it('shows a read mark another window saved, without saving it again', async () => {
+    $sessions.set([row('a', { profile: 'work', unread: true }), row('b', { profile: 'home', unread: true })])
+    const peer = new BroadcastChannel('hermes:peer-windows')
+
+    peer.postMessage({ connectionId: null, id: 'b', kind: 'read', profile: 'work', unread: false })
+    peer.postMessage({ connectionId: null, id: 'a', kind: 'read', profile: 'work', unread: false })
+
+    await vi.waitFor(() => expect($sessions.get().find(s => s.id === 'a')?.unread).toBe(false))
+    // The same id on another agent is another chat.
+    expect($sessions.get().find(s => s.id === 'b')?.unread).toBe(true)
+    expect(patch).not.toHaveBeenCalled()
+    peer.close()
+  })
+
   it('no-ops for a runtime-only session with no persisted row', async () => {
     await markSessionUnread('ghost', true)
 

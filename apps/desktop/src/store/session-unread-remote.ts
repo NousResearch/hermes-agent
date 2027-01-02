@@ -25,7 +25,9 @@ import { getApiRequestConnection } from '@/api/client'
 import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 
+import { changeNoticeConnectionMatches } from './change-notice-keys'
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
+import { onPeerChange, tellPeers } from './peer-windows'
 import { ownerLookupSessionRows, sessionMatchesStoredId, setCronSessions, setMessagingSessions, setSessions } from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
@@ -85,7 +87,16 @@ export function setHiddenChatReadRows(source: string, chats: readonly HiddenChat
   $hiddenChatRows.setKey(source, chats.length ? chats.map(hiddenChatRow) : undefined)
 }
 
-const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || getApiRequestConnection(), row.profile || 'default'])
+const ownerOf = (row: SessionInfo) => ({
+  connectionId: row.connection_id || getApiRequestConnection(),
+  profile: row.profile || 'default'
+})
+
+const ownerKey = (row: SessionInfo) => {
+  const { connectionId, profile } = ownerOf(row)
+
+  return JSON.stringify([connectionId, profile])
+}
 
 export function guardedUnread(row: SessionInfo, entry?: UnreadWrite): boolean {
   return entry && (!entry.owner || entry.owner === ownerKey(row)) && (entry.pending || Date.now() - entry.at < UNREAD_WRITE_GUARD_MS)
@@ -176,6 +187,7 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
       entry.savedAt = nextDeltaFenceTick()
       entry.pending = false
       entry.at = Date.now()
+      tellPeers({ ...ownerOf(row), id: storedId, kind: 'read', unread })
     }
   } catch (err) {
     confirmed = previous ? await previous : initial
@@ -198,6 +210,30 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
     }
   }
 }
+
+/** Another window saved a read mark. Shown at once, and kept over a list page read before it. */
+onPeerChange('read', ({ connectionId, id, profile, unread }) => {
+  const guard = new Map($unreadWriteGuard.get())
+
+  const row = [...ownerLookupSessionRows(), ...listedRows()].find(candidate => {
+    const owner = ownerOf(candidate)
+
+    return (
+      candidate.id === id && owner.profile === profile && changeNoticeConnectionMatches(owner.connectionId, connectionId)
+    )
+  })
+
+  // This window's own click, still being saved, is the newer one.
+  if (!row || guard.get(id)?.pending) {
+    return
+  }
+
+  const owner = ownerKey(row)
+  guard.set(id, { at: Date.now(), owner, savedAt: nextDeltaFenceTick(), value: unread })
+  $unreadWriteGuard.set(guard)
+  // A new read time also retires what this window noted itself (session-unread.ts).
+  patchUnread(row, unread, owner, unread ? 0 : Date.now() / 1000)
+})
 
 /** A chat no device has opened yet has no watermark, so the gateway cannot tell the others it was read
  *  (#171466). Messaging chats stay untracked: they are read on their own platform. */

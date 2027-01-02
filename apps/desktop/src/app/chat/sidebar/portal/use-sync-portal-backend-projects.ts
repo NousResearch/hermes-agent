@@ -17,6 +17,7 @@ import { $projects } from '@/store/projects'
 
 import { agentKey, agentOwner } from '../use-simplified-agents'
 
+/** For `sessions.changed`, which repeats while a chat is working. A project edit is shown at once. */
 const LIVE_TICK_COALESCE_MS = 800
 
 export interface PortalSyncAgentRef {
@@ -181,7 +182,11 @@ export function useSyncPortalBackendProjects(
     let pendingQueue = createPortalProjectSyncQueue()
 
     const flush = () => {
-      timer = null
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+
       const queue = pendingQueue
       pendingQueue = createPortalProjectSyncQueue()
 
@@ -218,7 +223,7 @@ export function useSyncPortalBackendProjects(
         recordProjectsNoticeForPortalSync(pendingQueue, projectsChangeNoticeForTick(tick)) &&
         selectPortalOwnersForSyncQueue(agentsRef.current, pendingQueue).length > 0
       ) {
-        schedule()
+        flush()
       }
     })
 

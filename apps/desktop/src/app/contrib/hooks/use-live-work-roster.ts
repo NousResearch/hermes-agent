@@ -26,6 +26,7 @@ import {
   setLiveWorkRosterRoutes,
   setLiveWorkRosterSource
 } from '@/store/live-work-roster'
+import { onPeerChange, tellPeers } from '@/store/peer-windows'
 import { $portalProjectSessions } from '@/store/portal-projects'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
@@ -51,6 +52,8 @@ const POLL_MS = 10_000
 export const ROSTER_IDLE_BACKSTOP_MS = 120_000
 export const ROSTER_SESSIONS_CHANGE_COALESCE_MS = 1_000
 export const ROSTER_SESSIONS_CHANGE_MIN_GAP_MS = 5_000
+// A job that ends and the turn it wakes arrive together from the focused window.
+const PEER_COALESCE_MS = 200
 // A closed socket whose last read showed work is re-dialed this often, not every tick.
 const COLD_BUSY_MS = 60_000
 // Window focus re-reads every source at most this often (alt-tab bursts).
@@ -199,7 +202,8 @@ function syncRosterRoutes(sources: Map<string, RosterSource>) {
  *  only sockets already open, plus a closed one whose last read showed work once
  *  a minute (so a finished child clears without re-dialing every tick). A backend
  *  without the RPC is probed at the slowest retry cadence. Other failures back
- *  off exponentially. Neither failure is evidence that work has ended. */
+ *  off exponentially. Neither failure is evidence that work has ended. A window that is visible without
+ *  the focus polls nothing; the focused one tells it which chats' work started or ended. */
 export function useLiveWorkRoster() {
   const gatewayState = useStore($gatewayState)
   // Route keys (`primary:<profile>`, `ambient`) name a socket, not a backend:
@@ -410,6 +414,50 @@ export function useLiveWorkRoster() {
       }
     }
 
+    const tellWorkChanged = (ids: readonly string[], before: readonly string[] = []) => {
+      const changed = [...ids.filter(id => !before.includes(id)), ...before.filter(id => !ids.includes(id))]
+
+      if (changed.length > 0 && isWindowViewed()) {
+        tellPeers({ ids: changed, kind: 'live-work' })
+      }
+    }
+
+    const peerIds = new Set<string>()
+    let peerTimer: null | number = null
+
+    const readPeerWork = () => {
+      const gateway = $gateway.get()
+      const sources = [...rosterSources()].filter(
+        ([, { covers, open }]) => open && covers.some(sessionId => peerIds.has(sessionId))
+      )
+      peerTimer = null
+
+      // A read sent before the change would answer with the old state.
+      if (sources.some(([key]) => inFlight.has(key))) {
+        peerTimer = window.setTimeout(readPeerWork, PEER_COALESCE_MS)
+
+        return
+      }
+
+      peerIds.clear()
+
+      if (!gateway || document.visibilityState !== 'visible') {
+        return
+      }
+
+      for (const [key, source] of sources) {
+        if (Date.now() >= (backoff.get(key)?.until ?? 0)) {
+          current.add(key)
+          void readSource(key, source, ambientRequestFor(gateway))
+        }
+      }
+    }
+
+    const onPeerWork = ({ ids }: { ids: string[] }) => {
+      ids.forEach(id => peerIds.add(id))
+      peerTimer ??= window.setTimeout(readPeerWork, PEER_COALESCE_MS)
+    }
+
     const syncCurrentRoutes = () => {
       if (!cancelled) {
         syncRosterRoutes(rosterSources())
@@ -425,7 +473,10 @@ export function useLiveWorkRoster() {
       $portalProjectSessions.listen(syncCurrentRoutes),
       $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
       $sessionTiles.listen(syncCurrentRoutes),
-      $sessionsChangeTick.listen(probeSourceOnSessionChange)
+      $sessionsChangeTick.listen(probeSourceOnSessionChange),
+      $backgroundRunningSessionIds.listen(tellWorkChanged),
+      $delegatingSessionIds.listen(tellWorkChanged),
+      onPeerChange('live-work', onPeerWork)
     ]
 
     let timer: null | number = null
@@ -486,6 +537,7 @@ export function useLiveWorkRoster() {
     return () => {
       cancelled = true
       stopTimer()
+      window.clearTimeout(peerTimer ?? undefined)
 
       for (const handle of sessionTimers.values()) {
         window.clearTimeout(handle)

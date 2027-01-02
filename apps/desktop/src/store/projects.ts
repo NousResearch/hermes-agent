@@ -29,6 +29,7 @@ import {
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { tellPeers } from '@/store/peer-windows'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { evictRemovedPortalRows } from '@/store/portal-project-delta'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
@@ -1294,10 +1295,14 @@ const restoreProjects = ({ projects, tree, active, connectionId }: ProjectsSnaps
   $activeProjectId.set(active)
 }
 
+const tellProjectPeers = ({ connectionId, profile }: ActiveProjectsContext) =>
+  tellPeers({ connectionId, kind: 'projects', profile })
+
 // Await an already-applied optimistic write; restore the snapshot if it throws.
-async function persistOrRollback(snap: ProjectsSnapshot, write: () => Promise<void>): Promise<void> {
+async function persistOrRollback(owner: ActiveProjectsContext, snap: ProjectsSnapshot, write: () => Promise<void>) {
   try {
     await write()
+    tellProjectPeers(owner)
   } catch (err) {
     restoreProjects(snap)
     throw err
@@ -1369,6 +1374,8 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
 
     throw err
   }
+
+  tellProjectPeers(context)
 
   // The RPC may have created the project on A while the window moved to B.
   // The IDEA.md writer and cached/sidebar state below use the current owner;
@@ -1454,7 +1461,7 @@ export async function updateProject(
 
   // Backend treats null/undefined as "leave unchanged"; "" clears (stores NULL).
   // Map explicit null → "" so "no color"/"no icon" actually clear.
-  await persistOrRollback(snap, () =>
+  await persistOrRollback(context, snap, () =>
     gatewayRequestOn(
       context.gateway,
       'projects.update',
@@ -1547,7 +1554,7 @@ export async function addProjectFolder(
     }
   }
 
-  await persistOrRollback(snap, () =>
+  await persistOrRollback(context, snap, () =>
     gatewayRequestOn(
       context.gateway,
       'projects.add_folder',
@@ -1595,7 +1602,7 @@ export async function deleteProject(id: string): Promise<void> {
     requestFreshSession()
   }
 
-  await persistOrRollback(snap, async () => {
+  await persistOrRollback(context, snap, async () => {
     applyPayload(
       await gatewayRequestOn<ProjectsPayload>(
         context.gateway,

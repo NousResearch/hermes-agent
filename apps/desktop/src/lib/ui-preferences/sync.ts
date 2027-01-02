@@ -618,18 +618,15 @@ export function startUiPreferencesSync(
               },
               incoming
             )
-          : { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+          : { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
 
         pending.set(key, merged.value)
+        pendingBase.set(key, merged.base)
 
         if (merged.fillFields.length > 0) {
           fillFields.set(key, new Set(merged.fillFields))
         } else {
           fillFields.delete(key)
-        }
-
-        if (adopted.bases.has(key) && !pendingBase.has(key)) {
-          pendingBase.set(key, adopted.bases.get(key) ?? null)
         }
 
         if (storeSynced) {

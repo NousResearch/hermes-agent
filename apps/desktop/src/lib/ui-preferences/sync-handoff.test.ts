@@ -256,6 +256,49 @@ it('a reload keeps a queued migration fill-only when this tab only toggled anoth
   expect(held.fillFields.get(BUNDLED)).toEqual(['kanban'])
 })
 
+it('merges two unsent edits onto the base each of them was made on', async () => {
+  const BUNDLED = 'hermes.desktop.bundledPluginDecisions.v1'
+  const outbox = (id: string) => `${OUTBOX_PREFIX}${id}`
+  const file = storeFile()
+
+  await writeUiPreferences(file, { values: { [BUNDLED]: JSON.stringify({ kanban: true }) } })
+
+  vi.resetModules()
+
+  // This tab's previous load turned Kanban off, from a base with Kanban on.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    outbox('mine'),
+    JSON.stringify({
+      bases: { [BUNDLED]: JSON.stringify({ kanban: true }) },
+      beat: Date.now(),
+      values: { [BUNDLED]: JSON.stringify({ kanban: false }) }
+    })
+  )
+
+  // A tab that closed while its Radio edit — made from a base with Kanban already off — was unsent.
+  window.localStorage.setItem(BUNDLED, JSON.stringify({ kanban: false, radio: false }))
+  window.localStorage.setItem(
+    outbox('gone'),
+    JSON.stringify({
+      bases: { [BUNDLED]: JSON.stringify({ kanban: false }) },
+      beat: Date.now() - 60_000,
+      closed: true,
+      values: { [BUNDLED]: JSON.stringify({ kanban: false, radio: false }) }
+    })
+  )
+
+  const sync = await import('./sync')
+  sync.captureOwnPreferences()
+  const stop = sync.startUiPreferencesSync(bridgeFor(file))
+  stops.push(stop)
+  await tick(600)
+
+  // Both edits survive: the store's `kanban: true` does not read the queued `kanban: false` as
+  // unchanged and revert it.
+  expect(JSON.parse(readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({ kanban: false, radio: false })
+})
+
 it('a first snapshot that lands after the app read its cache never drops the store’s favorites on the next star', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['host::kept']) } })

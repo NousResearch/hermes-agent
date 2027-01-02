@@ -203,6 +203,37 @@ function editedField(change: PendingChange, field: string): boolean {
   return parseRecord(change.base)?.[field] !== parseRecord(change.value)?.[field]
 }
 
+const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+
+/** The base the merged change was made on. A property the incoming change edited keeps the value
+ *  IT started from — otherwise rebasing the merge later would read its edit as unchanged and undo
+ *  it — and every other property keeps this window's base. */
+function mergeBase(held: PendingChange, incoming: PendingChange): null | string {
+  const heldBase = parseRecord(held.base)
+  const incomingBase = parseRecord(incoming.base)
+  const incomingValue = parseRecord(incoming.value)
+
+  if (!heldBase || !incomingBase || !incomingValue) {
+    return incoming.base
+  }
+
+  const merged: Record<string, unknown> = { ...heldBase }
+
+  for (const name of new Set([...Object.keys(incomingBase), ...Object.keys(incomingValue)])) {
+    if (sameJson(incomingBase[name], incomingValue[name])) {
+      continue
+    }
+
+    if (Object.hasOwn(incomingBase, name)) {
+      merged[name] = incomingBase[name]
+    } else {
+      delete merged[name]
+    }
+  }
+
+  return JSON.stringify(merged)
+}
+
 /** Two unsent changes for one key, as a reload or a live hand-off joins them: an explicit delete
  *  wins, a JSON record merges per property (the incoming change rebased from its own base onto the
  *  held value, its fill-only entries never overwriting an explicit edit), and an entry stays
@@ -211,14 +242,14 @@ function editedField(change: PendingChange, field: string): boolean {
 export function mergePending(
   held: PendingChange,
   incoming: PendingChange
-): { fillFields: string[]; value: null | string } {
+): { base: null | string; fillFields: string[]; value: null | string } {
   // The incoming change is the newer one: its delete wins, and its choice beats an older reset.
   if (incoming.value === null) {
-    return { fillFields: [], value: null }
+    return { base: incoming.base, fillFields: [], value: null }
   }
 
   if (held.value === null) {
-    return { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+    return { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
   }
 
   const fillFields = [...new Set([...held.fillFields, ...incoming.fillFields])].filter(
@@ -230,7 +261,7 @@ export function mergePending(
       ? incoming.value
       : rebaseWrite(incoming.base, held.value, incoming.value, new Set(incoming.fillFields))
 
-  return { fillFields, value }
+  return { base: mergeBase(held, incoming), fillFields, value }
 }
 
 /** One key's entry from another tab or an earlier load, merged into this outbox. */
@@ -250,7 +281,7 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
         },
         incoming
       )
-    : { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+    : { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
 
   into.values.set(name, merged.value)
 
@@ -260,10 +291,9 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
     into.fillFields.delete(name)
   }
 
-  // An entry this outbox already holds keeps the base its own edit was made on.
-  if (!into.bases.has(name) && Object.hasOwn(doc.bases, name)) {
-    into.bases.set(name, doc.bases[name] ?? null)
-  }
+  // The merged base carries the value each side's edit started from, so rebasing it onto the
+  // store later keeps both edits.
+  into.bases.set(name, merged.base)
 }
 
 /** True when this tab's unsent changes were taken over by another tab (its

@@ -564,8 +564,7 @@ function useRowStatus(row: SessionInfo, ambiguous: boolean, unread: boolean): Se
   const localRuntime = useStoreSelector($runtimeStatus, states =>
     Object.entries(states).some(([id, state]) => id === row.id || state?.storedSessionId === row.id)
   )
-  const answersTheTurn = status !== undefined && status !== 'idle' && status !== 'draft' &&
-    (status !== 'unread' || localRuntime)
+  const answersTheTurn = Boolean(status) && status !== 'draft' && (status !== 'unread' || localRuntime)
   if (listedTurnRunning(row) && !answersTheTurn) {
     return 'working'
   }

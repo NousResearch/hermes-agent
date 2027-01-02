@@ -58,6 +58,17 @@ afterEach(() => {
   clearTypeTransitions()
 })
 
+it('lets an idle local runtime clear a stale running flag', () => {
+  const chat = makeCwdSession(null, { id: 'focused', is_running: true, title: 'Focused chat' })
+  act(() => $sessions.set([chat]))
+  // This window holds the runtime and its turn is over: the listing's flag is stale, not the runtime.
+  act(() => publishSessionState('runtime', { ...createClientSessionState('focused'), busy: false }))
+  const [focused] = mount([chat])
+
+  expect(focused.querySelector('[data-slot="session-meta"]')?.textContent).not.toBe('Working')
+  act(() => $sessions.set([]))
+})
+
 it('keeps a live needs-input state on a chat that is still running', () => {
   const chat = makeCwdSession(null, { id: 'asking', is_running: true, title: 'Asking chat' })
   act(() => $sessions.set([chat]))

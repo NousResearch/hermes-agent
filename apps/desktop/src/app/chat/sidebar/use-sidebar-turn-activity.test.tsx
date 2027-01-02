@@ -47,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  act(() => $portalProjectSessions.set({}))
   act(() => $sessions.set([]))
 })
 
@@ -85,12 +86,10 @@ it('keeps the rank a chat was showing when a remote turn starts on it', () => {
 it('takes no idle rank for a chat whose other copy is running', () => {
   const home = { ...makeSessionInfo({ id: 'dup', last_active: 400, started_at: 100 }), _lineage_root_id: 'dup' }
   const neighbour = makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
-  act(() => $sessions.set([home, neighbour]))
-  render(<Probe />)
-
-  // The same chat shows twice: one copy sits idle in the main list, the other runs in a project panel.
+  // The same chat shows twice in one pass: one copy idle in the main list, one running in a project panel.
+  // No pass has ranked anything yet, so the idle rank can only come from this listing.
   const runningCopy = { ...home, is_running: true, last_active: 900, turn_started_at: 400 }
-  act(() =>
+  act(() => {
     $portalProjectSessions.set({
       p: {
         failed: false,
@@ -101,9 +100,11 @@ it('takes no idle rank for a chat whose other copy is running', () => {
         shelfSessions: [runningCopy]
       }
     })
-  )
-  act(() => $sessions.set([{ ...home, last_active: 420 }, neighbour]))
+    $sessions.set([{ ...home, last_active: 420 }, neighbour])
+  })
+  render(<Probe />)
 
-  // The chat as a whole is running, so neither copy refreshes its idle rank: the rank it showed stays.
-  expect(published.get($sessions.get()[0])).toBe(400)
+  // The chat as a whole is running, so neither copy records the idle activity it shows: both ranks fall back to
+  // the chat's start instead of holding 420, which is the stamp this pass would otherwise have remembered.
+  expect([...published.values()]).toEqual([100, 100])
 })

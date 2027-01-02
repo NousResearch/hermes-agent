@@ -141,6 +141,8 @@ command = runtime_command(Path(sys.argv[1]), sys.argv[2:])
 os.execv(command[0], command)' "$root/hermes-agent" --version
 /usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'A backend action wrote into the signed bundle'
 # A remote agent uses this computer: its tools come out of the app, and nothing goes in. The app's own agent is the gateway.
+# A retried older release is smoked by this script too, and its app has no such tools.
+grep -q '"portable-git"' "$root/hermes-agent/pm/lock.json" || exit 0
 mkdir "$work/remote"
 "$node" "$assets/light-smoke.ts" --exe "$exe" --hermes "$root/bin/hermes" --work "$work/remote" --out "$out" --expect-commit "$commit"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'Work on this computer wrote into the signed bundle'

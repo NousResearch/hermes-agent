@@ -106,11 +106,14 @@ try {
             Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $exe, '--root', $root, '--origin', 'bundled',
                 '--home', $HomeDir, '--user-data', $UserData, '--out', $Out, '--phase', 'installed', '--expect-commit', $Commit)
             # A remote agent gets this app's tools too. Only the package's alias may start what is inside it.
-            $alias = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$($pkg.PackageFamilyName)\hermes*.exe") |
-                Sort-Object { $_.Name.Length } | Select-Object -First 1
-            if (-not $alias) { throw 'The package has no hermes command' }
-            Run-Node @((Join-Path $Assets 'light-smoke.ts'), '--exe', $exe, '--hermes', $alias.FullName, '--work', (Join-Path $Work 'remote'),
-                '--out', $Out, '--expect-commit', $Commit)
+            # A retried older release is smoked by this script too, and its app has no such tools.
+            if (Select-String -Quiet -SimpleMatch '"portable-git"' (Join-Path $root 'hermes-agent\pm\lock.json')) {
+                $alias = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$($pkg.PackageFamilyName)\hermes*.exe") |
+                    Sort-Object { $_.Name.Length } | Select-Object -First 1
+                if (-not $alias) { throw 'The package has no hermes command' }
+                Run-Node @((Join-Path $Assets 'light-smoke.ts'), '--exe', $exe, '--hermes', $alias.FullName, '--work', (Join-Path $Work 'remote'),
+                    '--out', $Out, '--expect-commit', $Commit)
+            }
         }
     } finally { Pop-Location }
     # Plugins whose Python dependencies PM builds must work inside the package (#135236).

@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
+import os
+import time
 from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
@@ -16,6 +20,9 @@ from hermes_cli.model_data_policy_guard import data_training_warning
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
+_MODEL_OPTIONS_CACHE: dict[tuple[Any, ...], tuple[float, dict]] = {}
+_MODEL_OPTIONS_CACHE_LOCK = Lock()
+_MODEL_OPTIONS_CACHE_TTL_S = 120.0
 
 
 @dataclass(frozen=True)
@@ -278,6 +285,50 @@ def _strip_aggregator_overlaps(rows: list[dict]) -> None:
             row["total_models"] = len(filtered)
 
 
+def _model_options_cache_signature() -> tuple[Any, ...]:
+    """Cheap on-disk signature of the model-picker inputs; a change starts a fresh entry."""
+    from hermes_constants import get_hermes_home
+    home = str(get_hermes_home())
+    parts: list[Any] = [home]
+    for rel in ("config.yaml", ".env", "auth.json", "plugins/.install-metadata.json"):
+        try:
+            st = os.stat(os.path.join(home, rel))
+            parts.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((rel, None, None))
+    try:
+        plugin_dir = os.path.join(home, "plugins")
+        entries = []
+        for item in sorted(os.scandir(plugin_dir), key=lambda e: e.name):
+            try:
+                st = item.stat()
+                entries.append((item.name, st.st_mtime_ns))
+            except OSError:
+                entries.append((item.name, None))
+        parts.append(tuple(entries))
+    except OSError:
+        parts.append(())
+    return tuple(parts)
+
+
+def _model_options_cache_key(ctx: ConfigContext, *, explicit_only: bool, include_unconfigured: bool) -> tuple[Any, ...]:
+    route = ctx.session_route
+    route_sig = None
+    if route is not None:
+        route_sig = (getattr(route, "provider", None), getattr(route, "base_url", None))
+    try:
+        user_providers = json.dumps(ctx.user_providers or {}, sort_keys=True, default=str)
+        custom_providers = json.dumps(ctx.custom_providers or [], sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        user_providers = repr(ctx.user_providers)
+        custom_providers = repr(ctx.custom_providers)
+    return (
+        _model_options_cache_signature(), ctx.current_provider, ctx.current_model, ctx.current_base_url,
+        user_providers, custom_providers, tuple(ctx.excluded_providers or ()), route_sig,
+        ctx.serving_fallback, explicit_only, include_unconfigured,
+    )
+
+
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
     refresh: bool = False, picker_usage: bool = False,
@@ -304,6 +355,14 @@ def build_model_options_payload(
         return on_demand_usage_payload(
             skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
+    cache_key = _model_options_cache_key(ctx, explicit_only=bool(explicit_only),
+                                          include_unconfigured=bool(include_unconfigured))
+    now = time.monotonic()
+    if not refresh:
+        with _MODEL_OPTIONS_CACHE_LOCK:
+            entry = _MODEL_OPTIONS_CACHE.get(cache_key)
+        if entry is not None and entry[0] > now:
+            return copy.deepcopy(entry[1])
     from hermes_cli.auth_zai_kimi import deferred_zai_probe
     # Resolving a provider's credentials can probe its endpoint; a normal open never waits on that.
     with nullcontext() if refresh else deferred_zai_probe():
@@ -325,7 +384,27 @@ def build_model_options_payload(
             warm_rows = [row for row in warm_rows if row.get("slug") != "nous"]
         _prewarm_pricing_async(warm_rows, current_provider=ctx.current_provider,
                                current_base_url=ctx.current_base_url)
+    with _MODEL_OPTIONS_CACHE_LOCK:
+        if len(_MODEL_OPTIONS_CACHE) > 64:
+            cutoff = time.monotonic()
+            for stale in [k for k, v in _MODEL_OPTIONS_CACHE.items() if v[0] <= cutoff]:
+                _MODEL_OPTIONS_CACHE.pop(stale, None)
+        _MODEL_OPTIONS_CACHE[cache_key] = (now + _MODEL_OPTIONS_CACHE_TTL_S, copy.deepcopy(payload))
     return payload
+
+
+def warm_model_options_cache() -> None:
+    """Populate the shared picker cache after gateway startup so the first open is instant."""
+    try:
+        ctx = load_picker_context()
+    except Exception:
+        logging.getLogger(__name__).debug("model options prewarm context failed", exc_info=True)
+        return
+    for kwargs in ({}, {"explicit_only": True}):
+        try:
+            build_model_options_payload(ctx, **kwargs)
+        except Exception:
+            logging.getLogger(__name__).debug("model options prewarm failed", exc_info=True)
 
 
 def _apply_limits(rows: list[dict]) -> None:

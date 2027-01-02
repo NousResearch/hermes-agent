@@ -14,6 +14,7 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
+from contextvars import copy_context
 from dataclasses import dataclass
 import errno
 import logging
@@ -21,6 +22,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import threading
 import types
 from typing import TYPE_CHECKING, Any
 
@@ -378,6 +380,17 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         _ACTIVE_RUNNER = None
         await mount.close()
         raise
+
+    if port and not isolated:
+        def _warm_model_options_cache() -> None:
+            try:
+                from hermes_cli.inventory import warm_model_options_cache
+                warm_model_options_cache()
+            except Exception:
+                logger.debug("model options prewarm skipped", exc_info=True)
+
+        threading.Thread(target=copy_context().run, args=(_warm_model_options_cache,),
+                         name="model-options-prewarm", daemon=True).start()
 
     async def serve():
         global _ACTIVE_RUNNER

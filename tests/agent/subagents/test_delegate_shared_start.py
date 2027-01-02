@@ -10,22 +10,31 @@ from pathlib import Path
 from tests.agent.subagents.test_delegate_after import MARK, _first_turn, _parent
 from tests.fakes.fake_llm_provider import Text, ToolCall
 
-def test_siblings_start_with_one_identical_block_and_a_repeat_load_sends_nothing_again(tmp_path):
+def test_siblings_start_with_one_identical_block_and_a_repeat_load_sends_nothing_again(tmp_path, monkeypatch):
+    from agent.subagents.prefix_gate import PrefixCacheGate
     from agent.subagents.spawn import delegate_task
 
     spec = tmp_path / "spec.md"
     spec.write_text("SPEC-LINE-1\napi_key=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD\n", encoding="utf-8")
 
-    first, sibling_sent, overlapped = threading.Lock(), threading.Event(), []
+    first, at_gate, sent_early, answered = threading.Lock(), threading.Semaphore(0), [], threading.Event()
+    wait = PrefixCacheGate._wait
+
+    def signalling_wait(self, *args):
+        at_gate.release()
+        return wait(self, *args)
+
+    monkeypatch.setattr(PrefixCacheGate, "_wait", signalling_wait)
 
     def responder(record):
         messages = record["body"]["messages"]
         done = sum(m["role"] == "tool" for m in messages)
         if done == 0:
             if first.acquire(blocking=False):
-                overlapped.append(sibling_sent.wait(1.0))  # the first child's reply has not begun yet
-            else:
-                sibling_sent.set()
+                assert all(at_gate.acquire(timeout=20) for _ in range(2)), "both siblings must reach the gate"
+                answered.set()  # only now may the first child's reply begin
+            elif not answered.is_set():
+                sent_early.append(done)
             return ToolCall("skill_view", {"name": "team-rules"})
         return ToolCall("read_file", {"path": str(spec)}) if done == 1 else Text("done")
 
@@ -36,7 +45,7 @@ def test_siblings_start_with_one_identical_block_and_a_repeat_load_sends_nothing
         requests = srv.main_requests()
 
     assert [r["status"] for r in out["results"]] == ["completed"] * 3
-    assert overlapped == [False], "siblings wait until the first one's request filled the cache"
+    assert answered.is_set() and sent_early == [], "siblings wait until the first one's request filled the cache"
     firsts = [_first_turn(r) for r in requests if not any(m["role"] == "tool" for m in r["messages"])]
     assert len(firsts) == 3
     blocks = {text.partition("CONTEXT:\n")[0] for text in firsts}

@@ -549,24 +549,29 @@ def _register_child(
     })
     return _subagent_id
 
+def isolation_dir(parent_agent: Any, parent_task_id: Any) -> Optional[str]:
+    """The folder whose repository a child's own worktree is cut from; None when children get none."""
+    if not _get_worktree_isolation():
+        return None
+    from agent.subagents import worktree as subagent_worktree
+    if not subagent_worktree.local_backend_active():
+        logger.debug("worktree isolation skipped: non-local terminal backend")
+        return None
+    with _quiet(None):
+        from tools.terminal_tool import tool_session_cwd
+        if parent_cwd := tool_session_cwd(parent_task_id):
+            return parent_cwd
+    return _resolve_workspace_hint(parent_agent)
+
+
 def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_id: Optional[str]):
     """Opt-in worktree isolation: own git worktree off the parent's HEAD (the
     child's terminal starts there). Git-only, local-backend-only; failures
     degrade silently to the shared workspace. Returns the worktree info or None."""
-    if not _get_worktree_isolation():
-        return None
     with _quiet("worktree isolation setup failed: %s"):
-        from agent.subagents import worktree as subagent_worktree
-        if not subagent_worktree.local_backend_active():
-            logger.debug("worktree isolation skipped: non-local terminal backend")
-            return None
-        _parent_cwd = None
-        with _quiet(None):
-            from tools.terminal_tool import tool_session_cwd
-            _parent_cwd = tool_session_cwd(parent_task_id)
-        return subagent_worktree.create_subagent_worktree(
-            _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
-        )
+        if (start := isolation_dir(parent_agent, parent_task_id)) is not None:
+            from agent.subagents import worktree as subagent_worktree
+            return subagent_worktree.create_subagent_worktree(start, subagent_id=subagent_id)
     return None
 
 def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = None) -> None:
@@ -679,10 +684,11 @@ def _validate_child_output_schema(
         # Same identity as the main child turn: this runs on the parent worker's thread, and an
         # unmarked turn is misread as the dispatcher-owned worker by every HERMES_KANBAN_* gate.
         from agent.delegation_context import delegated_child_context
+        from agent.subagents import shared_start
         from agent.subagents.routes import child_profile_scope
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-        ):
+        ), shared_start.registrations(child):
             _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
                 user_message=_retry_prompt,
@@ -1091,8 +1097,11 @@ class _ChildRun:
         info = self.worktree_info
         if info is None:
             return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
+        from agent.subagents import shared_start
         from agent.subagents import worktree as subagent_worktree
         from agent.subagents.resumable import keeps_worktree
+        with _quiet("Could not read a finished worktree for a waiting task: %s"):
+            shared_start.hand_over(self.child, info["path"])
         try:
             # A child that may be continued keeps its tree (pinned until its record expires; the sweep then archives).
             entry_dict["worktree"] = subagent_worktree.finalize_subagent_worktree(
@@ -1245,7 +1254,7 @@ class _ChildRun:
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(
                 str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-            ):
+            ), shared_start.registrations(child):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                     **shown,

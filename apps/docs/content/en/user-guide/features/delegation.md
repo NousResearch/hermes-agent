@@ -127,7 +127,8 @@ delegate_task(tasks=[
 - **Name the same list in every task that needs it.** Those subagents then start with identical bytes, and the provider's prompt cache serves the block to all of them after the first. Hermes lets the first one start and holds the others until its reply begins (at most 30 seconds, or `delegation.prefix_stagger_seconds` when that is set). Different tasks may name different material; a subagent on another model, profile or tool set works the same and simply does not share the cache.
 - **The normal rules apply.** A skill goes through `skill_view` and a file through `read_file`, as the subagent itself would call them: same guards, secret masking and notices. This is checked for every subagent, so one without the needed tool is refused even when a sibling may load the material. A repeated load in the subagent answers "unchanged" instead of sending the text again.
 - **Nothing is cut quietly.** A missing skill or file, a file too long for one `read_file` call, or material larger than half of what the subagent's model holds before it compacts refuses the whole call before anything starts, and the error names each problem.
-- Files are read when the subagent starts. The block stays in the subagent's context through compression. The session title, its preview and its opening message in transcripts show the task; the live log and the stored message keep everything.
+- Files are read when the subagent starts. A relative path means the parent's folder at the moment of the call, for every subagent: with `delegation.worktree_isolation` they get the parent's current file too, uncommitted edits included, not the committed one.
+- A skill text that contains the subagent's own id (`${HERMES_SESSION_ID}`) is its own and is not shared. Credential files a skill declares reach only the subagent that loaded it. The block stays in the subagent's context through compression. The session title, its preview and its opening message in transcripts show the task; the live log and the stored message keep everything.
 
 ### Start after: one task waits for another
 
@@ -146,7 +147,8 @@ delegate_task(tasks=[
 - The parent still receives every result. With `delegation.independent_completions`, each group's result arrives when that group is done.
 - `action="list"` shows a waiting task as `waiting` with `waiting_for`. Stopping it, or stopping everything, cancels it. Waiting takes no slot of `delegation.max_concurrent_children`: a call whose unfinished tasks all wait gives its slot back. When a task wakes and its call has no slot, it takes a free one or keeps waiting for it, listed as waiting for `a free slot`. Waiting tasks do count toward the number of tasks one call may have.
 - A circle, an unknown name or a subagent that already finished refuses the call before anything starts.
-- Files named by a waiting task are checked when it starts, since the task before it may be the one writing them. Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
+- Files named by a waiting task are checked when it starts, since the task before it may be the one writing them. With `delegation.worktree_isolation`, a relative path then means the worktree of the task it waited for, so a review starts with what the build wrote, committed or not. A task that waits for several such tasks must name absolute paths; a relative one refuses the call.
+- Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
 
 ### Check receipts: what the subagent actually ran
 

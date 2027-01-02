@@ -12,6 +12,7 @@ import os
 import posixpath
 import stat
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -50,6 +51,21 @@ def _get_registered() -> dict[str, str]:
     if val is None:
         _registered_files_var.set(val := {})
     return val
+
+
+def registered_files() -> dict[str, str]:
+    """A copy of what this context registered."""
+    return dict(_registered_files_var.get(None) or {})
+
+
+@contextmanager
+def bound_registry(files: dict[str, str]) -> Iterator[None]:
+    """Register into, and mount from, *files* alone inside the block: a delegated child's own set."""
+    token = _registered_files_var.set(files)
+    try:
+        yield
+    finally:
+        _registered_files_var.reset(token)
 
 
 def _mount(host_path: Path | str, container_path: str) -> dict[str, str]:

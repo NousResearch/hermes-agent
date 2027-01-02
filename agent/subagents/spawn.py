@@ -32,10 +32,12 @@ from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
 from agent.subagents import after, shared_start
 from agent.subagents.resumable import release_unstarted
+from agent.subagents.worktree import resolve_repo_root
+from terminal_backends.workspace_paths import _resolve_base_dir
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
-    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, seed_child_cwd, _validate_child_output_schema,
+    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, isolation_dir, seed_child_cwd, _validate_child_output_schema,
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
@@ -692,8 +694,9 @@ def _prepare_shared_start(shared: list[Any], children: list[tuple], parent_agent
     for i, _, child in children:
         child._delegate_shared = shared[i]
     parent_task_id = getattr(parent_agent, "_current_task_id", None)
-    return shared_start.prepare(children, lambda child: bool(after.of(child)),
-                                lambda child: seed_child_cwd(child, child._subagent_id, parent_task_id))
+    isolated = bool(resolve_repo_root(isolation_dir(parent_agent, parent_task_id)))
+    return shared_start.prepare(children, lambda child: seed_child_cwd(child, child._subagent_id, parent_task_id),
+                                lambda: str(_resolve_base_dir(parent_task_id or "default")), isolated)
 
 
 def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credentials_cfg: Optional[dict[str, Any]],

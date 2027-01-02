@@ -30,6 +30,7 @@ class Outcome:
 
     settled: threading.Event = field(default_factory=threading.Event)
     entry: dict[str, Any] = field(default_factory=dict)
+    readers: list[Any] = field(default_factory=list)  # waiting children that start with files of its worktree
 
 
 @dataclass

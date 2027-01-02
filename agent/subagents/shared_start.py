@@ -5,16 +5,26 @@ that is the child's own. Siblings that name the same material in the same order 
 which the provider's prompt cache serves to every sibling after the first (``prefix_gate`` lets that one go first).
 
 Every child makes its own load, so each one's tools, hooks and policy decide what it may have; of a skill they all then
-get the text the first one loaded. A file is read for each child when that child starts, under the child's own task id:
-its read-before-write state is then true, and a task that waited for another (``after``) sees what that one wrote.
+get the text the first one loaded, unless it carries a child's own id. A file is read for each child when that child
+starts, under the child's own task id: its read-before-write state is then true, and a task that waited for another
+(``after``) sees what that one wrote. A relative path means the parent's folder at dispatch. Only when the one task it
+waited for worked in a worktree of its own does it mean that worktree, which is read just before it is removed.
+
+All of it runs on threads of the parent or of a source, so every load is made in the child's context (``_as_child``).
 """
 
 from __future__ import annotations
 
 import json
+import ntpath
+import os
+import posixpath
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
+from agent.delegation_context import delegated_child_context
+from agent.subagents import after
 from agent.subagents.routes import child_profile_scope
 
 _INTRO = (
@@ -35,6 +45,9 @@ class SharedStart:
     skills: tuple[str, ...]
     files: tuple[str, ...]
     skill_results: dict[str, str] = field(default_factory=dict)
+    in_source_tree: dict[str, str] = field(default_factory=dict)  # of ``files``: as named, for the source's worktree
+    handed_over: dict[str, Any] = field(default_factory=dict)  # of those: (path, result) or why not (``hand_over``)
+    credential_files: Optional[dict[str, str]] = None  # what the skills registered for the child's sandbox
     block: str = ""
 
     @property
@@ -62,8 +75,32 @@ def coerce(task_list: list[dict[str, Any]]) -> tuple[list[Optional[SharedStart]]
     return requests, None
 
 
+@contextmanager
+def registrations(child: Any) -> Iterator[None]:
+    """Credential files the child's skills register, now and during its turns, stay the child's: neither its parent nor
+    a sibling mounts them. It starts from what its parent had registered."""
+    shared = of(child)
+    if shared is None:
+        yield
+        return
+    from terminal_backends.credential_files import bound_registry, registered_files
+    if shared.credential_files is None:
+        shared.credential_files = registered_files()
+    with bound_registry(shared.credential_files):
+        yield
+
+
+@contextmanager
+def _as_child(child: Any) -> Iterator[None]:
+    """The child's profile, session identity and registrations, on a thread that is not the child's."""
+    with child_profile_scope(child), delegated_child_context(str(child.session_id or "")), registrations(child):
+        yield
+
+
 def _call(child: Any, tool: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """One tool call as the child itself would make it: same hooks, guards, policy, masking and notices."""
+    """One tool call as the child itself would make it: same hooks, guards, policy, masking and notices. Call it inside
+    ``_as_child``."""
+    from agent.tool_dispatch_helpers import make_tool_result_message
     from tools.calls import handle_function_call
     if tool not in (getattr(child, "valid_tool_names", None) or ()):
         raise SharedStartError(f"this subagent has no {tool} tool")
@@ -72,6 +109,7 @@ def _call(child: Any, tool: str, args: dict[str, Any]) -> tuple[str, dict[str, A
         enabled_tools=sorted(child.valid_tool_names), enabled_toolsets=child.enabled_toolsets,
         disabled_toolsets=child.disabled_toolsets,
     )
+    result = make_tool_result_message(tool, result, f"shared-{tool}")["content"]  # scrubs registered secret values
     try:
         payload = json.loads(result)
     except (TypeError, ValueError):
@@ -110,9 +148,66 @@ def _check_size(child: Any, results: list[str]) -> None:
                                f"{trigger // 2:,}. Name less of it")
 
 
-def prepare(children: list[tuple], waiting: Callable[[Any], bool], seed_cwd: Callable[[Any], None]) -> Optional[str]:
+def _is_relative(path: str) -> bool:
+    return not (path.startswith("~") or os.path.isabs(path) or posixpath.isabs(path) or ntpath.isabs(path))
+
+
+def _pin_files(child: Any, shared: SharedStart, parent_dir: str, isolated: bool) -> None:
+    """Make every relative file absolute, once: the check and the load then read the same one, whatever folder the
+    parent or the child is in by then."""
+    from terminal_backends.workspace_paths import _resolve_path_for_task
+    waiting = after.of(child)
+    pinned = []
+    for path in shared.files:
+        if _is_relative(path):
+            if waiting and isolated and len(waiting.sources) > 1:
+                raise SharedStartError(f"file '{path}': the tasks it waits for each work in a worktree of their own, so "
+                                       "a relative path could mean any of them. Give an absolute path, or leave it out "
+                                       "and let the task read it from the branch it needs")
+            try:
+                absolute = str(_resolve_path_for_task(f"{parent_dir.rstrip('/')}/{path}", child._subagent_id))
+            except ValueError as exc:
+                raise SharedStartError(f"file '{path}': {exc}") from exc
+            if waiting and isolated:
+                shared.in_source_tree[absolute] = path
+            path = absolute
+        pinned.append(path)
+    shared.files = tuple(dict.fromkeys(pinned))
+    if waiting and shared.in_source_tree:
+        waiting.sources[0].outcome.readers.append(child)
+
+
+def hand_over(source: Any, tree: str) -> None:
+    """*source* finished in its own worktree *tree*, which is about to be archived and removed: read there what the
+    tasks waiting for it named, as those tasks."""
+    outcome = getattr(source, "_delegate_outcome", None)
+    for child in list(outcome.readers) if isinstance(outcome, after.Outcome) else ():
+        if (shared := of(child)) is None:
+            continue
+        with _as_child(child):
+            for pinned, name in shared.in_source_tree.items():
+                path = os.path.join(tree, name)
+                try:
+                    shared.handed_over[pinned] = (path, _file(child, path))
+                except SharedStartError as exc:
+                    shared.handed_over[pinned] = exc
+
+
+def _file_for_start(child: Any, shared: SharedStart, path: str) -> tuple[str, str]:
+    """The path and text of one file for the starting child."""
+    waiting = after.of(child)
+    if path in shared.in_source_tree and waiting and waiting.sources[0].outcome.entry.get("worktree"):
+        handed = shared.handed_over.get(path) or SharedStartError("the worktree it was written in is already gone")
+        if isinstance(handed, SharedStartError):
+            raise handed
+        return handed
+    return path, _file(child, path)
+
+
+def prepare(children: list[tuple], seed_cwd: Callable[[Any], None], parent_dir: Callable[[], str],
+            isolated: bool) -> Optional[str]:
     """Load every named skill and check every named file, as each child, before anything runs; the problems as one
-    error, else None.
+    error, else None. *parent_dir*: the parent's folder; *isolated*: every child gets a worktree of its own.
     A task that waits for another has its files checked when it starts: that other task may be the one writing them."""
     loaded: dict[tuple, str] = {}
     problems: list[str] = []
@@ -123,8 +218,18 @@ def prepare(children: list[tuple], waiting: Callable[[Any], bool], seed_cwd: Cal
             continue
         seed_cwd(child)
         results = []
-        with child_profile_scope(child):
-            files = () if waiting(child) else shared.files
+        try:  # before the child's scope: it is the parent's folder
+            base = parent_dir() if any(map(_is_relative, shared.files)) else ""
+        except ValueError as exc:
+            problems.append(f"Task {i}: {exc}.")
+            continue
+        with _as_child(child):
+            try:
+                _pin_files(child, shared, base, isolated)
+            except SharedStartError as exc:
+                problems.append(f"Task {i}, {exc}.")
+                continue
+            files = () if after.of(child) else shared.files
             wanted = [*(("skill", name, _skill) for name in shared.skills), *(("file", path, _file) for path in files)]
             for kind, name, load in wanted:
                 try:
@@ -133,7 +238,8 @@ def prepare(children: list[tuple], waiting: Callable[[Any], bool], seed_cwd: Cal
                     problems.append(f"Task {i}, {kind} '{name}': {exc}.")
                     continue
                 if kind == "skill":  # one text for all: a skill that prints the time differs from load to load
-                    result = loaded.setdefault((str(getattr(child, "_delegate_profile_home", None)), name), result)
+                    if child._subagent_id not in result and str(child.session_id) not in result:
+                        result = loaded.setdefault((str(getattr(child, "_delegate_profile_home", None)), name), result)
                     shared.skill_results[name] = result
                 results.append(result)
             try:
@@ -156,16 +262,18 @@ def load(child: Any) -> None:
         return
     from tools.skills_tool_dedup import dedup_skill_view
     calls = []
-    with child_profile_scope(child):
+    with _as_child(child):
         for name in shared.skills:
             result = shared.skill_results[name]
             dedup_skill_view(child._subagent_id, name, None, json.loads(result), result)
             calls.append((f"skill_view(name={json.dumps(name)})", result))
         for path in shared.files:
             try:
-                calls.append((f"read_file(path={json.dumps(path)})", _file(child, path)))
+                shown, result = _file_for_start(child, shared, path)
+                calls.append((f"read_file(path={json.dumps(shown)})", result))
             except SharedStartError as exc:
-                raise SharedStartError(f"Not started: shared file '{path}' could not be loaded: {exc}.") from exc
+                name = shared.in_source_tree.get(path, path)
+                raise SharedStartError(f"Not started: shared file '{name}' could not be loaded: {exc}.") from exc
         _check_size(child, [result for _, result in calls])
     # Results are one-line JSON, so nothing inside one can end it and read as the brief around it.
     shared.block = _INTRO + "".join(f"{call}\n{result}\n\n" for call, result in calls)

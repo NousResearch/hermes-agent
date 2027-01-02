@@ -1720,7 +1720,7 @@ export function setLastUsedConnection(registry: ConnectionRegistry, id: string):
   return { ...registry, lastUsed: id }
 }
 
-function registeredGateway(registry: ConnectionRegistry, url: string) {
+export function registeredGateway(registry: ConnectionRegistry, url: string) {
   return registry.connections.find(connection => {
     if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
       return false

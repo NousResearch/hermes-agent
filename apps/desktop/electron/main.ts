@@ -8947,7 +8947,7 @@ async function testDesktopConnectionConfig(input: any = {}) {
     testHeaders = remote.headers || {}
   }
 
-  const status = (await fetchConnectionStatus(baseUrl, authMode, token, testHeaders)) as any
+  const status = (await fetchConnectionStatus(baseUrl, authMode, token, testHeaders, input.statusTimeoutMs)) as any
 
   // The HTTP status check above proves the backend is reachable, but the chat
   // surface only works once the renderer's live WebSocket to ``/api/ws``
@@ -8969,10 +8969,10 @@ async function testDesktopConnectionConfig(input: any = {}) {
   }
 }
 
-async function fetchConnectionStatus(baseUrl, authMode, token, headers = {}) {
+async function fetchConnectionStatus(baseUrl, authMode, token, headers = {}, timeoutMs = 8_000) {
   // Native PKCE bearer first, OAuth session cookies second — the same two
   // credentials real traffic uses, in the same order (fetchJsonForBackend).
-  return fetchJsonForBackend({ baseUrl, authMode, token, headers }, '/api/status', { timeoutMs: 8_000 })
+  return fetchJsonForBackend({ baseUrl, authMode, token, headers }, '/api/status', { timeoutMs })
 }
 
 function resetBootProgressForReconnect() {

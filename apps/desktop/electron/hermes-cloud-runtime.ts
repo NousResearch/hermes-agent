@@ -30,8 +30,11 @@ import {
   type LocalGatewayCall
 } from './cloud-gateway-machines'
 import { cloudMachineLink } from './cloud-machines-types'
+import { normalizeRegistry } from './connection-registry'
+import { keptOutOfSetup } from './light-cloud-selection'
 import type { NativeTokenSet } from './native-oauth'
 import { isUserWake } from './oauth-rest-request'
+import { createPortalAgentSleep } from './portal-agent-sleep'
 import { createPortalSession } from './portal-session'
 
 export interface HermesCloudRuntimeDeps {
@@ -116,12 +119,22 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     const ticket = agentAuth.beginDiscovery()
     const result = await discoverRaw()
 
-    agentAuth.reconcileDiscovered(result.agents, ticket)
+    if (agentAuth.reconcileDiscovered(result.agents, ticket)) {
+      portalAgentSleep.listed(result.agents)
+    }
 
-    return result
+    return {
+      ...result,
+      agents: result.agents.map(agent => (keptOut(agent) ? { ...agent, keptOut: true as const } : agent))
+    }
   }
 
-  const machines = createGatewayCloudMachines({
+  /** Whether setup must leave this agent to the user, by the saved list as it is now. */
+  function keptOut(agent: { id: string; dashboardUrl: null | string }): boolean {
+    return keptOutOfSetup(normalizeRegistry(deps.readRegistry()), agent)
+  }
+
+  const gatewayMachines = createGatewayCloudMachines({
     localGateway: deps.localGateway,
     localGatewayInstance: async () => gatewayInstanceKey((await deps.localGatewayDescriptor?.()) ?? null),
     startLocalGateway: deps.startLocalGateway,
@@ -151,6 +164,27 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     log: deps.log
   })
 
+  const portalAgentSleep = createPortalAgentSleep({
+    listAgents: async () => (await discoverRaw()).agents,
+    signedIn: () => portalSession.hasLivePortalSession(),
+    normalizeUrl: deps.normalizeUrl,
+    onLateListing: deps.onDeferredRosterReady,
+    log: deps.log
+  })
+
+  const machines = {
+    ...gatewayMachines,
+    shouldDeferRoster: async (row: {
+      cloudAccountId?: string
+      cloudMachineId?: string
+      portalAgentId?: string
+      url?: string
+    }) =>
+      row.portalAgentId && !cloudMachineLink(row)
+        ? portalAgentSleep.asleep(row.portalAgentId, row.url)
+        : gatewayMachines.shouldDeferRoster(row)
+  }
+
   const tokenRoute = createCloudTokenRouter(machines, {
     isCloudAgentUrl: baseUrl => agentRegistry.agentIdFor(baseUrl) !== null,
     confirmedCloudAgentId: baseUrl => agentAuth.confirmedAgentIdFor(baseUrl),
@@ -159,7 +193,7 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     hasLivePortalSession: () => portalSession.hasLivePortalSession()
   })
 
-  return { portalSession, agentRegistry, agentAuth, discover, machines, tokenRoute, normalizeUrl: deps.normalizeUrl }
+  return { portalSession, agentRegistry, agentAuth, discover, keptOut, machines, tokenRoute, normalizeUrl: deps.normalizeUrl }
 }
 
 export type HermesCloudRuntime = ReturnType<typeof createHermesCloudRuntime>
@@ -186,9 +220,14 @@ async function agentSignIn(
   cloud: HermesCloudRuntime,
   deps: HermesCloudIpcDeps,
   dashboardUrl: unknown,
-  agentId: unknown
+  agentId: unknown,
+  automatic: unknown
 ) {
   const url = String(dashboardUrl || '')
+
+  if (automatic === true && cloud.keptOut({ id: String(agentId || ''), dashboardUrl: url })) {
+    return { baseUrl: cloud.normalizeUrl(url), connected: false }
+  }
 
   // A row the local gateway saved mints through it; there is no desktop sign-in to ask.
   if (url && cloud.machines.routes(url)) {
@@ -233,7 +272,7 @@ export function registerHermesCloudIpc(
     return { ok: true, signedIn: session.hasLivePortalSession() }
   })
   ipcMain.handle('hermes:cloud:discover', async () => cloud.discover())
-  ipcMain.handle('hermes:cloud:agent-sign-in', async (_event, dashboardUrl, agentId) =>
-    agentSignIn(cloud, deps, dashboardUrl, agentId)
+  ipcMain.handle('hermes:cloud:agent-sign-in', async (_event, dashboardUrl, agentId, automatic) =>
+    agentSignIn(cloud, deps, dashboardUrl, agentId, automatic)
   )
 }

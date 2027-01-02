@@ -272,8 +272,9 @@ declare global {
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
-      /** Light preflights in selection order. Only the picker can receive a failed pick. */
-      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[] }): Promise<DesktopConnectionConfig | { failedPick: number }>
+      /** Light preflights the selection in order and saves `cloudOthers` unchecked. Only Portal setup can receive a
+       *  failed pick. `cloudAutomatic`: setup chose the agent, so one the user keeps out is refused. */
+      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[]; cloudOthers?: DesktopCloudAgent[]; cloudAutomatic?: boolean }): Promise<DesktopConnectionConfig | { failedPick: number }>
       applyConnectionConfig(payload: DesktopConnectionConfigInput): Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
@@ -347,7 +348,8 @@ declare global {
         logout: () => Promise<DesktopCloudStatus & { ok: boolean }>
         // `org` picks a team for the Webapp's gateway-side discovery; Desktop ignores it.
         discover: (org?: string) => Promise<DesktopCloudDiscoverResult>
-        agentSignIn: (dashboardUrl: string, agentId?: string) => Promise<DesktopCloudAgentSignInResult>
+        // `automatic`: setup chose the agent, so one the user keeps out is not signed in to.
+        agentSignIn: (dashboardUrl: string, agentId?: string, automatic?: boolean) => Promise<DesktopCloudAgentSignInResult>
         // Every Nous account the attached gateway holds and its machines (electron/cloud-machines-types.ts).
         // The Webapp's browser bridge sets the renderer REST client here; native Desktop resolves the
         // same client through cloudMachinesBridge() (src/app/settings/cloud-machines-state.ts).
@@ -1879,6 +1881,10 @@ export interface DesktopCloudAgent {
   dashboardUrl: string | null
   // "active" | "degraded" | "down" | "unknown".
   dashboardGatewayState: string
+  // Scaled to zero: the status stays RUNNING, and connecting wakes it.
+  isSleeping?: true
+  // Setup must not open it by itself: the user disconnected it, or saved that address by hand.
+  keptOut?: true
 }
 
 // The org the desktop session is pinned to (chosen in the browser at sign-in).

@@ -1588,7 +1588,7 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
     request.passive ||
     navigator.userActivation?.isActive !== false ||
     answeringCloudMachines.has(connectionId) ||
-    !$connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
+    !$connectionsRegistry.get()?.connections.some(row => row.id === connectionId && (row.cloudMachineId || row.portalAgentId))
   ) {
     return request
   }

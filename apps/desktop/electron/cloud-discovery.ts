@@ -1,5 +1,6 @@
 import { readStatusCode } from './api-transport'
 import { cloudLoginRequiredError } from './cloud-auth-errors'
+import { normalizeRemoteBaseUrl } from './connection-config'
 import type { NativeAccessTokenOptions } from './native-access-token'
 import { portalTokenOrgId } from './portal-oauth'
 import { shellMessages } from './shell-wording'
@@ -10,6 +11,10 @@ export interface CloudAgentSummary {
   status: string
   dashboardUrl: null | string
   dashboardGatewayState: string
+  /** Scaled to zero: the status stays RUNNING, and any request wakes it. */
+  isSleeping?: true
+  /** Setup must not open it by itself (`keptOutOfSetup`). */
+  keptOut?: true
 }
 
 export interface CloudOrgSummary {
@@ -28,6 +33,15 @@ export interface CloudDiscoveryDeps {
   fetchJson: (url: string, token: null, options: { method: string; bearer: string; timeoutMs?: number }) => Promise<any>
 }
 
+/** One agent's unusable address is that agent's problem, not a reason to fail the whole list. */
+function usableUrl(url: unknown): null | string {
+  try {
+    return typeof url === 'string' && normalizeRemoteBaseUrl(url) ? url : null
+  } catch {
+    return null
+  }
+}
+
 /** Project NAS's agent rows to the trimmed DTO the renderer consumes. */
 export function trimCloudAgents(body: any): CloudAgentSummary[] {
   const agents = Array.isArray(body?.agents) ? body.agents : []
@@ -38,8 +52,9 @@ export function trimCloudAgents(body: any): CloudAgentSummary[] {
       id: a.id,
       name: typeof a.name === 'string' ? a.name : a.id,
       status: typeof a.status === 'string' ? a.status : 'unknown',
-      dashboardUrl: typeof a.dashboardUrl === 'string' ? a.dashboardUrl : null,
-      dashboardGatewayState: typeof a.dashboardGatewayState === 'string' ? a.dashboardGatewayState : 'unknown'
+      dashboardUrl: usableUrl(a.dashboardUrl),
+      dashboardGatewayState: typeof a.dashboardGatewayState === 'string' ? a.dashboardGatewayState : 'unknown',
+      ...(a.isSleeping === true ? { isSleeping: true as const } : {})
     }))
 }
 

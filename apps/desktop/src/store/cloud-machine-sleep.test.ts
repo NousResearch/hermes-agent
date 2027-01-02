@@ -91,3 +91,20 @@ it('never lets a background dial reach a Cloud machine the roster has not confir
   $fleetRoster.set({ agents: [], sources: [source('studio')] })
   expect(cloudMachineAsleep('studio')).toBe(false)
 })
+
+it('leaves a sleeping agent that Light added from the Portal alone until the user opens it', () => {
+  $connectionsRegistry.set({
+    connections: [{ ...row('atlas', 'cloud'), portalAgentId: 'agt_1' }],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  })
+  $fleetRoster.set({ agents: [], sources: [source('atlas', 'connect-on-demand')] })
+
+  expect(cloudMachineAsleep('atlas')).toBe(true)
+  expect(() => assertCloudMachineAwake('atlas', false)).toThrow(/asleep/)
+  expect(() => assertCloudMachineAwake('atlas', true)).not.toThrow()
+
+  $fleetRoster.set({ agents: [], sources: [source('atlas')] })
+  expect(cloudMachineAsleep('atlas')).toBe(false)
+})

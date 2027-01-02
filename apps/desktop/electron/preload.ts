@@ -450,7 +450,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     loginUrl: () => ipcRenderer.invoke('hermes:cloud:login-url'),
     logout: () => ipcRenderer.invoke('hermes:cloud:logout'),
     discover: () => ipcRenderer.invoke('hermes:cloud:discover'),
-    agentSignIn: (dashboardUrl, agentId) => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl, agentId)
+    agentSignIn: (dashboardUrl, agentId, automatic) =>
+      ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl, agentId, automatic)
   },
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),

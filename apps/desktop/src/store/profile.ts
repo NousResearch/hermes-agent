@@ -19,7 +19,8 @@ import {
   storedStringArray,
   storedStringRecord
 } from '@/lib/storage'
-import { withTimeout } from '@/lib/with-timeout'
+import { CLOUD_WAKE_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { isCloudMachineRow } from '@/store/cloud-machine-sleep'
 import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, beginProfilePick } from '@/store/default-profile'
 import {
@@ -1152,10 +1153,13 @@ async function resolveConnectionForAgent(connectionId: string, profile: string):
     return null
   }
 
+  // The activation's own dial joins this lookup in main, so it must ask for the wake too.
+  const wake = isCloudMachineRow(connectionId)
+
   try {
     return await withTimeout(
-      getConnectionFor({ connectionId, profile }),
-      DESCRIPTOR_LOOKUP_TIMEOUT_MS,
+      getConnectionFor({ connectionId, profile, ...(wake && { wake }) }),
+      wake ? CLOUD_WAKE_TIMEOUT_MS : DESCRIPTOR_LOOKUP_TIMEOUT_MS,
       `Timed out resolving the connection descriptor for agent "${connectionId}:${profile}"`
     )
   } catch (err) {

@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest'
 
 import { migrateV1ToRegistry, normalizeRegistry, removeConnection } from './connection-registry'
 import { createGatewayConnectionsStore } from './gateway-connections-store'
-import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
+import { cloudSelectionChanges, cloudSelectionFailure, keptOutOfSetup, prepareCloudSelection } from './light-cloud-selection'
 import { userDeviceTargetKey } from './user-device/target'
 
 const selected = ['east', 'west'].map(id => ({ id, name: 'Research', dashboardUrl: `https://${id}.example/` }))
@@ -188,4 +188,75 @@ it('does not apply any picks if the second preflight fails or the discovery chan
   await expect(
     prepareCloudSelection({ ...request, remoteUrl: 'https://other.example' }, current, test)
   ).rejects.toThrow()
+})
+
+it('adds the other agents without contacting them or touching what the user already saved', async () => {
+  const other = (id: string, dashboardUrl: null | string = `https://${id}.example`) => ({ id, name: id, dashboardUrl })
+  const saved = normalizeRegistry({
+    connections: [
+      { id: 'mine', kind: 'remote', label: 'Mine', url: 'https://south.example', authMode: 'token', token: { encoding: 'plain', value: 'fixture' } }
+    ],
+    disconnectedCloudMachines: [{ accountId: 'user:org-1', machineId: 'gone' }]
+  })
+  const test = vi.fn(async () => ({ ok: true }))
+  const apply = await prepareCloudSelection(
+    {
+      ...request,
+      cloudSelection: [selected[0]],
+      cloudOthers: [other('west'), other('south'), other('gone'), other('bare', null), other('unlisted'), other('north')]
+    },
+    (url, id) => id !== 'unlisted' && current(url, id),
+    test
+  )
+  expect(test).toHaveBeenCalledOnce()
+  const next = normalizeRegistry(JSON.parse(JSON.stringify(apply(saved))))
+  const rows = next.connections.filter(row => row.kind !== 'local')
+  expect(rows.map(row => [row.url, row.portalAgentId])).toEqual([
+    ['https://south.example', undefined],
+    ['https://east.example', 'east'],
+    ['https://west.example', 'west'],
+    ['https://north.example', 'north']
+  ])
+  expect(rows[0]).toEqual(saved.connections.find(row => row.id === 'mine'))
+  expect(next.connections.find(row => row.id === next.primary)?.url).toBe('https://east.example')
+  expect(next.lastUsed).toBe(next.primary)
+})
+
+it('never opens by itself an agent the user disconnected or saved another way, but opens one they pick', async () => {
+  const at = (row: object) => normalizeRegistry({ connections: [{ id: 'mine', label: 'Mine', url: 'https://east.example', ...row }] })
+  const kept = [
+    at({ kind: 'remote', authMode: 'token', token: { encoding: 'plain', value: 'fixture' } }),
+    at({ kind: 'cloud', authMode: 'oauth', headers: { 'X-Proxy': { encoding: 'plain', value: 'fixture' } } }),
+    at({ kind: 'cloud', authMode: 'oauth', portalAgentId: 'replaced' }),
+    // Saved by hand, then adopted by full Desktop's gateway, which never marks such a row autoDiscovered.
+    at({ kind: 'cloud', cloudAccountId: 'a', cloudMachineId: 'east' }),
+    at({ kind: 'cloud', cloudAccountId: 'a', cloudMachineId: 'east', headers: { 'X-Proxy': { encoding: 'plain', value: 'fixture' } } }),
+    normalizeRegistry({ disconnectedCloudMachines: [{ accountId: 'user:org-1', machineId: 'east' }] })
+  ]
+  const [east] = selected
+  const pick = { ...request, cloudSelection: [east] }
+
+  for (const saved of kept) {
+    expect(keptOutOfSetup(saved, east)).toBe(true)
+    // Another app can save or disconnect it after setup read the list.
+    const automatic = await prepareCloudSelection({ ...pick, cloudAutomatic: true }, current, vi.fn())
+    const refused = await Promise.resolve(saved).then(automatic).catch(cloudSelectionFailure)
+    expect(refused).toEqual({ failedPick: 0 })
+    const picked = await prepareCloudSelection(pick, current, vi.fn())
+    expect(picked(saved).primary).not.toBe('local')
+  }
+
+  for (const saved of [registry, at({ kind: 'cloud', portalAgentId: 'east' }), at({ kind: 'cloud', cloudAccountId: 'a', cloudMachineId: 'east', autoDiscovered: true })]) {
+    expect(keptOutOfSetup(saved, east)).toBe(false)
+    const automatic = await prepareCloudSelection({ ...pick, cloudAutomatic: true }, current, vi.fn())
+    const next = automatic(saved)
+    expect(next.connections.find(row => row.id === next.primary)?.url).toBe('https://east.example')
+  }
+})
+
+it('gives only a sleeping agent the time to wake', async () => {
+  const test = vi.fn(async (_input: object) => ({ ok: true }))
+  const cloudSelection = [{ ...selected[0], isSleeping: true }, selected[1]]
+  await prepareCloudSelection({ ...request, cloudSelection }, current, test)
+  expect(test.mock.calls.map(([input]) => (input as { statusTimeoutMs?: number }).statusTimeoutMs)).toEqual([120_000, undefined])
 })

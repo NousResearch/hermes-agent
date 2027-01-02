@@ -1,8 +1,11 @@
+import { CLOUD_WAKE_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+
 import { normalizeRemoteBaseUrl } from './connection-config'
 import {
   connectionDialFieldsChanged,
   type ConnectionRegistry,
-  reconcileAppliedGlobalConnection
+  reconcileAppliedGlobalConnection,
+  registeredGateway
 } from './connection-registry'
 import type { ConnectionsChange, RegistrySnapshots } from './gateway-connections-store'
 
@@ -10,6 +13,7 @@ interface PickedAgent {
   id: string
   name: string
   dashboardUrl: string | null
+  isSleeping?: boolean
 }
 
 interface Selection {
@@ -19,6 +23,12 @@ interface Selection {
   cloudName: string
   cloudOrg?: string
   cloudSelection: PickedAgent[]
+  /** The account's other agents: saved unchecked, so one that is down or asleep holds up nothing. */
+  cloudOthers?: PickedAgent[]
+  /** Setup chose the agent to open, not the user. */
+  cloudAutomatic?: boolean
+  /** How long the preflight's first request may take, when it has to wake the agent. */
+  statusTimeoutMs?: number
   profile?: string | null
 }
 
@@ -40,6 +50,28 @@ export function cloudSelectionFailure(error: unknown) {
   throw error
 }
 
+/** Only the user's own pick may open an agent they disconnected, or change a gateway they saved by
+ * hand (a Cloud row can be one too): even signing in replaces the login saved for that address. */
+export function keptOutOfSetup(
+  registry: ConnectionRegistry,
+  { id, dashboardUrl }: Pick<PickedAgent, 'id' | 'dashboardUrl'>
+): boolean {
+  if (registry.disconnectedCloudMachines?.some(({ machineId }) => machineId === id)) {
+    return true
+  }
+  const row = dashboardUrl ? registeredGateway(registry, normalizeRemoteBaseUrl(dashboardUrl)) : undefined
+
+  if (!row) {
+    return false
+  }
+
+  // Full Desktop's gateway links a hand-saved Cloud row to its machine too, but marks only its own rows.
+  const savedAs = row.autoDiscovered ? row.cloudMachineId : row.portalAgentId
+
+  // Opening rebuilds the row without the custom headers, which only a user adds.
+  return row.kind !== 'cloud' || Boolean(row.headers) || savedAs !== id
+}
+
 /** Preflight every pick before taking a snapshot of the shared registry. Only the
  * first choice is the global route. An unreachable secondary must not leave a
  * partially saved set or release the first-run gate. */
@@ -59,7 +91,12 @@ export async function prepareCloudSelection(
     throw new Error('Invalid Cloud selection')
   }
 
-  const picks = rows.map(({ id, name, dashboardUrl }) => ({ id, name, url: normalizeRemoteBaseUrl(dashboardUrl) }))
+  const picks = rows.map(({ id, name, dashboardUrl, isSleeping }) => ({
+    id,
+    name,
+    url: normalizeRemoteBaseUrl(dashboardUrl),
+    isSleeping
+  }))
   const first = picks[0]
   if (first.url !== normalizeRemoteBaseUrl(input.remoteUrl) || first.name !== input.cloudName) {
     throw new Error('The primary Cloud agent changed')
@@ -73,15 +110,32 @@ export async function prepareCloudSelection(
   }
 
   checkBindings()
-  for (const [index, { name, url }] of picks.entries()) {
+  for (const [index, { name, url, isSleeping }] of picks.entries()) {
     try {
-      await test({ ...input, remoteUrl: url, cloudName: name })
+      await test({
+        ...input,
+        remoteUrl: url,
+        cloudName: name,
+        statusTimeoutMs: isSleeping ? CLOUD_WAKE_TIMEOUT_MS : undefined
+      })
     } catch (error) {
       throw new CloudPickError(index, error)
     }
   }
 
-  function reconcile(registry: ConnectionRegistry, { id, name, url }: (typeof picks)[number]) {
+  /** Agents nobody picked: none the user keeps out, and one already saved stays as it is. */
+  function addOthers(registry: ConnectionRegistry): ConnectionRegistry {
+    return (input.cloudOthers ?? []).reduce((next, { id, name, dashboardUrl }) => {
+      if (!id || !dashboardUrl || keptOutOfSetup(registry, { id, dashboardUrl }) || !current(dashboardUrl, id)) {
+        return next
+      }
+      const url = normalizeRemoteBaseUrl(dashboardUrl)
+
+      return registeredGateway(next, url) ? next : reconcile(next, { id, name, url })
+    }, registry)
+  }
+
+  function reconcile(registry: ConnectionRegistry, { id, name, url }: Pick<(typeof picks)[number], 'id' | 'name' | 'url'>) {
     const remote = { name, url, authMode: 'oauth', org: input.cloudOrg }
 
     return reconcileAppliedGlobalConnection(registry, { mode: 'cloud', remote }, id)
@@ -89,6 +143,11 @@ export async function prepareCloudSelection(
 
   return (registry: ConnectionRegistry) => {
     checkBindings()
+    // Another app may have saved or disconnected it since setup read the list.
+    const refused = input.cloudAutomatic ? input.cloudSelection.findIndex(row => keptOutOfSetup(registry, row)) : -1
+    if (refused !== -1) {
+      throw new CloudPickError(refused)
+    }
 
     // Each apply selects its own row; the first pick stays active.
     let next = registry
@@ -96,6 +155,8 @@ export async function prepareCloudSelection(
       next = reconcile(next, pick)
       return next.primary
     })
+
+    next = addOthers(next)
 
     // Disconnect falls back in registry order. An agent saved before kept its
     // old place, so deal the picks out in click order over the places they hold.

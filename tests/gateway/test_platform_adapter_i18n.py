@@ -137,8 +137,10 @@ def test_discord_native_slash_text_respects_100_char_cap(fake_locale):
     reasoning_choices = dict((v, k) for k, v in by_name["reasoning"][2][0][4])
     assert utf16_len(reasoning_choices["none"]) == 100
     assert reasoning_choices["low"] == "low"
-    # Follow-ups stay keys until the command runs.
-    assert by_name["new"][4] == "platform.discord.command.new.followup"
+    # Destructive reset commands may still be waiting for confirmation, so they
+    # must not claim success before the user confirms them.
+    assert by_name["new"][4] is None
+    assert by_name["reset"][4] is None
     for row in _native_slash_commands():
         assert utf16_len(row[1]) <= 100
         for arg in row[2]:

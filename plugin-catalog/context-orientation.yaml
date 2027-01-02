@@ -1,0 +1,18 @@
+# Submitted by the repository owner (AtariCondition/hermes-context-orientation).
+name: context-orientation
+title: Context Orientation
+repo: https://github.com/AtariCondition/hermes-context-orientation
+sha: 7dcc36226f4d32a770b6ea2a8f0f0a1be6b0d90b
+version: "0.1.1"
+description: "Hand-authored alias index: a local phrase match makes the pre_llm_call hook append a bounded pointer (path + optional note; max 4 entries / 700 chars) to the model-bound user turn — pointers may persist and replay with Hermes's conversation context — and logs matched / injected / dropped hits locally (inbox rotates at 2 MB, one previous segment kept). No intrinsic network request, model call or credential collection; the model may open a referenced record with ordinary file tools."
+maintainer: AtariCondition
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/AtariCondition/hermes-context-orientation#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []

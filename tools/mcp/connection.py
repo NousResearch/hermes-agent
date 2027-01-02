@@ -89,6 +89,9 @@ from tools.mcp.transport import (
 from tools.mcp.unsent_calls import wake_unattended
 
 logger = logging.getLogger("tools.mcp.client")
+
+# No lock around DISCOVER_TIMEOUT_SECONDS: send_discover reads the cap before its first await,
+# so concurrent probes do not clobber each other's restore (#180216).
 _store = get_runtime_store()
 
 
@@ -1169,6 +1172,27 @@ class MCPServerTask:
                 kwargs.update(handler.session_kwargs())
         return kwargs
 
+    async def _discover_bounded_by_connect_timeout(self, session, connect_timeout: float):
+        """Probe `server/discover` with the SDK's fixed 10 s cap replaced by `connect_timeout`.
+
+        The SDK's `send_discover` reads the module-level `DISCOVER_TIMEOUT_SECONDS`
+        (10 s) for the probe, ignoring `connect_timeout`. A child that takes
+        longer than 10 s to start then looks like a rejected probe, and the
+        fallback `initialize` runs on a child still starting. Cap the probe at
+        half the budget so a slow child gets extra time while `initialize`
+        still has room to fall back to (#180216).
+        """
+        from mcp.client import session as _sdk_session  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+        async def probe():
+            _sdk_session.DISCOVER_TIMEOUT_SECONDS = max(10.0, connect_timeout / 2)
+            try:
+                return await session.discover()
+            finally:
+                _sdk_session.DISCOVER_TIMEOUT_SECONDS = 10.0
+
+        return await asyncio.wait_for(probe(), timeout=connect_timeout)
+
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
@@ -1181,7 +1205,7 @@ class MCPServerTask:
         if not hasattr(session, "discover"):
             return await call("initialize")
         try:
-            return await call("discover")
+            return await self._discover_bounded_by_connect_timeout(session, connect_timeout)
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded() or self._rate_limited():
                 raise

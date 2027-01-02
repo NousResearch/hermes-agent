@@ -687,4 +687,7 @@ if __name__ == "__main__":
     boot_marker = os.environ.get("FAKE_MCP_BOOT_MARKER")
     if boot_marker:
         Path(boot_marker).write_text(str(os.getpid()), encoding="utf-8")
+    startup_delay = float(os.environ.get("FAKE_MCP_STARTUP_DELAY", "0") or 0)
+    if startup_delay > 0:
+        time.sleep(startup_delay)
     build_stdio_server().run(transport="stdio")

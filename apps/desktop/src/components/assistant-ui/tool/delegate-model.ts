@@ -428,6 +428,25 @@ function helperRow(child: DelegateChild, parentId: string, depth: number): Deleg
   return row
 }
 
+/**
+ * A continued agent keeps its id, so one id can name several runs, each in its
+ * own call's card. A helper belongs to the run it was started in: at or after
+ * that run's start, and before the same agent's next one.
+ */
+function startedInRun(helper: DelegateChild, run: DelegateRow, children: readonly DelegateChild[]): boolean {
+  const start = run.trace?.startedAt
+
+  if (start === undefined || helper.startedAt < start) {
+    return false
+  }
+
+  return !children.some(other => {
+    const next = other.id === run.id ? traceOfChild(other)?.startedAt : undefined
+
+    return next !== undefined && next > start && next <= helper.startedAt
+  })
+}
+
 /** The call's rows, each followed by the agents it started itself, and theirs. */
 export function withHelperRows(rows: readonly DelegateRow[], children: readonly DelegateChild[]): DelegateRow[] {
   const byParent = new Map<string, DelegateChild[]>()
@@ -449,7 +468,7 @@ export function withHelperRows(rows: readonly DelegateRow[], children: readonly 
     out.push(row)
 
     for (const child of byParent.get(row.id) ?? []) {
-      if (!own.has(child.id)) {
+      if (!own.has(child.id) && startedInRun(child, row, children)) {
         own.add(child.id)
         add(helperRow(child, row.id, depth + 1), depth + 1)
       }

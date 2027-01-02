@@ -209,6 +209,33 @@ describe('live rows', () => {
     expect(details(container)).toEqual(['Two gaps found', 'Nothing new'])
   })
 
+  it('keeps a helper with the run that started it when the agent is continued', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+      const again = { delegation_id: 'deleg_again' }
+      upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+      vi.advanceTimersByTime(1_000)
+      upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'Nothing new' }), false, 'subagent.complete')
+      upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: 'Two gaps found' }), false, 'subagent.complete')
+      vi.advanceTimersByTime(60_000)
+      upsertSubagent(SESSION, child('Audit', again), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Audit', { ...again, status: 'completed', summary: 'Dates confirmed' }), false, 'subagent.complete')
+
+      const card = (delegation_id: string) =>
+        details(
+          renderCard({ tasks: [{ goal: 'Audit' }] }, { delegation_id, goals: ['Audit'], status: 'dispatched' }).container
+        )
+
+      expect(card('deleg_trace')).toEqual(['Two gaps found', 'Nothing new'])
+      expect(card('deleg_again')).toEqual(['Dates confirmed'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('calls an agent quiet after five minutes without a step', () => {
     vi.useFakeTimers({ now: 1_000_000 })
 

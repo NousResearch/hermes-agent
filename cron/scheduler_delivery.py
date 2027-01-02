@@ -21,6 +21,11 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from cron.scheduler_delivery_topic import (
+    fresh_thread_overrides_origin_topic as _fresh_thread_overrides_origin_topic,
+    resolve_cron_surface_mode as _resolve_cron_surface_mode,
+    telegram_dm_topic_binding_exists as _telegram_dm_topic_binding_exists,
+)
 from session_rules.bot_chat_cron import wrap_cron_brief
 
 
@@ -50,38 +55,6 @@ _HOME_TARGET_PRIORITY = (
 
 # Back-compat: primary env var -> previous name, consulted when the primary is unset.
 _LEGACY_HOME_TARGET_ENV_VARS = {"QQBOT_HOME_CHANNEL": "QQ_HOME_CHANNEL"}
-
-
-def _resolve_cron_surface_mode(pconfig, logical_platform_name: str) -> str:
-    """Return ``"in_channel"`` or ``"thread"`` (default) for a platform config.
-
-    Native: flat ``platforms.<p>.extra.cron_continuable_surface``. Relay-fronted:
-    ``platforms.relay.extra.<logical>.cron_continuable_surface`` (same sub-block as the relay's
-    Slack knobs); the sub-block wins and is scoped to its logical platform. Unlike
-    _relay_slack_extra, a sub-block that omits the knob falls back to the flat key (deliberate —
-    the flat key must keep working), so a flat value applies to EVERY platform the relay fronts.
-    """
-    with contextlib.suppress(Exception):
-        extra = getattr(pconfig, "extra", None) or {}
-        sub = extra.get(str(logical_platform_name or "").lower())
-        raw = sub.get("cron_continuable_surface") if isinstance(sub, dict) else None
-        if raw is None:
-            raw = extra.get("cron_continuable_surface")
-        if raw is not None and str(raw).strip().lower() == "in_channel":
-            return "in_channel"
-    return "thread"
-
-
-def _fresh_thread_overrides_origin_topic(pconfig) -> bool:
-    """``platforms.<p>.extra.cron_fresh_thread_per_run: true``: a continuable job created inside a
-    topic/thread opens a fresh thread per run instead of delivering back to its origin topic
-    (#76548). Off by default; any value but a boolean ``true`` keeps the origin topic and warns."""
-    extra = getattr(pconfig, "extra", None) or {}
-    raw = extra.get("cron_fresh_thread_per_run", False) if isinstance(extra, dict) else False
-    if isinstance(raw, bool):
-        return raw
-    logger.warning("cron_fresh_thread_per_run must be true or false, got %r; keeping the origin topic", raw)
-    return False
 
 
 def _origin_thread_is(job: dict, thread_id) -> bool:
@@ -618,20 +591,39 @@ def cron_delivery_targets() -> list[dict]:
 
 
 def _origin_thread_is_stale(origin: dict) -> bool:
-    """True when a Slack origin's thread is a stale creation-turn artifact. Thread-per-message
-    Slack stamps each top-level message id as the session thread (a KEY, not a location); old jobs
-    carry it as ``origin.thread_id``. Heuristic: if the origin chat IS the Slack home chat, the
-    pinned thread is that artifact and delivery goes top-level (or to the home target's thread)."""
-    if str(origin.get("platform") or "").lower() != "slack" or not origin.get("thread_id"):
+    """True when an origin's thread should not be adopted as a delivery lane.
+
+    Slack: a thread-per-message session key stamped as thread_id is a creation-turn
+    artifact, not a location; when the origin chat is the Slack home chat, delivery goes
+    top-level (or to the home target's thread).
+
+    Telegram: a DM-topic thread whose routing binding was pruned (Bot API reported the
+    topic gone) is no longer a valid lane; re-adopting it sends to a dead topic that the
+    Bot API silently rewrites to top-level and the scheduler records as a delivery error.
+    The routing table is authoritative; unknown/missing-store lookups fail open.
+    """
+    platform = str(origin.get("platform") or "").lower()
+    if not origin.get("thread_id"):
         return False
-    home_chat = _get_home_target_chat_id("slack")
-    return bool(home_chat) and str(origin.get("chat_id")) == str(home_chat)
+    if platform == "slack":
+        home_chat = _get_home_target_chat_id("slack")
+        return bool(home_chat) and str(origin.get("chat_id")) == str(home_chat)
+    if platform == "telegram":
+        exists = _telegram_dm_topic_binding_exists(origin)
+        # Only treat as stale when the binding is confirmed missing. None = unknown.
+        return exists is False
+    return False
 
 
 def _origin_delivery_thread(origin: dict):
     """The thread a deliver=origin job should use, stale stamps dropped."""
     if _origin_thread_is_stale(origin):
-        return _get_home_target_thread_id("slack") or None
+        platform = str(origin.get("platform") or "").lower()
+        if platform == "slack":
+            return _get_home_target_thread_id("slack") or None
+        # Dead Telegram DM topic (or any other stale origin): drop to top-level.
+        # Never fall back to Slack's home thread for a non-Slack origin.
+        return None
     return origin.get("thread_id")
 
 
@@ -741,7 +733,7 @@ def _resolve_single_delivery_target(
         return {
             "platform": platform_name,
             "chat_id": str(origin["chat_id"]),
-            "thread_id": origin.get("thread_id"),
+            "thread_id": _origin_delivery_thread(origin),
         }
     if not _is_known_delivery_platform(platform_name):
         if saved := [n for n in _unloaded._unloaded_home_platforms() if n == platform_name.lower()]:

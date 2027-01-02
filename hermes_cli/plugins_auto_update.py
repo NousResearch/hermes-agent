@@ -229,7 +229,11 @@ def summary_lines(outcome: dict[str, Any]) -> list[str]:
     if not outcome["results"]:
         lines.append("  No plugin updates to apply.")
     if any(r["status"] == "needs_review" for r in outcome["results"]):
-        lines.append("  Review those with `hermes plugins update <name>` in a terminal.")
+        from hermes_constants import profile_cli_selector
+
+        lines.append(
+            f"  Review those with `hermes {profile_cli_selector()}plugins update <name>` in a terminal."
+        )
     if any(r["status"] == "updated" for r in outcome["results"]):
         lines.append("  Updated plugins were reloaded: MCP servers and skills are live now, Python tools load in new sessions.")
     return lines

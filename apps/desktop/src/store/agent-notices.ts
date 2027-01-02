@@ -202,7 +202,7 @@ export function noticeToToast(
   // Only adapt the known cadence template; never run a command or derive a route from its text.
   const review =
     payload?.key?.startsWith('startup-warning.') && !payload.detail
-      ? /^(Plugin update for (\S+) needs your review; nothing was changed\.) Run `(hermes plugins update \2)` in a terminal\. \(([\s\S]*)\)$/.exec(
+      ? /^(Plugin update for (\S+) needs your review; nothing was changed\.) Run `(hermes (?:-p \S+ )?plugins update \2)` in a terminal\. \(([\s\S]*)\)$/.exec(
           text
         )
       : null

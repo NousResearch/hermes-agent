@@ -239,6 +239,7 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
     from hermes_cli.plugins_cmd import PluginOperationError
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     from hermes_cli.plugins_updates import held_for_newer_hermes
+    from hermes_constants import profile_cli_selector
 
     outcomes = []
     for r in updates:
@@ -265,8 +266,8 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
             log.info("plugin %s not auto-updated: %s", r.name, exc)
             outcomes.append({**row, "status": "held", "detail": str(exc)})
         except RepinConsentRequired as exc:
-            log.info("plugin %s has an update that needs your review: run `hermes plugins update %s`",
-                     r.name, r.name)
+            log.info("plugin %s has an update that needs your review: run `hermes %splugins update %s`",
+                     r.name, profile_cli_selector(), r.name)
             outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
         except PluginOperationError as exc:
             log.warning("auto-apply of %s not applied: %s", r.name, exc)
@@ -305,6 +306,9 @@ def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Option
     """What the user is told about one auto-apply pass, as ``(outcome told once or None, line)``: every
     update applied, and each review or failure not already reported for that same target revision (a
     pending review is not repeated every day)."""
+    from hermes_constants import profile_cli_selector
+
+    profile = profile_cli_selector()  # a bare `hermes` follows the sticky profile, not this one
     updated = [o for o in outcomes if o["status"] == "updated"]
     pending = [o for o in outcomes if o["status"] in _TOLD_ONCE
                and already_told.get(o["name"]) != [o["status"], o["latest"]]]
@@ -313,9 +317,9 @@ def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Option
         names = ", ".join(f"{o['name']} ({_short(o['current'])} → {_short(o['latest'])})"
                           if o["current"] and o["latest"] else o["name"] for o in updated)
         lines.append((None, f"✓ Plugins updated automatically: {names}. "
-                            "Turn this off with `hermes plugins auto-update off`."))
+                            f"Turn this off with `hermes {profile}plugins auto-update off`."))
     for o in pending:
-        lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]))))
+        lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]), profile=profile)))
     return lines
 
 
@@ -323,11 +327,11 @@ def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Option
 # new tree is published (consent, scan, requires_hermes); a failure may have stopped after it.
 _TOLD_ONCE = {
     "needs_review": ("Plugin update for {name} needs your review; nothing was changed. "
-                     "Run `hermes plugins update {name}` in a terminal. ({detail})"),
+                     "Run `hermes {profile}plugins update {name}` in a terminal. ({detail})"),
     "needs_hermes": ("Plugin update for {name} needs a newer Hermes; nothing was changed. "
                      "Run `hermes update`, and it applies on the next check. ({detail})"),
     "failed": ("Plugin update for {name} could not be applied automatically. "
-               "Run `hermes plugins update {name}` in a terminal to see why. ({detail})"),
+               "Run `hermes {profile}plugins update {name}` in a terminal to see why. ({detail})"),
 }
 
 
@@ -437,20 +441,23 @@ def _run_check_locked(
         log.debug("plugin-check receipt write failed", exc_info=True)
 
     # ONE actionable line (a log, not a system-prompt mutation — cache safe)
+    from hermes_constants import profile_cli_selector
+
+    profile = profile_cli_selector()  # a bare `hermes` follows the sticky profile, not this one
     updates = [r for r in results if getattr(r, "update_available", None) is True]
     needs_fixing = [r for r in results if getattr(r, "needs_fixing", None)]
     if updates:
         names = ", ".join(r.name for r in updates)
         log.info(
-            "plugin updates available: %s — run `hermes plugins check-updates` "
-            "and `hermes plugins update <name>`",
+            f"plugin updates available: %s — run `hermes {profile}plugins check-updates` "
+            f"and `hermes {profile}plugins update <name>`",
             names,
         )
     if needs_fixing:
         names = ", ".join(r.name for r in needs_fixing)
         log.warning(
-            "plugin update_url mismatches need attention: %s — run "
-            "`hermes plugins trust-update-url <name>` after review",
+            f"plugin update_url mismatches need attention: %s — run "
+            f"`hermes {profile}plugins trust-update-url <name>` after review",
             names,
         )
 

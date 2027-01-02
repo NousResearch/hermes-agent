@@ -47,6 +47,20 @@ test('a pending plugin update keeps the reason and command behind Details, witho
   )
 })
 
+test('a profile-pinned plugin warning keeps the profile and still gets Details', () => {
+  const text =
+    'Plugin update for notes needs your review; nothing was changed. ' +
+    'Run `hermes -p writer plugins update notes` in a terminal. ' +
+    "(Updating 'notes' to 104633df adds hooks: on_tool_start. Confirm to continue.)"
+  const notice = { key: 'startup-warning.12345679', level: 'warn', text }
+  const toast = noticeToToast(notice, { connectionId: 'remote', profile: 'writer' })
+
+  expect(toast?.message).toBe('Plugin update for notes needs your review; nothing was changed.')
+  expect(toast?.detail).toContain('hermes -p writer plugins update notes')
+  expect(toast?.detail).toContain('104633df adds hooks: on_tool_start')
+  expect(toast?.action).toBeDefined()
+})
+
 test('identical plugin warnings keep one navigation action per backend until cleared', () => {
   const notice = {
     key: 'startup-warning.01234567',

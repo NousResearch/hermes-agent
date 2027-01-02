@@ -1,0 +1,33 @@
+name: webex-suite
+title: Webex Suite
+repo: https://github.com/prajithnr/hermes-webex-suite
+sha: e9f051d5bb3165dcc8e9e11e7c40ab3237a97ed5
+version: "0.1.0"
+description: >-
+  Connect Hermes to the hosted Webex Suite MCP server for meetings, messaging,
+  and Vidcast over Streamable HTTP. Agent Plugins v1 package (plugin.json and
+  mcp.json), configuration only. The hosted server supplies its tool list at
+  runtime, independently of this pinned package. Disclosure: tool calls send
+  arguments to mcp.webexapis.com and may return private meeting, message, and
+  Vidcast content; some tools can create, change, or delete account data. The
+  package declares the server untrusted so Hermes asks before write-capable
+  calls. Webex OAuth works with a pre-registered client ID and secret in a
+  separately configured local Hermes connection, but public onboarding with
+  one publisher-held client secret is still unresolved. This package contains
+  no credentials, executable code, dependencies, self-updater, or telemetry.
+maintainer: prajithnr
+tier: community
+category: tools
+docs_url: https://developer.webex.com/mcp/docs/webex-agentic-mcp-servers
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+known_issues:
+  - "Portable hermes mcp login cannot start OAuth for this package (https://github.com/NousResearch/hermes-agent/issues/87253)."
+  - "Webex Suite advertises neither DCR nor CIMD; a publisher-held shared OAuth client secret cannot currently be provisioned through the public Plugin Catalog."
+  - "A same-name native MCP entry for manual OAuth overrides the package trust setting; set trust: untrusted on that entry."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

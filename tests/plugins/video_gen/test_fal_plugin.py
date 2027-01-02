@@ -344,6 +344,38 @@ class TestFamilyRouting:
             assert result["model"] == expected
             assert with_fake_fal["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]
 
+    @pytest.mark.parametrize("today, runs", [("2027-01-04T07:59:59", True), ("2027-01-04T08:00:00", False)])
+    def test_retired_family_is_refused_by_name_from_its_date(self, with_fake_fal, monkeypatch, today, runs):
+        """fal answers some retired ids with the replacement's clip, so from the retirement day the pick is refused and unlisted."""
+        from datetime import datetime
+
+        from plugins.video_gen import fal
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromisoformat(today).replace(tzinfo=tz)
+
+        monkeypatch.setattr(fal, "datetime", _Clock)
+        provider = fal.FALVideoGenProvider()
+        listed = {row["id"] for row in provider.list_models()}
+        for pick in ("wan-2.2-turbo", "fal-ai/wan/v2.2-a14b/text-to-video/turbo"):
+            result = provider.generate("a paper boat", model=pick)
+            assert result["success"] is runs, result
+            assert ("wan-2.2-turbo" in listed) is runs
+            if not runs:
+                assert with_fake_fal["endpoint"] is None  # refused before any job is submitted
+                assert "2027-01-04" in result["error"] and "minimax-h3-max-turbo" in result["error"]
+        for pick in ("luma-ray-3.2", "fal-ai/bytedance/seedance/v1.5/pro/image-to-video"):
+            result = provider.generate("a paper boat", model=pick)
+            assert result["success"] is False and "was retired" in result["error"]
+        for _stem, _gone, replacement in fal._RETIRED_FAMILIES.values():
+            assert replacement is None or replacement in listed
+        monkeypatch.setenv("FAL_VIDEO_MODEL", "wan-2.2-turbo")  # a saved pick stays listed, so Esc in a picker keeps it
+        saved = next(row for row in provider.list_models() if row["id"] == "wan-2.2-turbo")
+        assert ("wan-2.2-turbo" in provider.generate("a boat", model="nope")["error"]) is runs  # never suggested once retired
+        assert ("Retired by fal" in saved["strengths"]) is not runs
+
 
 class TestFamilyKeyNormalization:
     def test_every_accepted_form_resolves_to_its_own_family(self):
@@ -516,7 +548,6 @@ class TestPayloadBuilder:
                                   resolution=resolution, negative_prompt="blurry", audio=True, seed=3)
 
         img = "https://i.png"
-        assert build("luma-ray-3.2") == {"prompt": "x", "aspect_ratio": "16:9", "resolution": "720p", "duration": "5s"}
         assert build("wan-2.6", img) == {
             "prompt": "x", "image_url": img, "seed": 3, "resolution": "720p", "duration": "5", "negative_prompt": "blurry"}
         assert build("kling-v2.6-pro", img) == {

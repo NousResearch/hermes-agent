@@ -59,17 +59,16 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
     "fal-ai/flux-2-pro": _model(
         "FLUX 2 Pro", "~6s", "Studio photorealism", "$0.03/MP",
         defaults={
-            "num_inference_steps": 50, "guidance_scale": 4.5, "num_images": 1,
             "output_format": "png", "enable_safety_checker": False, "safety_tolerance": "5",
             "sync_mode": True,
         },
         supports={
-            "prompt", "image_size", "num_inference_steps", "guidance_scale", "num_images", "output_format",
+            "prompt", "image_size", "output_format",
             "enable_safety_checker", "safety_tolerance", "sync_mode", "seed",
         },
         edit_endpoint="fal-ai/flux-2-pro/edit",
         edit_supports={
-            "prompt", "image_urls", "num_inference_steps", "guidance_scale", "num_images", "output_format",
+            "prompt", "image_urls", "output_format",
             "enable_safety_checker", "safety_tolerance", "sync_mode", "seed",
         },
         max_reference_images=9,
@@ -137,7 +136,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         edit_endpoint="openai/gpt-image-2/edit",
         edit_supports={
-            "prompt", "image_urls", "quality", "num_images", "output_format", "sync_mode", "mask_image_url",
+            "prompt", "image_urls", "quality", "num_images", "output_format", "sync_mode", "mask_url",
         },
         max_reference_images=16,
     ),
@@ -157,7 +156,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
             edit_endpoint=f"openai/gpt-image-2.5/{variant}/edit",
             edit_supports={
                 "prompt", "image_urls", "image_size", "quality", "num_images", "output_format",
-                "background", "output_compression", "sync_mode", "mask_url", "input_fidelity",
+                "background", "output_compression", "sync_mode", "mask_url",
             },
             max_reference_images=16,
         )
@@ -191,17 +190,13 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
             ("sunburst", "Slower", "Latest OpenAI image model, precision editing and consistency"),
         )
     },
+    # Text-to-image only: V3's `/edit` needs a mask, which image_generate has no input for, and `/remix` repaints the whole picture.
     "fal-ai/ideogram/v3": _model(
         "Ideogram V3", "~5s", "Best typography", "$0.03-0.09/image",
-        defaults={"rendering_speed": "BALANCED", "expand_prompt": True, "style": "AUTO"},
+        defaults={"rendering_speed": "BALANCED", "enable_prompt_expansion": True, "style": "AUTO"},
         supports={
-            "prompt", "image_size", "rendering_speed", "expand_prompt", "style", "seed",
+            "prompt", "image_size", "rendering_speed", "enable_prompt_expansion", "style", "seed",
         },
-        edit_endpoint="fal-ai/ideogram/v3/edit",
-        edit_supports={
-            "prompt", "image_urls", "rendering_speed", "expand_prompt", "style", "seed",
-        },
-        max_reference_images=1,
     ),
     "fal-ai/recraft/v4/pro/text-to-image": _model(
         "Recraft V4 Pro", "~8s", "Design, brand systems, production-ready", "$0.25/image",
@@ -222,8 +217,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         edit_endpoint="fal-ai/qwen-image-2/pro/edit",
         edit_supports={
-            "prompt", "image_urls", "num_inference_steps", "guidance_scale", "num_images", "output_format",
-            "acceleration", "seed", "sync_mode",
+            "prompt", "image_urls", "num_images", "output_format", "seed", "sync_mode",
         },
         max_reference_images=3,
     ),

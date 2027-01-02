@@ -6,10 +6,9 @@ from plugins.video_gen.fal import FAL_FAMILIES, controls, creative, kling
 
 
 def test_requested_controls_pass_through_natively():
-    assert creative.validate("seedance-1.5-pro", {"camera_fixed": True}, "image") == {"camera_fixed": True}
+    assert creative.validate("seedance-1.0-pro", {"camera_fixed": True}, "image") == {"camera_fixed": True}
     assert creative.validate("pixverse-v6", {"style": "clay", "generate_multi_clip_switch": True}, "text") == {
         "style": "clay", "generate_multi_clip_switch": True}
-    assert creative.validate("luma-ray-3.2", {"loop": True}, "text") == {"loop": True}
     assert creative.validate("wan-2.6", {"multi_shots": True, "enable_prompt_expansion": False}, "reference") == {
         "multi_shots": True, "enable_prompt_expansion": False}
     assert creative.validate("kling-v3", {"cfg_scale": 0.7}, "image") == {"cfg_scale": 0.7}
@@ -22,8 +21,8 @@ def test_requested_controls_pass_through_natively():
 
 @pytest.mark.parametrize("family, options, modality", [
     ("ltx-2.3", {"image_strength": 0.5}, "text"),          # image-only field on text
-    ("seedance-1.5-pro", {"camera_fixed": "yes"}, "text"),  # type
-    ("seedance-1.5-pro", {"camera_fixed": 1}, "text"),
+    ("seedance-1.0-pro", {"camera_fixed": "yes"}, "text"),  # type
+    ("seedance-1.0-pro", {"camera_fixed": 1}, "text"),
     ("kling-v3", {"cfg_scale": 1.5}, "text"),              # range 0-1
     ("kling-v3", {"cfg_scale": True}, "text"),
     ("wan-2.2", {"num_interpolated_frames": 2.5}, "text"),
@@ -56,11 +55,6 @@ def test_schema_is_scalar_bounded_disjoint_and_on_real_families():
 
 
 @pytest.mark.parametrize("family, options, mode, seconds, resolution, end_frame, valid", [
-    ("luma-ray-3.2", {"loop": True}, "text", 5, "720p", None, True),
-    ("luma-ray-3.2", {"loop": True}, "image", 5, "720p", "end.png", False),
-    ("luma-ray-3.2", {"loop": True, "hdr": True}, "text", 5, "720p", None, False),
-    ("luma-ray-3.2", {"hdr": True}, "text", 10, "1080p", None, False),
-    ("luma-ray-3.2", {"hdr": True}, "image", 10, "1080p", None, True),
     ("happy-wan-prime", {"hdr": True}, "text", 5, "1080p", None, False),
     ("happy-wan-prime", {"hdr": True}, "text", 5, "4k", None, True),
     ("happy-wan-prime", {"hdr": True}, "text", 5, "2160p", None, True),

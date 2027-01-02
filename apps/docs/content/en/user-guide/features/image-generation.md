@@ -325,9 +325,8 @@ Two inputs drive the edit:
 | **OpenRouter** (Image API models) | ✓ | up to 14–16 (per model) | `input_references` on `POST /images/generations`; chat-served models use `image_url` content parts (up to 3) |
 
 FAL models with an editing endpoint: `flux-2/klein/9b`, `flux-2-pro`,
-`nano-banana-pro`, `gpt-image-2`, `ideogram/v3`, and
-`qwen-image`, plus GPT Image 2.5 Flare and Sunburst above. Pure text-to-image FAL models (`z-image/turbo`, `recraft`,
-`krea/*`) reject image inputs with a clear error pointing you at an
+`nano-banana-pro`, `gpt-image-2`, and `qwen-image`, plus GPT Image 2.5 Flare and Sunburst above. Pure text-to-image FAL models (`z-image/turbo`, `recraft`,
+`krea/*`, `ideogram/v3`) reject image inputs with a clear error pointing you at an
 edit-capable model.
 
 :::note[FAL on the Nous Tool Gateway: uploaded files are public by link for 24 hours]

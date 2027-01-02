@@ -55,15 +55,12 @@ for _family, _modes, _key, _spec in (
     ('ltx-2.3-fast', 'image text', 'fps', {'enum': [24, 25, 48, 50], 'type': 'integer'}),
     ('ltx-2.5', 'image text', 'fps', {'enum': [24, 25, 48, 50], 'type': 'integer'}),
     ('ltx-2.5-pro', 'image text', 'fps', {'enum': [24, 25, 50], 'type': 'integer'}),
-    ('luma-ray-3.2', 'image text', 'hdr', {'type': 'boolean'}),
-    ('luma-ray-3.2', 'image text', 'loop', {'type': 'boolean'}),
     ('minimax-h3', 'image reference text', 'prompt_expansion_mode', {'enum': ['disabled', 'fast', 'balanced', 'quality'], 'type': 'string'}),
     ('pixverse-v6', 'image text', 'generate_multi_clip_switch', {'type': 'boolean'}),
     ('pixverse-v6', 'image text', 'style', {'enum': ['anime', '3d_animation', 'clay', 'comic', 'cyberpunk'], 'type': 'string'}),
     ('pixverse-v6', 'image text', 'thinking_type', {'enum': ['enabled', 'disabled', 'auto'], 'type': 'string'}),
     ('seedance-1.0-pro', 'image text', 'camera_fixed', {'type': 'boolean'}),
     ('seedance-1.0-pro-fast', 'image text', 'camera_fixed', {'type': 'boolean'}),
-    ('seedance-1.5-pro', 'image text', 'camera_fixed', {'type': 'boolean'}),
     ('veo3.1', 'image text', 'auto_fix', {'type': 'boolean'}),
     ('wan-2.2', 'image text', 'acceleration', {'enum': ['none', 'regular'], 'type': 'string'}),
     ('wan-2.2', 'image text', 'adjust_fps_for_interpolation', {'type': 'boolean'}),
@@ -106,11 +103,6 @@ for _family, _modes, _key, _spec in (
 
 def visual_options(family_id, supplied, modality, duration, resolution, end_image):
     fields = validate(family_id, supplied, modality)
-    if family_id == "luma-ray-3.2":
-        if fields.get("loop") and (fields.get("hdr") or end_image or (modality == "text" and duration not in (None, 5))):
-            raise ValueError("Luma loop needs standard dynamic range, no end frame and 5 seconds for text generation.")
-        if fields.get("hdr") and (resolution not in ("720p", "1080p") or (modality == "text" and duration == 10)):
-            raise ValueError("Luma HDR needs 720p or 1080p and does not support 10-second text generation.")
     if family_id == "happy-wan-prime" and fields.get("hdr") and resolution not in ("4k", "2160p"):
         raise ValueError("Happy Wan Prime HDR requires 4k resolution.")
     if "end_image_strength" in fields and not end_image:

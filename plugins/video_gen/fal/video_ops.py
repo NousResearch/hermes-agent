@@ -56,8 +56,7 @@ _BOOL = {"type": "boolean"}
 
 @dataclass(frozen=True)
 class VideoOp:
-    """One clip operation. ``durations`` is the inclusive whole-second range the tool's ``duration`` may take
-    (``duration_enum`` narrows it to discrete values); ``duration_form`` is how fal types it (``int`` / ``suffix`` "5s").
+    """One clip operation. ``durations`` is the inclusive whole-second range the tool's ``duration`` may take.
     ``references`` maps a kind to ``(fal key, max items)``; a fal key without a trailing ``s`` takes one string."""
 
     operation: str
@@ -67,15 +66,12 @@ class VideoOp:
     default_resolution: Optional[str] = None
     aspect_ratios: tuple[str, ...] = ()
     durations: Optional[tuple[int, int]] = None
-    duration_enum: tuple[int, ...] = ()
-    duration_form: str = "int"
     seed: bool = False
     negative: bool = False
     audio_key: Optional[str] = None  # fal's audio toggle on this endpoint
     references: dict[str, tuple[str, int]] = field(default_factory=dict)
     max_total_references: Optional[int] = None
     options: dict[str, dict[str, Any]] = field(default_factory=dict)  # fal-native extras, JSON-schema subset
-    excludes: tuple[tuple[str, str], ...] = ()  # option pairs fal refuses together
     requires: tuple[tuple[str, str, Any], ...] = ()  # (option, other field, value) — option true needs field == value
 
     @property
@@ -131,15 +127,6 @@ _LTX_22B_COMMON: dict[str, dict[str, Any]] = {
                              {"type": "object", "properties": {"width": _int(1, 14142), "height": _int(1, 14142)}}]},
     "video_strength": _num(0, 1),
 }
-
-def _signal(**params):
-    return {"type": "object", "additionalProperties": False, "properties": {"enabled": _BOOL, **params}}
-
-
-_RAY_CONTROLS = {"type": "object", "additionalProperties": False, "properties": {
-    "trajectory": _signal(sparsity=_num(0, 1)), "depth": _signal(blur=_num(0, 1)), "face": _signal(),
-    "pose": _signal(strength=_enum("precise", "coarse")), "normals": _signal(augmentation=_num(0, 1))}}
-
 
 def _motion(tier: str) -> dict[str, VideoOp]:
     return {"motion": VideoOp("motion", f"fal-ai/kling-video/{tier}/motion-control", (
@@ -202,14 +189,6 @@ VIDEO_OPS: dict[str, dict[str, VideoOp]] = {
         "extend a Veo-created clip (720p/1080p, 16:9 or 9:16, <= 8 s) by a fixed 7 s"), resolutions=("720p", "1080p"),
         default_resolution="720p", aspect_ratios=("auto", "16:9", "9:16"), seed=True, negative=True, audio_key="generate_audio",
         options={"auto_fix": _BOOL})},
-    "luma-ray-3.2": {"edit": VideoOp("edit", "luma/agent/ray/v3.2/video-to-video", (
-        "edit a clip: `duration` 5 or 10 s; edit_strength adhere_*/flex_*/reimagine_* sets how far it departs (or "
-        "auto_controls / controls for per-signal conditioning); hdr needs HDR access"),
-        resolutions=("540p", "720p", "1080p"), default_resolution="540p", durations=(5, 10), duration_enum=(5, 10),
-        duration_form="suffix",
-        options={"edit_strength": _enum(*(f"{k}_{n}" for k in ("adhere", "flex", "reimagine") for n in (1, 2, 3))),
-                 "auto_controls": _BOOL, "controls": _RAY_CONTROLS, "hdr": _BOOL, "exr_export": _BOOL},
-        excludes=(("auto_controls", "edit_strength"), ("auto_controls", "controls")), requires=(("exr_export", "hdr", True),))},
 }
 
 
@@ -346,9 +325,6 @@ def check_options(op: VideoOp, model_options: Optional[dict[str, Any]]) -> dict[
         out[key] = value
     if op.operation == "motion" and "character_orientation" not in out:
         raise VideoOpError("Motion transfer needs model_options.character_orientation: image or video.")
-    for a, b in op.excludes:
-        if out.get(a) and out.get(b) is not None:
-            raise VideoOpError(f"model_options.{a} cannot be combined with {b} on {op.endpoint}.", "invalid_model_options")
     return out
 
 
@@ -391,8 +367,6 @@ def check_request(op: VideoOp, raw: dict[str, Any]) -> dict[str, Any]:
             out[name] = value.strip()
     if raw.get("duration") is not None and op.durations:
         out["duration"] = _bounded_int("duration", raw["duration"], *op.durations)
-        if op.duration_enum and out["duration"] not in op.duration_enum:
-            raise VideoOpError(f"duration must be one of {', '.join(map(str, op.duration_enum))} s for {op.operation}.")
     if raw.get("seed") is not None and op.seed:
         out["seed"] = _bounded_int("seed", raw["seed"], *SEED_RANGE)
     if isinstance(raw.get("negative_prompt"), str) and raw["negative_prompt"].strip() and op.negative:
@@ -464,7 +438,7 @@ def build_payload(op: VideoOp, checked: dict[str, Any], *, prompt: str, model_op
         if key in checked:
             payload[key] = checked[key]
     if "duration" in checked:
-        payload["duration"] = f"{checked['duration']}s" if op.duration_form == "suffix" else checked["duration"]
+        payload["duration"] = checked["duration"]
     if "audio" in checked and op.audio_key:
         payload[op.audio_key] = checked["audio"]
     for kind, values in refs.items():

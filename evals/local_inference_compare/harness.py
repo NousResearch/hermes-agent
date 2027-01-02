@@ -483,6 +483,36 @@ def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
 
 
+def _probe_connection(host: str, port: int, deadline: float) -> socket.socket:
+    """Connect to ``host``:``port`` trying every resolved address inside ``deadline``.
+
+    ``socket.create_connection`` gives the first address the whole timeout, so a
+    ``localhost`` that resolves to ``::1`` first can spend the entire budget on an
+    IPv6 attempt against an IPv4-only listener and never reach ``127.0.0.1``.
+    Splitting the remaining budget across the addresses still to try keeps a
+    bounded fallback for both families; the last error is raised when none connect.
+    """
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses: list[tuple] = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        if sockaddr not in addresses:
+            addresses.append(sockaddr)
+    if not addresses:
+        raise OSError(f"no addresses resolved for {host!r}")
+    last_error: OSError | None = None
+    for index, sockaddr in enumerate(addresses):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        # Reserve an equal share for each address not yet tried.
+        timeout = min(2.0, left / (len(addresses) - index))
+        try:
+            return socket.create_connection(sockaddr[:2], timeout=timeout)
+        except OSError as error:
+            last_error = error
+    raise last_error or TimeoutError("probe deadline expired before connecting")
+
+
 def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) -> bool:
     """Whether ``pid`` itself owns the loopback listener behind ``base_url``; False when not provable.
 
@@ -504,7 +534,7 @@ def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) ->
         left = deadline - time.monotonic()
         if left <= 0:
             return False
-        with socket.create_connection((host, port), timeout=min(2.0, left)) as probe:
+        with _probe_connection(host, port, deadline) as probe:
             ours = (_ip(probe.getsockname()[0]), probe.getsockname()[1])
             for _ in range(50):  # the server accepts the probe asynchronously
                 if time.monotonic() >= deadline:

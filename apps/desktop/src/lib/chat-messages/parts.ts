@@ -541,7 +541,11 @@ export function collectUnspokenTurnSpeech(
   let speech = emptySpeech()
   let superseded: null | ReturnType<typeof emptySpeech> = null
 
-  for (const message of messages.slice(spokenIndex + 1)) {
+  const unspoken = messages.slice(spokenIndex + 1)
+  // A live voice reads only the text after the last tool call, so there the re-send is the answer.
+  const restated = answerOnly ? [] : restatedTailParts(unspoken)
+
+  for (const message of unspoken) {
     if (message.role === 'user' && continuesTurn(message)) {
       corrections += 1
       superseded = speech.bubbles.length ? speech : superseded
@@ -554,7 +558,8 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    addSpokenBubble(speech, message, corrections, answerOnly)
+    const parts = message.parts.filter(part => !restated.includes(part))
+    addSpokenBubble(speech, { ...message, parts }, corrections, answerOnly)
   }
 
   const heard = !speech.bubbles.length && superseded && !turnRunning ? superseded : speech
@@ -574,6 +579,47 @@ export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()
 
 type TextPart = Extract<ChatMessagePart, { type: 'text' }>
 const isTextPart = (part: ChatMessagePart): part is TextPart => part.type === 'text'
+
+/**
+ * Each round's trailing text part (a round ends at a user row) when it re-sends
+ * the text right before it across a tool call: the stop-row shape
+ * `dedupeRepeatedTextInParts` folds on hydration. Chained Voice Chat reads the
+ * live turn before any hydration and appends every growth of its text, so
+ * without this the re-send is read aloud a second time. A prefix of the earlier
+ * text matches too, which covers the re-send while it streams: those words are
+ * already spoken. A tail that goes on to say something new stops matching and is
+ * spoken from its start, since the text without it is a prefix of the text with it.
+ */
+function restatedTailParts(messages: ChatMessage[]): ChatMessagePart[] {
+  const rounds: ChatMessagePart[][] = [[]]
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      rounds.push([])
+    } else if (message.role === 'assistant' && !message.hidden) {
+      rounds.at(-1)?.push(...message.parts)
+    }
+  }
+
+  return rounds.flatMap(parts => restatedTailPart(parts) ?? [])
+}
+
+function restatedTailPart(parts: ChatMessagePart[]): TextPart | undefined {
+  const spoken = (part: TextPart) => normalizeWs(textFromUnknown(part.text))
+  const texts = parts.flatMap((part, index) => (isTextPart(part) && spoken(part) ? [{ index, part }] : []))
+  const [previous, last] = texts.slice(-2)
+
+  if (
+    !previous ||
+    !last ||
+    parts.slice(last.index + 1).some(part => part.type === 'tool-call') ||
+    !parts.slice(previous.index + 1, last.index).some(part => part.type === 'tool-call')
+  ) {
+    return undefined
+  }
+
+  return spoken(previous.part).startsWith(spoken(last.part)) ? last.part : undefined
+}
 
 /** The same physical row delivered twice is one occurrence; keep its last copy. */
 function dedupeRepeatedRowText(parts: ChatMessagePart[]): ChatMessagePart[] {

@@ -110,7 +110,8 @@ def _login_changed(conn: sqlite3.Connection, name: str, run: sqlite3.Row) -> boo
     if provider is None or _holds_login(root / "auth.json", str(provider)):
         files.append(root / "auth.json")
     # Whole-second stamps: the refused run's own last write may share its second.
-    return any(path.stat().st_mtime >= failed_at + 1 for path in files if path.is_file())
+    return any(path.is_file() and path.stat().st_mtime >= failed_at + 1  # config-reader: ok — save time only, no value
+               for path in files)
 
 
 def _holds_login(store: Path, provider: str) -> bool:

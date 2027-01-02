@@ -10,7 +10,9 @@ repeated sweeps, reads and writes do not reconcile again. Each profile's file is
 
 from __future__ import annotations
 
+import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -61,6 +63,17 @@ def _dispatch(delegation_id: str) -> None:
 def _sweep_once() -> None:
     ad.recover_abandoned_delegations()
     ad.sweep_orphaned_completions(None, now=time.time())
+
+
+@pytest.mark.parametrize("in_flight", [False, True], ids=["empty", "running"])
+def test_idle_orphan_sweep_does_not_require_the_profile_writer(held_store, in_flight):
+    if in_flight:
+        # A running delegation makes the ledger nonempty but has no completion to offer or drop.
+        _dispatch("d-1")
+    # A session in another process can be writing when the gateway sweeps this profile.
+    with closing(sqlite3.connect(_state_db())) as session:
+        session.execute("BEGIN IMMEDIATE")
+        assert ad.sweep_orphaned_completions(None) == 0
 
 
 def test_repeated_ledger_calls_reconcile_the_schema_once(held_store, reconciles):

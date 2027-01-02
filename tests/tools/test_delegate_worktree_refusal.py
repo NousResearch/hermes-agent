@@ -95,6 +95,18 @@ def test_a_worktree_git_cannot_make_stops_the_subagent(repo, monkeypatch):
     assert notice.count("Not started: delegation.worktree_isolation") == 2
 
 
+def test_a_checkout_whose_repository_was_moved_is_not_taken_for_a_plain_folder(repo, monkeypatch):
+    linked = repo.parent / "feature"
+    _git("worktree", "add", "-q", "-b", "feature", str(linked), cwd=repo)
+    repo.rename(repo.parent / "renamed")
+
+    results, notice, folders = _run_two(linked, monkeypatch)
+
+    assert folders == []
+    assert [r["status"] for r in results] == ["error", "error"]
+    assert "not a git repository" in notice
+
+
 @pytest.mark.parametrize("isolation", [True, False])
 def test_where_isolation_does_not_apply_the_result_says_the_folder_was_shared(tmp_path, monkeypatch, isolation):
     plain = tmp_path / "plain"

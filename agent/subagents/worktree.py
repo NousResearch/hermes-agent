@@ -93,7 +93,9 @@ def _repo_root(path: Optional[str]) -> Optional[str]:
         why = _git_error(result)
     except (OSError, subprocess.SubprocessError) as exc:
         why = str(exc)
-    if ("not a git repository" in why or "must be run in a work tree" in why
+    # "(or any of the parent directories)" is the plain "no repository". With a path instead, a linked checkout points
+    # to a repository that was moved or deleted: still the user's checkout.
+    if ("not a git repository (or any" in why or "must be run in a work tree" in why
             or not any((folder / ".git").exists() for folder in (Path(candidate), *Path(candidate).parents))):
         return None
     raise WorktreeUnavailable(why)

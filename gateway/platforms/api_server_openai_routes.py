@@ -19,7 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
-from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
+from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome, kept_answer_text
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
@@ -99,6 +99,13 @@ def _settled(record):
     """A stored idempotency record that carries its answer. A claim written without one (an
     older release recorded the claim before the run) has an unknown outcome and never replays."""
     return record is not None and record.get('response') is not None
+
+
+def _replay_http_response(replay):
+    """Replay a settled Idempotency-Key record, including a stored 502 error envelope."""
+    return web.json_response(
+        replay['response'], status=int(replay.get('status') or 200),
+        headers=replay.get('headers') or {})
 
 
 def _responses_fingerprint_keys(body):
@@ -1494,8 +1501,7 @@ class OpenAICompatRoutesMixin:
                 if stream:
                     return (durable_key, idempotency_scope, idempotency_key,
                             await self._replay_sse_responses(request, replay))
-                return durable_key, idempotency_scope, idempotency_key, web.json_response(
-                    replay['response'], headers=replay.get('headers') or {})
+                return durable_key, idempotency_scope, idempotency_key, _replay_http_response(replay)
         return durable_key, idempotency_scope, idempotency_key, None
 
     async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
@@ -1601,23 +1607,60 @@ class OpenAICompatRoutesMixin:
             response_store = self._current_response_store()
             replay = await response_store.off_loop(response_store.get, durable_key[0])
             if _settled(replay):
-                return web.json_response(replay['response'], headers=replay.get('headers') or {})
+                return _replay_http_response(replay)
         result, usage = outcome
+        from gateway.platforms.api_server import _openai_error
         if (not_found := self._requested_model_not_found(result, selection)) is not None:
             return web.json_response(not_found, status=404)
-        final_response = _resolve_media_to_data_urls(result.get("final_response", ""))
-        if not final_response:
+        final_response = _resolve_media_to_data_urls(result.get("final_response") or "")
+        outcome, is_partial, is_failed, err_msg = _result_flags(result)
+        if err_msg:
+            err_msg = _redact_api_error_text(err_msg)
+        presentation_muted = (
+            isinstance(result, dict) and result.get("_notification_presentation_suppressed") is True
+        )
+        # Output items = current turn only (AIAgent returns a full transcript; mocked paths
+        # only the current-turn suffix). Session id is resolved before the hard-fail return so
+        # the 502 carries the same X-Hermes-Session-Id as a stored response.
+        _result_sid = result.get("session_id") if isinstance(result, dict) else None
+        _effective_session_id = (
+            _result_sid if isinstance(_result_sid, str) and _result_sid else session_id)
+        response_headers = {"X-Hermes-Session-Id": _effective_session_id}
+        if gateway_session_key:
+            response_headers["X-Hermes-Session-Key"] = gateway_session_key
+        # Same hard-fail contract as /v1/chat/completions (#22496 / #102921): no usable answer
+        # AND failed/partial -> 502, never a 200 whose body looks like a finished turn.
+        # Interrupted-only turns stay on the status mapping below (cancelled), not this path.
+        # Nonempty final_response can still be Hermes diagnostic copy (turn_overflow stamps the
+        # same string on final_response and error); kept_answer_text distinguishes that from a
+        # retained partial answer.
+        if not kept_answer_text(result) and (is_failed or is_partial):
+            err_body = _openai_error(
+                "" if presentation_muted else (err_msg or "Agent run did not produce a response."),
+                err_type="server_error", code="agent_incomplete")
+            err_body["error"]["hermes"] = {
+                "completed": outcome == "complete", "partial": is_partial, "failed": is_failed}
+            response_headers["X-Hermes-Completed"] = "false"
+            response_headers["X-Hermes-Partial"] = "true" if is_partial else "false"
+            if durable_key is not None:
+                # Persist the 502 envelope so an identical Idempotency-Key retry replays
+                # this same error instead of 409 unknown_execution.
+                response_store = self._current_response_store()
+                await response_store.off_loop(
+                    _store_nonstream_response, response_store, None,
+                    (durable_key[0], {
+                        'fingerprint': durable_key[1], 'response': err_body,
+                        'headers': response_headers, 'status': 502,
+                    }),
+                    conversation, bool(context.get('terminal_replay')))
+            return web.json_response(err_body, status=502, headers=response_headers)
+        if not final_response and not presentation_muted:
             final_response = _redact_api_error_text(result.get("error", "(No response generated)"))
         full_history = self._build_response_conversation_history(
             conversation_history, user_message, result, final_response,
             tool_output_max_chars=self._history_tool_output_max_chars)
         # _run_agent's effective session id carries compression rotations; storing it keeps
         # previous_response_id chaining off the pre-rotation session (else compression re-fires).
-        _result_sid = result.get("session_id") if isinstance(result, dict) else None
-        _effective_session_id = (
-            _result_sid if isinstance(_result_sid, str) and _result_sid else session_id)
-        # Output items = current turn only (AIAgent returns a full transcript; mocked paths
-        # only the current-turn suffix).
         output_start_index = self._response_messages_turn_start_index(
             conversation_history, user_message, result)
         response_data = {
@@ -1632,12 +1675,18 @@ class OpenAICompatRoutesMixin:
                 response_store.order_output, durable_key[0], response_data['output'])
         if response_data['status'] == 'failed':
             response_data['error'] = {'code': 'agent_error', 'message': _redact_api_error_text(
-                result.get('error') or 'The admitted turn failed.')}
+                "" if presentation_muted else (result.get('error') or 'The admitted turn failed.'))}
+        if outcome != "complete":
+            finish_reason = _finish_reason(outcome, is_partial, err_msg)
+            response_data['hermes'] = _hermes_extras(
+                outcome, is_partial, is_failed,
+                "" if presentation_muted else err_msg, finish_reason)
+            response_headers["X-Hermes-Completed"] = "false"
+            response_headers["X-Hermes-Partial"] = "true" if is_partial else "false"
+            if err_msg and not presentation_muted:
+                response_headers["X-Hermes-Error"] = _redact_api_error_text(err_msg, limit=200)
         snapshot = (response_id, {"response": response_data, "conversation_history": full_history,
                     "instructions": instructions, "session_id": _effective_session_id}) if store else None
-        response_headers = {"X-Hermes-Session-Id": _effective_session_id}
-        if gateway_session_key:
-            response_headers["X-Hermes-Session-Key"] = gateway_session_key
         replay_record = (durable_key[0], {'fingerprint': durable_key[1], 'response': response_data,
                          'headers': response_headers}) if durable_key is not None else None
         if snapshot is not None or replay_record is not None:

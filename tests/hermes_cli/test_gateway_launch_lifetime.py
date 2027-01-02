@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from tests.hermes_cli.test_worktree import age_tree
+
 
 def _pending_turn(db_path, sid, status='queued'):
     """An accepted turn the gateway still owes this session: quitting the viewer keeps its tree (N8)."""
@@ -35,8 +37,6 @@ def test_retained_tui_worktree_survives_stale_prune_while_its_session_resumes(tm
     """The launch lock names the exiting launcher's pid; once it is gone a later launch's 24 h
     prune must still keep a clean retained tree whose session can be resumed (and only then)."""
     import json
-    import os
-    import time
 
     from hermes_cli import main_tui_launch, session_worktree
     from hermes_cli.worktree_ops import _prune_stale_worktrees, _setup_worktree
@@ -76,8 +76,7 @@ def test_retained_tui_worktree_survives_stale_prune_while_its_session_resumes(tm
         main_tui_launch._launch_tui(worktree=True)
     # The turn finished and the launcher is gone; the next launch runs its prune a day later.
     _finish_turns(get_hermes_home() / 'state.db')
-    old = time.time() - 25 * 3600
-    os.utime(ink.checkout, (old, old))
+    age_tree(ink.checkout, hours=25)
     _prune_stale_worktrees(str(repo))
     assert ink.checkout.is_dir() is resumable
 
@@ -89,9 +88,7 @@ def test_retained_tui_worktree_kept_while_any_session_in_it_resumes(tmp_path, mo
     session's history behind the named empty one, and a launcher killed with its terminal
     (SIGHUP skips the exit re-lock)."""
     import json
-    import os
     import re
-    import time
 
     from hermes_cli import main_tui_launch, worktree_ops
     from hermes_constants import get_hermes_home
@@ -137,7 +134,6 @@ def test_retained_tui_worktree_kept_while_any_session_in_it_resumes(tmp_path, mo
     subprocess.run(['git', '-C', str(repo), 'worktree', 'lock', '--reason',
                     re.sub(r'pid=\d+', 'pid=999999999', reason), str(ink.checkout)], check=True)
     _finish_turns(get_hermes_home() / 'state.db')
-    old = time.time() - 25 * 3600
-    os.utime(ink.checkout, (old, old))
+    age_tree(ink.checkout, hours=25)
     worktree_ops._prune_stale_worktrees(str(repo))
     assert ink.checkout.is_dir()

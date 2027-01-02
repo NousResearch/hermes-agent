@@ -18,12 +18,12 @@ the entire value of these tests is exercising actual git verdicts):
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
 
 from hermes_cli import worktree_gc
+from tests.hermes_cli.test_worktree import age_tree
 
 
 def _git(args, cwd, env=None):
@@ -346,12 +346,8 @@ class TestOlderThanGate:
         assert "older-than" in record.reason
 
     def test_aged_reapable_tree_still_reaps(self, repo):
-        import os as _os
-        import time as _time
-
         tree, _ = _add_worktree(repo, "hermes-old")
-        old = _time.time() - 10 * 86400
-        _os.utime(tree, (old, old))
+        age_tree(tree, hours=10 * 24)
         records = worktree_gc.audit_worktrees(
             str(repo), with_sizes=False, older_than_days=7,
         )
@@ -360,13 +356,9 @@ class TestOlderThanGate:
     def test_older_than_never_widens_eligibility(self, repo):
         """A tree with real work stays keep at ANY age — the age gate only
         restricts, it can never doom unmerged/dirty work."""
-        import os as _os
-        import time as _time
-
         tree, _ = _add_worktree(repo, "hermes-old-work")
         (tree / "README.md").write_text("edited\n")
-        old = _time.time() - 30 * 86400
-        _os.utime(tree, (old, old))
+        age_tree(tree, hours=30 * 24)
         records = worktree_gc.audit_worktrees(
             str(repo), with_sizes=False, older_than_days=7,
         )
@@ -497,9 +489,8 @@ class TestStartedInsideLinkedTree:
             "worktrees:\n  archive_dirty: false\n  max_total_gb: 0\n")
         here, _ = _add_worktree(repo, "hermes-here")
         sibling, _ = _add_worktree(repo, "hermes-sibling")
-        old = time.time() - 5 * 86400
         for tree in (here, sibling):
-            os.utime(tree, (old, old))
+            age_tree(tree, hours=5 * 24)
         monkeypatch.chdir(here)
         root = worktree_ops._git_repo_root()
         assert root

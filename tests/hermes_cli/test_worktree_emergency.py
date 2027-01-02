@@ -8,11 +8,11 @@ reinstallable (edits, untracked files, other ignored output) stays exactly where
 import argparse
 import os
 import subprocess
-import time
 
 import pytest
 
 from hermes_cli.subcommands.worktree import build_worktree_parser
+from tests.hermes_cli.test_worktree import age_tree
 
 _DEPS = ("node_modules/left-pad/index.js", ".venv/bin/python", "pkg/__pycache__/mod.pyc")
 
@@ -87,10 +87,9 @@ def test_a_dry_run_lists_what_it_would_delete_and_deletes_nothing(repo, capsys):
 
 
 def test_a_tree_old_enough_to_prune_is_still_old_once_its_dependencies_are_gone(repo):
-    """Deleting ``node_modules`` stamps the tree's directory, which is what the prune ages trees by."""
+    """Deleting ``node_modules`` stamps the tree's directory, which the prune ages trees by."""
     tree = _tree(repo, "hermes-old")
-    month_ago = time.time() - 30 * 86400
-    os.utime(tree, (month_ago, month_ago))
+    age_tree(tree, hours=30 * 24)
     assert _prune_emergency("--older-than", "7", "--repo", str(repo)) == 0
     assert not tree.exists()
 

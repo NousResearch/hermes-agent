@@ -309,7 +309,7 @@ def audit_worktrees(repo_root: str, *, with_sizes: bool = True,
         if not entry.is_dir():
             continue
         try:
-            age_days = (now - entry.stat().st_mtime) / 86400.0
+            age_days = (now - _ops.tree_last_used(entry)) / 86400.0
         except Exception:
             continue
         try:

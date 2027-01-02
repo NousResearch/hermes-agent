@@ -9,12 +9,13 @@ Uses a real local bare repo as `origin` so `git ls-remote`/push are genuine,
 no network and no mocks.
 """
 
-import os
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
+
+from tests.hermes_cli.test_worktree import age_tree, classic_pruner
 
 
 def _run(args, cwd):
@@ -57,11 +58,6 @@ def repo_with_bare_origin(tmp_path):
     return repo
 
 
-def _age(path, hours=100):
-    t = time.time() - hours * 3600
-    os.utime(path, (t, t))
-
-
 def _mk_worktree(repo, name, branch, commit=True, push=False, extra_commit_after_push=False):
     """Create .worktrees/<name> on <branch> with an optional pushed commit."""
     (repo / ".worktrees").mkdir(exist_ok=True)
@@ -80,7 +76,7 @@ def _mk_worktree(repo, name, branch, commit=True, push=False, extra_commit_after
         (p / "later.txt").write_text("post-push work\n")
         _run(["git", "add", "later.txt"], p)
         _run(["git", "commit", "-m", "post-push commit"], p)
-    _age(p)
+    age_tree(p)
     return p
 
 
@@ -90,6 +86,7 @@ def _branch_exists(repo, branch):
     ).returncode == 0
 
 
+@pytest.mark.usefixtures("classic_pruner")
 class TestStartupPrunerPushedTier:
     """cli._prune_stale_worktrees against the real repo fixture."""
 
@@ -135,7 +132,7 @@ class TestStartupPrunerPushedTier:
         repo = repo_with_bare_origin
         wt = _mk_worktree(repo, "hermes-pdirty", "hermes/hermes-pdirty", push=True)
         (wt / "uncommitted.txt").write_text("in-flight\n")
-        _age(wt)
+        age_tree(wt)
 
         cli._prune_stale_worktrees(str(repo))
 

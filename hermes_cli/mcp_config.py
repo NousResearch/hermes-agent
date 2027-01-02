@@ -138,7 +138,7 @@ def redact_mcp_probe_text(text: object) -> str:
     redacted = bare_scheme.sub(_sub_bare_scheme, redacted)
     from agent.redact import redact_sensitive_text
 
-    return redact_sensitive_text(redacted, force=True)
+    return redact_sensitive_text(redacted, force=True, redact_url_credentials=True)
 
 
 def _header_value_is_only_env_refs(value: str) -> bool:
@@ -966,7 +966,7 @@ def _configure_http_auth(
             else:
                 _warning("OAuth setup failed — MCP SDK auth module not available")
         except Exception as exc:
-            _warning(f"OAuth error: {exc}")
+            _warning(f"OAuth error: {redact_mcp_probe_text(exc)}")
         if not oauth_ok:
             _info("This server may not support OAuth.")
             if not _confirm("Continue without authentication?", default=True):
@@ -974,7 +974,7 @@ def _configure_http_auth(
                 return False
         return True
 
-    _info(f"Connecting to {url}")
+    _info(f"Connecting to {redact_mcp_probe_text(url)}")
     needs_auth = _confirm("Does this server require authentication?", default=True)
     if needs_auth and (auth_type == "header" or not auth_type):
         env_key = _env_key_for_server(name)

@@ -244,9 +244,13 @@ def _env_ref_name(ref: str) -> str:
 
 
 def _sanitize_error(text: str) -> str:
+    """Mask credentials in server text bound for the model: the patterns above whatever the settings, then every
+    key shape ``agent.redact`` knows."""
+    from tools.mcp.error_text import redact_error_text  # health: allow PLC0415 -- lazy redactor on error path
     from utils.text import strip_unicode_tags
 
-    return strip_unicode_tags(_CREDENTIAL_PATTERN.sub("[REDACTED]", text))
+    text = _CREDENTIAL_PATTERN.sub("[REDACTED]", text)
+    return strip_unicode_tags(redact_error_text(text))
 
 
 def exact_mcp_identifier(value, what: str):

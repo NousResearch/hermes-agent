@@ -1120,6 +1120,8 @@ Error messages from MCP tools are sanitized before being returned to the LLM. Th
 - Bearer tokens
 - `token=`, `key=`, `API_KEY=`, `password=`, `secret=` parameters
 
+Unless `security.redact_secrets` is `false`, the other key formats Hermes recognizes in tool output (AWS, Google, Slack, Zhipu and more) are masked too, and connection errors also hide credentials in the server's URL, such as `?signature=` values.
+
 ### Website Access Policy
 
 You can restrict which websites the agent can access through its web and browser tools. This is useful for preventing the agent from accessing internal services, admin panels, or other sensitive URLs.

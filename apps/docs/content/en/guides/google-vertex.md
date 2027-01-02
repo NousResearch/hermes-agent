@@ -79,7 +79,9 @@ vertex:
    ```text
    https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/endpoints/openapi
    ```
-   Regional locations use a `{region}-aiplatform.googleapis.com` host instead.
+   This host is for `global`. The [multi-region endpoints](https://docs.cloud.google.com/gemini/platform/resources/locations#multi-region-endpoints)
+   use `aiplatform.us.rep.googleapis.com` for `us` and `aiplatform.eu.rep.googleapis.com` for `eu`.
+   Single regions use `{region}-aiplatform.googleapis.com` (for example, `us-central1-aiplatform.googleapis.com`).
 4. If a session runs longer than the token lifetime and a request returns `401`, Hermes re-mints the token and retries automatically. On a long-running gateway, if ADC's refresh token has itself expired, Hermes falls back to the service-account JSON when one is configured.
 
 ## Available Models

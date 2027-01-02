@@ -581,6 +581,7 @@ def _model_flow_vertex(config, current_model=""):
     """Google Vertex AI (Gemini via the OpenAI-compatible endpoint). Auth is OAuth2 (service-account
     JSON or ADC): the credential *path* lives in .env (VERTEX_CREDENTIALS_PATH /
     GOOGLE_APPLICATION_CREDENTIALS); project ID and region are non-secret, saved under ``vertex:``."""
+    from agent.vertex_adapter import build_vertex_base_url
     from hermes_cli.auth import _prompt_model_selection
     from hermes_cli.config import load_config, get_env_value
     from hermes_cli.models import _PROVIDER_MODELS
@@ -616,8 +617,7 @@ def _model_flow_vertex(config, current_model=""):
 
     # 4. Model selection (curated list — Vertex has no /models listing route).
     model_list = _PROVIDER_MODELS.get("vertex", []) or ["google/gemini-3-pro-preview", "google/gemini-3-flash-preview"]
-    host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
-    base_url_preview = f"https://{host}/v1beta1/projects/<project>/locations/{region}/endpoints/openapi"
+    base_url_preview = build_vertex_base_url("<project>", region)
     selected = _prompt_model_selection(model_list, current_model=current_model, confirm_provider="vertex", confirm_base_url=base_url_preview)
 
     def _finish(cfg, _model):

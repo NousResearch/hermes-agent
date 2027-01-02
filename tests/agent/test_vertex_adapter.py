@@ -95,14 +95,16 @@ def vertex_adapter(monkeypatch):
     return va
 
 
-
-
-
-
-
-
-
-
+@pytest.mark.parametrize(("region", "host"), [
+    ("us", "aiplatform.us.rep.googleapis.com"),
+    ("eu", "aiplatform.eu.rep.googleapis.com"),
+    ("global", "aiplatform.googleapis.com"),
+    ("us-central1", "us-central1-aiplatform.googleapis.com"),
+])
+def test_vertex_endpoint_by_location(vertex_adapter, region, host):
+    assert vertex_adapter.build_vertex_base_url("proj", region) == (
+        f"https://{host}/v1beta1/projects/proj/locations/{region}/endpoints/openapi"
+    )
 
 
 def test_has_vertex_credentials_via_config_project(vertex_adapter, monkeypatch):

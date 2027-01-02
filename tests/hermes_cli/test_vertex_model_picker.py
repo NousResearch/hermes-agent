@@ -59,3 +59,18 @@ def test_vertex_hidden_without_credentials():
 
     vertex = next((p for p in providers if p["slug"] == "vertex"), None)
     assert vertex is None, "vertex should not appear without credentials"
+
+
+def test_vertex_setup_previews_the_multi_region_endpoint():
+    from hermes_cli.model_setup_flows import _model_flow_vertex
+
+    with (
+        patch("hermes_cli.config.load_config", return_value={}),
+        patch("hermes_cli.model_setup_flows._ask", side_effect=["proj", "eu"]),
+        patch("hermes_cli.auth._prompt_model_selection", return_value=None) as picker,
+    ):
+        _model_flow_vertex({})
+
+    assert picker.call_args.kwargs["confirm_base_url"] == (
+        "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/<project>/locations/eu/endpoints/openapi"
+    )

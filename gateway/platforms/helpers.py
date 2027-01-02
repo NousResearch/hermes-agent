@@ -934,6 +934,18 @@ def fence_opener_after(text: str, opener: Optional[str] = None) -> Optional[str]
     return opener
 
 
+def fenced_code_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each block, from a ``` anywhere on a line through the first ``` on a later line.
+    The reply extractors' looser rule, not :func:`fence_step`'s; an unclosed block has no span."""
+    # str.find, not a regex: if one ``` has no newline or closer after it, no later one has either, so
+    # stop there. A regex would retry each later ``` and rescan the rest of the text every time.
+    spans, start = [], text.find('```')
+    while start >= 0 and (eol := text.find('\n', start + 3)) >= 0 and (end := text.find('```', eol + 1)) >= 0:
+        spans.append((start, end + 3))
+        start = text.find('```', end + 3)
+    return spans
+
+
 def longest_fence_run(text: str) -> int:
     """Length of the longest line-leading backtick run in *text* (at least 3): the most a chunk
     of it needs to close a fence, so split budgets reserve this much."""

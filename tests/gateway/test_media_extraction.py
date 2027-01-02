@@ -12,9 +12,13 @@ text-only reply, even when the path-based dedup set fails to capture it.
 """
 
 import json
+import re
+import time
 from unittest.mock import MagicMock
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 
 class TestMediaExtraction:
@@ -372,11 +376,35 @@ caption
         assert tags == [], f"generated image re-emitted after compression: {tags}"
 
 
-    
-    
-    
+# One-line tool output: many fences whose newlines are escaped, so none of them opens a block.
+_ESCAPED_FENCES = "```py\\nrun()\\n``` " * 20_000
 
 
+@pytest.mark.parametrize("content", [
+    _ESCAPED_FENCES, _ESCAPED_FENCES + "\n", "```\nMEDIA:/tmp/quoted.png\n```\n" + _ESCAPED_FENCES,
+], ids=["no_newline", "newline_but_no_closer", "after_a_real_block"])
+def test_fences_that_open_no_block_do_not_stall_media_extraction(content):
+    """Each such fence used to rescan the rest of the text: CPU seconds per message, under the GIL."""
+    from gateway.platforms.base import BasePlatformAdapter
+
+    started = time.process_time()
+    media, _ = BasePlatformAdapter.extract_media(content + "MEDIA:/tmp/real.png")
+    assert time.process_time() - started < 2.0
+    assert media == [("/tmp/real.png", False)]
+
+
+@given(st.lists(st.sampled_from(
+    ["`", "```", "````", "\n", "\r\n", "\\n", "x", " ", "MEDIA:/tmp/a.png"]), max_size=40).map("".join))
+@example("```py\nx\n``` `y` ```\nz\n```")  # two blocks around inline code
+@example("````\n```\n````")  # longer runs: the first three backticks open, the next three close
+@example("```a``` b\n```c```")  # a one-line fence opens at the newline after it
+@example("```\nx\n```\n```\nunclosed")
+def test_code_spans_are_those_of_the_reference_patterns(content):
+    from gateway.platforms.base import _code_spans
+
+    fenced = re.finditer(r"```[^\n]*\n.*?```", content, re.DOTALL)
+    inline = re.finditer(r"`[^`\n]+`", content)
+    assert _code_spans(content) == [m.span() for m in (*fenced, *inline)]
 
 
 if __name__ == "__main__":

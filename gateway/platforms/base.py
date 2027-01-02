@@ -431,7 +431,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, fenced_code_spans)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
@@ -1328,13 +1328,12 @@ def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
     return listed_media_tags(text, tags + [((m.start(), end), path) for m, path, end in _extensionless_media_matches(masked)])
 
 
-_FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
 _INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
 
 
 def _code_spans(content: str) -> list:
     """(start, end) spans of fenced code blocks and inline code in ``content``."""
-    return [m.span() for rx in (_FENCED_CODE_RE, _INLINE_CODE_RE) for m in rx.finditer(content)]
+    return fenced_code_spans(content) + [m.span() for m in _INLINE_CODE_RE.finditer(content)]
 
 
 def _blank_spans(text: str, spans: list) -> str:
@@ -2997,7 +2996,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         """Blank fenced code, inline code and blockquotes (length-preserving so regex offsets stay
         valid) against MEDIA: false positives; backtick-quoted paths inside MEDIA: tags stay
         scannable."""
-        spans: list = [m.span() for m in _FENCED_CODE_RE.finditer(content)]
+        spans: list = fenced_code_spans(content)
         for m in _INLINE_CODE_RE.finditer(content):
             start = m.start()
             if re.search(r'MEDIA:\s*$', content[max(0, start - 20):start]):

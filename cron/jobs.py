@@ -830,12 +830,14 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
             # instant would land hours off from the user's wall-clock intent — far enough that one-shots
             # never become due and recurring jobs fire at the wrong time. Using the configured zone makes
             # "20:07" mean 20:07 on the same clock the scheduler checks against (#51021).
-            if dt.tzinfo is None:
+            local = {jobs_time.WALL_CLOCK_KEY: True} if dt.tzinfo is None else {}
+            if local:
                 dt = dt.replace(tzinfo=jobs_time.zone_for_job(timezone) or _hermes_now().tzinfo)
             return {
                 "kind": "once",
                 "run_at": dt.isoformat(),
-                "display": f"once at {dt.strftime('%Y-%m-%d %H:%M')}"
+                "display": f"once at {dt.strftime('%Y-%m-%d %H:%M')}",
+                **local,
             }
         except ValueError as e:
             raise ValueError(f"Invalid timestamp '{schedule}': {e}")
@@ -2126,6 +2128,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     if {"timezone", "grace_minutes"}.intersection(updates):
         validate_schedule_knobs(updated.get("schedule") or {}, updated.get("timezone"), updated.get("grace_minutes"))
         jobs_time.prune_inherited_knobs(updated)
+        if "schedule" not in updates:
+            jobs_time.rezone_oneshot(job, updated)
     if "jitter_seconds" in updates:
         jobs_time.prune_inherited_knobs(updated)
     if "schedule" in updates:

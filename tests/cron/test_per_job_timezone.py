@@ -189,6 +189,42 @@ class TestInheritanceAndDegradation:
         assert after != before, "the instant belongs to the old zone; it must move"
         assert datetime.fromisoformat(after).astimezone(HK).hour == 9
 
+    @pytest.mark.parametrize(("given", "moves"), [
+        ("2026-12-01T09:00:00", True),
+        ("2026-12-01T09:00:00-05:00", False),  # its own offset: already an instant
+    ])
+    def test_a_one_shot_edited_to_another_zone_matches_one_created_there(self, la_profile, cron_store, given, moves):
+        cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=LA))
+        job = jobs.create_job(prompt="p", schedule=given, deliver="local", timezone="America/New_York")
+
+        edited = jobs.update_job(job["id"], {"timezone": "Asia/Hong_Kong"})
+
+        there = jobs.create_job(prompt="p", schedule=given, deliver="local", timezone="Asia/Hong_Kong")
+        assert (edited["next_run_at"], edited["schedule"]) == (there["next_run_at"], there["schedule"])
+        assert (edited["next_run_at"] != job["next_run_at"]) is moves
+
+    def test_a_one_shot_created_paused_moves_too_and_stays_paused(self, la_profile, cron_store):
+        cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=LA))
+        given = {"prompt": "p", "schedule": "2026-12-01T09:00:00", "deliver": "local"}
+        job_id = jobs.create_job(**given, timezone="America/New_York", paused=True)["id"]
+
+        edited = jobs.update_job(job_id, {"timezone": "Asia/Hong_Kong"})
+        assert (edited["state"], edited["next_run_at"]) == ("paused", None)
+
+        there = jobs.create_job(**given, timezone="Asia/Hong_Kong")
+        assert jobs.resume_job(job_id)["next_run_at"] == there["next_run_at"]
+
+    def test_a_zone_edit_does_not_re_arm_a_one_shot_that_is_running(self, la_profile, cron_store):
+        cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=LA))
+        job_id = jobs.create_job(prompt="p", schedule="2026-10-22T12:00:00", deliver="local")["id"]
+        assert jobs.claim_dispatch(job_id) and jobs.claim_job_for_fire(job_id)
+
+        jobs.update_job(job_id, {"timezone": "Pacific/Honolulu"})  # 12:00 there is still ahead
+        jobs.mark_job_run(job_id, True)
+
+        cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=ZoneInfo("Pacific/Honolulu")))
+        assert jobs.get_due_jobs() == []
+
     def test_a_corrupt_stored_zone_does_not_break_the_scan(self, la_profile, cron_store):
         nine_la = datetime(2026, 10, 22, 9, 0, tzinfo=LA)
         cron_store.set(nine_la)

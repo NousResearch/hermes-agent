@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 
 import { readCardAnswer, type VoicePrompt, type VoicePrompts } from '@/store/voice-prompts'
@@ -66,6 +67,8 @@ vi.mock('@/lib/voice-client-direct', async importOriginal => ({
   fetchVoiceClientConfigFor: async () => null
 }))
 
+const recorderLevel = atom(0)
+
 const recorder = {
   cancel: vi.fn(),
   start: vi.fn(async (_options?: MicRecorderOptions) => undefined),
@@ -83,7 +86,7 @@ vi.mock('./use-mic-recorder', async () => {
 
       return mic.mic
     },
-    useMicRecorder: () => ({ handle: recorder, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
+    useMicRecorder: () => ({ handle: recorder, levelStore: recorderLevel })
   }
 })
 
@@ -108,6 +111,7 @@ const TRAIN = 'Should I book another train tomorrow?'
 beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
+  recorderLevel.set(0)
   room.clock = 0
   room.mics.length = 0
   room.opens = async () => undefined
@@ -550,6 +554,29 @@ it('hanging up before it is transcribed discards it, also for the next call', as
   await call.transcribed('Change it.')
   await call.pause(100)
   expect(call.onSubmit).not.toHaveBeenCalled()
+})
+
+it.each(['silence', 'hangup'])('shows mic levels only during a confirmed interruption until %s', async end => {
+  const call = await hearing(TRAIN)
+  const { levelStore } = call.hook.result.current
+
+  await call.sound(0.4, 400)
+  expect(levelStore.get()).toBe(0)
+  await call.sound(0.4, 1_200)
+  expect(levelStore.get()).toBe(0.4)
+  await call.sound(0.2, 100)
+  expect(levelStore.get()).toBe(0.2)
+
+  if (end === 'hangup') {
+    await act(async () => call.hook.result.current.end())
+  } else {
+    await call.sound(0, 1_400)
+    await waitFor(() => expect(call.onTranscribeAudio).toHaveBeenCalledOnce())
+  }
+
+  expect(levelStore.get()).toBe(0)
+  await call.sound(0.4, 100)
+  expect(levelStore.get()).toBe(0)
 })
 
 it('nothing said while muted is recorded or sent', async () => {

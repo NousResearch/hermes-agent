@@ -66,14 +66,14 @@ describe('browseBackward', () => {
 
 describe('browseForward', () => {
   it('returns null when not browsing', () => {
-    expect(browseForward(SESSION_A, HISTORY)).toBeNull()
+    expect(browseForward(SESSION_A, '', HISTORY)).toBeNull()
   })
 
   it('moves toward the present', () => {
     browseBackward(SESSION_A, 'draft', HISTORY) // cursor 0 -> 'third'
     browseBackward(SESSION_A, '', HISTORY) // cursor 1 -> 'second'
 
-    expect(browseForward(SESSION_A, HISTORY)).toEqual({
+    expect(browseForward(SESSION_A, '', HISTORY)).toEqual({
       text: 'third',
       returnedToPresent: false
     })
@@ -82,10 +82,37 @@ describe('browseForward', () => {
   it('restores the saved draft and resets when reaching the present', () => {
     browseBackward(SESSION_A, 'my original draft', HISTORY)
 
-    const result = browseForward(SESSION_A, HISTORY)
+    const result = browseForward(SESSION_A, '', HISTORY)
 
     expect(result).toEqual({ text: 'my original draft', returnedToPresent: true })
     expect(isBrowsingHistory(SESSION_A)).toBe(false)
+  })
+})
+
+describe('edits to recalled messages', () => {
+  it('keeps the edit of every visited entry, both ways and past the present', () => {
+    browseBackward(SESSION_A, 'draft', HISTORY)
+    expect(browseBackward(SESSION_A, 'third EDITED', HISTORY)).toBe('second')
+    expect(browseBackward(SESSION_A, 'second EDITED', HISTORY)).toBe('first')
+
+    expect(browseForward(SESSION_A, 'first', HISTORY)?.text).toBe('second EDITED')
+    expect(browseForward(SESSION_A, 'second EDITED', HISTORY)?.text).toBe('third EDITED')
+    expect(browseForward(SESSION_A, 'third EDITED', HISTORY)).toEqual({ text: 'draft', returnedToPresent: true })
+    expect(browseBackward(SESSION_A, 'draft', HISTORY)).toBe('third EDITED')
+
+    // Sending (or switching chats) starts over from the messages as sent.
+    resetBrowseState(SESSION_A)
+    expect(browseBackward(SESSION_A, '', HISTORY)).toBe('third')
+  })
+
+  it('an emptied or unchanged entry still recalls the sent text', () => {
+    browseBackward(SESSION_A, '', HISTORY)
+    browseBackward(SESSION_A, '', HISTORY)
+    expect(browseForward(SESSION_A, 'second', HISTORY)?.text).toBe('third')
+
+    // A message that arrived meanwhile is recalled as sent, not covered by the unchanged 'third'.
+    browseBackward(SESSION_A, 'third', HISTORY)
+    expect(browseForward(SESSION_A, 'second', ['fourth', ...HISTORY])?.text).toBe('fourth')
   })
 })
 
@@ -103,18 +130,6 @@ describe('per-session isolation', () => {
     expect(a.draftSnapshot).toBe('draft-a')
     expect(b.cursor).toBe(0)
     expect(b.draftSnapshot).toBe('draft-b')
-  })
-})
-
-describe('resetBrowseState', () => {
-  it('clears cursor and draft snapshot', () => {
-    browseBackward(SESSION_A, 'draft', HISTORY)
-    resetBrowseState(SESSION_A)
-
-    const s = $perSessionBrowse.get()[SESSION_A]!
-
-    expect(s.cursor).toBe(-1)
-    expect(s.draftSnapshot).toBe('')
   })
 })
 

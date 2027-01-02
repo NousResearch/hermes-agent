@@ -95,6 +95,8 @@ export type SkinBranding = Partial<Record<SkinBrandingToken, string>> & { [key: 
 export interface HermesSkin {
   name?: string
   description?: string
+  /** Owning profile name stamped on multiplexed host-scoped skin broadcasts. */
+  profile?: string | null
   colors?: SkinColors
   /** Hand-tuned palette overlay for dark terminals (light-authored skins).
    *  A resolver picks colors/light_colors/dark_colors by the terminal's
@@ -107,4 +109,8 @@ export interface HermesSkin {
   banner_hero?: string
   tool_prefix?: string
   help_header?: string
+  /** Raw CSS injected as a scoped <style> tag on theme apply.
+   *  Persists across updates because it lives in ~/.hermes/skins/,
+   *  not inside app.asar.  Clipped to 32 KiB by the Python normaliser. */
+  customCSS?: string
 }

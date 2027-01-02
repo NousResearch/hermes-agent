@@ -1,0 +1,23 @@
+name: loop-brake
+title: Loop Brake
+repo: https://github.com/noblebrown-69/hermes-loop-brake
+sha: 0026ead61c5c69bb8ae09e5f69d81ba3f99ebed1
+description: "A stuck bot stops, then reports. Loop Brake adds two limits in one runner-wide hook: a per-turn budget on tool calls of every kind (default 400) and a repeat stop after 5 identical calls in a row, where identical means the same tool and the same arguments once timestamps, request IDs, page tokens and cursors are ignored. When a limit trips, the tripping call's result asks the bot for a short report, and every later call in that turn is refused with the same instruction. On a Hermes whose core ends a turn on the terminal-stop marker it uses that marker (detected at runtime); on stock Hermes it refuses further calls instead. Limits are set per profile, and a read-only dashboard tab shows the profile it serves with its recent trips (an all-profiles view is an opt-in setting, off by default). Disclosure — writes one JSON line per trip to <profile home>/logs/loop-brake/YYYY-MM-DD.jsonl in the running profile's own home (time, profile name, event, kind, tool name, short turn tag, one-line reason; never arguments, results or message text) and deletes day files older than log_retention_days from that folder only; the hooks read their settings through ctx.get_config; the dashboard reads that profile's log and this plugin's own settings and enabled flag from its config.yaml (parsed with hermes_yaml), and only if the user turns on dashboard_all_profiles also the other profiles' logs and config.yaml, and reads no credentials; imports agent.tool_guardrails read-only to detect the stop marker and never patches or wraps core code; no model calls, no network, no telemetry, no self-updater, no python_dependencies."
+maintainer: noblebrown-69
+tier: community
+category: automation
+version: "0.2.1"
+requires_hermes: ">=0.23.6"
+image: "https://raw.githubusercontent.com/noblebrown-69/hermes-loop-brake/0026ead61c5c69bb8ae09e5f69d81ba3f99ebed1/assets/card.png"
+screenshots:
+  - "https://raw.githubusercontent.com/noblebrown-69/hermes-loop-brake/0026ead61c5c69bb8ae09e5f69d81ba3f99ebed1/assets/screenshot-dashboard.png"
+docs_url: "https://github.com/noblebrown-69/hermes-loop-brake/blob/0026ead61c5c69bb8ae09e5f69d81ba3f99ebed1/README.md"
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

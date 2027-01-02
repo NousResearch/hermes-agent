@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { allFixedAbsorberIndex } from './track-model'
+import { group, split } from '../model'
+
+import { allFixedAbsorberIndex, fixedTrackSize, type TrackContext } from './track-model'
 
 describe('allFixedAbsorberIndex', () => {
   it('picks the last uncapped track', () => {
@@ -27,17 +29,19 @@ describe('allFixedAbsorberIndex', () => {
 
     expect(allFixedAbsorberIndex(growable, max)).toBe(-1)
   })
+})
 
-  it('returns -1 for an empty run', () => {
-    expect(allFixedAbsorberIndex([], () => undefined)).toBe(-1)
-  })
+describe('fixedTrackSize', () => {
+  const sizes: Record<string, object> = { workspace: { placement: 'main' }, terminal: { width: '380px' }, files: { width: '380px' } }
 
-  it('absorbs a lone uncapped track', () => {
-    expect(allFixedAbsorberIndex([3], () => undefined)).toBe(3)
-  })
+  const ctx: TrackContext = {
+    overrides: {},
+    paneFor: id => ({ area: 'panes', data: sizes[id], id, render: () => null }),
+    paneGone: () => false
+  }
 
-  it('refuses a lone capped sidebar', () => {
-    // ⌘G alone: only review is visible in the rail — must stay at 237px / max 20rem.
-    expect(allFixedAbsorberIndex([0], () => '20rem')).toBe(-1)
+  it('leaves the chat column flexible with a tool docked under the chat', () => {
+    expect(fixedTrackSize(split('column', [group(['workspace']), group(['terminal'])]), 'row', ctx)).toBeNull()
+    expect(fixedTrackSize(split('column', [group(['files']), group(['terminal'])]), 'row', ctx)).toBe('380px')
   })
 })

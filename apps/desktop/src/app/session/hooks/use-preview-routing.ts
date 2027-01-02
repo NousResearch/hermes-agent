@@ -1,20 +1,32 @@
+import type { GatewayEvent } from '@hermes/shared'
 import { useCallback } from 'react'
 
 import { gatewayEventCompletedFileDiff } from '@/lib/gateway-events'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { reachablePreviewUrl } from '@/lib/preview-reach'
 import {
-  $previewTabs,
   beginPreviewServerRestart,
+  closeAgentPreview,
   completePreviewServerRestart,
-  openPreview,
+  openAgentPreview,
   progressPreviewServerRestart,
+  renderedHtmlTarget,
   requestPreviewReload
 } from '@/store/preview'
+import type { PreviewOwner } from '@/store/preview-ownership'
 import { $activeSessionId, $currentCwd } from '@/store/session'
-import { $focusedRuntimeId, $sessionTiles } from '@/store/session-states'
-import type { RpcEvent } from '@/types/hermes'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import {
+  $focusedRuntimeId,
+  $sessionStates,
+  $sessionTiles,
+  previewScopeForRuntime,
+  runtimeSessionOwner,
+  storedSessionIdForRuntimeId
+} from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 
-type EventHandler = (event: RpcEvent) => void
+type EventHandler = (event: GatewayEvent) => void
 
 interface PreviewRoutingOptions {
   baseHandleGatewayEvent: EventHandler
@@ -24,6 +36,44 @@ interface PreviewRoutingOptions {
 
 function asRecord(payload: unknown): Record<string, unknown> {
   return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+}
+
+function sessionIsOnScreen(sessionId: string): boolean {
+  return (
+    sessionId === $focusedRuntimeId.get() ||
+    sessionId === $activeSessionId.get() ||
+    $sessionTiles.get().some(tile => tile.runtimeId === sessionId)
+  )
+}
+
+/** The stored id whose drawer an agent's preview event belongs to: the session
+ *  that ran the tool, not whichever one holds focus (#73890). A runtime with no
+ *  stored id yet is a fresh draft, whose tabs are ownerless until adopted. */
+function previewOwnerForEvent(sessionId: string | undefined): null | string {
+  return sessionId ? storedSessionIdForRuntimeId(sessionId) : $focusedStoredSessionId.get()
+}
+
+/** The full identity an agent's close acts for: its stored id, the runtime
+ *  (its pending tabs) and its profile (the only pins it may close). */
+function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
+  return sessionId ? previewOwnerForRuntime(sessionId) : previewOwnerForEvent(sessionId)
+}
+
+/** Only refresh an already-open live preview when a file changes; never open one
+ *  unprompted. (Preview links are surfaced from the tool row into the status
+ *  stack — see tool-fallback.tsx.) */
+function reloadPagesAfterFileEdit(event: GatewayEvent): void {
+  if (gatewayEventCompletedFileDiff(event)) {
+    requestPreviewReload(previewScopeForRuntime(event.session_id || $focusedRuntimeId.get() || undefined))
+  }
+}
+
+/** The preview target an agent named, resolved for the chat that ran the tool: in that chat's
+ *  folder and on its own machine, not the main pane's folder on the window's machine (#170532). */
+function resolveEventTarget(target: string, sessionId: string | undefined, fallbackCwd: string) {
+  const cwd = (sessionId && $sessionStates.get()[sessionId]?.cwd) || $currentCwd.get() || fallbackCwd
+
+  return normalizeOrLocalPreviewTarget(target, cwd || undefined, sessionId ? { sessionId } : undefined)
 }
 
 export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestGateway }: PreviewRoutingOptions) {
@@ -75,19 +125,74 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         const { url, label } = asRecord(event.payload)
         const target = typeof url === 'string' ? url.trim() : ''
 
-        const onScreen = (sid: string) =>
-          sid === $focusedRuntimeId.get() ||
-          sid === $activeSessionId.get() ||
-          $sessionTiles.get().some(tile => tile.runtimeId === sid)
+        if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
+          void resolveEventTarget(target, event.session_id, currentCwd).then(
+            async resolved => {
+              if (!resolved) {
+                return
+              }
 
-        if (target && (!event.session_id || onScreen(event.session_id))) {
-          void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(resolved => {
-            if (resolved) {
               const trimmedLabel = typeof label === 'string' ? label.trim() : ''
-              openPreview(trimmedLabel ? { ...resolved, label: trimmedLabel } : resolved, 'tool-result')
+              // The agent's loopback is the GATEWAY's loopback. Give the pane a
+              // URL this machine can load, keeping the original as the label so
+              // the user still sees the address the agent named.
+              const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url, event.session_id) : resolved.url
+              const reached = url === resolved.url ? resolved : { ...resolved, label: resolved.label || target, url }
+
+              const runtimeOwner = event.session_id ? runtimeSessionOwner(event.session_id) : undefined
+              const ownerConnectionId =
+                runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
+
+              openAgentPreview(
+                renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
+                previewOwnerForEvent(event.session_id),
+                // The runtime that ran the tool, should its stored id lag.
+                event.session_id || undefined,
+                // Its profile: another profile's pinned Browser is not its to navigate.
+                event.session_id ? previewScopeForRuntime(event.session_id) : undefined,
+                ownerConnectionId
+              )
             }
-          })
+          )
         }
+
+        return
+      }
+
+      if (event.type === 'preview.close') {
+        // Agent-driven close via close_preview. Same on-screen gate as open:
+        // a session the user can see may tidy the pane it opened; a hidden
+        // background turn must not dismiss the user's preview.
+        const { url } = asRecord(event.payload)
+        const target = typeof url === 'string' ? url.trim() : ''
+
+        if (event.session_id && !sessionIsOnScreen(event.session_id)) {
+          return
+        }
+
+        const owner = previewCloserForEvent(event.session_id)
+
+        if (!target) {
+          void closeAgentPreview(owner, [])
+
+          return
+        }
+
+        void resolveEventTarget(target, event.session_id, currentCwd).then(
+          async resolved => {
+            const candidates = [target]
+
+            if (resolved) {
+              candidates.push(resolved.source, resolved.url)
+
+              if (resolved.kind === 'url') {
+                candidates.push(await reachablePreviewUrl(resolved.url, event.session_id))
+              }
+            }
+
+            void closeAgentPreview(owner, candidates)
+          }
+        )
 
         return
       }
@@ -110,12 +215,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         return
       }
 
-      // Only refresh an already-open live preview when a file changes; never
-      // open one unprompted. (Preview links are surfaced from the tool row into
-      // the status stack — see tool-fallback.tsx.)
-      if ($previewTabs.get().some(tab => tab.target.kind === 'url') && gatewayEventCompletedFileDiff(event)) {
-        requestPreviewReload()
-      }
+      reloadPagesAfterFileEdit(event)
     },
     [baseHandleGatewayEvent, currentCwd]
   )

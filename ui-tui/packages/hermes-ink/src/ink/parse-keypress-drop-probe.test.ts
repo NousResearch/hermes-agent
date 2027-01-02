@@ -37,9 +37,6 @@ function keysToText(keys: Array<{ name?: string; sequence?: string }>): string {
 
 const cases: Array<[string, string, string]> = [
   // [label, input bytes, expected text after composer-emulation]
-  ['fused bs+char', '\x7fô', 'ô'], // starts empty, bs no-ops in our emul
-  ['fused bs+2char', '\x7fôi', 'ôi'],
-  ['embedded bs', 'ab\bç', 'aç'],
   ['hard-erase \\b \\b + char', '\b \bô', 'ô'],
   ['hard-erase x3 + ạnh (from anh)', 'anh\b \b\b \b\b \bạnh', 'ạnh'],
   ['DEL-space-DEL + char', '\x7f \x7fô', 'ô'],

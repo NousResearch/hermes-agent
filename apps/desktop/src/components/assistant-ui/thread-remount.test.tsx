@@ -1,54 +1,13 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
 
+import { createdAt, stubThreadEnvironment, stubThreadViewportSize } from './test-utils'
 import { Thread } from './thread'
 
-class NoopResizeObserver {
-  observe() {}
-
-  unobserve() {}
-
-  disconnect() {}
-}
-
-vi.stubGlobal('ResizeObserver', NoopResizeObserver)
-vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
-  window.setTimeout(() => callback(performance.now()), 0)
-)
-vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
-
-Element.prototype.scrollTo = function scrollTo() {}
-
-Element.prototype.animate = function animate() {
-  return {
-    cancel: () => {},
-    finished: Promise.resolve()
-  } as unknown as Animation
-}
-
-// jsdom returns 0 for offset*; the virtualizer reads those to size its
-// viewport. Fall through to client* or a sane default so virtualized
-// items render (same stub as streaming.test.tsx).
-function stubOffsetDimension(
-  prop: 'offsetHeight' | 'offsetWidth',
-  clientProp: 'clientHeight' | 'clientWidth',
-  fallback: number
-) {
-  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop)
-
-  Object.defineProperty(HTMLElement.prototype, prop, {
-    configurable: true,
-    get() {
-      return previous?.get?.call(this) || (this as HTMLElement)[clientProp] || fallback
-    }
-  })
-}
-
-stubOffsetDimension('offsetWidth', 'clientWidth', 800)
-stubOffsetDimension('offsetHeight', 'clientHeight', 600)
-
-const createdAt = new Date('2026-05-01T00:00:00.000Z')
+stubThreadEnvironment()
+stubThreadViewportSize()
+afterEach(cleanup)
 
 const MESSAGES: ThreadMessage[] = [
   {
@@ -121,5 +80,38 @@ describe('thread message mount stability', () => {
 
     expect(screen.getByText('stable assistant reply')).toBe(assistantBefore)
     expect(screen.getByText('hello from the user')).toBe(userBefore)
+  })
+})
+
+describe('an open image', () => {
+  const picture = {
+    ...MESSAGES[1],
+    content: [{ type: 'text', text: '![wiring diagram](https://example.com/wiring.png)' }]
+  } as ThreadMessage
+
+  function Chat({ runtimeId, storedId }: { runtimeId: string; storedId: string }) {
+    const runtime = useExternalStoreRuntime<ThreadMessage>({
+      messages: [MESSAGES[0], picture],
+      isRunning: false,
+      onNew: async () => {}
+    })
+
+    return (
+      <AssistantRuntimeProvider runtime={runtime}>
+        <Thread sessionId={runtimeId} sessionKey={storedId} />
+      </AssistantRuntimeProvider>
+    )
+  }
+
+  it('stays open when a reconnect rebinds the chat, and closes when the chat changes', async () => {
+    const { rerender } = render(<Chat runtimeId="runtime-1" storedId="chat-1" />)
+    fireEvent.click((await screen.findByAltText('wiring diagram')).closest('button')!)
+    const dialog = await screen.findByRole('dialog')
+
+    await act(async () => rerender(<Chat runtimeId="runtime-2" storedId="chat-1" />))
+    expect(screen.getByRole('dialog')).toBe(dialog)
+
+    await act(async () => rerender(<Chat runtimeId="runtime-3" storedId="chat-2" />))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

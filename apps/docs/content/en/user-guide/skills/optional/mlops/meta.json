@@ -1,0 +1,28 @@
+{
+  "title": "mlops",
+  "pages": [
+    "mlops-accelerate",
+    "mlops-training-axolotl",
+    "mlops-chroma",
+    "mlops-research-dspy",
+    "mlops-evaluation-evaluating-llms-harness",
+    "mlops-faiss",
+    "mlops-flash-attention",
+    "mlops-lambda-labs",
+    "mlops-inference-llama-cpp",
+    "mlops-modal",
+    "mlops-nemo-curator",
+    "mlops-obliteratus",
+    "mlops-peft",
+    "mlops-pytorch-fsdp",
+    "mlops-pytorch-lightning",
+    "mlops-saelens",
+    "mlops-models-segment-anything-model",
+    "mlops-inference-serving-llms-vllm",
+    "mlops-simpo",
+    "mlops-slime",
+    "mlops-tensorrt-llm",
+    "mlops-torchtitan",
+    "mlops-training-unsloth"
+  ]
+}

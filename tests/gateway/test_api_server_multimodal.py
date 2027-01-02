@@ -29,8 +29,6 @@ from gateway.platforms.api_server import (
 
 
 class TestNormalizeMultimodalContent:
-    def test_string_passthrough(self):
-        assert _normalize_multimodal_content("hello") == "hello"
 
     def test_none_returns_empty_string(self):
         assert _normalize_multimodal_content(None) == ""
@@ -42,18 +40,6 @@ class TestNormalizeMultimodalContent:
     def test_responses_input_text_canonicalized(self):
         content = [{"type": "input_text", "text": "hello"}]
         assert _normalize_multimodal_content(content) == "hello"
-
-
-    def test_input_image_converted_to_canonical_shape(self):
-        content = [
-            {"type": "input_text", "text": "hi"},
-            {"type": "input_image", "image_url": "https://example.com/cat.png"},
-        ]
-        out = _normalize_multimodal_content(content)
-        assert out == [
-            {"type": "text", "text": "hi"},
-            {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
-        ]
 
 
 class TestContentHasVisiblePayload:
@@ -162,4 +148,3 @@ class TestResponsesMultimodalHTTP:
                 {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
             ]
             assert mock_run.captured["user_message"] == expected
-

@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
-import { useEventCallback } from 'usehooks-ts'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import type { InputEvent, Key } from '../events/input-event.js'
 
@@ -65,11 +64,20 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
   // listener array is stable. If isActive were in the effect's deps, the
   // listener would re-append on false→true, moving it behind listeners
   // that registered while it was inactive — breaking
-  // stopImmediatePropagation() ordering. useEventCallback keeps the
-  // reference stable while reading latest isActive/inputHandler from
-  // closure (it syncs via useLayoutEffect, so it's compiler-safe).
-  const handleData = useEventCallback((event: InputEvent) => {
-    if (options.isActive === false) {
+  // stopImmediatePropagation() ordering. The ref carries the latest
+  // isActive/inputHandler, synced as the frame commits. usehooks-ts'
+  // useEventCallback syncs later outside a browser (useEffect): on a busy
+  // machine a key could reach the handler of the frame before.
+  const latest = useRef({ inputHandler, isActive: options.isActive })
+
+  useLayoutEffect(() => {
+    latest.current = { inputHandler, isActive: options.isActive }
+  })
+
+  const handleData = useCallback((event: InputEvent) => {
+    const { inputHandler, isActive } = latest.current
+
+    if (isActive === false) {
       return
     }
 
@@ -81,7 +89,7 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
     if (!(input === 'c' && key.ctrl) || !exitOnCtrlC) {
       inputHandler(input, key, event)
     }
-  })
+  }, [exitOnCtrlC])
 
   useEffect(() => {
     inputEmitter?.on('input', handleData)

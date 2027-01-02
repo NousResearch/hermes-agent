@@ -13,24 +13,8 @@ import agent.lsp.servers as srv
 from agent.lsp.install import detect_status
 from agent.lsp.servers import (
     ServerContext,
-    find_server_for_file,
     language_id_for,
 )
-
-
-def test_powershell_extensions_route_to_pses():
-    for ext in ("script.ps1", "module.psm1", "manifest.psd1"):
-        s = find_server_for_file(ext)
-        assert s is not None, ext
-        assert s.server_id == "powershell"
-
-
-
-
-
-
-
-
 
 
 def _make_fake_bundle(root) -> str:

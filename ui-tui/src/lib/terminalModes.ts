@@ -1,5 +1,7 @@
 import { writeSync } from 'node:fs'
 
+import { kittyKeyboard } from '@hermes/ink'
+
 export const TERMINAL_MODE_RESET =
   "\x1b[0'z" + // DEC locator reporting
   "\x1b[0'{" + // selectable locator events
@@ -16,13 +18,27 @@ export const TERMINAL_MODE_RESET =
   '\x1b[?1004l' + // focus events
   '\x1b[?2004l' + // bracketed paste
   '\x1b[?1049l' + // alternate screen
-  '\x1b[<u' + // kitty keyboard
   '\x1b[>4m' + // modifyOtherKeys
   '\x1b[0m' + // attributes
   '\x1b[?25h' // cursor visible
 
 type ResettableStream = Pick<NodeJS.WriteStream, 'isTTY' | 'write'> & {
   fd?: number
+}
+
+/** Native mode leaves its frame in the primary buffer; wipe it on exit so the shell prompt starts clean. */
+export function clearNativeTuiFrame(stream: ResettableStream = process.stdout): boolean {
+  if (!stream.isTTY) {
+    return false
+  }
+
+  try {
+    stream.write('\x1b[2J\x1b[H')
+
+    return true
+  } catch {
+    return false
+  }
 }
 
 // OSC 10/11 set the terminal's DEFAULT foreground/background — so every cell,
@@ -79,8 +95,11 @@ export function resetTerminalModes(stream: ResettableStream = process.stdout): b
   }
 
   // Append default-color restores only for what we painted, so a normal
-  // session never resets a terminal it didn't touch.
-  const reset = TERMINAL_MODE_RESET + foreground.restoreSeq() + background.restoreSeq()
+  // session never resets a terminal it didn't touch. Kitty keyboard entries
+  // likewise: only ones still held, popped on the screen that holds them,
+  // since a blind CSI < u pops the mode the shell set before launch.
+  const reset =
+    kittyKeyboard.leaveAlt() + TERMINAL_MODE_RESET + kittyKeyboard.popAll() + foreground.restoreSeq() + background.restoreSeq()
   const fd = typeof stream.fd === 'number' ? stream.fd : stream === process.stdout ? 1 : undefined
 
   if (fd !== undefined) {

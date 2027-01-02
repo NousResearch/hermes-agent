@@ -1,0 +1,21 @@
+name: taplio
+title: Taplio for LinkedIn
+repo: https://github.com/TaplioOfficial/taplio-linkedin-plugin
+sha: 5baed380345b50449921ccc8733fbcfde372f5a6
+description: "Run your LinkedIn from Hermes with Taplio: write, schedule and publish posts, read post and profile analytics, find inspiration from other creators, find posts worth commenting on and comments worth a reply, draft comments, like posts, send connection requests and search Taplio's lead database. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, 27 workflow skills), submitted by Taplio, which runs the service. Disclosure: no code of its own runs in Hermes. It points Hermes' remote MCP client at Taplio's hosted MCP server, https://mcp.taplio.com/, signed in with OAuth 2.1 in the browser (PKCE, dynamic client registration, scope taplio:mcp), with tokens kept in Hermes' own MCP token store. Needs a Taplio account with a connected LinkedIn profile. Write tools act on LinkedIn under the user's name: publishing or scheduling a post, committing a comment (it goes out minutes to hours later), liking a post and sending a connection request are public actions. The package marks the server untrusted, so Hermes asks before every call not annotated read-only and refuses them where nobody can answer. Profile, post, analytics and lead data returned by the tools reach the user's model provider. The remote tool list can change without a new pin of this package. No telemetry, background process or self-update."
+maintainer: Taplio
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://taplio.com/taplio-linkedin-mcp
+version: "2.2.0"
+readme: true
+platforms: []
+known_issues:
+  - "The portable mcp.json cannot start OAuth on its own, so the bundled server answers 401 until you sign in. Add mcp_servers.taplio with url https://mcp.taplio.com/, auth: oauth and trust: untrusted to config.yaml, then run hermes mcp login taplio and hermes mcp test taplio."
+  - "Sign-in opens a browser on the machine running Hermes. Cron, the messaging gateway and other unattended runs cannot complete the first sign-in."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

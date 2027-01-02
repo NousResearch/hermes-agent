@@ -9,11 +9,13 @@ without spawning Node or binding ports.
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 from typing import Any, Dict, List, Tuple
 
 import pytest
 
 from gateway.config import PlatformConfig
+from gateway.platforms.docker_media_paths import stage_docker_media
 from plugins.platforms.photon import adapter as photon_adapter
 from plugins.platforms.photon.adapter import PhotonAdapter
 
@@ -26,11 +28,11 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     return PhotonAdapter(cfg)
 
 
-def _capture_sidecar(adapter: PhotonAdapter) -> List[Tuple[str, Dict[str, Any]]]:
+def _capture_sidecar(adapter: PhotonAdapter) -> list[tuple[str, dict[str, Any]]]:
     """Replace ``_sidecar_call`` with a recorder that returns a fixed id."""
-    calls: List[Tuple[str, Dict[str, Any]]] = []
+    calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def _fake_call(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    async def _fake_call(path: str, body: dict[str, Any]) -> dict[str, Any]:
         calls.append((path, body))
         return {"ok": True, "messageId": "msg-123"}
 
@@ -87,13 +89,13 @@ async def test_standalone_send_text_then_attachments(
     img.write_bytes(b"\x89PNG fake")
     monkeypatch.setenv("PHOTON_SIDECAR_TOKEN", "tok")
 
-    posted: List[Tuple[str, Dict[str, Any]]] = []
+    posted: list[tuple[str, dict[str, Any]]] = []
 
     class _Resp:
         status_code = 200
 
         @staticmethod
-        def json() -> Dict[str, Any]:
+        def json() -> dict[str, Any]:
             return {"ok": True, "messageId": "m-9"}
 
     class _FakeClient:
@@ -106,7 +108,7 @@ async def test_standalone_send_text_then_attachments(
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url: str, json: Dict[str, Any], headers=None):
+        async def post(self, url: str, json: dict[str, Any], headers=None):
             posted.append((url, json))
             return _Resp()
 
@@ -128,3 +130,28 @@ async def test_standalone_send_text_then_attachments(
     assert posted[1][1]["path"] == str(img)
     assert posted[1][1]["kind"] == "attachment"
     assert posted[1][1]["mimeType"] == "image/png"
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_strict_photon_accepts_only_current_staged_copy(monkeypatch, tmp_path):
+    adapter = _make_adapter(monkeypatch)
+    calls = _capture_sidecar(adapter)
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "report.txt"
+    source.write_text("report")
+    other = tmp_path / "other.txt"
+    other.write_text("other")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", f'["{project}:/workspace"]')
+    monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
+    monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "0")
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(project))
+    assert adapter.validate_media_delivery_path(str(source)) == str(source)
+    with ExitStack() as cleanup:
+        [(path, _)], _ = await stage_docker_media([(str(source), False)], [], cleanup)
+        assert (await adapter._sidecar_send_attachment("space", path)).success
+        assert not (await adapter._sidecar_send_attachment("space", str(other))).success
+        assert calls[0][0] == "/send-attachment" and calls[0][1]["path"] == path
+    assert path not in adapter.staged_media_paths.get()

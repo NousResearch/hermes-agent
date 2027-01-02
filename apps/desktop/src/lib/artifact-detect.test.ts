@@ -72,23 +72,42 @@ describe('detectArtifact', () => {
     expect(detection?.title).toBe('server.py')
   })
 
+  // Each pair differs only in letters outside ASCII, or only in a mark (#174500).
+  it.each([
+    ['accents', 'données', 'donnèes'],
+    ['decomposed accents', 'donne\u0301es', 'donne\u0300es'],
+    ['Cyrillic', 'отчёт', 'отчет'],
+    ['Japanese', '設定が', '設定か'],
+    ['Hindi vowel signs', 'दिन', 'दीन']
+  ])('keeps code apart whose names differ only in %s', (_script, one, other) => {
+    const python = (head: string) => detectArtifact('python', `${head}\n${'x = 1\n'.repeat(60)}`)!
+
+    for (const head of [(name: string) => `# ${name}.py`, (name: string) => `def ${name}():`]) {
+      const [first, second] = [python(head(one)), python(head(other))]
+
+      expect(first.title.replace('.py', '')).toBe(one)
+      expect(artifactSlug(first)).not.toBe(artifactSlug(second))
+      // Both Unicode spellings of one name are one file.
+      expect(artifactSlug(python(head(one.normalize('NFD'))))).toBe(artifactSlug(python(head(one.normalize('NFC')))))
+    }
+  })
+
   it('never promotes prose-ish or terminal fences', () => {
     expect(detectArtifact('text', longCode(80))).toBeNull()
     expect(detectArtifact('diff', longCode(80))).toBeNull()
     expect(detectArtifact('markdown', longCode(80))).toBeNull()
     expect(detectArtifact('mermaid', longCode(80))).toBeNull()
   })
+
+  it('leaves rich-renderer fences alone however long they get', () => {
+    // Detection runs before the rich-fence registry, so a long `listing` set
+    // (or any renderer-owned language) would otherwise be stolen by the code
+    // card and never render as its own component.
+    expect(detectArtifact('listing', longCode(200))).toBeNull()
+  })
 })
 
 describe('artifactSlug', () => {
-  it('is stable across regenerations of the same artifact', () => {
-    const a = artifactSlug({ kind: 'html', language: 'html', title: 'Pomodoro Timer' })
-    const b = artifactSlug({ kind: 'html', language: 'html', title: 'Pomodoro Timer' })
-
-    expect(a).toBe(b)
-    expect(a).toContain('html')
-  })
-
   it('distinguishes different titles', () => {
     expect(artifactSlug({ kind: 'html', language: 'html', title: 'Timer' })).not.toBe(
       artifactSlug({ kind: 'html', language: 'html', title: 'Dashboard' })
@@ -101,8 +120,7 @@ describe('artifactSlug', () => {
 })
 
 describe('artifactContentHash', () => {
-  it('is deterministic and content-sensitive', () => {
-    expect(artifactContentHash('abc')).toBe(artifactContentHash('abc'))
+  it('is content-sensitive', () => {
     expect(artifactContentHash('abc')).not.toBe(artifactContentHash('abd'))
   })
 })
@@ -117,5 +135,10 @@ describe('artifactDownloadName', () => {
     expect(artifactDownloadName('svg', 'svg', 'Org Chart')).toBe('Org-Chart.svg')
     expect(artifactDownloadName('code', 'typescript', 'buildDashboard')).toBe('buildDashboard.ts')
     expect(artifactDownloadName('code', 'unknownlang', '')).toBe('artifact.txt')
+  })
+
+  it('keeps combining marks in the file name', () => {
+    expect(artifactDownloadName('code', 'python', 'दिन.py')).toBe('दिन.py')
+    expect(artifactDownloadName('code', 'python', 'donne\u0301es.py')).toBe('données.py')
   })
 })

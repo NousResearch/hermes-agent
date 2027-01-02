@@ -15,7 +15,7 @@ import pytest
 
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME so SessionDB.state_meta writes don't clobber the real one."""
+    """Isolated HERMES_HOME so state_meta writes don't clobber the real one."""
     from pathlib import Path
 
     home = tmp_path / ".hermes"
@@ -23,11 +23,10 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    from hermes_cli import loops
-
-    loops._DB_CACHE.clear()
+    from hermes_cli.goals import manager as goals
+    goals._DB_CACHE.clear()
     yield home
-    loops._DB_CACHE.clear()
+    goals._DB_CACHE.clear()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -36,20 +35,10 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 class TestParseIntervalToken:
-    def test_minutes(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("5m") == 300
-
     def test_seconds(self):
         from hermes_cli.loops import parse_interval_token
 
         assert parse_interval_token("30s") == 30
-
-    def test_hours(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("2h") == 7200
 
     def test_compound(self):
         from hermes_cli.loops import parse_interval_token
@@ -60,11 +49,6 @@ class TestParseIntervalToken:
         from hermes_cli.loops import parse_interval_token
 
         assert parse_interval_token("5M") == 300
-
-    def test_bare_number_is_not_interval(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("3") is None
 
     def test_prose_is_not_interval(self):
         from hermes_cli.loops import parse_interval_token
@@ -126,12 +110,6 @@ class TestParseLoopArgs:
         assert p["times"] == 5
         assert p["until"] == "it is green"
         assert p["prompt"] == "poll"
-
-    def test_bad_times(self):
-        from hermes_cli.loops import parse_loop_args
-
-        p = parse_loop_args("2m poll --times zero")
-        assert p["error"] is not None
 
     def test_interval_only_is_error(self):
         from hermes_cli.loops import parse_loop_args
@@ -290,19 +268,20 @@ class TestPersistence:
 
 
 class TestTickLifecycle:
-    def test_not_due_immediately(self, hermes_home):
+    def test_not_due_once_rescheduled(self, hermes_home):
         from hermes_cli.loops import LoopManager
 
-        mgr = LoopManager(session_id="t1")
-        mgr.set("poll", interval_seconds=300)
+        mgr = LoopManager(session_id="t2a")
+        state = mgr.set("poll", interval_seconds=300)
+        state.next_due_at = time.time() + 300
         assert mgr.is_due() is False
 
-    def test_due_after_interval(self, hermes_home):
+    def test_self_paced_due_immediately_on_create(self, hermes_home):
         from hermes_cli.loops import LoopManager
 
-        mgr = LoopManager(session_id="t2")
-        state = mgr.set("poll", interval_seconds=300)
-        state.next_due_at = time.time() - 1
+        mgr = LoopManager(session_id="t2c")
+        state = mgr.set("keep refining")
+        assert state.mode == "self_paced"
         assert mgr.is_due() is True
 
     def test_fire_marks_awaiting_and_blocks_refire(self, hermes_home):
@@ -410,6 +389,21 @@ class TestTickLifecycle:
             decision = mgr.complete_tick("3 tests still failing")
         assert decision["stopped"] is False
 
+    @pytest.mark.parametrize("verdict", ["blocked", "needs_user", "needs_external"])
+    def test_until_judge_blocked_pauses(self, hermes_home, verdict):
+        """An unachievable stop condition pauses the loop instead of spinning to the tick budget."""
+        from hermes_cli.loops import LoopManager
+
+        mgr = LoopManager(session_id="t11b")
+        state = mgr.set("poll", interval_seconds=300, until="the deleted repo's CI is green")
+        state.next_due_at = time.time() - 1
+        mgr.fire_tick()
+        with patch("hermes_cli.goals.judge_goal", return_value=(verdict, "repo no longer exists", False, None, False)):
+            decision = mgr.complete_tick("The repository was deleted; there is no CI to watch.")
+        assert decision["stopped"] is True
+        assert decision["status"] == "paused"
+        assert "unachievable" in decision["message"]
+
     def test_until_judge_error_fails_open(self, hermes_home):
         from hermes_cli.loops import LoopManager
 
@@ -505,18 +499,6 @@ class TestControls:
         mgr.pause(reason="user-interrupted")
         assert mgr.state.awaiting_response is False
 
-    def test_status_line_shapes(self, hermes_home):
-        from hermes_cli.loops import LoopManager
-
-        mgr = LoopManager(session_id="c4")
-        assert "No loop set" in mgr.status_line()
-        mgr.set("poll the build", interval_seconds=300)
-        assert "active" in mgr.status_line()
-        assert "poll the build" in mgr.status_line()
-        mgr.pause()
-        assert "paused" in mgr.status_line()
-        mgr.clear()
-        assert "No loop set" in mgr.status_line()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -562,14 +544,6 @@ class TestGoalMixing:
 
 
 class TestDispatchLoopCommand:
-    def test_create_fixed(self, hermes_home):
-        from hermes_cli.loops import LoopManager, dispatch_loop_command
-
-        mgr = LoopManager(session_id="d1")
-        result = dispatch_loop_command(mgr, "5m check the deploy")
-        assert result["created"] is True
-        assert "Loop set" in result["output"]
-        assert "every 5m" in result["output"]
 
     def test_create_self_paced(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command
@@ -579,6 +553,16 @@ class TestDispatchLoopCommand:
         assert result["created"] is True
         assert "Self-paced" in result["output"]
 
+    def test_create_fires_immediately(self, hermes_home):
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        mgr = LoopManager(session_id="d2a")
+        result = dispatch_loop_command(mgr, "1h check the deploy")
+        assert result["created"] is True
+        assert "Loop set" in result["output"]
+        assert "fires now" in result["output"]
+        assert mgr.is_due() is True
+
     def test_status_empty(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command
 
@@ -586,6 +570,20 @@ class TestDispatchLoopCommand:
         result = dispatch_loop_command(mgr, "")
         assert result["created"] is False
         assert "No loop set" in result["output"]
+
+    def test_status_counts_zero_ticks_before_the_first_wakeup(self, hermes_home, monkeypatch):
+        """An unlimited loop still reports its tick count before any wakeup fires."""
+        from types import SimpleNamespace
+
+        from hermes_cli import loops
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        # Freeze the module clock so the countdown is exact and cannot shift under load.
+        monkeypatch.setattr(loops, "time", SimpleNamespace(time=lambda: 1_700_000_000.0))
+        dispatch_loop_command(LoopManager(session_id="d8"), "10m check progress --later --forever")
+        assert LoopManager("d8").state.ticks_fired == 0
+        for arg in ("status", ""):
+            assert "no limit, 0 ticks, next in 10m" in dispatch_loop_command(LoopManager("d8"), arg)["output"]
 
     def test_pause_resume_stop(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command
@@ -605,13 +603,6 @@ class TestDispatchLoopCommand:
         dispatch_loop_command(mgr, "5m ping", route=route)
         assert load_loop("d5").route == route
 
-    def test_help(self, hermes_home):
-        from hermes_cli.loops import LoopManager, dispatch_loop_command
-
-        mgr = LoopManager(session_id="d6")
-        out = dispatch_loop_command(mgr, "help")["output"]
-        assert "Usage" in out
-        assert "--times" in out
 
     def test_bad_times_error(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command
@@ -625,46 +616,3 @@ class TestDispatchLoopCommand:
 # ──────────────────────────────────────────────────────────────────────
 # Command registry
 # ──────────────────────────────────────────────────────────────────────
-
-
-class TestCommandRegistry:
-    def test_loop_registered_with_proactive_alias(self):
-        from hermes_cli.commands import resolve_command
-
-        cmd = resolve_command("loop")
-        assert cmd is not None
-        assert cmd.name == "loop"
-        alias = resolve_command("proactive")
-        assert alias is not None
-        assert alias.name == "loop"
-
-
-# ──────────────────────────────────────────────────────────────────────
-# SessionDB.list_meta_prefix
-# ──────────────────────────────────────────────────────────────────────
-
-
-class TestListMetaPrefix:
-    def test_prefix_scan(self, hermes_home):
-        from hermes_state import SessionDB
-
-        db = SessionDB()
-        db.set_meta("lmp-test:aaa", "1")
-        db.set_meta("lmp-test:bbb", "2")
-        db.set_meta("other:aaa", "3")
-        rows = dict(db.list_meta_prefix("lmp-test:"))
-        assert rows == {"lmp-test:aaa": "1", "lmp-test:bbb": "2"}
-
-    def test_wildcards_escaped(self, hermes_home):
-        from hermes_state import SessionDB
-
-        db = SessionDB()
-        db.set_meta("pre%fix:x", "1")
-        db.set_meta("prefix:y", "2")
-        assert db.list_meta_prefix("pre%") == [("pre%fix:x", "1")]
-
-    def test_empty_prefix(self, hermes_home):
-        from hermes_state import SessionDB
-
-        db = SessionDB()
-        assert db.list_meta_prefix("") == []

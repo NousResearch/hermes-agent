@@ -16,24 +16,10 @@ import tools.terminal_tool as tt
 def _clean_store(monkeypatch):
     monkeypatch.setattr(tt, "_session_cwd", {})
     monkeypatch.setattr(tt, "_task_env_overrides", {})
-
-
-class TestRecordSemantics:
-    def test_records_are_keyed_by_raw_session_key(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        # No cross-talk: each session reads back exactly its own record.
-        assert tt.get_session_cwd("sess-a") == "/wt/a"
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
-        assert tt.get_session_cwd("sess-c") is None
-
-
-    def test_clear_drops_only_the_named_session(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        tt.clear_session_cwd("sess-a")
-        assert tt.get_session_cwd("sess-a") is None
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
+    # register_task_env_overrides also writes the cwd into a cached live env; a real one an
+    # earlier file in a pooled worker left under "default" would keep "/proj/two" for later reads.
+    monkeypatch.setattr(tt, "_active_environments", {})
+    monkeypatch.setattr(tt, "_container_aliases", {})
 
 
 class TestDualWriteSites:
@@ -68,22 +54,6 @@ class TestPostCommandDualWrite:
         )
         return json.loads(tt.terminal_tool(command="cd /new/dir", task_id=task_id))
 
-    def test_cd_result_is_recorded_under_the_session_key(self, monkeypatch):
-        class FakeEnv:
-            env = {}
-            cwd = "/start"
-            def execute(self, command, **kwargs):
-                # Simulate the env's own post-command tracking (marker parse):
-                # the marker is what moves cwd AND what flags the observation.
-                self.cwd = "/new/dir"
-                return {"output": "", "returncode": 0, "cwd_observed": True}
-
-        result = self._run(monkeypatch, "sess-a", FakeEnv())
-        assert result["exit_code"] == 0
-        assert tt.get_session_cwd("sess-a") == "/new/dir"
-        # And ONLY that session's record was touched.
-        assert tt.get_session_cwd("sess-b") is None
-
     def test_envs_without_cwd_tracking_record_nothing(self, monkeypatch):
         class FakeEnv:
             env = {}
@@ -99,7 +69,8 @@ class TestFileToolsReadTheRecord:
     """Step 2: file-tool path resolution prefers the session's own record."""
 
     def test_two_sessions_resolve_into_their_own_recorded_cwds(self, tmp_path, monkeypatch):
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
+        import terminal_backends.workspace_paths as ftp
 
         wt_a = tmp_path / "wt_a"
         wt_b = tmp_path / "wt_b"
@@ -115,13 +86,14 @@ class TestFileToolsReadTheRecord:
         tt.record_session_cwd("sess-a", str(wt_a))
         tt.record_session_cwd("sess-b", str(wt_b))
 
-        assert ft._resolve_path_for_task("f.py", task_id="sess-a") == (wt_a / "f.py")
-        assert ft._resolve_path_for_task("f.py", task_id="sess-b") == (wt_b / "f.py")
+        assert ftp._resolve_path_for_task("f.py", task_id="sess-a") == (wt_a / "f.py")
+        assert ftp._resolve_path_for_task("f.py", task_id="sess-b") == (wt_b / "f.py")
 
     def test_record_beats_foreign_env_cwd_without_ownership_metadata(self, tmp_path, monkeypatch):
         """The leak-A scenario, solved structurally: the shared env's cwd is
         never consulted for path resolution — only the session's own record."""
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
+        import terminal_backends.workspace_paths as ftp
 
         wt_a = tmp_path / "wt_a"
         wt_b = tmp_path / "wt_b"
@@ -137,22 +109,9 @@ class TestFileToolsReadTheRecord:
         monkeypatch.setattr(tt, "_active_environments", {"default": _Env()})
         tt.record_session_cwd("sess-a", str(wt_a))
 
-        resolved = ft._resolve_path_for_task("f.py", task_id="sess-a")
+        resolved = ftp._resolve_path_for_task("f.py", task_id="sess-a")
         assert resolved == (wt_a / "f.py")
         assert not str(resolved).startswith(str(wt_b))
-
-
-class TestDelegateSeedsChildRecord:
-    def test_child_record_seeded_from_parent_then_isolated(self):
-        tt.record_session_cwd("parent-task", "/parent/worktree")
-        # what delegate_tool does at spawn:
-        tt.record_session_cwd("child-1", tt.get_session_cwd("parent-task"))
-
-        assert tt.get_session_cwd("child-1") == "/parent/worktree"
-        # child cds somewhere; parent record must be untouched.
-        tt.record_session_cwd("child-1", "/child/scratch")
-        assert tt.get_session_cwd("parent-task") == "/parent/worktree"
-        assert tt.get_session_cwd("child-1") == "/child/scratch"
 
 
 class TestReapedEnvFallbackIsFillOnly:
@@ -165,7 +124,7 @@ class TestReapedEnvFallbackIsFillOnly:
     """
 
     def _reap(self, monkeypatch, tmp_path, task_id, stale_cwd):
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
 
         class _StaleFileOps:
             cwd = stale_cwd

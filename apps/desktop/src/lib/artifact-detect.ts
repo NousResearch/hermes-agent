@@ -34,11 +34,15 @@ const CODE_MIN_CHARS = 3000
 const HTML_LANGUAGES = new Set(['html', 'htm', 'xhtml'])
 
 // Languages whose fences are never artifacts: prose-ish, terminal output, and
-// the fences already owned by richer renderers (mermaid diagrams, small svg).
+// the fences already owned by richer renderers (mermaid diagrams, small svg,
+// listing cards). Artifact detection runs BEFORE the rich-fence registry, so a
+// language that has its own renderer must opt out here or a long enough fence
+// gets promoted to a code card and never reaches it.
 const NON_ARTIFACT_LANGUAGES = new Set([
   '',
   'console',
   'diff',
+  'listing',
   'log',
   'logs',
   'markdown',
@@ -80,11 +84,14 @@ function titleFromTag(content: string, tag: 'h1' | 'title'): string {
 }
 
 const CODE_DECLARATION_RE =
-  /(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|struct|interface|enum|trait|impl|def|fn)\s+([A-Za-z_$][\w$]*)/
+  /(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|struct|interface|enum|trait|impl|def|fn)\s+([\p{L}_$][\p{L}\p{N}\p{M}_$]*)/u
 
 // `// app.py`, `# server.ts`, `<!-- index.html -->`, `/* main.rs */` on the
 // first meaningful line — the de-facto LLM convention for naming a file.
-const FILENAME_COMMENT_RE = /^\s*(?:\/\/|#|--|<!--|\/\*)\s*([\w./-]+\.[a-z0-9]{1,8})\b/i
+// Names may use any script (`données.py`, `résumé.py`): an ASCII-only match
+// drops the title, and every such block of a language then shares one slug.
+const FILENAME_COMMENT_RE =
+  /^\s*(?:\/\/|#|--|<!--|\/\*)\s*([\p{L}\p{N}\p{M}_./-]+\.[a-z0-9]{1,8})(?![\p{L}\p{N}\p{M}_])/iu
 
 function codeTitle(language: string, content: string): string {
   const head = content.slice(0, 2000)
@@ -155,11 +162,14 @@ export function detectArtifact(language: string | undefined, code: string | unde
 }
 
 /** Stable identity slug for versioning: the same (kind, title, language) in a
- *  session is treated as one artifact the model iterates on. */
+ *  session is treated as one artifact the model iterates on. Combining marks
+ *  stay (`दिन` and `दीन` differ only by a vowel sign), and NFC makes a
+ *  decomposed `donne\u0301es.py` the same artifact as `données.py`. */
 export function artifactSlug(detection: Pick<ArtifactDetection, 'kind' | 'language' | 'title'>): string {
   const title = detection.title
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
 
@@ -217,7 +227,8 @@ const DOWNLOAD_EXTENSION_BY_LANGUAGE: Record<string, string> = {
 export function artifactDownloadName(kind: ArtifactKind, language: string, title: string): string {
   const base =
     title
-      .replace(/[^\p{L}\p{N}._ -]+/gu, '')
+      .normalize('NFC')
+      .replace(/[^\p{L}\p{N}\p{M}._ -]+/gu, '')
       .trim()
       .replace(/\s+/g, '-')
       .slice(0, 60) || 'artifact'

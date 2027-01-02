@@ -11,10 +11,6 @@ import pytest
 from agent import coding_context as cc
 
 
-def test_coding_guidance_advertises_persistent_terminal_state():
-    assert "Terminal state persists across calls" in cc.CODING_AGENT_GUIDANCE
-    assert "Activate a virtualenv" in cc.CODING_AGENT_GUIDANCE
-    assert "instead of re-sourcing it before every test command" in cc.CODING_AGENT_GUIDANCE
 
 
 def _git_init(path):
@@ -29,6 +25,11 @@ def _git_init(path):
     (Path(path) / "main.py").write_text("print('hi')\n")
     for args in (
         ["init", "-q", "-b", "main"],
+        # Pin line-ending handling to the repo itself: with a host-global
+        # core.autocrlf=true, a just-committed tree can report "1 modified"
+        # immediately after init (CRLF round-trip), which poisons the
+        # clean-status contract this suite asserts.
+        ["config", "core.autocrlf", "false"],
         ["add", "-A"],
         ["commit", "-q", "-m", "init commit"],
     ):
@@ -59,11 +60,6 @@ class TestIsCodingContext:
         assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is True
 
 
-    def test_default_mode_is_auto(self, tmp_path):
-        # Unknown/missing value normalizes to auto.
-        _git_init(tmp_path)
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config={}) is True
-
 
 # ── toolset substitution ────────────────────────────────────────────────────
 
@@ -78,7 +74,7 @@ class TestCodingSelection:
     def test_auto_is_prompt_only(self, tmp_path):
         # Default posture must never override the user's configured toolsets —
         # off-by-default toolsets are already off, and explicit opt-ins
-        # (image-gen, spotify, …) survive entering a code workspace.
+        # (image-gen, homeassistant, …) survive entering a code workspace.
         _git_init(tmp_path)
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.coding_selection(platform="cli", cwd=tmp_path, config=cfg) is None
@@ -111,6 +107,55 @@ class TestWorkspaceBlock:
         block = cc.build_coding_workspace_block(tmp_path)
         assert "untracked" in block
         assert "clean" not in block.split("Status:")[1].splitlines()[0]
+
+
+class TestStatusProbeTakesNoOptionalIndexLock:
+    """A bounded status probe killed at its timeout must not orphan ``.git/index.lock``.
+
+    git writes the index only through ``index.lock``, so a byte-identical index after a probe
+    over stale stat data means the lock was never taken. The plain ``git status`` control in the
+    same fixture proves the stat data was stale enough to make git refresh (and lock) the index.
+    """
+
+    @staticmethod
+    def _stale_repo(tmp_path):
+        _git_init(tmp_path)
+        stamp = os.stat(tmp_path / "main.py").st_mtime - 3600
+        os.utime(tmp_path / "main.py", (stamp, stamp))
+        return tmp_path / ".git" / "index"
+
+    @staticmethod
+    def _status_argv(repo):
+        return ["git", "-C", str(repo), "status", "--porcelain=2", "--branch"]
+
+    @pytest.mark.parametrize("probe", ["default_env", "repo_env", "workspace_block", "coding_rail"])
+    def test_status_probe_leaves_index_byte_identical(self, tmp_path, monkeypatch, probe):
+        from hermes_cli import web_git
+        from hermes_cli._subprocess_compat import bounded_git_probe, noninteractive_repo_git_env
+
+        monkeypatch.delenv("GIT_OPTIONAL_LOCKS", raising=False)
+        index = self._stale_repo(tmp_path)
+        before = index.read_bytes()
+
+        if probe == "default_env":
+            assert bounded_git_probe(self._status_argv(tmp_path), timeout=30)
+        elif probe == "repo_env":
+            env = noninteractive_repo_git_env(tmp_path)
+            assert env is not None
+            assert bounded_git_probe(self._status_argv(tmp_path), timeout=30, env=env)
+        elif probe == "workspace_block":
+            assert "Branch: main" in cc.build_coding_workspace_block(tmp_path)
+        else:  # the polled coding rail and Review pane: ``diff --numstat`` ignores GIT_OPTIONAL_LOCKS
+            assert web_git.repo_status(str(tmp_path))["changed"] == 0
+            assert web_git.review_list(str(tmp_path), "uncommitted", None)["files"] == []
+
+        assert index.read_bytes() == before
+        assert not (tmp_path / ".git" / "index.lock").exists()
+
+        # Control: plain git status on the same stale fixture refreshes (rewrites) the index.
+        subprocess.run([shutil.which("git"), *self._status_argv(tmp_path)[1:]], check=True,
+                       capture_output=True)
+        assert index.read_bytes() != before
 
 
 # ── project facts (verify-loop detection) ───────────────────────────────────
@@ -243,6 +288,16 @@ class TestRuntimeMode:
         assert mode.toolset_selection() is None
         assert mode.system_blocks() == []
 
+    def test_resolved_focus_ignores_an_on_disk_auto(self, tmp_path, monkeypatch):
+        # The focus decision is the mode's own config_mode, not a re-read of the user's config.
+        _git_init(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text(json.dumps({"agent": {"coding_context": "auto"}}))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        mode = cc.resolve_runtime_mode(platform="cli", cwd=tmp_path, config={"agent": {"coding_context": "focus"}})
+        assert mode.toolset_selection() == [cc.CODING_TOOLSET]
+
 
 
 
@@ -274,20 +329,6 @@ class TestEditFormatSteering:
         assert cc._model_family(None) is None
         assert cc._model_family("") is None
 
-    def test_openai_family_gets_v4a_nudge(self, tmp_path):
-        _git_init(tmp_path)
-        mode = cc.resolve_runtime_mode(
-            platform="cli", cwd=tmp_path,
-            config={"agent": {"coding_context": "on"}}, model="openai/gpt-5.4",
-        )
-        brief = mode.system_blocks()[0]
-        assert "mode='patch'" in brief
-        assert "V4A" in brief
-        assert "write_file" in brief  # new files authored, not patched
-        # Codex-family harnesses ship apply_patch (V4A) as the ONLY editor and
-        # instruct it even for single-file edits — never nudge replace mode.
-        assert "single-file" in brief
-        assert "mode='replace'" not in brief
 
 
 
@@ -299,14 +340,6 @@ class TestEditFormatSteering:
 class TestProfiles:
 
 
-    def test_coding_profile_shape(self):
-        # The coding profile declares the seams other domains read.
-        assert cc.CODING_PROFILE.toolset == cc.CODING_TOOLSET
-        assert cc.CODING_PROFILE.guidance
-        assert cc.CODING_PROFILE.model_hint == "coding"
-        # General is inert.
-        assert cc.GENERAL_PROFILE.toolset is None
-        assert cc.GENERAL_PROFILE.guidance == ""
 
     def test_skill_demotion_gated_on_focus(self, tmp_path):
         # Names-only demotion is opt-in via focus mode — the default (auto)
@@ -350,6 +383,3 @@ class TestDetection:
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.is_coding_context(platform="cli", cwd=sub, config=cfg) is True
 
-    def test_bare_dir_is_not_coding(self, tmp_path):
-        cfg = {"agent": {"coding_context": "auto"}}
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is False

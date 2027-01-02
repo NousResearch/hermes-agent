@@ -1,0 +1,24 @@
+name: fleet-model-matrix
+title: "Fleet Model Matrix"
+repo: https://github.com/cygnostik/hermes-FMM
+sha: "7e0a5b82d43eb84ad33a26b602842372b66f9c35"
+description: "Compare model settings across Hermes agents. Preview changes, apply them to selected agents and restore from backups. Save presets for auxiliary tasks, delegation and Mixture of Agents. Disclosure — reads and writes the auxiliary, delegation and moa sections (plus main model, fallback providers and provider endpoints only when turned on) in selected profiles' config.yaml through Hermes config and gateway APIs on machines connected to Hermes Desktop, falling back to profile-scoped `hermes config` commands on older gateways; when you opt in on a push, it installs or enables required catalog plugins on destination agents, and they stay installed after a restore; presets and pre-change backups are kept in plugin data with credential values removed; no third-party network calls, background daemons, or reads of .env or auth.json."
+maintainer: "cygnostik"
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+version: "1.1.0"
+docs_url: https://github.com/cygnostik/hermes-FMM#readme
+readme: true
+image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/catalog-banner-1200x600.png
+screenshots:
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/01-matrix-overview-dark.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/02-fleet-diff-preview.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/03-moa-and-delegation-editor.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/04-light-theme.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

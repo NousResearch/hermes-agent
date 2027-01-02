@@ -4,7 +4,9 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import { sessionTitle } from '@/lib/chat-runtime'
+import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
+import { $bindings, bindingsFor } from '@/store/keybinds'
 import { $switcherIndex, $switcherOpen, $switcherSessions, closeSwitcher } from '@/store/session-switcher'
 
 import { SessionStatusDot } from './chat/session-status-dot'
@@ -17,6 +19,7 @@ export function SessionSwitcher() {
   const open = useStore($switcherOpen)
   const sessions = useStore($switcherSessions)
   const index = useStore($switcherIndex)
+  const bindings = useStore($bindings)
   const navigate = useNavigate()
 
   const activeRef = useRef<HTMLDivElement>(null)
@@ -39,6 +42,7 @@ export function SessionSwitcher() {
       {/* Transparent click-catcher: click-away closes, but no dim/blur. */}
       <div
         className="fixed inset-0 z-(--z-switcher-backdrop)"
+        data-modal-inert=""
         onMouseDown={e => {
           e.preventDefault()
           closeSwitcher()
@@ -50,9 +54,11 @@ export function SessionSwitcher() {
           HUD_SURFACE,
           'dt-portal-scrollbar z-(--z-switcher) max-h-[min(22rem,64vh)] w-[min(19rem,calc(100vw-2rem))] select-none overflow-y-auto p-1'
         )}
+        data-modal-inert=""
       >
         {sessions.map((session, i) => {
           const selected = i === index
+          const slotCombo = i < 9 ? bindingsFor(`session.slot.${i + 1}`, bindings)[0] : undefined
 
           return (
             <div
@@ -71,14 +77,14 @@ export function SessionSwitcher() {
             >
               <SessionStatusDot className="shrink-0" session={session} storedSessionId={session.id} />
               <span className="min-w-0 flex-1 truncate">{sessionTitle(session)}</span>
-              {i < 9 && (
+              {slotCombo && (
                 <span
                   className={cn(
                     'shrink-0 font-mono text-[0.625rem] tabular-nums',
                     selected ? 'text-accent-foreground/70' : 'text-(--ui-text-quaternary)'
                   )}
                 >
-                  ⌃{i + 1}
+                  {formatCombo(slotCombo)}
                 </span>
               )}
             </div>

@@ -160,8 +160,9 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     """Map a one-shot turn result onto a process exit code, for both `-q` and `-Q`.
 
     0 only when the turn completed; 130 when it was interrupted; 1 when it failed, stopped
-    partway (`partial`, `completed: False`) or never ran at all (credentials / agent init
-    failed, so ``result`` is not a dict). A Kanban worker (``HERMES_KANBAN_TASK`` set) that
+    partway (`partial`, `completed: False`), carried an ``error`` (the shape runtimes like the
+    codex app-server report before flag normalization) or never ran at all (credentials /
+    agent init failed, so ``result`` is not a dict). A Kanban worker (``HERMES_KANBAN_TASK`` set) that
     failed purely on a provider rate-limit / billing wall exits ``KANBAN_RATE_LIMIT_EXIT_CODE``
     (EX_TEMPFAIL): the dispatcher books that run ``rate_limited`` and requeues the task
     WITHOUT counting a failure, so a quota window or a provider outage cannot trip the breaker.
@@ -264,7 +265,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
 
         _report_turn(result)
-        if isinstance(result, dict) and not result.get("failed"):
+        if isinstance(result, dict) and _single_query_exit_code(result) == 0:
             history = result.get("messages") or cli.conversation_history
 
             def _follow_up(text):
@@ -324,10 +325,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     # -> provider 4xx) on stderr so piped stdout stays clean.
     if emitter is not None:
         pass  # the result record below carries text/error; nothing else may touch stdout
-    elif (
-        not response and isinstance(result, dict) and result.get("error")
-        and (result.get("failed") or result.get("partial"))
-    ):
+    elif not response and isinstance(result, dict) and result.get("error"):
         print(t("gateway.model.error_prefix", error=result["error"]), file=sys.stderr)
     elif response:
         print(terminal_text(response))

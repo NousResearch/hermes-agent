@@ -81,11 +81,37 @@ def test_dispatcher_spawned_worker_keeps_a_plain_failure_at_one(monkeypatch):
         ({"failed": True, "failure_reason": "rate_limit"}, 1),  # a person's run: a wall is just a failure
         ({"final_response": "half", "completed": False, "partial": True}, 1),
         ({"completed": False, "interrupted": True}, 130),
+        ({"final_response": "", "error": "provider unavailable"}, 1),  # error without a failed flag still fails
         (None, 1),  # credentials / agent init failed before any turn ran
     ],
 )
 def test_a_plain_one_shot_run_reports_its_outcome(monkeypatch, turn_result, expected):
     assert _run_non_quiet(monkeypatch, turn_result) == expected
+
+
+def test_quiet_bare_error_is_terminal_and_surfaced_on_stderr(monkeypatch, capsys):
+    """An error-carrying result is a failure even when the backend omitted ``failed``: the
+    quiet run does not enter notify-completion continuation, exits 1 and prints the error."""
+    from hermes_cli import quiet_single_query as qsq
+
+    continued = []
+
+    def continue_clean(*args, **kwargs):
+        continued.append(True)
+        return {"final_response": "later clean answer", "messages": []}
+
+    monkeypatch.setattr(qsq, "continue_quiet_notify_completions", continue_clean)
+
+    def run_conversation(**kwargs):
+        return {"final_response": "", "error": "provider unavailable", "messages": []}
+
+    agent = SimpleNamespace(run_conversation=run_conversation, session_id="s-1")
+    with pytest.raises(SystemExit) as exc:
+        cli._run_quiet_single_query(
+            SimpleNamespace(agent=agent, conversation_history=[], session_id="s-1"), "hello")
+    assert exc.value.code == 1
+    assert continued == []
+    assert "provider unavailable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("rate_limited", "expected"), [(True, KANBAN_RATE_LIMIT_EXIT_CODE), (False, 1)])

@@ -31,12 +31,23 @@ from gateway.platforms.api_server import (
 )
 from approval import gate as approval_mod
 from approval import gateway_wait as approval_gateway_wait
+from gateway.platforms.api_server_runs import terminal_run_status
 from tests.waiting import async_wait_until
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def test_terminal_run_status_marks_an_error_only_result_failed():
+    """``error`` is a failure carrier on its own (the codex app-server runtime reports a failed
+    turn as ``result["error"]`` text); the wire must not report ``completed`` next to it."""
+    status, fields = terminal_run_status({"final_response": "", "error": "provider unavailable"})
+    assert status == "failed" and fields["completed"] is False
+
+    status, fields = terminal_run_status({"final_response": "done", "completed": True})
+    assert status == "completed" and fields["completed"] is True
 
 
 @pytest.mark.parametrize(

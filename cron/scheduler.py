@@ -2002,7 +2002,8 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     turn_exit_reason = str(result.get("turn_exit_reason") or "")
     final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
-    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
+    if (result.get("failed") is True or result.get("error")
+            or (result.get("completed") is False and not max_iteration_summary)):
         raise _ur.failed_turn_error(result, final_response_text)
     if (err := useless_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)

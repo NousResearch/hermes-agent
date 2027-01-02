@@ -797,8 +797,10 @@ class CLIChatTurnMixin:
                 self._pending_input.put(pending)
             deliver_leftover_steer(self, turn)  # muting hides the reply, never the user's /steer
             return None
-        # "failed"/"partial" with an empty final_response: no usable answer.
-        if turn.result and (turn.result.get("failed") or turn.result.get("partial")) and not response:
+        # An unfinished result with an empty final_response has no usable answer. The shared
+        # classifier keeps an interrupted turn (also completed=False) out of this path: an empty
+        # interrupted response is a cancellation, not an error to synthesize or a reason to stop voice.
+        if turn.result and classify_turn_outcome(turn.result) == "unfinished" and not response:
             from hermes_cli.cli_chat_error_copy import chat_error_response
             response = chat_error_response(
                 str(turn.result.get("error") or t("cli.chat.unknown_error")),
@@ -974,7 +976,9 @@ class CLIChatTurnMixin:
         """Response box (close TTS-drawn box / post-stream transform / Rich Panel), then billing CTA."""
         from cli import ChatConsole, _ACCENT, _RST, _cprint, _post_stream_transform_output
         if response and not (turn.result and turn.result.get("response_previewed", False)):
-            is_error_response = turn.result and (turn.result.get("failed") or turn.result.get("partial"))
+            # The shared outcome verdict, so an error-only / completed=False result's synthesized
+            # diagnostic is not suppressed by the streaming/TTS "already on screen" branches.
+            is_error_response = turn.result and classify_turn_outcome(turn.result) == "unfinished"
             # An interrupted reply that streamed before a tool-call boundary reset the segment
             # state is already on screen (#65666). Only suppress when the response IS that text:
             # unstreamed interrupt/status messages and completed replies still get their Panel.

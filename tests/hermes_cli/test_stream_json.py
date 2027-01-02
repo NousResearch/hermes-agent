@@ -42,11 +42,41 @@ def test_emitter_event_stream_is_valid_jsonl(capsys):
     assert all("timestamp" in e for e in events)
 
 
-def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
+def test_emit_result_never_reports_success_for_an_errored_result(capsys):
+    """The terminal envelope must not carry ``error`` while reporting ``exit_code: 0``;
+    CI consumers key success off that field."""
+    emitter = StreamJsonEmitter(model="m", session_id="s-err")
+    code = emitter.emit_result({"final_response": "", "error": "provider unavailable"})
+    events = _events(capsys)
+    assert code != 0
+    assert events[-1]["exit_code"] == code and events[-1]["exit_code"] != 0
+    assert events[-1]["error"] == "provider unavailable"
+
+
+def test_emit_result_explicit_exit_code_wins(capsys):
+    """An explicit nonzero exit code is never folded down by the error heuristic."""
+    emitter = StreamJsonEmitter(model="m", session_id="s-1")
+    assert emitter.emit_result({"error": "boom"}, exit_code=5) == 5
+    emitter2 = StreamJsonEmitter(model="m", session_id="s-2")
+    assert emitter2.emit_result({"final_response": "ok"}) == 0
+    results = [e for e in _events(capsys) if e["type"] == "result"]
+    assert [e["exit_code"] for e in results] == [5, 0]
+
+
+def test_single_query_exit_code_treats_a_bare_error_as_failure():
+    """``_single_query_exit_code`` feeds the plain ``-q``/``-Q`` process exit and the turn
+    report's exit_code field; an ``error``-carrying result is not a clean completion."""
+    from cli import _single_query_exit_code
+    assert _single_query_exit_code({"final_response": "", "error": "provider unavailable"}) == 1
+    assert _single_query_exit_code({"final_response": "ok", "completed": True}) == 0
+
+
+def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True, receipt_result=None):
     """parser → cmd_chat → gateway transport with a deterministic fake authority peer.
 
     ``run_turn(peer)`` plays the authority: it queues the execution events a turn would publish and
     returns the terminal ``message.complete`` payload (or raises ``KeyboardInterrupt`` for Ctrl-C).
+    ``receipt_result`` overrides what ``prompt.receipt`` reports as the settled result.
     """
     import asyncio
     from contextlib import asynccontextmanager
@@ -69,7 +99,9 @@ def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
             if method == "session.create":
                 return {"stored_session_id": "session-123", "info": {"model": "test-model"}}
             if method == "prompt.receipt":  # the settled result the exit code is judged from
-                return {"status": "terminal", "result": {"completed": True, "final_response": "hello"}}
+                result = receipt_result if receipt_result is not None else {
+                    "completed": True, "final_response": "hello"}
+                return {"status": "terminal", "result": result}
             assert method == "prompt.submit"
             self.emit("message.complete", {**run_turn(self), "admission_id": "adm-1"})
             return {"admission_id": "adm-1"}
@@ -118,6 +150,17 @@ def test_chat_stream_json_implies_quiet_and_closes_with_result(monkeypatch, caps
     assert events[-1]["exit_code"] == exit_code
     # A launch refused before the gateway created a session has none to report.
     assert events[-1]["session_id"] == ("session-123" if credentials_ok else "")
+
+
+def test_chat_stream_json_error_only_turn_exits_nonzero(monkeypatch, capsys):
+    """A settled result carrying ``error`` without a ``failed`` flag must not report success
+    (the shape runtimes like the codex app-server report before flag normalization)."""
+    code, events = _run_stream_json_chat(
+        monkeypatch, capsys, lambda _peer: {"text": "", "outcome": "completed"},
+        receipt_result={"final_response": "", "error": "provider unavailable"})
+    assert code == 1
+    assert [e["type"] for e in events] == ["system", "result"]
+    assert events[-1]["exit_code"] == 1
 
 
 @pytest.mark.parametrize("argv, message", [

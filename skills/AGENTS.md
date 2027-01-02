@@ -56,6 +56,12 @@ Every new or modernised skill — bundled, optional, or contributed — meets al
    live network. Run `scripts/run_tests.sh tests/skills/test_<skill>_skill.py -q`.
 8. **`.env.example` additions sit in a clearly delimited block.** Contributor copies of the file are
    usually stale; edits outside the skill's own block are dropped during salvage.
+9. **Mandatory rules are gates, not mechanism descriptions.** A rule that explains how to do X
+   without stating when X must happen reads as optional advice and gets skipped. A hard rule carries
+   a trigger tied to a workflow moment ("before reporting done", "when planning the delegation"),
+   unambiguous modality ("every…", "never…" — not "route X through Y"), and a definition of done it
+   blocks on. Cross-skill references carry their timing, not a bare "see <skill>". Self-test: would
+   the sentence look wrong to someone who just decided to skip it?
 
 No `offset`/`limit` pagination on skill-loading tools — the agent must read a skill fully (root).
 After changing a SKILL.md, run `just docs-generate` and commit the regenerated pages (CI compares them).

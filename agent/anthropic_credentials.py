@@ -67,12 +67,17 @@ def _first_env(*names: str) -> str:
     return next((v for v in (_getenv(n).strip() for n in names) if v), "")
 
 
+def _is_console_key(key: str) -> bool:
+    """True for the Anthropic Console API-key families, which pay per token (#133856)."""
+    return key.startswith(("sk-ant-api", "sk-ant-usr", "sk-ant-svc", "sk-ant-admin"))
+
+
 def _is_oauth_token(key: str) -> bool:
     """True for Anthropic OAuth/setup tokens (sk-ant-oat*, eyJ JWTs, cc-); False for the Console
     API-key families sk-ant-api*, sk-ant-usr*, sk-ant-svc* and sk-ant-admin* (#133856) — they pay
     per token and authenticate as x-api-key, so the Claude Code identity must not ride along.
     Unknown sk-ant-* prefixes still classify as OAuth so OAuth prefixes Anthropic ships later keep working."""
-    if not key or key.startswith(("sk-ant-api", "sk-ant-usr", "sk-ant-svc", "sk-ant-admin")):
+    if not key or _is_console_key(key):
         return False
     return key.startswith(("sk-ant-", "eyJ", "cc-"))
 
@@ -1051,6 +1056,28 @@ def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
     if token and _keychain_blocked.get():
         _keychain_blocked.set(False)
     return _available_anthropic_token(token, model)
+
+
+def resolve_anthropic_console_key(*, model: Optional[str] = None, past_login: bool = True) -> Optional[str]:
+    """The Console API key the environment configures, for a session that already runs on a static key.
+
+    Only environment variables can hold one, so no login is read, refreshed or rewritten here. With
+    *past_login* an OAuth token in a higher-ranked variable is skipped; without it that token wins, as in
+    ``resolve_anthropic_token()``, and there is no Console key to return. *model* applies the same cooldown."""
+    values = [v for v in (_getenv(n).strip() for n in
+                          ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")) if v]
+    key = next((v for v in (values if past_login else values[:1]) if _is_console_key(v)), None)
+    return _available_anthropic_token(key, model)
+
+
+def chosen_anthropic_key(key) -> Optional[str]:
+    """*key* unless it is the environment's Console key: a session built on it does not take a later
+    ``ANTHROPIC_API_KEY`` for its rotation. Outside a profile scope the origin is unknown and *key* stays."""
+    from agent.secret_scope import UnscopedSecretError
+    try:
+        return None if key == resolve_anthropic_console_key() else key
+    except UnscopedSecretError:
+        return key
 
 
 def select_anthropic_fallback(pool_token, claude_token) -> Optional[str]:

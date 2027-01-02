@@ -1128,13 +1128,30 @@ class ClientLifecycleMixin:
             # which answers with ANTHROPIC_API_KEY or another login. Only a 401 renews it, and only through
             # the credential that issued it.
             return after_401 and self._adopt_launch_key_refresh(launch_key, refresh_anthropic_token_for_failed_key)
+        # A static key that reached this point (not pool-bound, not an explicit route key, not a launch key)
+        # follows only another Console key (an ANTHROPIC_API_KEY rotation). The global resolver would answer
+        # with an OAuth/setup token, silently moving a pay-per-token route onto the subscription, and would
+        # renew an expired Claude Code login this session never uses. A callable key source is never
+        # materialized here. The key itself decides, never the possibly stale ``_is_anthropic_oauth`` flag.
+        # An empty key has no such route to keep: it takes whatever credential turns up.
+        from agent.anthropic_credentials import _is_oauth_token, resolve_anthropic_console_key
+        raw_key = self._anthropic_api_key
+        if not isinstance(raw_key, str):
+            return False
+        resolve = resolve_anthropic_token
+        if raw_key and not _is_oauth_token(raw_key):
+            # Off the official hosts a key hidden behind an OAuth variable stays home: see official_host above.
+            # A key the agent was built with that was not the environment's (an explicit key, a pool row without
+            # its pool) is no rotation of ANTHROPIC_API_KEY either.
+            past_login = official_host and raw_key != getattr(self, "_anthropic_chosen_key", None)
+            resolve = functools.partial(resolve_anthropic_console_key, past_login=past_login)
         # One 401, one resolution: the second step reuses the first step's answer, because the resolver itself
         # refreshes an expired Claude Code login and asking again would spend that grant a second time.
         seen = self.__dict__.pop("_anthropic_401_resolution", None) if after_401 else None
         new_token = seen[1] if seen and seen[0] == current_key else None
         if new_token is None:
             try:
-                new_token = resolve_anthropic_token(model=self.model)
+                new_token = resolve(model=self.model)
             except Exception:
                 logger.debug("Anthropic credential refresh failed", exc_info=True)
                 return False

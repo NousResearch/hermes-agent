@@ -26,7 +26,7 @@ TERMINAL_CONFIG_ENV_MAP: dict[str, str] = {
         for key in (
             "modal_mode", "degraded_mode", "cwd", "temp_dir", "timeout", "lifetime_seconds",
             "docker_image", "docker_forward_env", "modal_image",
-            "daytona_image", "vercel_runtime", "vercel_image", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
+            "daytona_image", "vercel_runtime", "vercel_image", "kubernetes", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
             "ssh_sync_files", "ssh_passthrough_env",
             "container_cpu", "container_memory", "container_disk", "container_persistent",
             "docker_volumes", "docker_env", "docker_mount_cwd_to_workspace", "docker_network",
@@ -163,6 +163,9 @@ def resolve_terminal_env(
     values: dict[str, str] = {}
     sources: dict[str, TerminalEnvSource] = {}
     for cfg_key, env_var in TERMINAL_CONFIG_ENV_MAP.items():
+        # The Kubernetes blob belongs only to its selected backend.
+        if cfg_key == "kubernetes" and backend.strip().lower() != "kubernetes":
+            continue
         picked = backend_pick if cfg_key == "backend" else _pick_terminal_key(
             cfg_key, env_var, raw, defaults, env_in, should_override,
         )

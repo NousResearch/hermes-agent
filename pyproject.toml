@@ -283,6 +283,8 @@ piper = [
 modal = ["modal==1.7.0"]
 daytona = ["daytona==0.225.0"]
 vercel = ["vercel==0.7.2"]
+# Kubernetes session-pod terminal backend; baked into the cluster image.
+kubernetes = ["kubernetes==36.0.3"]
 messaging = [
   "python-telegram-bot[webhooks]==22.8",
   "discord.py[voice]==2.7.1",

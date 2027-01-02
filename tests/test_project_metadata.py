@@ -108,7 +108,7 @@ def test_lazy_installable_extras_excluded_from_all():
         "edge-tts", "tts-premium",
         "voice",  # sounddevice / numpy
         "whisper",
-        "modal", "daytona", "vercel",
+        "modal", "daytona", "vercel", "kubernetes",
         "messaging", "slack", "matrix", "matrix-e2ee", "feishu",
         "telegram", "discord",
         "wake", "wake-openwakeword", "wake-sherpa", "wake-porcupine",

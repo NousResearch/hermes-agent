@@ -21,6 +21,9 @@ def _probe_surface(bridge_fn, keys: set[str]) -> dict[str, str]:
         for key in sorted(keys):
             for var in [v for v in os.environ if v.startswith("TERMINAL_")]:
                 del os.environ[var]
+            # The Kubernetes blob belongs only to its selected backend.
+            if key == "kubernetes":
+                os.environ["TERMINAL_ENV"] = "kubernetes"
             bridge_fn({key: probe})
             written = [
                 v for v, val in os.environ.items()
@@ -51,8 +54,9 @@ def test_cli_gateway_scope_and_config_set_share_canonical_terminal_map():
     # 2. Classic CLI bridge (_mirror_config_to_env) — hide gateway.run from sys.modules so the real
     # CLI non-gateway branch runs, using non-local backend so cwd isn't overwritten by os.getcwd().
     def _cli_probe(mapping: dict[str, str]) -> None:
-        cfg = {"terminal": {"backend": "docker", **mapping}}
-        user = {"terminal": {"backend": "docker", **mapping}} if "backend" not in mapping else {"terminal": dict(mapping)}
+        backend = "kubernetes" if "kubernetes" in mapping else "docker"
+        cfg = {"terminal": {"backend": backend, **mapping}}
+        user = {"terminal": {"backend": backend, **mapping}} if "backend" not in mapping else {"terminal": dict(mapping)}
         _mirror_config_to_env(cfg, user, True)
 
     saved_gw = sys.modules.pop("gateway.run", None)

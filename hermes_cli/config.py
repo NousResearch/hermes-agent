@@ -1763,6 +1763,9 @@ from hermes_cli.terminal_env import (
     terminal_env_value as _terminal_env_value,
 )
 
+# Paths and the Kubernetes blob stay in config.yaml; they are never mirrored into .env.
+_TERMINAL_ENV_MIRROR_EXCLUDED = frozenset({"terminal.cwd", "terminal.kubernetes"})
+
 
 def apply_terminal_config_to_env(
     *,
@@ -2915,7 +2918,7 @@ def set_config_value(key: str, value: str, force: bool = False):
 
     # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
     env_var = terminal_config_env_var_for_key(key)
-    if env_var and key != "terminal.cwd":
+    if env_var and key not in _TERMINAL_ENV_MIRROR_EXCLUDED:
         save_env_value(env_var, _terminal_env_value(value))
 
     _touch_skin_file(key, value)
@@ -3071,7 +3074,7 @@ def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
 
     from hermes_cli.left_core_migration import LEFT_CORE_TERMINAL_KEYS
     env_var = terminal_config_env_var_for_key(key) or LEFT_CORE_TERMINAL_KEYS.get(key)
-    if env_var and key != "terminal.cwd":
+    if env_var and key not in _TERMINAL_ENV_MIRROR_EXCLUDED:
         removed = remove_env_value(env_var) or removed
 
     if not removed:

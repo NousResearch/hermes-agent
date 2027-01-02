@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from bots.desktop import lease
+from browser.screen import lease as screen_lease
 from tools.computer_use import program, tool
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend import CuaDriverBackend
@@ -249,6 +250,22 @@ def act(args):
 
 def load(window, page):
     return lambda: setattr(window, "page", page)
+
+
+def test_browser_handback_invalidates_a_sequence_only_on_the_shared_screen(window):
+    """The same window and title may now show a different form at the captured coordinates."""
+    screen_lease.acquire("viewer", shared_display=False)
+    try:
+        assert act(FIRST["run_steps"])["ok"]
+    finally:
+        screen_lease.release("viewer")
+    assert "error" not in act(CAPTURE)
+    screen_lease.acquire("viewer", shared_display=True)
+    screen_lease.release("viewer")
+    refused = act(FIRST["run_steps"])
+    assert refused["completed"] == 0 and window.clicks == 1
+    assert "error" not in act(CAPTURE)
+    assert act(FIRST["run_steps"])["ok"] and window.clicks == 2
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["page", "title only"])

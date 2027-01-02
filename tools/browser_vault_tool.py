@@ -42,8 +42,8 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
-from browser import session_cdp
-from browser import screen_lease as _bs_lease
+from browser import session as browser_session, session_cdp, supervisor as browser_supervisor
+from browser.screen import lease as _bs_lease
 from tools.browser_vault_preview import active_page
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
@@ -229,7 +229,6 @@ def _eval_channel(task_id: str) -> tuple[BrowserBackend | None, str | None, dict
 
 
 def _inspect_page(task_id: str, expression: str) -> dict[str, Any]:
-
     with _bs_lease.agent_command(enabled=active_page() is None):
         return _eval_js(task_id, expression)
 
@@ -258,9 +257,7 @@ def _ensure_supervisor(task_id: str):
     ``browser.cdp_url``/override endpoint that browser_cdp and browser_dialog drive. A task that HAS a
     session never borrows the override: a session without a CDP endpoint refuses instead. None when no
     endpoint is known; a fill then refuses rather than touching argv."""
-    from browser.supervisor import SUPERVISOR_REGISTRY
-
-    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)  # a fill is using it: not idle
+    supervisor = browser_supervisor.SUPERVISOR_REGISTRY.get(task_id, touch=True)  # a fill is using it: not idle
     if supervisor is not None:
         return supervisor
     from browser.session import session_for_task
@@ -271,8 +268,9 @@ def _ensure_supervisor(task_id: str):
         return None
     policy, timeout_s = session_cdp.get_dialog_policy_config()
     try:
-        return SUPERVISOR_REGISTRY.get_or_start(task_id=task_id, cdp_url=session_cdp.resolve_cdp_override(cdp_url),
-                                                dialog_policy=policy, dialog_timeout_s=timeout_s)
+        return browser_supervisor.SUPERVISOR_REGISTRY.get_or_start(
+            task_id=task_id, cdp_url=session_cdp.resolve_cdp_override(cdp_url),
+            dialog_policy=policy, dialog_timeout_s=timeout_s)
     except Exception as exc:  # health: allow BLE001 -- a failed attach is reported as supervisor_required
         logger.debug("vault fill: supervisor attach to the task's session failed (%s)", exc)
         return None
@@ -1354,9 +1352,15 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
 }
 
 
+def _vault_session(task_id: Optional[str]) -> dict[str, Any]:
+    """Follow the live supervisor before the task's default session, as _ensure_supervisor does."""
+    supervisor = browser_supervisor.SUPERVISOR_REGISTRY.get(task_id or "default")
+    endpoint = getattr(supervisor, "cdp_url", None)
+    return browser_session.local_session_for_endpoint(endpoint) if endpoint else browser_session.session_for_task(task_id)
+
+
 def _bot_desktop_browser_session(task_id: Optional[str]) -> bool:
-    from browser.session import session_for_task, shares_bot_desktop_browser
-    return shares_bot_desktop_browser(session_for_task(task_id))
+    return browser_session.shares_bot_desktop_browser(_vault_session(task_id))
 
 
 def _fenced_page_op(task_id: Optional[str], fn) -> str:
@@ -1367,9 +1371,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     One exception: removing an operation's own stamps (``_stamps_removed``) still runs after a
     takeover. It reads and writes no value, moves no focus and fires no event, and the stamps carry
     a per-operation name that nothing else would ever remove."""
-    from browser.session import run_fenced, session_for_task
-
-    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()}, prompts=True)
+    res = browser_session.run_fenced(_vault_session(task_id), lambda: {"raw": fn()}, prompts=True)
     return res["raw"] if "raw" in res else json.dumps(res)
 
 

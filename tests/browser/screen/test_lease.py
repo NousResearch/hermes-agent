@@ -1,4 +1,4 @@
-"""Tests for cross-platform browser control lease and fencing (``browser/screen_lease.py``)."""
+"""Tests for cross-platform browser control lease and fencing (``browser/screen/lease.py``)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from browser import screen as browser_screen, screen_lease
-from browser.session import human_holds_shared_browser, run_fenced, should_skip_per_turn_browser_cleanup
+from browser.screen import activity as browser_screen, lease as screen_lease
+from browser.session import human_holds_shared_browser, run_fenced
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 
@@ -68,9 +68,15 @@ def test_corrupt_lease_fails_closed(tmp_path):
     try:
         path = tmp_path / "cache" / "browser" / "control-lease.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        previous = screen_lease.acquire("viewer", target_id="T1")
         path.write_text("{not-json", encoding="utf-8")
         assert screen_lease.human_holds()
-        assert screen_lease.get().holder == screen_lease.HUMAN
+        with pytest.raises(screen_lease.HumanHasControl):
+            screen_lease.assert_agent_may_act()
+        recovered = screen_lease.acquire("viewer", target_id="T1")
+        assert recovered.epoch > previous.epoch
+        assert screen_lease.release("viewer", epoch=previous.epoch).holder == screen_lease.HUMAN
+        assert screen_lease.release("viewer", epoch=recovered.epoch).holder == screen_lease.AGENT
     finally:
         reset_hermes_home_override(token)
 
@@ -104,76 +110,72 @@ def test_run_fenced_excludes_mid_flight_takeover_for_any_browser_backend(tmp_pat
         reset_hermes_home_override(token)
 
 
-def test_lease_and_viewers_are_profile_isolated_and_protect_from_cleanup(tmp_path):
+def test_lease_and_viewers_are_profile_isolated_and_protect_from_cleanup(tmp_path, monkeypatch):
+    from browser import session, session_lifecycle
+
     home_a = tmp_path / "profile_a"
     home_b = tmp_path / "profile_b"
     home_a.mkdir()
     home_b.mkdir()
+    watched = {"cdp_url": "ws://127.0.0.1:1234/devtools/browser/watched"}
+    other = {"cdp_url": "ws://127.0.0.1:1234/devtools/browser/replacement"}
+    monkeypatch.setattr(session, "_active_sessions", {"chat": watched, "unused": other})
 
     tok_a = set_hermes_home_override(home_a)
     try:
-        screen_lease.acquire("viewer-a")
-        assert human_holds_shared_browser({"features": {"local": True}})
-        assert should_skip_per_turn_browser_cleanup()
+        screen_lease.acquire("viewer-a", endpoint_id=browser_screen.endpoint_id(watched["cdp_url"]))
+        assert human_holds_shared_browser(watched)
+        assert not human_holds_shared_browser(other)
+        assert session_lifecycle.defer_browser_cleanup("chat", headed=False)
+        assert not session_lifecycle.defer_browser_cleanup("unused", headed=False)
     finally:
         reset_hermes_home_override(tok_a)
 
     tok_b = set_hermes_home_override(home_b)
     try:
         assert not screen_lease.human_holds()
-        assert not should_skip_per_turn_browser_cleanup()
-        stream_1 = browser_screen.register_viewer(str(home_b.resolve()))
-        stream_2 = browser_screen.register_viewer(str(home_b.resolve()))
+        assert not human_holds_shared_browser(watched)
+        home = str(home_b.resolve())
+        stream_1 = browser_screen.register_viewer(home, cdp_url=watched["cdp_url"])
+        stream_2 = browser_screen.register_viewer(home, cdp_url=watched["cdp_url"])
         try:
-            assert should_skip_per_turn_browser_cleanup()
-            assert human_holds_shared_browser({"features": {"local": True}})
-            # Closing one overlapping stream keeps protection alive for the second stream.
-            browser_screen.unregister_viewer(str(home_b.resolve()), stream_1)
-            assert browser_screen.has_active_viewer(str(home_b.resolve()))
-            assert should_skip_per_turn_browser_cleanup()
+            browser_screen.unregister_viewer(home, stream_1)
+            assert human_holds_shared_browser(watched)
+            browser_screen.heartbeat_viewer(home, stream_2)
+            # A second process can see only the heartbeat file.
+            with monkeypatch.context() as remote:
+                remote.setattr(browser_screen, "_active_viewers", set())
+                assert human_holds_shared_browser(watched)
+                assert not human_holds_shared_browser(other)
         finally:
-            browser_screen.unregister_viewer(str(home_b.resolve()), stream_2)
-        assert not should_skip_per_turn_browser_cleanup()
-        # A recent browser.tabs / browser.observe handshake defers per-turn cleanup so a fast
-        # turn does not kill Chromium before /api/browser/ws finishes upgrading, without changing
-        # default cleanup for turns where nobody is watching or keeping idle sessions past janitor TTL.
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from agent.chat_completion_helpers import cleanup_task_resources
-
-        agent = SimpleNamespace(verbose_logging=False)
-        with (
-            patch("browser.session_cloud.is_headed_mode", return_value=False),
-            patch("agent.chat_completion_helpers.cleanup_vm"),
-            patch("agent.chat_completion_helpers.cleanup_browser") as mock_cb,
-            patch("agent.chat_completion_helpers.is_persistent_env", return_value=False),
-        ):
-            # Default headless turn with no viewer or observer still cleans up immediately.
-            cleanup_task_resources(agent, "task-unwatched")
-            mock_cb.assert_called_once_with("task-unwatched")
-            mock_cb.reset_mock()
-
-            # Observer interest defers per-turn teardown (including cross-process via deadline file),
-            # but does NOT hold the inactivity janitor open indefinitely.
-            browser_screen.note_observer_interest(str(home_b.resolve()), ttl_s=30.0)
-            assert browser_screen.has_pending_observer(str(home_b.resolve()))
-            assert should_skip_per_turn_browser_cleanup()
-            assert not human_holds_shared_browser({"features": {"local": True}})
-            cleanup_task_resources(agent, "task-connecting")
-            mock_cb.assert_not_called()
-
-            # Cross-process check: clear in-memory cache and confirm the disk deadline still applies
-            # until expiry, then clears cleanly once expired.
-            with browser_screen._viewers_lock:
-                browser_screen._observer_until.clear()
-            assert browser_screen.has_pending_observer(str(home_b.resolve()))
-            assert not browser_screen.has_pending_observer(str(home_b.resolve()), now=time.time() + 120.0)
-            browser_screen.clear_observer_interest(str(home_b.resolve()))
-            assert not should_skip_per_turn_browser_cleanup()
-            cleanup_task_resources(agent, "task-after-expiry")
-            mock_cb.assert_called_once_with("task-after-expiry")
+            browser_screen.unregister_viewer(home, stream_2)
+        assert not human_holds_shared_browser(watched)
     finally:
         reset_hermes_home_override(tok_b)
+
+
+@pytest.mark.parametrize("interest", [{"session_id": "chat"}, {"cdp_url": "ws://localhost:1234"}])
+def test_connecting_observer_defers_only_its_turn_without_pinning_idle_browsers(interest, monkeypatch):
+    from types import SimpleNamespace
+    from agent import chat_completion_helpers as helpers
+    from browser import session
+    from hermes_constants import hermes_home_key
+
+    home = hermes_home_key()
+    watched = {"cdp_url": "ws://localhost:1234"}
+    other = {"cdp_url": "ws://localhost:1235"}
+    monkeypatch.setattr(session, "_active_sessions", {"chat@profile": watched, "other": other})
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+    monkeypatch.setattr(helpers, "is_persistent_env", lambda task: True)
+    closed = []
+    monkeypatch.setattr(helpers, "cleanup_browser", closed.append)
+    browser_screen.note_observer_interest(home, **interest)
+    agent = SimpleNamespace(verbose_logging=False)
+    helpers.cleanup_task_resources(agent, "chat")
+    helpers.cleanup_task_resources(agent, "other")
+    assert closed == ["other"]
+    assert not human_holds_shared_browser(watched)
+    assert not browser_screen.has_pending_observer(home, now=time.time() + 120.0, **interest)
 
 
 def test_same_holder_reacquire_persists_without_bumping_epoch(tmp_path):
@@ -237,7 +239,7 @@ def test_browser_cdp_dialog_and_computer_use_respect_human_control_fence(tmp_pat
 
 
 def test_screen_input_drains_dialog_close_and_does_not_retry_after_send(tmp_path):
-    from browser import screen_input
+    from browser.screen import input as screen_input
 
     class _FakeWS:
         def __init__(self):
@@ -316,7 +318,7 @@ def test_vault_write_fence_refuses_while_browser_screen_lease_held(tmp_path):
 def test_mid_click_and_mid_reload_control_loss_and_no_send_retry(tmp_path):
     import json
 
-    from browser import screen_input
+    from browser.screen import input as screen_input
 
     class _FakeWS:
         def __init__(self):
@@ -388,7 +390,7 @@ def test_mid_click_and_mid_reload_control_loss_and_no_send_retry(tmp_path):
 def test_resize_registers_before_cdp_and_cleans_up_if_control_lost_in_flight(tmp_path, monkeypatch):
     import json
 
-    from browser import screen_input
+    from browser.screen import input as screen_input
 
     class _FakeWS:
         def __init__(self):
@@ -435,7 +437,8 @@ def test_resize_registers_before_cdp_and_cleans_up_if_control_lost_in_flight(tmp
 def test_lightpanda_http_vs_ws_excluded_and_unassigned_local_tabs_stay_unowned(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from browser import screen, session as bs
+    from browser import session as bs
+    from browser.screen import targets as screen
     from browser.supervisor import SUPERVISOR_REGISTRY
     from hermes_constants import hermes_home_key
 
@@ -614,7 +617,7 @@ def test_expired_lease_notifies_epoch_end_once(tmp_path):
 
 
 def test_idle_cdp_sweeper_preserves_session_with_active_viewport_override(tmp_path):
-    from browser import screen_input
+    from browser.screen import input as screen_input
 
     cdp_url = f"ws://127.0.0.1:9222/sweep-{tmp_path.name}"
     target_id = "T-override"
@@ -622,14 +625,9 @@ def test_idle_cdp_sweeper_preserves_session_with_active_viewport_override(tmp_pa
     home_key = str(tmp_path.resolve())
     closed: list[bool] = []
 
-    class _FakeSession:
-        def __init__(self) -> None:
-            self.last_used = 0.0
-
-        def close(self) -> None:
-            closed.append(True)
-
-    fake = _FakeSession()
+    fake = screen_input._TargetCDPSession(cdp_url, target_id)
+    fake.last_used = 0.0
+    fake.close = lambda: closed.append(True)
     with screen_input._pool_lock:
         screen_input._sessions[key] = fake
         screen_input._epoch_overrides[(home_key, 1)] = {key}
@@ -690,6 +688,13 @@ async def test_watchdog_leaves_a_dialog_pending_during_control(tmp_path):
         screen_lease.acquire("viewer", target_id="T1")
         await sup._dialog_timeout_expired(dialog)
         assert dialog in sup._pending_dialogs and not sup._recent_dialogs
-        sup._retire_dialog(dialog, "agent")
+        from tests.waiting import async_wait_until
+        from unittest.mock import AsyncMock
+
+        sup._respond = AsyncMock()
+        screen_lease.release("viewer")
+        await async_wait_until(lambda: dialog not in sup._pending_dialogs, timeout=5)
+        sup._respond.assert_awaited_once()
+        assert sup._respond.await_args.kwargs["accept"] is False
     finally:
         reset_hermes_home_override(token)

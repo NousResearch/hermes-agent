@@ -636,7 +636,7 @@ export interface BrowserTabsResult {
   lease: BrowserLease
   tabs?: BrowserTabInfo[]
 }
-/** ``browser/screen_lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on the gateway while ``viewer_hash`` lets the holder recognize itself. */
+/** ``browser/screen/lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on the gateway while ``viewer_hash`` lets the holder recognize itself. */
 export interface BrowserLease {
   holder: LeaseHolder
   viewer_id?: null
@@ -723,7 +723,7 @@ export interface BrowserInputEvent {
   text?: string | null
 }
 export type BrowserInputKind = 'click' | 'mouse' | 'wheel' | 'key' | 'text'
-export type BrowserMouseAction = 'down' | 'move' | 'up'
+export type BrowserMouseAction = 'down' | 'move' | 'hover' | 'up'
 export interface BrowserInputResult {
   sent: number
   navigated?: boolean

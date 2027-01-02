@@ -27,7 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
-from browser import screen_lease as _bs_lease
+from browser.screen import lease as _bs_lease
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
@@ -538,7 +538,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     if not action:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
-    # Bot Desktop + browser-screen leases: while a human drives either on this profile, refuse actions and captures.
+    # A browser takeover affects computer_use only if that browser shares the desktop.
     from bots.desktop import lease as _bd_lease
     from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
@@ -555,7 +555,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return _refused(e)
     if admitted is not None:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
-    epoch = admitted.epoch if admitted is not None else None
+    # A handback through either viewer invalidates the notebook's window and control indices.
+    epoch = (admitted.epoch, browser_admitted.shared_epoch) if admitted and browser_admitted else None
     # Resolve before admission: the approval scope and actual delivery must agree.
     if action == "program" and args.get("delivery_mode") is None:
         args = {**args, "delivery_mode": "foreground"}
@@ -579,9 +580,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": f"computer_use backend unavailable: {e}", **hint})
     try:
         with call:
-            # Re-check under the dispatch lock: approval, backend start-up and lock waits above can take
-            # seconds, and a human may have taken over meanwhile. A result produced after such a flip is
-            # discarded too — it may picture what they typed.
+            # Approval and startup can outlast an entire human takeover.
             try:
                 _bs_lease.check_computer_use_admission(device_task, _bd_lease.assert_agent_may_act)
             except (_bd_lease.HumanHasControl, _bs_lease.HumanHasControl) as e:
@@ -591,7 +590,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if (epoch is not None and _bd_lease.get().epoch != epoch) or _bs_lease.epoch_changed(browser_admitted):
+                if ((admitted is not None and _bd_lease.assert_agent_may_act().epoch != admitted.epoch)
+                        or _bs_lease.desktop_epoch_changed(browser_admitted)):
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
@@ -603,7 +603,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 book.scope(session_id, epoch)
             if snapshot is not None and not _still_bound(backend, snapshot):
                 return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
-            with _bs_lease.agent_command(enabled=browser_admitted is not None):
+            with _bs_lease.agent_command(enabled=browser_admitted is not None, desktop_only=True):
                 _fence()
                 result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()

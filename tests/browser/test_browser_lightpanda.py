@@ -233,19 +233,12 @@ class TestLightpandaSessionCreation:
 
 
 class TestLightpandaSessionLifecycle:
-    def setup_method(self):
-        self.orig_sessions = bs._active_sessions.copy()
-        self.orig_activity = bs._session_last_activity.copy()
-        self.orig_cleanup_done = bs._cleanup_done
-        bs._active_sessions.clear()
-        bs._session_last_activity.clear()
-
-    def teardown_method(self):
-        bs._active_sessions.clear()
-        bs._active_sessions.update(self.orig_sessions)
-        bs._session_last_activity.clear()
-        bs._session_last_activity.update(self.orig_activity)
-        bs._cleanup_done = self.orig_cleanup_done
+    @pytest.fixture(autouse=True)
+    def isolated_sessions(self, monkeypatch):
+        # A previous launch's owner would make this test's reused task ID foreign.
+        for attr in ("_active_sessions", "_session_last_activity", "_session_owner_homes"):
+            monkeypatch.setattr(bs, attr, {})
+        monkeypatch.setattr(bs, "_cleanup_done", False)
 
     def _seed(self, key="task-1", name="lp_dead"):
         info = {
@@ -312,7 +305,6 @@ class TestLightpandaSessionLifecycle:
         assert "task-1" not in bs._session_last_activity
 
     def test_emergency_cleanup_stops_all_lightpanda(self, monkeypatch):
-        bs._cleanup_done = False
         with patch("browser.lightpanda.stop_all_lightpanda") as stop_all, \
              patch("browser.launcher.stop_all_browsers"), \
              patch("browser.session_lifecycle.reap_orphaned_browser_sessions"):

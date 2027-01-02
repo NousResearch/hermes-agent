@@ -94,7 +94,7 @@ Configurable via `config.yaml` under `browser.dialog_policy`:
 - `auto_accept` — record and accept (useful for `beforeunload` where the
   workflow wants to navigate away cleanly).
 
-Policy is per-task; no per-dialog overrides.
+Each task has one policy. During [browser takeover](./programmatic-integration.md#watch-a-browser-tab-and-take-control), the supervisor pauses automatic responses and the dialog timeout. If an automatic response or timeout falls due while the person has control, the supervisor dismisses the pending dialog after handback. It never sends a delayed acceptance.
 
 ## Trusted plugin CDP access
 

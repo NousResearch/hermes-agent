@@ -322,3 +322,39 @@ def test_evaluate_runtime_unserializable_value(chrome_cdp, supervisor_registry):
     out = supervisor.evaluate_runtime("Infinity")
     assert out["ok"] is True
     assert out["result"] == "Infinity"
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_handoff_stops_at_supervised_confirm_and_dismisses_after_handback(chrome_cdp, supervisor_registry, delayed):
+    """The supervisor uses a synchronous XHR. No native dialog event reaches the input socket."""
+    from browser.screen import input as screen_input, lease, targets
+    from browser.session_cdp import _cdp_call
+    from tests.waiting import wait_until
+
+    cdp_url, _ = chrome_cdp
+    _fire_on_page(cdp_url, """document.body.innerHTML = '<button style="position:fixed;inset:0">Go</button>';
+                            document.querySelector("button").onclick = () => window.answer = confirm("Continue?");""")
+    supervisor = supervisor_registry.get_or_start("screen", cdp_url, dialog_policy="auto_accept")
+    target = targets._query_cdp_targets(cdp_url)[0]["targetId"]
+    held = lease.acquire("viewer", target_id=target)
+    try:
+        if delayed:
+            screen_input.dispatch_input(cdp_url, target, [{"kind": "mouse", "action": "hover", "x": 1, "y": 2}])
+            # Reuse the same input attachment across a new document.
+            _fire_on_page(cdp_url, "void 0")
+            asyncio.run(_cdp_call(cdp_url, "Runtime.evaluate", {
+                "expression": "setTimeout(() => window.answer = confirm('Continue?'), 100)",
+            }, target, 5))
+            assert _wait_for_dialog(supervisor)
+        result = screen_input.dispatch_input(cdp_url, target, [
+            {"kind": "click", "x": 20, "y": 20}, {"kind": "text", "text": "never sent"},
+        ])
+        assert result["blocked_by_dialog"]
+        assert result["sent"] == (0 if delayed else 1)
+        assert _wait_for_dialog(supervisor)[0].bridge_request_id
+    finally:
+        lease.release("viewer", epoch=held.epoch)
+        screen_input.close_target_sessions(cdp_url)
+    wait_until(lambda: not supervisor.snapshot().pending_dialogs)
+    value = asyncio.run(_cdp_call(cdp_url, "Runtime.evaluate", {"expression": "window.answer"}, target, 5))
+    assert value["result"]["value"] is False

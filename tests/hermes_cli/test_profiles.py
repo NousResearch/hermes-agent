@@ -1865,9 +1865,17 @@ class TestCloneAllExcludesRuntimeTrees:
     def test_clone_all_from_default_skips_runtime_trees_but_keeps_the_rest(self, profile_env):
         default_home = profile_env / ".hermes"
         self._seed(default_home)
+        browser = default_home / "cache" / "browser"
+        for folder in ("viewers", "chromium-records"):
+            (browser / folder).mkdir(parents=True)
+            (browser / folder / "live").touch()
+        (browser / "control-lease.json").touch()
+        (browser / "keep").touch()
 
         clone = create_profile("clone", clone_all=True, no_alias=True)
 
+        assert {p.name for p in (clone / "cache" / "browser").iterdir()} == {"keep"}
+        assert (browser / "control-lease.json").exists()
         for name in self.RUNTIME_TREES:
             assert not (clone / name).exists(), name
         assert (clone / "skills" / "greet" / "SKILL.md").is_file()

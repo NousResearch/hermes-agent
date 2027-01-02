@@ -22,9 +22,10 @@ from typing import Any, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
 from browser import session_cdp as _session_cdp
+from browser.screen import activity as screen
 from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home, hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
 
 logger = logging.getLogger(__name__)
@@ -587,25 +588,35 @@ def cleanup_single_session(cache_key: str) -> None:
         logger.debug("Closed browser session %s", cache_key)
 
 
+def _task_sessions(task: str, home: str) -> tuple[dict[str, dict[str, Any]], bool]:
+    """The task's managed browsers and whether this profile owns its bare supervisor key.
+    An API client can reuse a task id across profiles. Only the managed keys carry a home tag."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        def belongs_here(key: str, info: dict[str, Any]) -> bool:
+            owner = info.get("home_key") or bs._session_owner_homes.get(key)
+            return not owner or hermes_home_key(owner) == home
+
+        records = {key: info for key, info in bs._active_sessions.items()
+                   if (key == task or bs.owner_task_id(key) == task) and belongs_here(key, info)}
+        return records, belongs_here(task, bs._active_sessions.get(task, {}))
+
+
 def cleanup_browser(task_id: Optional[str] = None) -> None:
     """Close the sessions serving ``task_id``: its exact key, its hybrid ``::local`` sidecar, and the
     served-profile-tagged keys browser_exec builds for it (``<task>@<home>``). Per-turn cleanup calls this
     with the bare task id."""
     task = task_id or "default"
-    bs = _bs()
-    with bs._cleanup_lock:
-        if bs.is_local_sidecar_key(task):
-            keys = [task] if task in bs._active_sessions else []
-        else:
-            keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
-    for key in keys:
-        cleanup_single_session(key)
-    # browser_vault/browser_cdp/browser_dialog attach a supervisor straight to the configured CDP
-    # endpoint without a session record: stop it by task id too, or it outlives the turn.
-    _session_cdp.stop_cdp_supervisor(task)
-    # The session may have lived under an owned key (<task>@<home> / <task>::local): the bare task id's
-    # activity/home tracking is not the key's, so cleanup_single_session never drops it.
-    if task not in keys:
+    records, owns_task = _task_sessions(task, hermes_home_key())
+    # Agent.close() also reaches here on disconnect, without the per-turn deferral.
+    # Preserve the observed endpoint only. Explicit profile shutdown uses cleanup_single_session.
+    for key in records:
+        if not _human_holds_shared_browser(key):
+            cleanup_single_session(key)
+    # The supervisor can run under the bare task while a managed browser lives under
+    # a tagged key, or have no session record at all.
+    if owns_task and task not in records and not _human_holds_shared_browser(task):
+        _session_cdp.stop_cdp_supervisor(task)
         _forget_session_tracking(task)
 
 
@@ -617,14 +628,22 @@ def defer_browser_cleanup(task_id: str, *, headed: bool) -> bool:
     the next one. It is deferred while ``headed`` or while it holds either, and the janitor reaps it on
     idle (``cleanup_inactive_sessions`` → ``cleanup_single_session`` stops the supervisor). A plain
     standalone supervisor with nothing to lose, or a task with a session record, keeps the old immediate
-    cleanup (unless headed)."""
+    cleanup unless its own browser is being watched or a viewer is attaching."""
     task = task_id or "default"
     bs = _bs()
-    with bs._cleanup_lock:
-        # The record may sit under an owned key: <task>@<home> (served profile) or <task>::local.
-        if any(key == task or bs.owner_task_id(key) == task for key in bs._active_sessions):
-            return headed
-    supervisor = SUPERVISOR_REGISTRY.get(task)
+    home = hermes_home_key()
+    records, owns_task = _task_sessions(task, home)
+    supervisor = SUPERVISOR_REGISTRY.get(task) if owns_task else None
+    if not headed and (records or supervisor is not None):
+        candidates = list(records.values())
+        if url := getattr(supervisor, "cdp_url", None):
+            candidates.append({"cdp_url": url})
+        headed = screen.has_pending_observer(home, session_id=task) or any(
+            screen.has_pending_observer(home, cdp_url=info.get("cdp_url")) or bs.human_holds_shared_browser(info)
+            for info in candidates
+        )
+    if records:
+        return headed
     if supervisor is None:
         # A saved selection has no socket to reap. Restarting the idle clock on a text-only
         # turn would make the next sweep discard the tab before the browser is used again.
@@ -749,7 +768,10 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
     with bs._cleanup_lock:
         session_info = bs._active_sessions.get(cache_key)
     # A configured endpoint can have a supervisor without a managed session record.
-    return bs.human_holds_shared_browser(session_info or {})
+    if not session_info:
+        supervisor = SUPERVISOR_REGISTRY.get(cache_key)
+        session_info = {"cdp_url": getattr(supervisor, "cdp_url", None)}
+    return bs.human_holds_shared_browser(session_info)
 
 
 def _force_reap(cache_key: str) -> None:

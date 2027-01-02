@@ -10,12 +10,12 @@ import urllib.parse
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from websockets.sync.server import serve
 
-from browser import screen_lease
+from browser.screen import lease as screen_lease
 from hermes_cli import web_server_session_relay as relay_mod
 from hermes_cli.dashboard_auth import ws_tickets
 from hermes_cli.gateway_runtime import GatewayDiscovery
@@ -358,10 +358,33 @@ class _FakeWebSocket:
         self.closed.append((code, reason))
 
 
+@pytest.mark.asyncio
+async def test_desktop_takeover_invalidates_an_open_local_stream_even_after_handback(tmp_path, boundary, monkeypatch):
+    from bots.desktop import lease as desktop
+    from browser.screen import stream
+
+    home = str(tmp_path)
+    ws = _FakeWebSocket()
+
+    async def stream_frame(*args, capture_epoch, on_frame, **kwargs):
+        captured = await capture_epoch()
+        desktop.acquire("desktop", profile_key=home)
+        desktop.release("desktop", profile_key=home)
+        await on_frame(b"buffered", captured)
+
+    monkeypatch.setattr(stream, "stream_target", stream_frame)
+    await browser_ws_router._bridge_browser(ws, {
+        "hermes_home": home, "target_id": "T1", "viewer_id": "observer",
+        "cdp_url": "ws://localhost:9222/browser", "desktop_epoch": desktop.get(home).epoch,
+    })
+    assert not ws.sent_bytes
+    assert ws.closed[0][0] == 4000
+
+
 def test_cross_process_takeover_and_release_never_leaks_private_frame_and_cancel_cleans_tasks(tmp_path, boundary):
     import asyncio
 
-    from browser import screen as _bs_screen
+    from browser.screen import stream as _bs_screen
 
     # 1. Cross-process takeover + release between watcher start and frame delivery drops private frame and closes 4000.
 
@@ -371,7 +394,7 @@ def test_cross_process_takeover_and_release_never_leaks_private_frame_and_cancel
 
         async def _fake_stream(cdp_url, target_id, *, on_ready, on_meta, on_frame, stop_event, capture_epoch=None, **kw):
             # Capture initial epoch at E0, then simulate another process taking control (E1) and releasing (E2).
-            cap = capture_epoch() if capture_epoch else None
+            cap = await capture_epoch() if capture_epoch else None
             lease_path = tmp_path / "cache" / "browser" / "control-lease.json"
             lease_path.parent.mkdir(parents=True, exist_ok=True)
             lease_path.write_text(
@@ -426,7 +449,7 @@ def test_cross_process_takeover_and_release_never_leaks_private_frame_and_cancel
             cur["viewer_id"] = "viewer-A"
             cur["last_holder_viewer_id"] = "viewer-A"
             lease_path.write_text(json.dumps(cur), encoding="utf-8")
-            cap = capture_epoch() if capture_epoch else None
+            cap = await capture_epoch() if capture_epoch else None
             if cap is not None:
                 await on_frame(b"delayed-private-frame-from-B", cap)
             await asyncio.wait_for(stop_event.wait(), timeout=2.0)
@@ -496,7 +519,7 @@ def test_holder_stream_survives_idle_expiry_and_same_viewer_reacquire(tmp_path, 
     (epoch + 1), their stream must stay open rather than closing with 4000 control-taken."""
     import asyncio
 
-    from browser import screen as _bs_screen
+    from browser.screen import stream as _bs_screen
 
     async def _run() -> tuple[list[bytes], list[tuple[int, str]]]:
         ws = _FakeWebSocket()
@@ -511,11 +534,11 @@ def test_holder_stream_survives_idle_expiry_and_same_viewer_reacquire(tmp_path, 
             cur["last_activity"] = 1.0
             cur["idle_timeout_s"] = 5.0
             lease_path.write_text(json.dumps(cur), encoding="utf-8")
-            cap1 = capture_epoch() if capture_epoch else None
+            cap1 = await capture_epoch() if capture_epoch else None
             assert cap1 == 1
             # 2. Same viewer re-acquires (epoch becomes 2).
             screen_lease.acquire("viewer-reacq", profile_key=str(tmp_path), target_id="T1")
-            cap2 = capture_epoch() if capture_epoch else None
+            cap2 = await capture_epoch() if capture_epoch else None
             assert cap2 == 2
             await on_frame(b"frame-after-reacquire", cap2)
             stop_event.set()
@@ -539,3 +562,35 @@ def test_holder_stream_survives_idle_expiry_and_same_viewer_reacquire(tmp_path, 
     sent, closed = asyncio.run(_run())
     assert sent == [b"frame-after-reacquire"]
     assert all(code != 4000 for code, _reason in closed)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_first_heartbeat_does_not_pin_the_browser(tmp_path, monkeypatch):
+    import asyncio
+    from browser.screen import activity
+    from tests.waiting import async_wait_until
+
+    ws = _FakeWebSocket()
+    home, url = str(tmp_path), "ws://localhost:9222/browser"
+    started, finish, written = threading.Event(), threading.Event(), threading.Event()
+    write = activity._write_deadline
+
+    def slow_write(path, ttl):
+        started.set()
+        assert finish.wait(5)
+        write(path, ttl)
+        written.set()
+
+    monkeypatch.setattr(activity, "_write_deadline", slow_write)
+    task = asyncio.create_task(browser_ws_router._bridge_browser(ws, {
+        "hermes_home": home, "target_id": "T1", "viewer_id": "viewer", "cdp_url": url,
+    }))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+    assert await asyncio.to_thread(written.wait, 3)
+    await async_wait_until(lambda: not activity.has_active_viewer(home, cdp_url=url), timeout=3)

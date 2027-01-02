@@ -9620,7 +9620,7 @@
       },
       "BrowserLease": {
         "additionalProperties": false,
-        "description": "``browser/screen_lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on\nthe gateway while ``viewer_hash`` lets the holder recognize itself.",
+        "description": "``browser/screen/lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on\nthe gateway while ``viewer_hash`` lets the holder recognize itself.",
         "properties": {
           "holder": {
             "$ref": "#/components/schemas/LeaseHolder"
@@ -9796,6 +9796,7 @@
         "enum": [
           "down",
           "move",
+          "hover",
           "up"
         ],
         "title": "BrowserMouseAction",

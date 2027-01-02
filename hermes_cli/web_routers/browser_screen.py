@@ -21,6 +21,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from hermes_cli.web_server_chat import _ws_request_is_allowed
+from hermes_cli.web_routers.display import _signed_out
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -57,30 +58,6 @@ def _consume_browser_ticket(ws: WebSocket) -> Optional[dict]:
     return info
 
 
-def _signed_out(ws: WebSocket, info: dict) -> bool:
-    from hermes_cli.web_session_sockets import track
-    from hermes_cli.webapp_sign_in import is_current
-
-    admitted = info.get("admitted_with")
-    if admitted is None:
-        return False
-    if not is_current(admitted):
-        return True
-    track(ws, admitted)
-    return False
-
-
-def _privacy_block_reason(held_before: bool, lease, viewer_id: str) -> Optional[str]:
-    """Return a close reason when another human holds control (holder privacy), else None."""
-    from browser import screen_lease as _lease
-
-    if lease.holder != _lease.HUMAN:
-        return None
-    if lease.viewer_id == viewer_id:
-        return None
-    return "control-taken" if held_before else "human-has-control"
-
-
 @router.websocket("/api/browser/ws")
 async def browser_ws(ws: WebSocket) -> None:
     if not _ws_request_is_allowed(ws):
@@ -103,7 +80,8 @@ async def browser_ws(ws: WebSocket) -> None:
 
 async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
     from agent.redaction.cdp_path import redact_cdp_url
-    from browser import screen as _bs_screen, screen_lease as _lease
+    from bots.desktop import lease as desktop
+    from browser.screen import activity, stream as _bs_screen, lease as _lease
     from hermes_constants import hermes_home_key
 
     profile_home = str(info["hermes_home"])
@@ -131,9 +109,21 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         stop_event.set()
         return False
 
+    def _read_leases():
+        lease = _lease.get(profile_home)
+        # Only a local browser shares the desktop. An intervening takeover can
+        # leave private pixels queued even when the desktop is free again.
+        if (epoch := info.get("desktop_epoch")) is not None:
+            other = desktop.get(profile_home)
+            if other.holder == desktop.HUMAN or other.epoch != epoch:
+                return None
+        return lease
+
     def _check_lease(lease) -> bool:
+        if lease is None or stop_event.is_set():
+            return _block(blocked_reason[0] or "human-has-control")
         if lease.holder == _lease.HUMAN and lease.viewer_id != viewer_id:
-            return _block(_privacy_block_reason(held_state["ever"], lease, viewer_id) or "human-has-control")
+            return _block("control-taken" if held_state["ever"] else "human-has-control")
         is_mine = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
         prev_epoch = seen_epoch[0]
         if prev_epoch is None:
@@ -195,31 +185,33 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
     unsubscribe = _lease.on_change(_on_lease)
     stream_token: Optional[str] = None
     try:
-        initial_lease = await asyncio.to_thread(_lease.get, profile_home)
+        initial_lease = await asyncio.to_thread(_read_leases)
         if not _check_lease(initial_lease):
             unsubscribe()
             await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=blocked_reason[0] or "human-has-control")
             return
-        stream_token = _bs_screen.register_viewer(profile_key)
+        # Save the token before yielding so cancellation cannot strand an in-process pin.
+        stream_token = activity.register_viewer(profile_key, cdp_url=cdp_url)
+        await asyncio.to_thread(activity.heartbeat_viewer, profile_key, stream_token)
+        last_stamp[0] = loop.time()
     except BaseException:
         unsubscribe()
         if stream_token is not None:
-            _bs_screen.unregister_viewer(profile_key, stream_token)
+            await asyncio.to_thread(activity.unregister_viewer, profile_key, stream_token)
         raise
 
-    def _stamp_activity() -> None:
+    async def _stamp_activity() -> None:
         now = loop.time()
         if now - last_stamp[0] < _ACTIVITY_STAMP_S:
             return
         last_stamp[0] = now
-        _bs_screen.touch_profile_browser_activity(profile_key)
         if stream_token is not None:
-            _bs_screen.heartbeat_viewer(profile_key, stream_token)
+            await asyncio.to_thread(activity.heartbeat_viewer, profile_key, stream_token)
 
-    def _authoritative_epoch(expected_epoch: Optional[int] = None) -> Optional[int]:
+    async def _authoritative_epoch(expected_epoch: Optional[int] = None) -> Optional[int]:
         if stop_event.is_set():
             return None
-        lease = _lease.get(profile_home)
+        lease = await asyncio.to_thread(_read_leases)
         if not _check_lease(lease):
             return None
         if expected_epoch is not None and lease.epoch != expected_epoch:
@@ -227,19 +219,14 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         return lease.epoch
 
     async def _send_json(payload: dict[str, Any], cap_epoch: Optional[int]) -> None:
-        if _authoritative_epoch(cap_epoch) is None:
-            return
         async with send_lock:
-            if _authoritative_epoch(cap_epoch) is None:
+            if await _authoritative_epoch(cap_epoch) is None:
                 return
             await ws.send_text(json.dumps(payload, separators=(",", ":")))
 
     async def _send_frame(packet: bytes, cap_epoch: Optional[int]) -> None:
-        if _authoritative_epoch(cap_epoch) is None:
-            return
-        _stamp_activity()
         async with send_lock:
-            if _authoritative_epoch(cap_epoch) is None:
+            if await _authoritative_epoch(cap_epoch) is None:
                 return
             await ws.send_bytes(packet)
 
@@ -256,9 +243,9 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
                 await asyncio.wait_for(stop_event.wait(), timeout=_LEASE_POLL_S)
                 return
             except TimeoutError:
-                lease = await asyncio.to_thread(_lease.get, profile_home)
-                _check_lease(lease)
-                _stamp_activity()
+                lease = await asyncio.to_thread(_read_leases)
+                if _check_lease(lease):
+                    await _stamp_activity()
 
     stream_task = asyncio.create_task(
         _bs_screen.stream_target(
@@ -271,7 +258,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
             on_meta=_send_json,
             on_frame=_send_frame,
             stop_event=stop_event,
-            capture_epoch=lambda: _authoritative_epoch(None),
+            capture_epoch=_authoritative_epoch,
         ),
         name="browser-ws-stream",
     )
@@ -304,7 +291,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         unsubscribe()
         if stream_token is not None:
-            _bs_screen.unregister_viewer(profile_key, stream_token)
+            await asyncio.to_thread(activity.unregister_viewer, profile_key, stream_token)
         for t in list(lease_tasks):
             t.cancel()
         if lease_tasks:

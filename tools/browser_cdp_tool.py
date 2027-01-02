@@ -17,7 +17,7 @@ from agent.redaction.cdp_path import redact_cdp_url
 from browser import session_cdp as browser_session_cdp
 from browser.session_cdp import _cdp_call, _run_async
 from browser.supervisor import SUPERVISOR_REGISTRY
-from browser.session import run_fenced, session_for_task
+from browser.session import local_session_for_endpoint, run_fenced, session_for_task
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -268,7 +268,7 @@ def _redact_cdp_method_result(method: str, result: Any) -> Any:
 
 
 def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params: Optional[dict[str, Any]],
-                                timeout: float) -> str:
+                                timeout: float, *, endpoint: Optional[str] = None) -> str:
     """Route a CDP call through the live supervisor session for an OOPIF frame."""
     try:
         from browser.supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
@@ -285,6 +285,8 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
                           "/browser connect first so the supervisor can attach; Page.getFrameTree lists the "
                           "frame ids you can pass here.")
 
+    if endpoint is not None and supervisor.cdp_url != endpoint:
+        return tool_error("The browser changed before the frame command ran. Check the current frames and retry.")
     tree = supervisor.snapshot().frame_tree
     frame_info: Optional[dict[str, Any]] = next(
         (f for f in [tree.get("top"), *(tree.get("children") or [])] if f and f.get("frame_id") == frame_id), None)
@@ -367,33 +369,34 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
-    info = session_for_task(task_id)
+    task = task_id or "default"
+    supervisor = SUPERVISOR_REGISTRY.get(task) if frame_id else None
+    endpoint = supervisor.cdp_url if supervisor else (_resolve_cdp_endpoint() if _WS_AVAILABLE and method else "")
+    if frame_id and not endpoint:
+        endpoint = session_for_task(task).get("cdp_url") or ""
     res = run_fenced(
-        info,
-        lambda: {"raw": _browser_cdp_impl(method, params, target_id, frame_id, timeout, task_id)},
+        local_session_for_endpoint(endpoint),
+        lambda: {"raw": _browser_cdp_impl(method, params, target_id, frame_id, timeout, task, endpoint)},
     )
     return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
 
 
 def _browser_cdp_impl(method: str, params: Optional[dict[str, Any]], target_id: Optional[str],
-                      frame_id: Optional[str], timeout: float, task_id: Optional[str]) -> str:
-    effective_task_id = task_id or "default"
-
+                      frame_id: Optional[str], timeout: float, effective_task_id: str, endpoint: str) -> str:
     if frame_id:
         # An OOPIF's frame id is its iframe target id, so the guard judges that frame (or fails closed).
         blocked = _browser_cdp_private_guard(method=method, params=params or {}, target_id=frame_id,
-                                             endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
+                                             endpoint=endpoint)
         if blocked:
             return blocked
         return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
-                                           params=params, timeout=timeout)
+                                           params=params, timeout=timeout, endpoint=endpoint)
 
     if not method or not isinstance(method, str):
         return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
                           "Run: hermes pm repair")
-    endpoint = _resolve_cdp_endpoint()
     if not endpoint:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
                           "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)

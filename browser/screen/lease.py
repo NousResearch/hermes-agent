@@ -18,19 +18,18 @@ and viewer sockets agree across process boundaries.
 from __future__ import annotations
 
 import contextlib
-import errno
 import hashlib
 import json
 import logging
 import math
 import os
-import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, TypeVar
 
+from pm.filesystem import lock_fd, unlock_fd
 from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
 
 logger = logging.getLogger(__name__)
@@ -39,9 +38,6 @@ AGENT = "agent"
 HUMAN = "human"
 DEFAULT_IDLE_TIMEOUT_S = 300.0
 
-_NT_LOCK_CONTENDED = frozenset({errno.EACCES, errno.EDEADLK, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
-_NT_LOCK_TIMEOUT_S = 15.0
-_NT_LOCK_POLL_S = 0.01
 _REPLACE_RETRY_ATTEMPTS = 25
 _REPLACE_RETRY_DELAY_S = 0.02
 _READ_RETRY_ATTEMPTS = 5
@@ -63,6 +59,14 @@ class BrowserLease:
     reason: str = ""
     epoch: int = 0
     last_holder_viewer_id: Optional[str] = None
+    endpoint_id: str | None = None
+    # Retain the last local takeover across release. A desktop capture spanning
+    # even a complete acquire/release cycle must be discarded.
+    shared_epoch: int = 0
+
+    @property
+    def hides_desktop(self) -> bool:
+        return self.holder == HUMAN and self.shared_epoch == self.epoch
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -72,7 +76,8 @@ def public_view(lease: BrowserLease) -> dict[str, object]:
     """Client-safe view of *lease*: raw ``viewer_id`` is a capability and never leaves the gateway;
     ``viewer_hash`` lets the holder recognize itself in status snapshots and broadcasts."""
     data = lease.as_dict()
-    data.pop("last_holder_viewer_id", None)
+    for internal in ("last_holder_viewer_id", "endpoint_id", "shared_epoch"):
+        del data[internal]
     data["viewer_id"] = None
     data["viewer_hash"] = (
         hashlib.sha256(lease.viewer_id.encode("utf-8")).hexdigest()[:12]
@@ -90,7 +95,9 @@ _notified_ended_epoch: dict[str, int] = {}
 
 
 def _is_finite_num(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+    if isinstance(value, int):
+        return not isinstance(value, bool) and value.bit_length() < 1024
+    return isinstance(value, float) and math.isfinite(value)
 
 
 def _is_nonneg_int(value: object) -> bool:
@@ -135,12 +142,17 @@ def _validate_persisted(data: object) -> BrowserLease:
     last_activity = data.get("last_activity", 0.0)
     idle_timeout_s = data.get("idle_timeout_s", DEFAULT_IDLE_TIMEOUT_S)
     epoch = data.get("epoch", 0)
+    shared_epoch = data.get("shared_epoch", epoch)
+    endpoint_id = data.get("endpoint_id")
     if (
         not _is_finite_num(since)
         or not _is_finite_num(last_activity)
         or not _is_finite_num(idle_timeout_s)
         or float(idle_timeout_s) < 0.0
         or not _is_nonneg_int(epoch)
+        or not _is_nonneg_int(shared_epoch)
+        or shared_epoch > epoch
+        or (endpoint_id is not None and not isinstance(endpoint_id, str))
     ):
         return _corrupt_lease("lease file corrupt")
     if holder == HUMAN and (float(since) <= 0.0 or float(last_activity) <= 0.0 or int(epoch) < 1):
@@ -154,6 +166,8 @@ def _validate_persisted(data: object) -> BrowserLease:
         idle_timeout_s=float(idle_timeout_s),
         reason=reason,
         epoch=int(epoch),
+        shared_epoch=shared_epoch,
+        endpoint_id=endpoint_id,
         last_holder_viewer_id=last_holder_viewer_id or (viewer_id if holder == HUMAN else None),
     )
 
@@ -187,6 +201,7 @@ def _effective(lease: BrowserLease, *, now: Optional[float] = None) -> BrowserLe
         idle_timeout_s=lease.idle_timeout_s,
         reason="",
         epoch=lease.epoch,
+        shared_epoch=lease.shared_epoch,
         last_holder_viewer_id=lease.last_holder_viewer_id or lease.viewer_id,
     )
 
@@ -206,7 +221,9 @@ def _read_raw(path: Path) -> BrowserLease:
                 time.sleep(_READ_RETRY_DELAY_S)
                 continue
             return _corrupt_lease("lease file unreadable")
-        except (OSError, UnicodeDecodeError):
+        except UnicodeDecodeError:
+            return _corrupt_lease("lease file corrupt")
+        except OSError:
             return _corrupt_lease("lease file unreadable")
     if raw is None:
         return _corrupt_lease("lease file unreadable")
@@ -239,84 +256,31 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(_REPLACE_RETRY_DELAY_S)
 
 
-def _write(path: Path, lease: BrowserLease) -> None:
+def _write(path: Path, lease: BrowserLease, *, refresh: bool = False) -> None:
     _private_dir(path)
     tmp = path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8", opener=_open_private) as fh:
         fh.write(json.dumps(lease.as_dict()))
+        if not refresh:
+            fh.flush()
+            os.fsync(fh.fileno())
     _replace_with_retry(tmp, path)
 
 
-def _lock_nt(fd: int) -> None:
-    if sys.platform != "win32":
-        return
-    import msvcrt
-
-    deadline = time.monotonic() + _NT_LOCK_TIMEOUT_S
-    while True:
+@contextlib.contextmanager
+def _locked(path: Path):
+    _private_dir(path)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path.with_suffix(".lock"), flags, 0o600)
+    try:
+        if not lock_fd(fd, wait=True, timeout=15):
+            raise BrowserBusy("Timed out waiting for browser control.")
         try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return
-        except OSError as exc:
-            if exc.errno not in _NT_LOCK_CONTENDED or time.monotonic() >= deadline:
-                raise
-            time.sleep(_NT_LOCK_POLL_S)
-
-
-def _unlock_nt(fd: int) -> None:
-    if sys.platform != "win32":
-        return
-    import msvcrt
-
-    with contextlib.suppress(OSError):
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-
-
-def _lock_posix(fd: int) -> None:
-    import fcntl  # windows-footgun: ok -- POSIX only (_locked dispatches nt to _lock_nt)
-
-    fcntl.flock(fd, fcntl.LOCK_EX)
-
-
-def _unlock_posix(fd: int) -> None:
-    import fcntl  # windows-footgun: ok -- POSIX only (_locked dispatches nt to _unlock_nt)
-
-    fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-class _locked:
-    """Cross-process critical section over a profile's browser lease file."""
-
-    def __init__(self, path: Path) -> None:
-        self._lockfile = path.with_suffix(".lock")
-        self._fd: Optional[int] = None
-
-    def __enter__(self) -> _locked:
-        _private_dir(self._lockfile)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(self._lockfile, flags, 0o600)
-        try:
-            if os.name == "nt":
-                _lock_nt(fd)
-            else:
-                _lock_posix(fd)
-        except BaseException:
-            os.close(fd)
-            raise
-        self._fd = fd
-        return self
-
-    def __exit__(self, *exc) -> None:
-        if self._fd is None:
-            return
-        fd, self._fd = self._fd, None
-        try:
-            if os.name == "nt":
-                _unlock_nt(fd)
-            else:
-                _unlock_posix(fd)
+            yield
         finally:
-            os.close(fd)
+            unlock_fd(fd)
+    finally:
+        os.close(fd)
 
 
 def _reconcile_observed(key: str, lease: BrowserLease) -> None:
@@ -437,7 +401,7 @@ def _transition(
                 if prev_was_human and not expired:
                     ended_epoch = prev_epoch
                 lease.epoch += 1
-            _write(path, lease)
+            _write(path, lease, refresh=outcome == "refresh")
     state = (lease.holder, lease.epoch, lease.viewer_id)
     remote_changed = False
     with _lock:
@@ -468,7 +432,7 @@ class BrowserBusy(HumanHasControl):
 
 
 @contextlib.contextmanager
-def agent_command(*, enabled: bool = True, profile_key: Optional[str] = None):
+def agent_command(*, enabled: bool = True, profile_key: Optional[str] = None, desktop_only: bool = False):
     """Register before checking control. The same cross-process gate protects takeover."""
     if not enabled:
         yield
@@ -480,8 +444,7 @@ def agent_command(*, enabled: bool = True, profile_key: Optional[str] = None):
     except calls.GateBusy as exc:
         raise BrowserBusy(f"Nothing was run: {exc}. Retry the same call in a few seconds.") from exc
     try:
-        assert_agent_may_act(profile_key)
-        yield
+        yield assert_agent_may_act(profile_key, desktop_only=desktop_only)
     finally:
         calls.release(call)
 
@@ -491,6 +454,8 @@ def acquire(
     *,
     profile_key: Optional[str] = None,
     target_id: Optional[str] = None,
+    endpoint_id: str | None = None,
+    shared_display: bool = True,
     reason: str = "",
     idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S,
 ) -> BrowserLease:
@@ -498,8 +463,18 @@ def acquire(
     now = time.time()
 
     def _mutate(lease: BrowserLease) -> str:
-        if lease.holder == HUMAN:
-            if lease.viewer_id != viewer_id or lease.target_id != target_id:
+        if shared_display:
+            from bots.desktop import lease as desktop
+            if desktop.human_holds(profile_key):
+                raise BrowserBusy("Hand back Bot Desktop before taking this tab.")
+        # Only an explicit takeover can repair malformed data. A read error may
+        # hide a perfectly valid holder, so keep refusing in that case. Restart
+        # above normal counter values to invalidate pre-crash client epochs.
+        if lease.holder == HUMAN and lease.epoch == 0 and lease.reason == "lease file corrupt":
+            lease.epoch = lease.shared_epoch = time.time_ns() // 1_000
+            logger.warning("Replacing corrupt browser lease on explicit takeover")
+        elif lease.holder == HUMAN:
+            if lease.viewer_id != viewer_id or lease.target_id != target_id or lease.endpoint_id != endpoint_id:
                 raise BrowserBusy("Hand back control before taking another tab.")
             lease.last_activity = now
             return "refresh"
@@ -507,6 +482,9 @@ def acquire(
         lease.viewer_id = viewer_id
         lease.last_holder_viewer_id = viewer_id
         lease.target_id = target_id
+        lease.endpoint_id = endpoint_id
+        if shared_display:
+            lease.shared_epoch = lease.epoch + 1
         lease.since = now
         lease.last_activity = now
         lease.idle_timeout_s = max(0.0, float(idle_timeout_s))
@@ -559,6 +537,7 @@ def release(
         lease.holder = AGENT
         lease.viewer_id = None
         lease.target_id = None
+        lease.endpoint_id = None
         lease.since = now
         lease.last_activity = now
         lease.reason = ""
@@ -591,10 +570,25 @@ def holder_epoch(viewer_id: str, *, profile_key: Optional[str] = None) -> Option
     return None
 
 
-def assert_agent_may_act(profile_key: Optional[str] = None) -> BrowserLease:
+def desktop_observation_epoch(profile_key: str | None = None) -> int | None:
+    """A stable generation for a desktop capture, or None while a local tab is private."""
+    lease = get(profile_key, now=time.time())
+    return None if lease.hides_desktop else lease.shared_epoch
+
+
+@contextlib.contextmanager
+def desktop_takeover(profile_key: str | None):
+    """Both acquisitions check the other lease and publish under the same browser lock."""
+    with _locked(_path(profile_key)):
+        if desktop_observation_epoch(profile_key) is None:
+            raise BrowserBusy("Hand back the browser tab before taking Bot Desktop.")
+        yield
+
+
+def assert_agent_may_act(profile_key: Optional[str] = None, *, desktop_only: bool = False) -> BrowserLease:
     """Return the current lease or raise ``HumanHasControl`` while a human controls the browser."""
     lease = get(profile_key)
-    if lease.holder == HUMAN:
+    if lease.holder == HUMAN and (not desktop_only or lease.hides_desktop):
         raise HumanHasControl(
             "A human has taken control of this browser (they may be entering a credential). "
             "Browser actions and reads are refused until they hand control back. "
@@ -612,8 +606,15 @@ def check_computer_use_admission(
     """Check both local leases in dispatch order, including after any wait for approval."""
     if device_task:
         return None, None
-    return check_desktop(), assert_agent_may_act()
+    return check_desktop(), assert_agent_may_act(desktop_only=True)
 
 
 def epoch_changed(admission: BrowserLease | None) -> bool:
-    return admission is not None and get().epoch != admission.epoch
+    if admission is None:
+        return False
+    current = get()
+    return current.holder == HUMAN or current.epoch != admission.epoch
+
+
+def desktop_epoch_changed(admission: BrowserLease | None) -> bool:
+    return admission is not None and desktop_observation_epoch() != admission.shared_epoch

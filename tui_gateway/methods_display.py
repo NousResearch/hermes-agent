@@ -16,8 +16,12 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 import logging
 import threading
 import weakref
+from typing import TYPE_CHECKING, Any
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    _err: Any
 
 logger = logging.getLogger(__name__)
 _registry = HandlerRegistry()
@@ -66,12 +70,14 @@ def _(rid, params: dict) -> dict:
     already be the human's session, so it is dropped rather than shipped to every client."""
     try:
         from bots.desktop import lease as _bd_lease
+        from browser.screen import lease as screen_lease
         before = _bd_lease.get()
-        if before.holder == _bd_lease.HUMAN:
+        browser_epoch = screen_lease.desktop_observation_epoch()
+        if before.holder == _bd_lease.HUMAN or browser_epoch is None:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         from bots.desktop.thumbnail import thumbnail_data_url
         data_url = thumbnail_data_url()
-        if _bd_lease.get().epoch != before.epoch:
+        if _bd_lease.get().epoch != before.epoch or screen_lease.desktop_observation_epoch() != browser_epoch:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         return _ok(rid, {"data_url": data_url})
     except Exception as e:
@@ -99,12 +105,16 @@ def _(rid, params: dict) -> dict:
     force = bool(params.get("force"))
     # Refusal and release are ONE lease transition: a takeover landing between a separate human_holds()
     # check and the release would be acknowledged to the human and then silently revoked here.
-    if _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN:
-        return _err(rid, _DISPLAY_ERR, "a human holds this screen; pass force: true to stop it anyway",
-                    data={"code": "viewer_mismatch"})
+    from browser.screen import lease as screen_lease
     try:
-        stopped = _bd_runtime.stop()
+        with screen_lease.agent_command(enabled=not force, desktop_only=True):
+            if _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN:
+                return _err(rid, _DISPLAY_ERR, "a human holds this screen; pass force: true to stop it anyway",
+                            data={"code": "viewer_mismatch"})
+            stopped = _bd_runtime.stop()
         return _ok(rid, {**_display_snapshot(), "stopped": stopped})
+    except screen_lease.HumanHasControl as exc:
+        return _err(rid, _DISPLAY_ERR, str(exc), data={"code": "browser_busy"})
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
 
@@ -157,11 +167,15 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.web_session_sockets import admission_of
     from bots.desktop import runtime as _bd_runtime
     try:
+        from browser.screen import lease as screen_lease
+        browser_epoch = screen_lease.desktop_observation_epoch()
+        if browser_epoch is None:
+            return _err(rid, _DISPLAY_ERR, "A browser tab is under human control.", data={"code": "browser_busy"})
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
         if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
             return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
         viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
-        extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}
+        extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id, "browser_epoch": browser_epoch}
         # A viewer a browser tab opens watches and can drive this screen: it signs out with that tab,
         # so the ticket carries the credential digest the tab's socket was admitted with.
         if (admitted := admission_of(getattr(current_transport(), "ws", None))) is not None:
@@ -251,7 +265,11 @@ def _(rid, params: dict) -> dict:
     # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
     # the human who just took it.
     _bd_runtime.touch_activity()
-    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""), screen=_bd_runtime.screen_instance())
+    from browser.screen import lease as screen_lease
+    try:
+        lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""), screen=_bd_runtime.screen_instance())
+    except screen_lease.BrowserBusy as exc:
+        return _err(rid, _DISPLAY_ERR, str(exc), data={"code": "browser_busy"})
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 

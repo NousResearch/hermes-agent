@@ -153,11 +153,16 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _lease
     from bots.desktop.rfb_filter import RfbClientFilter
+    from browser.screen.lease import desktop_observation_epoch
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable
 
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
+    browser_epoch = await asyncio.to_thread(desktop_observation_epoch, profile_key)
+    if browser_epoch is None or browser_epoch != info.get("browser_epoch", browser_epoch):
+        await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
+        return
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
     except (OSError, RuntimeError, TerminalPolicyUnavailable) as exc:
@@ -215,6 +220,10 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
                 return
+            # Buffered Xvnc output may include a private tab even after handback.
+            if await asyncio.to_thread(desktop_observation_epoch, profile_key) != browser_epoch:
+                await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
+                return
             _stamp_activity()
             await ws.send_bytes(chunk)  # awaiting the send is the backpressure toward Xvnc
 
@@ -240,7 +249,12 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 await writer.drain()  # backpressure toward the browser
 
     async def watch_eviction() -> None:
-        await evicted.wait()
+        while not evicted.is_set():
+            try:
+                await asyncio.wait_for(evicted.wait(), timeout=_LEASE_REFRESH_S)
+            except TimeoutError:
+                if await asyncio.to_thread(desktop_observation_epoch, profile_key) != browser_epoch:
+                    break
         await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
 
     tasks = [asyncio.create_task(rfb_to_ws()), asyncio.create_task(ws_to_rfb()),

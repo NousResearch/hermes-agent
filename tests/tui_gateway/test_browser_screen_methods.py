@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 from types import SimpleNamespace
 
 import pytest
 from websockets.sync.server import serve
 
-from browser import screen as browser_screen, screen_input, screen_lease
+from browser.screen import activity, targets as browser_screen, input as screen_input, lease as screen_lease
 from hermes_cli.dashboard_auth import ws_tickets
+from tests.waiting import wait_until
 from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 
 
@@ -86,8 +88,11 @@ class _FakeCDPServer:
 class _Peer:
     def __init__(self, ws=None):
         self.ws = ws
+        self.replies = queue.Queue()
 
-    def write(self, _obj):
+    def write(self, obj):
+        if "id" in obj:
+            self.replies.put(obj)
         return True
 
 
@@ -109,7 +114,8 @@ def _ep(cdp_url: str, *, owner: str = "sess-1", driven: str = "T1") -> browser_s
 
 
 def _rpc(server, peer, method: str, params: dict) -> dict:
-    return server.dispatch({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, peer)
+    reply = server.dispatch({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, peer)
+    return peer.replies.get(timeout=5) if reply is None else reply
 
 
 def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fake_cdp):
@@ -118,19 +124,19 @@ def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fak
     tok = set_hermes_home_override(tmp_path)
     broadcasts: list[tuple[str, dict]] = []
     monkeypatch.setattr(server, "_broadcast_global_event", lambda ev, payload=None, **_kw: broadcasts.append((ev, payload)))
-    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [_ep(fake_cdp.url)])
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(fake_cdp.url)])
     ws_tickets._reset_for_tests()
     try:
         peer_a, peer_b = _Peer(), _Peer()
 
         # Idle browser.tabs poll when no browser is running must NOT stamp observer grace.
-        monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [])
+        monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [])
         empty = _rpc(server, peer_a, "browser.tabs", {"session_id": "sess-1"})["result"]
         assert empty["running"] is False
         assert empty["tabs"] == []
-        assert not browser_screen.has_pending_observer(str(tmp_path))
+        assert not activity.has_pending_observer(str(tmp_path), session_id="sess-1")
 
-        monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [_ep(fake_cdp.url)])
+        monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(fake_cdp.url)])
         listed = _rpc(server, peer_a, "browser.tabs", {"session_id": "sess-1"})["result"]
         assert listed["running"] is True
         assert len(listed["tabs"]) == 1
@@ -138,15 +144,14 @@ def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fak
         assert listed["tabs"][0]["owned"] is True
         assert listed["tabs"][0]["driven"] is True
         assert listed["tabs"][0]["resizable"] is True
-        assert browser_screen.has_pending_observer(str(tmp_path))
+        assert activity.has_pending_observer(str(tmp_path), session_id="sess-1")
         # Raw cdp_url must never leak to clients.
         assert "cdp_url" not in listed["tabs"][0]
         assert fake_cdp.url not in json.dumps(listed)
 
         # Observe mints a server-side viewer_id; client-supplied unknown id is ignored.
-        browser_screen.clear_observer_interest(str(tmp_path))
         obs = _rpc(server, peer_a, "browser.observe", {"target_id": "T1", "viewer_id": "forged"})["result"]
-        assert browser_screen.has_pending_observer(str(tmp_path))
+        assert activity.has_pending_observer(str(tmp_path), cdp_url=fake_cdp.url)
         vid_a = obs["viewer_id"]
         assert vid_a != "forged" and len(vid_a) >= 16
         assert obs["path"] == "/api/browser/ws"
@@ -221,14 +226,18 @@ def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fak
         reloaded = _rpc(server, peer_a, "browser.action", {"target_id": "T1", "viewer_id": vid_a, "epoch": 1, "action": "reload"})["result"]
         assert reloaded["ok"] is True
 
-        # Disconnecting peer A releases its lease and restores viewport override off-loop.
+        # Losing a socket mid-login is not consent for the agent to read the screen.
         server.unregister_live_transport(peer_a)
-        for _ in range(100):
-            if not screen_lease.human_holds() and any(m == "Emulation.clearDeviceMetricsOverride" for m, _ in fake_cdp.calls):
-                break
-            threading.Event().wait(0.02)
-        assert not screen_lease.human_holds()
-        assert any(m == "Emulation.clearDeviceMetricsOverride" for m, _ in fake_cdp.calls)
+        status = _rpc(server, peer_b, "browser.control.status", {"viewer_id": vid_a})["result"]
+        assert not status["by_you"] and status["lease"]["holder"] == "human"
+        assert "error" in _rpc(server, peer_b, "browser.control.acquire", {"target_id": "T1"})
+        assert not any(m == "Emulation.clearDeviceMetricsOverride" for m, _ in fake_cdp.calls)
+        held = screen_lease.get()
+        assert 0 < held.idle_timeout_s <= 300
+        with monkeypatch.context() as clock:
+            clock.setattr(screen_lease.time, "time", lambda: held.last_activity + held.idle_timeout_s + 1)
+            assert not screen_lease.human_holds()
+            wait_until(lambda: any(m == "Emulation.clearDeviceMetricsOverride" for m, _ in fake_cdp.calls))
     finally:
         ws_tickets._reset_for_tests()
         reset_hermes_home_override(tok)
@@ -243,7 +252,7 @@ def test_input_stops_batch_on_navigation_and_reload_rejects_non_http(tmp_path, m
     srv.trigger_navigation_on_call = "Input.dispatchMouseEvent"
     tok = set_hermes_home_override(tmp_path)
     monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
-    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [_ep(srv.url)])
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(srv.url)])
     try:
         peer = _Peer()
         vid = _rpc(server, peer, "browser.control.acquire", {"target_id": "T1"})["result"]["viewer_id"]
@@ -287,7 +296,7 @@ def test_browser_tabs_respects_profile_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(
         browser_screen,
         "discover_profile_endpoints",
-        lambda home_key=None: [_ep(srv_b.url, driven="TB")] if hermes_home_key(home_key) == key_b else [_ep(srv_a.url, driven="TA")],
+        lambda home_key=None, **_kw: [_ep(srv_b.url, driven="TB")] if hermes_home_key(home_key) == key_b else [_ep(srv_a.url, driven="TA")],
     )
     tok = set_hermes_home_override(home_a)
     try:
@@ -319,7 +328,7 @@ def test_privacy_redaction_positive_ownership_and_epoch_fenced_input(tmp_path, m
     )
     tok = set_hermes_home_override(tmp_path)
     monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
-    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [ep])
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [ep])
     try:
         peer_a = _Peer()
         peer_b = _Peer()
@@ -374,14 +383,14 @@ def test_cdp_token_redacted_in_rpc_errors(tmp_path, monkeypatch):
     secret_url = f"ws://127.0.0.1:9222/{token_seg}/devtools/browser"
     tok = set_hermes_home_override(tmp_path)
     monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
-    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [_ep(secret_url)])
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(secret_url)])
     monkeypatch.setattr(
         browser_screen,
         "resolve_target",
         lambda tid, home_key=None, endpoint_url=None: (_ep(secret_url), {"target_id": tid, "url": "https://a.test/", "title": "A", "resizable": True, "backend": "local"}),
     )
     monkeypatch.setattr(
-        "browser.screen_input.dispatch_input",
+        "browser.screen.input.dispatch_input",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError(f"boom at {secret_url}")),
     )
     try:
@@ -427,7 +436,7 @@ def test_observe_refuses_mint_when_credential_rotates_during_target_resolution(t
 
     monkeypatch.setattr(browser_screen, "resolve_target", _rotate_during_resolve)
     try:
-        peer = SimpleNamespace(ws=ws)
+        peer = _Peer(ws)
         res = _rpc(server, peer, "browser.observe", {"target_id": "T1"})
         assert "error" in res
         assert res["error"]["data"]["code"] == "signed_out"
@@ -527,7 +536,7 @@ def test_control_is_pinned_to_the_observed_tab_and_generation(tmp_path, monkeypa
     from tui_gateway import server
 
     fake_cdp.targets.append({"targetId": "T2", "type": "page", "url": "https://example.com/login"})
-    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [_ep(fake_cdp.url)])
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(fake_cdp.url)])
     token = set_hermes_home_override(tmp_path)
     try:
         peer = _Peer()
@@ -601,3 +610,75 @@ def test_click_opening_dialog_does_not_wait_or_send_the_next_input(fake_cdp):
     ])
     assert result["sent"] == 1 and result["blocked_by_dialog"]
     assert [m for m, _ in fake_cdp.calls if m.startswith("Input.")] == ["Input.dispatchMouseEvent"]
+
+
+def test_local_takeover_excludes_desktop_both_ways_but_remote_is_independent(tmp_path, monkeypatch, fake_cdp):
+    from dataclasses import replace
+    from bots.desktop import lease as desktop, runtime
+    from tui_gateway import server
+
+    token = set_hermes_home_override(tmp_path)
+    peer = _Peer()
+    ep = _ep(fake_cdp.url)
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [ep])
+    monkeypatch.setattr(runtime, "rfb_socket_path", lambda: tmp_path / "rfb.sock")
+    try:
+        display = _rpc(server, peer, "display.observe", {})["result"]
+        claim = {"viewer_id": display["viewer_id"]}
+        desktop.acquire("other")
+        tab = _rpc(server, peer, "browser.tabs", {})["result"]["tabs"][0]
+        assert not tab["title"] and not tab["url"]
+        for method in ("browser.observe", "browser.control.acquire"):
+            assert _rpc(server, peer, method, {"target_id": "T1"})["error"]["data"]["code"] == "browser_busy"
+        ep = replace(ep, backend="cdp_override", resizable=False)
+        assert _rpc(server, peer, "browser.tabs", {})["result"]["tabs"][0]["title"]
+        assert _rpc(server, peer, "browser.control.acquire", {"target_id": "T1"})["result"]["by_you"]
+        desktop.release("other")
+        assert "result" in _rpc(server, peer, "display.observe", {})
+        screen_lease.release()
+        ep = replace(ep, backend="local")
+        assert _rpc(server, peer, "browser.control.acquire", {"target_id": "T1"})["result"]["by_you"]
+        for method, params in [("display.observe", {}), ("display.lease.acquire", claim)]:
+            assert _rpc(server, peer, method, params)["error"]["data"]["code"] == "browser_busy"
+        assert not desktop.human_holds()
+        assert _rpc(server, peer, "display.thumbnail", {})["result"]["suppressed"] == "human_has_control"
+    finally:
+        server.unregister_live_transport(peer)
+        reset_hermes_home_override(token)
+
+
+def test_browser_worker_keeps_gestures_and_handback_ordered(tmp_path, monkeypatch, fake_cdp):
+    from tui_gateway import server
+
+    token = set_hermes_home_override(tmp_path)
+    peer = _Peer()
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None, **_kw: [_ep(fake_cdp.url)])
+    entered, finish = threading.Event(), threading.Event()
+
+    def gesture(*args, **kwargs):
+        entered.set()
+        assert finish.wait(5)
+        return {"sent": 1}
+
+    monkeypatch.setattr(screen_input, "dispatch_input", gesture)
+    try:
+        held = _rpc(server, peer, "browser.control.acquire", {"target_id": "T1"})["result"]
+        control = {"target_id": "T1", "viewer_id": held["viewer_id"], "epoch": held["lease"]["epoch"]}
+        events = [{"kind": "mouse", "action": "hover", "x": 1, "y": 2}]
+        assert server.dispatch({"id": 2, "method": "browser.input", "params": {**control, "events": events}}, peer) is None
+        assert entered.wait(3)
+        assert screen_lease.get().last_activity == held["lease"]["last_activity"]
+        assert server.dispatch({"id": 3, "method": "browser.control.release", "params": control}, peer) is None
+        assert server.dispatch({"id": 4, "method": "unknown"}, peer)["error"]["code"] == -32601
+        assert screen_lease.human_holds()
+        # The client already sent its handback before closing the socket.
+        server.unregister_live_transport(peer)
+        finish.set()
+        replies = [peer.replies.get(timeout=5), peer.replies.get(timeout=5)]
+        assert [r["id"] for r in replies] == [2, 3]
+        assert replies[0]["result"]["sent"] == 1
+        assert replies[1]["result"]["lease"]["holder"] == "agent"
+    finally:
+        finish.set()
+        server.unregister_live_transport(peer)
+        reset_hermes_home_override(token)

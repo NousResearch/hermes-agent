@@ -38,6 +38,7 @@ class BrowserInputKind(WireEnum):
 class BrowserMouseAction(WireEnum):
     down = "down"
     move = "move"
+    hover = "hover"
     up = "up"
 
 
@@ -56,7 +57,7 @@ class BrowserFieldKind(WireEnum):
 
 
 class BrowserLease(Result):
-    """``browser/screen_lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on
+    """``browser/screen/lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on
     the gateway while ``viewer_hash`` lets the holder recognize itself."""
 
     holder: LeaseHolder

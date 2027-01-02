@@ -34,3 +34,25 @@ def test_screen_stop_refuses_while_a_human_holds_unless_forced(monkeypatch):
     args = parser.parse_args(['screen', 'stop', '--force'])
     assert args.screen_func(args) == 0
     assert lease.get().holder == lease.AGENT and stopped
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_screen_stop_respects_private_tab_on_the_same_screen(monkeypatch, shared):
+    from bots.desktop import runtime
+    from browser.screen import lease
+
+    stopped = []
+    monkeypatch.setattr(runtime, "stop", lambda: stopped.append(True) or True)
+    parser = argparse.ArgumentParser()
+    build_screen_parser(parser.add_subparsers(), lambda sub, help_text: sub.add_argument("--json", action="store_true"))
+    lease.acquire("viewer", shared_display=shared)
+    try:
+        args = parser.parse_args(["screen", "stop"])
+        assert args.screen_func(args) == int(shared)
+        assert bool(stopped) is not shared
+        if shared:
+            args = parser.parse_args(["screen", "stop", "--force"])
+            assert args.screen_func(args) == 0
+            assert stopped == [True]
+    finally:
+        lease.release("viewer")

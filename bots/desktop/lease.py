@@ -22,6 +22,7 @@ starting a new one drops a takeover proven to belong to the old one (:func:`scre
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from browser.screen import lease as screen_lease
 from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
 
 try:
@@ -179,9 +181,12 @@ def _notify(key: str, lease: Lease) -> None:
             pass
 
 
-def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool]) -> Lease:
+def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool], *, takeover: bool = False) -> Lease:
     key, path = hermes_home_key(profile_key) if profile_key else hermes_home_key(), _path(profile_key)
-    with _locked(path):
+    # Without either file-lock backend the standalone desktop still supports its local lease.
+    can_lock = fcntl is not None or os.name == "nt"
+    guard = screen_lease.desktop_takeover(profile_key) if takeover and can_lock else contextlib.nullcontext()
+    with guard, _locked(path):
         lease = _read(path)
         if not mutate(lease):
             return lease
@@ -210,7 +215,7 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
         lease.holder, lease.viewer_id, lease.since = HUMAN, viewer_id, time.time()
         lease.reason, lease.screen = reason or "", screen
         return True
-    return _transition(profile_key, _m)
+    return _transition(profile_key, _m, takeover=True)
 
 
 def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = None,

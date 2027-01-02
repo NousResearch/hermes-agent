@@ -25,9 +25,9 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
-from bots.desktop import placement, runtime as desktop_runtime
+from bots.desktop import lease as desktop_lease, placement, runtime as desktop_runtime
 from browser import lightpanda, session_real_profile
-from browser import screen as _bs_screen, screen_lease as _bs_lease
+from browser.screen import activity as _bs_screen, lease as _bs_lease
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
@@ -100,36 +100,24 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     human lease with the screen already gone still fences (computer_use does the same)."""
     if not (session_info.get("features") or {}).get("local"):
         return False
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
-    return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
+    return bool(desktop_runtime.published_env().get("DISPLAY")) or desktop_lease.human_holds()
 
 
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
-    """True while a human holds control (via Bot Desktop OR the cross-platform browser screen) or is
-    actively watching this profile's browser; the janitor treats that as activity so reaping never
-    kills a browser mid-watch or mid-login (#110064, #149488)."""
-    if _bs_lease.human_holds() or _bs_screen.has_active_viewer():
-        return True
-    if not shares_bot_desktop_browser(session_info):
-        return False
-    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
-    return _bd_lease.human_holds()
+    """Browser screen activity follows its endpoint, while Bot Desktop covers its whole display."""
+    if cdp_url := session_info.get("cdp_url"):
+        lease = _bs_lease.get()
+        if lease.holder == _bs_lease.HUMAN and lease.endpoint_id == _bs_screen.endpoint_id(cdp_url):
+            return True
+        if _bs_screen.has_active_viewer(hermes_home_key(), cdp_url=cdp_url):
+            return True
+    return shares_bot_desktop_browser(session_info) and desktop_lease.human_holds()
 
 
 def should_skip_per_turn_browser_cleanup() -> bool:
-    """True when per-turn browser teardown must defer to the inactivity janitor: headed mode,
-    an active human browser/desktop lease, an attached browser viewer, or a recently polled/minted
-    browser-screen observer handshake (so a fast turn does not kill Chromium mid-attach)."""
+    """Profile-wide exceptions only. Browser screen activity is checked by task in defer_browser_cleanup."""
     from browser.session_cloud import is_headed_mode  # health: allow PLC0415 -- avoids import cycle with session_cloud
-    if (
-        is_headed_mode()
-        or _bs_lease.human_holds()
-        or _bs_screen.has_active_viewer()
-        or _bs_screen.has_pending_observer()
-    ):
-        return True
-    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
-    return _bd_lease.human_holds()
+    return is_headed_mode() or desktop_lease.human_holds()
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]], *, prompts: bool = False) -> dict[str, Any]:
@@ -140,35 +128,27 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]], *
     the fence brackets the whole run so a takeover mid-command also voids the result.
     """
     try:
-        admitted_browser = _bs_lease.assert_agent_may_act()
-    except _bs_lease.HumanHasControl as e:
-        return {"success": False, "error": str(e), "code": "human_has_control"}
-
-    bd_lease = None
-    admitted_desktop = None
-    if shares_bot_desktop_browser(session_info):
-        from bots.desktop import lease as bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
-        try:
-            admitted_desktop = bd_lease.assert_agent_may_act()
-        except bd_lease.HumanHasControl as e:
-            return {"success": False, "error": str(e), "code": "human_has_control"}
-
-    try:
         # Vault prompts can wait for a person. Guard the individual page operations there.
-        with _bs_lease.agent_command(enabled=not prompts):
+        with _bs_lease.agent_command(enabled=not prompts) as command:
+            admitted_browser = command or _bs_lease.assert_agent_may_act()
+            admitted_desktop = desktop_lease.assert_agent_may_act() if shares_bot_desktop_browser(session_info) else None
             result = fn()
+            browser_changed = _bs_lease.epoch_changed(admitted_browser)
     except _bs_lease.BrowserBusy as e:
         return {"success": False, "error": str(e), "retryable": True}
-    except _bs_lease.HumanHasControl as e:
+    except (_bs_lease.HumanHasControl, desktop_lease.HumanHasControl) as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
-    if prompts and _bs_lease.get().epoch != admitted_browser.epoch:
+    if browser_changed:
         return {
             "success": False,
             "code": "human_has_control",
             "error": "A human took control of the browser while this browser command ran; its result was "
                      "discarded. Check the page after handback. Do not repeat an action that may have succeeded.",
         }
-    if admitted_desktop is not None and bd_lease is not None and bd_lease.get().epoch != admitted_desktop.epoch:
+    if admitted_desktop is not None:
+        current = desktop_lease.get()
+        if current.holder == desktop_lease.AGENT and current.epoch == admitted_desktop.epoch:
+            return result
         return {
             "success": False,
             "code": "human_has_control",
@@ -222,6 +202,18 @@ def session_for_task(task_id: Optional[str]) -> dict[str, Any]:
             return _active_sessions[task]
         return next((info for key, info in _active_sessions.items()
                      if owner_task_id(key) == task and not is_local_sidecar_key(key)), {})
+
+
+def local_session_for_endpoint(endpoint: str) -> dict[str, Any]:
+    """A named browser or sidecar can own the live socket while the task key names another browser.
+    Only a local launch on this profile's endpoint shares its Bot Desktop lease."""
+    if not endpoint:
+        return {}
+    home = hermes_home_key()
+    with _cleanup_lock:
+        return next((info for info in _active_sessions.values()
+                     if info.get("cdp_url") == endpoint and info.get("home_key", home) == home
+                     and (info.get("features") or {}).get("local")), {})
 
 
 # ── Session creation ─────────────────────────────────────────────────────────────────────────────────

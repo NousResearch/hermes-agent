@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 
+from . import methods_browser_screen as _methods_browser_screen
 from .method_ctx import bind_module
 from .methods_projects import _TREE_RPC_METHODS, _tree_pool
 
@@ -120,6 +121,8 @@ def dispatch(req: dict, transport: Optional[Transport] = None) -> dict | None:
                     t.write(resp)
             # `_pool` is server.py's, bound onto this module by bind_module.
             pool = _tree_pool if normalized[1] in _TREE_RPC_METHODS else _pool  # ty: ignore[unresolved-reference]
+            if normalized[1] in _methods_browser_screen.BROWSER_SCREEN_METHODS:
+                pool = ctx.run(_methods_browser_screen.browser_worker, t)
             future = pool.submit(lambda: ctx.run(run))
         except BaseException:
             retirement.release()

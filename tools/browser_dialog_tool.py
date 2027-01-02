@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from browser.session import run_fenced, session_for_task
+from browser.session import local_session_for_endpoint, run_fenced
 from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
 
@@ -72,10 +72,10 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    info = session_for_task(task_id)
+    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)
+    info = local_session_for_endpoint(supervisor.cdp_url) if supervisor is not None else {}
 
     def _run() -> dict[str, Any]:
-        supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)
         if supervisor is None:
             return {
                 "raw": json.dumps({

@@ -1,7 +1,7 @@
 """CDP input dispatch and tab actions for the cross-platform browser screen.
 
 Provides lease-gated mouse clicks, drags, wheel scrolling, keyboard events, text insertion,
-viewport resizing (with automatic restore on release/disconnect), page reload, and shadow-DOM
+viewport resizing (with automatic restore on release or idle expiry), page reload, and shadow-DOM
 focused-field classification over CDP. Keeps a lightweight per-(cdp_url, target_id) pooled CDP
 connection so rapid typing, scrolling, and drags avoid a fresh WebSocket handshake per event.
 """
@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 from agent.proxy_bypass import loopback_connect_kwargs
 from agent.redaction.cdp_path import redact_cdp_url
+from browser.screen import lease as screen_lease
+from browser.supervisor_dialogs import DIALOG_SIGNAL
 
 logger = logging.getLogger(__name__)
 
@@ -129,13 +131,16 @@ def _clamp_delta(value: Any) -> float:
 
 def _parse_key_spec(raw: str) -> tuple[str, str, int, str, int]:
     """Parse ``Shift+Tab`` / ``Enter`` / ``a`` into ``(key, code, vk, text, modifiers)``."""
-    parts = [p.strip() for p in (raw or "").split("+") if p.strip()]
-    if not parts:
-        return ("", "", 0, "", 0)
+    # Split only the modifiers. The final key can itself be a space or '+'.
+    parts = raw.split("+")
+    if raw == "+" or raw.endswith("++"):
+        parts[-2:] = ["+"]
     modifiers = 0
     for token in parts[:-1]:
-        modifiers |= _MODIFIER_BITS.get(token.lower(), 0)
-    main = parts[-1]
+        modifiers |= _MODIFIER_BITS.get(token.strip().lower(), 0)
+    main = " " if parts[-1] == " " else parts[-1].strip()
+    if not main:
+        return ("", "", 0, "", 0)
     if main in _SPECIAL_KEYS:
         key, code, vk, text = _SPECIAL_KEYS[main]
         if modifiers & (2 | 4):  # Ctrl/Cmd chord never inserts text
@@ -162,7 +167,11 @@ class _TargetCDPSession:
         self._next_id = 1
         self.last_used = time.monotonic()
         self.navigated = False
+        self.input_sent = False
+        self.pointer_owner: tuple[str, int] | None = None
+        self.pressed: tuple[str, int] | None = None
         self.dialog_open = False
+        self.bridge_open = False
         self.detached = False
 
     def _ensure_connected(self) -> None:
@@ -175,6 +184,9 @@ class _TargetCDPSession:
             self.cdp_url,
             open_timeout=5.0,
             close_timeout=1.0,
+            # Idle sessions don't read until the next command. A backlog can
+            # otherwise hide a pong and drop the viewport override.
+            ping_interval=None,
             max_size=16 * 1024 * 1024,
             **loopback_connect_kwargs(self.cdp_url),
         )
@@ -187,7 +199,13 @@ class _TargetCDPSession:
             if not isinstance(sid, str) or not sid:
                 raise RuntimeError("Target.attachToTarget returned no sessionId")
             self._session_id = sid
-            self._send_locked("Page.enable", session_id=sid)
+            self._send_locked("Page.enable", session_id=sid, timeout=2.0)
+            # Supervisors can run in another process. A binding reports their
+            # synchronous dialogs without subscribing to all network traffic.
+            self._send_locked("Runtime.addBinding", {"name": DIALOG_SIGNAL}, session_id=sid, timeout=2.0)
+            # Chromium installs the binding in subsequent documents only when
+            # this attachment tracks execution contexts.
+            self._send_locked("Runtime.enable", session_id=sid, timeout=2.0)
         except BaseException:
             self._close_locked()
             raise
@@ -198,13 +216,24 @@ class _TargetCDPSession:
         params = msg.get("params") or {}
         if method == "Target.detachedFromTarget" and params.get("sessionId") == self._session_id:
             self.detached = True
-        elif method == "Page.frameNavigated" and sid == self._session_id:
+        elif sid != self._session_id:
+            return
+        elif method == "Runtime.bindingCalled" and params.get("name") == DIALOG_SIGNAL:
+            if params.get("payload") == "open":
+                self.bridge_open = True
+                self.pressed = None
+            elif params.get("payload") == "closed":
+                self.bridge_open = False
+        elif method == "Page.frameNavigated":
             frame = params.get("frame") or {}
             if not frame.get("parentId"):
                 self.navigated = True
-        elif method == "Page.javascriptDialogOpening" and sid == self._session_id:
+                self.bridge_open = False
+                self.pressed = None
+        elif method == "Page.javascriptDialogOpening":
             self.dialog_open = True
-        elif method == "Page.javascriptDialogClosed" and sid == self._session_id:
+            self.pressed = None
+        elif method == "Page.javascriptDialogClosed":
             self.dialog_open = False
 
     def drain_events_locked(self) -> None:
@@ -213,7 +242,12 @@ class _TargetCDPSession:
             return
         from websockets.exceptions import WebSocketException
 
-        for _ in range(64):
+        # A count limit could leave a navigation behind a burst of page events.
+        # If the stream never quiets down, refuse this batch instead.
+        deadline = time.monotonic() + 2.0
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Browser event backlog did not clear")
             try:
                 raw = self._ws.recv(timeout=0.0)
             except TimeoutError:
@@ -228,14 +262,7 @@ class _TargetCDPSession:
             if isinstance(msg, dict) and "method" in msg:
                 self._handle_event_locked(msg)
 
-    def _send_locked(
-        self,
-        method: str,
-        params: Optional[dict[str, Any]] = None,
-        *,
-        session_id: Optional[str] = None,
-        timeout: float = _CDP_TIMEOUT_S,
-    ) -> dict[str, Any]:
+    def _post_locked(self, method: str, params: Optional[dict[str, Any]], session_id: Optional[str]) -> int:
         if self._ws is None:
             raise ConnectionError("CDP control socket is closed")
         msg_id = self._next_id
@@ -246,6 +273,19 @@ class _TargetCDPSession:
         if session_id:
             payload["sessionId"] = session_id
         self._ws.send(json.dumps(payload))
+        return msg_id
+
+    def _send_locked(
+        self,
+        method: str,
+        params: Optional[dict[str, Any]] = None,
+        *,
+        session_id: Optional[str] = None,
+        timeout: float = _CDP_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        msg_id = self._post_locked(method, params, session_id)
+        if method.startswith("Input."):
+            self.input_sent = True
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -259,6 +299,31 @@ class _TargetCDPSession:
                 return msg.get("result") or {}
             if "method" in msg:
                 self._handle_event_locked(msg)
+                if self.blocked_by_dialog and (method.startswith("Input.") or method in (
+                    "Runtime.evaluate", "Emulation.setFocusEmulationEnabled",
+                )):
+                    # Chromium may defer the reply until the dialog is answered.
+                    # Never replay the command. Its late reply has a different id.
+                    return {}
+
+    def _cleanup_command(self, method: str, params: dict[str, Any] | None = None) -> None:
+        """A blocked renderer defers replies. Never wait, reconnect or replay cleanup."""
+        from websockets.exceptions import WebSocketException
+
+        if self._ws is None or self.detached:
+            return
+        try:
+            self._post_locked(method, params, self._session_id)
+        except (OSError, WebSocketException):
+            self._close_locked()
+
+    @property
+    def blocked_by_dialog(self) -> bool:
+        return self.dialog_open or self.bridge_open
+
+    @property
+    def input_blocked(self) -> bool:
+        return self.navigated or self.blocked_by_dialog
 
     def call(
         self,
@@ -291,50 +356,26 @@ class _TargetCDPSession:
             if check_still_holder is not None and not check_still_holder():
                 raise ControlLostError("browser control lost after CDP connect")
             sid = self._session_id if target_scoped else None
-            msg_id = self._next_id
-            self._next_id += 1
-            payload: dict[str, Any] = {"id": msg_id, "method": method}
-            if params:
-                payload["params"] = params
-            if sid:
-                payload["sessionId"] = sid
-            wire = json.dumps(payload)
+            # A navigation or dialog can arrive *between* the move and press
+            # of a single click, including during the drain or attach above.
+            if self.input_blocked and method.startswith("Input."):
+                return {}
+            if self.blocked_by_dialog and target_scoped:
+                if method in ("Runtime.evaluate", "Emulation.setFocusEmulationEnabled"):
+                    return {}
+                raise ValueError("A dialog is blocking this tab.")
             try:
-                assert self._ws is not None
-                self._ws.send(wire)
-            except (ConnectionError, OSError, WebSocketException):
+                return self._send_locked(method, params, session_id=sid, timeout=timeout)
+            except (OSError, WebSocketException):
                 self._close_locked()
                 raise
-            deadline = time.monotonic() + timeout
-            try:
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"CDP {method} timed out")
-                    assert self._ws is not None
-                    raw = self._ws.recv(timeout=remaining)
-                    msg = json.loads(raw)
-                    if msg.get("id") == msg_id:
-                        if "error" in msg:
-                            raise RuntimeError(f"CDP {method} failed: {msg['error']}")
-                        return msg.get("result") or {}
-                    if "method" in msg:
-                        self._handle_event_locked(msg)
-                        if self.dialog_open and method.startswith("Input."):
-                            # Chromium may defer this reply until the dialog is answered.
-                            # The input landed. Stop the batch and ignore its late reply.
-                            return {}
-            except (ConnectionError, OSError, TimeoutError, WebSocketException):
-                self._close_locked()
-                raise
-
-    def reset_batch_flags(self) -> None:
-        self.navigated = False
 
     def _close_locked(self) -> None:
         ws, self._ws, self._session_id = self._ws, None, None
         self.detached = False
+        self.pressed = None
         self.dialog_open = False
+        self.bridge_open = False
         if ws is not None:
             with contextlib.suppress(Exception):  # health: allow BLE001 -- closing stale socket
                 ws.close()
@@ -378,22 +419,27 @@ def _sweep_idle_sessions() -> None:
     stale: list[_TargetCDPSession] = []
     with _pool_lock:
         _sweeper_timer = None
+        homes = {home for home, _ in _epoch_overrides}
         for key in [
             k
             for k, s in _sessions.items()
-            if now - s.last_used > _POOL_IDLE_TTL_S and not _has_active_override_locked(k)
+            if now - s.last_used > (screen_lease.DEFAULT_IDLE_TIMEOUT_S if s.blocked_by_dialog else _POOL_IDLE_TTL_S)
+            and not _has_active_override_locked(k)
         ]:
             stale.append(_sessions.pop(key))
         if _sessions:
             _schedule_sweeper_locked()
     for old in stale:
         old.close()
+    # Lease expiry and cross-process handbacks are observed on read. An idle
+    # viewer may never make another request. The callback takes _pool_lock.
+    for home in homes:
+        screen_lease.get(home)
 
 
 def _ensure_epoch_cleanup_hook() -> None:
     if _epoch_hook_installed.is_set():
         return
-    from browser import screen_lease as _bs_lease
 
     def _on_epoch_end(home_key: str, ended_epoch: int) -> None:
         with _pool_lock:
@@ -402,29 +448,21 @@ def _ensure_epoch_cleanup_hook() -> None:
             return
         _override_cleanup_pool.submit(clear_epoch_overrides, home_key, ended_epoch)
 
-    _bs_lease.on_epoch_end(_on_epoch_end)
-    _epoch_hook_installed.set()
+    with _pool_lock:
+        if not _epoch_hook_installed.is_set():
+            screen_lease.on_epoch_end(_on_epoch_end)
+            _epoch_hook_installed.set()
 
 
 def _get_session(cdp_url: str, target_id: str) -> _TargetCDPSession:
-    now = time.monotonic()
-    stale: list[_TargetCDPSession] = []
     with _pool_lock:
-        for key in [
-            k
-            for k, s in _sessions.items()
-            if now - s.last_used > _POOL_IDLE_TTL_S and not _has_active_override_locked(k)
-        ]:
-            stale.append(_sessions.pop(key))
         key = (cdp_url, target_id)
         sess = _sessions.get(key)
         if sess is None:
             sess = _TargetCDPSession(cdp_url, target_id)
             _sessions[key] = sess
         _schedule_sweeper_locked()
-    for old in stale:
-        old.close()
-    return sess
+        return sess
 
 
 def close_target_sessions(cdp_url: Optional[str] = None, target_id: Optional[str] = None) -> None:
@@ -450,15 +488,14 @@ def clear_epoch_overrides(home_key: str, epoch: int) -> None:
             # Recheck under both sess.lock and _pool_lock so a resize from a newer epoch that
             # completed while we waited cannot be clobbered by stale cleanup.
             with _pool_lock:
-                claimed_by_newer = any(
-                    (cdp_url, target_id) in tset
-                    for (h, ep), tset in _epoch_overrides.items()
-                    if h == home_key and ep > epoch
-                )
-            if claimed_by_newer:
+                if _has_active_override_locked((cdp_url, target_id)):
+                    continue
+            # Overrides belong to the attached CDP session. Detaching already
+            # clears them, so never open a new connection just for cleanup.
+            if sess._ws is None or sess.detached:
                 continue
             try:
-                sess.call("Emulation.clearDeviceMetricsOverride", timeout=3.0)
+                sess._send_locked("Emulation.clearDeviceMetricsOverride", session_id=sess._session_id, timeout=3.0)
             except Exception as exc:  # health: allow BLE001 -- tab or browser may already be closed
                 logger.debug(
                     "clearDeviceMetricsOverride skipped for %s (%s): %s",
@@ -466,7 +503,7 @@ def clear_epoch_overrides(home_key: str, epoch: int) -> None:
                     redact_cdp_url(cdp_url),
                     redact_cdp_url(exc),
                 )
-                close_target_sessions(cdp_url, target_id)
+                sess.close()
 
 
 def _eval_focused_field(
@@ -484,8 +521,6 @@ def _eval_focused_field(
 
 
 def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[str, Any]) -> None:
-    from websockets.exceptions import WebSocketException
-
     check = state.get("check_still_holder")
     x = _clamp_coord(event.get("x"))
     y = _clamp_coord(event.get("y"))
@@ -496,14 +531,14 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
     sess.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, check_still_holder=check)
     try:
         sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check)
-        if sess.dialog_open:
+        if sess.input_blocked:
             return
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": clicks},
             check_still_holder=check,
         )
-        if sess.dialog_open:
+        if sess.input_blocked:
             return
         sess.call(
             "Input.dispatchMouseEvent",
@@ -511,18 +546,7 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
             check_still_holder=check,
         )
     finally:
-        # A click can close the tab. Cleanup must not report a delivered click as failed
-        # or reattach an old session just to clear its override.
-        if sess.dialog_open:
-            # Drop the focus override after dispatch_input reports the blocking dialog.
-            state["close_after_dialog"] = True
-        elif sess.detached or sess._ws is None:
-            sess.close()
-        else:
-            try:
-                sess.call("Emulation.setFocusEmulationEnabled", {"enabled": False}, timeout=1.0)
-            except (OSError, RuntimeError, ValueError, WebSocketException):
-                sess.close()
+        sess._cleanup_command("Emulation.setFocusEmulationEnabled", {"enabled": False})
 
 
 def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[str, Any]) -> None:
@@ -545,18 +569,29 @@ def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
         state["prev_pointer_t"] = float(t_ms)
     if action == "down":
         sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check)
+        if sess.input_blocked:
+            return
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": 1},
             check_still_holder=check,
         )
-    elif action == "move":
+        if not sess.input_blocked:
+            sess.pressed = (btn_name, btn_mask)
+    elif action in {"move", "hover"}:
+        # A drag can span RPCs. A move without a prior press is a hover.
+        if action == "hover":
+            sess.pressed = None
+        btn_name, btn_mask = sess.pressed or ("none", 0)
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mouseMoved", "x": x, "y": y, "button": btn_name, "buttons": btn_mask},
             check_still_holder=check,
         )
     elif action == "up":
+        if sess.pressed:
+            btn_name, _ = sess.pressed
+            sess.pressed = None
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mouseReleased", "x": x, "y": y, "button": btn_name, "buttons": 0, "clickCount": 1},
@@ -598,7 +633,7 @@ def _dispatch_key(sess: _TargetCDPSession, event: dict[str, Any], state: dict[st
         down["text"] = text
         down["unmodifiedText"] = text
     sess.call("Input.dispatchKeyEvent", down, check_still_holder=check)
-    if not sess.dialog_open:
+    if not sess.input_blocked:
         sess.call("Input.dispatchKeyEvent", {**base, "type": "keyUp"}, check_still_holder=check)
 
 
@@ -624,13 +659,26 @@ def dispatch_input(
     events: list[dict[str, Any]],
     *,
     check_focus: bool = False,
+    owner: tuple[str, int] | None = None,
     check_still_holder: Optional[Callable[[], bool]] = None,
 ) -> dict[str, Any]:
     """Send a bounded batch of human input events to *target_id* over CDP."""
     sess = _get_session(cdp_url, target_id)
     with sess.lock:
         sess.drain_events_locked()
-        sess.reset_batch_flags()
+        if sess._ws is not None and not sess.blocked_by_dialog:
+            # One browser-level round trip flushes queued page events even when
+            # the socket hit backpressure during a long pause between batches.
+            sess.call("Target.getTargetInfo", {"targetId": target_id}, target_scoped=False,
+                      check_still_holder=check_still_holder)
+
+        if sess.pointer_owner != owner:
+            sess.pointer_owner = owner
+            sess.pressed = None
+        # A fresh pointer gesture can target the new page. Queued typing still
+        # belongs to the old field. Navigation during a batch stops either.
+        if events and events[0].get("kind") in ("click", "mouse", "wheel"):
+            sess.navigated = False
         state: dict[str, Any] = {
             "prev_pointer_t": None,
             "slept": 0.0,
@@ -638,39 +686,38 @@ def dispatch_input(
         }
         sent = 0
         for event in events[:MAX_INPUT_EVENTS]:
+            if sess.input_blocked:
+                break
             if check_still_holder is not None and not check_still_holder():
                 raise ControlLostError("browser control changed during input batch")
-            if sess.dialog_open or sess.navigated:
-                break
             kind = str(event.get("kind") or "").lower()
             handler = _INPUT_HANDLERS.get(kind)
             if handler is None:
                 raise ValueError(f"unsupported browser input kind: {kind!r}")
+            sess.input_sent = False
             handler(sess, event, state)
-            sent += 1
-            if sess.dialog_open or sess.navigated:
-                break
+            sent += int(sess.input_sent)
 
-        result: dict[str, Any] = {
-            "sent": sent,
-            "navigated": bool(sess.navigated),
-            "blocked_by_dialog": bool(sess.dialog_open),
-            "focused_field": None,
-            "focus_read": False,
-        }
-        if state.get("close_after_dialog"):
-            sess.close()
-        if check_focus and not result["blocked_by_dialog"] and sent == len(events[:MAX_INPUT_EVENTS]) and not sess.navigated:
-            if check_still_holder is not None and not check_still_holder():
-                raise ControlLostError("browser control changed before focus check")
+        field = None
+        focus_read = False
+        if check_focus and not sess.input_blocked and sent == min(len(events), MAX_INPUT_EVENTS):
             try:
-                result["focused_field"] = _eval_focused_field(sess, check_still_holder=check_still_holder)
-                result["focus_read"] = True
+                field = _eval_focused_field(sess, check_still_holder=check_still_holder)
+                focus_read = not sess.input_blocked
             except ControlLostError:
                 raise
             except Exception as exc:  # health: allow BLE001 -- focus inspection is best-effort
                 logger.debug("focused_field probe failed for %s: %s", target_id, redact_cdp_url(exc))
-        return result
+        # Only an input reply acknowledges a navigation. A focus poll between
+        # two batches may also have observed it.
+        navigated, sess.navigated = sess.navigated, False
+        return {
+            "sent": sent,
+            "navigated": navigated,
+            "blocked_by_dialog": sess.blocked_by_dialog,
+            "focused_field": field if focus_read else None,
+            "focus_read": focus_read,
+        }
 
 
 def _action_resize(

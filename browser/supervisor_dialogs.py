@@ -59,6 +59,7 @@ RECENT_DIALOGS_MAX = 20
 # Magic host the bridge XHRs to; intercepted via CDP Fetch before any network
 # resolution, so it never has to exist. Keep ASCII + URL-safe (Fetch patterns gate on it).
 DIALOG_BRIDGE_HOST = "hermes-dialog-bridge.invalid"
+DIALOG_SIGNAL = "__hermesDialogSignal"
 DIALOG_BRIDGE_URL_PATTERN = f"http://{DIALOG_BRIDGE_HOST}/*"
 
 # Injected into every frame via Page.addScriptToEvaluateOnNewDocument. Sync GET with
@@ -70,6 +71,10 @@ _DIALOG_BRIDGE_SCRIPT = r"""
   if (window.__hermesDialogBridgeInstalled) return;
   window.__hermesDialogBridgeInstalled = true;
   const ENDPOINT = "http://hermes-dialog-bridge.invalid/";
+  // A separate input attachment needs the dialog lifetime, never its contents.
+  function signal(state) {
+    try { window["DIALOG_SIGNAL"]?.(state); } catch { /* viewer detached */ }
+  }
   function ask(kind, message, defaultPrompt) {
     try {
       const xhr = new XMLHttpRequest();
@@ -79,7 +84,8 @@ _DIALOG_BRIDGE_SCRIPT = r"""
         default_prompt: String(defaultPrompt == null ? "" : defaultPrompt),
       });
       xhr.open("GET", ENDPOINT + "?" + params.toString(), false);  // sync
-      xhr.send(null);
+      signal("open");
+      try { xhr.send(null); } finally { signal("closed"); }
       if (xhr.status !== 200) return null;
       let parsed;
       try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return null; }
@@ -104,7 +110,7 @@ _DIALOG_BRIDGE_SCRIPT = r"""
     return r === null ? null : String(r);
   };
 })();
-"""
+""".replace("DIALOG_SIGNAL", DIALOG_SIGNAL)
 
 
 @dataclass
@@ -147,6 +153,7 @@ class DialogSupervisionMixin:
     _screen_home: str
     _pending_dialogs: dict[str, PendingDialog]
     _dialog_responses: set[asyncio.Task]
+    _dialog_watchdogs: dict[str, asyncio.TimerHandle]
 
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
@@ -251,7 +258,7 @@ class DialogSupervisionMixin:
 
     async def _respond_quiet(self, dialog: PendingDialog, *, accept: bool, prompt_text: Optional[str], reason: str) -> None:
         """Archive just before answering. A withheld response stays pending for the agent after handback."""
-        from browser import screen_lease
+        from browser.screen import lease as screen_lease
 
         try:
             # Synchronous auto policies and timeouts must not accept a prompt for the
@@ -262,7 +269,14 @@ class DialogSupervisionMixin:
                 self._retire_dialog(dialog.id, reason)
                 await self._respond(dialog, accept=accept, prompt_text=prompt_text)
         except screen_lease.HumanHasControl:
-            logger.debug("dialog response withheld during browser control")
+            # A paused synchronous bridge request blocks the page. Retry only
+            # dismissal, never a delayed auto-accept after control changes.
+            if dialog.id in self._pending_dialogs:
+                if handle := self._dialog_watchdogs.get(dialog.id):
+                    handle.cancel()
+                self._dialog_watchdogs[dialog.id] = asyncio.get_running_loop().call_later(
+                    1.0, lambda: asyncio.create_task(self._dialog_timeout_expired(dialog.id)),
+                )
         except Exception as e:
             logger.debug("auto response failed for %s: %s", dialog.id, e)
 

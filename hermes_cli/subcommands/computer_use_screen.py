@@ -48,15 +48,25 @@ def _screen_start(args) -> int:
 
 
 def _screen_stop(args) -> int:
-    from bots.desktop import runtime
-    if runtime.is_supported_host():
-        # Same door as display.stop: a human mid-takeover is never yanked by a runbook or a stray
-        # `screen stop`; the decision is taken under the lease lock so a takeover cannot race it.
-        from bots.desktop import lease
-        if lease.release(unless_human=not bool(getattr(args, "force", False))).holder == lease.HUMAN:
-            print("Bot Desktop: a human holds this screen; re-run with --force to take it down anyway.")
-            return 1
-    print("Bot Desktop: stopped" if runtime.stop() else "Bot Desktop: was not running")
+    from bots.desktop import lease, runtime
+    from browser.screen import lease as screen_lease
+
+    force = bool(getattr(args, "force", False))
+    try:
+        # A non-Linux host can also stop a sandbox's display. Keep takeover fenced through
+        # the stop itself, including any wait for the screen's startup lock.
+        with screen_lease.agent_command(enabled=not force, desktop_only=True):
+            if runtime.is_supported_host() and lease.release(unless_human=not force).holder == lease.HUMAN:
+                print("Bot Desktop: a human holds this screen. Re-run with --force to take it down anyway.")
+                return 1
+            stopped = runtime.stop()
+    except screen_lease.BrowserBusy as exc:
+        print(f"Bot Desktop: {exc}")
+        return 1
+    except screen_lease.HumanHasControl:
+        print("Bot Desktop: hand back the browser tab first or re-run with --force to stop the screen.")
+        return 1
+    print("Bot Desktop: stopped" if stopped else "Bot Desktop: was not running")
     return 0
 
 

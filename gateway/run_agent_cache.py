@@ -32,6 +32,10 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run_turn_runner import TurnRunner
 
 # Log-record parity with the origin module.
+
+# A process started before the update has an older tools.toolsets loaded: nothing is turned off until it restarts.
+disabled_function_names = getattr(importlib.import_module("tools.toolsets"), "disabled_function_names", frozenset)
+
 logger = logging.getLogger("gateway.run")
 
 _defer_stop_durable_cleanups: ContextVar[Optional[list[tuple[Any, list[bool]]]]] = ContextVar(
@@ -79,6 +83,8 @@ class GatewayAgentCacheMixin:
             out["tools.registry_generation"] = getattr(registry, "_generation", None)
         except Exception:
             out["tools.registry_generation"] = None
+        # The agent reads this list live, while a CLI or Desktop chat's *user_config* is frozen at its start.
+        out["tools.disabled_functions"] = sorted(disabled_function_names())
         for key, value in cls._memory_provider_identity_signature(cfg_get(cfg, "memory", "provider")).items():
             out[f"memory.{key}"] = value
         return out

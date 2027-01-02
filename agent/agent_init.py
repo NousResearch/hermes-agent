@@ -1853,10 +1853,7 @@ def _inject_context_engine_tools(agent):
     # shared list pre-#17335, so a stray mutation here would poison subsequent agent inits in the same
     # Gateway process and trip provider-side 'duplicate tool name' errors. Even with the cache fix, dedup is
     # the right defense against plugin paths that may register the same schemas via ctx.register_tool().
-    # Mirrors the memory tools dedup above. Respect the platform's enabled_toolsets configuration (#5544):
-    # context engine tools follow the same gating pattern as memory provider tools — without the gate,
-    # `platform_toolsets: telegram: []` would still leak lcm_* tools into the tool surface and incur the
-    # same local-model latency penalty.
+    # Mirrors the memory tools dedup above, and the same enabled_toolsets gate (#5544).
     agent._context_engine_tool_names: set = set()
     if (
         agent.context_compressor
@@ -1867,6 +1864,8 @@ def _inject_context_engine_tools(agent):
             t.get("function", {}).get("name") for t in agent.tools if isinstance(t, dict)
         }
         from agent.memory_manager_tools import normalize_tool_schema
+        from tools.toolsets import agent_tool_drops
+        _skipped_names = _existing_tool_names | agent_tool_drops(agent)
         for _raw_schema in agent.context_compressor.get_tool_schemas():
             _schema = normalize_tool_schema(_raw_schema)
             if _schema is None:
@@ -1879,10 +1878,10 @@ def _inject_context_engine_tools(agent):
                 )
                 continue
             _tname = _schema["name"]
-            if _tname in _existing_tool_names:
-                continue  # already registered via plugin/cache path
+            if _tname in _skipped_names:
+                continue  # already registered via plugin/cache path, or turned off for this agent
             agent.tools.append({"type": "function", "function": _schema})
-            for _names in (agent.valid_tool_names, agent._context_engine_tool_names, _existing_tool_names):
+            for _names in (agent.valid_tool_names, agent._context_engine_tool_names, _skipped_names):
                 _names.add(_tname)
 
     if agent.context_compressor:

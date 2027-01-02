@@ -147,7 +147,8 @@ def inject_memory_provider_tools(agent: Any) -> int:
 
     if getattr(agent, "valid_tool_names", None) is None:
         agent.valid_tool_names = set()
-    existing_tool_names = {_tool_name(tool) for tool in tools if isinstance(tool, dict)}
+    from tools.toolsets import agent_tool_drops
+    existing_tool_names = {_tool_name(tool) for tool in tools if isinstance(tool, dict)} | agent_tool_drops(agent)
     selected_names, disabled_names, all_disabled = registry_reservation_sets(
         getattr(agent, "enabled_toolsets", None),
         getattr(agent, "disabled_toolsets", None),

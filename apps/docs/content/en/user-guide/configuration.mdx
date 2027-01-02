@@ -1224,6 +1224,21 @@ every entry here that the enabled toolsets fully cover.
 
 Leaving the list empty, or omitting the key, is a no-op.
 
+## Per-Tool Disable
+
+To remove single tools and keep the rest of their toolset, list the tool names under `tools.disabled_functions`:
+
+```yaml
+tools:
+  disabled_functions:
+    - skill_manage      # keep skills_list / skill_view, drop editing
+    - web_extract       # keep web_search, use your own scraper instead
+```
+
+A listed tool is removed after every toolset rule in the CLI, every gateway platform, cron jobs, subagents and Tool Search, including tools added by a memory provider or context engine. The model is never sent it, `execute_code` scripts cannot import it, and a plugin that calls it by name is refused. Editing the list takes effect on the next message of an open chat, which then starts a new prompt-cache prefix. Tool Search's own `tool_search`, `tool_describe` and `tool_call` are not on this list: turn them off with `tools.tool_search.enabled: off`.
+
+To keep a tool visible but block it or ask before it runs, use [`approvals.tools`](./security.md#per-tool-approval-policy-approvalstools). To choose which tools an MCP server registers, use its [`tools.include` / `tools.exclude`](./features/mcp.md).
+
 ## Git Worktree Isolation
 
 Enable isolated git worktrees for running multiple agents in parallel on the same repo:

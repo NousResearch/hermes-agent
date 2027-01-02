@@ -158,6 +158,6 @@ A handful of tools have an additional availability check on top of toolset membe
 
 ## Relationship to `hermes tools`
 
-The `hermes tools` command provides a curses-based UI for toggling individual tools on or off per platform. This operates at the tool level (finer than toolsets) and persists to `config.yaml`. Disabled tools are filtered out even if their toolset is enabled.
+The `hermes tools` command provides a curses-based UI for turning toolsets and single MCP tools on or off per platform, saved to `config.yaml`. To turn off one built-in tool and keep the rest of its toolset, list it under [`tools.disabled_functions`](../user-guide/configuration.mdx#per-tool-disable).
 
 See also: [Tools Reference](./tools-reference.md) for the complete list of individual tools and their parameters.

@@ -1890,14 +1890,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Working-set core tools stay eager, while the explicit ``defer`` list below
     # may include cold, event-triggered built-ins as well as plugin/MCP tools.
     "tools": {
+        "disabled_functions": [],  # single tools removed while their toolset stays: ["web_extract"]
         "tool_search": {
             # Tiered: tier 0 (no deferred tools) = everything eager; tier 1 = bridge + a
             # name+description manifest when it fits the budget (degrades to names-only); tier 2
             # (over budget even names-only, e.g. ~3,300-tool APIs) = bare bridge + a
-            # one-line-per-server summary (name + tool count). "auto"|"on" = activate when at least
-            # one deferred tool exists ("auto" is an alias of "on" today, reserved for a future
-            # budget-gated mode; keep it the default so explicit "on"/"off" pins are unaffected).
-            # "off" = pass-through, no bridge.
+            # one-line-per-server summary (name + tool count). "auto"|"on" = activate when at least one
+            # deferred tool exists ("auto" is an alias of "on" today, reserved for a future budget-gated
+            # mode; keep it the default so explicit pins are unaffected). "off" = pass-through, no bridge.
             "enabled": "auto",
             # Listing budget as % of the model's context length; effective budget = min(this % of
             # context, listing_max_tokens). Range 0..100.

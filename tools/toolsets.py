@@ -525,14 +525,15 @@ def session_disabled_toolsets(
 def tool_selection_key(enabled: Optional[list[str]], disabled: Optional[list[str]]) -> tuple:
     """The toolset selection a tools[] snapshot was built from, order-free. Recorded next to the registry
     generation: the tools[] freeze (``agent.tool_snapshot``) holds new tools back only while neither moved."""
-    return frozenset(enabled) if enabled is not None else None, frozenset(disabled or ())
+    return frozenset(enabled) if enabled is not None else None, frozenset(disabled or ()) | disabled_function_names()
 
 
 def agent_tool_drops(agent: Any) -> frozenset:
-    """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops and
-    the toolsets its session platform does not get. Applied at load, MCP refresh and prefix restore."""
+    """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops, the
+    toolsets its session platform does not get and ``tools.disabled_functions``. Applied at load, MCP refresh and prefix restore."""
     from tools.connectors.turn import side_agent_tool_drops
-    return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    return (side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+            | disabled_function_names())
 
 
 def notebook_definition(td: dict[str, Any]) -> dict[str, Any]:
@@ -669,6 +670,29 @@ def _apply_toolset_selection(tools: set, names: list[str], quiet_mode: bool, *, 
             print(f"{icon} {label} '{name}': {', '.join(resolved) if resolved else 'no tools'}")
 
 
+def disabled_function_names() -> frozenset[str]:
+    """Tools ``tools.disabled_functions`` removes one by one, below toolset granularity (#31375). Read from the
+    active profile's config, so every agent (chat, messaging, cron, delegated children) sees one list."""
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.config import load_config_readonly
+    from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES
+    try:
+        section = load_config_readonly().get("tools")
+    except Exception as exc:  # health: allow BLE001 -- a config fault must not break tool loading; approvals.tools refuses calls
+        logger.warning("tools.disabled_functions could not be read: %s", exc)
+        return frozenset()
+    names = parse_config_string_list(section.get("disabled_functions")) if isinstance(section, dict) else []
+    # An old name (``todo`` for ``todo_list``) disables the tool it now resolves to.
+    return frozenset(LEGACY_TOOL_ALIASES.get(name.strip(), name.strip()) for name in names if name.strip())
+
+
+def disabled_tool_refusal(name: str) -> Optional[str]:
+    """Why *name* may not run, or None. Neither the agent nor execute_code offers it; a plugin can call by name."""
+    if name in disabled_function_names():
+        return f"Tool '{name}' is turned off in config.yaml (tools.disabled_functions)."
+    return None
+
+
 def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]], quiet_mode: bool) -> set:
     """Tool names requested by the toolset selection (before check_fn filtering)."""
     tools: set = set()
@@ -690,7 +714,8 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
     # disabled toolset are strictly stripped out. See issue #17309.
     if disabled_toolsets:
         _apply_toolset_selection(tools, disabled_toolsets, quiet_mode, disable=True)
-    return tools
+    # Single tools go after every toolset rule. The Tool Search catalog is built from this set too.
+    return tools - disabled_function_names()
 
 
 def is_parked_mcp_tool_selected(

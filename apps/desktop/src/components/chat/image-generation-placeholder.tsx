@@ -286,7 +286,10 @@ export const DiffusionCanvas: FC = () => {
     window.clearTimeout(refitTimerRef.current)
     const rect = canvasRef.current?.getBoundingClientRect()
 
-    if (!rect || (Math.max(1, rect.width) === sizeRef.current.width && Math.max(1, rect.height) === sizeRef.current.height)) {
+    if (
+      !rect ||
+      (Math.max(1, rect.width) === sizeRef.current.width && Math.max(1, rect.height) === sizeRef.current.height)
+    ) {
       return
     }
 

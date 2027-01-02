@@ -117,12 +117,7 @@ export function FreeTierTrialEndedSurface({
 
   if (empty) {
     return (
-      <section
-        className="free-tier-trial"
-        data-free-tier-notice=""
-        data-slot="free-tier-trial-card"
-        data-tone={tone}
-      >
+      <section className="free-tier-trial" data-free-tier-notice="" data-slot="free-tier-trial-card" data-tone={tone}>
         <FreeTierNoticePill tone={tone}>{notice.badge ?? notice.title}</FreeTierNoticePill>
         <h2 className="free-tier-trial-title">{notice.title}</h2>
         {notice.body && <p className="free-tier-trial-body">{notice.body}</p>}

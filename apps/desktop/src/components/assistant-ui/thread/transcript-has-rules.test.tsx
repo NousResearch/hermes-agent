@@ -69,8 +69,7 @@ function hasRules(source: string): HasRule[] {
     }))
 }
 
-const dependsOnPosition = ({ argument }: HasRule) =>
-  /^[+~]|\s[+~]\s|:(?:first|last|only|nth)-|:empty/.test(argument)
+const dependsOnPosition = ({ argument }: HasRule) => /^[+~]|\s[+~]\s|:(?:first|last|only|nth)-|:empty/.test(argument)
 
 describe('`:has()` rules and the streaming transcript', () => {
   it('keeps position-dependent :has() off transcript rows and plain elements', () => {

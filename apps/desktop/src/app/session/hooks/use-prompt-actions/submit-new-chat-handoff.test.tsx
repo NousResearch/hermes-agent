@@ -176,7 +176,6 @@ it('clears the Enter clock it seeded when session.create fails', async () => {
   expect($turnStartedAt.get()).toBe(ENTER + 5)
 })
 
-
 // The user picks another chat while the create is still finishing (a `/new <name>` title RPC):
 // the held view of the abandoned chat must never publish (it navigates back and re-selects it),
 // and nothing is sent to it.

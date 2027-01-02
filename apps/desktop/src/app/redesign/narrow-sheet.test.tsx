@@ -15,7 +15,13 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { findGroupOfPane, group, type LayoutNode, setGroupMinimized, split } from '@/components/pane-shell/tree/model'
 import { NarrowOverlays, narrowOverlayWidth } from '@/components/pane-shell/tree/renderer/narrow-overlays'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $layoutTree, $narrowViewport, declareDefaultTree, setTreePaneHidden, watchContributedPanes } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  $narrowViewport,
+  declareDefaultTree,
+  setTreePaneHidden,
+  watchContributedPanes
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -32,9 +38,11 @@ import { usePortalZoneHeader } from './portal-conversation-header'
 import { PortalPanelAddToolMenu } from './portal-tab-overflow'
 
 const stops: (() => void)[] = []
-const page = (name: string) => ({ kind: 'url', label: name, source: `https://${name}.test`, url: `https://${name}.test` }) as const
+const page = (name: string) =>
+  ({ kind: 'url', label: name, source: `https://${name}.test`, url: `https://${name}.test` }) as const
 const urls = () => $previewTabs.get().map(tab => tab.target.url)
-const sheet = () => globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay]')?.dataset.narrowOverlay ?? null
+const sheet = () =>
+  globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay]')?.dataset.narrowOverlay ?? null
 const tab = (id: string) => globalThis.document.querySelector<HTMLElement>(`[data-narrow-overlay-tab="${id}"]`)!
 const pane = (index: number) => `preview-tile:${$previewTabs.get()[index]!.id}`
 
@@ -47,7 +55,11 @@ const zones = (node: LayoutNode | null = $layoutTree.get()): unknown =>
 let gatewayEvent: (event: GatewayEvent) => void = () => undefined
 
 function App() {
-  gatewayEvent = usePreviewRouting({ baseHandleGatewayEvent: vi.fn(), currentCwd: '/work', requestGateway: vi.fn() }).handleDesktopGatewayEvent
+  gatewayEvent = usePreviewRouting({
+    baseHandleGatewayEvent: vi.fn(),
+    currentCwd: '/work',
+    requestGateway: vi.fn()
+  }).handleDesktopGatewayEvent
 
   return (
     <>
@@ -62,7 +74,11 @@ function App() {
 /** The agent of the chat in front calls open_preview. */
 const agentOpens = (name: string) =>
   act(async () => {
-    gatewayEvent({ payload: { url: page(name).url }, session_id: 'runtime-a', type: 'preview.open' } as unknown as GatewayEvent)
+    gatewayEvent({
+      payload: { url: page(name).url },
+      session_id: 'runtime-a',
+      type: 'preview.open'
+    } as unknown as GatewayEvent)
     await new Promise(resolve => setTimeout(resolve, 30))
   })
 
@@ -77,9 +93,21 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() }))
   $shellChoice.set(true)
 
-  for (const [id, placement] of [['sessions', 'left'], ['workspace', 'main'], [OVERVIEW_PANE_ID, 'right'], ['files', 'right'], ['review', 'right']] as const) {
+  for (const [id, placement] of [
+    ['sessions', 'left'],
+    ['workspace', 'main'],
+    [OVERVIEW_PANE_ID, 'right'],
+    ['files', 'right'],
+    ['review', 'right']
+  ] as const) {
     stops.push(
-      registry.register({ area: 'panes', data: { collapsible: placement !== 'main', placement }, id, render: () => null, title: id })
+      registry.register({
+        area: 'panes',
+        data: { collapsible: placement !== 'main', placement },
+        id,
+        render: () => null,
+        title: id
+      })
     )
   }
 
@@ -87,7 +115,12 @@ beforeEach(() => {
   declareDefaultTree(
     split(
       'row',
-      [group(['sessions']), group(['workspace']), group([OVERVIEW_PANE_ID]), split('column', [group(['files']), group(['review'])], [1, 2.4])],
+      [
+        group(['sessions']),
+        group(['workspace']),
+        group([OVERVIEW_PANE_ID]),
+        split('column', [group(['files']), group(['review'])], [1, 2.4])
+      ],
       [1, 3.17, 1, 1.4]
     )
   )
@@ -127,7 +160,11 @@ it('shows what the user opens, with a "+" and every open tab of the side, and le
   expect(sheet()).toBe('files')
   expect(tab(OVERVIEW_PANE_ID)).not.toBeNull()
   expect(tab('review')).not.toBeNull()
-  expect(globalThis.document.querySelector('[data-narrow-overlay] :is([data-slot=portal-panel-add-tool],[data-slot=portal-panel-new-tab])')).not.toBeNull()
+  expect(
+    globalThis.document.querySelector(
+      '[data-narrow-overlay] :is([data-slot=portal-panel-add-tool],[data-slot=portal-panel-new-tab])'
+    )
+  ).not.toBeNull()
 
   act(() => toggleBrowserTab())
   expect(sheet()).toBe(pane(0))
@@ -230,7 +267,11 @@ it('ends the tab row with the same tools for a zone minimized in the wide layout
 
   act(() => void togglePaneReveal('files', 'open'))
   expect(sheet()).toBe('files')
-  expect(globalThis.document.querySelector('[data-narrow-overlay] :is([data-slot=portal-panel-add-tool],[data-slot=portal-panel-new-tab])')).not.toBeNull()
+  expect(
+    globalThis.document.querySelector(
+      '[data-narrow-overlay] :is([data-slot=portal-panel-add-tool],[data-slot=portal-panel-new-tab])'
+    )
+  ).not.toBeNull()
 
   fireEvent.pointerDown(tab('review'), { button: 0 })
   fireEvent.pointerDown(tab('files'), { button: 0 })
@@ -238,7 +279,10 @@ it('ends the tab row with the same tools for a zone minimized in the wide layout
   expect(zones()).toEqual(saved)
 
   // From the menu too: opening Files restored every minimized zone of the side.
-  for (const [name, id] of [[/Files/, 'files'], [/Review/, 'review']] as const) {
+  for (const [name, id] of [
+    [/Files/, 'files'],
+    [/Review/, 'review']
+  ] as const) {
     fireEvent.keyDown(screen.getByTestId('docked-row').querySelector('button')!, { key: 'Enter' })
     fireEvent.click(await screen.findByRole('menuitem', { name }))
     expect(sheet()).toBe(id)

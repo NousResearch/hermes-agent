@@ -7,7 +7,13 @@ import { resetSidebarBatchCapability } from '@/api/sessions'
 import { $agentChatPages, agentChatPage, resetAgentChatPages } from '@/store/agent-chat-pages'
 import { $sessionsLimit, $sidebarHideMessaging, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $profiles, ALL_PROFILES } from '@/store/profile'
-import { $messagingSessions, $selectedStoredSessionId, $sessionProfilesTruncated, $sessions, setSessions } from '@/store/session'
+import {
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessionProfilesTruncated,
+  $sessions,
+  setSessions
+} from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -256,7 +262,7 @@ describe('paging one agent of the all-agents list', () => {
       $sessions.set([])
       $sessionProfilesTruncated.set({})
       resetSessionsLimit()
-    resetAgentChatPages()
+      resetAgentChatPages()
     })
     await list.refresh()
     expect(idsOf('quiet')).toEqual([])
@@ -296,7 +302,10 @@ describe('paging one agent of the all-agents list', () => {
 
   it('still offers the older messaging chats after paging with them hidden', async () => {
     stored = [...chats('busy', 60, 10_000), ...chats('quiet', 20, 1_000)]
-    messagingPart = { profile_totals: { quiet: 150 }, sessions: chats('quiet', 100, 900, { source: 'telegram' }).map(row => ({ ...row, id: `tg-${row.id}` })) }
+    messagingPart = {
+      profile_totals: { quiet: 150 },
+      sessions: chats('quiet', 100, 900, { source: 'telegram' }).map(row => ({ ...row, id: `tg-${row.id}` }))
+    }
     const list = await mount()
     $sidebarHideMessaging.set(true)
     await list.loadMore('quiet')
@@ -317,7 +326,9 @@ describe('paging one agent of the all-agents list', () => {
       throw new Error('store is locked')
     }
 
-    await expect(list.result.current.loadMoreSessions({ connectionId: null, profile: 'quiet' })).rejects.toThrow('store is locked')
+    await expect(list.result.current.loadMoreSessions({ connectionId: null, profile: 'quiet' })).rejects.toThrow(
+      'store is locked'
+    )
     expect(hasMore('quiet')).toBe(true)
     onTargetedRead = undefined
     await list.loadMore('quiet')
@@ -333,12 +344,19 @@ describe('paging one agent of the all-agents list', () => {
   })
 
   it.each([
-    { error: 'Timed out connecting to Hermes backend after 10000ms', limit: 1, says: 'keeps the opened chats after a timeout' },
+    {
+      error: 'Timed out connecting to Hermes backend after 10000ms',
+      limit: 1,
+      says: 'keeps the opened chats after a timeout'
+    },
     { error: '404: Not Found', limit: 2, says: 'grows the shared page when the machine cannot list one agent' }
   ])('$says on another machine', async ({ error, limit }) => {
     withCounts = false
     stored = chats('busy', 5, 1_000)
-    otherMachine = chats('quiet', 120, 900, { connection_id: 'studio' }).map(row => ({ ...row, id: `studio-${row.id}` }))
+    otherMachine = chats('quiet', 120, 900, { connection_id: 'studio' }).map(row => ({
+      ...row,
+      id: `studio-${row.id}`
+    }))
     elsewhere = otherMachine.slice(0, 5)
     const list = await mount()
     const there = () => $sessions.get().filter(row => row.connection_id === 'studio').length
@@ -351,7 +369,12 @@ describe('paging one agent of the all-agents list', () => {
       throw new Error(error)
     }
 
-    const outcome = await act(() => click().then(() => 'done', (reason: Error) => reason.message))
+    const outcome = await act(() =>
+      click().then(
+        () => 'done',
+        (reason: Error) => reason.message
+      )
+    )
     onTargetedRead = undefined
     await list.refresh()
     expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE * limit)
@@ -388,13 +411,21 @@ describe('paging one agent of the all-agents list', () => {
 
   // A quiet agent's Telegram chats can sit behind another agent's page of them, too.
   it('lists the agent’s own messaging chats, and counts them', async () => {
-    stored = [...chats('busy', 60, 10_000), ...chats('quiet', 2, 1_000), ...chats('quiet', 3, 500, { source: 'telegram' })]
+    stored = [
+      ...chats('busy', 60, 10_000),
+      ...chats('quiet', 2, 1_000),
+      ...chats('quiet', 3, 500, { source: 'telegram' })
+    ]
     stored = stored.map(row => (row.source === 'telegram' ? { ...row, id: `tg-${row.id}` } : row))
     const list = await mount()
     await list.loadMore('quiet')
     expect(idsOf('quiet')).toHaveLength(2)
     expect($messagingSessions.get().map(row => row.id)).toEqual(['tg-quiet-0', 'tg-quiet-1', 'tg-quiet-2'])
-    expect(agentChatPage($agentChatPages.get(), { connectionId: null, profile: 'quiet' }, null)).toMatchObject({ messaging: false, recents: false, total: 5 })
+    expect(agentChatPage($agentChatPages.get(), { connectionId: null, profile: 'quiet' }, null)).toMatchObject({
+      messaging: false,
+      recents: false,
+      total: 5
+    })
   })
 
   it('pages an agent of another machine that counts nothing and lists only its busier neighbour', async () => {

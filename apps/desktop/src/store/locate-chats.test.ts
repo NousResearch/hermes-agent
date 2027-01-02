@@ -72,7 +72,10 @@ function locate({ ids, rows }: { ids: string[]; rows?: boolean }) {
     missing: unread.length ? [] : ids.filter(id => !found[id]),
     ...(rows && {
       rows: Object.fromEntries(
-        Object.entries(found).map(([id, holders]) => [id, Object.fromEntries(holders.map(name => [name, row(id, name)]))])
+        Object.entries(found).map(([id, holders]) => [
+          id,
+          Object.fromEntries(holders.map(name => [name, row(id, name)]))
+        ])
       )
     })
   }
@@ -318,13 +321,16 @@ describe('a refusal of one machine', () => {
     expect(calls).toHaveLength(6)
   })
 
-  it.each([[['orphan']], [['orphan', 'orphan2']]])('in front keeps %j and still clears those of the other', async pins => {
-    refuses = request => !onStudio(request)
+  it.each([[['orphan']], [['orphan', 'orphan2']]])(
+    'in front keeps %j and still clears those of the other',
+    async pins => {
+      refuses = request => !onStudio(request)
 
-    await swept(...pins, 'theirs')
-    expect($pinnedSessionIds.get()).toEqual(pins)
-    expect(calls.filter(call => !call.startsWith('studio '))).toHaveLength(1)
-  })
+      await swept(...pins, 'theirs')
+      expect($pinnedSessionIds.get()).toEqual(pins)
+      expect(calls.filter(call => !call.startsWith('studio '))).toHaveLength(1)
+    }
+  )
 
   it('at the last question about an unsettled send keeps that send, and nothing else', async () => {
     const sent = ['theirs', 'theirs2', 'theirs3', 'theirs4']
@@ -352,24 +358,27 @@ describe('a refusal', () => {
     ['a new sign-in', new GatewayReauthRequiredError('Open a new launch link')]
   ]
 
-  it.each(refusals)('%s ends a clean-up and a restore at their first request and is not remembered', async (_n, error) => {
-    proxy = error
-    expect(await swept('a', 'b', 'c')).toBe(1)
-    expect($pinnedSessionIds.get()).toEqual(['a', 'b', 'c'])
-    expect(await swept('a')).toBe(1)
-    calls = []
-    expect(await opened('a')).toBe('inconclusive')
-    expect(await opened('a')).toBe('inconclusive')
-    expect(calls).toEqual(reads('a', 'default', 'default'))
+  it.each(refusals)(
+    '%s ends a clean-up and a restore at their first request and is not remembered',
+    async (_n, error) => {
+      proxy = error
+      expect(await swept('a', 'b', 'c')).toBe(1)
+      expect($pinnedSessionIds.get()).toEqual(['a', 'b', 'c'])
+      expect(await swept('a')).toBe(1)
+      calls = []
+      expect(await opened('a')).toBe('inconclusive')
+      expect(await opened('a')).toBe('inconclusive')
+      expect(calls).toEqual(reads('a', 'default', 'default'))
 
-    calls = []
-    expect(await Promise.all([opened('a'), opened('b')])).toEqual(['inconclusive', 'inconclusive'])
-    expect(calls).toEqual([LOCATE])
+      calls = []
+      expect(await Promise.all([opened('a'), opened('b')])).toEqual(['inconclusive', 'inconclusive'])
+      expect(calls).toEqual([LOCATE])
 
-    proxy = null
-    expect(await swept('a', 'b', 'c')).toBe(1)
-    expect($pinnedSessionIds.get()).toEqual([])
-  })
+      proxy = null
+      expect(await swept('a', 'b', 'c')).toBe(1)
+      expect($pinnedSessionIds.get()).toEqual([])
+    }
+  )
 
   it.each(refusals)('%s ends them on an older gateway too', async (_name, error) => {
     hasRoute = false

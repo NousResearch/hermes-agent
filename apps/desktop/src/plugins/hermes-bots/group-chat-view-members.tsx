@@ -81,17 +81,25 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
   // bare name when that is a namesake who stays.
   const roster = $lastRoster.get()
   const seatKey = (seat: GroupMember) => botRosterKey(rowOfSeat(group, seat, roster))
-  const staying = groupChatMemberBots(group, roster, $botMeta.get()).filter(member => !changed.has(botRosterKey(member)))
+  const staying = groupChatMemberBots(group, roster, $botMeta.get()).filter(
+    member => !changed.has(botRosterKey(member))
+  )
 
   // Confirmed where it was not certain: another machine or agent now has this seat. It starts clean, or it would
   // miss what the former one had read.
-  const replaced = previous.filter(member => member.unproven && changes.some(({ bot, enabled }) => enabled && seatedIn([bot], member)))
+  const replaced = previous.filter(
+    member => member.unproven && changes.some(({ bot, enabled }) => enabled && seatedIn([bot], member))
+  )
 
-  const gone = new Set([...removed, ...replaced].flatMap(member => [
-    groupMemberKey(member),
-    botRosterKey(member),
-    ...((member.connectionId || 'local') !== 'local' && staying.some(other => other.name === member.name) ? [] : [member.name])
-  ]))
+  const gone = new Set(
+    [...removed, ...replaced].flatMap(member => [
+      groupMemberKey(member),
+      botRosterKey(member),
+      ...((member.connectionId || 'local') !== 'local' && staying.some(other => other.name === member.name)
+        ? []
+        : [member.name])
+    ])
+  )
 
   const without = <T,>(record: Record<string, T> | undefined, memberOf: (key: string) => string) =>
     Object.fromEntries(Object.entries(record || {}).filter(([key]) => !gone.has(memberOf(key))))
@@ -113,7 +121,9 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
     return [
       ...kept,
       ...durableGroupChatMembers(staying.filter(member => !keys.has(botRosterKey(member)))),
-      ...added.flatMap(bot => durableGroupChatMembers([bot]).map(member => (bot.unproven ? member : { ...member, placed: true })))
+      ...added.flatMap(bot =>
+        durableGroupChatMembers([bot]).map(member => (bot.unproven ? member : { ...member, placed: true }))
+      )
     ]
   }
 
@@ -128,8 +138,9 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
     sessionOwners: without(room.sessionOwners, groupSessionMemberKey),
     watermarks: without(room.watermarks, watermarkMember),
     // The machine of one that was not certain is not written to, so its own list may still name this group chat.
-    unseated: [...new Set([...(room.unseated || []), ...removed.filter(bot => bot.unproven).map(botRosterKey)])]
-      .filter(key => !changes.some(({ bot, enabled }) => enabled && botRosterKey(bot) === key)),
+    unseated: [...new Set([...(room.unseated || []), ...removed.filter(bot => bot.unproven).map(botRosterKey)])].filter(
+      key => !changes.some(({ bot, enabled }) => enabled && botRosterKey(bot) === key)
+    ),
     syncRevision: groupChatEdited(room)
   }))
 }
@@ -150,7 +161,9 @@ function onOtherMachine(bot: RosterRow, connectionId: null | string): boolean {
 }
 
 function memberSaveFailed(bot: RosterRow, meta: Record<string, BotMeta>): Error {
-  return new Error(botsText().crossGateway.memberSaveFailed(connectionName(bot), displayName(bot, botRosterMeta(bot, meta))))
+  return new Error(
+    botsText().crossGateway.memberSaveFailed(connectionName(bot), displayName(bot, botRosterMeta(bot, meta)))
+  )
 }
 
 /** A remote row's write that provably did not land on its machine. An older
@@ -160,7 +173,8 @@ const REMOTE_WRITE_MISSED = new Set(['failed', 'unreachable'])
 /** An undo its machine confirmed, or one with no server copy to undo (older gateway). */
 const UNDO_LANDED = new Set(['persisted', 'unsupported'])
 
-const seatedIn = (members: RosterRow[], bot: RosterRow) => members.some(member => botRosterKey(member) === botRosterKey(bot))
+const seatedIn = (members: RosterRow[], bot: RosterRow) =>
+  members.some(member => botRosterKey(member) === botRosterKey(bot))
 
 interface MembershipWrite {
   bot: RosterRow
@@ -230,7 +244,9 @@ async function reconcileStuckWrites(group: string, previous: RosterRow[], stuck:
 
   for (const write of stuck) {
     const server = await readBotMetaFromServer(write.bot)
-    const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot))
+    const groups = server
+      ? botGroups(server)
+      : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled, write.bot))
     await setLocalBotMeta(write.bot, { group: groups[0] || null, groups })
 
     const enabled = isSeatedByName(group, write.bot, { groups })
@@ -269,7 +285,10 @@ async function writeMembershipChanges(group: string, writes: MembershipWrite[], 
         const held = stuck[0].bot
 
         throw new Error(
-          botsText().crossGateway.memberRollbackFailed(connectionName(held), displayName(held, botRosterMeta(held, meta)))
+          botsText().crossGateway.memberRollbackFailed(
+            connectionName(held),
+            displayName(held, botRosterMeta(held, meta))
+          )
         )
       }
 
@@ -296,8 +315,13 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   const previous = groupChatMemberBots(group, $lastRoster.get(), meta)
 
   // Nothing to confirm: a certain member, one left alone, or one whose machine changed after Save was pressed.
-  const settled = (bot: RosterRow) => previous.filter(member => !member.unproven || bot.unproven ||
-    Boolean(bot.installId && member.installId && bot.installId !== member.installId))
+  const settled = (bot: RosterRow) =>
+    previous.filter(
+      member =>
+        !member.unproven ||
+        bot.unproven ||
+        Boolean(bot.installId && member.installId && bot.installId !== member.installId)
+    )
 
   // Source-qualified: a remote and a local Bot may share a profile name.
   const changes = [
@@ -309,8 +333,12 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   // the room, so a remote member whose list still names it would take its seat
   // back. An agent that was never proven to be the member may belong to
   // somebody else's group chat of that name, so its own list is left alone.
-  const writes = changes.filter(({ bot, enabled }) =>
-    seatedIn($lastRoster.get(), bot) && !bot.unproven && isSeatedByName(group, bot, botRosterMeta(bot, meta)) !== enabled)
+  const writes = changes.filter(
+    ({ bot, enabled }) =>
+      seatedIn($lastRoster.get(), bot) &&
+      !bot.unproven &&
+      isSeatedByName(group, bot, botRosterMeta(bot, meta)) !== enabled
+  )
 
   const connectionId = host.state.connectionId.get()
   const stranded = writes.find(write => !write.enabled && memberMachineOffline(write.bot, connectionId))
@@ -395,8 +423,16 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
   // Ticking an agent on another machine moves the one member of that name that is not certain.
   // Every machine has a `default`, so there the shown name has to be the same too.
   const replacedBy = (bot: RosterRow) => {
-    const unsure = memberFor(bot) ? [] : members.filter(member => toConfirm(member) && !clicked.has(botRosterKey(member)) && member.name === bot.name &&
-      (bot.name !== 'default' || displayName(member, botRosterMeta(member, allMeta)) === displayName(bot, botRosterMeta(bot, allMeta))))
+    const unsure = memberFor(bot)
+      ? []
+      : members.filter(
+          member =>
+            toConfirm(member) &&
+            !clicked.has(botRosterKey(member)) &&
+            member.name === bot.name &&
+            (bot.name !== 'default' ||
+              displayName(member, botRosterMeta(member, allMeta)) === displayName(bot, botRosterMeta(bot, allMeta)))
+        )
 
     return unsure.length === 1 ? botRosterKey(unsure[0]) : undefined
   }
@@ -408,7 +444,9 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
     const key = botRosterKey(bot)
     const member = memberFor(bot)
 
-    return clicked.get(key) ?? (member?.unproven && !replaced.has(key) ? 'mixed' : Boolean(member) && !replaced.has(key))
+    return (
+      clicked.get(key) ?? (member?.unproven && !replaced.has(key) ? 'mixed' : Boolean(member) && !replaced.has(key))
+    )
   }
 
   // A member that is not certain goes from undecided to ticked, unticked and back.
@@ -497,7 +535,10 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
           <Button onClick={onClose} variant="secondary">
             {t.common.cancel}
           </Button>
-          <Button disabled={selected.length < 2 || selected.length > GROUP_CHAT_MAX_MEMBERS} onClick={() => void save()}>
+          <Button
+            disabled={selected.length < 2 || selected.length > GROUP_CHAT_MAX_MEMBERS}
+            onClick={() => void save()}
+          >
             {b.group.saveMembers}
           </Button>
         </DialogFooter>

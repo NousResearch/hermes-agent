@@ -11,7 +11,9 @@ const card = (patch: Partial<MessagingPlatformInfo>) => patch as MessagingPlatfo
 it("words a plugin that did not load in the user's language, and passes other errors through", () => {
   const failed = { error_code: 'plugin_load_failed', error_message: 'This plugin could not be loaded.' }
 
-  expect(platformError(card({ ...failed, missing_module: 'inkbox_sdk' }), de.messaging)).toMatch(/Python-Paket inkbox_sdk/)
+  expect(platformError(card({ ...failed, missing_module: 'inkbox_sdk' }), de.messaging)).toMatch(
+    /Python-Paket inkbox_sdk/
+  )
   expect(platformError(card(failed), de.messaging)).toBe(de.messaging.catalog.pluginNotLoaded)
   expect(platformError(card(failed), en.messaging)).toMatch(/gateway log/)
   expect(platformError(card({ error_code: 'auth', error_message: 'Bad token' }), de.messaging)).toBe('Bad token')

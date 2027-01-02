@@ -284,7 +284,12 @@ describe('billing wall', () => {
     ctx.payload = (
       type === 'message.complete'
         ? {
-            billing: { is_nous: false, message: 'Out of credits', provider: 'openrouter', provider_label: 'OpenRouter' },
+            billing: {
+              is_nous: false,
+              message: 'Out of credits',
+              provider: 'openrouter',
+              provider_label: 'OpenRouter'
+            },
             text: 'completed'
           }
         : {}

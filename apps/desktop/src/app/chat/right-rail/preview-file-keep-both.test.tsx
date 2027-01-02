@@ -10,7 +10,14 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
 }))
 
 const path = '/workspace/app.py'
-const target = { kind: 'file' as const, label: 'app.py', path, previewKind: 'text' as const, source: path, url: `file://${path}` }
+const target = {
+  kind: 'file' as const,
+  label: 'app.py',
+  path,
+  previewKind: 'text' as const,
+  source: path,
+  url: `file://${path}`
+}
 let disk: null | string = ''
 
 // jsdom has no text layout, and CodeMirror measures on the first frame it gets.
@@ -21,7 +28,13 @@ beforeEach(() => {
     readFileText: async () =>
       disk === null
         ? { error: 'not-found', message: 'File not found', ok: false }
-        : { binary: disk.includes('\0'), byteSize: new TextEncoder().encode(disk).length, path, text: disk, truncated: false },
+        : {
+            binary: disk.includes('\0'),
+            byteSize: new TextEncoder().encode(disk).length,
+            path,
+            text: disk,
+            truncated: false
+          },
     writeTextFile: async (_path: string, content: string) => {
       disk = content
 

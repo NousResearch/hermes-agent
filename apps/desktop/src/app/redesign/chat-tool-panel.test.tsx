@@ -31,12 +31,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { $terminalTakeover } from '../right-sidebar/store'
 
-import {
-  $chatToolPanels,
-  adoptDraftToolPanel,
-  bindChatToolPanels,
-  bindChatToolRouteCollapse
-} from './chat-tool-panel'
+import { $chatToolPanels, adoptDraftToolPanel, bindChatToolPanels, bindChatToolRouteCollapse } from './chat-tool-panel'
 
 const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover }
 
@@ -122,34 +117,53 @@ describe('each chat keeps its own tool panel (redesign)', () => {
   it.each([
     { column: inPanel, notesHidden: false, pageShown: true, pinned: true, where: 'pinned in the panel' },
     { column: belowPanel, notesHidden: true, pageShown: true, pinned: true, where: 'pinned below the panel' },
-    { column: inPanel, notesHidden: false, outer: true, pageShown: true, pinned: true, where: 'pinned, another to its right' },
+    {
+      column: inPanel,
+      notesHidden: false,
+      outer: true,
+      pageShown: true,
+      pinned: true,
+      where: 'pinned, another to its right'
+    },
     { column: inPanel, notesHidden: true, pageShown: false, pinned: false, where: 'not pinned' }
-  ])('switching from Files to a chat with no tools open, Browser page $where', async ({ column, notesHidden, outer, pageShown, pinned }) => {
-    const target = { kind: 'url', label: 'Web', source: 'https://a.test', url: 'https://a.test' } as const
-    // Registered as the app registers a Browser tab (pane-mirror.ts).
-    for (const id of [PAGE, 'preview-tile:url:outer']) {
-      stops.push(registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null }))
+  ])(
+    'switching from Files to a chat with no tools open, Browser page $where',
+    async ({ column, notesHidden, outer, pageShown, pinned }) => {
+      const target = { kind: 'url', label: 'Web', source: 'https://a.test', url: 'https://a.test' } as const
+      // Registered as the app registers a Browser tab (pane-mirror.ts).
+      for (const id of [PAGE, 'preview-tile:url:outer']) {
+        stops.push(registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null }))
+      }
+
+      stops.push(
+        registry.register({ area: 'panes', data: { placement: 'right' }, id: 'closed:pane', render: () => null })
+      )
+      act(() => {
+        bindTreeSideVisibility('right', $fileBrowserOpen, open => $fileBrowserOpen.set(open))
+        $previewTabs.set([{ id: 'url:web', pinned, target }])
+        $layoutTree.set(
+          split('row', [
+            group(['sessions']),
+            group(['workspace']),
+            column,
+            ...(outer ? [group(['preview-tile:url:outer'])] : [])
+          ])
+        )
+        $fileBrowserOpen.set(true)
+        revealTreePane(PAGE)
+        $dismissedPanes.set(new Set(['closed:pane']))
+      })
+      expect(isPaneVisible(PAGE)).toBe(true)
+      $chatToolPanels.set({ ...$chatToolPanels.get(), 'chat-b': [] })
+      focus('chat-b')
+      await Promise.resolve()
+
+      expect($fileBrowserOpen.get()).toBe(false)
+      expect(isPaneVisible(PAGE)).toBe(pageShown)
+      expect($hiddenTreePanes.get().has('notes:pane')).toBe(notesHidden)
+      expect($dismissedPanes.get().has('closed:pane')).toBe(true)
     }
-
-    stops.push(registry.register({ area: 'panes', data: { placement: 'right' }, id: 'closed:pane', render: () => null }))
-    act(() => {
-      bindTreeSideVisibility('right', $fileBrowserOpen, open => $fileBrowserOpen.set(open))
-      $previewTabs.set([{ id: 'url:web', pinned, target }])
-      $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), column, ...(outer ? [group(['preview-tile:url:outer'])] : [])]))
-      $fileBrowserOpen.set(true)
-      revealTreePane(PAGE)
-      $dismissedPanes.set(new Set(['closed:pane']))
-    })
-    expect(isPaneVisible(PAGE)).toBe(true)
-    $chatToolPanels.set({ ...$chatToolPanels.get(), 'chat-b': [] })
-    focus('chat-b')
-    await Promise.resolve()
-
-    expect($fileBrowserOpen.get()).toBe(false)
-    expect(isPaneVisible(PAGE)).toBe(pageShown)
-    expect($hiddenTreePanes.get().has('notes:pane')).toBe(notesHidden)
-    expect($dismissedPanes.get().has('closed:pane')).toBe(true)
-  })
+  )
 
   it('keeps a borrowed layout with the chat, whatever another chat shows next', () => {
     act(() => $fileBrowserOpen.set(true))
@@ -276,7 +290,9 @@ describe('each chat keeps its own tool panel (redesign)', () => {
 
     // Once the split closes back to a single visible chat pane, per-chat restoration resumes cleanly.
     act(() => {
-      $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-left' }), group(['terminal'], { id: 'grp-tools' })]))
+      $layoutTree.set(
+        split('row', [group(['workspace'], { id: 'grp-left' }), group(['terminal'], { id: 'grp-tools' })])
+      )
       noteActiveTreeGroup('grp-left')
     })
     focus('chat-b')

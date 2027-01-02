@@ -50,7 +50,12 @@ class Devices extends EventTarget {
   refuse: null | string = null
 
   enumerateDevices = async () => [
-    { deviceId: 'default', groupId: this.standard.groupId, kind: 'audioinput', label: `${this.prefix}${this.standard.label}` },
+    {
+      deviceId: 'default',
+      groupId: this.standard.groupId,
+      kind: 'audioinput',
+      label: `${this.prefix}${this.standard.label}`
+    },
     ...this.plugged.map(mic => ({ ...mic, deviceId: idOf(mic), kind: 'audioinput' }))
   ]
 
@@ -73,8 +78,7 @@ class Devices extends EventTarget {
 
   live = () => this.tracks.filter(track => track.readyState === 'live')
   /** What the call listens to: its open captures, as "microphone" or "microphone (muted)". */
-  heard = () =>
-    [...new Set(this.live().map(({ enabled, mic }) => `${mic.label}${enabled ? '' : ' (muted)'}`))].sort()
+  heard = () => [...new Set(this.live().map(({ enabled, mic }) => `${mic.label}${enabled ? '' : ' (muted)'}`))].sort()
 
   setDefault(mic: Mic) {
     this.standard = mic
@@ -138,7 +142,12 @@ class Peer {
     }
   }
   close = () => undefined
-  createDataChannel = () => ({ addEventListener: () => undefined, close: () => undefined, readyState: 'open', send: () => undefined })
+  createDataChannel = () => ({
+    addEventListener: () => undefined,
+    close: () => undefined,
+    readyState: 'open',
+    send: () => undefined
+  })
   createOffer = async () => ({})
   setLocalDescription = async () => undefined
   setRemoteDescription = async () => undefined
@@ -210,7 +219,13 @@ describe('a running call and the system microphone', () => {
     vi.stubGlobal('AudioContext', Context)
     vi.stubGlobal('AudioWorkletNode', Worklet)
     vi.stubGlobal('RTCPeerConnection', Peer)
-    vi.stubGlobal('Audio', class { muted = false; pause = () => undefined })
+    vi.stubGlobal(
+      'Audio',
+      class {
+        muted = false
+        pause = () => undefined
+      }
+    )
   })
 
   afterEach(() => {
@@ -306,7 +321,12 @@ describe('a running call and the system microphone', () => {
     let finish: (result: { done: boolean }) => void = () => undefined
     const read = () => new Promise(resolve => (finish = resolve))
     const reader = { cancel: async () => finish({ done: true }), read }
-    vi.stubGlobal('MediaStreamTrackProcessor', class { readable = { getReader: () => reader } })
+    vi.stubGlobal(
+      'MediaStreamTrackProcessor',
+      class {
+        readable = { getReader: () => reader }
+      }
+    )
     devices.setDefault(PODS)
     await settle()
     expect(devices.heard()).toContain(LAPTOP.label)

@@ -137,7 +137,11 @@ const HISTORY_GRACE_MS = 750
 
 /** Finish saving prompt history and, on a canonical gateway, close this view's sessions (bounded so a dead
  *  socket never holds the terminal), then re-run the exit; true when the exit was deferred. */
-export function deferExitForClose(gw: Pick<GatewayClient, 'isCanonical'>, state: ExitClose, again: () => void): boolean {
+export function deferExitForClose(
+  gw: Pick<GatewayClient, 'isCanonical'>,
+  state: ExitClose,
+  again: () => void
+): boolean {
   if (state.flight || (!gw.isCanonical && !hasUnsaved())) {
     return false
   }
@@ -731,7 +735,9 @@ export function useMainApp(gw: GatewayClient) {
 
     // Offline (sid kept across a socket close): each poll would re-dial through
     // ensureAttachedWebSocket and collapse GatewayClient's backoff (B2-20).
-    if (ui.gatewayConnected === false) { return }
+    if (ui.gatewayConnected === false) {
+      return
+    }
 
     let stopped = false
     applyAgentSnapshot(ui.sid)
@@ -1013,7 +1019,14 @@ export function useMainApp(gw: GatewayClient) {
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, ghostApiRef, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
+    composer: {
+      actions: composerActions,
+      ghostApiRef,
+      liveInputRef,
+      refs: composerRefs,
+      state: composerState,
+      suggestion: promptSuggestion
+    },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1252,7 +1265,14 @@ export function useMainApp(gw: GatewayClient) {
     done()
   }, [])
 
-  const approvalAnswers = useApprovalAnswers(overlay.approval, gw.isCanonical, composerActions.enqueue, respondWith, rpc, sys)
+  const approvalAnswers = useApprovalAnswers(
+    overlay.approval,
+    gw.isCanonical,
+    composerActions.enqueue,
+    respondWith,
+    rpc,
+    sys
+  )
 
   const answerSudo = useCallback(
     (pw: string) => {
@@ -1567,7 +1587,19 @@ export function useMainApp(gw: GatewayClient) {
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, ghostApiRef, liveInputRef, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
+    [
+      cols,
+      composerActions,
+      composerState,
+      empty,
+      ghostApiRef,
+      liveInputRef,
+      pagerPageSize,
+      promptSuggestion,
+      submit,
+      updateInput,
+      voiceRecordKey
+    ]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

@@ -96,7 +96,10 @@ describe('This device after the primary moved', () => {
     const { dial, state, thisDevice } = dialling({ machine: 'studio', mode: 'remote', source: 'registry' })
 
     // Raced: joining the pending dial would hang here.
-    const early = await Promise.race([thisDevice(), new Promise(resolve => setTimeout(resolve, 50, 'waits for studio'))])
+    const early = await Promise.race([
+      thisDevice(),
+      new Promise(resolve => setTimeout(resolve, 50, 'waits for studio'))
+    ])
     expect(early).toMatchObject({ machine: 'laptop' })
 
     dial.resolve({ machine: 'studio', mode: 'remote', source: 'registry' })

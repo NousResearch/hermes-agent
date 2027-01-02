@@ -69,31 +69,35 @@ describe('a window keeps its own tabs (#178649)', () => {
       { ...surface, before: ['mine'], name: `${name}, some open` },
       { ...surface, before: [], name: `${name}, none open` }
     ])
-  )('a window that changed nothing keeps what it opened with ($name)', async ({ before, key, open, saved }) => {
-    const load = () => {
-      vi.resetModules()
+  )(
+    'a window that changed nothing keeps what it opened with ($name)',
+    async ({ before, key, open, saved }) => {
+      const load = () => {
+        vi.resetModules()
 
-      return open()
-    }
+        return open()
+      }
 
-    const launchSet = before.length ? JSON.stringify(saved('mine')) : null
+      const launchSet = before.length ? JSON.stringify(saved('mine')) : null
 
-    if (launchSet) {
-      window.localStorage.setItem(key, launchSet)
-    }
+      if (launchSet) {
+        window.localStorage.setItem(key, launchSet)
+      }
 
-    expect(await load()).toEqual(before)
+      expect(await load()).toEqual(before)
 
-    window.localStorage.setItem(key, JSON.stringify(saved('theirs')))
-    const shared = window.localStorage.getItem(key)
-    expect(await load()).toEqual(before)
-    // Looking is not saving: the next launch still opens with the set saved last.
-    expect(window.localStorage.getItem(key)).toBe(shared)
+      window.localStorage.setItem(key, JSON.stringify(saved('theirs')))
+      const shared = window.localStorage.getItem(key)
+      expect(await load()).toEqual(before)
+      // Looking is not saving: the next launch still opens with the set saved last.
+      expect(window.localStorage.getItem(key)).toBe(shared)
 
-    // A new window has no copy of its own: it opens with that set.
-    window.sessionStorage.clear()
-    expect(await load()).toEqual(['theirs'])
-  }, 60_000)
+      // A new window has no copy of its own: it opens with that set.
+      window.sessionStorage.clear()
+      expect(await load()).toEqual(['theirs'])
+    },
+    60_000
+  )
 })
 
 describe('a chat or agent that is gone, or renamed, changes in every window', () => {
@@ -232,21 +236,30 @@ describe('a chat or agent that is gone, or renamed, changes in every window', ()
     Object.entries(changes).flatMap(([name, change]) =>
       (['first', 'extra'] as const).map(actor => ({ ...change, actor, name }))
     )
-  )('$name in the $actor window', async ({ actor, left, run }) => {
-    const windows = await open()
-    const other = windows[actor === 'first' ? 'extra' : 'first']
-    expect(other.tabs()).toEqual(all)
+  )(
+    '$name in the $actor window',
+    async ({ actor, left, run }) => {
+      const windows = await open()
+      const other = windows[actor === 'first' ? 'extra' : 'first']
+      expect(other.tabs()).toEqual(all)
 
-    await windows[actor].act(run)
-    expect(windows[actor].tabs()).toEqual(left)
-    expect(other.tabs()).toEqual(left)
-    expect((await other.load()).tabs()).toEqual(left)
-    expect(await relaunch()).toEqual(left)
-  }, 60_000)
+      await windows[actor].act(run)
+      expect(windows[actor].tabs()).toEqual(left)
+      expect(other.tabs()).toEqual(left)
+      expect((await other.load()).tabs()).toEqual(left)
+      expect(await relaunch()).toEqual(left)
+    },
+    60_000
+  )
 
   it('an extra window left alone changes only that in the saved set, never its own list over it', async () => {
     const { extra, first } = await open()
-    await first.act(({ app }) => app.openSessionTile('new', 'right', undefined, null, { ownerRoute: route('local', 'beta'), workspaceMode: 'sessions' }))
+    await first.act(({ app }) =>
+      app.openSessionTile('new', 'right', undefined, null, {
+        ownerRoute: route('local', 'beta'),
+        workspaceMode: 'sessions'
+      })
+    )
     AppWindow.channels = AppWindow.channels.filter(channel => channel.owner !== first)
     await extra.act(changes['an agent is renamed'].run)
 

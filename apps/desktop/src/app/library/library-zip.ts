@@ -93,10 +93,7 @@ function entryName(pick: LibraryPick, taken: Set<string>): string {
   const dot = name.lastIndexOf('.')
   const [stem, ext] =
     dot > 0
-      ? [
-          truncateUtf8(name.slice(0, dot), ENTRY_NAME_MAX_BYTES - 16),
-          truncateUtf8(name.slice(dot), 16)
-        ]
+      ? [truncateUtf8(name.slice(0, dot), ENTRY_NAME_MAX_BYTES - 16), truncateUtf8(name.slice(dot), 16)]
       : [truncateUtf8(name, ENTRY_NAME_MAX_BYTES - 16), '']
   let unique = `${stem}${ext}`
 

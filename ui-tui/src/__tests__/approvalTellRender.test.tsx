@@ -163,7 +163,14 @@ it.each([
   const onChoice = vi.fn()
   const stdin = new FakeTty()
   let composer = row.draft
-  const req = { choices: ['once', 'deny'], command: '', description: 'Schedule "Pack"', kind: 'schedule', optional: row.optional, requestId: 'r1' }
+  const req = {
+    choices: ['once', 'deny'],
+    command: '',
+    description: 'Schedule "Pack"',
+    kind: 'schedule',
+    optional: row.optional,
+    requestId: 'r1'
+  }
   patchOverlayState({ approval: req })
   $composing.set(Boolean(composer))
   expect($isBlocked.get()).toBe(!(row.draft && row.optional)) // else the message box is on screen

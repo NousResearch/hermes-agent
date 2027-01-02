@@ -13,7 +13,11 @@ import {
   type PendingPortalProjectNewChat,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
-import { moveSessionToPortalProjectSynced, patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import {
+  moveSessionToPortalProjectSynced,
+  patchLoadedSessionProjectId,
+  syncPortalAgentProjects
+} from '@/store/portal-projects-sync'
 import type { AgentProfileRoute } from '@/store/profile'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'

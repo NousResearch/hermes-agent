@@ -528,7 +528,12 @@ function ProjectRowHeader({
       <span className="portal-project-meta">
         {sharedLabel ? (
           <Tip label={sharedLabel} placement="row" side="top">
-            <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
+            <span
+              aria-label={sharedLabel}
+              className="portal-project-shared"
+              data-slot="portal-project-shared"
+              role="img"
+            >
               <Codicon aria-hidden name="organization" size="0.75rem" />
               <span aria-hidden>{project.agents?.length}</span>
             </span>

@@ -87,7 +87,7 @@ function tokenize(source: string, ranges: Ranges): null | Tokens {
   }
 
   const readCode = (from: number, to: number): boolean => {
-    for (CODE_TOKEN.lastIndex = from; CODE_TOKEN.lastIndex < to; ) {
+    for (CODE_TOKEN.lastIndex = from; CODE_TOKEN.lastIndex < to;) {
       const [value, name, number] = CODE_TOKEN.exec(source)!
 
       if (/^\s/.test(value)) {
@@ -108,7 +108,7 @@ function tokenize(source: string, ranges: Ranges): null | Tokens {
 
   /** What is between two stretches of code: comments, strings, template text, a regular expression. */
   const readGap = (from: number, to: number): boolean => {
-    for (let at = from; at < to; ) {
+    for (let at = from; at < to;) {
       if (source.startsWith('//', at) || source.startsWith('/*', at)) {
         const block = source[at + 1] === '*'
         const found = source.indexOf(block ? '*/' : '\n', at + 2)

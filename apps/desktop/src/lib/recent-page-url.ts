@@ -30,7 +30,7 @@ const MAX_URL = 2_048
 function decoded(text: string): string {
   let plain = text
 
-  for (let previous = ''; previous !== plain; ) {
+  for (let previous = ''; previous !== plain;) {
     previous = plain
     plain = plain.replace(/(?:%[\da-f]{2})+/gi, run => {
       try {

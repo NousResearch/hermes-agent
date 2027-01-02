@@ -4,11 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
-import {
-  approvePendingMemoryWrite,
-  discardPendingMemoryWrite,
-  getPendingMemoryWrites
-} from '@/hermes'
+import { approvePendingMemoryWrite, discardPendingMemoryWrite, getPendingMemoryWrites } from '@/hermes'
 import type * as MemoryStatusModule from '@/store/memory-status'
 import { refreshMemoryStatus } from '@/store/memory-status'
 import { $pendingMemoryDialog, closePendingMemoryDialog, openPendingMemoryDialog } from '@/store/pending-memory'
@@ -129,13 +125,21 @@ describe('pending memory dialog', () => {
     const data = queue([
       item({
         id: 'aaaaaaaa',
-        operations: [operation({ action: 'add', before: null, after: 'Prefers tea', old_text: null, new_text: 'Prefers tea' })]
+        operations: [
+          operation({ action: 'add', before: null, after: 'Prefers tea', old_text: null, new_text: 'Prefers tea' })
+        ]
       }),
       item({ id: 'bbbbbbbb' }),
       item({
         id: 'cccccccc',
         operations: [
-          operation({ action: 'replace', before: 'Old coffee note', after: 'New coffee note', old_text: null, new_text: null })
+          operation({
+            action: 'replace',
+            before: 'Old coffee note',
+            after: 'New coffee note',
+            old_text: null,
+            new_text: null
+          })
         ]
       }),
       item({
@@ -218,12 +222,7 @@ describe('pending memory dialog', () => {
   })
 
   it('disables Approve for a stale or unpinned change while Discard stays available', () => {
-    renderOpen(
-      queue([
-        item({ id: 'aaaaaaaa', stale: true }),
-        item({ id: 'bbbbbbbb', unpinned: true })
-      ])
-    )
+    renderOpen(queue([item({ id: 'aaaaaaaa', stale: true }), item({ id: 'bbbbbbbb', unpinned: true })]))
 
     const stale = screen.getByTestId('pending-memory-item-aaaaaaaa')
     expect(within(stale).getByText('Out of date')).toBeTruthy()

@@ -7,7 +7,14 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useDraftOwner, useFreshDraftCwd } from '@/app/chat/sidebar/provisional-chats'
 import { dropForeignDraftFolder } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
 import { Codicon } from '@/components/ui/codicon'
-import { Command, CommandInput, CommandItem, CommandItemCheck, CommandList, CommandSeparator } from '@/components/ui/command'
+import {
+  Command,
+  CommandInput,
+  CommandItem,
+  CommandItemCheck,
+  CommandList,
+  CommandSeparator
+} from '@/components/ui/command'
 import { PathText } from '@/components/ui/path-text'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
@@ -33,7 +40,13 @@ import {
 import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { $landedPortalMemberships, portalSessionRowFor, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
-import { $freshDraftKey, $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import {
+  $freshDraftKey,
+  $sessions,
+  knownSessionOwner,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
 import { requestComposerFocus } from '../focus'
@@ -73,8 +86,7 @@ export function PortalProjectTab(props: PortalProjectTabProps) {
   // A Bot Chat belongs to its bot, not to a project.
   const botChat = tiles.some(tile => tile.storedSessionId === storedId && tile.workspaceMode === 'bots')
   const sent =
-    Boolean(storedId) &&
-    sessions.some(row => sessionMatchesStoredId(row, storedId!) && (row.message_count ?? 0) > 0)
+    Boolean(storedId) && sessions.some(row => sessionMatchesStoredId(row, storedId!) && (row.message_count ?? 0) > 0)
 
   if (!props.portal || props.guidedChat || !advanced || !messagesEmpty || sent || botChat || props.loading) {
     return null
@@ -361,12 +373,7 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
           variant="menu"
         >
           <Command label={copy.list} shouldFilter={false} variant="menu">
-            <CommandInput
-              autoFocus
-              onValueChange={setQuery}
-              placeholder={copy.search}
-              value={query}
-            />
+            <CommandInput autoFocus onValueChange={setQuery} placeholder={copy.search} value={query} />
             <CommandList className="portal-project-tab-list">
               {!needle && !current && noneRow}
               {projectRows}

@@ -96,7 +96,10 @@ describe('paneMirror', () => {
     renameTreePane('chat:old', 'chat:new')
     $chats.set([{ id: 'new' }])
 
-    expect($layoutTree.get()).toMatchObject({ children: [{ id: 'main' }, { id: 'side', panes: ['chat:new'] }], weights: [0.5, 0.5] })
+    expect($layoutTree.get()).toMatchObject({
+      children: [{ id: 'main' }, { id: 'side', panes: ['chat:new'] }],
+      weights: [0.5, 0.5]
+    })
     $chats.set([])
     stop()
     $layoutTree.set(null)

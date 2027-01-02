@@ -72,7 +72,7 @@ it('dispatches the statusbar chord to the active shell without mutating the othe
   expect($statusbarVisible.get()).toBe(false)
 })
 
-it('never answers an old chat\'s approval with a second Enter after asking Hermes', async () => {
+it("never answers an old chat's approval with a second Enter after asking Hermes", async () => {
   const handleApprovalKey = vi.fn(() => true)
   vi.doMock('@/lib/keybinds/approval-keys', () => ({ handleApprovalKey, releaseApprovalKey: vi.fn() }))
   await mountKeybinds()

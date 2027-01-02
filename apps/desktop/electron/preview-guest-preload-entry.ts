@@ -15,7 +15,12 @@
 // Ctrl/Cmd+Shift-clicked link, whose URL the host admits and routes through
 // the audited `hermes:openExternal` channel.
 
-import { CAPTURE_CHANGED_CHANNEL, CAPTURE_STATE_CHANNEL, type CaptureState, installCaptureStatus } from './preview-guest-capture-status'
+import {
+  CAPTURE_CHANGED_CHANNEL,
+  CAPTURE_STATE_CHANNEL,
+  type CaptureState,
+  installCaptureStatus
+} from './preview-guest-capture-status'
 import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, installGuestFind } from './preview-guest-find'
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
 import { GUEST_KEY_CHANNEL, GUEST_PRINT_CHANNEL, installGuestPrint } from './preview-guest-keys'
@@ -40,7 +45,8 @@ function installInFrame(): void {
   installCaptureStatus(contextBridge, {
     // The site itself can switch a device off for a frame (Permissions-Policy); main does not see that.
     ask: async name =>
-      (document as { featurePolicy?: { allowsFeature(name: string): boolean } }).featurePolicy?.allowsFeature(name) === false
+      (document as { featurePolicy?: { allowsFeature(name: string): boolean } }).featurePolicy?.allowsFeature(name) ===
+      false
         ? 'denied'
         : ((await ipcRenderer.invoke(CAPTURE_STATE_CHANNEL, name)) as CaptureState),
     onChanged: listener => ipcRenderer.on(CAPTURE_CHANGED_CHANNEL, () => listener())

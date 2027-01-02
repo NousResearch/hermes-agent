@@ -169,16 +169,15 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
           {label}
         </span>
         {/* A real space, so that a copied note keeps the two apart. */}
-        {detail && <> <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span></>}
+        {detail && (
+          <>
+            {' '}
+            <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span>
+          </>
+        )}
       </span>
       {memoryReview && (
-        <Button
-          className="shrink-0 self-center"
-          onClick={openMemoryReview}
-          size="inline"
-          type="button"
-          variant="link"
-        >
+        <Button className="shrink-0 self-center" onClick={openMemoryReview} size="inline" type="button" variant="link">
           {t.settings.memoryLayers.pendingMemory.reviewChanges}
         </Button>
       )}

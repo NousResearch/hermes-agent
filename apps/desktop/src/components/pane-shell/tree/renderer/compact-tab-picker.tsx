@@ -61,7 +61,15 @@ function PickerRow({ hasActions, onActions, tab }: PickerRowProps) {
 /** A phone's strip shows its current tab and a count; every open tab stays
  * reachable without a hidden horizontal drag gesture, and so does every tab's
  * menu (archive, delete, rename…) — a phone has no strip to right-click. */
-export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, portal, tabActions }: CompactTabPickerProps) {
+export function CompactTabPicker({
+  activeId,
+  tabs,
+  onSelect,
+  onClose,
+  newTab,
+  portal,
+  tabActions
+}: CompactTabPickerProps) {
   const { t } = useI18n()
   const labelId = useId()
   const countId = useId()
@@ -89,17 +97,27 @@ export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, po
             size="touch"
             variant="ghost"
           >
-            <span className="truncate" id={labelId}>{active?.label ?? active?.title}</span>
+            <span className="truncate" id={labelId}>
+              {active?.label ?? active?.title}
+            </span>
             {showCount &&
               (portal ? (
                 <>
-                  <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground" data-slot="compact-tab-count">
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-xs text-muted-foreground"
+                    data-slot="compact-tab-count"
+                  >
                     {tabs.length}
                   </span>
-                  <span className="sr-only" id={countId}>{count}</span>
+                  <span className="sr-only" id={countId}>
+                    {count}
+                  </span>
                 </>
               ) : (
-                <span className="shrink-0 text-xs text-muted-foreground" id={countId}>{count}</span>
+                <span className="shrink-0 text-xs text-muted-foreground" id={countId}>
+                  {count}
+                </span>
               ))}
             <Codicon name="chevron-down" />
           </Button>

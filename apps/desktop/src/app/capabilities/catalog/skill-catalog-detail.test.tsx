@@ -91,5 +91,7 @@ it('skill detail page has one real Update button and no inert Update text', asyn
   expect(container.textContent).toContain('v1.0.0')
 
   fireEvent.click(button)
-  await waitFor(() => expect(updateSkillFromHub).toHaveBeenCalledWith('anatomy', expect.objectContaining({ profile: 'researcher' })))
+  await waitFor(() =>
+    expect(updateSkillFromHub).toHaveBeenCalledWith('anatomy', expect.objectContaining({ profile: 'researcher' }))
+  )
 })

@@ -139,43 +139,46 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it.each([
     { answer: false, selection: B },
     { answer: true, selection: { ...B, awaitOutcome: true } }
-  ])('does not roll back a pick whose RPC timed out after the owner already committed it (answers $answer)', async ({ answer, selection }) => {
-    const h = mountLiveEnvironment(5)
+  ])(
+    'does not roll back a pick whose RPC timed out after the owner already committed it (answers $answer)',
+    async ({ answer, selection }) => {
+      const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean>
+      let pick!: Promise<boolean>
 
-    act(() => {
-      pick = h.result.current.controls.selectModel(selection)
-    })
+      act(() => {
+        pick = h.result.current.controls.selectModel(selection)
+      })
 
-    h.emitEvent({
-      payload: {
-        execution_generation: 3,
-        model: B.model,
-        provider: B.provider,
-        reasoning_effort_wire: 'medium',
-        revision: 6,
-        running: false
-      },
-      session_id: h.sid,
-      type: 'session.info'
-    })
+      h.emitEvent({
+        payload: {
+          execution_generation: 3,
+          model: B.model,
+          provider: B.provider,
+          reasoning_effort_wire: 'medium',
+          revision: 6,
+          running: false
+        },
+        session_id: h.sid,
+        type: 'session.info'
+      })
 
-    await act(async () => {
-      h.pendingModelReplies[0].reply.reject(new Error('request timed out after 30s: session.mutate'))
-      await expect(pick).resolves.toBe(answer)
-    })
+      await act(async () => {
+        h.pendingModelReplies[0].reply.reject(new Error('request timed out after 30s: session.mutate'))
+        await expect(pick).resolves.toBe(answer)
+      })
 
-    expect(PRIMARY_SESSION_VIEW.$model.get()).toBe(B.model)
-    expect(PRIMARY_SESSION_VIEW.$provider.get()).toBe(B.provider)
-    expect($currentModel.get()).toBe(B.model)
-    expect($currentProvider.get()).toBe(B.provider)
-    expect(h.queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey('default', h.sid))).toMatchObject(B)
-    expect(getComposerModelSelection()).toMatchObject({ model: B.model, provider: B.provider, source: 'manual' })
-    expect(notifyError).not.toHaveBeenCalled()
+      expect(PRIMARY_SESSION_VIEW.$model.get()).toBe(B.model)
+      expect(PRIMARY_SESSION_VIEW.$provider.get()).toBe(B.provider)
+      expect($currentModel.get()).toBe(B.model)
+      expect($currentProvider.get()).toBe(B.provider)
+      expect(h.queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey('default', h.sid))).toMatchObject(B)
+      expect(getComposerModelSelection()).toMatchObject({ model: B.model, provider: B.provider, source: 'manual' })
+      expect(notifyError).not.toHaveBeenCalled()
 
-    h.queryClient.clear()
-  })
+      h.queryClient.clear()
+    }
+  )
 
   it('rolls back a newer failed pick to an intervening external switch rather than the pre-switch model while an older pick is still in flight', async () => {
     const h = mountLiveEnvironment(5)

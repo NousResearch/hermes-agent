@@ -8,15 +8,15 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',
   serverNotFound: 'サーバーが見つかりません',
   siteSignInTitle: 'このサイトにサインイン',
-  siteSignInBody: 'このサイトがユーザー名とパスワードを求めています。この要求はサイトからのもので、Hermes からのものではありません。',
+  siteSignInBody:
+    'このサイトがユーザー名とパスワードを求めています。この要求はサイトからのもので、Hermes からのものではありません。',
   siteSignInUser: 'ユーザー名',
   siteSignInPassword: 'パスワード',
   siteSignInRetry: 'サイトがこのユーザー名とパスワードを受け付けませんでした。もう一度お試しください。',
   siteSignInSubmit: 'サインイン',
   siteSignInPopup: 'このページが開いたウィンドウからの要求です。',
   leaveTitle: 'このページを離れますか？',
-  commentsAdded: (count, chat) =>
-    `コメント ${count} 件を「${chat}」に追加しました`,
+  commentsAdded: (count, chat) => `コメント ${count} 件を「${chat}」に追加しました`,
   leaveAsk: {
     back: '戻ると、このページに入力した内容が失われる可能性があります。',
     chat: 'このチャットを削除するとページが閉じ、入力した内容が失われる可能性があります。',
@@ -39,7 +39,8 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   permissionAllow: '許可',
   permissionBlock: 'ブロック',
   permissionLasts: '許可はこのサイトに対して、アプリを終了するまで有効です。',
-  permissionSystemRefused: 'このコンピューターは Hermes によるカメラまたはマイクの使用を許可していません。システムのプライバシー設定で許可してから、ページを再読み込みしてください。',
+  permissionSystemRefused:
+    'このコンピューターは Hermes によるカメラまたはマイクの使用を許可していません。システムのプライバシー設定で許可してから、ページを再読み込みしてください。',
   captureAway: {
     camera: (site: string) => `${site} はカメラを使用できます`,
     microphone: (site: string) => `${site} はマイクを使用できます`,

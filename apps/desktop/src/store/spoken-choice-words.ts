@@ -7,7 +7,7 @@
 /** Yes, politeness and hesitation: before or after the option. */
 export const EITHER = [
   // English
-  "yes|yeah|yep|yup|sure|ok|okay|alright|all right|of course|definitely|absolutely|certainly|go ahead|please|thanks|thank you|thank you very much|hermes|hey",
+  'yes|yeah|yep|yup|sure|ok|okay|alright|all right|of course|definitely|absolutely|certainly|go ahead|please|thanks|thank you|thank you very much|hermes|hey',
   "um|uh|er|erm|hmm|well|oh|ah|so|just|actually|let's see|let me see|i think|i guess|i'd say|i would say|then",
   // German
   'ja|jawohl|klar|gut|na gut|also|dann|bitte|danke|danke schön|vielen dank|äh|ähm|gern|gerne|mal|einfach|ich glaube|ich denke',
@@ -38,7 +38,7 @@ export const BEFORE = [
 
 /** What closes a pick: "send IT NOW", "the second ONE", "send IS FINE". */
 export const AFTER = [
-  "it|that|this|one|option|choice|now|right now|right away|ahead|instead|for me|do it|do that|do that for me|it is|is fine|is good|is great|is best|would be good|would be great|would be fine|sounds good",
+  'it|that|this|one|option|choice|now|right now|right away|ahead|instead|for me|do it|do that|do that for me|it is|is fine|is good|is great|is best|would be good|would be great|would be fine|sounds good',
   'es|sie|sie es|das|option|jetzt|jetzt gleich|sofort|für mich',
   'le|la|ça|cela|option|choix|maintenant|tout de suite',
   'lo|la|eso|opción|ahora|ahora mismo|ya|opzione|pure|adesso|ora|subito|это|вариант|сейчас|الآن'
@@ -46,13 +46,13 @@ export const AFTER = [
 
 /** Whole phrases that agree although they hold a refusing word ("Send it, no problem"). */
 export const AGREEING = [
-  "no problem|no worries|no rush|without delay|kein problem|ohne verzögerung|pas de problème|pas de souci|sans attendre|sans problème",
+  'no problem|no worries|no rush|without delay|kein problem|ohne verzögerung|pas de problème|pas de souci|sans attendre|sans problème',
   'sin demora|sin problema|sin problemas|nessun problema|senza indugio|senza problemi'
 ]
 
 /** What may follow an option that is itself just "No". */
 export const AFTER_NO = [
-  "no|way|never|do not|do not do it|do not do that|not that|not at all|absolutely not|auf keinen fall|lieber nicht|bitte nicht|jamais|pas question|nunca|mai"
+  'no|way|never|do not|do not do it|do not do that|not that|not at all|absolutely not|auf keinen fall|lieber nicht|bitte nicht|jamais|pas question|nunca|mai'
 ]
 
 /** Japanese and Chinese, written without spaces. */

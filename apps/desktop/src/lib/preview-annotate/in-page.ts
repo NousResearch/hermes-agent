@@ -294,7 +294,7 @@ function annotateInPageCore(
   let tree: null | PageTree = null
   let going = 0
 
-  const inOneGo = <T,>(work: () => T): T => {
+  const inOneGo = <T>(work: () => T): T => {
     going++
 
     try {
@@ -675,7 +675,9 @@ function annotateInPageCore(
   const says = (el: Element, text: string | undefined): boolean => {
     const now = (el.textContent || '').replace(/\s+/g, ' ').trim()
 
-    return !text || text.includes('[redacted]') || (text.endsWith('…') ? now.startsWith(text.slice(0, -1)) : now === text)
+    return (
+      !text || text.includes('[redacted]') || (text.endsWith('…') ? now.startsWith(text.slice(0, -1)) : now === text)
+    )
   }
 
   /** The new copy of a mark's element, once the page has put one up. */
@@ -1302,7 +1304,8 @@ function annotateInPageCore(
 
   /** Did all that is covered stay where it is, with nothing new beside it? */
   const stillCovered = (): boolean => {
-    const drawn = !coverLayer || (coverLayer.isConnected && (!coverLayer.showPopover || coverLayer.matches(':popover-open')))
+    const drawn =
+      !coverLayer || (coverLayer.isConnected && (!coverLayer.showPopover || coverLayer.matches(':popover-open')))
 
     return drawn && covered !== null && (!covered || !!coverLayer) && covered === keyOf(cover.covers())
   }

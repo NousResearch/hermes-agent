@@ -142,7 +142,10 @@ it('brings a deleted collection back with its items and searches', () => {
 
   apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
   apply(setInCollection('c', 'studio', record('/out/brief.md'), true))
-  apply(keep => ({ ...keep, searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 's', query: 'brief', tab: 'file', view: 'collection:c' }] }))
+  apply(keep => ({
+    ...keep,
+    searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 's', query: 'brief', tab: 'file', view: 'collection:c' }]
+  }))
   const before = $libraryKeep.get().studio
 
   apply(removeCollection('c'))
@@ -266,10 +269,7 @@ it('a saved search remembers its browse filters, and older ones read the default
     })
   ).toBe(false)
 
-  window.localStorage.setItem(
-    KEY,
-    JSON.stringify({ searches: [{ id: 'old', query: 'x', tab: 'link', view: 'all' }] })
-  )
+  window.localStorage.setItem(KEY, JSON.stringify({ searches: [{ id: 'old', query: 'x', tab: 'link', view: 'all' }] }))
   _resetLibraryKeepForTests()
   loadLibraryKeep('studio')
 

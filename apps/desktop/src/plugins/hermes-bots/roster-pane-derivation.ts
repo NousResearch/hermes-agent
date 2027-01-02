@@ -35,9 +35,16 @@ export interface RosterGroupRow {
 
 /** Gateway Group Chats as roster rows. Each lives on its own source, so a
  *  gateway filter naming another source hides it. */
-function gatewayGroupRows(
-  { allMeta, gatewayRooms: rooms, gatewayRoomLive, roster, query, gatewayFilter, rowKindFilter, activityFilter }: RosterRowsInput
-): RosterGroupRow[] {
+function gatewayGroupRows({
+  allMeta,
+  gatewayRooms: rooms,
+  gatewayRoomLive,
+  roster,
+  query,
+  gatewayFilter,
+  rowKindFilter,
+  activityFilter
+}: RosterRowsInput): RosterGroupRow[] {
   if (rowKindFilter === 'bots') {
     return []
   }
@@ -46,9 +53,17 @@ function gatewayGroupRows(
 
   return rooms
     .filter(room => gatewayFilter === 'all' || room.binding.connectionId === gatewayFilter)
-    .filter(room => !needle || room.name.toLowerCase().includes(needle) ||
-      room.members.some(member => [member.handle, member.display_name, agentMemberName(room.binding.connectionId, member, allMeta, roster)]
-        .join(' ').toLowerCase().includes(needle)))
+    .filter(
+      room =>
+        !needle ||
+        room.name.toLowerCase().includes(needle) ||
+        room.members.some(member =>
+          [member.handle, member.display_name, agentMemberName(room.binding.connectionId, member, allMeta, roster)]
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)
+        )
+    )
     .map((room): RosterGroupRow => ({
       kind: 'group',
       gateway: room,
@@ -62,7 +77,10 @@ function gatewayGroupRows(
 }
 
 function gatewayRoomActive(room: GatewayGroupRoom, live: CanonicalRoomLive | undefined): boolean {
-  return Boolean(live?.working || live?.needsYou) || Boolean(room.updatedAt && Date.now() - room.updatedAt <= ACTIVE_WINDOW_S * 1000)
+  return (
+    Boolean(live?.working || live?.needsYou) ||
+    Boolean(room.updatedAt && Date.now() - room.updatedAt <= ACTIVE_WINDOW_S * 1000)
+  )
 }
 
 interface RosterRowsInput {
@@ -83,18 +101,18 @@ interface RosterRowsInput {
 
 export function deriveRosterRows(input: RosterRowsInput) {
   const {
-  roster,
-  allMeta,
-  gatewayFilter,
-  query,
-  activityFilter,
-  rowKindFilter,
-  groupRooms,
-  gatewayRooms,
-  activeRosterKeys,
-  gatewayOptions,
-  activityOf,
-  isPinned
+    roster,
+    allMeta,
+    gatewayFilter,
+    query,
+    activityFilter,
+    rowKindFilter,
+    groupRooms,
+    gatewayRooms,
+    activeRosterKeys,
+    gatewayOptions,
+    activityOf,
+    isPinned
   } = input
 
   const activeSourceRoster = roster.filter(bot => !bot.remoteSource)

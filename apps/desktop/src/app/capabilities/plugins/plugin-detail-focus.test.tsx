@@ -73,36 +73,45 @@ describe('focus when a detail closes', () => {
 
   afterEach(() => void Reflect.deleteProperty(Element.prototype, 'animate'))
 
-  it.each(['sliding out', 'reduced motion'])('moves into the install dialog that replaced it (%s), then back to the card', async motion => {
-    const running: (() => void)[] = []
+  it.each(['sliding out', 'reduced motion'])(
+    'moves into the install dialog that replaced it (%s), then back to the card',
+    async motion => {
+      const running: (() => void)[] = []
 
-    // jsdom has no Web Animations, which is the reduced-motion path. These run until the test ends them.
-    if (motion === 'sliding out') {
-      const animate = () => {
-        const animation = { cancel() {}, onfinish: null as (() => void) | null, pause() {}, play() {}, playState: 'running' }
-        running.push(() => animation.onfinish?.())
+      // jsdom has no Web Animations, which is the reduced-motion path. These run until the test ends them.
+      if (motion === 'sliding out') {
+        const animate = () => {
+          const animation = {
+            cancel() {},
+            onfinish: null as (() => void) | null,
+            pause() {},
+            play() {},
+            playState: 'running'
+          }
+          running.push(() => animation.onfinish?.())
 
-        return animation
+          return animation
+        }
+
+        Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate })
       }
 
-      Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate })
+      const { card, detail } = await openDetail()
+      fireEvent.click(within(detail).getByRole('button', { name: `Install ${weatherEntry.name}` }))
+      expect(detail.isConnected).toBe(motion === 'sliding out')
+      act(() => running.forEach(end => end()))
+      expect(detail.isConnected).toBe(false)
+      // Radix hands focus back in a task of its own after the unmount.
+      await act(() => new Promise<void>(done => void setTimeout(done)))
+
+      const install = screen.getByRole('dialog')
+      expect(install.contains(install.ownerDocument.activeElement)).toBe(true)
+
+      fireEvent.keyDown(install, { key: 'Escape' })
+      await waitFor(() => expect(install.isConnected).toBe(false))
+      await waitFor(() => expect(card.ownerDocument.activeElement).toBe(card))
     }
-
-    const { card, detail } = await openDetail()
-    fireEvent.click(within(detail).getByRole('button', { name: `Install ${weatherEntry.name}` }))
-    expect(detail.isConnected).toBe(motion === 'sliding out')
-    act(() => running.forEach(end => end()))
-    expect(detail.isConnected).toBe(false)
-    // Radix hands focus back in a task of its own after the unmount.
-    await act(() => new Promise<void>(done => void setTimeout(done)))
-
-    const install = screen.getByRole('dialog')
-    expect(install.contains(install.ownerDocument.activeElement)).toBe(true)
-
-    fireEvent.keyDown(install, { key: 'Escape' })
-    await waitFor(() => expect(install.isConnected).toBe(false))
-    await waitFor(() => expect(card.ownerDocument.activeElement).toBe(card))
-  })
+  )
 
   it('goes straight back to the card when nothing replaced it', async () => {
     const { card, detail } = await openDetail()

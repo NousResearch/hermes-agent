@@ -21,7 +21,9 @@ vi.mock('electron', () => ({
     getPath: () => host.userData,
     on: (event: string, listener: () => void) => event === 'quit' && host.quit.push(listener)
   },
-  ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => host.handlers.set(channel, handler) }
+  ipcMain: {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => host.handlers.set(channel, handler)
+  }
 }))
 
 vi.mock('node:child_process', async importActual => {
@@ -34,10 +36,17 @@ vi.mock('node:child_process', async importActual => {
     return answer(file)
   }
 
-  const execFile = (file: string, args: string[], _options: object, done: (error: null, result: { stdout: string }) => void) => {
+  const execFile = (
+    file: string,
+    args: string[],
+    _options: object,
+    done: (error: null, result: { stdout: string }) => void
+  ) => {
     const finish = () => done(null, { stdout: answer(file) })
 
-    if (file !== 'icacls') {return finish()}
+    if (file !== 'icacls') {
+      return finish()
+    }
     host.release.push(() => {
       host.tightened.push(fs.readFileSync(args[0], 'utf8'))
       finish()
@@ -106,7 +115,9 @@ test('a quit does not complete before running, queued and later changes are in t
   const running = invoke('update', 'running', a)
   await vi.waitFor(() => expect(host.release).toHaveLength(1))
   const queued = invoke('compare-and-set', 'queued', null, b)
-  const [journal] = fs.readdirSync(host.userData).map(name => path.join(host.userData, name.replace(/\.json.*$/, '.json')))
+  const [journal] = fs
+    .readdirSync(host.userData)
+    .map(name => path.join(host.userData, name.replace(/\.json.*$/, '.json')))
   const onDisk = () => (fs.existsSync(journal) ? JSON.parse(fs.readFileSync(journal, 'utf8')) : {})
 
   host.quit.forEach(listener => listener())

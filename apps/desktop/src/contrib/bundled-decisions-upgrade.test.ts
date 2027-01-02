@@ -48,9 +48,8 @@ it('shares an upgrade’s pre-existing bundled switch on boot and survives a sna
 
   vi.resetModules()
 
-  const { readUiPreferences, writeUiPreferences, parseUiPreferencesWrite } = await import(
-    '../../electron/ui-preferences'
-  )
+  const { readUiPreferences, writeUiPreferences, parseUiPreferencesWrite } =
+    await import('../../electron/ui-preferences')
   const sync = await import('../lib/ui-preferences/sync')
 
   sync.captureOwnPreferences()

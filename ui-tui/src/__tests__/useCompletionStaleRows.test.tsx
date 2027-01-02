@@ -54,7 +54,12 @@ function mount() {
   const seen = { input: '', rows: [] as string[], slash: vi.fn((_command: string) => true) }
 
   const request = async (_method: string, { text }: { text: string }) => ({
-    items: text === '/' ? [{ display: '/new', text: '/new' }] : text === '/sta' ? [{ display: '/status', text: '/status' }] : [],
+    items:
+      text === '/'
+        ? [{ display: '/new', text: '/new' }]
+        : text === '/sta'
+          ? [{ display: '/status', text: '/status' }]
+          : [],
     replace_from: 1
   })
 
@@ -67,7 +72,15 @@ function mount() {
     const submitRef = useRef<(value: string) => void>(() => {})
     const completion = useCompletion(input, false, gw)
     const queueRef = useRef([])
-    const state = { ...completion, historyIdx: null, input, inputBuf: [], queuedDisplay: [], queueEditIdx: null, tokens: [] }
+    const state = {
+      ...completion,
+      historyIdx: null,
+      input,
+      inputBuf: [],
+      queuedDisplay: [],
+      queueEditIdx: null,
+      tokens: []
+    }
 
     const actions = {
       clearIn: () => setInput(''),

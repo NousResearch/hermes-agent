@@ -149,9 +149,7 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
           value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
         />
 
-        {sharesMemory(hardware, gpus) && (
-          <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>
-        )}
+        {sharesMemory(hardware, gpus) && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
       </div>
     ),
     toggleLabel: enabled ? copy.toggle : undefined,

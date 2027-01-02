@@ -54,7 +54,11 @@ export function noteOneOff(entry: Secondary, answered: boolean | undefined): boo
 
 /** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
 export const idleDisposable = (entry: Secondary): boolean =>
-  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
+  entry.activeRequests === 0 &&
+  !entry.retained &&
+  !pinnedOpen(entry) &&
+  !foregroundPinned(entry) &&
+  g.activeKey !== entry.scope
 
 /** A running turn whose agent may use this computer: its device requests travel over this socket. */
 export function deviceTurnHeld(entry: Secondary): boolean {
@@ -62,10 +66,10 @@ export function deviceTurnHeld(entry: Secondary): boolean {
 
   return Boolean(
     device &&
-      entry.connectionId &&
-      entry.connection?.mode === 'remote' &&
-      isOpen(entry.gateway) &&
-      agentUserDeviceMode(device, { connectionId: entry.connectionId, profile: entry.profile }) === 'on' &&
-      hasTurnLeaseForScope(entry.scope)
+    entry.connectionId &&
+    entry.connection?.mode === 'remote' &&
+    isOpen(entry.gateway) &&
+    agentUserDeviceMode(device, { connectionId: entry.connectionId, profile: entry.profile }) === 'on' &&
+    hasTurnLeaseForScope(entry.scope)
   )
 }

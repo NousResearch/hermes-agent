@@ -13,7 +13,14 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
 }))
 
 const path = '/workspace/note.txt'
-const target = { kind: 'file' as const, label: 'note.txt', path, previewKind: 'text' as const, source: path, url: `file://${path}` }
+const target = {
+  kind: 'file' as const,
+  label: 'note.txt',
+  path,
+  previewKind: 'text' as const,
+  source: path,
+  url: `file://${path}`
+}
 let disk = ''
 let afterRead: () => Promise<void> = async () => undefined
 let beforeWrite: () => Promise<void> = async () => undefined
@@ -54,10 +61,13 @@ async function openEditor() {
   return {
     chord: (key: string) => fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key }),
     // The pane bumps this when its file watcher fires.
-    fileChanged: (count: number) => shown.rerender(<LocalFilePreview autoReloadKey={count} reloadKey={0} target={target} />),
+    fileChanged: (count: number) =>
+      shown.rerender(<LocalFilePreview autoReloadKey={count} reloadKey={0} target={target} />),
     type: (insert: string) => {
       const at = view.state.selection.main.head
-      act(() => view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input' }))
+      act(() =>
+        view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input' })
+      )
     },
     view
   }
@@ -98,7 +108,9 @@ it('saves on Ctrl+S without leaving the editor, and Ctrl+Enter saves and leaves'
 
 it('saves on Ctrl+Enter in a framed editor instead of inserting a blank line', () => {
   const onSave = vi.fn()
-  const { container } = render(<CodeEditor filePath="SOUL.md" framed initialValue="text" onChange={vi.fn()} onSave={onSave} />)
+  const { container } = render(
+    <CodeEditor filePath="SOUL.md" framed initialValue="text" onChange={vi.fn()} onSave={onSave} />
+  )
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
   fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: 'Enter' })
   expect(onSave).toHaveBeenCalledOnce()
@@ -176,7 +188,9 @@ it('keeps a save pressed just as a queued one starts from taking our own text fo
   let reads = 0
   afterRead = async () => {
     if (++reads === 1) {
-      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ctrlKey: true, key: 's' }))
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ctrlKey: true, key: 's' })
+      )
     }
   }
   beforeWrite = async () => undefined

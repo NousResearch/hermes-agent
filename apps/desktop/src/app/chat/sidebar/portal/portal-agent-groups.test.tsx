@@ -259,7 +259,10 @@ it('outlines only the draft owner, not every expanded agent or the socket’s ho
 
   act(() => $freshDraftReady.set(true))
 
-  for (const [connectionId, name] of [['lab', 'Lab box'], ['studio', 'Studio']] as const) {
+  for (const [connectionId, name] of [
+    ['lab', 'Lab box'],
+    ['studio', 'Studio']
+  ] as const) {
     act(() => profile.$newChatRoute.set({ connectionId, profile: 'ops' }))
     const selected = screen.getByRole('group', { current: true, name: `ops · ${name}` })
     expect(container.querySelectorAll('[data-outline-visible]')).toHaveLength(1)
@@ -476,7 +479,7 @@ it.each([
   expect(screen.getAllByRole('group', { name: 'Studio' }).length).toBeGreaterThan(0)
 })
 
-it('says the window\'s own machine has no agents only once it is connected', () => {
+it("says the window's own machine has no agents only once it is connected", () => {
   $fleetRoster.set(null)
   $connectionsRegistry.set({
     connections: [{ id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false }],
@@ -547,10 +550,7 @@ it('HADESK-625: registry aliases collapse when the roster carries no install id'
 it('HADESK-625: a roster source without an install id still matches its registry alias', () => {
   $fleetRoster.set({
     agents: [installed('studio', 'default')],
-    sources: [
-      source('studio'),
-      { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }
-    ]
+    sources: [source('studio'), { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }]
   } as never)
   $connectionsRegistry.set({
     connections: [
@@ -952,9 +952,7 @@ it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order',
 
   const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
   expect(up.hasAttribute('disabled')).toBe(true)
-  expect(
-    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
-  ).toBe(false)
+  expect(screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')).toBe(false)
 })
 
 describe('Bot Mode roster sections', () => {
@@ -1548,7 +1546,9 @@ it('frames only the card of the chat on screen, not every open one, also after t
   const team = ['atlas', 'juno', 'vega'].map(name => agent('studio', name, 'Studio'))
   const open = (profile: string) =>
     act(() => {
-      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $sessionTiles.set([
+        { ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never
+      ])
       $selectedStoredSessionId.set(`${profile}-chat`)
     })
 
@@ -1565,7 +1565,9 @@ it('lights no card while a group chat is in front, and the card again on the way
   const tree = $layoutTree.get()
   const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
 
-  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $sessionTiles.set([
+    { ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never
+  ])
   $selectedStoredSessionId.set('juno-chat')
   $activeTreeGroup.set('main')
   front('workspace')
@@ -1589,7 +1591,9 @@ it('leaves the scrolled list alone on the way back from a group chat, and still 
   const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
   const open = (profile: string) =>
     act(() => {
-      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $sessionTiles.set([
+        { ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never
+      ])
       $selectedStoredSessionId.set(`${profile}-chat`)
     })
 
@@ -1617,7 +1621,9 @@ it('leaves the scrolled list alone on the way back from a group chat, and still 
 })
 
 it('frames no card once the window holds no chat', () => {
-  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $sessionTiles.set([
+    { ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never
+  ])
   $selectedStoredSessionId.set('juno-chat')
   const view = mount([agent('studio', 'default', 'Studio'), agent('studio', 'juno', 'Studio')])
   expect(framed(view.container)).toEqual(['juno · Studio'])
@@ -1724,7 +1730,9 @@ it('lights one of two rows that stand for the same backend agent: the one the ch
       $selectedStoredSessionId.set('chat')
     })
   const lit = () =>
-    [...view.container.querySelectorAll('[data-slot="agent-group"][aria-current]')].map(card => card.getAttribute('aria-label'))
+    [...view.container.querySelectorAll('[data-slot="agent-group"][aria-current]')].map(card =>
+      card.getAttribute('aria-label')
+    )
 
   open('research')
   expect(lit()).toEqual(['research · Studio'])
@@ -1732,7 +1740,7 @@ it('lights one of two rows that stand for the same backend agent: the one the ch
   expect(lit()).toEqual(['default · Studio'])
 })
 
-it('says on the card what the agent\'s hidden Bot Chat is doing: working, needs you, then unread', () => {
+it("says on the card what the agent's hidden Bot Chat is doing: working, needs you, then unread", () => {
   $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' } })
   const roster = (remoteTurn?: 'needs-input' | 'working') =>
     act(() =>

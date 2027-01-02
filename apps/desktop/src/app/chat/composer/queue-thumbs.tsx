@@ -39,12 +39,7 @@ function QueuedThumb({ attachment, sentTo }: QueuedThumbProps) {
   const src = inline ?? read
 
   return src ? (
-    <img
-      alt={label}
-      className="size-5 rounded-sm border border-border/55 object-cover"
-      draggable={false}
-      src={src}
-    />
+    <img alt={label} className="size-5 rounded-sm border border-border/55 object-cover" draggable={false} src={src} />
   ) : null
 }
 

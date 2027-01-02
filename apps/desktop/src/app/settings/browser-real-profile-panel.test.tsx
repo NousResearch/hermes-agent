@@ -306,10 +306,7 @@ describe('BrowserRealProfilePanel', () => {
       fireEvent.click(await screen.findByRole('option', { name: /Personal/ }))
     })
 
-    expect(mocks.save).toHaveBeenCalledWith(
-      { browser: { real_profile_pin: 'Profile 2' } },
-      undefined
-    )
+    expect(mocks.save).toHaveBeenCalledWith({ browser: { real_profile_pin: 'Profile 2' } }, undefined)
   })
 
   it('clears a stale profile pin when the browser changes', async () => {
@@ -359,10 +356,7 @@ describe('BrowserRealProfilePanel', () => {
 
     // The config contract is "" = follow the OS default; the UI sentinel must
     // never reach config.yaml, where the resolver would reject it.
-    expect(mocks.save).toHaveBeenCalledWith(
-      { browser: { real_profile_browser: '', real_profile_pin: '' } },
-      undefined
-    )
+    expect(mocks.save).toHaveBeenCalledWith({ browser: { real_profile_browser: '', real_profile_pin: '' } }, undefined)
   })
 
   it('surfaces the backend fail-closed error instead of silently ignoring it', async () => {
@@ -481,7 +475,10 @@ describe('BrowserRealProfilePanel', () => {
   it('explains a problem in the row that fixes it, without the backend path', async () => {
     const row = (title: string) => screen.getByText(title).closest('[data-slot="settings-row"]')!
     const data = candidatesFixture({ resolved_profile: null, error: "'/home/u/.config/brave' cannot be read" })
-    Object.assign(data.browsers.find(b => b.key === data.resolved_browser)!, { access_denied: true, profiles: [] })
+    Object.assign(
+      data.browsers.find(b => b.key === data.resolved_browser)!,
+      { access_denied: true, profiles: [] }
+    )
     mocks.loadedConfig = toggleOn
     mocks.candidates.mockResolvedValue(data)
     const view = renderPanel(<BrowserRealProfilePanel />)
@@ -527,7 +524,9 @@ describe('BrowserRealProfilePanel', () => {
     await waitFor(() => expect(toggle()).toHaveProperty('disabled', false))
     expect(mocks.candidates).toHaveBeenCalledTimes(1)
 
-    mocks.candidates.mockResolvedValue(candidatesFixture({ pinned_profile: 'Profile 2', resolved_profile: 'Profile 2' }))
+    mocks.candidates.mockResolvedValue(
+      candidatesFixture({ pinned_profile: 'Profile 2', resolved_profile: 'Profile 2' })
+    )
     mocks.loadedConfig = { browser: { real_profile_pin: 'Profile 2' } }
     rerender(panel())
     await waitFor(() => expect(mocks.candidates).toHaveBeenCalledTimes(2))

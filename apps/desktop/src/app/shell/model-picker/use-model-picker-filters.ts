@@ -210,7 +210,6 @@ export function useModelPickerSearchTelemetry({
   }, [pickerOpenId, portal, resultCount, search])
 }
 
-
 type ModelSelectController = Pick<
   ModelMenuController,
   'allowSpeed' | 'applyPreset' | 'beginSelect' | 'presetFor' | 'select'
@@ -286,7 +285,6 @@ export function useSelectModelFamily({
   )
 }
 
-
 /** The catalog's provider rows, custom models merged in, resolved once. */
 export function usePickerProviders({
   customModels,
@@ -302,17 +300,19 @@ export function usePickerProviders({
   const resolved = useMemo(
     () =>
       // Nous first, then alphabetical: the provider filter list and every group below follow it.
-      [...withCustomModels(
-        providers?.filter(
-          provider =>
-            (includeMoa || provider.slug.toLowerCase() !== 'moa') &&
-            // Strict --local gate on native Desktop: staged local models exist
-            // on disk, but without the flag the GUI doesn't offer them. The
-            // Webapp has no flag and offers what the backend advertises.
-            (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
-        ) ?? [],
-        customModels
-      )].sort(compareCatalogProviders),
+      [
+        ...withCustomModels(
+          providers?.filter(
+            provider =>
+              (includeMoa || provider.slug.toLowerCase() !== 'moa') &&
+              // Strict --local gate on native Desktop: staged local models exist
+              // on disk, but without the flag the GUI doesn't offer them. The
+              // Webapp has no flag and offers what the backend advertises.
+              (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
+          ) ?? [],
+          customModels
+        )
+      ].sort(compareCatalogProviders),
     [providers, includeMoa, localModelsShown, customModels]
   )
 
@@ -339,8 +339,7 @@ export function useCustomSlugProviders({
             .filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa')
             .sort(
               (a, b) =>
-                Number(catalogProviderMatches(b, currentProvider)) -
-                Number(catalogProviderMatches(a, currentProvider))
+                Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider))
             )
         : [],
     [customSlug, providers, currentProvider]

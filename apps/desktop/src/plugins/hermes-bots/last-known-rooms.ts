@@ -15,7 +15,12 @@ function all(): Record<string, GatewayGroupRoom[]> {
 
   if (storage?.get) {
     const stored: unknown = storage.get(STORAGE_KEY, {})
-    kept = { ...(stored && typeof stored === 'object' && !(stored instanceof Promise) ? stored as Record<string, GatewayGroupRoom[]> : {}), ...kept }
+    kept = {
+      ...(stored && typeof stored === 'object' && !(stored instanceof Promise)
+        ? (stored as Record<string, GatewayGroupRoom[]>)
+        : {}),
+      ...kept
+    }
     loaded = true
   }
 
@@ -23,7 +28,9 @@ function all(): Record<string, GatewayGroupRoom[]> {
 }
 
 function save(next: Record<string, GatewayGroupRoom[]>) {
-  if (JSON.stringify(next) === JSON.stringify(kept)) {return}
+  if (JSON.stringify(next) === JSON.stringify(kept)) {
+    return
+  }
   kept = next
   getPluginCtx()?.storage?.set?.(STORAGE_KEY, next)
 }

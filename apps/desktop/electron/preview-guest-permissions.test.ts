@@ -240,7 +240,11 @@ describe('camera and microphone', () => {
 
     if (event === 'destroyed') {
       // Electron throws from every getter of a destroyed guest.
-      Object.defineProperty(tab.guest, 'hostWebContents', { get: () => { throw new TypeError('Object has been destroyed') } })
+      Object.defineProperty(tab.guest, 'hostWebContents', {
+        get: () => {
+          throw new TypeError('Object has been destroyed')
+        }
+      })
     }
 
     tab.guest.emit(event, payload)

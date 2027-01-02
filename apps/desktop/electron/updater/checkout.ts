@@ -28,11 +28,22 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceActiveWork, type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import {
+  type SourceActiveWork,
+  type SourceChannelName,
+  type SourceUpdate,
+  sourceUpdateEnvironment
+} from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 import { runningWorkRefusal } from './running-work'
 
-import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type {
+  UpdaterApplyOptions,
+  UpdaterApplyResultWire,
+  UpdaterMechanism,
+  UpdaterStatusWire,
+  UpdaterStrategy
+} from './index'
 
 function isValidPid(pid: number | undefined): pid is number {
   return pid !== undefined && Number.isInteger(pid)

@@ -11,7 +11,18 @@ import {
 } from '@assistant-ui/react'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  type FC,
+  type ReactNode,
+  use,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import { getApiRequestProfile } from '@/api/client'
@@ -312,7 +323,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // a message is not a reply target and offers no Reply action.
   const readOnly = isWatchWindow()
   const canReply =
-    !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
+    !readOnly &&
+    Boolean(scope.sessionKey) &&
+    Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
 
   const getFullResponseText = useCallback(
     () =>
@@ -518,11 +531,7 @@ const AssistantStatusSlot: FC = () => {
     return null
   }
 
-  return slot === 'placeholder' ? (
-    <PendingReplyIndicator />
-  ) : (
-    <TurnActivityIndicator thinking={slot === 'thinking'} />
-  )
+  return slot === 'placeholder' ? <PendingReplyIndicator /> : <TurnActivityIndicator thinking={slot === 'thinking'} />
 }
 
 /**
@@ -868,7 +877,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     setBusy(true)
 
     try {
-      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider) && !suppressReload) {
+      if ((await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) && !suppressReload) {
         aui.message().reload()
       }
     } catch (error) {
@@ -1312,11 +1321,7 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   // This chat's wall, and only for the provider this card failed on: a later wall from another
   // provider in the same chat must not retarget an older card.
   const block =
-    surface?.code !== 'usage_window' &&
-    wall &&
-    sameProvider(wall.block.provider, surface?.provider)
-      ? wall.block
-      : null
+    surface?.code !== 'usage_window' && wall && sameProvider(wall.block.provider, surface?.provider) ? wall.block : null
 
   const nousBilling = surface?.code === 'usage_window' || (surface?.provider || 'nous').toLowerCase() === 'nous'
 
@@ -1408,11 +1413,7 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
       />
     ) : null,
   set_up_provider: ({ className, copy, ...owner }) =>
-    textButton(
-      className,
-      () => startManualOnboarding(null, chatOwnerScope(owner)),
-      copy.errorProviderMissing.action
-    ),
+    textButton(className, () => startManualOnboarding(null, chatOwnerScope(owner)), copy.errorProviderMissing.action),
   sign_in_again: ({ className, copy, surface, ...owner }) =>
     isOAuthReauthSurface(surface)
       ? textButton(

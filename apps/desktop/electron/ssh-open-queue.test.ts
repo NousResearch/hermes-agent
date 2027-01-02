@@ -24,7 +24,11 @@ interface FakeChild extends EventEmitter {
   finish: (exitCode?: number, noise?: string) => void
 }
 
-function fakeChild({ hang = false, code = 0, stderr = '' }: { hang?: boolean; code?: number; stderr?: string } = {}): FakeChild {
+function fakeChild({
+  hang = false,
+  code = 0,
+  stderr = ''
+}: { hang?: boolean; code?: number; stderr?: string } = {}): FakeChild {
   const child = new EventEmitter() as FakeChild
   child.stdout = new EventEmitter()
   child.stderr = new EventEmitter()
@@ -109,7 +113,7 @@ test('a failed open() does not block the next opener of the same ControlPath', a
   const results = await Promise.allSettled([first.open(), second.open()])
 
   assert.deepEqual(
-    results.map((result) => result.status),
+    results.map(result => result.status),
     ['rejected', 'fulfilled'],
     'the failed turn releases the path, so the next opener dials cleanly'
   )

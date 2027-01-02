@@ -129,7 +129,9 @@ describe('transcribeAudioClientDirect', () => {
     const api = mockDesktopApi({ ok: true, stt: { ...directStt, provider: 'openai', model: 'whisper-1' }, tts: relay })
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('{"error":{"message":"The model `whisper-1` has been deprecated"}}', { status: 404 }))
+      vi.fn(
+        async () => new Response('{"error":{"message":"The model `whisper-1` has been deprecated"}}', { status: 404 })
+      )
     )
 
     for (let take = 0; take < 2; take++) {

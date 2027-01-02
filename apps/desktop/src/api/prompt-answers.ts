@@ -16,7 +16,8 @@ export function reportAnswerReceipt(method: string, params: Record<string, unkno
   }
 
   const closed =
-    (method === 'clarify.respond' && status === 'already_resolved') || (method === 'clarify.lock' && status === 'expired')
+    (method === 'clarify.respond' && status === 'already_resolved') ||
+    (method === 'clarify.lock' && status === 'expired')
 
   if (closed && params.answer) {
     void import('@/store/notifications').then(({ notifyClosedQuestion }) =>

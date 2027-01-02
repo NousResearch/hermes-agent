@@ -21,7 +21,12 @@ function spacingAbove(row: Element, grid: Element): string[] {
 
 it('starts the line numbers level with the code they number', () => {
   const { container } = render(
-    <FileDiffPanel diff={'@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n'} fullText={'one\nTWO\n'} path="a.unknown" showLineNumbers />
+    <FileDiffPanel
+      diff={'@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n'}
+      fullText={'one\nTWO\n'}
+      path="a.unknown"
+      showLineNumbers
+    />
   )
 
   const code = container.querySelector('[data-find-row="0"]')!

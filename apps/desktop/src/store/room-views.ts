@@ -32,7 +32,8 @@ export const roomPageOwner = (...sessionIds: (null | string)[]): string | undefi
   sessionIds.map(id => roomBySession.get(id ?? '')?.key).find(Boolean)
 
 /** A member's session is named by its stored id from the start; null for any other session. */
-export const roomMemberStoredId = (sessionId: string): null | string => (roomBySession.has(sessionId) ? sessionId : null)
+export const roomMemberStoredId = (sessionId: string): null | string =>
+  roomBySession.has(sessionId) ? sessionId : null
 
 const viewsFor = (sessionId: string) => views.get(roomBySession.get(sessionId)?.roomId ?? '') ?? []
 

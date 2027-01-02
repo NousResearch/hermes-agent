@@ -218,7 +218,13 @@ it.each([
   ['closed with its chat', () => prunePreviewTabsForSession('chat-a')]
 ])('forgets the place of a file %s while another chat is in front', (_how, close) => {
   const file = () => {
-    openPreview({ kind: 'file', label: 'plan.md', path: '/work/plan.md', source: '/work/plan.md', url: 'file:///work/plan.md' })
+    openPreview({
+      kind: 'file',
+      label: 'plan.md',
+      path: '/work/plan.md',
+      source: '/work/plan.md',
+      url: 'file:///work/plan.md'
+    })
 
     return `preview-tile:${$previewTabs.get().at(-1)!.id}`
   }

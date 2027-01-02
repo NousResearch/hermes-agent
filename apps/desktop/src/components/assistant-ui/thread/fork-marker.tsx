@@ -428,7 +428,9 @@ export function spliceBranchForkMarker(
   // The row above the divider drops its own bottom gap (redesign.css).
   const above = rendered
     .slice(0, index)
-    .map((row, at) => (at === index - 1 ? cloneElement(row as ReactElement<{ beforeFork?: boolean }>, { beforeFork: true }) : row))
+    .map((row, at) =>
+      at === index - 1 ? cloneElement(row as ReactElement<{ beforeFork?: boolean }>, { beforeFork: true }) : row
+    )
 
   return [...above, <BranchForkMarker fork={fork} key="branch-fork-marker" />, ...rendered.slice(index)]
 }

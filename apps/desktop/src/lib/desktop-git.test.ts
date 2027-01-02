@@ -151,9 +151,7 @@ describe('desktop git facade', () => {
       return path.startsWith('/api/git/status?path=%2Fsrv%2Frepo') ? { branch: 'main' } : null
     }) as typeof defaultApi)
 
-    await expect(desktopGit()!.worktreeAdd('/srv/plain', { branch: 'x' })).rejects.toThrow(
-      /worktree_needs_git_init/
-    )
+    await expect(desktopGit()!.worktreeAdd('/srv/plain', { branch: 'x' })).rejects.toThrow(/worktree_needs_git_init/)
     expect(posted).toEqual(['/api/git/worktree/create'])
 
     await desktopGit()!.worktreeAdd('/srv/plain', { branch: 'x', initGit: true })
@@ -203,9 +201,9 @@ describe('desktop git facade', () => {
       scan_enabled: true
     })
 
-    await expect(
-      desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })?.scanRepos([])
-    ).resolves.toEqual([{ label: 'relayed-repo', root: '/srv/relayed-repo' }])
+    await expect(desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })?.scanRepos([])).resolves.toEqual([
+      { label: 'relayed-repo', root: '/srv/relayed-repo' }
+    ])
 
     expect(api).toHaveBeenCalledWith({
       connectionId: 'gw-east',

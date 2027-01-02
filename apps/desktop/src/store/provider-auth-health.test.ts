@@ -51,11 +51,13 @@ it('says whose login expired when several agents or machines could own it', () =
   expire('studio')
   expire('studio', 'research')
 
-  expect(titles()).toEqual([
-    'Anthropic sign-in expired · Hermes (Studio box)',
-    'Anthropic sign-in expired · Hermes (This device)',
-    'Anthropic sign-in expired · research (Studio box)'
-  ].sort())
+  expect(titles()).toEqual(
+    [
+      'Anthropic sign-in expired · Hermes (Studio box)',
+      'Anthropic sign-in expired · Hermes (This device)',
+      'Anthropic sign-in expired · research (Studio box)'
+    ].sort()
+  )
 })
 
 it('signs in on the machine its title names, also after the window moved to another one', async () => {
@@ -101,7 +103,7 @@ it('offers Refresh only when it can clear the stale login', () => {
     null
   )
 
-  expect($notifications.get().find(toast => toast.title === 'Anthropic verification unavailable')?.secondaryAction?.label).toBe(
-    'Refresh'
-  )
+  expect(
+    $notifications.get().find(toast => toast.title === 'Anthropic verification unavailable')?.secondaryAction?.label
+  ).toBe('Refresh')
 })

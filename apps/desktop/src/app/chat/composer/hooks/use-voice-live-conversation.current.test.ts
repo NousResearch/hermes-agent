@@ -97,7 +97,7 @@ describe('Callbacks from a call that is no longer current', () => {
     expect($notifications.get()).toEqual([])
   })
 
-  it('drops the old call\'s callbacks once a replacement call has started, and keeps the new call\'s', async () => {
+  it("drops the old call's callbacks once a replacement call has started, and keeps the new call's", async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     // The old call's request fails only after the replacement call is up; the new call's own
     // request fails after the voice repeated its hand-off.
@@ -150,7 +150,9 @@ describe('Callbacks from a call that is no longer current', () => {
     const ask = { action: 'ask' as const, request: 'check the calendar' }
     const asked = { ...late, text: 'check the calendar', utterance: 2 }
     await act(async () => current.onDelegation('d2', [asked], { ...ask, utterance: 2 }))
-    await act(async () => current.onDelegation('d2-again', [asked, { ...asked, utterance: 3 }], { ...ask, utterance: 3 }))
+    await act(async () =>
+      current.onDelegation('d2-again', [asked, { ...asked, utterance: 3 }], { ...ask, utterance: 3 })
+    )
     expect(onSubmit).toHaveBeenCalledTimes(2)
     await act(async () => failingNew.reject(new Error('new agent unavailable')))
     expect($notifications.get().map(n => n.message)).toEqual(['new agent unavailable', 'fresh vendor error'])
@@ -159,60 +161,63 @@ describe('Callbacks from a call that is no longer current', () => {
 
   // Answered or not, the old call's "Yes" is never the next call's request, and the next call's
   // utterance numbers start fresh: the old call's pending answer cannot swallow them.
-  it.each([false, true])("never submits a spoken card answer settling (answered: %s) after its call ended into the next call", async answered => {
-    vi.useFakeTimers()
-    const card: VoicePrompt = {
-      choices: [],
-      key: 'approval:req',
-      kind: 'approval',
-      question: 'Check the calendar?',
-      sessionId: 'session'
-    }
-    const answering = Promise.withResolvers<boolean>()
-    const onSubmit = vi.fn()
-    const hook = mountLive(onSubmit, {
-      answer: () => answering.promise,
-      pending: () => (transport.handlers.length === 1 ? card : null),
-      speech: p => p.question
-    })
-    const ask = (handlers: VoiceLiveHandlers, utterance: number, text: string) =>
-      handlers.onDelegation(`d${utterance}`, [{ endMs: 900, speaker: 'user', startMs: 100, text }], {
-        action: 'ask',
-        request: text,
-        utterance
+  it.each([false, true])(
+    'never submits a spoken card answer settling (answered: %s) after its call ended into the next call',
+    async answered => {
+      vi.useFakeTimers()
+      const card: VoicePrompt = {
+        choices: [],
+        key: 'approval:req',
+        kind: 'approval',
+        question: 'Check the calendar?',
+        sessionId: 'session'
+      }
+      const answering = Promise.withResolvers<boolean>()
+      const onSubmit = vi.fn()
+      const hook = mountLive(onSubmit, {
+        answer: () => answering.promise,
+        pending: () => (transport.handlers.length === 1 ? card : null),
+        speech: p => p.question
+      })
+      const ask = (handlers: VoiceLiveHandlers, utterance: number, text: string) =>
+        handlers.onDelegation(`d${utterance}`, [{ endMs: 900, speaker: 'user', startMs: 100, text }], {
+          action: 'ask',
+          request: text,
+          utterance
+        })
+
+      await act(async () => {
+        await hook.result.current.start()
       })
 
-    await act(async () => {
-      await hook.result.current.start()
-    })
+      const callA = transport.handlers.at(-1) as VoiceLiveHandlers
+      await act(async () => ask(callA, 1, 'Please check the calendar'))
+      // The running turn blocks on the card: call A reads it aloud, and the user's "Yes" answers it.
+      await act(async () => vi.advanceTimersByTimeAsync(3500))
+      let pending: unknown
+      act(() => {
+        pending = ask(callA, 2, 'Yes')
+      })
 
-    const callA = transport.handlers.at(-1) as VoiceLiveHandlers
-    await act(async () => ask(callA, 1, 'Please check the calendar'))
-    // The running turn blocks on the card: call A reads it aloud, and the user's "Yes" answers it.
-    await act(async () => vi.advanceTimersByTimeAsync(3500))
-    let pending: unknown
-    act(() => {
-      pending = ask(callA, 2, 'Yes')
-    })
+      await act(async () => {
+        await hook.result.current.end()
+        await hook.result.current.start()
+      })
+      await act(async () => {
+        answering.resolve(answered)
+        await pending
+      })
 
-    await act(async () => {
-      await hook.result.current.end()
-      await hook.result.current.start()
-    })
-    await act(async () => {
-      answering.resolve(answered)
-      await pending
-    })
+      expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual(['Please check the calendar'])
 
-    expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual(['Please check the calendar'])
-
-    const callB = transport.handlers.at(-1) as VoiceLiveHandlers
-    await act(async () => ask(callB, 1, 'Order coffee'))
-    await act(async () => ask(callB, 2, 'Book a train'))
-    expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual([
-      'Please check the calendar',
-      'Order coffee',
-      'Book a train'
-    ])
-  })
+      const callB = transport.handlers.at(-1) as VoiceLiveHandlers
+      await act(async () => ask(callB, 1, 'Order coffee'))
+      await act(async () => ask(callB, 2, 'Book a train'))
+      expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual([
+        'Please check the calendar',
+        'Order coffee',
+        'Book a train'
+      ])
+    }
+  )
 })

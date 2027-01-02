@@ -105,7 +105,8 @@ function mount() {
   )
 
   const folder = () => container.querySelector<HTMLElement>('.portal-project-chats')!
-  const titles = () => [...folder().querySelectorAll('[data-slot="session-title"]')].map((el): null | string => el.textContent)
+  const titles = () =>
+    [...folder().querySelectorAll('[data-slot="session-title"]')].map((el): null | string => el.textContent)
   const buttons = () => [...folder().querySelectorAll('.portal-session-more')].map(el => el.textContent)
 
   const focused = () => container.ownerDocument.activeElement?.textContent
@@ -226,83 +227,86 @@ it('opens at most ten chats further when shown chats sink, however many do', () 
   expect(titles()).toHaveLength(20)
 })
 
-it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])('never folds a shown chat away nor opens further without a click (run %i)', seed => {
-  let state = seed
-  const random = (below: number) => (state = (state * 48_271) % 2_147_483_647) % below
-  let made = 0
-  const make = (count: number, at: number) =>
-    chats(`chat ${(made += 1)}`, count, 'p_work').map(row => ({
-      ...row,
-      input_tokens: random(1_000),
-      last_active: row.last_active + at
-    }))
-  let rows: SessionInfo[] = make(45, 0)
-  let loaded = rows
-  const show = (next: SessionInfo[]) => {
-    $portalProjectSessions.set({})
-    load((loaded = next))
-  }
-
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760)
-  const order = (['updated', 'tokens', 'status'] as const)[seed % 3]!
-  setSidebarOrdering(order)
-  $sessions.set(loose)
-  show(rows)
-  const { press, titles } = mount()
-  press('Show more')
-
-  let sunk: string[] = []
-  let risen = 0
-  /** Up to three of the chats titled so, or with none given of those not shown. */
-  const move = (among: (null | string)[], to: Partial<SessionInfo>) => {
-    const from = rows.filter(row => (among.length ? among.includes(row.title) : !titles().includes(row.title)))
-    const ids = Array.from({ length: Math.min(3, from.length) }, () => from[random(from.length)]!.id)
-    sunk = among.length ? ids : []
-    risen = among.length ? 0 : ids.length
-
-    return rows.map(row => (ids.includes(row.id) ? { ...row, ...to } : row))
-  }
-
-  const steps = [
-    () => show((rows = rows.filter(() => random(5) > 0))),
-    () => show((rows = [...make(1 + random(order === 'tokens' ? 5 : 14), 3_600 * made), ...rows])),
-    () => show((rows = [...rows, ...make(5, -86_400 * made)])),
-    // A cached or partial answer, then the full one.
-    () => show(rows.filter(() => random(6) > 0)),
-    () => show(rows),
-    // The agent's own chats take room, or give it back.
-    () => $sessions.set(random(2) ? loose : []),
-    // Shown chats sink to the end, and hidden ones rise to the top.
-    () => show((rows = move(titles(), { input_tokens: 0, last_active: now - 1e6 }))),
-    () => show((rows = move([], { input_tokens: 2_000 + made, last_active: now + 1e6 }))),
-    // Turns start and end, which the status order lists first.
-    () => {
-      sunk = Object.keys($sessionStates.get())
-      const busy = rows.filter(() => random(12) === 0).map(row => row.id)
-      risen = rows.filter(row => busy.includes(row.id) && !titles().includes(row.title)).length
-      $sessionStates.set(Object.fromEntries(busy.map(id => [id, { ...createClientSessionState(id), busy: true }])))
-    }
-  ]
-
-  for (let i = 0; i < 25; i += 1) {
-    const shown = titles()
-    const before = loaded
-    const saved = $portalProjectChatExpansion.get()
-    sunk = []
-    risen = 0
-    // Past 60 rows only those in view are drawn: thin the list out before.
-    act(() => void steps[rows.length > 45 ? 0 : random(steps.length)]!())
-    const still = loaded.filter(row => !sunk.includes(row.id)).map(row => row.title)
-    const added = loaded.filter(row => !before.some(({ id }) => id === row.id)).length
-    expect(titles().length).toBeLessThanOrEqual(shown.length + 10 + added + risen)
-    // More than ten new chats under a shown one (a running chat leads the status order) end the list there: short wins.
-    if (added <= 10) {
-      expect(titles()).toEqual(expect.arrayContaining(shown.filter(title => still.includes(title))))
+it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])(
+  'never folds a shown chat away nor opens further without a click (run %i)',
+  seed => {
+    let state = seed
+    const random = (below: number) => (state = (state * 48_271) % 2_147_483_647) % below
+    let made = 0
+    const make = (count: number, at: number) =>
+      chats(`chat ${(made += 1)}`, count, 'p_work').map(row => ({
+        ...row,
+        input_tokens: random(1_000),
+        last_active: row.last_active + at
+      }))
+    let rows: SessionInfo[] = make(45, 0)
+    let loaded = rows
+    const show = (next: SessionInfo[]) => {
+      $portalProjectSessions.set({})
+      load((loaded = next))
     }
 
-    expect($portalProjectChatExpansion.get()).toBe(saved)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760)
+    const order = (['updated', 'tokens', 'status'] as const)[seed % 3]!
+    setSidebarOrdering(order)
+    $sessions.set(loose)
+    show(rows)
+    const { press, titles } = mount()
+    press('Show more')
+
+    let sunk: string[] = []
+    let risen = 0
+    /** Up to three of the chats titled so, or with none given of those not shown. */
+    const move = (among: (null | string)[], to: Partial<SessionInfo>) => {
+      const from = rows.filter(row => (among.length ? among.includes(row.title) : !titles().includes(row.title)))
+      const ids = Array.from({ length: Math.min(3, from.length) }, () => from[random(from.length)]!.id)
+      sunk = among.length ? ids : []
+      risen = among.length ? 0 : ids.length
+
+      return rows.map(row => (ids.includes(row.id) ? { ...row, ...to } : row))
+    }
+
+    const steps = [
+      () => show((rows = rows.filter(() => random(5) > 0))),
+      () => show((rows = [...make(1 + random(order === 'tokens' ? 5 : 14), 3_600 * made), ...rows])),
+      () => show((rows = [...rows, ...make(5, -86_400 * made)])),
+      // A cached or partial answer, then the full one.
+      () => show(rows.filter(() => random(6) > 0)),
+      () => show(rows),
+      // The agent's own chats take room, or give it back.
+      () => $sessions.set(random(2) ? loose : []),
+      // Shown chats sink to the end, and hidden ones rise to the top.
+      () => show((rows = move(titles(), { input_tokens: 0, last_active: now - 1e6 }))),
+      () => show((rows = move([], { input_tokens: 2_000 + made, last_active: now + 1e6 }))),
+      // Turns start and end, which the status order lists first.
+      () => {
+        sunk = Object.keys($sessionStates.get())
+        const busy = rows.filter(() => random(12) === 0).map(row => row.id)
+        risen = rows.filter(row => busy.includes(row.id) && !titles().includes(row.title)).length
+        $sessionStates.set(Object.fromEntries(busy.map(id => [id, { ...createClientSessionState(id), busy: true }])))
+      }
+    ]
+
+    for (let i = 0; i < 25; i += 1) {
+      const shown = titles()
+      const before = loaded
+      const saved = $portalProjectChatExpansion.get()
+      sunk = []
+      risen = 0
+      // Past 60 rows only those in view are drawn: thin the list out before.
+      act(() => void steps[rows.length > 45 ? 0 : random(steps.length)]!())
+      const still = loaded.filter(row => !sunk.includes(row.id)).map(row => row.title)
+      const added = loaded.filter(row => !before.some(({ id }) => id === row.id)).length
+      expect(titles().length).toBeLessThanOrEqual(shown.length + 10 + added + risen)
+      // More than ten new chats under a shown one (a running chat leads the status order) end the list there: short wins.
+      if (added <= 10) {
+        expect(titles()).toEqual(expect.arrayContaining(shown.filter(title => still.includes(title))))
+      }
+
+      expect($portalProjectChatExpansion.get()).toBe(saved)
+    }
   }
-})
+)
 
 it('keeps the focus on Load older while it loads, and asks once', () => {
   const { container, focused, press } = mount()
@@ -330,19 +334,27 @@ it('lists a running chat past the unread ones, unless this window saw it end', (
 it('folds a chat away once the backend no longer calls it running', () => {
   const older = chats('older', 40, 'p_work').slice(25)
   $portalProjectSessions.set({})
-  load(filed.map(row => ({ ...row, is_running: false })), [{ ...older[3]!, is_running: true }])
+  load(
+    filed.map(row => ({ ...row, is_running: false })),
+    [{ ...older[3]!, is_running: true }]
+  )
   const { titles } = mount()
   expect(titles()).toEqual([...names(3), 'older 28'])
 
   // Its idle copy comes with an older page.
   act(() => {
-    appendPortalProjectSessionsPage(owner, 'p_work', older.map(row => ({ ...row, is_running: false })), {
-      expectedCursor: 'older',
-      hasMore: false,
-      nextCursor: null,
-      sessionCount: 40,
-      sessionIds: []
-    })
+    appendPortalProjectSessionsPage(
+      owner,
+      'p_work',
+      older.map(row => ({ ...row, is_running: false })),
+      {
+        expectedCursor: 'older',
+        hasMore: false,
+        nextCursor: null,
+        sessionCount: 40,
+        sessionIds: []
+      }
+    )
   })
   expect(titles()).toEqual(names(3))
 
@@ -384,7 +396,12 @@ it.each([
   ['machine', { connectionId: 'other', profile: 'default' }],
   ['profile', { connectionId: null, profile: 'second' }]
 ])('keeps an idle chat folded when the same id runs on another %s', (_, other) => {
-  const twin = { ...filed[10]!, connection_id: other.connectionId ?? undefined, is_running: true, profile: other.profile }
+  const twin = {
+    ...filed[10]!,
+    connection_id: other.connectionId ?? undefined,
+    is_running: true,
+    profile: other.profile
+  }
   setPortalProjectSessionsLoaded(other, 'p_work', [twin], [twin.id], 1, { hasMore: false, nextCursor: null })
   expect(mount().titles()).toEqual([...names(3), 'filed 22'])
 })
@@ -399,13 +416,25 @@ it('gives each folder its own share of the rows', () => {
   $portalProjectExpanded.set({ p_five: true, p_more: true, p_work: true })
   load(filed.map(row => ({ ...row, is_running: false })))
 
-  for (const [id, count] of [['p_five', 5], ['p_more', 25]] as const) {
+  for (const [id, count] of [
+    ['p_five', 5],
+    ['p_more', 25]
+  ] as const) {
     const rows = chats(id, count, id)
-    setPortalProjectSessionsLoaded(owner, id, rows, rows.map(row => row.id), count, { hasMore: false, nextCursor: null })
+    setPortalProjectSessionsLoaded(
+      owner,
+      id,
+      rows,
+      rows.map(row => row.id),
+      count,
+      { hasMore: false, nextCursor: null }
+    )
   }
 
   const { container } = mount()
-  const drawn = container.querySelectorAll('[data-slot="agent-group"] :is(.portal-session-item, .portal-session-more-row)')
+  const drawn = container.querySelectorAll(
+    '[data-slot="agent-group"] :is(.portal-session-item, .portal-session-more-row)'
+  )
   // The 1080px less card, machine and buffer hold 24 rows; three of them are the folders' own.
   expect(drawn.length).toBeLessThanOrEqual(21)
 })

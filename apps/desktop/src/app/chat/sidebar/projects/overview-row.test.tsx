@@ -167,16 +167,12 @@ describe('ProjectOverviewRow', () => {
         ownerKey={row => String(row.connection_id)}
         previewSessions={[chat('trip-2', 'local', 40, 'trip'), chat('trip', 'studio', 30)]}
         project={home}
-        renderRows={rows => (
-          <div data-testid="rows">{rows.map(row => `${row.connection_id}:${row.id}`).join(',')}</div>
-        )}
+        renderRows={rows => <div data-testid="rows">{rows.map(row => `${row.connection_id}:${row.id}`).join(',')}</div>}
       />
     )
     fireEvent.click(screen.getByRole('button', { name: 'Show all 3 sessions' }))
 
-    await waitFor(() =>
-      expect(screen.getByTestId('rows').textContent).toBe('local:trip-2,studio:trip,local:notes')
-    )
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('local:trip-2,studio:trip,local:notes'))
   })
 
   it('pages a large hydrated project instead of mounting every session at once', async () => {

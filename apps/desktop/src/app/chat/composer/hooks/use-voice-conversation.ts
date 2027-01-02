@@ -405,7 +405,8 @@ export function useVoiceConversation({
     progressCopy: () => voiceProgressCopy(spokenLines),
     steerCopy: () => spokenLines.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(spokenLines), timing, beginSpokenLine?.() ?? null)
+    speak: text =>
+      speakVoiceAck(text, ownerRef.current, voiceAckLines(spokenLines), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -1179,18 +1180,21 @@ export function useVoiceConversation({
     ]
   )
 
-  const cutReply = useCallback((spoken: string) => {
-    // The user talks over what is playing; the capture can hold `spoken` of it.
-    bargeEchoTextRef.current = spoken
-    bargeCapturePendingRef.current = true
-    bargedRef.current = true
-    ackGate.stopWatching()
-    markVoicePlaybackInterrupted()
-    stopVoicePlayback()
-    // Mid-generation: the transcript decides (submitCapturedUtterance): an aside joins the
-    // running turn, a cancel interrupts it.
-    bargedMidTurnRef.current = busyRef.current
-  }, [ackGate])
+  const cutReply = useCallback(
+    (spoken: string) => {
+      // The user talks over what is playing; the capture can hold `spoken` of it.
+      bargeEchoTextRef.current = spoken
+      bargeCapturePendingRef.current = true
+      bargedRef.current = true
+      ackGate.stopWatching()
+      markVoicePlaybackInterrupted()
+      stopVoicePlayback()
+      // Mid-generation: the transcript decides (submitCapturedUtterance): an aside joins the
+      // running turn, a cancel interrupts it.
+      bargedMidTurnRef.current = busyRef.current
+    },
+    [ackGate]
+  )
 
   /** Send the oldest words that wait, muted since or not, like a finished capture. */
   const sendNextRef = useRef<() => Promise<void>>(async () => undefined)
@@ -1709,56 +1713,59 @@ export function useVoiceConversation({
     [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech, timing]
   )
 
-  const start = useCallback(async (pinned: false | null | OwnerScope = null) => {
-    if (!onTranscribeAudio) {
-      notify({
-        kind: 'warning',
-        title: voiceCopy.unavailable,
-        message: voiceCopy.configureSpeechToText
-      })
-      onFatalError?.()
+  const start = useCallback(
+    async (pinned: false | null | OwnerScope = null) => {
+      if (!onTranscribeAudio) {
+        notify({
+          kind: 'warning',
+          title: voiceCopy.unavailable,
+          message: voiceCopy.configureSpeechToText
+        })
+        onFatalError?.()
 
-      return
-    }
+        return
+      }
 
-    // `pinned` is the call's owner (`callOwner`). False: the composer already left that agent (in
-    // the same tick), the call is ending, and nothing of it, not even the warm-up, may reach the
-    // agent shown now.
-    if (pinned === false) {
-      return
-    }
+      // `pinned` is the call's owner (`callOwner`). False: the composer already left that agent (in
+      // the same tick), the call is ending, and nothing of it, not even the warm-up, may reach the
+      // agent shown now.
+      if (pinned === false) {
+        return
+      }
 
-    setMuted(false)
-    awaitingSpokenResponseRef.current = false
-    owedRef.current = owedNothing()
-    saidRef.current = []
-    dropSpeechSession()
-    consumePendingResponse()
-    ackGate.reset()
-    clearVoiceSpeechFailure()
-    // A fresh conversation: its owner is resolved now and kept to the end.
-    // Replacing the ref also fences any continuation of a previous one.
-    const owner = resolveOwnerNow(pinned ?? ownerRef.current)
-    conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
-    stopPendingRef.current = false
-    quietRef.current.since = null
-    listener.probeStreaming(owner)
-    whenCallCannotSpeak(conversationRef)
-    resetLanguage()
-    void warmVoiceAcks(firstAcks(voiceCopy), owner, { fresh: true })
+      setMuted(false)
+      awaitingSpokenResponseRef.current = false
+      owedRef.current = owedNothing()
+      saidRef.current = []
+      dropSpeechSession()
+      consumePendingResponse()
+      ackGate.reset()
+      clearVoiceSpeechFailure()
+      // A fresh conversation: its owner is resolved now and kept to the end.
+      // Replacing the ref also fences any continuation of a previous one.
+      const owner = resolveOwnerNow(pinned ?? ownerRef.current)
+      conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
+      stopPendingRef.current = false
+      quietRef.current.since = null
+      listener.probeStreaming(owner)
+      whenCallCannotSpeak(conversationRef)
+      resetLanguage()
+      void warmVoiceAcks(firstAcks(voiceCopy), owner, { fresh: true })
 
-    pendingStartRef.current = true
-    await startListening()
-  }, [
-    ackGate,
-    consumePendingResponse,
-    listener,
-    onFatalError,
-    onTranscribeAudio,
-    resetLanguage,
-    startListening,
-    voiceCopy
-  ])
+      pendingStartRef.current = true
+      await startListening()
+    },
+    [
+      ackGate,
+      consumePendingResponse,
+      listener,
+      onFatalError,
+      onTranscribeAudio,
+      resetLanguage,
+      startListening,
+      voiceCopy
+    ]
+  )
 
   const end = useCallback(async () => {
     pendingStartRef.current = false
@@ -1875,7 +1882,8 @@ export function useVoiceConversation({
     }
 
     const timer = window.setInterval(() => {
-      const speech = $voicePlayback.get().status === 'speaking' ? null : cardToRead(voicePromptsRef.current, askedPromptRef)
+      const speech =
+        $voicePlayback.get().status === 'speaking' ? null : cardToRead(voicePromptsRef.current, askedPromptRef)
 
       if (speech !== null) {
         ackGate.stopWatching()
@@ -1985,5 +1993,14 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [callOwner, enabled, end, start])
 
-  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status: useShownStatus(status), stopTurn, toggleMute }
+  return {
+    end,
+    levelStore,
+    liveTranscript: listener.liveTranscript,
+    muted,
+    start,
+    status: useShownStatus(status),
+    stopTurn,
+    toggleMute
+  }
 }

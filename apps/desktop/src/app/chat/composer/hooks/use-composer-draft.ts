@@ -337,8 +337,7 @@ export function useComposerDraft({
         // (~50–80 ms on a dirty switch tree). focusEditorWithCaret places the
         // caret whenever the editor actually receives focus.
         const hasOnlyEmptySentinel =
-          editor.childNodes.length === 0 ||
-          (editor.childNodes.length === 1 && editor.firstChild?.nodeName === 'BR')
+          editor.childNodes.length === 0 || (editor.childNodes.length === 1 && editor.firstChild?.nodeName === 'BR')
         const alreadyEmpty = preserveFocusedCaret && next === '' && hasOnlyEmptySentinel && 'empty' in editor.dataset
 
         if (!alreadyEmpty) {
@@ -511,8 +510,7 @@ export function useComposerDraft({
     }
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
-  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    draftKey(a) === draftKey(b)
+  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) => draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {

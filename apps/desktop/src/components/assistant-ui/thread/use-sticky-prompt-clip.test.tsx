@@ -755,7 +755,9 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
     glassViewportRect.mockReturnValue(rect(75, 500, 320))
     glassPromptRect.mockReturnValue(rect(75, 90, 320))
     void act(() => {
-      resizeCallbacks.forEach(cb => cb([{ target: glassViewport } as unknown as ResizeObserverEntry], {} as ResizeObserver))
+      resizeCallbacks.forEach(cb =>
+        cb([{ target: glassViewport } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+      )
     })
     flushFrames()
     expect(glassEdge.style.getPropertyValue('--artwork-stage-offset-x')).toBe('0px')

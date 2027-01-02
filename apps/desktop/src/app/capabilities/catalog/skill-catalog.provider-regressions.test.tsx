@@ -37,39 +37,66 @@ beforeEach(() => {
   $catalogCardView.set(true)
   $providerActions.set({})
   queryClient.clear()
-  queryClient.setQueryData(['public-catalog', 'skills'], parseCatalog('skills', [
-    { name: 'Example skill', description: 'Public lookalike', source: 'github', identifier: 'github:org/example', installIdentifier: 'github:org/example' }
-  ]))
+  queryClient.setQueryData(
+    ['public-catalog', 'skills'],
+    parseCatalog('skills', [
+      {
+        name: 'Example skill',
+        description: 'Public lookalike',
+        source: 'github',
+        identifier: 'github:org/example',
+        installIdentifier: 'github:org/example'
+      }
+    ])
+  )
   reviewResponse = review
   confirmResponse = completed
   api.mockReset().mockImplementation(async ({ path }: Request) => {
-    if (path === '/api/skills/hub/official') { return official }
+    if (path === '/api/skills/hub/official') {
+      return official
+    }
 
-    if (path === '/api/skills/hub/sources') { return { sources: [source], installed: {}, featured: [] } }
+    if (path === '/api/skills/hub/sources') {
+      return { sources: [source], installed: {}, featured: [] }
+    }
 
-    if (path === '/api/skills/hub/updates') { return { updates: [] } }
+    if (path === '/api/skills/hub/updates') {
+      return { updates: [] }
+    }
 
-    if (path.startsWith('/api/skills/hub/search')) { return new URL(path, 'http://fixture').searchParams.has('cursor') ? pageTwo : search }
+    if (path.startsWith('/api/skills/hub/search')) {
+      return new URL(path, 'http://fixture').searchParams.has('cursor') ? pageTwo : search
+    }
 
-    if (path === '/api/skills/hub/review') { return reviewResponse }
+    if (path === '/api/skills/hub/review') {
+      return reviewResponse
+    }
 
-    if (path === '/api/skills/hub/confirm') { return confirmResponse }
+    if (path === '/api/skills/hub/confirm') {
+      return confirmResponse
+    }
 
     throw new Error(`Unexpected request ${path}`)
   })
   window.hermesDesktop = { api } as unknown as typeof window.hermesDesktop
 })
 
-afterEach(() => { cleanup(); queryClient.clear(); $shellChoice.set(null) })
+afterEach(() => {
+  cleanup()
+  queryClient.clear()
+  $shellChoice.set(null)
+})
 
 function shell(skills: SkillInfo[]) {
-  return <MemoryRouter>
-    <QueryClientProvider client={queryClient}>
-      <PageSearchShell pageTitle="Plugins & skills" searchHidden secondaryAction={<span />}>
-        <SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={skills} />
-      </PageSearchShell>
-    </QueryClientProvider>
-  </MemoryRouter>
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PageSearchShell pageTitle="Plugins & skills" searchHidden secondaryAction={<span />}>
+          <SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={skills} />
+        </PageSearchShell>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
 }
 
 async function teamCard() {
@@ -81,12 +108,33 @@ async function teamCard() {
   })
 }
 
-const requests = (route: string) => api.mock.calls.filter(([request]) => request.path.split('?')[0] === `/api/skills/hub/${route}`)
-const settle = () => act(async () => { await new Promise(done => setTimeout(done, 45)) })
-const offered = () => ({ checks: requests('updates').length, offer: !!screen.queryByRole('button', { name: 'Review update' }) })
+const requests = (route: string) =>
+  api.mock.calls.filter(([request]) => request.path.split('?')[0] === `/api/skills/hub/${route}`)
+const settle = () =>
+  act(async () => {
+    await new Promise(done => setTimeout(done, 45))
+  })
+const offered = () => ({
+  checks: requests('updates').length,
+  offer: !!screen.queryByRole('button', { name: 'Review update' })
+})
 
 function managedAtLatest(): SkillInfo {
-  return { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null, managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'] } as SkillInfo
+  return {
+    name: 'Example skill',
+    description: 'Managed',
+    category: 'uncategorized',
+    enabled: true,
+    provenance: 'provider',
+    provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] },
+    identifier,
+    target_relative_path: 'example-skill',
+    installed_version: '1',
+    latest_version: null,
+    managed_state: 'installed',
+    installation_revision: 'r1',
+    actions: ['update', 'uninstall']
+  } as SkillInfo
 }
 
 it('re-checks updates when a source regains readiness instead of reading the old answer', async () => {
@@ -95,9 +143,13 @@ it('re-checks updates when a source regains readiness instead of reading the old
   const original = api.getMockImplementation()!
 
   api.mockImplementation(async (request: Request) => {
-    if (request.path.endsWith('/updates')) { return newer ? updatesReady : { updates: [] } }
+    if (request.path.endsWith('/updates')) {
+      return newer ? updatesReady : { updates: [] }
+    }
 
-    if (request.path.endsWith('/official')) { return ready ? official : { skills: [], provider_sources: [{ ...source, state: 'unavailable' }] } }
+    if (request.path.endsWith('/official')) {
+      return ready ? official : { skills: [], provider_sources: [{ ...source, state: 'unavailable' }] }
+    }
 
     return original(request)
   })
@@ -106,7 +158,9 @@ it('re-checks updates when a source regains readiness instead of reading the old
 
   ready = false
   newer = false
-  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['official-skills'] }) })
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['official-skills'] })
+  })
   await settle()
   expect(screen.queryByRole('button', { name: 'Review update' })).toBeNull()
 
@@ -124,9 +178,13 @@ it('re-checks when the ready source set returns to one it had before (A â†’ AB â
   const original = api.getMockImplementation()!
 
   api.mockImplementation(async (request: Request) => {
-    if (request.path.endsWith('/updates')) { return newer ? updatesReady : { updates: [] } }
+    if (request.path.endsWith('/updates')) {
+      return newer ? updatesReady : { updates: [] }
+    }
 
-    if (request.path.endsWith('/official')) { return { skills: [], provider_sources: [source, { ...other, state: otherReady ? 'ready' : 'unavailable' }] } }
+    if (request.path.endsWith('/official')) {
+      return { skills: [], provider_sources: [source, { ...other, state: otherReady ? 'ready' : 'unavailable' }] }
+    }
 
     return original(request)
   })
@@ -136,12 +194,16 @@ it('re-checks when the ready source set returns to one it had before (A â†’ AB â
   // AB reports the install current; returning to A must not read A's first answer again.
   otherReady = true
   newer = false
-  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['official-skills'] }) })
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['official-skills'] })
+  })
   await settle()
   expect(offered()).toEqual({ checks: 2, offer: false })
 
   otherReady = false
-  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['official-skills'] }) })
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['official-skills'] })
+  })
   await settle()
   expect(offered()).toEqual({ checks: 3, offer: false })
 })
@@ -149,9 +211,13 @@ it('re-checks when the ready source set returns to one it had before (A â†’ AB â
 it('does not offer a checked version the inventory already has when the row names neither version nor revision', async () => {
   const original = api.getMockImplementation()!
 
-  api.mockImplementation(async (request: Request) => request.path.endsWith('/updates')
-    ? requests('updates').length > 1 ? new Promise(() => undefined) : { updates: [{ ...updatesReady.updates[0], installed_version: null, installation_revision: null }] }
-    : original(request))
+  api.mockImplementation(async (request: Request) =>
+    request.path.endsWith('/updates')
+      ? requests('updates').length > 1
+        ? new Promise(() => undefined)
+        : { updates: [{ ...updatesReady.updates[0], installed_version: null, installation_revision: null }] }
+      : original(request)
+  )
   reviewResponse = { ...review, action: 'update', version: '2', installation_revision: 'r1' }
   confirmResponse = { ...completed, action: 'update', outcome: 'updated', installation_revision: 'r2' }
   const view = render(shell([managedAtLatest()]))
@@ -181,14 +247,24 @@ it('pages only the named source from its shelf', async () => {
   const original = api.getMockImplementation()!
 
   api.mockImplementation(async (request: Request) => {
-    if (request.path.endsWith('/official')) { return { skills: [], provider_sources: [source, other] } }
+    if (request.path.endsWith('/official')) {
+      return { skills: [], provider_sources: [source, other] }
+    }
 
     if (request.path.includes('/search')) {
       const url = new URL(request.path, 'http://fixture')
       const id = url.searchParams.get('source')!
       const page = url.searchParams.has('cursor') ? pageTwo : search
 
-      return { ...page, results: page.results.map(row => ({ ...row, source: id, identifier: `${id}:${row.id}`, provider: { ...row.provider, label: id === source.id ? source.label : other.label } })) }
+      return {
+        ...page,
+        results: page.results.map(row => ({
+          ...row,
+          source: id,
+          identifier: `${id}:${row.id}`,
+          provider: { ...row.provider, label: id === source.id ? source.label : other.label }
+        }))
+      }
     }
 
     return original(request)
@@ -197,12 +273,17 @@ it('pages only the named source from its shelf', async () => {
   await screen.findByRole('button', { name: 'Load more Other skills' })
   fireEvent.click(screen.getByRole('button', { name: 'Load more Team skills' }))
   await settle()
-  const paged = () => requests('search').slice(2).map(([request]) => new URL(request.path, 'http://fixture').searchParams.get('source'))
+  const paged = () =>
+    requests('search')
+      .slice(2)
+      .map(([request]) => new URL(request.path, 'http://fixture').searchParams.get('source'))
   expect(paged()).toEqual([source.id])
 
   // A refetch walks each source's own cursors to the depth that source reached: Team twice,
   // Other once. Other's second page is still its own shelf's to ask for.
-  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['skill-provider-catalog'] }) })
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['skill-provider-catalog'] })
+  })
   await settle()
   expect(paged()).toEqual([source.id, source.id, other.id, source.id])
   expect(screen.getByRole('button', { name: 'Load more Other skills' })).toBeTruthy()
@@ -214,11 +295,29 @@ it('pages only the named source from its shelf', async () => {
 
 it('keeps the agent enable switch beside a managed installâ€™s reviewed actions', async () => {
   queryClient.setQueryData(['public-catalog', 'skills'], [])
-  render(<MemoryRouter>
-    <QueryClientProvider client={queryClient}>
-      <SkillsTab agentControls agentLayout onRefresh={() => undefined} profile={profile} query="" skills={[{ name: 'Local control', description: 'Local', enabled: true, category: 'uncategorized', provenance: 'agent' }, managedAtLatest()]} />
-    </QueryClientProvider>
-  </MemoryRouter>)
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <SkillsTab
+          agentControls
+          agentLayout
+          onRefresh={() => undefined}
+          profile={profile}
+          query=""
+          skills={[
+            {
+              name: 'Local control',
+              description: 'Local',
+              enabled: true,
+              category: 'uncategorized',
+              provenance: 'agent'
+            },
+            managedAtLatest()
+          ]}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
   await screen.findByRole('button', { name: 'Review uninstall' })
   expect(screen.getByRole('switch', { name: 'Local control' })).toBeTruthy()
   expect(screen.getByRole('switch', { name: 'Example skill' })).toBeTruthy()

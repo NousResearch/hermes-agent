@@ -69,7 +69,10 @@ export function markDesktopBootSessionsLoaded() {
 export const $hermesStarting = computed($desktopBoot, boot => boot.running && !boot.error)
 
 /** The start is waiting for the plugin dependency rebuild an app update needs (minutes, not seconds). */
-export const $preparingPlugins = computed($desktopBoot, boot => boot.running && boot.phase === 'backend.plugin-dependencies')
+export const $preparingPlugins = computed(
+  $desktopBoot,
+  boot => boot.running && boot.phase === 'backend.plugin-dependencies'
+)
 
 /** Main's bounded plugin steps before the gateway starts: they do not consume a connection budget. */
 export function isPluginPreflightPhase(phase: string): boolean {
@@ -96,7 +99,8 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
   // boot failure — failDesktopBoot is terminal for this boot cycle.
   const error = progress.error ?? (current.running ? null : current.error)
   // The kind belongs to the error it came with.
-  const errorKind = progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
+  const errorKind =
+    progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
 
   $desktopBoot.set({
     ...current,

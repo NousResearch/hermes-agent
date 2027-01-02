@@ -102,8 +102,7 @@ function offerRecovery(error: unknown, scope: OnboardingScope, retry: () => Prom
   $guideOfferDismissed.set(false)
   $guideRecovery.set({
     message,
-    upgradeRequired:
-      isMissingRpcMethod(error) || isOutOfSyncRpcParams(message) || sessionlessRejected(error),
+    upgradeRequired: isMissingRpcMethod(error) || isOutOfSyncRpcParams(message) || sessionlessRejected(error),
     scope,
     retry
   })

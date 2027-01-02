@@ -152,7 +152,12 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       })
       pending = []
     } else if (role === 'user' || role === 'system') {
-      out.push({ role, text: storedRowText(role, text), ...(createdAt !== undefined && { createdAt }), ...storedRowId(role, row_id) })
+      out.push({
+        role,
+        text: storedRowText(role, text),
+        ...(createdAt !== undefined && { createdAt }),
+        ...storedRowId(role, row_id)
+      })
       pending = []
     }
   }

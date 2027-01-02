@@ -6,7 +6,12 @@ import { serverOwnsComposerQueue } from '@/store/composer-queue'
 
 import type { SubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
-import { friendlyRemoteAttachError, type GatewayRequest, readFileDataUrlForAttach, withSessionNotFoundResume } from './utils'
+import {
+  friendlyRemoteAttachError,
+  type GatewayRequest,
+  readFileDataUrlForAttach,
+  withSessionNotFoundResume
+} from './utils'
 
 /** The bytes of a clip read on this machine, for a gateway that cannot read its path. */
 export interface MediaBytes {

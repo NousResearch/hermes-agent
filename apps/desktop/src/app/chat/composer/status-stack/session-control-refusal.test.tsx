@@ -40,9 +40,24 @@ afterEach(() => {
 
 // #173492: the refusal as the gateway sends it, through the real store, to what the user reads.
 it.each([
-  ['names the app', 'unsupported_command', { ...OWNED_BY_TELEGRAM, platform: 'telegram' }, 'This is a Telegram chat. Do this in Telegram.'],
-  ['keeps the sentence of a gateway that sends no app name', 'unsupported_command', OWNED_BY_TELEGRAM, OWNED_BY_TELEGRAM.detail],
-  ['has a plain sentence for a bare code', 'permission_denied', { reason: 'permission_denied' }, "This chat can't be controlled from here."]
+  [
+    'names the app',
+    'unsupported_command',
+    { ...OWNED_BY_TELEGRAM, platform: 'telegram' },
+    'This is a Telegram chat. Do this in Telegram.'
+  ],
+  [
+    'keeps the sentence of a gateway that sends no app name',
+    'unsupported_command',
+    OWNED_BY_TELEGRAM,
+    OWNED_BY_TELEGRAM.detail
+  ],
+  [
+    'has a plain sentence for a bare code',
+    'permission_denied',
+    { reason: 'permission_denied' },
+    "This chat can't be controlled from here."
+  ]
 ])('a refused goal control %s', async (name, message, data, sentence) => {
   const sessionId = name // its own: a late read of the previous case's chat must not touch this one
 

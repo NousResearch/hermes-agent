@@ -28,15 +28,18 @@ export function useWakingClock(nextChangeAt: (nowMs: number) => null | number, s
     const deadline = wake + 50
     let timer: ReturnType<typeof setTimeout>
     const schedule = () => {
-      timer = setTimeout(() => {
-        const current = Date.now()
+      timer = setTimeout(
+        () => {
+          const current = Date.now()
 
-        if (current < deadline) {
-          schedule()
-        } else {
-          setNow(current)
-        }
-      }, Math.min(Math.max(0, deadline - Date.now()), MAX_TIMEOUT_MS))
+          if (current < deadline) {
+            schedule()
+          } else {
+            setNow(current)
+          }
+        },
+        Math.min(Math.max(0, deadline - Date.now()), MAX_TIMEOUT_MS)
+      )
     }
 
     schedule()

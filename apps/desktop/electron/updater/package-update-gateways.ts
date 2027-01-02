@@ -75,7 +75,9 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })
 
-    deps.log(`[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`)
+    deps.log(
+      `[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`
+    )
 
     return result.code === 0 ? result.stdout : ''
   }
@@ -115,7 +117,11 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
         return
       }
 
-      const stdout = await call('pause', ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)], wait * 1000)
+      const stdout = await call(
+        'pause',
+        ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)],
+        wait * 1000
+      )
       let released: unknown
       let refusal: unknown
       let unpaused = false
@@ -132,7 +138,10 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
 
       if (refusal === 'update_marker_unavailable') {
         // The helper answers this for an unwritable marker too, so it is no proof of a second update.
-        throw new UpdateFailure('gateway_pause_failed', 'Another Hermes update is in progress. Retry the update once it has finished.')
+        throw new UpdateFailure(
+          'gateway_pause_failed',
+          'Another Hermes update is in progress. Retry the update once it has finished.'
+        )
       }
 
       if (released === false) {

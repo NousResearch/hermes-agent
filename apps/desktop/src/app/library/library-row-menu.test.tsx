@@ -91,5 +91,9 @@ it('offers a link its URL, never a download, and leaves wider tables without the
   $widthClass.set('compact')
   mount([item('link', 'https://example.com/guide', 'design')])
   const menu = await openMenu(screen.getByRole('button', { name: /^Actions for/ }))
-  expect(within(menu).getAllByRole('menuitem').map(row => row.textContent)).toEqual(['Copy URL', 'Open link', 'Open chat'])
+  expect(
+    within(menu)
+      .getAllByRole('menuitem')
+      .map(row => row.textContent)
+  ).toEqual(['Copy URL', 'Open link', 'Open chat'])
 })

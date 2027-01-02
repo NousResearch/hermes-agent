@@ -223,7 +223,9 @@ it('follows a renamed agent the window was only viewing without activating it', 
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Rename' }))
   await waitFor(() =>
-    expect(screen.getByTestId('route').textContent).toBe(destination.replace('agentProfile=research', 'agentProfile=renamed'))
+    expect(screen.getByTestId('route').textContent).toBe(
+      destination.replace('agentProfile=research', 'agentProfile=renamed')
+    )
   )
   expect(selectConnection).not.toHaveBeenCalled()
   expect($activeGatewayProfile.get()).toBe('default')
@@ -243,7 +245,7 @@ it("names another machine's agent and its machine before it is opened", () => {
 
 // A long machine name ends in an ellipsis, so "… East" and "… West" would read the same: the cut
 // chip opens its full name on keyboard focus and on hover.
-it("opens a cut machine name in full on keyboard focus and on hover", () => {
+it('opens a cut machine name in full on keyboard focus and on hover', () => {
   vi.useFakeTimers()
 
   try {

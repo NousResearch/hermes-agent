@@ -228,12 +228,13 @@ describe('machine UI preferences sync', () => {
             delete doc[key]
           } else {
             // The real store's rule: rebase, keeping the entries the write only fills.
-            doc[key] = rebaseWrite(
-              payload.bases?.[key] ?? null,
-              doc[key] ?? null,
-              value,
-              new Set(payload.fillFields?.[key] ?? [])
-            ) ?? value
+            doc[key] =
+              rebaseWrite(
+                payload.bases?.[key] ?? null,
+                doc[key] ?? null,
+                value,
+                new Set(payload.fillFields?.[key] ?? [])
+              ) ?? value
           }
         }
 

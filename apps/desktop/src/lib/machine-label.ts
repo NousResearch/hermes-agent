@@ -96,7 +96,8 @@ export function connectionMachineName({
   sources?: readonly MachineNameSource[]
 }): string | undefined {
   const registered = connections?.find(connection => connection.id === connectionId)
-  const label = registered?.label ?? sources?.find(source => source.connectionId === connectionId)?.label ?? fallbackLabel
+  const label =
+    registered?.label ?? sources?.find(source => source.connectionId === connectionId)?.label ?? fallbackLabel
 
   const trimmed = label?.trim()
 

@@ -170,7 +170,12 @@ describe('a classic link that names an agent and no machine', () => {
     )
 
     await screen.findByPlaceholderText('http://127.0.0.1:8081/v1')
-    expect(screen.getAllByRole('status').map(note => note.textContent).join()).toContain('Studio')
+    expect(
+      screen
+        .getAllByRole('status')
+        .map(note => note.textContent)
+        .join()
+    ).toContain('Studio')
     $shellChoice.set(null)
   })
 })

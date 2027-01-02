@@ -58,7 +58,14 @@ const show = () =>
   render(
     <LocalFilePreview
       reloadKey={0}
-      target={{ kind: 'file', label: 'notes.txt', path, previewKind: 'text', source: path, url: 'file:///C:/work/notes.txt' }}
+      target={{
+        kind: 'file',
+        label: 'notes.txt',
+        path,
+        previewKind: 'text',
+        source: path,
+        url: 'file:///C:/work/notes.txt'
+      }}
     />
   ).container
 
@@ -177,7 +184,14 @@ it('offers no Edit after Cancel until the running save has answered, then opens 
 it('writes what was typed when the pane reloads while the save still checks the file', async () => {
   let answerCheck: (() => void) | null = null
   const { api } = window.hermesDesktop!
-  const target = { kind: 'file' as const, label: 'notes.txt', path, previewKind: 'text' as const, source: path, url: 'file:///C:/work/notes.txt' }
+  const target = {
+    kind: 'file' as const,
+    label: 'notes.txt',
+    path,
+    previewKind: 'text' as const,
+    source: path,
+    url: 'file:///C:/work/notes.txt'
+  }
   const { container, rerender } = render(<LocalFilePreview reloadKey={0} target={target} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   act(() => typeX(openEditor(container)))

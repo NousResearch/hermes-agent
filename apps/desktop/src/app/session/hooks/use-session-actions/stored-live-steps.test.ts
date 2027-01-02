@@ -88,7 +88,9 @@ it('draws a long turn once when the refreshed page starts inside it', () => {
   const refreshed = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, shown), shown)
   const parts = drawn(refreshed)
 
-  expect(parts.filter(part => String(part).startsWith('t'))).toEqual([...new Set(parts.filter(part => String(part).startsWith('t')))])
+  expect(parts.filter(part => String(part).startsWith('t'))).toEqual([
+    ...new Set(parts.filter(part => String(part).startsWith('t')))
+  ])
   expect(parts.slice(-5)).toEqual([LINE, 't5', LINE, 't6', 'All gr'])
 })
 
@@ -97,20 +99,31 @@ it('never takes a repeated line or a reused call id for a stored step', () => {
   const page = toChatMessages([prompt, ...step(2, ['t1']), ...step(4, ['t2'])])
   const repeated = live([call('t2', 'ok'), text(LINE)])
 
-  expect(drawn(withoutStoredLiveSteps([...page, repeated], [page[0], repeated]))).toEqual([LINE, 't1', LINE, 't2', LINE])
+  expect(drawn(withoutStoredLiveSteps([...page, repeated], [page[0], repeated]))).toEqual([
+    LINE,
+    't1',
+    LINE,
+    't2',
+    LINE
+  ])
 
   // Some providers count call ids from the start of every turn.
   const earlier = toChatMessages([{ ...prompt, content: 'an earlier prompt' }, ...step(2, ['t1'])])
   const shown = [{ id: 'user-new', role: 'user' as const, parts: [text('check the build')] }, live([call('t1')])]
 
   expect(drawn(withoutStoredLiveSteps([...earlier, ...shown], shown))).toEqual([LINE, 't1', 't1 running'])
-  expect(drawn(withoutStoredLiveSteps([...earlier, ...shown], [...earlier, ...shown]))).toEqual([LINE, 't1', 't1 running'])
+  expect(drawn(withoutStoredLiveSteps([...earlier, ...shown], [...earlier, ...shown]))).toEqual([
+    LINE,
+    't1',
+    't1 running'
+  ])
 })
 
 it('drops a half sentence a reload saved once the store has the whole one, and only then', () => {
   const earlier = [prompt, ...step(2, ['t1'])]
   const saved = [...toChatMessages(earlier), live([text('Checking the ne')])]
-  const reopened = (rows: SessionMessage[]) => drawn(mergeInFlightMessages(toChatMessages(rows), saved, { keepPending: true }).messages)
+  const reopened = (rows: SessionMessage[]) =>
+    drawn(mergeInFlightMessages(toChatMessages(rows), saved, { keepPending: true }).messages)
 
   expect(reopened([...earlier, ...step(4, ['t2'])])).toEqual([LINE, 't1', LINE, 't2'])
   expect(reopened(earlier)).toEqual([LINE, 't1', 'Checking the ne'])

@@ -20,9 +20,12 @@ const notApplied = { live: { applied: false, detail: 'probe', state: 'unavailabl
 // Messaging tab's first pick carries none, a return through the machine roster pins `local`.
 describe('usePendingRestart owners', () => {
   it('finds the same warning whichever way the same agent is reached', () => {
-    const { rerender, result } = renderHook(({ scope }: { scope: ProfileScope }) => usePendingRestart(scope, () => {}), {
-      initialProps: { scope: { connectionId: undefined, profile: 'default' } as ProfileScope }
-    })
+    const { rerender, result } = renderHook(
+      ({ scope }: { scope: ProfileScope }) => usePendingRestart(scope, () => {}),
+      {
+        initialProps: { scope: { connectionId: undefined, profile: 'default' } as ProfileScope }
+      }
+    )
 
     act(() => result.current.settleAfterUpdate('telegram', notApplied))
     expect(result.current.shown).toBe(true)
@@ -38,9 +41,12 @@ describe('usePendingRestart owners', () => {
   })
 
   it('keeps another machine’s same-named profile apart', () => {
-    const { rerender, result } = renderHook(({ scope }: { scope: ProfileScope }) => usePendingRestart(scope, () => {}), {
-      initialProps: { scope: { connectionId: 'local', profile: 'default' } as ProfileScope }
-    })
+    const { rerender, result } = renderHook(
+      ({ scope }: { scope: ProfileScope }) => usePendingRestart(scope, () => {}),
+      {
+        initialProps: { scope: { connectionId: 'local', profile: 'default' } as ProfileScope }
+      }
+    )
 
     act(() => result.current.setNeeded(true))
     rerender({ scope: { connectionId: 'homelab', profile: 'default' } })

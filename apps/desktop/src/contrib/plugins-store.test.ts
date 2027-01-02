@@ -104,7 +104,10 @@ it('keeps an installed plugin’s newer off when a bundled toggle mirrors into t
   // Another window turned an installed plugin off and wrote it whole; its storage event has not
   // reached this one, so this window's copy of the per-origin record is still the older one.
   window.localStorage.setItem('hermes.desktop.pluginDecisions.v2', JSON.stringify({ installed: false }))
-  publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, { activate: async () => undefined, deactivate: () => undefined })
+  publishPlugin(
+    { id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' },
+    { activate: async () => undefined, deactivate: () => undefined }
+  )
 
   await setPluginEnabled('probe', true)
 

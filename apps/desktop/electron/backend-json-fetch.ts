@@ -57,7 +57,10 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
     throw new Error('The routine no longer routes to the selected agent.')
   }
 
-  const target = await read(`${pathname}?profile=${encodeURIComponent(profile)}`) as { install_id?: string; profile?: string }
+  const target = (await read(`${pathname}?profile=${encodeURIComponent(profile)}`)) as {
+    install_id?: string
+    profile?: string
+  }
 
   if (target?.install_id !== install || target.profile !== expected) {
     throw new Error('The routine no longer routes to the selected machine or agent.')
@@ -71,11 +74,7 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
  * bearer and cookie legs of OAuth fallback (#112072).
  */
 export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
-  async function fetchJsonForBackend(
-    descriptor: any,
-    path: string,
-    opts: BackendFetchOptions = {}
-  ): Promise<any> {
+  async function fetchJsonForBackend(descriptor: any, path: string, opts: BackendFetchOptions = {}): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
     const file = opts.upload instanceof LocalFileUpload ? opts.upload : null
     // The dial that produced this descriptor may have followed a switch of the primary.

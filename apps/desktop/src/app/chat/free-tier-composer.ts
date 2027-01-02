@@ -34,7 +34,7 @@ export function useFreeTierChatOwner(
   const chatOwner = useChatOwner(selectedSessionId)
   const connection = useStore($connection)
   const ambient = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
-  const ownerConnectionId = surfaceConnectionId || chatOwner.connectionId || (ambient || null)
+  const ownerConnectionId = surfaceConnectionId || chatOwner.connectionId || ambient || null
   const readOnly = Boolean(useStore(limitCardNoticeForOwner(ownerConnectionId)))
 
   return { ownerConnectionId, readOnly, writable: !readOnly }

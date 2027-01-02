@@ -196,7 +196,12 @@ function registryRenameHarness(primaryProfile: string, { mode = 'local', saved =
     prepareLocal: localRequest =>
       prepareProfileRenameLifecycle(localRequest, {
         isValidProfileName: deps.isValidProfileName,
-        primaryProfileKey: () => thisDevicePrimaryKey(Promise.resolve({ mode }), () => false, () => pin.resolve(() => active)),
+        primaryProfileKey: () =>
+          thisDevicePrimaryKey(
+            Promise.resolve({ mode }),
+            () => false,
+            () => pin.resolve(() => active)
+          ),
         readActiveDesktopProfile: () => active,
         profileExists: profile => existsSync(home(profile)),
         restartPrimaryBackend: async profile => {
@@ -241,7 +246,13 @@ test('registry-scoped local rename dispatches without dialling the profile it ga
 
   try {
     assert.deepEqual(await dispatchConnectionScopedProfileRename(registryRename, h.deps), { name: 'analyst' })
-    assert.deepEqual(h.events, ['stop:worker', 'stop:conn:local::worker', 'patch:default', 'after-response', 'windows:local::worker>analyst'])
+    assert.deepEqual(h.events, [
+      'stop:worker',
+      'stop:conn:local::worker',
+      'patch:default',
+      'after-response',
+      'windows:local::worker>analyst'
+    ])
     assert.equal(h.gate.blocks('worker'), false)
     assert.equal(readFileSync(path.join(h.home('analyst'), 'config.yaml'), 'utf8'), 'model: example\n')
     assert.throws(() => h.canStart('worker'), /no longer exists/)
@@ -294,25 +305,28 @@ test('a failed registry-scoped PATCH restores the primary and releases the gate'
   }
 })
 
-test.each(['worker', 'default'])('a rename done on disk whose answer is lost is a rename (primary: %s)', async primary => {
-  const h = registryRenameHarness(primary)
-  const send = h.deps.dispatch
+test.each(['worker', 'default'])(
+  'a rename done on disk whose answer is lost is a rename (primary: %s)',
+  async primary => {
+    const h = registryRenameHarness(primary)
+    const send = h.deps.dispatch
 
-  h.deps.dispatch = async (routeProfile, scope) => {
-    await send(routeProfile, scope)
-    throw new Error('Request timed out')
-  }
+    h.deps.dispatch = async (routeProfile, scope) => {
+      await send(routeProfile, scope)
+      throw new Error('Request timed out')
+    }
 
-  try {
-    const result = await dispatchConnectionScopedProfileRename(registryRename, h.deps)
-    assert.deepEqual(result, { connection: { mode: 'local' }, response: { name: 'analyst', ok: true, path: '' } })
-    assert.equal(h.active(), primary === 'worker' ? 'analyst' : 'default')
-    assert.equal(h.events.includes('active:worker') || h.events.includes('restart:worker'), false)
-    assert.equal(existsSync(h.home('worker')), false)
-  } finally {
-    h.cleanup()
+    try {
+      const result = await dispatchConnectionScopedProfileRename(registryRename, h.deps)
+      assert.deepEqual(result, { connection: { mode: 'local' }, response: { name: 'analyst', ok: true, path: '' } })
+      assert.equal(h.active(), primary === 'worker' ? 'analyst' : 'default')
+      assert.equal(h.events.includes('active:worker') || h.events.includes('restart:worker'), false)
+      assert.equal(existsSync(h.home('worker')), false)
+    } finally {
+      h.cleanup()
+    }
   }
-})
+)
 
 test('a post-response failure never rolls back a rename the backend already made', async () => {
   const h = registryRenameHarness('worker')
@@ -391,7 +405,7 @@ test.each([
   }
 })
 
-test('renaming this device\'s agent leaves a remote primary on an agent of the same name alone', async () => {
+test("renaming this device's agent leaves a remote primary on an agent of the same name alone", async () => {
   const h = registryRenameHarness('worker', { mode: 'remote', saved: 'nora' })
 
   try {
@@ -422,9 +436,15 @@ test.each(['lands', 'is refused'])('a rename that %s keeps another agent saved f
   try {
     await dispatchConnectionScopedProfileRename(registryRename, h.deps).catch(() => undefined)
     assert.equal(h.active(), 'nora')
-    assert.equal(h.events.some(event => event.startsWith('active:')), false)
+    assert.equal(
+      h.events.some(event => event.startsWith('active:')),
+      false
+    )
     assert.equal(h.pin.booted, outcome === 'is refused' ? 'worker' : null)
-    assert.equal(h.events.some(event => event.startsWith('windows:')), outcome === 'lands')
+    assert.equal(
+      h.events.some(event => event.startsWith('windows:')),
+      outcome === 'lands'
+    )
   } finally {
     h.cleanup()
   }

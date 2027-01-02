@@ -29,7 +29,6 @@ interface HeartbeatSectionProps {
   onFeedback: (error: string | null, success: string | null) => void
 }
 
-
 export const SessionControlHeartbeatSection = memo(function SessionControlHeartbeatSection({
   heartbeat,
   sessionId,

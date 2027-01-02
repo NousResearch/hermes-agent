@@ -1,10 +1,5 @@
 import { DesktopFileMissingError, isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
-import {
-  deferNetworkPreview,
-  filePathFromMediaPath,
-  isArtifactFilePath,
-  isMarkdownDocumentPath
-} from '@/lib/media'
+import { deferNetworkPreview, filePathFromMediaPath, isArtifactFilePath, isMarkdownDocumentPath } from '@/lib/media'
 import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
@@ -118,9 +113,7 @@ async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined)
 
   return here
     ? readItemFile(here, scope, readHere)
-    : readItemFile(path, scope, (readPath, readScope) =>
-        readDesktopFileText(readPath, readScope, { automatic: true })
-      )
+    : readItemFile(path, scope, (readPath, readScope) => readDesktopFileText(readPath, readScope, { automatic: true }))
 }
 
 async function searchFile(item: ArtifactRecord, chat: IndexedChat | undefined, pattern: RegExp): Promise<FileOutcome> {

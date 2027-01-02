@@ -598,7 +598,15 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return patchOverlayState({ subscription: null })
     }
 
-    const closeableOverlays = ['skillsHub', 'pluginsHub', 'connectors', 'mail', 'sessions', 'agents', 'journey'] as const
+    const closeableOverlays = [
+      'skillsHub',
+      'pluginsHub',
+      'connectors',
+      'mail',
+      'sessions',
+      'agents',
+      'journey'
+    ] as const
     for (const key of closeableOverlays) {
       if (overlay[key]) {
         return patchOverlayState({ [key]: false })
@@ -996,12 +1004,15 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
 
       if (ctrlC === 'interrupt' && live.sid) {
-        return turnController.interruptTurn({
-          appendMessage: actions.appendMessage,
-          gw: gateway.gw,
-          sid: live.sid,
-          sys: actions.sys
-        }, { userStop: true })
+        return turnController.interruptTurn(
+          {
+            appendMessage: actions.appendMessage,
+            gw: gateway.gw,
+            sid: live.sid,
+            sys: actions.sys
+          },
+          { userStop: true }
+        )
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

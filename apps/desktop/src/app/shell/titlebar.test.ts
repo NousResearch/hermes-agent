@@ -48,13 +48,10 @@ describe('titlebarControlsPosition', () => {
     expect(titlebarControlsPosition({ x: 12, y: 18 }, false, 78).left).toBe(12 + TITLEBAR_CONTROL_OFFSET_X)
   })
 
-  it.each([87, 98, 104])(
-    'clamps up to the native reservation at 90/80/75%% zoom (%ipx)',
-    nativeChromeStart => {
-      // Main reports 87/98/104 CSS px, past the fixed 86px offset.
-      expect(titlebarControlsPosition({ x: 12, y: 18 }, false, nativeChromeStart).left).toBe(nativeChromeStart)
-    }
-  )
+  it.each([87, 98, 104])('clamps up to the native reservation at 90/80/75%% zoom (%ipx)', nativeChromeStart => {
+    // Main reports 87/98/104 CSS px, past the fixed 86px offset.
+    expect(titlebarControlsPosition({ x: 12, y: 18 }, false, nativeChromeStart).left).toBe(nativeChromeStart)
+  })
 
   it('keeps the edge inset in fullscreen even with a zoomed reservation', () => {
     expect(titlebarControlsPosition({ x: 12, y: 18 }, true, 104).left).toBe(TITLEBAR_EDGE_INSET)
@@ -212,7 +209,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
@@ -222,7 +219,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: true,
-      nativeChrome: { end: 0, start: 0, top: 0 },
+      nativeChrome: { end: 0, start: 0, top: 0 }
     } as HermesConnection)
 
     expect(reserve()).toBe('0px')
@@ -232,7 +229,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)

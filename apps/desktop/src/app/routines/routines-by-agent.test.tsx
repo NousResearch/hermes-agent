@@ -51,8 +51,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const studioAgent = () =>
-  renderHook(() => useAgentRoutinesState({ connectionId: 'studio', profile: 'default' })).result
+const studioAgent = () => renderHook(() => useAgentRoutinesState({ connectionId: 'studio', profile: 'default' })).result
 
 const names = (jobs: readonly CronJob[]) => jobs.map(job => job.name)
 

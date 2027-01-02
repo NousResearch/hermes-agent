@@ -401,7 +401,9 @@ function domSections(
             key="link-copy-resolved"
             label={copy.link.copyResolvedUrl}
             onSelect={() =>
-              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(writeClipboardText)
+              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(
+                writeClipboardText
+              )
             }
           />
         ) : null
@@ -512,7 +514,10 @@ function domSections(
 }
 
 /** Back, Forward, Reload, Save and Print, for a click on the page itself. */
-function guestPageSections({ guest, params }: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
+function guestPageSections(
+  { guest, params }: Extract<OpenContextMenu, { kind: 'guest' }>,
+  t: Translations
+): ReactNode[][] {
   const { page } = guest
   const isOnSomething =
     params.linkURL || params.srcURL || params.hasImageContents || params.isEditable || params.selectionText.trim()
@@ -526,7 +531,13 @@ function guestPageSections({ guest, params }: Extract<OpenContextMenu, { kind: '
 
   return [
     [
-      <Item disabled={!page.back} icon="arrow-left" key="guest-back" label={web.goBack} onSelect={() => page.back?.()} />,
+      <Item
+        disabled={!page.back}
+        icon="arrow-left"
+        key="guest-back"
+        label={web.goBack}
+        onSelect={() => page.back?.()}
+      />,
       <Item
         disabled={!page.forward}
         icon="arrow-right"

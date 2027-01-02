@@ -9,7 +9,12 @@ vi.mock('@hermes/plugin-sdk', async () => {
   return {
     atom,
     queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-    host: { notify: vi.fn(), navigate: vi.fn(), state: { connectionId, focusedSessionOwner: atom(null) }, activeConnectionId: () => connectionId.get() },
+    host: {
+      notify: vi.fn(),
+      navigate: vi.fn(),
+      state: { connectionId, focusedSessionOwner: atom(null) },
+      activeConnectionId: () => connectionId.get()
+    },
     useValue: vi.fn(),
     usePluginI18n: vi.fn(),
     captureGatewayFileDownload: vi.fn()
@@ -42,6 +47,9 @@ describe('agent project picker data', () => {
     expect(projects).toEqual([{ id: 'p_old', name: 'Website', profile: '', slug: 'website' }])
     // Board writes then record no owner, exactly what that gateway understands.
     expect(projectFields(projects[0])).toEqual({ project_id: 'p_old' })
-    expect(projectFields({ id: 'p_new', profile: 'research' })).toEqual({ project_id: 'p_new', project_profile: 'research' })
+    expect(projectFields({ id: 'p_new', profile: 'research' })).toEqual({
+      project_id: 'p_new',
+      project_profile: 'research'
+    })
   })
 })

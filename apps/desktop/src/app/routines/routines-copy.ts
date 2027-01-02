@@ -180,7 +180,13 @@ export interface RoutinesCopy {
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other)
 
 const en: RoutinesCopy = {
-  groups: { attention: 'Needs attention', scheduled: 'Scheduled', external: 'External scheduler', paused: 'Paused', finished: 'Finished' },
+  groups: {
+    attention: 'Needs attention',
+    scheduled: 'Scheduled',
+    external: 'External scheduler',
+    paused: 'Paused',
+    finished: 'Finished'
+  },
   search: 'Search routines',
   status: {
     failed: 'Failed',
@@ -226,7 +232,8 @@ const en: RoutinesCopy = {
     viewError: 'View error',
     undo: 'Undo',
     dismiss: 'Dismiss',
-    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.',
+    dismissHint:
+      'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.',
     askToEdit: 'Ask agent to edit',
     askToEditHint: 'Opens a chat with this routine’s agent and a draft to finish. Nothing is sent until you send it.'
   },
@@ -238,7 +245,8 @@ const en: RoutinesCopy = {
   model: 'Model',
   modelDefault: 'Default model',
   runLimit: 'Run limit',
-  runLimitHint: 'Stops the routine for good after this many runs in total, over its whole life — not retries within a single run.',
+  runLimitHint:
+    'Stops the routine for good after this many runs in total, over its whole life — not retries within a single run.',
   stopAfter: 'Stop after',
   runsUnit: 'runs',
   rememberLastRun: 'Remember last run',
@@ -247,13 +255,21 @@ const en: RoutinesCopy = {
   runs: 'Run history',
   noRuns: 'No runs yet',
   startingRun: 'Starting a run…',
-  runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
+  runChips: {
+    running: 'Running',
+    failed: 'Failed',
+    delivery: 'Not delivered',
+    stopped: 'Stopped',
+    succeeded: 'Succeeded',
+    missed: 'Missed'
+  },
   deleteRoutine: 'Delete routine',
   agent: 'Agent',
   name: 'Name',
   namePlaceholder: 'Morning brief',
   instruction: 'Instruction',
-  instructionPlaceholder: 'What should the agent do each time? For example: summarize my unread email and list anything urgent.',
+  instructionPlaceholder:
+    'What should the agent do each time? For example: summarize my unread email and list anything urgent.',
   frequencies: {
     once: 'Once',
     hourly: 'Every hour',
@@ -343,7 +359,13 @@ const en: RoutinesCopy = {
 }
 
 const fr: RoutinesCopy = {
-  groups: { attention: 'À vérifier', scheduled: 'Planifiées', external: 'Planificateur externe', paused: 'En pause', finished: 'Terminées' },
+  groups: {
+    attention: 'À vérifier',
+    scheduled: 'Planifiées',
+    external: 'Planificateur externe',
+    paused: 'En pause',
+    finished: 'Terminées'
+  },
   search: 'Rechercher des routines',
   status: {
     failed: 'Échec',
@@ -391,7 +413,8 @@ const fr: RoutinesCopy = {
     dismiss: 'Ignorer',
     dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.',
     askToEdit: 'Demander à l’agent de modifier',
-    askToEditHint: 'Ouvre une discussion avec l’agent de cette routine et un brouillon à compléter. Rien n’est envoyé avant que vous l’envoyiez.'
+    askToEditHint:
+      'Ouvre une discussion avec l’agent de cette routine et un brouillon à compléter. Rien n’est envoyé avant que vous l’envoyiez.'
   },
   editInChatPrompt: (name, id) =>
     `Modifie ma routine « ${name} » (tâche ${id}). Si elle n’existe plus, dis-le-moi au lieu d’en créer une nouvelle. Changement : `,
@@ -401,7 +424,8 @@ const fr: RoutinesCopy = {
   model: 'Modèle',
   modelDefault: 'Modèle par défaut',
   runLimit: 'Limite d’exécutions',
-  runLimitHint: 'Arrête définitivement la routine après ce nombre total d’exécutions sur toute sa durée de vie — pas les nouvelles tentatives d’une même exécution.',
+  runLimitHint:
+    'Arrête définitivement la routine après ce nombre total d’exécutions sur toute sa durée de vie — pas les nouvelles tentatives d’une même exécution.',
   stopAfter: 'Arrêter après',
   runsUnit: 'exécutions',
   rememberLastRun: 'Se souvenir de la dernière exécution',
@@ -410,13 +434,21 @@ const fr: RoutinesCopy = {
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
   startingRun: 'Lancement d’une exécution…',
-  runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
+  runChips: {
+    running: 'En cours',
+    failed: 'Échec',
+    delivery: 'Non envoyée',
+    stopped: 'Arrêtée',
+    succeeded: 'Réussie',
+    missed: 'Manquée'
+  },
   deleteRoutine: 'Supprimer la routine',
   agent: 'Agent',
   name: 'Nom',
   namePlaceholder: 'Point du matin',
   instruction: 'Instruction',
-  instructionPlaceholder: 'Que doit faire l’agent à chaque fois ? Par exemple : résumer mes e-mails non lus et signaler ce qui est urgent.',
+  instructionPlaceholder:
+    'Que doit faire l’agent à chaque fois ? Par exemple : résumer mes e-mails non lus et signaler ce qui est urgent.',
   frequencies: {
     once: 'Une fois',
     hourly: 'Toutes les heures',
@@ -458,7 +490,8 @@ const fr: RoutinesCopy = {
   lastRan: 'Dernière exécution',
   nextRunLabel: 'Prochaine exécution',
   notScheduled: 'Non planifiée',
-  externalSchedulerHint: 'Configurée pour utiliser un planificateur externe. Hermes ne peut pas vérifier l’état de cette exécution d’ici.',
+  externalSchedulerHint:
+    'Configurée pour utiliser un planificateur externe. Hermes ne peut pas vérifier l’état de cette exécution d’ici.',
   missedRunsHint: 'Que faire des exécutions manquées pendant que Hermes ne tournait pas.',
   aboutField: label => `À propos : ${label}`,
   runColumns: { when: 'Quand', duration: 'Durée', outcome: 'Résultat' },
@@ -506,7 +539,13 @@ const fr: RoutinesCopy = {
 }
 
 const de: RoutinesCopy = {
-  groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', external: 'Externer Planer', paused: 'Pausiert', finished: 'Beendet' },
+  groups: {
+    attention: 'Braucht Aufmerksamkeit',
+    scheduled: 'Geplant',
+    external: 'Externer Planer',
+    paused: 'Pausiert',
+    finished: 'Beendet'
+  },
   search: 'Routinen suchen',
   status: {
     failed: 'Fehlgeschlagen',
@@ -552,9 +591,11 @@ const de: RoutinesCopy = {
     viewError: 'Fehler ansehen',
     undo: 'Rückgängig',
     dismiss: 'Verwerfen',
-    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.',
+    dismissHint:
+      'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.',
     askToEdit: 'Agent bearbeiten lassen',
-    askToEditHint: 'Öffnet einen Chat mit dem Agenten dieser Routine und einem Entwurf zum Ergänzen. Nichts wird gesendet, bevor du es sendest.'
+    askToEditHint:
+      'Öffnet einen Chat mit dem Agenten dieser Routine und einem Entwurf zum Ergänzen. Nichts wird gesendet, bevor du es sendest.'
   },
   editInChatPrompt: (name, id) =>
     `Ändere meine Routine „${name}“ (Job ${id}). Wenn sie nicht mehr existiert, sag es mir, statt eine neue anzulegen. Änderung: `,
@@ -564,7 +605,8 @@ const de: RoutinesCopy = {
   model: 'Modell',
   modelDefault: 'Standardmodell',
   runLimit: 'Laufgrenze',
-  runLimitHint: 'Beendet die Routine endgültig nach dieser Gesamtzahl von Läufen über ihre gesamte Lebensdauer – nicht die Wiederholungen innerhalb eines Laufs.',
+  runLimitHint:
+    'Beendet die Routine endgültig nach dieser Gesamtzahl von Läufen über ihre gesamte Lebensdauer – nicht die Wiederholungen innerhalb eines Laufs.',
   stopAfter: 'Beenden nach',
   runsUnit: 'Läufen',
   rememberLastRun: 'Letzten Lauf merken',
@@ -573,13 +615,21 @@ const de: RoutinesCopy = {
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
   startingRun: 'Lauf wird gestartet…',
-  runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
+  runChips: {
+    running: 'Läuft',
+    failed: 'Fehlgeschlagen',
+    delivery: 'Nicht zugestellt',
+    stopped: 'Gestoppt',
+    succeeded: 'Erfolgreich',
+    missed: 'Verpasst'
+  },
   deleteRoutine: 'Routine löschen',
   agent: 'Agent',
   name: 'Name',
   namePlaceholder: 'Morgenbriefing',
   instruction: 'Anweisung',
-  instructionPlaceholder: 'Was soll der Agent jedes Mal tun? Zum Beispiel: meine ungelesenen E-Mails zusammenfassen und Dringendes auflisten.',
+  instructionPlaceholder:
+    'Was soll der Agent jedes Mal tun? Zum Beispiel: meine ungelesenen E-Mails zusammenfassen und Dringendes auflisten.',
   frequencies: {
     once: 'Einmal',
     hourly: 'Stündlich',
@@ -621,7 +671,8 @@ const de: RoutinesCopy = {
   lastRan: 'Zuletzt gelaufen',
   nextRunLabel: 'Nächster Lauf',
   notScheduled: 'Nicht geplant',
-  externalSchedulerHint: 'Für die Verwendung eines externen Planers konfiguriert. Hermes kann den Status dieser Ausführung von hier aus nicht prüfen.',
+  externalSchedulerHint:
+    'Für die Verwendung eines externen Planers konfiguriert. Hermes kann den Status dieser Ausführung von hier aus nicht prüfen.',
   missedRunsHint: 'Was mit Läufen geschieht, die verpasst wurden, während Hermes nicht lief.',
   aboutField: label => `Über „${label}“`,
   runColumns: { when: 'Wann', duration: 'Dauer', outcome: 'Ergebnis' },
@@ -669,7 +720,13 @@ const de: RoutinesCopy = {
 }
 
 const es: RoutinesCopy = {
-  groups: { attention: 'Requieren atención', scheduled: 'Programadas', external: 'Programador externo', paused: 'En pausa', finished: 'Terminadas' },
+  groups: {
+    attention: 'Requieren atención',
+    scheduled: 'Programadas',
+    external: 'Programador externo',
+    paused: 'En pausa',
+    finished: 'Terminadas'
+  },
   search: 'Buscar rutinas',
   status: {
     failed: 'Falló',
@@ -717,7 +774,8 @@ const es: RoutinesCopy = {
     dismiss: 'Descartar',
     dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.',
     askToEdit: 'Pedir al agente que la edite',
-    askToEditHint: 'Abre un chat con el agente de esta rutina y un borrador para completar. No se envía nada hasta que lo envíes.'
+    askToEditHint:
+      'Abre un chat con el agente de esta rutina y un borrador para completar. No se envía nada hasta que lo envíes.'
   },
   editInChatPrompt: (name, id) =>
     `Edita mi rutina «${name}» (tarea ${id}). Si ya no existe, dímelo en lugar de crear una nueva. Cambio: `,
@@ -727,7 +785,8 @@ const es: RoutinesCopy = {
   model: 'Modelo',
   modelDefault: 'Modelo predeterminado',
   runLimit: 'Límite de ejecuciones',
-  runLimitHint: 'Detiene la rutina definitivamente tras este número total de ejecuciones a lo largo de su vida, no los reintentos dentro de una misma ejecución.',
+  runLimitHint:
+    'Detiene la rutina definitivamente tras este número total de ejecuciones a lo largo de su vida, no los reintentos dentro de una misma ejecución.',
   stopAfter: 'Detener tras',
   runsUnit: 'ejecuciones',
   rememberLastRun: 'Recordar la última ejecución',
@@ -736,13 +795,21 @@ const es: RoutinesCopy = {
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
   startingRun: 'Iniciando una ejecución…',
-  runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
+  runChips: {
+    running: 'En curso',
+    failed: 'Falló',
+    delivery: 'No entregada',
+    stopped: 'Detenida',
+    succeeded: 'Correcta',
+    missed: 'Perdida'
+  },
   deleteRoutine: 'Eliminar rutina',
   agent: 'Agente',
   name: 'Nombre',
   namePlaceholder: 'Resumen matutino',
   instruction: 'Instrucción',
-  instructionPlaceholder: '¿Qué debe hacer el agente cada vez? Por ejemplo: resumir mi correo sin leer y destacar lo urgente.',
+  instructionPlaceholder:
+    '¿Qué debe hacer el agente cada vez? Por ejemplo: resumir mi correo sin leer y destacar lo urgente.',
   frequencies: {
     once: 'Una vez',
     hourly: 'Cada hora',
@@ -784,7 +851,8 @@ const es: RoutinesCopy = {
   lastRan: 'Última ejecución',
   nextRunLabel: 'Próxima ejecución',
   notScheduled: 'Sin programar',
-  externalSchedulerHint: 'Configurada para usar un programador externo. Hermes no puede comprobar el estado de esta ejecución desde aquí.',
+  externalSchedulerHint:
+    'Configurada para usar un programador externo. Hermes no puede comprobar el estado de esta ejecución desde aquí.',
   missedRunsHint: 'Qué hacer con las ejecuciones perdidas mientras Hermes no estaba en marcha.',
   aboutField: label => `Acerca de «${label}»`,
   runColumns: { when: 'Cuándo', duration: 'Duración', outcome: 'Resultado' },
@@ -832,7 +900,13 @@ const es: RoutinesCopy = {
 }
 
 const ja: RoutinesCopy = {
-  groups: { attention: '要確認', scheduled: 'スケジュール済み', external: '外部スケジューラー', paused: '一時停止中', finished: '終了' },
+  groups: {
+    attention: '要確認',
+    scheduled: 'スケジュール済み',
+    external: '外部スケジューラー',
+    paused: '一時停止中',
+    finished: '終了'
+  },
   search: 'ルーティンを検索',
   status: {
     failed: '失敗',
@@ -878,7 +952,8 @@ const ja: RoutinesCopy = {
     viewError: 'エラーを表示',
     undo: '元に戻す',
     dismiss: '閉じる',
-    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。',
+    dismissHint:
+      'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。',
     askToEdit: 'エージェントに編集を頼む',
     askToEditHint: 'このルーティンのエージェントとのチャットを開き、下書きを用意します。送信するまで何も送られません。'
   },
@@ -890,7 +965,8 @@ const ja: RoutinesCopy = {
   model: 'モデル',
   modelDefault: 'デフォルトのモデル',
   runLimit: '実行回数の上限',
-  runLimitHint: 'ルーティンの寿命を通じた総実行回数に達すると完全に停止します。1回の実行内の再試行の上限ではありません。',
+  runLimitHint:
+    'ルーティンの寿命を通じた総実行回数に達すると完全に停止します。1回の実行内の再試行の上限ではありません。',
   stopAfter: '上限',
   runsUnit: '回で停止',
   rememberLastRun: '前回の実行を覚える',
@@ -899,7 +975,14 @@ const ja: RoutinesCopy = {
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
   startingRun: '実行を開始しています…',
-  runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
+  runChips: {
+    running: '実行中',
+    failed: '失敗',
+    delivery: '未配信',
+    stopped: '停止',
+    succeeded: '成功',
+    missed: '未実行'
+  },
   deleteRoutine: 'ルーティンを削除',
   agent: 'エージェント',
   name: '名前',
@@ -1062,7 +1145,14 @@ const zh: RoutinesCopy = {
   runs: '运行记录',
   noRuns: '还没有运行记录',
   startingRun: '正在开始运行…',
-  runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
+  runChips: {
+    running: '运行中',
+    failed: '失败',
+    delivery: '未送达',
+    stopped: '已停止',
+    succeeded: '成功',
+    missed: '已错过'
+  },
   deleteRoutine: '删除例行任务',
   agent: '智能体',
   name: '名称',
@@ -1225,7 +1315,14 @@ const zhHant: RoutinesCopy = {
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
   startingRun: '正在開始執行…',
-  runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
+  runChips: {
+    running: '執行中',
+    failed: '失敗',
+    delivery: '未送達',
+    stopped: '已停止',
+    succeeded: '成功',
+    missed: '已錯過'
+  },
   deleteRoutine: '刪除例行任務',
   agent: '智慧體',
   name: '名稱',
@@ -1386,7 +1483,8 @@ const ru: RoutinesCopy = {
     dismiss: 'Скрыть',
     dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.',
     askToEdit: 'Попросить агента изменить',
-    askToEditHint: 'Открывает чат с агентом этой задачи и черновик для дописывания. Ничего не отправится, пока вы не отправите.'
+    askToEditHint:
+      'Открывает чат с агентом этой задачи и черновик для дописывания. Ничего не отправится, пока вы не отправите.'
   },
   editInChatPrompt: (name, id) =>
     `Измени мою регулярную задачу «${name}» (задание ${id}). Если её больше нет, скажи мне, а не создавай новую. Изменение: `,
@@ -1396,7 +1494,8 @@ const ru: RoutinesCopy = {
   model: 'Модель',
   modelDefault: 'Модель по умолчанию',
   runLimit: 'Лимит запусков',
-  runLimitHint: 'Полностью останавливает регулярную задачу после такого общего числа запусков за всё время её работы — это не ограничение повторов внутри одного запуска.',
+  runLimitHint:
+    'Полностью останавливает регулярную задачу после такого общего числа запусков за всё время её работы — это не ограничение повторов внутри одного запуска.',
   stopAfter: 'Остановить после',
   runsUnit: 'запусков',
   rememberLastRun: 'Помнить прошлый запуск',
@@ -1405,13 +1504,21 @@ const ru: RoutinesCopy = {
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
   startingRun: 'Запуск начинается…',
-  runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
+  runChips: {
+    running: 'Выполняется',
+    failed: 'Ошибка',
+    delivery: 'Не доставлено',
+    stopped: 'Остановлен',
+    succeeded: 'Успешно',
+    missed: 'Пропущен'
+  },
   deleteRoutine: 'Удалить регулярную задачу',
   agent: 'Агент',
   name: 'Название',
   namePlaceholder: 'Утренняя сводка',
   instruction: 'Инструкция',
-  instructionPlaceholder: 'Что агенту делать каждый раз? Например: кратко пересказать непрочитанную почту и перечислить срочное.',
+  instructionPlaceholder:
+    'Что агенту делать каждый раз? Например: кратко пересказать непрочитанную почту и перечислить срочное.',
   frequencies: {
     once: 'Один раз',
     hourly: 'Каждый час',
@@ -1454,7 +1561,8 @@ const ru: RoutinesCopy = {
   lastRan: 'Последний запуск',
   nextRunLabel: 'Следующий запуск',
   notScheduled: 'Не запланирован',
-  externalSchedulerHint: 'Настроено использование внешнего планировщика. Hermes не может проверить состояние этого запуска отсюда.',
+  externalSchedulerHint:
+    'Настроено использование внешнего планировщика. Hermes не может проверить состояние этого запуска отсюда.',
   missedRunsHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
   aboutField: label => `Подробнее: ${label}`,
   runColumns: { when: 'Когда', duration: 'Длительность', outcome: 'Результат' },
@@ -1502,7 +1610,13 @@ const ru: RoutinesCopy = {
 }
 
 const ar: RoutinesCopy = {
-  groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', external: 'مُجدوِل خارجي', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
+  groups: {
+    attention: 'تحتاج إلى انتباه',
+    scheduled: 'مجدولة',
+    external: 'مُجدوِل خارجي',
+    paused: 'متوقفة مؤقتًا',
+    finished: 'منتهية'
+  },
   search: 'البحث في المهام الروتينية',
   status: {
     failed: 'فشلت',
@@ -1560,7 +1674,8 @@ const ar: RoutinesCopy = {
   model: 'النموذج',
   modelDefault: 'النموذج الافتراضي',
   runLimit: 'حد التشغيل',
-  runLimitHint: 'يوقف المهمة الروتينية نهائيًا بعد هذا العدد الإجمالي من مرات التشغيل طوال عمرها، وليس حدًّا لإعادة المحاولة داخل التشغيل الواحد.',
+  runLimitHint:
+    'يوقف المهمة الروتينية نهائيًا بعد هذا العدد الإجمالي من مرات التشغيل طوال عمرها، وليس حدًّا لإعادة المحاولة داخل التشغيل الواحد.',
   stopAfter: 'الإيقاف بعد',
   runsUnit: 'مرات تشغيل',
   rememberLastRun: 'تذكّر آخر تشغيل',
@@ -1569,7 +1684,14 @@ const ar: RoutinesCopy = {
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',
   startingRun: 'جارٍ بدء التشغيل…',
-  runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
+  runChips: {
+    running: 'قيد التشغيل',
+    failed: 'فشل',
+    delivery: 'لم يُرسل',
+    stopped: 'أُوقف',
+    succeeded: 'نجح',
+    missed: 'فات'
+  },
   deleteRoutine: 'حذف المهمة الروتينية',
   agent: 'الوكيل',
   name: 'الاسم',

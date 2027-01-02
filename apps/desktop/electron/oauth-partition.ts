@@ -407,12 +407,7 @@ export function connectionsSignedIn(
   const rows = Array.isArray(opts.registry?.connections) ? (opts.registry.connections as unknown[]) : []
 
   return rows
-    .filter(
-      row =>
-        signsInAtItsAddress(row) &&
-        Boolean(target) &&
-        normalizeForMatch(entryField(row, 'url')) === target
-    )
+    .filter(row => signsInAtItsAddress(row) && Boolean(target) && normalizeForMatch(entryField(row, 'url')) === target)
     .map(row => String(entryField(row, 'id')))
     .filter(id => login.native || resolveOauthPartition(baseUrl, { ...opts, connectionId: id }) === login.partition)
 }

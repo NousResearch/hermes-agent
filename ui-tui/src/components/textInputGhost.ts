@@ -92,14 +92,14 @@ export function bindGhostApi(target: { current: null | TextInputGhostApi } | und
     canPaintSuffix: (draft: string, suffix: string) =>
       Boolean(
         ctx.focus &&
-          clipInlineGhost(
-            ctx.mask ? ctx.mask.repeat(draft.length) : draft,
-            suffix,
-            ctx.columns,
-            ctx.mask,
-            ctx.curRef.current,
-            ctx.selRef.current
-          )
+        clipInlineGhost(
+          ctx.mask ? ctx.mask.repeat(draft.length) : draft,
+          suffix,
+          ctx.columns,
+          ctx.mask,
+          ctx.curRef.current,
+          ctx.selRef.current
+        )
       ),
     isCaretAtEnd: () => !ctx.selRef.current && ctx.curRef.current === ctx.vRef.current.length,
     isSubmitPending: () => Boolean(ctx.postSubmitKeys.current)

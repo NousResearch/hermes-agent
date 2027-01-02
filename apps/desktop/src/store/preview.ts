@@ -35,7 +35,13 @@ import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
 import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
-import { $previewOpening, clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX, previewPaneAway } from './preview-explicit'
+import {
+  $previewOpening,
+  clearExplicitPreviewOpen,
+  noteExplicitPreviewOpen,
+  PREVIEW_TILE_PREFIX,
+  previewPaneAway
+} from './preview-explicit'
 import {
   $adoptingDraftId,
   $draftMachine,
@@ -55,13 +61,16 @@ import {
   tabsOnSameMachine
 } from './preview-ownership'
 import { closingForAgent, holdPagesToAsk, isAgentClosing, movePage } from './preview-page-close'
-import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
-import { normalizeProfileKey } from './profile'
 import {
-  $activeSessionId,
-  $connection,
-  $selectedStoredSessionId
-} from './session'
+  parseTabList,
+  persistableTabs,
+  savePageAddress,
+  savePoppedTab,
+  TABS_STORAGE_KEY,
+  watchPageAddresses
+} from './preview-persistence'
+import { normalizeProfileKey } from './profile'
+import { $activeSessionId, $connection, $selectedStoredSessionId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
@@ -192,9 +201,7 @@ const tabsByProfile = loadTabsByProfile()
 function persistTabs() {
   // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
   const buckets = Object.fromEntries(
-    [...tabsByProfile]
-      .map(([key, tabs]) => [key, persistableTabs(tabs)] as const)
-      .filter(([, tabs]) => tabs.length > 0)
+    [...tabsByProfile].map(([key, tabs]) => [key, persistableTabs(tabs)] as const).filter(([, tabs]) => tabs.length > 0)
   )
 
   // `dataUrl` holds inline bytes that cannot be restored; drop the key wherever
@@ -354,7 +361,9 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
   // userData) old→new so the rename does not strand or orphan the cookies.
-  void window.hermesDesktop?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })?.catch(() => undefined)
+  void window.hermesDesktop
+    ?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })
+    ?.catch(() => undefined)
 }
 
 if (typeof window !== 'undefined') {
@@ -426,7 +435,17 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
 
 /** The FOCUSED session's own tabs, pins and its pending runtime tabs. */
 export const $visiblePreviewTabs = computed(
-  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed, $adoptingDraftId, $draftMachine],
+  [
+    $previewTabs,
+    $focusedStoredSessionId,
+    $rotatedSessionIds,
+    $pendingRuntimeByTab,
+    $activeSessionId,
+    $focusedSessionIsTile,
+    $selectionIsListed,
+    $adoptingDraftId,
+    $draftMachine
+  ],
   (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed, adoptingId) =>
     tabs.filter(tab =>
       drawerShowsTab(tab, { activeRuntime, adoptingId, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
@@ -584,7 +603,9 @@ $rightRailActiveTabId.listen(tabId => {
 
 /** What the focused drawer fronts; a tab `reveal()` cannot show is skipped. */
 export function preferredVisibleTabId(): RightRailTabId | null {
-  const frontable = $visiblePreviewTabs.get().filter(tab => !$poppedBrowserTabIds.get().has(tab.id) && !previewPaneAway(tab.id))
+  const frontable = $visiblePreviewTabs
+    .get()
+    .filter(tab => !$poppedBrowserTabIds.get().has(tab.id) && !previewPaneAway(tab.id))
   const active = $rightRailActiveTabId.get()
 
   if (active && frontable.some(tab => tab.id === active)) {
@@ -731,7 +752,8 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
 
   // The outgoing pane can unmount after the rail has switched profiles.
   const inView = $previewTabs.get().findIndex(item => item.id === tabId)
-  const found = inView === -1 ? backgroundBrowserTab(tabId) : { index: inView, profile: viewKey, tabs: $previewTabs.get() }
+  const found =
+    inView === -1 ? backgroundBrowserTab(tabId) : { index: inView, profile: viewKey, tabs: $previewTabs.get() }
 
   if (!found) {
     return
@@ -1294,7 +1316,10 @@ function resolveOpenPreviewConnectionId(
   const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
 
   if (isForeground) {
-    return existingConnectionId ?? ((owner === null && chatMachine(null)) || $connection.get()?.connectionId?.trim() || undefined)
+    return (
+      existingConnectionId ??
+      ((owner === null && chatMachine(null)) || $connection.get()?.connectionId?.trim() || undefined)
+    )
   }
 
   return existingConnectionId
@@ -1352,7 +1377,10 @@ function retargetSinglePreviewTab(
 
   return {
     nextTab: { ...tab, target: nextTarget },
-    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+    pendingHtml:
+      deferRemoteHtml && !keepSourceWhileEditing
+        ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget }
+        : undefined
   }
 }
 
@@ -1478,12 +1506,20 @@ export function openPreview(
   // Reuse never crosses runtimes: with no stored id yet, the runtime decides
   // which ownerless tabs are this opener's (its own pending ones, or the
   // draft's when it is the draft on screen).
-  const who = ownerIdentity({ connectionId: ownerConnectionId, ownOnly, profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner })
+  const who = ownerIdentity({
+    connectionId: ownerConnectionId,
+    ownOnly,
+    profile,
+    runtimeId: owner === null ? runtimeId : null,
+    sessionId: owner
+  })
   const visible = bucketTabsFor(current, who, viewKey, viewKey)
 
   const existing =
     target.kind === 'url'
-      ? agentPageOr(turnAgent(agentRuntimeId, who), visible, () => browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get()))
+      ? agentPageOr(turnAgent(agentRuntimeId, who), visible, () =>
+          browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
+        )
       : target.kind === 'file'
         ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1531,23 +1567,26 @@ export function openPreview(
   // One open for opener tracking: the tab write re-shows the rail's current
   // selection before `id` is selected (a stale one while a non-preview tab is in
   // front), and that pass must not become the new tab's opener.
-  holdTabOpeners(() => {
-    updateTabs(offscreen, () => {
-      $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
-      setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
-    })
+  holdTabOpeners(
+    () => {
+      updateTabs(offscreen, () => {
+        $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+        setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+      })
 
-    if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
-      rememberActiveTab(owner, id)
-      $offscreenPreviewOpen.set({ id })
+      if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
+        rememberActiveTab(owner, id)
+        $offscreenPreviewOpen.set({ id })
 
-      return
-    }
+        return
+      }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
-  }, () => $layoutTree.get())
+      noteExplicitPreviewOpen(id)
+      selectRightRailTab(id)
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    },
+    () => $layoutTree.get()
+  )
 }
 
 /** The same for an agent, which slides no narrow sheet over the message box. */
@@ -1594,7 +1633,10 @@ export function openBrowserTab() {
 
   recordFeatureUse('browser_pane')
   // A pending runtime's Browser reopens as the draft's own, never a duplicate.
-  openPreview(current?.target ?? blankPage(), current && current.sessionId == null && $pendingRuntimeByTab.get().has(current.id) ? null : undefined)
+  openPreview(
+    current?.target ?? blankPage(),
+    current && current.sessionId == null && $pendingRuntimeByTab.get().has(current.id) ? null : undefined
+  )
 }
 
 /** ⌘⇧L is a TOGGLE: show the Browser when it's away, fold it away when it's
@@ -1633,7 +1675,14 @@ export function newBrowserTab() {
   $previewOpening.set({ browser: true, tabId: id })
   $previewTabs.set([
     ...$previewTabs.get(),
-    { ...(connectionId ? { connectionId } : {}), id, openedInRoom: roomInFront(), pinned: false, sessionId, target: blankPage() }
+    {
+      ...(connectionId ? { connectionId } : {}),
+      id,
+      openedInRoom: roomInFront(),
+      pinned: false,
+      sessionId,
+      target: blankPage()
+    }
   ])
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)
@@ -1712,7 +1761,10 @@ function closeBackgroundTab(tabId: string) {
 
   if (found) {
     forgetBrowserPage(tabId)
-    tabsByProfile.set(found.profile, found.tabs.filter(tab => tab.id !== tabId))
+    tabsByProfile.set(
+      found.profile,
+      found.tabs.filter(tab => tab.id !== tabId)
+    )
     // A new list: the page kept for that profile ends when it is read again.
     updateTabs(true, () => $previewTabs.set([...$previewTabs.get()]))
   }
@@ -1738,7 +1790,10 @@ export function restorePreviewTab(profile: string, tab: PreviewTab, index: numbe
  *  tab with an unsaved spot-editor draft never closes silently, whoever asks
  *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
  *  and joins the discard confirmation queue. */
-function closeRightRailTabs(requested: ReadonlySet<string>, { byAgent = isAgentClosing(), discardDrafts = false } = {}) {
+function closeRightRailTabs(
+  requested: ReadonlySet<string>,
+  { byAgent = isAgentClosing(), discardDrafts = false } = {}
+) {
   const current = $previewTabs.get()
   // A page answers later: by then another chat or profile may be in front.
   const silent = silentPreviewTabUpdate
@@ -1950,7 +2005,10 @@ export function closeRightRail() {
 export function requestPreviewReload(profile: string) {
   const requests = $previewReloadRequests.get()
   const pages = (tabsByProfile.get(profile) ?? []).filter(tab => tab.target.kind === 'url')
-  $previewReloadRequests.set({ ...requests, ...Object.fromEntries(pages.map(({ id }) => [id, (requests[id] ?? 0) + 1])) })
+  $previewReloadRequests.set({
+    ...requests,
+    ...Object.fromEntries(pages.map(({ id }) => [id, (requests[id] ?? 0) + 1]))
+  })
 }
 
 export function beginPreviewServerRestart(taskId: string, url: string) {

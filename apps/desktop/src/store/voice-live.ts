@@ -240,7 +240,10 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
  * bare profile name would resolve through this machine's pool, missing a
  * profile served only by a remote gateway.
  */
-export async function setVoiceChatMode(mode: VoiceChatMode, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+export async function setVoiceChatMode(
+  mode: VoiceChatMode,
+  owner?: null | OwnerScope
+): Promise<null | VoiceLiveStatus> {
   return writeVoiceConfig('voice.voice_chat_mode', mode, owner)
 }
 
@@ -257,7 +260,11 @@ export async function setLiveEngineAuth(
 
 /** `owner` is the agent whose picker or notice made the change (a Bot chat on the launch
  *  profile included), passed by the caller: never inferred from whichever chat is current. */
-async function writeVoiceConfig(key: string, value: string, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+async function writeVoiceConfig(
+  key: string,
+  value: string,
+  owner?: null | OwnerScope
+): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   // An owner without a connection is on the active one: the same gateway its status was read from.
@@ -286,7 +293,10 @@ function voiceAgentKey(owner?: null | OwnerScope): string {
 /** After a write or sign-in for agent `agent` (captured before it started), re-read every status
  *  slot that still names that agent now: `owner`'s own, the ambient one, and each mounted pane's
  *  entry. A slot that moved to another agent meanwhile (the route switched) is left alone. */
-function refreshAgentVoiceLiveStatus(owner: null | OwnerScope | undefined, agent: string): Promise<null | VoiceLiveStatus> {
+function refreshAgentVoiceLiveStatus(
+  owner: null | OwnerScope | undefined,
+  agent: string
+): Promise<null | VoiceLiveStatus> {
   const batch = new Map<string, Promise<null | VoiceLiveStatus>>()
   const own = voiceLiveOwnerKey(owner)
 

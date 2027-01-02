@@ -542,7 +542,13 @@ describe('ComposerStatusStack session-control UI', () => {
     ['heartbeat', 'active', ['Pause heartbeat', 'Clear heartbeat'], 'heartbeat.pause'],
     ['heartbeat', 'paused', ['Resume heartbeat', 'Clear heartbeat'], 'heartbeat.resume']
   ] as const)('runs a %s (%s) action straight from its bar', async (kind, status, labels, action) => {
-    mockRunSessionControlAction.mockResolvedValue({ type: 'exec', output: '', notice: null, message: null, display: null })
+    mockRunSessionControlAction.mockResolvedValue({
+      type: 'exec',
+      output: '',
+      notice: null,
+      message: null,
+      display: null
+    })
     $sessionControlBySession.set({
       [SID]: mockEntry({
         snapshot: sampleSnapshot({
@@ -556,7 +562,9 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack()
 
-    const buttons = within(screen.getByRole('group', { name: new RegExp(`${kind} actions`, 'i') })).getAllByRole('button')
+    const buttons = within(screen.getByRole('group', { name: new RegExp(`${kind} actions`, 'i') })).getAllByRole(
+      'button'
+    )
     expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(labels)
     fireEvent.click(buttons[0])
 

@@ -72,9 +72,15 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
     const rightChunk = Buffer.alloc(COMPARE_CHUNK)
 
     for (;;) {
-      const [l, r] = await Promise.all([left.read(leftChunk, 0, COMPARE_CHUNK), right.read(rightChunk, 0, COMPARE_CHUNK)])
+      const [l, r] = await Promise.all([
+        left.read(leftChunk, 0, COMPARE_CHUNK),
+        right.read(rightChunk, 0, COMPARE_CHUNK)
+      ])
 
-      if (l.bytesRead !== r.bytesRead || !leftChunk.subarray(0, l.bytesRead).equals(rightChunk.subarray(0, r.bytesRead))) {
+      if (
+        l.bytesRead !== r.bytesRead ||
+        !leftChunk.subarray(0, l.bytesRead).equals(rightChunk.subarray(0, r.bytesRead))
+      ) {
         return false
       }
 
@@ -147,9 +153,7 @@ async function sameUnresolvedLink(
   ])
 
   return (
-    sourceDir !== null &&
-    copyDir !== null &&
-    path.resolve(sourceDir, sourceText) === path.resolve(copyDir, copyText)
+    sourceDir !== null && copyDir !== null && path.resolve(sourceDir, sourceText) === path.resolve(copyDir, copyText)
   )
 }
 

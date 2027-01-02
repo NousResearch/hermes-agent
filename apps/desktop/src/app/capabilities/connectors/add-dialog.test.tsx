@@ -29,7 +29,8 @@ function Dialog() {
 
 it('asks before Back drops edited mcp.json text, but not for the untouched starter server', async () => {
   render(<Dialog />)
-  const openJson = async () => fireEvent.click(await screen.findByRole('button', { name: en.connectorsPage.add.editJson }))
+  const openJson = async () =>
+    fireEvent.click(await screen.findByRole('button', { name: en.connectorsPage.add.editJson }))
   const back = () => fireEvent.click(screen.getByRole('button', { name: en.common.back }))
 
   await openJson()

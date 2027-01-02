@@ -13,7 +13,12 @@ import type * as KeepIdentical from '@/lib/keep-identical'
 import type * as SameProps from '@/lib/same-props'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $screenState } from '@/plugins/hermes-bots/screen-state'
-import { $hiddenSidebarAgents, $portalAgentChatOrder, $sidebarAgentExpanded, agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import {
+  $hiddenSidebarAgents,
+  $portalAgentChatOrder,
+  $sidebarAgentExpanded,
+  agentSidebarKey
+} from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $pinnedSessionIds, $sidebarShowArchived, $sidebarStatusFilter, setSidebarOrdering } from '@/store/layout'
 import { machineSignedIn } from '@/store/machine-sign-in'
@@ -63,11 +68,13 @@ vi.mock('@/lib/same-props', async importOriginal => {
 })
 vi.mock('@/lib/keep-identical', async importOriginal => {
   const actual = await importOriginal<typeof KeepIdentical>()
-  const honest = <T,>(useKeeper: () => (next: T) => T) => () => {
-    const keep = useKeeper()
+  const honest =
+    <T,>(useKeeper: () => (next: T) => T) =>
+    () => {
+      const keep = useKeeper()
 
-    return (next: T) => (everything.redraws ? next : keep(next))
-  }
+      return (next: T) => (everything.redraws ? next : keep(next))
+    }
 
   return {
     ...actual,
@@ -102,7 +109,10 @@ vi.mock('./portal-branch-copy', async importOriginal => {
   }
 })
 const getSession = vi.hoisted(() => vi.fn())
-vi.mock('@/api/sessions', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()), getSession }))
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getSession
+}))
 vi.mock('@/store/projects', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   refreshProjectTree: vi.fn(async () => undefined),
@@ -193,11 +203,35 @@ const picture = (container: HTMLElement) =>
     .split('\n')
 
 const STORES = [
-  $sessions, $lastRoster, $botMeta, $screenState, $hiddenSidebarAgents, $portalAgentChatOrder, $sidebarAgentExpanded, $fleetRoster,
-  $pinnedSessionIds, $sidebarShowArchived, $sidebarStatusFilter, $portalAgentOrderByMachine, $portalAgentProjects,
-  $portalLocalProjectSessions,  $portalOptimisticSessionProject, $portalProjectBackendSupport, $portalProjectExpanded, $portalProjectSessions, $portalSidebarStyle,
-  $activeGatewayProfile, $connection, $gatewayState, $selectedStoredSessionId, $sessionProfilesTruncated, $sessionProfilesUsage,
-  $unreadFinishedSessionIds, $sessionStates, $sessionTiles, $pluginRecords
+  $sessions,
+  $lastRoster,
+  $botMeta,
+  $screenState,
+  $hiddenSidebarAgents,
+  $portalAgentChatOrder,
+  $sidebarAgentExpanded,
+  $fleetRoster,
+  $pinnedSessionIds,
+  $sidebarShowArchived,
+  $sidebarStatusFilter,
+  $portalAgentOrderByMachine,
+  $portalAgentProjects,
+  $portalLocalProjectSessions,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
+  $portalProjectExpanded,
+  $portalProjectSessions,
+  $portalSidebarStyle,
+  $activeGatewayProfile,
+  $connection,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionProfilesTruncated,
+  $sessionProfilesUsage,
+  $unreadFinishedSessionIds,
+  $sessionStates,
+  $sessionTiles,
+  $pluginRecords
 ] as { get: () => unknown; set: (value: never) => void }[]
 const initial = STORES.map(store => store.get())
 
@@ -241,7 +275,8 @@ function event(pick: (below: number) => number, profiles: string[], container: H
   const row = rows[pick(rows.length)]
   const profile = profiles[pick(profiles.length)]
   const key = keyOf(profile)
-  const toggle = <T,>(list: readonly T[], item: T) => (list.includes(item) ? list.filter(x => x !== item) : [...list, item])
+  const toggle = <T,>(list: readonly T[], item: T) =>
+    list.includes(item) ? list.filter(x => x !== item) : [...list, item]
 
   const events: Record<string, () => void> = {
     'a message': () => edit(row.id, { last_active: now + step, message_count: 3 + step }),
@@ -254,7 +289,12 @@ function event(pick: (below: number) => number, profiles: string[], container: H
     'a running chat': () => {
       const { [`rt-${row.id}`]: live, ...rest } = $sessionStates.get()
       $sessionStates.set(
-        live ? rest : ({ ...rest, [`rt-${row.id}`]: { busy: true, messages: [], storedSessionId: row.id, turnStartedAt: now + step } } as never)
+        live
+          ? rest
+          : ({
+              ...rest,
+              [`rt-${row.id}`]: { busy: true, messages: [], storedSessionId: row.id, turnStartedAt: now + step }
+            } as never)
       )
     },
     'the same page again': () => $sessions.set(rows.map(other => ({ ...other }))),
@@ -269,7 +309,10 @@ function event(pick: (below: number) => number, profiles: string[], container: H
     'a project': () =>
       $portalAgentProjects.set({
         ...$portalAgentProjects.get(),
-        [key]: { projects: [{ createdAt: 1, id: `p-${profile}`, name: `Project ${step}`, path: '/loose' }], sessionProject: {} }
+        [key]: {
+          projects: [{ createdAt: 1, id: `p-${profile}`, name: `Project ${step}`, path: '/loose' }],
+          sessionProject: {}
+        }
       }),
     'a chat filed in a project': () =>
       $portalOptimisticSessionProject.set({
@@ -288,25 +331,44 @@ function event(pick: (below: number) => number, profiles: string[], container: H
         }
       }),
     'an opened project': () =>
-      $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [`p-${profile}`]: !$portalProjectExpanded.get()[`p-${profile}`] }),
+      $portalProjectExpanded.set({
+        ...$portalProjectExpanded.get(),
+        [`p-${profile}`]: !$portalProjectExpanded.get()[`p-${profile}`]
+      }),
     'one agent in the roster': () =>
-      $lastRoster.set($lastRoster.get().map(bot => (bot.name === profile ? { ...bot, description: `Does ${step}` } : bot))),
-    'a renamed agent': () => $botMeta.set({ ...$botMeta.get(), [`local::${profile}`]: { title: `Agent ${step}` } } as never),
+      $lastRoster.set(
+        $lastRoster.get().map(bot => (bot.name === profile ? { ...bot, description: `Does ${step}` } : bot))
+      ),
+    'a renamed agent': () =>
+      $botMeta.set({ ...$botMeta.get(), [`local::${profile}`]: { title: `Agent ${step}` } } as never),
     'a pinned agent': () =>
-      $botMeta.set({ ...$botMeta.get(), [`local::${profile}`]: { pinned: !$botMeta.get()[`local::${profile}`]?.pinned } } as never),
+      $botMeta.set({
+        ...$botMeta.get(),
+        [`local::${profile}`]: { pinned: !$botMeta.get()[`local::${profile}`]?.pinned }
+      } as never),
     'a hidden agent': () => $hiddenSidebarAgents.set(toggle($hiddenSidebarAgents.get(), key)),
-    'a folded agent': () => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [key]: $sidebarAgentExpanded.get()[key] === false }),
-    'chat counts': () => $sessionProfilesUsage.set({ ...$sessionProfilesUsage.get(), [profile]: { sessions: 2 + pick(9) } } as never),
-    'older chats': () => $sessionProfilesTruncated.set({ ...$sessionProfilesTruncated.get(), [profile]: pick(2) === 0 }),
+    'a folded agent': () =>
+      $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [key]: $sidebarAgentExpanded.get()[key] === false }),
+    'chat counts': () =>
+      $sessionProfilesUsage.set({ ...$sessionProfilesUsage.get(), [profile]: { sessions: 2 + pick(9) } } as never),
+    'older chats': () =>
+      $sessionProfilesTruncated.set({ ...$sessionProfilesTruncated.get(), [profile]: pick(2) === 0 }),
     'an arranged list': () =>
       $portalAgentChatOrder.set({
         ...$portalAgentChatOrder.get(),
-        [key]: { at: now + step, ids: rows.filter(other => other.profile === profile).map(other => other.id).reverse() }
+        [key]: {
+          at: now + step,
+          ids: rows
+            .filter(other => other.profile === profile)
+            .map(other => other.id)
+            .reverse()
+        }
       } as never),
     'another order': () => setSidebarOrdering((['updated', 'created', 'status', 'manual'] as const)[pick(4)]),
     'a status filter': () => $sidebarStatusFilter.set(pick(3) ? [] : (['unread'] as never)),
     'a clicked chat': () => $selectedStoredSessionId.set(row.id),
-    'a tab': () => $sessionTiles.set(pick(2) ? [] : ([{ ownerRoute: owner(profile), storedSessionId: row.id }] as never)),
+    'a tab': () =>
+      $sessionTiles.set(pick(2) ? [] : ([{ ownerRoute: owner(profile), storedSessionId: row.id }] as never)),
     'another agent in front': () => $activeGatewayProfile.set(profile),
     'a dropped agent': () => {
       const [from, to] = [cards(container)[pick(3)], cards(container)[pick(3)]]
@@ -376,7 +438,9 @@ describe('PortalSidebar while things happen', () => {
     // At launch every agent answers for its projects, one by one. The one without chats learns something.
     for (const profile of profiles) {
       expect(
-        drawnBy(() => $portalProjectBackendSupport.set({ ...$portalProjectBackendSupport.get(), [keyOf(profile)]: true }))
+        drawnBy(() =>
+          $portalProjectBackendSupport.set({ ...$portalProjectBackendSupport.get(), [keyOf(profile)]: true })
+        )
       ).toEqual({ cards: 0, lists: profile === profiles.at(-1) ? 1 : 0 })
     }
 
@@ -386,7 +450,9 @@ describe('PortalSidebar while things happen', () => {
     expect(message.lists).toBeGreaterThan(0)
     expect(message.lists).toBeLessThanOrEqual(3)
     expect(
-      drawnBy(() => $lastRoster.set($lastRoster.get().map((bot, i) => (i === 1 ? { ...bot, description: 'New' } : bot))))
+      drawnBy(() =>
+        $lastRoster.set($lastRoster.get().map((bot, i) => (i === 1 ? { ...bot, description: 'New' } : bot)))
+      )
     ).toEqual({ cards: 0, lists: 0 })
   })
 })
@@ -396,7 +462,10 @@ it('an open project asks a signed-out machine for its older chats once, and list
   const { project } = createPortalProject(owner('agent-00'), 'Notes', 'older-1')!
   $portalProjectExpanded.set({ [project.id]: true })
   $sidebarAgentExpanded.set({ [keyOf('agent-00')]: true })
-  const refusal = Object.assign(new Error('Sign in required'), { name: 'GatewayReauthRequiredError', needsOauthLogin: true })
+  const refusal = Object.assign(new Error('Sign in required'), {
+    name: 'GatewayReauthRequiredError',
+    needsOauthLogin: true
+  })
   // Refused after a real wait, as over the network: an instant refusal would let a loop starve this test's timers.
   getSession.mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(refusal), 5)))
   const { container } = render(app(client()))

@@ -9,8 +9,7 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   appFailedToBoot: 'La app de vista previa no arrancó',
   serverNotFound: 'Servidor no encontrado',
   siteSignInTitle: 'Inicia sesión en este sitio',
-  siteSignInBody:
-    'Este sitio pide un nombre de usuario y una contraseña. La solicitud viene del sitio, no de Hermes.',
+  siteSignInBody: 'Este sitio pide un nombre de usuario y una contraseña. La solicitud viene del sitio, no de Hermes.',
   siteSignInUser: 'Nombre de usuario',
   siteSignInPassword: 'Contraseña',
   siteSignInRetry: 'El sitio no aceptó ese nombre de usuario y contraseña. Inténtalo de nuevo.',
@@ -30,7 +29,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Salir',
   leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
-  printPart: 'Esta página imprime solo una parte de sí misma y Hermes no puede hacerlo. Ábrela en tu navegador para imprimirla.',
+  printPart:
+    'Esta página imprime solo una parte de sí misma y Hermes no puede hacerlo. Ábrela en tu navegador para imprimirla.',
   printFailed: 'No se pudo imprimir esta página',
   leaveStay: 'Quedarse',
   permissionAsk: {

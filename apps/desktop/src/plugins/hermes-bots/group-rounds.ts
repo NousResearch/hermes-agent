@@ -643,8 +643,15 @@ async function harvestGroupRoundMembers(context: GroupRoundMemberContext): Promi
  *  epoch and discards queued continuations.
  *  Watermarks are per thread+member (`${thread}::${memberKey}`), so parallel
  *  topics never eat each other's deltas. */
-export async function runGroupChatRounds(group: string, members: GroupMember[], thread: string, failedMembers = new Set<string>()) {
-  if (group.startsWith('canonical:')) {throw new Error('This group chat runs on its gateway')}
+export async function runGroupChatRounds(
+  group: string,
+  members: GroupMember[],
+  thread: string,
+  failedMembers = new Set<string>()
+) {
+  if (group.startsWith('canonical:')) {
+    throw new Error('This group chat runs on its gateway')
+  }
 
   const binding = followGroupChat(group, name => {
     group = name
@@ -880,7 +887,9 @@ export function sendToGroupChat(
   thread?: null | string,
   images?: Attachment[]
 ): null | string {
-  if (group.startsWith('canonical:')) {throw new Error('This group chat runs on its gateway')}
+  if (group.startsWith('canonical:')) {
+    throw new Error('This group chat runs on its gateway')
+  }
   const trimmed = String(text || '').trim()
 
   if (rejectGroupSlashCommand(trimmed)) {
@@ -915,11 +924,23 @@ export function sendToGroupChat(
   // by older Desktop builds and keeps the gateway mirror complete even when
   // members overlap across multiple groups.
   // What was certain when the person sent stays so, whatever this message adds to the log.
-  const live = new Set($lastRoster.get().filter(bot => !bot.ghost).map(botRosterKey))
-  const certain = new Set(members.filter(member => !member.unproven).map(botRosterKey).filter(key => live.has(key)))
+  const live = new Set(
+    $lastRoster
+      .get()
+      .filter(bot => !bot.ghost)
+      .map(botRosterKey)
+  )
+  const certain = new Set(
+    members
+      .filter(member => !member.unproven)
+      .map(botRosterKey)
+      .filter(key => live.has(key))
+  )
 
   updateGroupChat(group, (room: GroupChatRoom) => {
-    room.members = durableGroupChatMembers(members).map(member => (certain.has(botRosterKey(member)) ? { ...member, placed: true } : member))
+    room.members = durableGroupChatMembers(members).map(member =>
+      certain.has(botRosterKey(member)) ? { ...member, placed: true } : member
+    )
 
     return room
   })

@@ -26,7 +26,10 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 const binding = { connectionId: 'local', profile: 'default', roomId: 'team' }
 
 const room = {
-  room_id: 'team', name: 'Team', revision: 1, latest_seq: 0,
+  room_id: 'team',
+  name: 'Team',
+  revision: 1,
+  latest_seq: 0,
   members: [
     { member_id: 'default', profile: 'default', handle: 'hermes', target: { kind: 'local', profile: 'default' } },
     { member_id: 'alpha', profile: 'alpha', handle: 'alpha', target: { kind: 'local', profile: 'alpha' } }
@@ -35,7 +38,9 @@ const room = {
 
 beforeEach(() => {
   request.mockReset().mockImplementation(async (_route, method) => {
-    if (method === 'groups.capabilities') {return { seatable_profiles: ['default', 'alpha', 'beta'] }}
+    if (method === 'groups.capabilities') {
+      return { seatable_profiles: ['default', 'alpha', 'beta'] }
+    }
     throw new Error(`Unexpected RPC: ${method}`)
   })
 })
@@ -51,7 +56,13 @@ it('offers a Bot that joins the roster after the dialog opened', async () => {
   await act(async () => {})
   expect(screen.queryByRole('checkbox', { name: /@beta/ })).toBeNull()
 
-  act(() => $lastRoster.set([{ name: 'default', connectionId: 'local' }, { name: 'alpha', connectionId: 'local' }, { name: 'beta', connectionId: 'local' }]))
+  act(() =>
+    $lastRoster.set([
+      { name: 'default', connectionId: 'local' },
+      { name: 'alpha', connectionId: 'local' },
+      { name: 'beta', connectionId: 'local' }
+    ])
+  )
 
   expect(await screen.findByRole('checkbox', { name: /@beta/ })).toBeTruthy()
   // The saved seats keep their checked state while the roster catches up.
@@ -59,11 +70,21 @@ it('offers a Bot that joins the roster after the dialog opened', async () => {
 })
 
 it('keeps a picked Bot that drops out of the roster and blocks Save until it returns or is unchecked', async () => {
-  const trio = { ...room, members: [...room.members, { member_id: 'gamma', profile: 'gamma', handle: 'gamma', target: { kind: 'local', profile: 'gamma' } }] } as unknown as CanonicalRoom
+  const trio = {
+    ...room,
+    members: [
+      ...room.members,
+      { member_id: 'gamma', profile: 'gamma', handle: 'gamma', target: { kind: 'local', profile: 'gamma' } }
+    ]
+  } as unknown as CanonicalRoom
   const everyone = ['default', 'alpha', 'gamma', 'beta'].map(name => ({ name, connectionId: 'local' }))
   request.mockImplementation(async (_route, method, params) => {
-    if (method === 'groups.capabilities') {return { seatable_profiles: ['default', 'alpha', 'gamma', 'beta'] }}
-    if (method === 'groups.members.update') {return { ok: true, params }}
+    if (method === 'groups.capabilities') {
+      return { seatable_profiles: ['default', 'alpha', 'gamma', 'beta'] }
+    }
+    if (method === 'groups.members.update') {
+      return { ok: true, params }
+    }
     throw new Error(`Unexpected RPC: ${method}`)
   })
   $lastRoster.set(everyone)
@@ -82,7 +103,13 @@ it('keeps a picked Bot that drops out of the roster and blocks Save until it ret
 
   act(() => $lastRoster.set(everyone))
   expect(save().hasAttribute('disabled')).toBe(false)
-  await act(async () => { fireEvent.click(save()) })
+  await act(async () => {
+    fireEvent.click(save())
+  })
   const update = request.mock.calls.find(call => call[1] === 'groups.members.update')
-  expect(update?.[2].members.map((member: { member_id: string }) => member.member_id)).toEqual(['default', 'alpha', 'beta'])
+  expect(update?.[2].members.map((member: { member_id: string }) => member.member_id)).toEqual([
+    'default',
+    'alpha',
+    'beta'
+  ])
 })

@@ -29,7 +29,11 @@ vi.mock('@/hermes', () => ({
   getAllSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
   getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
-  getSessionMessages: vi.fn(async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })),
+  getSessionMessages: vi.fn(async () => ({
+    capabilities: rest.capabilities,
+    messages: rest.rows,
+    session_id: 'session'
+  })),
   LATEST_SESSION_MESSAGES_LIMIT: 120,
   TOOL_OUTPUT_PREVIEW_CHARS: 2048,
   getProfiles: vi.fn(async () => ({ profiles: [] })),
@@ -172,7 +176,13 @@ describe('/undo on a canonical session', () => {
     expect(requestGateway.mock.calls.filter(([name]) => name === 'session.rewind').map(([, params]) => params)).toEqual(
       [
         { session_id: RUNTIME_SESSION_ID, derived_target: true, replay_only: true },
-        { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
+        {
+          session_id: RUNTIME_SESSION_ID,
+          target_message_id: 14,
+          derived_target: true,
+          expected_revision: 4,
+          expected_generation: 2
+        }
       ]
     )
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
@@ -216,7 +226,13 @@ describe('/undo on a canonical session', () => {
     await handle.submitText('/undo 2')
 
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true, expected_revision: 4, expected_generation: 2 }
+      {
+        session_id: RUNTIME_SESSION_ID,
+        target_message_id: 11,
+        derived_target: true,
+        expected_revision: 4,
+        expected_generation: 2
+      }
     ])
   })
 
@@ -274,7 +290,13 @@ describe('/retry on a canonical session', () => {
     await handle.submitText('/retry')
 
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
+      {
+        session_id: RUNTIME_SESSION_ID,
+        target_message_id: 14,
+        derived_target: true,
+        expected_revision: 4,
+        expected_generation: 2
+      }
     ])
     expect(callsOf(requestGateway, 'prompt.submit')).toEqual([
       expect.objectContaining({ session_id: RUNTIME_SESSION_ID, text: 'second question' })
@@ -391,7 +413,13 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
       expect(resumes).toEqual([{ session_id: RUNTIME_SESSION_ID, omit_messages: true }])
       expect(resumes.every(params => (params as { omit_messages?: unknown }).omit_messages === true)).toBe(true)
       expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-        { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
+        {
+          session_id: RUNTIME_SESSION_ID,
+          target_message_id: 14,
+          derived_target: true,
+          expected_revision: 4,
+          expected_generation: 2
+        }
       ])
       expect(vi.mocked(getSessionMessages)).toHaveBeenCalledWith(
         'rt-abc123',
@@ -421,7 +449,13 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     await handle.submitText('/undo')
 
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 9, derived_target: true, expected_revision: 4, expected_generation: 2 }
+      {
+        session_id: RUNTIME_SESSION_ID,
+        target_message_id: 9,
+        derived_target: true,
+        expected_revision: 4,
+        expected_generation: 2
+      }
     ])
   })
 
@@ -456,14 +490,25 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     const handle = await mount(requestGateway)
     await handle.submitText('/undo 2')
 
-    expect(vi.mocked(getSessionMessages).mock.calls.at(-1)?.[2]).toMatchObject({ beforeCursor: 'older', includeCompacted: false })
+    expect(vi.mocked(getSessionMessages).mock.calls.at(-1)?.[2]).toMatchObject({
+      beforeCursor: 'older',
+      includeCompacted: false
+    })
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true, expected_revision: 4, expected_generation: 2 }
+      {
+        session_id: RUNTIME_SESSION_ID,
+        target_message_id: 11,
+        derived_target: true,
+        expected_revision: 4,
+        expected_generation: 2
+      }
     ])
   })
 
   it('treats rows of a rotated ancestor segment as archived, and says so when the page budget runs out', async () => {
-    const requestGateway = gateway(method => (method === 'session.resume' ? { revision: 4, execution_generation: 2 } : undefined))
+    const requestGateway = gateway(method =>
+      method === 'session.resume' ? { revision: 4, execution_generation: 2 } : undefined
+    )
 
     rest.rows = [
       { role: 'user', content: 'OLD_Q', id: 1, session_id: 'parent', active: 1, compacted: 0 },
@@ -488,9 +533,11 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
 
     await handle.submitText('/undo')
     expect(renderedText(handle)).toContain('Searched the most recent stored history')
-    vi.mocked(getSessionMessages).mockImplementation(
-      (async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })) as never
-    )
+    vi.mocked(getSessionMessages).mockImplementation((async () => ({
+      capabilities: rest.capabilities,
+      messages: rest.rows,
+      session_id: 'session'
+    })) as never)
   })
 
   it('/undo derives a live model_only merged row the display view would hide', async () => {
@@ -505,8 +552,23 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     })
 
     rest.rows = [
-      { role: 'user', content: 'Q1\n\nQ2', id: 14, session_id: 'micro', active: 1, compacted: 0, display_metadata: { model_only: true } },
-      { role: 'assistant', content: '[CONTEXT COMPACTION]\nsummary', id: 15, session_id: 'micro', active: 1, compacted: 0 },
+      {
+        role: 'user',
+        content: 'Q1\n\nQ2',
+        id: 14,
+        session_id: 'micro',
+        active: 1,
+        compacted: 0,
+        display_metadata: { model_only: true }
+      },
+      {
+        role: 'assistant',
+        content: '[CONTEXT COMPACTION]\nsummary',
+        id: 15,
+        session_id: 'micro',
+        active: 1,
+        compacted: 0
+      },
       { role: 'user', content: 'Q3', id: 16, session_id: 'micro', active: 1, compacted: 0 }
     ]
 
@@ -536,9 +598,11 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
       }
 
       if (method === 'session.rewind') {
-        return (params?.replay_only
-          ? { status: 'nothing', rewound_count: 0 }
-          : { rewound_count: 2, target_message: { content: 'Q1\n\nQ2' } }) as never
+        return (
+          params?.replay_only
+            ? { status: 'nothing', rewound_count: 0 }
+            : { rewound_count: 2, target_message: { content: 'Q1\n\nQ2' } }
+        ) as never
       }
 
       return {} as never
@@ -624,7 +688,11 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     })
 
     vi.mocked(getSessionMessages).mockImplementationOnce((async () => {
-      protocol.event({ type: 'session.info', session_id: RUNTIME_SESSION_ID, payload: { revision: 8, execution_generation: 4 } } as never)
+      protocol.event({
+        type: 'session.info',
+        session_id: RUNTIME_SESSION_ID,
+        payload: { revision: 8, execution_generation: 4 }
+      } as never)
 
       return { capabilities: READS, messages: SNAPSHOT.messages, session_id: 'session' }
     }) as never)
@@ -632,7 +700,10 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     const handle = await mount(requestGateway as never)
     await handle.submitText('/undo')
 
-    expect(seen.find(call => call.operation === 'rewind')).toMatchObject({ expected_revision: 7, expected_generation: 3 })
+    expect(seen.find(call => call.operation === 'rewind')).toMatchObject({
+      expected_revision: 7,
+      expected_generation: 3
+    })
   })
 })
 
@@ -918,7 +989,12 @@ describe('/steer', () => {
   it('seals the live reply at the steer notice, keeping its running tool live', async () => {
     const requestGateway = gateway(method => (method === 'session.steer' ? { status: 'queued' } : undefined))
     const tool = { type: 'tool-call', toolCallId: 't1', toolName: 'terminal', args: {}, argsText: '{}', timestamp: 2 }
-    const live = { id: 'stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'before', timestamp: 1 }, tool] }
+    const live = {
+      id: 'stream-1',
+      role: 'assistant',
+      pending: true,
+      parts: [{ type: 'text', text: 'before', timestamp: 1 }, tool]
+    }
     let handle: HarnessHandle | null = null
     await actRender(
       <Harness

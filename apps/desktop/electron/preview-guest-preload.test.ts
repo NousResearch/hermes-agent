@@ -53,7 +53,10 @@ describe('installGuestExternalHandoff', () => {
   })
 
   test('sends nothing when the page already used the press', () => {
-    assert.deepEqual(click({ ...chord, ctrlKey: true }, () => false), [])
+    assert.deepEqual(
+      click({ ...chord, ctrlKey: true }, () => false),
+      []
+    )
   })
 })
 

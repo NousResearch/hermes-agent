@@ -21,11 +21,7 @@ import { Brain } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { refreshMemoryStatus } from '@/store/memory-status'
 import { $pendingMemoryDialog, closePendingMemoryDialog } from '@/store/pending-memory'
-import type {
-  PendingMemoryItem,
-  PendingMemoryOperation,
-  PendingMemoryResponse
-} from '@/types/hermes'
+import type { PendingMemoryItem, PendingMemoryOperation, PendingMemoryResponse } from '@/types/hermes'
 
 type PendingMemoryCopy = MemoryLayersTranslations['pendingMemory']
 
@@ -54,7 +50,10 @@ export interface HighlightedSpan {
  * mark the exact changed words inside the whole entry. No occurrence (or no
  * span) leaves the text as one plain segment; text never gets dropped.
  */
-export function splitHighlightedSpan(text: null | string | undefined, span: null | string | undefined): HighlightedSpan[] {
+export function splitHighlightedSpan(
+  text: null | string | undefined,
+  span: null | string | undefined
+): HighlightedSpan[] {
   const source = text ?? ''
   const needle = span ?? ''
 
@@ -173,7 +172,10 @@ const DiffBlock = ({
     : [{ match: false, text: text ?? '' }]
 
   return (
-    <div className={cn('rounded-r-[4px] border-l-2 py-1.5 pr-2.5 pl-2.5', style.block)} data-testid={`pending-memory-diff-${tone}`}>
+    <div
+      className={cn('rounded-r-[4px] border-l-2 py-1.5 pr-2.5 pl-2.5', style.block)}
+      data-testid={`pending-memory-diff-${tone}`}
+    >
       <div className={cn('mb-1 text-[0.65rem] font-semibold uppercase tracking-wide', style.label)}>{label}</div>
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-text-font-size)] leading-relaxed text-(--ui-text-primary)">
         {segments.map((segment, index) =>

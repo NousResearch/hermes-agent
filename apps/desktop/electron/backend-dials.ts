@@ -26,7 +26,8 @@ const remoteKey = (profile: string) => `${profile}\u0000remote`
  * while a dial is in flight ("Make primary", a removed override).
  */
 export function createBackendDials({ claims, localRoute, primaryProfile, ridesRemote }: BackendDialsDeps) {
-  const isThisDevice = (connectionId: null | string | undefined) => String(connectionId ?? '').trim() === LOCAL_CONNECTION_ID
+  const isThisDevice = (connectionId: null | string | undefined) =>
+    String(connectionId ?? '').trim() === LOCAL_CONNECTION_ID
   const named = (profile: null | string | undefined) => String(profile ?? '').trim() || primaryProfile()
 
   const key = (connectionId: null | string | undefined, profile: null | string | undefined, scope: DialScope = {}) => {
@@ -49,7 +50,12 @@ export function createBackendDials({ claims, localRoute, primaryProfile, ridesRe
   }
 
   /** A This device request never goes out on another machine's backend, unless the agent's saved route is that remote. */
-  const checked = <T>(connectionId: null | string | undefined, profile: null | string | undefined, backend: T, scope: DialScope = {}): T => {
+  const checked = <T>(
+    connectionId: null | string | undefined,
+    profile: null | string | undefined,
+    backend: T,
+    scope: DialScope = {}
+  ): T => {
     const remote = (backend as { mode?: string } | null)?.mode === 'remote'
 
     if (remote && isThisDevice(connectionId) && !(localRoute(profile, scope).delegate && ridesRemote(named(profile)))) {
@@ -69,7 +75,11 @@ export function createBackendDials({ claims, localRoute, primaryProfile, ridesRe
       }
     },
     key,
-    run: async <T>(connectionId: null | string | undefined, profile: null | string | undefined, dial: () => Promise<T> | T, scope: DialScope = {}) =>
-      checked(connectionId, profile, await claims.run(key(connectionId, profile, scope), dial), scope)
+    run: async <T>(
+      connectionId: null | string | undefined,
+      profile: null | string | undefined,
+      dial: () => Promise<T> | T,
+      scope: DialScope = {}
+    ) => checked(connectionId, profile, await claims.run(key(connectionId, profile, scope), dial), scope)
   }
 }

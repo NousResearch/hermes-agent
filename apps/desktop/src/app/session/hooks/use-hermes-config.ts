@@ -11,10 +11,7 @@ import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/s
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
-import {
-  $connection,
-  $defaultServiceTier
-} from '@/store/session'
+import { $connection, $defaultServiceTier } from '@/store/session'
 import {
   getComposerSelectionGeneration,
   getCurrentModelSource,

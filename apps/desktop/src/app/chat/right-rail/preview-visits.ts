@@ -56,7 +56,9 @@ export function watchVisitedPages(webview: VisitedGuest, tabId: string | undefin
 
   const visits = visitRecorder(tabId, owner)
   const on = (type: string, run: (detail: Record<string, unknown>) => void) =>
-    webview.addEventListener(type, event => run(event as unknown as Record<string, unknown>), { signal: lifetime.signal })
+    webview.addEventListener(type, event => run(event as unknown as Record<string, unknown>), {
+      signal: lifetime.signal
+    })
 
   on('ipc-message', ({ channel }) => {
     if (channel === USER_INPUT_CHANNEL) {

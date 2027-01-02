@@ -92,7 +92,9 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
 describe('ModelMenuPanel MoA presets', () => {
   // MoA lists as its own provider group ("Mixture of Agents"), sorted with the others.
   const presetRow = (content: ReturnType<typeof renderPanel>['content'], name: string) =>
-    content.findByText((_, element) => element?.tagName === 'SPAN' && !element.querySelector('span') && element.textContent === name)
+    content.findByText(
+      (_, element) => element?.tagName === 'SPAN' && !element.querySelector('span') && element.textContent === name
+    )
 
   it('lists the presets as a provider group, sorted with the other providers', async () => {
     const { content } = renderPanel()
@@ -382,7 +384,6 @@ describe('ModelMenuPanel search', () => {
       expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: 'runtime-1' })
     })
   })
-
 })
 
 describe('ModelMenuPanel provider collapse', () => {
@@ -553,7 +554,9 @@ describe('ModelMenuPanel provider collapse', () => {
     expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }))
 
     getGlobalModelOptions.mockResolvedValue({
-      providers: MOCK_PROVIDERS.map(row => (row.slug === 'deepseek' ? { ...row, models: [...row.models, 'deepseek-new'] } : row))
+      providers: MOCK_PROVIDERS.map(row =>
+        row.slug === 'deepseek' ? { ...row, models: [...row.models, 'deepseek-new'] } : row
+      )
     })
     fireEvent.click(await content.findByText('Refresh models'))
     expect(await content.findByText('Model list updated.')).toBeTruthy()
@@ -578,7 +581,12 @@ describe('ModelMenuPanel provider collapse', () => {
     expect(content.getByRole('status').textContent).toContain('No changes to the model list.')
 
     // Another provider's new model still counts while that server stays off.
-    refreshed = [{ ...DEEPSEEK_PROVIDER, models: [...DEEPSEEK_PROVIDER.models, 'deepseek-new'] }, GOOGLE_PROVIDER, MOA_PROVIDER, studio]
+    refreshed = [
+      { ...DEEPSEEK_PROVIDER, models: [...DEEPSEEK_PROVIDER.models, 'deepseek-new'] },
+      GOOGLE_PROVIDER,
+      MOA_PROVIDER,
+      studio
+    ]
     fireEvent.click(await content.findByText('Refresh models'))
     expect(await content.findByText('Could not reach: Studio server')).toBeTruthy()
     expect(content.getByRole('status').textContent).toContain('Model list updated.')

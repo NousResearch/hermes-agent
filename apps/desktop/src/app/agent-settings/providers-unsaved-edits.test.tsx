@@ -57,7 +57,9 @@ async function openPage() {
   await act(async () => {
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <MemoryRouter initialEntries={['/settings?agentProfile=scout&panel=settings&tab=providers&pview=custom-endpoints']}>
+        <MemoryRouter
+          initialEntries={['/settings?agentProfile=scout&panel=settings&tab=providers&pview=custom-endpoints']}
+        >
           <AgentSettingsEditor
             chrome={false}
             onClose={vi.fn()}

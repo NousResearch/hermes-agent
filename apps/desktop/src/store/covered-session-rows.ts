@@ -1,9 +1,4 @@
-import {
-  _resetRemovedChatsForTests,
-  chatKeysOf,
-  type ChatList,
-  isRemovedChat
-} from '@/store/removed-chat-copies'
+import { _resetRemovedChatsForTests, chatKeysOf, type ChatList, isRemovedChat } from '@/store/removed-chat-copies'
 import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
 import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'

@@ -188,9 +188,7 @@ export function portalSessionRows(): SessionInfo[] {
  * different machines, and an untagged local copy must never take a remote
  * gateway's value.
  */
-export function patchPortalSessionRows(
-  apply: (rows: SessionInfo[], owner: PortalSessionOwner) => SessionInfo[]
-): void {
+export function patchPortalSessionRows(apply: (rows: SessionInfo[], owner: PortalSessionOwner) => SessionInfo[]): void {
   const shelf = $portalNonExplicitShelfSessions.get()
   let nextShelf: Record<string, SessionInfo[]> | null = null
 

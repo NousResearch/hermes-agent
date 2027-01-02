@@ -76,7 +76,9 @@ function expandRemoteScanPath(raw: string, home: string): string {
 }
 
 function repoLabelFromRoot(root: string): string {
-  const segments = cleanPath(root).split(/[/\\]+/).filter(Boolean)
+  const segments = cleanPath(root)
+    .split(/[/\\]+/)
+    .filter(Boolean)
 
   return segments.at(-1) || root
 }
@@ -158,7 +160,9 @@ export function scanRemoteWorkspaceRepos(owner?: {
 // A POST route the backend does not serve: 404, or 405 where a GET catch-all
 // (the dashboard SPA, `hermes serve`'s fixed page) owns every other path.
 const isUnservedPost = (error: unknown) =>
-  /no such api endpoint|endpoint is likely missing|(?:^\s*|error:\s*)40[45]\b/i.test(error instanceof Error ? error.message : String(error))
+  /no such api endpoint|endpoint is likely missing|(?:^\s*|error:\s*)40[45]\b/i.test(
+    error instanceof Error ? error.message : String(error)
+  )
 
 function remoteGitVia(api: GitApi): GitBridge {
   const gitGet = <T>(route: string, params: Record<string, boolean | null | string | undefined>): Promise<T> => {
@@ -268,7 +272,7 @@ function remoteGitVia(api: GitApi): GitBridge {
       } catch {
         return []
       }
-    },
+    }
   }
 }
 

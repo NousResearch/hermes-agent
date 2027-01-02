@@ -607,19 +607,22 @@ describe('PluginsCollection', () => {
   it.each([
     ['this machine', 'local', 1],
     ['another machine', 'homelab', 0]
-  ])('after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents', async (_where, connectionId, rescans) => {
-    await loadWorkbot([user('langfuse', 'Langfuse')])
-    render(
-      <MemoryRouter>
-        <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
-      </MemoryRouter>
-    )
+  ])(
+    'after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents',
+    async (_where, connectionId, rescans) => {
+      await loadWorkbot([user('langfuse', 'Langfuse')])
+      render(
+        <MemoryRouter>
+          <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
+        </MemoryRouter>
+      )
 
-    await uninstall('Langfuse')
+      await uninstall('Langfuse')
 
-    await waitFor(() => expect(manageCall('list')).toBeDefined())
-    expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
-  })
+      await waitFor(() => expect(manageCall('list')).toBeDefined())
+      expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
+    }
+  )
 
   it('still refreshes the desktop halves when the user opens another agent mid-uninstall, without repainting its list', async () => {
     await loadWorkbot([user('langfuse', 'Langfuse')])
@@ -679,7 +682,9 @@ describe('PluginsCollection', () => {
     await loadWorkbot([configurable])
 
     const listView = render(
-      <MemoryRouter initialEntries={['/settings?agentProfile=workbot&connection=homelab&panel=capabilities&tab=plugins']}>
+      <MemoryRouter
+        initialEntries={['/settings?agentProfile=workbot&connection=homelab&panel=capabilities&tab=plugins']}
+      >
         <LocationProbe />
         <PluginsCollection owner={owner} />
       </MemoryRouter>
@@ -879,7 +884,14 @@ describe('undoing a bulk flip', () => {
     })
     getSkills.mockImplementation(async () => Object.keys(on).map(name => ({ ...row, enabled: on[name], name })))
     vi.mocked(getToolsets).mockImplementation(async () =>
-      Object.keys(on).map(name => ({ configured: true, description: '', enabled: on[name], label: name, name, tools: [] }))
+      Object.keys(on).map(name => ({
+        configured: true,
+        description: '',
+        enabled: on[name],
+        label: name,
+        name,
+        tools: []
+      }))
     )
 
     render(

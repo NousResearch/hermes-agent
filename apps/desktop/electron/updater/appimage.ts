@@ -168,7 +168,9 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     const preparedVersion =
-      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version ? this.prepared.version : undefined
+      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version
+        ? this.prepared.version
+        : undefined
 
     return {
       info: result.updateInfo,
@@ -228,7 +230,11 @@ export class AppImageStrategy implements UpdaterStrategy {
           }
 
           await this.deps.prepareCompanion?.(outcome.version, percent =>
-            this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update for this computer.', percent })
+            this.deps.emitProgress({
+              stage: 'fetch',
+              message: 'Downloading the Hermes update for this computer.',
+              percent
+            })
           )
 
           const compat = this.deps.light ? null : await this.checkStateCompat(outcome.files)

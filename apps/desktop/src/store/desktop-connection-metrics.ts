@@ -65,7 +65,13 @@ const PENDING_DAYS_MAX = 7
 const HELD_MAX = 50
 const KINDS: readonly DesktopConnectionKind[] = ['cloud', 'local', 'remote', 'ssh']
 const TRIGGERS: readonly ConnectionSwitchTrigger[] = ['launch', 'switch']
-const OUTCOMES: readonly ConnectionSwitchOutcome[] = ['failed_activate', 'failed_dial', 'failed_sign_in', 'ok', 'timed_out']
+const OUTCOMES: readonly ConnectionSwitchOutcome[] = [
+  'failed_activate',
+  'failed_dial',
+  'failed_sign_in',
+  'ok',
+  'timed_out'
+]
 
 /** The bound scope hash while its collection is on; null between scopes. */
 let activeScope: string | null = null
@@ -130,8 +136,11 @@ function isKind(value: unknown): value is DesktopConnectionKind {
 function isSwitchKey(key: string): boolean {
   const [kind, trigger, outcome] = key.split('|')
 
-  return isKind(kind) && (TRIGGERS as readonly string[]).includes(trigger) &&
+  return (
+    isKind(kind) &&
+    (TRIGGERS as readonly string[]).includes(trigger) &&
     (OUTCOMES as readonly string[]).includes(outcome)
+  )
 }
 
 // Never spread arbitrary localStorage keys onto the wire. Older and switch-only days have no sample.
@@ -142,9 +151,12 @@ function readAppearance(sample?: Appearance): Appearance | undefined {
 
   const { portal_density, session_list_density, shell, sidebar_style } = sample.values
 
-  if (!PORTAL_DENSITIES.includes(portal_density) || !PORTAL_SIDEBAR_STYLES.includes(sidebar_style) ||
+  if (
+    !PORTAL_DENSITIES.includes(portal_density) ||
+    !PORTAL_SIDEBAR_STYLES.includes(sidebar_style) ||
     !['compact', 'comfortable', 'detailed'].includes(session_list_density) ||
-    (shell !== 'classic' && shell !== 'redesign')) {
+    (shell !== 'classic' && shell !== 'redesign')
+  ) {
     return undefined
   }
 
@@ -163,8 +175,9 @@ function readScopeDay(raw: unknown): ScopeDay | null {
   }
 
   const switches = Object.fromEntries(
-    Object.entries(entry.switches ?? {}).filter(([key, count]) =>
-      isSwitchKey(key) && typeof count === 'number' && count > 0)
+    Object.entries(entry.switches ?? {}).filter(
+      ([key, count]) => isSwitchKey(key) && typeof count === 'number' && count > 0
+    )
   )
 
   return {
@@ -195,7 +208,9 @@ function read(): StoredRecord {
   }
 
   const sent = Object.fromEntries(
-    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(([day, owner]) => day in days && typeof owner === 'string')
+    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(
+      ([day, owner]) => day in days && typeof owner === 'string'
+    )
   )
 
   return { days, sent, v: 1 }
@@ -216,9 +231,10 @@ function mutateScopeDay(scope: string, permit: Permit, update: (entry: ScopeDay)
   const day = utcDay(now)
   const previous = record.days[day]?.[scope]
   const token = typeof permit === 'string' ? permit : undefined
-  const entry: ScopeDay = previous && (!previous.permit || previous.permit === token)
-    ? previous
-    : { connections: [], kinds: [], switches: {} }
+  const entry: ScopeDay =
+    previous && (!previous.permit || previous.permit === token)
+      ? previous
+      : { connections: [], kinds: [], switches: {} }
 
   entry.permit = token
 
@@ -241,9 +257,14 @@ function commit(scope: string, outcomes: readonly { at: number; key: string }[])
     }
 
     for (const { at, key } of outcomes) {
-      mutateScopeDay(scope, permit, entry => {
-        entry.switches[key] = (entry.switches[key] ?? 0) + 1
-      }, at)
+      mutateScopeDay(
+        scope,
+        permit,
+        entry => {
+          entry.switches[key] = (entry.switches[key] ?? 0) + 1
+        },
+        at
+      )
     }
   })
 }
@@ -303,19 +324,24 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
       return
     }
 
-    mutateScopeDay(scope, permit, entry => {
-      if (!entry.appearance || now >= entry.appearance.at) {
-        entry.appearance = { at: now, values }
-      }
+    mutateScopeDay(
+      scope,
+      permit,
+      entry => {
+        if (!entry.appearance || now >= entry.appearance.at) {
+          entry.appearance = { at: now, values }
+        }
 
-      if (!entry.connections.includes(id)) {
-        entry.connections.push(id)
-      }
+        if (!entry.connections.includes(id)) {
+          entry.connections.push(id)
+        }
 
-      if (kind && !entry.kinds.includes(kind)) {
-        entry.kinds.push(kind)
-      }
-    }, now)
+        if (kind && !entry.kinds.includes(kind)) {
+          entry.kinds.push(kind)
+        }
+      },
+      now
+    )
   })
 }
 
@@ -485,7 +511,8 @@ export function connectionInventory(registry: DesktopConnectionsRegistry): Share
     cloud_manual: saved('cloud').filter(entry => !entry.autoDiscovered).length,
     cloud_synced: saved('cloud').filter(entry => entry.autoDiscovered).length,
     distinct_backends: backends.size,
-    launch_mode: registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
+    launch_mode:
+      registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
     oauth_auth: remoteLike.filter(entry => entry.authMode === 'oauth').length,
     primary_kind: primary ?? 'unknown',
     saved_cloud: saved('cloud').length,
@@ -495,7 +522,10 @@ export function connectionInventory(registry: DesktopConnectionsRegistry): Share
   }
 }
 
-function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnectionsRegistry): Omit<SharedMetricsDesktopConnectionsParams, 'day'> {
+function mergeDay(
+  scopes: Record<string, ScopeDay>,
+  registry: DesktopConnectionsRegistry
+): Omit<SharedMetricsDesktopConnectionsParams, 'day'> {
   let latest: Appearance | undefined
   const connections = new Set<string>()
   const kinds = new Set<DesktopConnectionKind>()
@@ -519,7 +549,11 @@ function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnections
     used_count: connections.size,
     used_kinds: KINDS.filter(kind => kinds.has(kind)),
     switches: Object.entries(switches).map(([key, count]) => {
-      const [kind, trigger, outcome] = key.split('|') as [DesktopConnectionKind, ConnectionSwitchTrigger, ConnectionSwitchOutcome]
+      const [kind, trigger, outcome] = key.split('|') as [
+        DesktopConnectionKind,
+        ConnectionSwitchTrigger,
+        ConnectionSwitchOutcome
+      ]
 
       return { count, kind, outcome, trigger }
     })
@@ -530,7 +564,7 @@ function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnections
 function readyReport(scopes: Record<string, ScopeDay>, params: SharedMetricsDesktopConnectionsParams) {
   const contributors = Object.values(scopes)
 
-  return () => contributors.every(entry => !entry.permit || stillGranted(entry.permit)) ? params : undefined
+  return () => (contributors.every(entry => !entry.permit || stillGranted(entry.permit)) ? params : undefined)
 }
 
 // Older gateways refuse extra inventory fields before the handler runs. Keep their
@@ -562,7 +596,11 @@ async function sendConnectionReport(
       const registry = $connectionsRegistry.get()
 
       if (registry && scopes && record.sent[day] === through) {
-        retry.report = readyReport(scopes, { day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry) })
+        retry.report = readyReport(scopes, {
+          day,
+          ...mergeDay(scopes, registry),
+          inventory: connectionInventory(registry)
+        })
       }
     })
 
@@ -586,7 +624,9 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
   const today = utcDay(now)
   const permit = permitted()
 
-  for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
+  for (const day of Object.keys(read().days)
+    .filter(entry => entry < today)
+    .sort()) {
     const claim: { report?: ReturnType<typeof readyReport> } = {}
 
     // Claim and acknowledge under the write lock; the request runs outside it, so no window's

@@ -25,11 +25,7 @@ import {
   filterConnectionCards,
   toggleCategoryFilter
 } from './filter-logic'
-import {
-  categoryOrderForMode,
-  type ConnectionCategoryId,
-  type ConnectionInterfaceMode
-} from './taxonomy'
+import { categoryOrderForMode, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsToolbarProps {
   cards: readonly ConnectorCardModel[]
@@ -43,10 +39,7 @@ export interface ConnectionsToolbarProps {
 }
 
 /** `/` focuses a search field from anywhere on the page unless typing or a modal/menu is open. */
-export function useSlashShortcut(
-  field: { current: HTMLInputElement | null },
-  disabled = false
-): void {
+export function useSlashShortcut(field: { current: HTMLInputElement | null }, disabled = false): void {
   useEffect(() => {
     if (disabled) {
       return
@@ -70,9 +63,7 @@ export function useSlashShortcut(
         return
       }
 
-      if (
-        document.querySelector('[role="menu"], [data-radix-popper-content-wrapper], [aria-modal="true"]') !== null
-      ) {
+      if (document.querySelector('[role="menu"], [data-radix-popper-content-wrapper], [aria-modal="true"]') !== null) {
         return
       }
 
@@ -157,14 +148,8 @@ export function ConnectionsToolbar({
   const statusCounts = useMemo(() => countByStatus(cards), [cards])
   const categoryCounts = useMemo(() => countByCategory(cards), [cards])
   const activeCount = activeConnectionsChipCount(filter)
-  const draftFilter = useMemo(
-    () => ({ ...draft, query: filter.query }),
-    [draft, filter.query]
-  )
-  const draftResultCount = useMemo(
-    () => filterConnectionCards(cards, draftFilter).length,
-    [cards, draftFilter]
-  )
+  const draftFilter = useMemo(() => ({ ...draft, query: filter.query }), [draft, filter.query])
+  const draftResultCount = useMemo(() => filterConnectionCards(cards, draftFilter).length, [cards, draftFilter])
 
   useSlashShortcut(input, open)
 
@@ -234,9 +219,7 @@ export function ConnectionsToolbar({
   }
 
   const needle = pickerQuery.trim().toLowerCase()
-  const visibleCategories = categories.filter(category =>
-    copy.categories[category].name.toLowerCase().includes(needle)
-  )
+  const visibleCategories = categories.filter(category => copy.categories[category].name.toLowerCase().includes(needle))
   const selectedCategories = draft.categories.map(category => copy.categories[category].name)
 
   return (
@@ -324,9 +307,7 @@ export function ConnectionsToolbar({
                       <span>{chipLabel(status, copy)}</span>
                       {status === 'any' ? null : (
                         <span className="conn-filter-count">
-                          {status === 'connected'
-                            ? statusCounts.connected
-                            : statusCounts.not_connected}
+                          {status === 'connected' ? statusCounts.connected : statusCounts.not_connected}
                         </span>
                       )}
                     </button>
@@ -340,11 +321,7 @@ export function ConnectionsToolbar({
                   <button
                     aria-expanded={pickerOpen}
                     aria-haspopup="listbox"
-                    className={cn(
-                      'conn-filter-area-toggle',
-                      'conn-picker-trigger',
-                      pickerOpen && 'is-open'
-                    )}
+                    className={cn('conn-filter-area-toggle', 'conn-picker-trigger', pickerOpen && 'is-open')}
                     onClick={() => {
                       setPickerOpen(!pickerOpen)
                       setPickerQuery('')
@@ -352,9 +329,7 @@ export function ConnectionsToolbar({
                     type="button"
                   >
                     <span className="conn-filter-area-value">
-                      {selectedCategories.length > 0
-                        ? selectedCategories.join(', ')
-                        : copy.filters.allCategories}
+                      {selectedCategories.length > 0 ? selectedCategories.join(', ') : copy.filters.allCategories}
                     </span>
                     {draft.categories.length > 0 ? (
                       <span className="conn-filter-area-meta">
@@ -403,9 +378,7 @@ export function ConnectionsToolbar({
                           <span className="conn-filter-area-name conn-picker-row-name">
                             {copy.filters.allCategories}
                           </span>
-                          {draft.categories.length === 0 ? (
-                            <Codicon aria-hidden name="check" size="0.875rem" />
-                          ) : null}
+                          {draft.categories.length === 0 ? <Codicon aria-hidden name="check" size="0.875rem" /> : null}
                         </button>
                         {visibleCategories.map(category => {
                           const selected = draft.categories.includes(category)
@@ -413,11 +386,7 @@ export function ConnectionsToolbar({
                           return (
                             <button
                               aria-selected={selected}
-                              className={cn(
-                                'conn-filter-area-option',
-                                'conn-picker-row',
-                                selected && 'is-selected'
-                              )}
+                              className={cn('conn-filter-area-option', 'conn-picker-row', selected && 'is-selected')}
                               key={category}
                               onClick={() => toggleCategory(category)}
                               role="option"
@@ -434,9 +403,7 @@ export function ConnectionsToolbar({
                           )
                         })}
                         {visibleCategories.length === 0 ? (
-                          <p className="conn-filter-area-empty conn-picker-empty">
-                            {copy.filters.noResultsTitle}
-                          </p>
+                          <p className="conn-filter-area-empty conn-picker-empty">{copy.filters.noResultsTitle}</p>
                         ) : null}
                       </div>
                     </div>

@@ -81,8 +81,16 @@ it('summarises a group again only when its text changes', () => {
 
   expect(segment.mock.calls.length).toBe(made)
 
-  expect(read(group(words(0, 90)), 0, 1).snippet(true).endsWith('word89')).toBe(true)
-  expect(read(group(words(0, 120)), 0, 1).snippet(true).endsWith('word119')).toBe(true)
+  expect(
+    read(group(words(0, 90)), 0, 1)
+      .snippet(true)
+      .endsWith('word89')
+  ).toBe(true)
+  expect(
+    read(group(words(0, 120)), 0, 1)
+      .snippet(true)
+      .endsWith('word119')
+  ).toBe(true)
   expect(read(group('<think></think>'), 0, 1).readable).toBe(false)
   expect(read(group(words(5, 90)), 0, 0).readable).toBe(false)
   segment.mockRestore()

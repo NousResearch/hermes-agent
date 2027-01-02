@@ -101,7 +101,9 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
 
     try {
       const scope = scopeFor(job)
-      const done = await mutate(job.connection_id, () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)))
+      const done = await mutate(job.connection_id, () =>
+        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
+      )
 
       if (done) {
         notify({ kind: 'success', title: paused ? c.resumed : c.paused, message: title(job) })

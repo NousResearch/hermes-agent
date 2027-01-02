@@ -48,10 +48,7 @@ interface QuietCountOptions extends Omit<QuietCount, 'since'> {
 
 /** Keeps the quiet count of a call that listens in takes. Hermes' work is not quiet: the count stops with it
  *  and starts over when it is done, if the call `waits` for the user then. */
-export function useQuietCount(
-  count: RefObject<QuietCount>,
-  { busy, limitMs, onEnd, waits }: QuietCountOptions
-): void {
+export function useQuietCount(count: RefObject<QuietCount>, { busy, limitMs, onEnd, waits }: QuietCountOptions): void {
   count.current.limitMs = limitMs
   count.current.onEnd = onEnd
   const waitsRef = useRef(waits)

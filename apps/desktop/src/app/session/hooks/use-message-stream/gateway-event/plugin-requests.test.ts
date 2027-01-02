@@ -173,7 +173,7 @@ describe('plugin.request routing', () => {
     disposers.forEach(dispose => dispose())
   })
 
-  it("acts for the chat of the gateway the window switched to, the one its REST calls go to", async () => {
+  it('acts for the chat of the gateway the window switched to, the one its REST calls go to', async () => {
     const disposers: (() => void)[] = []
     const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
     pen.onRequest('canvas.run', request => (request.windowServesProfile ? 'acted' : request.decline()))
@@ -245,7 +245,12 @@ describe('plugin.request routing', () => {
     $selectedStoredSessionId.set('work-chat')
 
     const from = (chat: string, profile: string) =>
-      deliver('plugin.request', { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat }, chat, profile)
+      deliver(
+        'plugin.request',
+        { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat },
+        chat,
+        profile
+      )
 
     const background = from('home-chat', 'default')
     await settled(background.respond, background.decline)

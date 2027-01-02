@@ -210,7 +210,9 @@ export function capturePreviewAnnotateDestination(
   if (owner !== 'active') {
     const { conversationId, room } = owner
     const inRoom = (element: HTMLElement) => element.dataset.previewAnnotateComposerKey === room
-    const chatShown = surfacesOf().some(surface => conversationId && sameChat(conversationId, composerConversation(surface)))
+    const chatShown = surfacesOf().some(
+      surface => conversationId && sameChat(conversationId, composerConversation(surface))
+    )
 
     if (room && (!chatShown || queryAllVisible<HTMLElement>(GROUP_ROOM).some(inRoom))) {
       return groupDestination(Array.from(document.querySelectorAll<HTMLElement>(GROUP_ROOM)).find(inRoom))

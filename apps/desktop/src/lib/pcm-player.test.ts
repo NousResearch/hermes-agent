@@ -162,15 +162,18 @@ describe('quiet parts of the speech', () => {
     return { first, pauses: player.end - first - input.length / RATE }
   }
 
-  it.each([64, 240, 648, 2_400, 6_000])('delay neither the first word nor the middle of one (%i samples a chunk)', size => {
-    const word = [quiet(0.054), loud(0.027), quiet(0.08), loud(0.1), quiet(0.12), loud(0.1)]
+  it.each([64, 240, 648, 2_400, 6_000])(
+    'delay neither the first word nor the middle of one (%i samples a chunk)',
+    size => {
+      const word = [quiet(0.054), loud(0.027), quiet(0.08), loud(0.1), quiet(0.12), loud(0.1)]
 
-    for (const paced of [false, true]) {
-      const { first, pauses } = added(word, size, paced)
-      expect(first).toBeCloseTo(0.15, 3)
-      expect(pauses).toBeCloseTo(0, 3)
+      for (const paced of [false, true]) {
+        const { first, pauses } = added(word, size, paced)
+        expect(first).toBeCloseTo(0.15, 3)
+        expect(pauses).toBeCloseTo(0, 3)
+      }
     }
-  })
+  )
 
   it('refill the reserve once, in a pause between phrases', () => {
     const { pauses } = added([loud(0.5), quiet(0.6), loud(0.5)], 240, true)
@@ -186,7 +189,10 @@ describe('quiet parts of the speech', () => {
     const player = new PcmPlayer(context as unknown as AudioContext, context.destination as AudioNode)
     const { end } = player.play(Float32Array.from([...loud(0.6), ...quiet(0.35)]), RATE)!
     context.currentTime = end - 0.05
-    expect(player.play(Float32Array.from([...quiet(0.05), ...loud(seconds - 0.05)]), RATE)!.at - end).toBeCloseTo(waits, 3)
+    expect(player.play(Float32Array.from([...quiet(0.05), ...loud(seconds - 0.05)]), RATE)!.at - end).toBeCloseTo(
+      waits,
+      3
+    )
   })
 })
 

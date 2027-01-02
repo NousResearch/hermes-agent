@@ -59,7 +59,10 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
           data-speaker={line.speaker ?? 'voice'}
           key={`${line.at}:${line.speaker ?? ''}:${line.text}`}
         >
-          <span aria-hidden="true" className={`${SCAFFOLD_GLYPH_CLASS} h-(--conversation-line-height) text-(--conversation-scaffold-meta)`}>
+          <span
+            aria-hidden="true"
+            className={`${SCAFFOLD_GLYPH_CLASS} h-(--conversation-line-height) text-(--conversation-scaffold-meta)`}
+          >
             {line.speaker === 'user' ? <Mic size={12} /> : <AudioLines size={12} />}
           </span>
           <span className={`${SCAFFOLD_LABEL_CLASS} min-w-0 italic`}>

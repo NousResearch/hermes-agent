@@ -38,7 +38,10 @@ test('default uses its own gateway when a named primary owns its socket', () => 
   pin.pin('work', gatewayOwnerProfile(named))
 
   for (const path of ['/api/config', '/api/local-models/hardware']) {
-    expect(resolveProfileApiRequest('default', path, options())).toEqual({ backendProfile: 'default', requestPath: path })
+    expect(resolveProfileApiRequest('default', path, options())).toEqual({
+      backendProfile: 'default',
+      requestPath: path
+    })
   }
   expect(resolveProfileBackendRoute('default', options()).backend).toBe('pool')
   expect(resolveProfileBackendRoute('work', options()).backend).toBe('primary')
@@ -83,20 +86,24 @@ describe('local-only gateway actions refuse a remote endpoint', () => {
     // attached that is a gone owner, never the local control socket.
     const descriptor = { baseUrl: remote.api_origin, gatewayEndpoint: remote }
 
-    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow(
+      'Gateway ticket channel is closed'
+    )
   })
 
   test('a local dial never mints locally for a remote descriptor', async () => {
     const mint = vi.fn(async () => 'ticket')
 
-    await expect(localGatewayDial({
-      ensure: async () => ({ baseUrl: remote.api_origin, gatewayEndpoint: remote }),
-      forget: () => undefined,
-      launchHome: '/home/me/.hermes',
-      mint,
-      prepare: (_origin, ticket) => ticket,
-      profile: ''
-    })).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(
+      localGatewayDial({
+        ensure: async () => ({ baseUrl: remote.api_origin, gatewayEndpoint: remote }),
+        forget: () => undefined,
+        launchHome: '/home/me/.hermes',
+        mint,
+        prepare: (_origin, ticket) => ticket,
+        profile: ''
+      })
+    ).rejects.toThrow('Gateway ticket channel is closed')
     expect(mint).not.toHaveBeenCalled()
   })
 

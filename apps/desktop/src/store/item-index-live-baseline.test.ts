@@ -74,16 +74,21 @@ describe('item index live baselines', () => {
       content: idx ? 'ok' : 'MEDIA:/work/old.md'
     }))
     let streaming = false
-    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
-      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
-      if (streaming && opts.offset > 0) {
-        recordChatMessages(
-          { connectionId: 'local', profile: 'default', sessionId: id },
-          [{ role: 'assistant', timestamp: 900, content: 'MEDIA:/work/live.md' }]
-        )
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+        const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+        if (streaming && opts.offset > 0) {
+          recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: id }, [
+            { role: 'assistant', timestamp: 900, content: 'MEDIA:/work/live.md' }
+          ])
+        }
+        return {
+          messages,
+          session_id: id,
+          pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }
+        }
       }
-      return { messages, session_id: id, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset } }
-    })
+    )
     const refresh = async () => {
       serveList([row('busy', transcript.length, { message_count: transcript.length })])
       await refreshItemIndex()
@@ -116,10 +121,16 @@ describe('item index live baselines', () => {
       timestamp: 100 + idx,
       content: idx === 0 ? 'MEDIA:/work/old.md' : 'ok'
     }))
-    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
-      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
-      return { messages, session_id: id, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset } }
-    })
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+        const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+        return {
+          messages,
+          session_id: id,
+          pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }
+        }
+      }
+    )
     const live = { connectionId: 'local', profile: 'default', sessionId: 'shared' }
 
     await ensureChatIndexed(row('shared', 100, { message_count: total }), 'local')
@@ -172,10 +183,16 @@ describe('item index live baselines', () => {
       timestamp: 100 + idx,
       content: idx === 0 ? 'MEDIA:/work/history.md' : 'ok'
     }))
-    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
-      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
-      return { messages, session_id: id, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset } }
-    })
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+        const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+        return {
+          messages,
+          session_id: id,
+          pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }
+        }
+      }
+    )
 
     serveList([row('renamed', 100, { message_count: total })])
     await refreshItemIndex()

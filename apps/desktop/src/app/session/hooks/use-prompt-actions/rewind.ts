@@ -654,7 +654,9 @@ export async function runRewindSubmit(
         ...(resolvedOrdinal === undefined && (resolvedRowId !== undefined || truncateOrdinal === 0)
           ? { confirm_empty_truncate: true }
           : {}),
-        ...(rebindRowIds?.length ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] } : {})
+        ...(rebindRowIds?.length
+          ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] }
+          : {})
       }
 
       try {
@@ -1352,7 +1354,10 @@ export async function planEditAfterConfirm(opts: {
   planning: ChatMessage[]
   stillOwned: () => boolean
 }): Promise<
-  'editFailed' | 'rewindTargetUnknown' | null | { messages: ChatMessage[]; plan: EditPlan & { confirmDeepTruncate: boolean } }
+  | 'editFailed'
+  | 'rewindTargetUnknown'
+  | null
+  | { messages: ChatMessage[]; plan: EditPlan & { confirmDeepTruncate: boolean } }
 > {
   const { answeredFor, confirmDeep, current, edited, gateway, planning, stillOwned } = opts
   const forceDeep = answeredFor !== undefined && answeredFor === planning

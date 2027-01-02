@@ -21,12 +21,17 @@ test('execText tags an ssh -G timeout even when SIGTERM cleanup exits zero', asy
     return child
   })
 
-  await assert.rejects(execText('ssh', ['-G', '--', 'example.test'], { timeout: 10_000 }), (error: Error & {
-    timedOut?: boolean
-  }) => {
-    assert.equal(error.timedOut, true)
-    return true
-  })
+  await assert.rejects(
+    execText('ssh', ['-G', '--', 'example.test'], { timeout: 10_000 }),
+    (
+      error: Error & {
+        timedOut?: boolean
+      }
+    ) => {
+      assert.equal(error.timedOut, true)
+      return true
+    }
+  )
 
   assert.equal(childProcess.execFile.mock.calls.length, 1)
   assert.equal(child.stdin.end.mock.calls.length, 1)

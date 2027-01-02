@@ -42,7 +42,12 @@ const tempPathFor = (target: string) =>
 // Owner-only (0600) unless it becomes a NEW file (`publishMode`): a copy with
 // the target's mode bits but not its ACL would let a user the ACL denies read
 // the text mid-save.
-async function stageCopy(temp: string, text: string, publishMode: null | number, checkTemp?: SafeTextWriteOptions['checkTemp']) {
+async function stageCopy(
+  temp: string,
+  text: string,
+  publishMode: null | number,
+  checkTemp?: SafeTextWriteOptions['checkTemp']
+) {
   const handle = await fs.promises.open(temp, 'wx', 0o600)
 
   try {
@@ -62,7 +67,7 @@ async function stageCopy(temp: string, text: string, publishMode: null | number,
 }
 
 async function writeRange(handle: fs.promises.FileHandle, bytes: Buffer, start: number, end: number) {
-  for (let offset = start; offset < end; ) {
+  for (let offset = start; offset < end;) {
     offset += (await handle.write(bytes, offset, end - offset, offset)).bytesWritten
   }
 }

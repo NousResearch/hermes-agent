@@ -29,7 +29,11 @@ function reply(first: object[], last: object[]) {
     rowId?: number
   }
 
-  return { emoji: custom.reactions?.map(reaction => reaction.emoji), goesTo: custom.reactionRowId ?? custom.rowId, rowId: custom.rowId }
+  return {
+    emoji: custom.reactions?.map(reaction => reaction.emoji),
+    goesTo: custom.reactionRowId ?? custom.rowId,
+    rowId: custom.rowId
+  }
 }
 
 it('shows a reaction stored on the answer after a tool call, and takes it back there', () => {

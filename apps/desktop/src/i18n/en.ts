@@ -447,7 +447,8 @@ export const en: Translations = {
     },
     configIssues: {
       title: 'Problems in config.yaml',
-      message: count => `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
+      message: count =>
+        `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
     },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
@@ -488,11 +489,20 @@ export const en: Translations = {
     voice: {
       configureSpeechToText: 'Configure speech-to-text to use voice mode.',
       couldNotStartSession: 'Could not start voice session',
-      autoFallback: (engine, vendor, next) => `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
-      authFallbackQuota: (engine, account, vendor) => `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
-      authFallbackRefused: (engine, account, vendor) => `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
-      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Your ${vendor} API key couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).` : `Your ${account} plan couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).`),
-      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.` : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
+      autoFallback: (engine, vendor, next) =>
+        `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
+      authFallbackQuota: (engine, account, vendor) =>
+        `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
+      authFallbackRefused: (engine, account, vendor) =>
+        `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) =>
+        fromKey
+          ? `Your ${vendor} API key couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).`
+          : `Your ${account} plan couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) =>
+        hasKey
+          ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.`
+          : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
       useApiKey: vendor => `Use ${vendor} API key`,
       microphoneAccessDenied: 'Microphone access denied.',
       microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
@@ -501,7 +511,8 @@ export const en: Translations = {
       microphoneNeedsHttps:
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
-      microphoneBlockedByWindows: 'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
+      microphoneBlockedByWindows:
+        'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
@@ -527,7 +538,7 @@ export const en: Translations = {
       speechFailed: p => `Can't speak replies: ${p} failed. Replies stay in the chat; check Settings > Voice.`,
       speechKeyRejected: p => `Can't speak replies: ${p} rejected the key. Fix it in Settings > Voice.`,
       speechProviderUnknown: 'the voice provider',
-      speechUnavailable: 'Can\'t speak replies: no voice is set up for this agent. Replies stay in the chat.',
+      speechUnavailable: "Can't speak replies: no voice is set up for this agent. Replies stay in the chat.",
       recordingFailed: 'Voice recording failed',
       sayStopToEnd: phrase => `Say "${phrase}" to end the voice chat.`,
       transcriptionFailed: 'Voice transcription failed',
@@ -537,7 +548,7 @@ export const en: Translations = {
       liveEnded: 'Live voice session ended',
       liveEndedConnectionLost: 'The live voice session lost its connection.',
       liveEndedClosed: 'The live voice session was closed by the service.',
-      liveEndedSessionLimit: 'The live voice call reached the service\'s 10-minute limit.',
+      liveEndedSessionLimit: "The live voice call reached the service's 10-minute limit.",
       liveCallAgain: 'Call again',
       liveError: 'Live voice',
       liveDelegationFailed: 'Could not hand the request to Hermes',
@@ -1012,8 +1023,7 @@ export const en: Translations = {
         'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
       otpPlaceholder: 'Base32 secret or otpauth:// link',
-      otpHint:
-        'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
+      otpHint: 'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
       twoFactorBadge: '2FA auto',
       deleteTitle: 'Delete this item?',
       deleteDescription: label => `"${label}" will be removed. This cannot be undone.`,
@@ -1147,7 +1157,8 @@ export const en: Translations = {
       backdropTitle: 'Chat Backdrop',
       backdropDesc: 'The faint statue image behind the conversation.',
       edgeHoverRevealTitle: 'Reveal Hidden Sidebars on Edge Hover',
-      edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
+      edgeHoverRevealDesc:
+        'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
       composerAutopredictTitle: 'Composer autopredict',
       composerAutopredictDesc:
         'Show inline ghost-text completions from past prompts and next-message suggestions while typing.',
@@ -1414,8 +1425,10 @@ export const en: Translations = {
       windowExpired: 'That window list is out of date. Search again.',
       windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
       windowOwnerUnavailable: 'Hermes can’t verify which app owns these windows. Try a window from another app.',
-      windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
-      windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
+      windowX11FrameUnavailable:
+        'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
+      windowX11Unavailable:
+        'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
       windowListFailed: 'Could not list open windows.',
       windowReattach: 'The window image was not sent. Attach the window again to include it.'
     },
@@ -1442,8 +1455,7 @@ export const en: Translations = {
     // v2 multi-connection registry: Settings → Gateways.
     connections: {
       title: 'Registered gateways',
-      intro:
-        'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
+      intro: 'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
       stagedNote:
         'Every gateway stays connected. Profiles, chats, messaging, and cron jobs stay with their gateway, and Sessions can show all of them at once.',
       launchModeTitle: 'At startup, return to Sessions on the last-used gateway',
@@ -1657,7 +1669,7 @@ export const en: Translations = {
       empty: 'Nothing configured in this category yet.',
       customTitle: 'Custom Keys',
       customHint:
-        'Environment variables in .env that Hermes doesn\'t define itself. Use them for skills, scripts, MCP servers or your own tools.',
+        "Environment variables in .env that Hermes doesn't define itself. Use them for skills, scripts, MCP servers or your own tools.",
       addCustomKey: 'Add a custom key',
       customKeyName: 'Variable name',
       customKeyNamePlaceholder: 'e.g. MY_SERVICE_API_KEY',
@@ -2052,12 +2064,13 @@ export const en: Translations = {
       removedMessage: provider => `${provider} was removed.`,
       revokeFailedTitle: 'Local credentials removed — remote revocation failed',
       revokeFailedMessage: provider => `Local sign-in for ${provider} was removed, but remote revocation failed.`,
-      revokeFailedMessageWithUrl: (provider, url) => `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
       manageConnections: 'Manage connected apps',
       signOutLocal: 'Sign out on this device',
       disconnectAccount: 'Disconnect account',
       signOutConfirm: 'Other devices signed in to this account stay connected.',
-      disconnectConfirm: 'This revokes Hermes\' access with the provider and removes credentials on this device.',
+      disconnectConfirm: "This revokes Hermes' access with the provider and removes credentials on this device.",
       failedRemove: provider => `Could not remove ${provider}`,
       noProviderKeys: 'No provider API keys available.',
       searchKeys: 'Search providers…',
@@ -2541,7 +2554,8 @@ export const en: Translations = {
     requestRejected: 'The subagent did not accept the request',
     requestUnconfirmed: 'Delivery unconfirmed. Check the subagent’s progress before sending again.',
     steerUnavailable: 'The Hermes running this chat cannot steer subagents. Update it where this chat runs.',
-    stopUnavailable: 'The Hermes running this chat cannot stop one subagent. Update it where this chat runs, or stop the whole turn.',
+    stopUnavailable:
+      'The Hermes running this chat cannot stop one subagent. Update it where this chat runs, or stop the whole turn.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,
     workersActive: count => `${count} active`,
@@ -2787,17 +2801,20 @@ export const en: Translations = {
       sectionTitle: 'Available to install',
       badges: { official: 'Official', verified: 'Verified' },
       notInstalled: 'Not installed',
-      intro: (name: string) => `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
+      intro: (name: string) =>
+        `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
       disclosure: 'Disclosure:',
       install: 'Install',
       installing: 'Installing…',
       installed: (name: string) => `${name} installed`,
       installedDetail: 'Enter its credentials to connect it.',
       installFailed: (name: string) => `Could not install ${name}`,
-      lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
-      pluginNeedsPackage: module => `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
+      lazyOff:
+        'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      pluginNeedsPackage: module =>
+        `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
       pluginNotLoaded: 'This plugin could not be loaded. See the gateway log for the cause.',
-      runCommand: 'Install it from a terminal:',
+      runCommand: 'Install it from a terminal:'
     },
     search: 'Search messaging...',
     statusFilter: {
@@ -2910,7 +2927,8 @@ export const en: Translations = {
       refused: (platform: string) => `${platform} refused the link. Get a new code and try again.`,
       qrAlt: (platform: string) => `QR code for the shared ${platform} bot`,
       managed: 'Managed by Team Gateway',
-      managedNote: (platform: string) => `Team Gateway carries messaging on this deployment, so the gateway turns the direct ${platform} connection off at every start. To run it alongside the relay, set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in the gateway's environment (a direct connection keeps the instance from scaling to zero and can deliver messages twice).`,
+      managedNote: (platform: string) =>
+        `Team Gateway carries messaging on this deployment, so the gateway turns the direct ${platform} connection off at every start. To run it alongside the relay, set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in the gateway's environment (a direct connection keeps the instance from scaling to zero and can deliver messages twice).`,
       managedIntro: "This agent's accounts are linked from Nous Portal.",
       openPortal: 'Link accounts in Nous Portal',
       noNewAccount: (platform: string) =>
@@ -3080,7 +3098,8 @@ export const en: Translations = {
     fieldDeliver: 'Deliver to',
     fieldDeliverOnly: 'Deliver payload only',
     fieldSignature: 'Signature',
-    fieldSignatureHint: 'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
+    fieldSignatureHint:
+      'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
     signatureOptions: {
       generic: 'Generic (timestamped)',
       github: 'GitHub',
@@ -3711,8 +3730,10 @@ export const en: Translations = {
     voiceEngineLiveNeedsKey: 'GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
-    voiceEngineNotInNous: 'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
-    voiceAccessDescription: 'Live voices run on your subscription sign-in, your own API key or (GPT-Live) your Nous account. Under Auto your own sign-in goes first, then your API key, then Nous credits, each used when the one before can\'t take the call.',
+    voiceEngineNotInNous:
+      'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
+    voiceAccessDescription:
+      "Live voices run on your subscription sign-in, your own API key or (GPT-Live) your Nous account. Under Auto your own sign-in goes first, then your API key, then Nous credits, each used when the one before can't take the call.",
     voiceAccessUse: engine => `${engine} runs on`,
     voiceAccessAuto: 'Subscription first, then API key',
     voiceAccessAutoNous: 'Subscription first, then API key, then Nous',
@@ -3725,7 +3746,8 @@ export const en: Translations = {
       `${engine} has no sign-in option: it runs on your ${vendor} API key.`,
     voiceAccessKeyAdded: vendor => `${vendor} API key: added`,
     voiceAccessKeyMissing: vendor => `${vendor} API key: not added`,
-    voiceAccessNous: held => (held ? 'Nous credits: available (paid Nous account)' : 'Nous credits: not available (needs a paid Nous account)'),
+    voiceAccessNous: held =>
+      held ? 'Nous credits: available (paid Nous account)' : 'Nous credits: not available (needs a paid Nous account)',
     voiceAccessNousRefresh: 'Nous credits: your Nous login refreshes when a call starts',
     voiceAccessAddKey: 'Add API key',
     voiceAccessNextSubscription: account => `Next call: your ${account} plan`,
@@ -3739,7 +3761,8 @@ export const en: Translations = {
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
     voiceAccessVoiceChatGptOnly: 'This voice only works with a ChatGPT sign-in, so calls use the default voice.',
-    voiceAccessVoiceIgnored: "This voice is not available with your ChatGPT sign-in, so calls use ChatGPT's default voice.",
+    voiceAccessVoiceIgnored:
+      "This voice is not available with your ChatGPT sign-in, so calls use ChatGPT's default voice.",
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
     voiceEngineChainedShort: 'speech-to-text',
     voiceEngineLiveShort: 'GPT-Live',
@@ -3835,7 +3858,8 @@ export const en: Translations = {
       '/usage': 'Show token usage and rate limits; `reset` redeems a banked Codex limit reset',
       '/platform': 'Pause, resume, or list a failing gateway platform',
       '/version': 'Show Hermes Agent version',
-      '/debug': 'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
+      '/debug':
+        'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
       '/model': 'Switch the model for this session'
     },
     hotkeyDescs: {
@@ -3888,15 +3912,20 @@ export const en: Translations = {
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
     steerAnsweredTitle: 'Correction reached the agent',
-    steerAnsweredBody: 'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
+    steerAnsweredBody:
+      'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
     steerUnansweredTitle: 'Correction sent, no reply',
-    steerUnansweredBody: 'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
-    steerUnknownTitle: 'Couldn\'t confirm the correction',
-    steerUnknownBody: 'The connection dropped before Hermes confirmed your correction, and its delivery can\'t be verified. It was not sent again — check the chat before repeating it.',
+    steerUnansweredBody:
+      'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
+    steerUnknownTitle: "Couldn't confirm the correction",
+    steerUnknownBody:
+      "The connection dropped before Hermes confirmed your correction, and its delivery can't be verified. It was not sent again — check the chat before repeating it.",
     steerRanSeparatelyTitle: 'Sent as its own message',
-    steerRanSeparatelyBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead. It was delivered and is not sent again — its reply is in the chat.',
+    steerRanSeparatelyBody:
+      'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead. It was delivered and is not sent again — its reply is in the chat.',
     steerRanSeparatelyFailedTitle: 'Sent as its own message, which failed',
-    steerRanSeparatelyFailedBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead, and that turn ended with an error. It was delivered and is not sent again — see the error in the chat.',
+    steerRanSeparatelyFailedBody:
+      'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead, and that turn ended with an error. It was delivered and is not sent again — see the error in the chat.',
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:
       'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
@@ -4642,7 +4671,8 @@ export const en: Translations = {
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
       unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
-      managedDescription: "Set by your administrator, or by the package manager that installed Hermes, so it can't be changed here.",
+      managedDescription:
+        "Set by your administrator, or by the package manager that installed Hermes, so it can't be changed here.",
       notSaved: "The new mode couldn't be saved to this agent's settings.",
       yoloDescription:
         "YOLO is on for this chat, so it runs without approval prompts. Type /yolo in the chat to turn it off. The mode below is for this agent's other chats.",
@@ -4828,14 +4858,16 @@ export const en: Translations = {
     terminalCloseAll: 'Close all',
     terminalNewOn: 'New terminal on…',
     terminalGatewayRemoved: 'Removed gateway',
-    terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
-    terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
-    terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayRemovedBody: "The gateway this terminal ran on was removed, so it can't reopen. Close this tab.",
+    terminalGatewayNoShellBody: "This gateway has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This gateway's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
     terminalGatewayUnsupportedSurfaceBody:
       'Hermes runs there as a dashboard without terminals. On that computer, run `hermes gateway migrate --backends --apply`, then open a new terminal.',
     terminalGatewayNoTerminalBody:
       "That address opened no terminal and didn't say why: it may not offer any, or its Hermes may be too old. Check the address and update Hermes there.",
-    terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalPasteRefused:
       'Your browser blocked the paste. Press Shift+Insert, or allow pasting in the browser’s settings and try again.',
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
@@ -5116,8 +5148,7 @@ export const en: Translations = {
       errorRetryAtResetShort: time => `Retry at ${time}`,
       errorRateLimitResetBody: (provider, time) => `You've hit ${provider}'s rate limit. It resets at ${time}.`,
       errorRateLimitQuotaTitle: provider => `${provider} usage limit reached`,
-      errorRateLimitQuotaResetBody: provider =>
-        `Your ${provider} usage limit has reset. Retry to send it again.`,
+      errorRateLimitQuotaResetBody: provider => `Your ${provider} usage limit has reset. Retry to send it again.`,
       errorResolvedNote: title => `${title} · Resolved, a later reply went through.`,
       errorGenericProvider: 'The AI service',
       errorToastTitle: "Hermes couldn't finish the reply",
@@ -5184,8 +5215,10 @@ export const en: Translations = {
     themePicker: enThemePicker,
     catalogInstall: enCatalogInstall,
     mcpSetup: {
-      signInGatewayOld: 'Hermes on the other computer is too old to finish this sign-in from here. Update it, then try again.',
-      signInNoAddress: 'The computer that runs Hermes has no public web address, so the sign-in page cannot return to this browser. Set webapp.public_url there, or sign in from Hermes Desktop.',
+      signInGatewayOld:
+        'Hermes on the other computer is too old to finish this sign-in from here. Update it, then try again.',
+      signInNoAddress:
+        'The computer that runs Hermes has no public web address, so the sign-in page cannot return to this browser. Set webapp.public_url there, or sign in from Hermes Desktop.',
       signInDeclined: 'The sign-in was declined in the browser.',
       signInTimedOut: 'The sign-in was not finished in time.',
       installTitle: 'Add MCP servers',
@@ -5272,7 +5305,8 @@ export const en: Translations = {
       resultInterrupted: 'Interrupted',
       connectorOutcome: {
         unknown: 'Outcome unknown',
-        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
+        unknownDetail:
+          'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
       },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,
@@ -5484,7 +5518,8 @@ export const en: Translations = {
     sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
     stopRetry: 'Retry',
-    stopHoldNotStored: "Stopped, but the queue's pause could not be saved: restarting Hermes would run the queued messages.",
+    stopHoldNotStored:
+      "Stopped, but the queue's pause could not be saved: restarting Hermes would run the queued messages.",
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
@@ -5511,9 +5546,10 @@ export const en: Translations = {
     sessionBusy: 'Session busy',
     branchStopCurrent: 'Stop the current turn before branching this chat.',
     branchNoText: 'This message has no text to branch from.',
-    branchHistoryMissing: 'This turn is no longer in the chat\'s saved history, so there is nothing to branch from.',
-    branchHistoryTooLarge: 'This chat is too large to load in full, so a turn from earlier history can\'t be branched. Branch a more recent turn instead.',
-    branchHistoryUnreadable: 'The chat\'s saved history couldn\'t be read, so this turn wasn\'t branched. Try again.',
+    branchHistoryMissing: "This turn is no longer in the chat's saved history, so there is nothing to branch from.",
+    branchHistoryTooLarge:
+      "This chat is too large to load in full, so a turn from earlier history can't be branched. Branch a more recent turn instead.",
+    branchHistoryUnreadable: "The chat's saved history couldn't be read, so this turn wasn't branched. Try again.",
     branchTitle: n => `Draft: Branch #${n}`,
     branchFailed: 'Branch failed',
     deleteFailed: 'Delete failed',
@@ -5629,8 +5665,7 @@ export const en: Translations = {
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
     mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
     behavior: 'How your agents talk to you and what they show in a chat.',
-    projectsDiscovery:
-      'Where your agents work on this computer, and which folders Hermes checks for projects.'
+    projectsDiscovery: 'Where your agents work on this computer, and which folders Hermes checks for projects.'
   },
 
   errors: {

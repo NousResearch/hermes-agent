@@ -97,10 +97,7 @@ export function useTipRotation(copy: Translations['tips']) {
 
     // Engine updates use the first quiet chat moment, independently of the tutorial clock.
     const isUpdateEligible = () =>
-      $connection.get()?.mode === 'local' &&
-      $localModelsEnabled.get() &&
-      $tipsEnabled.get() &&
-      !$activeTip.get()
+      $connection.get()?.mode === 'local' && $localModelsEnabled.get() && $tipsEnabled.get() && !$activeTip.get()
 
     const offerUpdate = () => {
       if (

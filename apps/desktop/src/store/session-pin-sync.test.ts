@@ -60,12 +60,7 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 import { createSessionMutationClient } from '../../../shared/src/session-http-mutations'
 import { deferred } from '../test/deferred'
 
-import {
-  pinIntentKey,
-  readPinIntents,
-  updatePinIntent,
-  withoutPinIntent
-} from './pinned-sessions'
+import { pinIntentKey, readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
   $unconfirmedPinWrites,
   capturePinEdits,
@@ -703,7 +698,9 @@ describe('watchSessionPins remote pull', () => {
 
     // One journaled intent, routed to the machine that owns the row. Another machine's copy of the
     // same id keeps its own entry, so the key names the owner.
-    expect(readPinIntents()[pinIntentKey('remote-only', { connectionId: 'remote-b', profile: 'default' })]).toMatchObject({
+    expect(
+      readPinIntents()[pinIntentKey('remote-only', { connectionId: 'remote-b', profile: 'default' })]
+    ).toMatchObject({
       connectionId: 'remote-b',
       pinned: false,
       profile: 'default'
@@ -795,7 +792,9 @@ describe('watchSessionPins remote pull', () => {
     await flush()
 
     expect(notifyErrorMock).toHaveBeenCalledTimes(1)
-    expect(readPinIntents()[pinIntentKey('denied-again', { connectionId: 'remote-b', profile: 'default' })]).toBeUndefined()
+    expect(
+      readPinIntents()[pinIntentKey('denied-again', { connectionId: 'remote-b', profile: 'default' })]
+    ).toBeUndefined()
 
     // A fresh edit is a fresh verdict: the previous revision's dedup must not silence this one.
     unpinSessionDurable('denied-again', remoteRow)
@@ -803,7 +802,9 @@ describe('watchSessionPins remote pull', () => {
     await flush()
 
     expect(notifyErrorMock).toHaveBeenCalledTimes(2)
-    expect(readPinIntents()[pinIntentKey('denied-again', { connectionId: 'remote-b', profile: 'default' })]).toBeUndefined()
+    expect(
+      readPinIntents()[pinIntentKey('denied-again', { connectionId: 'remote-b', profile: 'default' })]
+    ).toBeUndefined()
   })
 
   it('settles a permanent refusal on the gateway it was sent to, leaving the new one alone', async () => {
@@ -1163,46 +1164,49 @@ describe('watchSessionPins remote pull', () => {
     expect(notifyErrorMock.mock.calls[0][1]).toBe(translateNow('sidebar.row.pinFailed'))
   })
 
-  it.each([true, false])('paces a pin=%s the gateway cannot store, keeps it, and sends a new edit at once', async pinned => {
-    // #155582: a chat whose stored receipt is refused answered 503 to one PATCH per list refresh, for days.
-    vi.useFakeTimers()
+  it.each([true, false])(
+    'paces a pin=%s the gateway cannot store, keeps it, and sends a new edit at once',
+    async pinned => {
+      // #155582: a chat whose stored receipt is refused answered 503 to one PATCH per list refresh, for days.
+      vi.useFakeTimers()
 
-    try {
-      const writes = () => patch.mock.calls.filter(call => call[0] === 'stuck').length
-      const refresh = async () => {
+      try {
+        const writes = () => patch.mock.calls.filter(call => call[0] === 'stuck').length
+        const refresh = async () => {
+          $sessions.set([row('stuck', { pinned: !pinned })])
+          await vi.advanceTimersByTimeAsync(10_000)
+        }
+
+        patch.mockImplementation(() => Promise.reject(new Error('503: {"detail":"storage_unavailable"}')))
         $sessions.set([row('stuck', { pinned: !pinned })])
-        await vi.advanceTimersByTimeAsync(10_000)
+        withoutPinIntent(() => $pinnedSessionIds.set(pinned ? [] : ['stuck']))
+        patch.mockClear()
+        $pinnedSessionIds.set(pinned ? ['stuck'] : [])
+
+        if (!pinned) {
+          unpinSession('stuck')
+        }
+
+        for (let i = 0; i < 360; i += 1) {
+          await refresh() // one hour of list refreshes
+        }
+
+        expect(writes()).toBeGreaterThan(5)
+        expect(writes()).toBeLessThan(15)
+        expect(readPinIntents().stuck?.pinned ?? pinned).toBe(pinned)
+
+        patch.mockClear()
+        patch.mockImplementation(() => Promise.resolve({ ok: true }))
+        updatePinIntent('stuck', { connectionId: null, pinned, profile: 'default', rev: Date.now() + 1 })
+        await refresh()
+        expect(writes()).toBe(1)
+      } finally {
+        vi.useRealTimers()
+        patch.mockImplementation(() => Promise.resolve({ ok: true }))
+        updatePinIntent('stuck', null)
       }
-
-      patch.mockImplementation(() => Promise.reject(new Error('503: {"detail":"storage_unavailable"}')))
-      $sessions.set([row('stuck', { pinned: !pinned })])
-      withoutPinIntent(() => $pinnedSessionIds.set(pinned ? [] : ['stuck']))
-      patch.mockClear()
-      $pinnedSessionIds.set(pinned ? ['stuck'] : [])
-
-      if (!pinned) {
-        unpinSession('stuck')
-      }
-
-      for (let i = 0; i < 360; i += 1) {
-        await refresh() // one hour of list refreshes
-      }
-
-      expect(writes()).toBeGreaterThan(5)
-      expect(writes()).toBeLessThan(15)
-      expect(readPinIntents().stuck?.pinned ?? pinned).toBe(pinned)
-
-      patch.mockClear()
-      patch.mockImplementation(() => Promise.resolve({ ok: true }))
-      updatePinIntent('stuck', { connectionId: null, pinned, profile: 'default', rev: Date.now() + 1 })
-      await refresh()
-      expect(writes()).toBe(1)
-    } finally {
-      vi.useRealTimers()
-      patch.mockImplementation(() => Promise.resolve({ ok: true }))
-      updatePinIntent('stuck', null)
     }
-  })
+  )
 
   it('settles an unpin the gateway answers not_found once, and paces such a pin', async () => {
     // #155582: the mutation route refuses a deleted chat with the bare reason (`{"detail":"not_found"}`),
@@ -1336,9 +1340,8 @@ describe('watchSessionPins remote pull', () => {
   })
 })
 
-
 describe('pin write intent races', () => {
-  it('never re-pins a chat after an older pin loses the revision to the user\'s newer unpin', async () => {
+  it("never re-pins a chat after an older pin loses the revision to the user's newer unpin", async () => {
     const pinWrite = deferred<{ ok: boolean }>()
     patch.mockImplementationOnce(() => pinWrite.promise)
 
@@ -1356,7 +1359,10 @@ describe('pin write intent races', () => {
     $pinnedSessionIds.set([])
     await flush()
 
-    expect(patch.mock.calls.map(call => call.slice(0, 2))).toEqual([['race', true], ['race', false]])
+    expect(patch.mock.calls.map(call => call.slice(0, 2))).toEqual([
+      ['race', true],
+      ['race', false]
+    ])
     expect(options?.shouldRetry?.()).toBe(false)
 
     // The older pin gets the conflict a newer unpin causes. Re-sending its stale `pinned: true`
@@ -1548,9 +1554,7 @@ describe('durable unpin owner and journal key', () => {
 
       unpinSessionDurable('twin', primary)
 
-      expect(patch.mock.calls).toEqual([
-        ['twin', false, { connectionId: null, pinnedRoute: true, profile: 'default' }]
-      ])
+      expect(patch.mock.calls).toEqual([['twin', false, { connectionId: null, pinnedRoute: true, profile: 'default' }]])
       // Only the primary's untagged row is painted; gw-b's same-id copy keeps its server flag.
       expect($sessions.get().find(candidate => !candidate.connection_id)?.pinned).toBe(false)
       expect($sessions.get().find(candidate => candidate.connection_id === 'gw-b')?.pinned).toBe(true)
@@ -1611,9 +1615,7 @@ describe('durable unpin owner and journal key', () => {
 
     // Journaled while the write is out: the primary route is recorded, never a literal `local`, in
     // the owner slot for the unnamed primary (not the bare id, which belongs to the gw-b in front).
-    expect(
-      readPinIntents()[pinIntentKey('primary-copy', { connectionId: null, profile: 'default' })]
-    ).toMatchObject({
+    expect(readPinIntents()[pinIntentKey('primary-copy', { connectionId: null, profile: 'default' })]).toMatchObject({
       connectionId: null,
       pinned: false,
       primaryRoute: true,
@@ -1770,11 +1772,7 @@ describe('durable unpin owner and journal key', () => {
 
     // No alias is left holding the chat in Pinned, so nothing re-PATCHes it later.
     expect($pinnedSessionIds.get()).toEqual([])
-    expect(
-      patch.mock.calls
-        .map(call => call.slice(0, 2))
-        .sort()
-    ).toEqual([
+    expect(patch.mock.calls.map(call => call.slice(0, 2)).sort()).toEqual([
       ['old-tip', false],
       ['root', false]
     ])
@@ -1819,7 +1817,12 @@ describe('durable unpin owner and journal key', () => {
     await flush()
 
     expect(beforeRefresh).toBe(2)
-    expect(patch.mock.calls.slice(2).map(([id]) => id).sort()).toEqual(['left', 'right'])
+    expect(
+      patch.mock.calls
+        .slice(2)
+        .map(([id]) => id)
+        .sort()
+    ).toEqual(['left', 'right'])
   })
 
   it('keeps another profile’s pending pin retry when the default copy is unpinned', async () => {
@@ -1952,31 +1955,34 @@ describe('durable unpin owner and journal key', () => {
     ])
   })
 
-  it.each([true, false])('retires the bare pin intent when releasing a secondary row (server flag %s)', async pinned => {
-    const other = row('kept', { connection_id: 'remote-b', profile: 'default', pinned })
-    $sessions.set([other])
-    await flush()
-    // Pinned here, before the row said it lives on another machine: a bare `pinned: true` intent.
-    pinSession('kept')
-    await flush()
-    expect(readPinIntents().kept).toMatchObject({ pinned: true })
-    patch.mockClear()
+  it.each([true, false])(
+    'retires the bare pin intent when releasing a secondary row (server flag %s)',
+    async pinned => {
+      const other = row('kept', { connection_id: 'remote-b', profile: 'default', pinned })
+      $sessions.set([other])
+      await flush()
+      // Pinned here, before the row said it lives on another machine: a bare `pinned: true` intent.
+      pinSession('kept')
+      await flush()
+      expect(readPinIntents().kept).toMatchObject({ pinned: true })
+      patch.mockClear()
 
-    unpinSessionDurable('kept', other)
-    await flush()
-    await flush()
+      unpinSessionDurable('kept', other)
+      await flush()
+      await flush()
 
-    // The hold is released AND its intent retired, so reconcile cannot adopt the pin right back.
-    expect($pinnedSessionIds.get()).toEqual([])
-    expect(readPinIntents().kept).toBeUndefined()
+      // The hold is released AND its intent retired, so reconcile cannot adopt the pin right back.
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(readPinIntents().kept).toBeUndefined()
 
-    if (pinned) {
-      expect(patch.mock.calls).toEqual([['kept', false, { connectionId: 'remote-b', profile: 'default' }]])
-    } else {
-      // The remote copy already says unpinned; releasing the local hold is the whole edit.
-      expect(patch).not.toHaveBeenCalled()
+      if (pinned) {
+        expect(patch.mock.calls).toEqual([['kept', false, { connectionId: 'remote-b', profile: 'default' }]])
+      } else {
+        // The remote copy already says unpinned; releasing the local hold is the whole edit.
+        expect(patch).not.toHaveBeenCalled()
+      }
     }
-  })
+  )
 
   it('sends separate unpins for the same id in two profiles of one machine', async () => {
     const work = row('shared-id', { connection_id: 'local', profile: 'work', pinned: true })

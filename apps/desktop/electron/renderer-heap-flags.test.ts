@@ -97,9 +97,9 @@ describe('renderer heap flags', () => {
     expect(flags('desktop:', '# memory', '  electron_flags:', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
     expect(flags('desktop:', '  electron_flags: # memory', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
     // The list ends at the next key, even when a comment sits between them.
-    expect(flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')).toEqual([
-      '--js-flags=--heap-growing-percent=0'
-    ])
+    expect(
+      flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')
+    ).toEqual(['--js-flags=--heap-growing-percent=0'])
     // A `#` inside quotes or inside a word is part of the value, not a comment.
     expect(flags('desktop:', '  electron_flags:', '    - "--user-agent=a #b"  # ua', '    - --foo=a#b')).toEqual([
       '--user-agent=a #b',
@@ -153,7 +153,9 @@ describe('renderer heap flags', () => {
     expect(warn).toHaveBeenCalledTimes(1)
 
     // Nor is a commented-out key.
-    readDesktopLaunchConfig('desktop:\n#  electron_flags: [--disable-gpu]\n  # renderer_max_old_space_mb: 2048\n  font_family: ""\n')
+    readDesktopLaunchConfig(
+      'desktop:\n#  electron_flags: [--disable-gpu]\n  # renderer_max_old_space_mb: 2048\n  font_family: ""\n'
+    )
     expect(warn).toHaveBeenCalledTimes(1)
 
     warn.mockRestore()

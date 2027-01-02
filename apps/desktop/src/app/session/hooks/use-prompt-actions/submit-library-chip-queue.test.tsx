@@ -84,7 +84,10 @@ describe('a queued row with a Library chip', () => {
   it("is checked against the owner of the chat it is sent to, not the main view's", async () => {
     $sessions.set([{ id: 'split-chat', profile: 'work' }] as never)
     const { handle, requests } = await renderSubmit()
-    const work = { ...chip, libraryRevision: { ...chip.libraryRevision!, owner: { connectionId: 'local', profile: 'work' } } }
+    const work = {
+      ...chip,
+      libraryRevision: { ...chip.libraryRevision!, owner: { connectionId: 'local', profile: 'work' } }
+    }
     const options = { fromQueue: true, sessionId: 'split-runtime', storedSessionId: 'split-chat' }
 
     // The split's own file reaches its recheck; the main view's profile does not get into the split.

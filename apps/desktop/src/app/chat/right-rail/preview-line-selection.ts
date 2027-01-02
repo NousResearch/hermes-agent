@@ -121,7 +121,8 @@ function readEnds(root: HTMLElement, rows: readonly string[], known: null | Sele
     anchor: unmounted(known?.anchor) ?? read(anchorNode, selection.anchorOffset, forward),
     // A new focus is in text; the browser parks an unmounted one on an element.
     focus:
-      (focusNode instanceof Element ? unmounted(known?.focus) : null) ?? read(focusNode, selection.focusOffset, !forward)
+      (focusNode instanceof Element ? unmounted(known?.focus) : null) ??
+      read(focusNode, selection.focusOffset, !forward)
   }
 }
 

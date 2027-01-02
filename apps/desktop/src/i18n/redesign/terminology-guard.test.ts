@@ -30,7 +30,6 @@ import type { BundledLocale } from '../types'
 
 import { enRedesign } from './en'
 
-
 /** Every user-visible leaf as `dotted.key → text`; functions render with placeholder arguments. */
 function leaves(tree: unknown, prefix = '', out: Record<string, string> = {}): Record<string, string> {
   if (typeof tree === 'string') {

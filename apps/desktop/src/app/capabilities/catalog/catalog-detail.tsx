@@ -43,27 +43,27 @@ function CatalogDetailHeader({
   const Title = sheet ? SheetTitle : 'h3'
 
   return (
-        <header className="space-y-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-2">
-                <Title className="min-w-0 flex-1 break-words text-lg font-semibold tracking-tight">{entry.name}</Title>
-                {action && <span className="shrink-0">{action}</span>}
-              </div>
-              <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
-                <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
-                {/* A hub skill's page has the Update button itself (SkillDetail). */}
-                <CatalogHeaderMeta entry={entry} hideUpdate={kind === 'skills' && !entry.provider} />
-              </div>
-            </div>
+    <header className="space-y-3">
+      <div className="flex min-w-0 items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <Title className="min-w-0 flex-1 break-words text-lg font-semibold tracking-tight">{entry.name}</Title>
+            {action && <span className="shrink-0">{action}</span>}
           </div>
-          {(entry.sourceUrl || entry.docsUrl) && (
-            <div className="flex flex-wrap gap-3 text-xs">
-              {entry.sourceUrl && <ExternalLink href={entry.sourceUrl}>{c.repository}</ExternalLink>}
-              {entry.docsUrl && <ExternalLink href={entry.docsUrl}>{c.documentation}</ExternalLink>}
-            </div>
-          )}
-        </header>
+          <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
+            <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
+            {/* A hub skill's page has the Update button itself (SkillDetail). */}
+            <CatalogHeaderMeta entry={entry} hideUpdate={kind === 'skills' && !entry.provider} />
+          </div>
+        </div>
+      </div>
+      {(entry.sourceUrl || entry.docsUrl) && (
+        <div className="flex flex-wrap gap-3 text-xs">
+          {entry.sourceUrl && <ExternalLink href={entry.sourceUrl}>{c.repository}</ExternalLink>}
+          {entry.docsUrl && <ExternalLink href={entry.docsUrl}>{c.documentation}</ExternalLink>}
+        </div>
+      )}
+    </header>
   )
 }
 
@@ -152,7 +152,15 @@ export function CatalogDetail({
         // One lightbox gallery: an open screenshot steps to its siblings.
         <section className="space-y-2" data-lightbox-gallery="">
           <h4 className="text-xs font-medium">{c.screenshots}</h4>
-          <Reel className={cn(sheet && [SHEET_INSET.bleed, SHEET_INSET.x, 'scroll-pr-(--sheet-inset-right) scroll-pl-(--sheet-inset-left)'])}>
+          <Reel
+            className={cn(
+              sheet && [
+                SHEET_INSET.bleed,
+                SHEET_INSET.x,
+                'scroll-pr-(--sheet-inset-right) scroll-pl-(--sheet-inset-left)'
+              ]
+            )}
+          >
             {entry.screenshots?.map((url, index) => (
               <ZoomableImage
                 alt={`${c.screenshots} — ${entry.name} ${index + 1}`}

@@ -479,10 +479,7 @@ export interface ProfileImportResult {
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
  *  appearance overlay too (when the archive carried one) so the caller can
  *  apply theme/layout without another round-trip. */
-export function importProfileArchive(
-  archive: string,
-  name?: string
-): Promise<ProfileImportResult> {
+export function importProfileArchive(archive: string, name?: string): Promise<ProfileImportResult> {
   return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',

@@ -339,28 +339,31 @@ describe('usePortalComposerGrown', () => {
     afterEach(() => vi.unstubAllGlobals())
 
     // The module keeps its first context, so every case shares `measureText`.
-    it.each([0, 20, -20])('collapses at the same character when the canvas is %ipx off, without probing before', off => {
-      error = off
-      const editor = makeEditor('x'.repeat(40), LINE * 2)
-      const { result } = mount(editor)
-      const append = vi.spyOn(window.document.body, 'appendChild')
+    it.each([0, 20, -20])(
+      'collapses at the same character when the canvas is %ipx off, without probing before',
+      off => {
+        error = off
+        const editor = makeEditor('x'.repeat(40), LINE * 2)
+        const { result } = mount(editor)
+        const append = vi.spyOn(window.document.body, 'appendChild')
 
-      expect(result.current).toBe(true)
+        expect(result.current).toBe(true)
 
-      // 200px track: nothing at or under 176px may stay grown, nothing over it may collapse.
-      for (let length = 39; length >= 18; length -= 1) {
-        act(() => typeInto(editor, 'x'.repeat(length), LINE))
-        expect(result.current, `${length} chars`).toBe(true)
+        // 200px track: nothing at or under 176px may stay grown, nothing over it may collapse.
+        for (let length = 39; length >= 18; length -= 1) {
+          act(() => typeInto(editor, 'x'.repeat(length), LINE))
+          expect(result.current, `${length} chars`).toBe(true)
 
-        if (length > 22) {
-          expect(append, `${length} chars`).not.toHaveBeenCalled()
+          if (length > 22) {
+            expect(append, `${length} chars`).not.toHaveBeenCalled()
+          }
         }
-      }
 
-      act(() => typeInto(editor, 'x'.repeat(17), LINE))
-      expect(result.current).toBe(false)
-      expect(append).toHaveBeenCalled()
-    })
+        act(() => typeInto(editor, 'x'.repeat(17), LINE))
+        expect(result.current).toBe(false)
+        expect(append).toHaveBeenCalled()
+      }
+    )
 
     it('asks the page when the font cannot be written as a canvas font', () => {
       vi.mocked(window.getComputedStyle).mockImplementation((() => ({

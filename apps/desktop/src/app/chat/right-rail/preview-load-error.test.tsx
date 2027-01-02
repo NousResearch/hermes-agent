@@ -103,7 +103,9 @@ describe('preview certificate error', () => {
     ['ERR_ABORTED (-3)', 'replaced']
   ])('shows no error page for a typed address whose load ends with %s: it was %s', async code => {
     const rendered = render(
-      <PreviewPane target={{ kind: 'url', label: 'Preview', source: 'http://localhost:5174', url: 'http://localhost:5174' }} />
+      <PreviewPane
+        target={{ kind: 'url', label: 'Preview', source: 'http://localhost:5174', url: 'http://localhost:5174' }}
+      />
     )
     const loadURL = vi.fn(() => Promise.reject(new Error(`Error: ${code} loading 'https://slow.test/'`)))
     Object.assign(rendered.container.querySelector('webview')!, { loadURL })

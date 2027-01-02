@@ -31,7 +31,12 @@ export function localUpdateAllRow<Row extends object>(base: Row, result: Updater
     ...base,
     ok: result.ok,
     ...(result.error === 'active-work'
-      ? { skipped: true, reason: result.error, activeWork: result.activeWork, canStopActiveWork: result.canStopActiveWork }
+      ? {
+          skipped: true,
+          reason: result.error,
+          activeWork: result.activeWork,
+          canStopActiveWork: result.canStopActiveWork
+        }
       : { detail: result.message || 'update started' })
   }
 }

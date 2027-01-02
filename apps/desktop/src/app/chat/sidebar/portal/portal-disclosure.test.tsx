@@ -362,17 +362,21 @@ describe('HADESK-436 sidebar motion hooks', () => {
   })
 
   it('settles the caret, count and outline when the renderer pauses animations', async () => {
-    const { getByTestId, rerender } = render(<>
-      <CaretProbe open={false} />
-      <CountProbe open={false} />
-      <OutlineProbe deviceOpen selected />
-    </>)
+    const { getByTestId, rerender } = render(
+      <>
+        <CaretProbe open={false} />
+        <CountProbe open={false} />
+        <OutlineProbe deviceOpen selected />
+      </>
+    )
 
-    rerender(<>
-      <CaretProbe open />
-      <CountProbe open={false} />
-      <OutlineProbe deviceOpen selected />
-    </>)
+    rerender(
+      <>
+        <CaretProbe open />
+        <CountProbe open={false} />
+        <OutlineProbe deviceOpen selected />
+      </>
+    )
 
     await act(async () => {
       window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
@@ -468,15 +472,19 @@ describe('HADESK-436 rapid reversal sampling', () => {
   })
 
   it('does not replay the caret or count when the pause flag clears', async () => {
-    const { getByTestId, queryByTestId, rerender } = render(<>
-      <CaretProbe open={false} />
-      <CountProbe open={false} />
-    </>)
+    const { getByTestId, queryByTestId, rerender } = render(
+      <>
+        <CaretProbe open={false} />
+        <CountProbe open={false} />
+      </>
+    )
 
-    rerender(<>
-      <CaretProbe open />
-      <CountProbe open />
-    </>)
+    rerender(
+      <>
+        <CaretProbe open />
+        <CountProbe open />
+      </>
+    )
 
     await act(async () => {
       window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
@@ -514,17 +522,21 @@ describe('HADESK-436 rapid reversal sampling', () => {
     Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: vi.fn(() => media) })
 
     try {
-      const { getByTestId, queryByTestId, rerender } = render(<>
-        <CaretProbe open={false} />
-        <CountProbe open={false} />
-        <OutlineProbe deviceOpen selected />
-      </>)
+      const { getByTestId, queryByTestId, rerender } = render(
+        <>
+          <CaretProbe open={false} />
+          <CountProbe open={false} />
+          <OutlineProbe deviceOpen selected />
+        </>
+      )
 
-      rerender(<>
-        <CaretProbe open />
-        <CountProbe open />
-        <OutlineProbe deviceOpen selected />
-      </>)
+      rerender(
+        <>
+          <CaretProbe open />
+          <CountProbe open />
+          <OutlineProbe deviceOpen selected />
+        </>
+      )
 
       expect(fake.calls).toHaveLength(0)
       expect(getByTestId('caret').style.transform).toBe('scaleY(-1)')

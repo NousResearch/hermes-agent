@@ -762,7 +762,9 @@ describe('SheetContent size', () => {
     const omitted = content()
 
     expect(omitted.size).toBeUndefined()
-    expect(omitted.className.split(' ')).toEqual(expect.arrayContaining(['z-50', 'w-3/4', 'gap-3', 'border-l', 'sm:max-w-sm']))
+    expect(omitted.className.split(' ')).toEqual(
+      expect.arrayContaining(['z-50', 'w-3/4', 'gap-3', 'border-l', 'sm:max-w-sm'])
+    )
     expect(content({ size: 'default' })).toEqual(omitted)
   })
 

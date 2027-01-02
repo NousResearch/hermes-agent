@@ -568,7 +568,10 @@ export function readableError(
   const machine = updatingMachine(raw)
 
   if (machine) {
-    const [title, detail] = [translateNow('boot.errors.machineUpdating', machine), translateNow('boot.errors.machineUpdatingDetail')]
+    const [title, detail] = [
+      translateNow('boot.errors.machineUpdating', machine),
+      translateNow('boot.errors.machineUpdatingDetail')
+    ]
 
     return { message: `${title}. ${detail}`, askHermes: false, category: 'other' }
   }
@@ -630,11 +633,7 @@ export function notifyClosedQuestion(requestId: string) {
   })
 }
 
-function showNotification(
-  input: NotificationInput,
-  errorCategory: ErrorToastCategory | null,
-  error?: unknown
-): string {
+function showNotification(input: NotificationInput, errorCategory: ErrorToastCategory | null, error?: unknown): string {
   const kind = input.kind ?? 'info'
 
   if (errorCategory) {

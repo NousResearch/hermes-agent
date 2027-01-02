@@ -10,7 +10,8 @@ export const frNotices = {
   },
   previewDraft: {
     discardTitle: 'Abandonner les modifications non enregistrées ?',
-    discardBody: label => `${label} contient des modifications non enregistrées. Si vous les abandonnez, elles seront perdues.`,
+    discardBody: label =>
+      `${label} contient des modifications non enregistrées. Si vous les abandonnez, elles seront perdues.`,
     discardConfirm: 'Abandonner les modifications'
   },
   butterbar: {
@@ -65,5 +66,11 @@ export const frNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
+  | 'remoteDisplayBanner'
+  | 'previewDraft'
+  | 'butterbar'
+  | 'promptNotices'
+  | 'keepAwakeOffer'
+  | 'billingBlock'
+  | 'freePlanLimit'
 >

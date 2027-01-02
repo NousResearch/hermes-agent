@@ -111,7 +111,7 @@ export function sourceLifecycle(scope: string) {
   const lifecycle = lifecycleOf(scope)
 
   /** Wrap a bootstrap queryFn so its reply carries the generation of its request. */
-  const issue = <T,>(origin: BootstrapOrigin, fetch: () => Promise<T>) => {
+  const issue = <T>(origin: BootstrapOrigin, fetch: () => Promise<T>) => {
     const reply: Reply = { issued: ++lifecycle.clock, landed: false }
     lifecycle.replies[origin] = reply
 
@@ -161,7 +161,10 @@ export function sourceLifecycle(scope: string) {
 
     const authority = candidates[0]
 
-    return { origin: authority?.origin, sources: (authority?.sources ?? []).filter(source => source.state !== 'hidden') }
+    return {
+      origin: authority?.origin,
+      sources: (authority?.sources ?? []).filter(source => source.state !== 'hidden')
+    }
   }
 
   return { issue, publish }

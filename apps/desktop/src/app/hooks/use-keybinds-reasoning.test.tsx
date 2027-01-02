@@ -166,11 +166,29 @@ describe('overlapping live reasoning shortcuts', () => {
   it.each([
     { steps: ['down', 'leave', 'refused'], sent: ['medium'], pick: 'xhigh', runs: 'high', notices: ['error'] },
     { steps: ['menu', 'leave', 'refused'], sent: ['low'], pick: 'xhigh', runs: 'high', notices: ['error'] },
-    { steps: ['down', 'menu', 'leave', 'refused', 'refused'], sent: ['medium', 'low'], pick: 'xhigh', runs: 'high', notices: ['error'] },
-    { steps: ['down', 'menu', 'leave', 'ok', 'refused'], sent: ['medium', 'low'], pick: 'medium', runs: 'medium', notices: ['error'] },
+    {
+      steps: ['down', 'menu', 'leave', 'refused', 'refused'],
+      sent: ['medium', 'low'],
+      pick: 'xhigh',
+      runs: 'high',
+      notices: ['error']
+    },
+    {
+      steps: ['down', 'menu', 'leave', 'ok', 'refused'],
+      sent: ['medium', 'low'],
+      pick: 'medium',
+      runs: 'medium',
+      notices: ['error']
+    },
     { steps: ['down', 'down', 'leave', 'ok', 'ok'], sent: ['medium', 'low'], pick: 'low', runs: 'low', notices: [] },
     // `outdated`: the gateway drops the first press because the second replaced it. Nothing was lost, so no error.
-    { steps: ['down', 'down', 'leave', 'outdated', 'ok'], sent: ['medium', 'low'], pick: 'low', runs: 'low', notices: [] },
+    {
+      steps: ['down', 'down', 'leave', 'outdated', 'ok'],
+      sent: ['medium', 'low'],
+      pick: 'low',
+      runs: 'low',
+      notices: []
+    },
     { steps: ['down', 'leave', 'later'], sent: ['medium'], pick: 'medium', runs: 'medium', notices: ['info'] },
     { steps: ['down', 'leave', 'adjusted'], sent: ['medium'], pick: 'low', runs: 'low', notices: [] },
     { steps: ['speed', 'leave', 'refused'], sent: ['fast'], pick: 'xhigh', runs: 'high', notices: ['error'] }
@@ -179,7 +197,9 @@ describe('overlapping live reasoning shortcuts', () => {
     setComposerReasoningEffort('xhigh')
     $notifications.set([])
     $activeSessionId.set('runtime-a')
-    $sessionStates.set({ 'runtime-a': { ...createClientSessionState(null), reasoningEffort: 'high', serviceTier: 'normal' } })
+    $sessionStates.set({
+      'runtime-a': { ...createClientSessionState(null), reasoningEffort: 'high', serviceTier: 'normal' }
+    })
     vi.mocked(sessionTileDelegate).mockReturnValue({
       updateSession: (id, update) => {
         $sessionStates.set({ ...$sessionStates.get(), [id]: update($sessionStates.get()[id]) })

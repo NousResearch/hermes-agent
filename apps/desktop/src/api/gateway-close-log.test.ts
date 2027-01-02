@@ -100,7 +100,14 @@ test('a refused handshake is not logged as a renderer close, and a throwing log 
 
   // A log bridge that throws never keeps the socket open.
   FakeSocket.refuse = false
-  vi.stubGlobal('window', { hermesDesktop: { logLine: () => { throw new Error('bridge gone') } }, location: { search: '' } })
+  vi.stubGlobal('window', {
+    hermesDesktop: {
+      logLine: () => {
+        throw new Error('bridge gone')
+      }
+    },
+    location: { search: '' }
+  })
 
   await gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
   const socket = (gateway as unknown as { socket: FakeSocket | null }).socket

@@ -105,7 +105,13 @@ vi.mock('@/store/gateway', async original => ({
 const row = (connection_id: string, profile: string) =>
   ({ connection_id, id: 'shared', profile, title: 'shared' }) as unknown as SessionInfo
 
-const reply = (key = 'model', given?: null, runtimeId: null | string = 'rt-mini', messageId = 'stream', twice = false) => (
+const reply = (
+  key = 'model',
+  given?: null,
+  runtimeId: null | string = 'rt-mini',
+  messageId = 'stream',
+  twice = false
+) => (
   <QueryClientProvider client={queryClient} key={messageId}>
     <SessionViewProvider
       value={{ ...PRIMARY_SESSION_VIEW, $runtimeId: atom(runtimeId), $transcriptStoredId: atom('shared') }}
@@ -314,7 +320,10 @@ describe('the chat model button', () => {
     draw()
     render(
       <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $runtimeId: atom('rt-mini') }}>
-        <ModelPill disabled={false} model={{ model: 'big-one', modelMenuContent: <p>box list</p>, provider: 'acme' } as never} />
+        <ModelPill
+          disabled={false}
+          model={{ model: 'big-one', modelMenuContent: <p>box list</p>, provider: 'acme' } as never}
+        />
       </SessionViewProvider>
     )
 
@@ -343,7 +352,13 @@ describe('the chat model button', () => {
     fireEvent.keyDown(button()!, { key: 'Enter' })
     await screen.findByRole('menu')
     const level = Promise.withResolvers<never>()
-    act(() => void applyModelPreset({ effort: 'low' }, { failMessage: '', request: () => level.promise, sessionId: 'rt-mini' }))
+    act(
+      () =>
+        void applyModelPreset(
+          { effort: 'low' },
+          { failMessage: '', request: () => level.promise, sessionId: 'rt-mini' }
+        )
+    )
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
     await act(async () => level.reject(new Error('no')))
     held = false

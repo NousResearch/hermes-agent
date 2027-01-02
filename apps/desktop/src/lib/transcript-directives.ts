@@ -56,7 +56,8 @@ export interface ParsedTranscriptDirective {
 }
 
 export type TranscriptParagraphSegment =
-  { kind: 'prose'; text: string } | { kind: 'directive'; directive: ParsedTranscriptDirective }
+  | { kind: 'prose'; text: string }
+  | { kind: 'directive'; directive: ParsedTranscriptDirective }
 
 // Brace-body cap. A signed CDN URL alone runs 500–1,000+ chars (Meshy's are
 // ~520), and a directive must fit two of them plus a title. Still a bound, so

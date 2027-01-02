@@ -49,10 +49,25 @@ const MEMORY_LABEL = { preview: '+user: "Prefers tea"', text: 'Updating memory' 
 it.each([
   [...MEMORY, MEMORY_LABEL, 'Saved to memory  +user: "Prefers tea"'],
   ['search_files', { pattern: 'TODO' }, { preview: 'TODO', text: 'Searching files' }, 'Searched files  TODO'],
-  ['text_to_speech', { text: 'Good morning' }, { preview: 'Good morning', text: 'Generating speech' }, 'Generated speech  Good morning'],
+  [
+    'text_to_speech',
+    { text: 'Good morning' },
+    { preview: 'Good morning', text: 'Generating speech' },
+    'Generated speech  Good morning'
+  ],
   // The row names these beside the title already: once is enough.
-  ['session_search', { query: 'tea' }, { preview: 'recall: "tea"', text: 'Searching past sessions' }, 'Searched past chats | tea'],
-  ['skill_manage', { action: 'edit', name: 'brew' }, { preview: 'brew', text: 'Updating skill' }, 'Updated a skill | brew'],
+  [
+    'session_search',
+    { query: 'tea' },
+    { preview: 'recall: "tea"', text: 'Searching past sessions' },
+    'Searched past chats | tea'
+  ],
+  [
+    'skill_manage',
+    { action: 'edit', name: 'brew' },
+    { preview: 'brew', text: 'Updating skill' },
+    'Updated a skill | brew'
+  ],
   // A title that is about its target needs nothing added.
   ['read_file', { path: 'src/demo.txt' }, { preview: 'src/demo.txt', text: 'Reading' }, 'Read demo.txt']
 ])('a finished %s says what it did and to what', (name, args, label, shown) => {
@@ -64,18 +79,22 @@ it('says it while the call runs, and when it failed', () => {
   expect(rowText(bridged(...MEMORY, MEMORY_LABEL))).toContain('+user: "Prefers tea"')
   cleanup()
   running = false
-  expect(rowText(bridged(...MEMORY, MEMORY_LABEL, { error: 'disk full', success: false }))).toContain('+user: "Prefers tea"')
+  expect(rowText(bridged(...MEMORY, MEMORY_LABEL, { error: 'disk full', success: false }))).toContain(
+    '+user: "Prefers tea"'
+  )
 })
 
 it('keeps a long search query whole enough to read, and names the search by nothing when it had none', () => {
   const query = `tea ${'and biscuits '.repeat(8)}`.trim()
   const label = { preview: 'recall: "tea and biscuits and bis..."', text: 'Searching past sessions' }
 
-  expect(rowText(bridged('session_search', { query }, label, {}))).toContain('Searched past chats  tea and biscuits and biscuits')
+  expect(rowText(bridged('session_search', { query }, label, {}))).toContain(
+    'Searched past chats  tea and biscuits and biscuits'
+  )
   cleanup()
-  expect(
-    rowText(bridged('session_search', { session_id: 's1' }, { ...label, preview: 'recall: ""' }, {}))
-  ).toBe('Searched past chats')
+  expect(rowText(bridged('session_search', { session_id: 's1' }, { ...label, preview: 'recall: ""' }, {}))).toBe(
+    'Searched past chats'
+  )
 })
 
 it('leaves a row whose label came without a preview field as it was stored', () => {
@@ -85,7 +104,12 @@ it('leaves a row whose label came without a preview field as it was stored', () 
 })
 
 it('counts one bridged call in the folded summary by what it ran', () => {
-  const search = bridged('session_search', { query: 'tea' }, { preview: 'recall: "tea"', text: 'Searching past sessions' }, {})
+  const search = bridged(
+    'session_search',
+    { query: 'tea' },
+    { preview: 'recall: "tea"', text: 'Searching past sessions' },
+    {}
+  )
   const memory = bridged(...MEMORY, MEMORY_LABEL, { success: true })
 
   expect(summarizeToolRun([search], false)).toBe('Searched “tea”')

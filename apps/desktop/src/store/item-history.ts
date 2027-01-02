@@ -175,7 +175,15 @@ async function listOlder(
   generation: number
 ): Promise<OlderRows> {
   const rows = rowsOf(owner)
-  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows, live: new Set(), tail: Infinity, total: 0 }
+  const found: OlderRows = {
+    complete: false,
+    failed: new Set(),
+    last: pages.at(-1) ?? 0,
+    rows,
+    live: new Set(),
+    tail: Infinity,
+    total: 0
+  }
   const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
   const current = () => (ownerGenerations.get(owner) ?? 0) === generation
   let added = false

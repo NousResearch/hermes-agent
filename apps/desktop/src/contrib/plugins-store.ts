@@ -122,10 +122,10 @@ export function bundledPluginActive(id: string, defaultEnabled = true): boolean 
 /** The single decision view SDK readers see: a bundled plugin answers with the machine's switch
  *  when it has one, so Bot Mode's relay (and any plugin gate) agrees with what discovery loaded,
  *  while installed plugins keep this origin's grant. */
-export const $effectivePluginDecisions = computed(
-  [$pluginDecisions, $bundledPluginDecisions],
-  (local, shared) => ({ ...local, ...shared })
-)
+export const $effectivePluginDecisions = computed([$pluginDecisions, $bundledPluginDecisions], (local, shared) => ({
+  ...local,
+  ...shared
+}))
 
 /** Bundled ids discovery adopted from this origin's pre-shared-map choices. A snapshot apply can
  *  prune them out of the machine map (the store lacks the key, or answers another id only), so
@@ -241,7 +241,9 @@ export function recordBundledDecisions(): void {
   migrationPublished = true
   const shared = $bundledPluginDecisions.get()
   const local = $pluginDecisions.get()
-  const adopted = Object.fromEntries(migratedIds.filter(id => !(id in shared) && id in local).map(id => [id, local[id]]))
+  const adopted = Object.fromEntries(
+    migratedIds.filter(id => !(id in shared) && id in local).map(id => [id, local[id]])
+  )
   const toggled = { ...pendingBundledToggles }
 
   for (const id of Object.keys(pendingBundledToggles)) {

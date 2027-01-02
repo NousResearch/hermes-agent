@@ -283,7 +283,9 @@ describe('composer next-prompt suggestion', () => {
 
   it('match-as-you-type shows the remaining inline suffix via HistoryGhost and accepts without a newline', async () => {
     const { container, editor } = openComposer()
-    const rectSpy = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{ top: 0 }] as unknown as DOMRectList)
+    const rectSpy = vi
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue([{ top: 0 }] as unknown as DOMRectList)
 
     try {
       finishTurn('turn-1')

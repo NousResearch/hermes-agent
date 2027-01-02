@@ -176,7 +176,9 @@ describe('an answer that comes after the person moved on', () => {
           () =>
             new Promise((resolve, reject) => {
               answer = () =>
-                settle === 'failed' ? reject(new Error('gone away')) : resolve(filed(...(settle === 'found' ? ['result'] : [])))
+                settle === 'failed'
+                  ? reject(new Error('gone away'))
+                  : resolve(filed(...(settle === 'found' ? ['result'] : [])))
             })
         )
         await act(async () => void go(alert))

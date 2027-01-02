@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-import { CANONICAL_REASONING_EFFORTS, isOptionWord, TUI_SESSION_MODEL_FLAG, typedModelWords } from '@hermes/shared/slash-input'
+import {
+  CANONICAL_REASONING_EFFORTS,
+  isOptionWord,
+  TUI_SESSION_MODEL_FLAG,
+  typedModelWords
+} from '@hermes/shared/slash-input'
 
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'

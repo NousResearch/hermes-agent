@@ -16,7 +16,16 @@ import { $fileHistoryTarget } from '@/store/file-history'
 import { $gateway, setPrimaryGateway } from '@/store/gateway'
 import { $activeSessionId, $connection, $selectedStoredSessionId } from '@/store/session'
 
-import { type FixtureFrame, type FixtureServer, type FixtureSocket, listen, publicUrl, readyFrame, reply, shut } from '../../test/ws-gateway-fixture'
+import {
+  type FixtureFrame,
+  type FixtureServer,
+  type FixtureSocket,
+  listen,
+  publicUrl,
+  readyFrame,
+  reply,
+  shut
+} from '../../test/ws-gateway-fixture'
 
 import { ItemFileActions, useItemRestores } from './library-versions'
 
@@ -58,7 +67,16 @@ const chat = (over: Partial<IndexedChat> = {}) =>
   ({ connectionId: 'local', profile: 'default', sessionId: 'closed-chat', title: 'Notes', ...over }) as IndexedChat
 
 const item = (over: Partial<ArtifactRecord> = {}) =>
-  ({ href: '', id: 'i', kind: 'file', label: 'note.md', profile: 'default', sessionId: 'closed-chat', value: file, ...over }) as ArtifactRecord
+  ({
+    href: '',
+    id: 'i',
+    kind: 'file',
+    label: 'note.md',
+    profile: 'default',
+    sessionId: 'closed-chat',
+    value: file,
+    ...over
+  }) as ArtifactRecord
 
 function Row({ owner, record }: { owner: IndexedChat; record: ArtifactRecord }) {
   return (
@@ -126,7 +144,9 @@ it("shows a closed chat's versions, saves one beside the untouched file, and res
   expect(copy).toMatch(/^note 2026-\d\d-\d\d \d\d-\d\d\.md$/)
   expect(await readFile(path.join(directory, copy), 'utf8')).toBe(THEN)
   expect(await readFile(file, 'utf8')).toBe('now')
-  expect(calls.every(call => call.method === 'rollback.file_history' && call.params.session_id === 'closed-chat')).toBe(true)
+  expect(calls.every(call => call.method === 'rollback.file_history' && call.params.session_id === 'closed-chat')).toBe(
+    true
+  )
 
   fireEvent.click(screen.getByTestId('file-history-restore'))
   const confirm = (await screen.findByText('Restore note.md?')).closest<HTMLElement>('[role="dialog"]')!
@@ -141,7 +161,9 @@ it("never asks the window's gateway about a file on another machine, and offers 
   fireEvent.click(screen.getByRole('button', { name: 'Version history' }))
   expect($fileHistoryTarget.get()?.owner).toEqual({ connectionId: 'studio', profile: 'default' })
   await waitFor(() =>
-    expect(window.document.querySelector<HTMLElement>('[data-file-history-state]')?.dataset.fileHistoryState).toMatch(/error|no-session/)
+    expect(window.document.querySelector<HTMLElement>('[data-file-history-state]')?.dataset.fileHistoryState).toMatch(
+      /error|no-session/
+    )
   )
   expect(calls).toEqual([])
   cleanup()
@@ -154,7 +176,9 @@ it("never asks the window's gateway about a file on another machine, and offers 
 it('saves a file of a chat on this computer from here while the window is on another machine', async () => {
   const saveGatewayFile = vi.fn().mockResolvedValue({ canceled: true, saved: false })
   vi.stubGlobal('hermesDesktop', { saveGatewayFile })
-  $connection.set({ connectionId: 'studio', mode: 'remote', profile: 'default' } as NonNullable<ReturnType<typeof $connection.get>>)
+  $connection.set({ connectionId: 'studio', mode: 'remote', profile: 'default' } as NonNullable<
+    ReturnType<typeof $connection.get>
+  >)
   render(<Row owner={chat()} record={item()} />)
   fireEvent.click(screen.getByRole('button', { name: 'Save a copy' }))
   await waitFor(() => expect(saveGatewayFile).toHaveBeenCalledTimes(1))

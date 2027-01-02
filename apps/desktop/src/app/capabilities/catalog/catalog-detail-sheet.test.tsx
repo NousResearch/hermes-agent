@@ -203,7 +203,13 @@ it('keeps showing the same entry while it slides out, then focuses that entry', 
 
   // jsdom has no Web Animations: every animation stays running until the test finishes it.
   const animate = vi.fn(() => {
-    const animation = { cancel() {}, onfinish: null as (() => void) | null, pause() {}, play() {}, playState: 'running' }
+    const animation = {
+      cancel() {},
+      onfinish: null as (() => void) | null,
+      pause() {},
+      play() {},
+      playState: 'running'
+    }
     finishers.push(() => animation.onfinish?.())
 
     return animation

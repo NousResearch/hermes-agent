@@ -132,11 +132,13 @@ interface ChatRow {
  *  is the top-left zone (compact nav), `trailingId` the top-right zone (chats / side panel /
  *  View menu); an unsplit zone is both. A column split's TOP child owns both corners, so a
  *  stacked right column never buries the controls halfway down the window. */
-function conversationZoneChrome(opts: ChatRow & {
-  /** In place of the trailing controls. */
-  controls?: ReactNode
-  zones: PortalConversationZones
-}): ZoneHeaderChrome {
+function conversationZoneChrome(
+  opts: ChatRow & {
+    /** In place of the trailing controls. */
+    controls?: ReactNode
+    zones: PortalConversationZones
+  }
+): ZoneHeaderChrome {
   const { active, compact, controls, isAdvanced, node, overflowTabs, shown, zones } = opts
   const isSplit = zones.count > 1
   const isLeading = !zones.leadingId || zones.leadingId === node.id
@@ -408,10 +410,7 @@ function ChatControlsRoom({
   tools: ReturnType<typeof chatBarTools>
 }) {
   return (
-    <div
-      className={cn('flex shrink-0 items-center', !advanced && '-ms-7')}
-      data-slot="portal-chat-controls-room"
-    >
+    <div className={cn('flex shrink-0 items-center', !advanced && '-ms-7')} data-slot="portal-chat-controls-room">
       {split && <span className={buttonVariants({ className: 'invisible', size: 'icon-xs', variant: 'ghost' })} />}
       {tools.length > 0 && (
         <div className="portal-chat-bar-tools" data-room-of={advanced ? 'portal-chat-bar-tools' : undefined}>
@@ -625,9 +624,7 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
     }
   }
 
-  const icon = (
-    <TitlebarIcon name={compact ? 'menu' : open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
-  )
+  const icon = <TitlebarIcon name={compact ? 'menu' : open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
 
   if (variant === 'simple') {
     return (

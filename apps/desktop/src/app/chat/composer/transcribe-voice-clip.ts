@@ -46,8 +46,7 @@ export async function transcribeVoiceClip(
   // a .mp4a-latm filename and the gateway writes a .webm. Preserve the bytes on both paths.
   const clip = audio.type.split(';')[0] === 'audio/mp4a-latm' ? audio.slice(0, audio.size, 'audio/m4a') : audio
 
-  const relay = async () =>
-    (await transcribeAudio(await blobToDataUrl(clip), clip.type, owner, handsFree)).transcript
+  const relay = async () => (await transcribeAudio(await blobToDataUrl(clip), clip.type, owner, handsFree)).transcript
 
   const split = await needsSplitting(clip, owner)
 

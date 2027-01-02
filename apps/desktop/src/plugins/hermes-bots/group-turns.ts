@@ -35,14 +35,7 @@ import { slugifyProfileName } from './labels'
 import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
 import { ID } from './shared'
-import type {
-  Attachment,
-  GroupApprovalJob,
-  GroupMember,
-  GroupPrompt,
-  GroupPromptQuestion,
-  ProfileRoute
-} from './types'
+import type { Attachment, GroupApprovalJob, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
 
 /** "(pass)" (loosely: pass / (pass) / pass.) or empty = the member stayed silent. */
 export function isGroupPassText(text: unknown) {

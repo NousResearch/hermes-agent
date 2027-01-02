@@ -66,7 +66,9 @@ const beta: RosterRow = { name: 'beta', connectionId: 'local' }
 
 beforeEach(() => {
   request.mockReset().mockImplementation(async (_route, method) => {
-    if (method === 'groups.capabilities') {return { driver: true, persistent_process: true, seatable_profiles: ['alpha', 'beta'] }}
+    if (method === 'groups.capabilities') {
+      return { driver: true, persistent_process: true, seatable_profiles: ['alpha', 'beta'] }
+    }
     throw new Error(`Unexpected RPC: ${method}`)
   })
   Element.prototype.scrollIntoView = vi.fn()
@@ -80,7 +82,9 @@ afterEach(() => {
 
 it('Manage members offers the seatable rows plus the current members, never a route-disagreeing row', async () => {
   $lastRoster.set([alpha, beta, remote('scout'), spoofed])
-  const { baseElement } = render(<GroupMemberPicker group="Core" members={[alpha, remote('scout')]} onClose={vi.fn()} open />)
+  const { baseElement } = render(
+    <GroupMemberPicker group="Core" members={[alpha, remote('scout')]} onClose={vi.fn()} open />
+  )
 
   await waitFor(() => expect(request.mock.calls.map(call => call[1])).toContain('groups.capabilities'))
   await act(async () => {})
@@ -98,7 +102,9 @@ it('Manage members offers the seatable rows plus the current members, never a ro
 it('Manage members will not uncheck a member whose machine is offline, and says why', async () => {
   const homelab: RosterRow = { ...remote('scout'), connectionLabel: 'Homelab', sourceReachable: false }
   $lastRoster.set([alpha, beta, homelab])
-  const { baseElement } = render(<GroupMemberPicker group="Core" members={[alpha, beta, homelab]} onClose={vi.fn()} open />)
+  const { baseElement } = render(
+    <GroupMemberPicker group="Core" members={[alpha, beta, homelab]} onClose={vi.fn()} open />
+  )
 
   await waitFor(() => expect(request.mock.calls.map(call => call[1])).toContain('groups.capabilities'))
   await act(async () => {})
@@ -119,7 +125,9 @@ it('Manage groups disables every change for a bot whose machine is offline, and 
   $botMeta.set({ alpha: { groups: ['Core'] } })
   render(<GroupDialog bot={homelab} onClose={vi.fn()} />)
 
-  expect(screen.getByTestId('group-dialog-locked').textContent).toBe(botsText().crossGateway.groupsOffline('Homelab', 'Scout'))
+  expect(screen.getByTestId('group-dialog-locked').textContent).toBe(
+    botsText().crossGateway.groupsOffline('Homelab', 'Scout')
+  )
   expect(screen.getByRole('checkbox').hasAttribute('disabled')).toBe(true)
   expect(screen.getByRole('textbox').hasAttribute('disabled')).toBe(true)
 })
@@ -158,7 +166,11 @@ function renderToolbar(roster: RosterRow[]) {
 
 it('New Group Chat is offered when every seatable bot is on one other connection: it is created there', async () => {
   // This connection's only bot is one the authority will not seat.
-  const setGroupCreateOpen = renderToolbar([{ name: 'parked', connectionId: 'local' }, remote('scout'), remote('scribe')])
+  const setGroupCreateOpen = renderToolbar([
+    { name: 'parked', connectionId: 'local' },
+    remote('scout'),
+    remote('scribe')
+  ])
 
   const item = await screen.findByRole('menuitem', { name: botsText().group.newTitle })
   await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(false))
@@ -184,7 +196,10 @@ it('Manage groups lists two group chats of one name apart, each ticked only when
   $groupChats.set({ Budget: room('x', [alpha]), 'Budget 2': { ...room('y', [beta]), sharedName: 'Budget' } } as never)
   render(<GroupDialog bot={beta} onClose={vi.fn()} />)
 
-  const ticked = () => Object.fromEntries(screen.getAllByRole('checkbox').map(box => [box.closest('label')?.textContent, box.getAttribute('data-state')]))
+  const ticked = () =>
+    Object.fromEntries(
+      screen.getAllByRole('checkbox').map(box => [box.closest('label')?.textContent, box.getAttribute('data-state')])
+    )
   expect(ticked()).toEqual({ Budget: 'unchecked', 'Budget 2': 'checked' })
   $groupChats.set({})
   $botMeta.set({})

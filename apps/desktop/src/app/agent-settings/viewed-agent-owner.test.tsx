@@ -151,7 +151,13 @@ function answer({ path, method = 'GET' }: Request): unknown {
       runtime_revision: 1,
       runtime_generation: 1
     },
-    '/api/actions/gateway-restart/status': { exit_code: 0, lines: [], name: 'gateway-restart', pid: null, running: false },
+    '/api/actions/gateway-restart/status': {
+      exit_code: 0,
+      lines: [],
+      name: 'gateway-restart',
+      pid: null,
+      running: false
+    },
     '/api/gateway/restart': { name: 'gateway-restart', ok: true },
     '/api/status': {},
     '/api/tools/browser/real-profile': {
@@ -268,21 +274,24 @@ it('shows another agent on this machine without opening it, and opens the Routin
 })
 
 // The Settings home and search open these pages directly, past the overview and its machine badge.
-it.each(['chat', 'safety', 'memory', 'browser'])('names the machine on the full %s page once several are saved', async tab => {
-  const connection = (id: string, label: string) =>
-    ({ id, kind: 'remote', label, tokenPreview: null, tokenSet: false }) as const
-  const save = (...connections: ReturnType<typeof connection>[]) =>
-    $connectionsRegistry.set({ connections, primary: 'local', secureTokenStorage: true, version: 2 })
-  const mine = connection('local', 'Desk')
+it.each(['chat', 'safety', 'memory', 'browser'])(
+  'names the machine on the full %s page once several are saved',
+  async tab => {
+    const connection = (id: string, label: string) =>
+      ({ id, kind: 'remote', label, tokenPreview: null, tokenSet: false }) as const
+    const save = (...connections: ReturnType<typeof connection>[]) =>
+      $connectionsRegistry.set({ connections, primary: 'local', secureTokenStorage: true, version: 2 })
+    const mine = connection('local', 'Desk')
 
-  save(mine)
-  mount(`&panel=settings&tab=config:${tab}&full=1`)
-  await screen.findByRole('heading', { level: 1 })
-  expect(screen.getByRole('button', { name: 'research' })).toBeTruthy()
+    save(mine)
+    mount(`&panel=settings&tab=config:${tab}&full=1`)
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.getByRole('button', { name: 'research' })).toBeTruthy()
 
-  act(() => save(mine, connection('studio', 'Studio')))
-  expect(screen.getByRole('button', { name: 'research · Desk' })).toBeTruthy()
-})
+    act(() => save(mine, connection('studio', 'Studio')))
+    expect(screen.getByRole('button', { name: 'research · Desk' })).toBeTruthy()
+  }
+)
 
 it('saves instructions to the viewed agent', async () => {
   mount('&panel=settings&tab=agent:instructions')

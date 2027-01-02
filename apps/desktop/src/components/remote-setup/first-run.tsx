@@ -63,7 +63,13 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
         <RemoteSetupFields disabled={applying} setup={setup} welcomeUrlLabel={light?.gateway} />
         {error ? <div className="mt-3 text-sm text-destructive">{error}</div> : null}
       </div>
-      <div className={light ? 'mt-4 flex flex-wrap items-center justify-end gap-2' : 'mt-7 flex flex-wrap items-center justify-between gap-3'}>
+      <div
+        className={
+          light
+            ? 'mt-4 flex flex-wrap items-center justify-end gap-2'
+            : 'mt-7 flex flex-wrap items-center justify-between gap-3'
+        }
+      >
         <Button disabled={applying} onClick={onBack} size={size} variant="ghost">
           {light ? t.common.back : copy.backToSetup}
         </Button>
@@ -109,7 +115,9 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
       data-modal-inert=""
       ref={setStage}
     >
-      <div className={`${CARD_POSITION} w-full max-w-xl rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous`}>
+      <div
+        className={`${CARD_POSITION} w-full max-w-xl rounded-xl border border-(--stroke-nous) bg-card p-8 shadow-nous`}
+      >
         <div className="flex items-start gap-4">
           <BrandMark className="size-11 shrink-0" />
           <div className="min-w-0">
@@ -124,7 +132,9 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
                 {fields}
               </LightPortalConnect>
             </DialogPortalContainerContext.Provider>
-          ) : fields}
+          ) : (
+            fields
+          )}
         </div>
       </div>
     </div>,

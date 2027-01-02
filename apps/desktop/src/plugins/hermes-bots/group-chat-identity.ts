@@ -37,11 +37,24 @@ function shareMessage(left: GroupMessage[] = [], right: GroupMessage[] = []) {
 const isPlaceholder = (room: GroupChat) => !room.roomId && !room.tombstone && !room.log?.length && !room.members?.length
 
 /** Name here of an arriving room, if it is here. */
-export function localGroupName(roomId: null | string, name: string, log: GroupMessage[], byId: Map<string, string>, rooms: Rooms) {
+export function localGroupName(
+  roomId: null | string,
+  name: string,
+  log: GroupMessage[],
+  byId: Map<string, string>,
+  rooms: Rooms
+) {
   const known = roomId ? byId.get(roomId) : groupWithoutId(name, rooms)
 
-  return known ?? Object.keys(rooms).find(other =>
-    !(roomId && rooms[other].roomId) && sharedGroupName(other, rooms[other]) === name && (isPlaceholder(rooms[other]) || shareMessage(rooms[other].log, log)))
+  return (
+    known ??
+    Object.keys(rooms).find(
+      other =>
+        !(roomId && rooms[other].roomId) &&
+        sharedGroupName(other, rooms[other]) === name &&
+        (isPlaceholder(rooms[other]) || shareMessage(rooms[other].log, log))
+    )
+  )
 }
 
 /** Where an arriving room is stored, and its real name when that differs. `newName`: its name was changed elsewhere, or it is new here. */
@@ -49,9 +62,13 @@ export function placeGroupChat(localName: string | undefined, displayName: strin
   const current = localName ? sharedGroupName(localName, rooms[localName]) : null
   const shared = current === null || newName ? displayName : current
 
-  const name = localName && shared === current
-    ? localName
-    : uniqueGroupChatName(shared, new Set(Object.keys(rooms).filter(other => other !== localName && !rooms[other].tombstone)))
+  const name =
+    localName && shared === current
+      ? localName
+      : uniqueGroupChatName(
+          shared,
+          new Set(Object.keys(rooms).filter(other => other !== localName && !rooms[other].tombstone))
+        )
 
   return { name, sharedName: name === shared ? undefined : shared }
 }
@@ -66,9 +83,12 @@ export interface OldCopy {
 export function namedInJob(labels: Iterable<OldCopy | string>) {
   const named = [...labels]
 
-  return (name: string, roomId?: null | string, log?: GroupMessage[]) => named.some(label => typeof label === 'string'
-    ? (roomId ? [`id:${roomId}`] : [name, `name:${name}`]).includes(label)
-    : !roomId && label.name === name && shareMessage(label.log, log))
+  return (name: string, roomId?: null | string, log?: GroupMessage[]) =>
+    named.some(label =>
+      typeof label === 'string'
+        ? (roomId ? [`id:${roomId}`] : [name, `name:${name}`]).includes(label)
+        : !roomId && label.name === name && shareMessage(label.log, log)
+    )
 }
 
 /** What the mirror loses when the room gives up its name, beside the room itself. */
@@ -79,16 +99,29 @@ export function oldCopyOf(name: string, room: GroupChat | undefined): OldCopy | 
 }
 
 /** Mirror keys a job retires: the rooms it names by key, and an old copy only on its own proof. */
-export function retiredGroupKeys(labels: (OldCopy | string)[] = [], mirrored: Record<string, { log?: GroupMessage[] }> = {}) {
-  return labels.filter(label => (typeof label === 'string' ? isKey(label) : shareMessage(label.log, mirrored[`name:${label.name}`]?.log)))
+export function retiredGroupKeys(
+  labels: (OldCopy | string)[] = [],
+  mirrored: Record<string, { log?: GroupMessage[] }> = {}
+) {
+  return labels
+    .filter(label =>
+      typeof label === 'string' ? isKey(label) : shareMessage(label.log, mirrored[`name:${label.name}`]?.log)
+    )
     .map(label => (typeof label === 'string' ? label : `name:${label.name}`))
 }
 
 /** Live rooms here with this real name, `except` one. More than one: a name in `groups[]` can mean any of them. */
 export function roomsNamed(shared: string, rooms: Rooms, except?: string) {
-  return Object.keys(rooms).filter(name => name !== except && !rooms[name].tombstone && !isPlaceholder(rooms[name]) && sharedGroupName(name, rooms[name]) === shared)
+  return Object.keys(rooms).filter(
+    name =>
+      name !== except &&
+      !rooms[name].tombstone &&
+      !isPlaceholder(rooms[name]) &&
+      sharedGroupName(name, rooms[name]) === shared
+  )
 }
 
 /** A bot's `groups[]` after a rename. `keep`: another room of the old name seats it too. */
-export const renamedInGroups = (groups: string[], old: string, next: string, keep: boolean) =>
-  [...new Set(groups.flatMap(name => (name !== old ? [name] : keep ? [name, next] : [next])))]
+export const renamedInGroups = (groups: string[], old: string, next: string, keep: boolean) => [
+  ...new Set(groups.flatMap(name => (name !== old ? [name] : keep ? [name, next] : [next])))
+]

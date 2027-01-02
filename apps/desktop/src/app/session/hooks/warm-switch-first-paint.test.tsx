@@ -12,11 +12,7 @@ import { getLatestSessionMessages } from '@/hermes'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
-import {
-  _resetRemoteLaunchForTests,
-  installRemoteLaunchBoot,
-  onRemoteLaunchLiveSessions
-} from '@/store/remote-launch'
+import { _resetRemoteLaunchForTests, installRemoteLaunchBoot, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
 import {
   $activeSessionId,
   $busy,
@@ -64,14 +60,22 @@ const row = (chat: Chat, rowId: number, role: ChatMessage['role'], text: string)
 const rows = (chat: Chat, busy: boolean): ChatMessage[] => [
   row(chat, 10, 'user', `${chat} question`),
   busy
-    ? { id: `assistant-stream-${chat}`, parts: [{ type: 'text', text: `${chat} partial` }], pending: true, role: 'assistant' }
+    ? {
+        id: `assistant-stream-${chat}`,
+        parts: [{ type: 'text', text: `${chat} partial` }],
+        pending: true,
+        role: 'assistant'
+      }
     : row(chat, 11, 'assistant', `${chat} answer`)
 ]
 
 const connectionId = 'conn-a'
 let routed = 'a'
 
-function mount(busy: Record<Chat, boolean>, scope: Parameters<typeof createPersistedDisplayTranscriptProvenance>[0]['scope'] = 'default') {
+function mount(
+  busy: Record<Chat, boolean>,
+  scope: Parameters<typeof createPersistedDisplayTranscriptProvenance>[0]['scope'] = 'default'
+) {
   const requestGateway = vi.fn(async (method: string, params?: { session_id?: string }) => {
     const chat = params?.session_id?.slice(-1) as Chat
 
@@ -127,7 +131,11 @@ function mount(busy: Record<Chat, boolean>, scope: Parameters<typeof createPersi
           busy: busy[chat],
           messages: rows(chat, busy[chat]),
           streamId: busy[chat] ? `assistant-stream-${chat}` : null,
-          transcriptProvenance: createPersistedDisplayTranscriptProvenance({ lineageRootId: null, scope, storedSessionId: chat }),
+          transcriptProvenance: createPersistedDisplayTranscriptProvenance({
+            lineageRootId: null,
+            scope,
+            storedSessionId: chat
+          }),
           turnLive: busy[chat]
         }),
         chat
@@ -296,7 +304,5 @@ it('names the opened branch by its own prompt', () => {
 
   act(() => void open('b'))
 
-  expect(screen.getByRole('button', { name: /branch of Auth flow/ }).getAttribute('aria-label')).toMatch(
-    /^b question,/
-  )
+  expect(screen.getByRole('button', { name: /branch of Auth flow/ }).getAttribute('aria-label')).toMatch(/^b question,/)
 })

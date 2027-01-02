@@ -144,10 +144,7 @@ function subscribeMotion(notify: () => void): () => void {
     }
     const media = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
     media?.addEventListener?.('change', notifyAll)
-    const observer =
-      typeof MutationObserver === 'function'
-        ? new MutationObserver(notifyAll)
-        : null
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(notifyAll) : null
 
     observer?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused'],

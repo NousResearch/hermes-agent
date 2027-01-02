@@ -5,11 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
-import {
-  connectionRequestOwnsPart,
-  ConnectorOffer,
-  ConnectorTool
-} from '@/components/assistant-ui/connector-tool'
+import { connectionRequestOwnsPart, ConnectorOffer, ConnectorTool } from '@/components/assistant-ui/connector-tool'
 import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
   $connectionRequests,

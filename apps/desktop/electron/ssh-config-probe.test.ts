@@ -30,11 +30,14 @@ function missingBinary(): Error {
 }
 
 function badConfig(): Error {
-  return Object.assign(new Error('Command failed: ssh -G -- box\n/Users/x/.ssh/config line 3: Bad configuration option'), {
-    code: 255,
-    killed: false,
-    signal: null
-  })
+  return Object.assign(
+    new Error('Command failed: ssh -G -- box\n/Users/x/.ssh/config line 3: Bad configuration option'),
+    {
+      code: 255,
+      killed: false,
+      signal: null
+    }
+  )
 }
 
 type Step = { output: string; ms?: number } | { error: Error; ms: number }
@@ -98,7 +101,9 @@ test('wake from sleep: one timeout is retried in place and succeeds', async () =
 
 test('two timeouts in one round are retryable, not latched', async () => {
   const { probe, exec } = harness()
-  const error = await rejection(probe.run('ssh', TIMEOUT_MS, exec([hang, { error: execTextTimeout(), ms: TIMEOUT_MS }]).run))
+  const error = await rejection(
+    probe.run('ssh', TIMEOUT_MS, exec([hang, { error: execTextTimeout(), ms: TIMEOUT_MS }]).run)
+  )
 
   assert.equal(isSshConfigProbeTimeoutError(error), true)
   assert.equal(isSshClientFailedBootFailure(error), false)

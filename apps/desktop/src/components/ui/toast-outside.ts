@@ -5,11 +5,7 @@ export function keepOpenForToast<E extends Event>(handler?: (event: E) => void):
   return event => {
     const target = (event as Event & { detail?: { originalEvent?: Event } }).detail?.originalEvent?.target
 
-    if (
-      target instanceof Element &&
-      target.closest('[data-toast-region]') &&
-      !target.closest('[data-toast-action]')
-    ) {
+    if (target instanceof Element && target.closest('[data-toast-region]') && !target.closest('[data-toast-action]')) {
       event.preventDefault()
 
       return

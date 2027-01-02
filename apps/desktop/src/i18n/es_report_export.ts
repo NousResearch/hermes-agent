@@ -15,7 +15,8 @@ export const esReportExport: TranslationOverride<Translations['preview']['report
     python_docx_missing: 'python-docx no está instalado',
     needs_word: 'Necesita la exportación a Word, que no está disponible',
     libreoffice_missing: 'LibreOffice no está instalado',
-    remote_workspace: 'Este archivo está en un espacio de trabajo SSH; la exportación se ejecuta en el equipo donde se ejecuta Hermes',
+    remote_workspace:
+      'Este archivo está en un espacio de trabajo SSH; la exportación se ejecuta en el equipo donde se ejecuta Hermes',
     not_written: 'La exportación no generó este formato'
   },
   unsupported: 'Este backend no puede exportar informes. Actualiza Hermes para habilitarlo.',

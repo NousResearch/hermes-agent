@@ -69,11 +69,7 @@ function caretAtEnd(editor: HTMLElement): boolean {
 
 /** The suggestion for the editor as it is right now, or null. Plain-text drafts only: a chip's
  *  rendered width differs from its text, so the ghost could not line up behind it. */
-function ghostFor(
-  editor: HTMLElement,
-  entries: readonly string[],
-  prioritySuggestion?: null | string
-): Ghost | null {
+function ghostFor(editor: HTMLElement, entries: readonly string[], prioritySuggestion?: null | string): Ghost | null {
   if (document.activeElement !== editor || editor.querySelector('[data-ref-text]') || !caretAtEnd(editor)) {
     return null
   }

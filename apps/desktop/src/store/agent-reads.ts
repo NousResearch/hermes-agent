@@ -8,8 +8,7 @@ export type AgentWasRead = (agent: Pick<SessionInfo, 'connection_id' | 'profile'
 /** With `withAgentRead`, the only reader of `unread_agents`. A row without a machine is from the window's own backend,
  *  which is never marked there. */
 export function agentReads({ unread_agents: marks }: Coverage): AgentWasRead {
-  return ({ connection_id, profile }) =>
-    !marks?.[connection_id?.trim() || '']?.includes(profile?.trim() || 'default')
+  return ({ connection_id, profile }) => !marks?.[connection_id?.trim() || '']?.includes(profile?.trim() || 'default')
 }
 
 /** `answer` after this agent also answered a read of its own. */

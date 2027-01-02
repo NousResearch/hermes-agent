@@ -86,7 +86,9 @@ async function answer(socket: FixtureSocket, frame: FixtureFrame) {
   reply(socket, frame, {
     current_hash: digest(disk),
     enabled: mode === 'on',
-    matches: Object.keys(CONTENT).filter(key => CONTENT[key] === disk).map(named)[0],
+    matches: Object.keys(CONTENT)
+      .filter(key => CONTENT[key] === disk)
+      .map(named)[0],
     preview: hash && {
       diff: CONTENT[hash] === disk ? '' : `--- a/f\n+++ b/f\n@@ -1 +1 @@\n-${disk}+${CONTENT[hash]}`,
       text: CONTENT[hash]
@@ -99,7 +101,8 @@ const row = (hash: string) =>
   screen.getAllByTestId('file-history-version').find(element => element.dataset.hash === named(hash))!
 
 const state = () =>
-  screen.getByTestId('file-history-dialog').querySelector<HTMLElement>('[data-file-history-state]')?.dataset.fileHistoryState
+  screen.getByTestId('file-history-dialog').querySelector<HTMLElement>('[data-file-history-state]')?.dataset
+    .fileHistoryState
 
 async function restoreSelected() {
   await waitFor(() => expect(screen.getByTestId<HTMLButtonElement>('file-history-restore').disabled).toBe(false))
@@ -188,7 +191,9 @@ it('refuses to overwrite a file that changed after the comparison, then compares
 })
 
 it('blocks a restore while the preview of the file holds unsaved edits', async () => {
-  $previewTabs.set([{ id: 'file:t', target: { kind: 'file', label: 'note.txt', path: file, source: file, url: 'file://note' } }])
+  $previewTabs.set([
+    { id: 'file:t', target: { kind: 'file', label: 'note.txt', path: file, source: file, url: 'file://note' } }
+  ])
   $dirtyPreviewUrls.set({ 'file:t': true })
   open()
 
@@ -221,8 +226,6 @@ it("never asks the window's gateway about a chat that runs on another machine", 
   $sessions.set([{ connection_id: 'gateway-b', id: 'stored-1', profile: 'default' } as SessionInfo])
   open()
 
-  await waitFor(() =>
-    expect(state()).toMatch(/error|no-session/)
-  )
+  await waitFor(() => expect(state()).toMatch(/error|no-session/))
   expect(calls).toEqual([])
 })

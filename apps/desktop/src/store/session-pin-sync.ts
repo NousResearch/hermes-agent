@@ -161,13 +161,7 @@ function needsPinMigration(row: SessionInfo): boolean {
  * from a page or drops for a gone chat matches the server. The owner is recorded now, so a replay
  * after a restart writes this chat, not a same-id one in the ambient profile.
  */
-function recordPinIntent(
-  id: string,
-  pinned: boolean,
-  pinnedRow?: PinIntentRow,
-  key = id,
-  primaryRoute = false
-): void {
+function recordPinIntent(id: string, pinned: boolean, pinnedRow?: PinIntentRow, key = id, primaryRoute = false): void {
   const row = pinnedRow ?? loadedRowFor(id)
   // A row always names a profile: an omitted one is `default`, never whatever profile the
   // active-connection twin happens to carry. A same-id edit in another profile must not fall
@@ -649,8 +643,7 @@ function unlistedPinRows(): SessionInfo[] {
  */
 function loadedRowFor(pinId: string): SessionInfo | undefined {
   const gateway = normalizeProfileKey($activeGatewayProfile.get())
-  const pick = (rows: SessionInfo[]) =>
-    rows.find(row => normalizeProfileKey(row.profile) === gateway) ?? rows[0]
+  const pick = (rows: SessionInfo[]) => rows.find(row => normalizeProfileKey(row.profile) === gateway) ?? rows[0]
 
   return (
     pick(loadedSessionRows().filter(row => sessionMatchesStoredId(row, pinId))) ??
@@ -1367,7 +1360,8 @@ function flushPendingPins(intents: PinIntents): void {
     const row =
       (entryProfile
         ? loadedSessionRows().find(
-            candidate => sessionMatchesStoredId(candidate, id) && normalizeProfileKey(candidate.profile) === entryProfile
+            candidate =>
+              sessionMatchesStoredId(candidate, id) && normalizeProfileKey(candidate.profile) === entryProfile
           )
         : undefined) ?? defaultRow
 
@@ -1488,8 +1482,7 @@ function intentTargetsActiveConnection(intent: PinIntent): boolean {
   }
 
   return (
-    (trimmed(intent.connectionId) || primaryConnectionOwner() || ambientConnectionOwner()) ===
-    ambientConnectionOwner()
+    (trimmed(intent.connectionId) || primaryConnectionOwner() || ambientConnectionOwner()) === ambientConnectionOwner()
   )
 }
 
@@ -1564,7 +1557,9 @@ function reconcileInner(): void {
   const missing = [
     ...new Set(
       Object.entries(intents)
-        .filter(([key, intent]) => intent.pinned && (key === pinIntentSessionId(key) || intentTargetsActiveConnection(intent)))
+        .filter(
+          ([key, intent]) => intent.pinned && (key === pinIntentSessionId(key) || intentTargetsActiveConnection(intent))
+        )
         .map(([key]) => pinIntentSessionId(key))
         .filter(id => !$pinnedSessionIds.get().includes(id))
     )
@@ -1890,13 +1885,15 @@ export function unpinSessionDurable(sessionId: string, row?: SessionInfo): void 
   // Every held id this conversation answers to: a pin made before a compression can sit under an
   // older tip of the lineage, and one left behind repinned the chat on the next pass. An id that
   // resolves to a separate chat on another machine or profile is that chat's pin, so it stays.
-  const held = $pinnedSessionIds.get().filter(candidate =>
-    row
-      ? candidate === sessionId
-        ? resolvesToClickedRowProfile(candidate, row)
-        : sessionMatchesStoredId(row, candidate) && aliasOwnedByClickedRow(candidate, row)
-      : candidate === sessionId
-  )
+  const held = $pinnedSessionIds
+    .get()
+    .filter(candidate =>
+      row
+        ? candidate === sessionId
+          ? resolvesToClickedRowProfile(candidate, row)
+          : sessionMatchesStoredId(row, candidate) && aliasOwnedByClickedRow(candidate, row)
+        : candidate === sessionId
+    )
 
   if (held.length) {
     // One reconcile for the whole conversation: dropping them one by one let a pass in between see

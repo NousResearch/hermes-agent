@@ -20,7 +20,10 @@ const PROFILE_COLLECTION_ROUTES: Readonly<Record<string, readonly string[]>> = {
 export function namesCatalogCopy(url: URL, method?: string): boolean {
   const route = profileCollectionRoute(url.pathname, method)
 
-  return route === 'catalog/update' || (route === 'catalog/setup' && (method?.toUpperCase() === 'POST' || url.searchParams.has('name')))
+  return (
+    route === 'catalog/update' ||
+    (route === 'catalog/setup' && (method?.toUpperCase() === 'POST' || url.searchParams.has('name')))
+  )
 }
 
 /** The `/api/profiles/` suffix of *pathname* (trailing slashes dropped), or '' for any other path. */
@@ -36,7 +39,9 @@ export function profileRouteSuffix(pathname: string): string {
 export function profileCollectionRoute(pathname: string, method?: string): null | string {
   const suffix = profileRouteSuffix(pathname)
 
-  if (!suffix || !Object.hasOwn(PROFILE_COLLECTION_ROUTES, suffix)) {return null}
+  if (!suffix || !Object.hasOwn(PROFILE_COLLECTION_ROUTES, suffix)) {
+    return null
+  }
 
   return method === undefined || PROFILE_COLLECTION_ROUTES[suffix].includes(method.toUpperCase()) ? suffix : null
 }

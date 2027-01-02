@@ -191,10 +191,10 @@ def test_a_local_write_ships_its_inline_diff_snapshotted_before_the_tool_ran(tmp
     published = []
     turn = _turn(Platform.LOCAL, published)
     target = tmp_path / 'notes.txt'
-    target.write_text('alpha\nbeta\n')
+    target.write_text('alpha\nbeta\n', encoding='utf-8')
     args = {'path': str(target), 'content': 'alpha\ngamma\n'}
     turn.combined_tool_start_callback('w1', 'write_file', args)
-    target.write_text(args['content'])  # the tool writes after the start callback
+    target.write_text(args['content'], encoding='utf-8')  # the tool writes after the start callback
     turn.combined_tool_complete_callback('w1', 'write_file', args, '{"bytes_written": 12}')
     complete = next(payload for kind, payload in published if kind == 'tool.complete')
     diff = complete['inline_diff']
@@ -531,6 +531,7 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
     """TUI-4 fallback roster: when ``_run_agent_evict_on_fallback`` evicts the parent after a successful provider fallback, ``_owner_objects`` and ``subagent_records`` keep the child visible for the owning profile DB and route without transferring control/tail ownership or leaking across independent DB or route mismatches."""
     import weakref
     from gateway.run_turn import GatewayTurnMixin
+    from gateway.turn_context import TurnContext
     from gateway.session_ancillary import _owner_objects, subagent_records
     from agent.subagents.registry import _register_subagent, _unregister_subagent
 
@@ -581,8 +582,8 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
         evicted = []
         for route_key, parent_obj in (('route-a', original), ('route-a', wrong_db_parent), ('route-b', wrong_route_parent)):
             GatewayTurnMixin._run_agent_evict_on_fallback(
-                SimpleNamespace(_evict_cached_agent=evicted.append),
-                SimpleNamespace(session_key=route_key, agent_holder=[parent_obj], result_holder=[{'failed': False}]),
+                SimpleNamespace(_evict_cached_agent=lambda key, **kwargs: evicted.append(key)),
+                TurnContext(session_key=route_key, agent_holder=[parent_obj], result_holder=[{'failed': False}]),
             )
         assert evicted == ['route-a', 'route-a', 'route-b']
         # After a replacement parent is built, and through _owner_objects when no resident parent is cached, only the matching (db_a, route-a) fallback child is returned.

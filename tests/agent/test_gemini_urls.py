@@ -34,3 +34,45 @@ def test_regional_vertex_keeps_native_routing_but_not_openapi():
     assert normalize_gemini_base_url(base) == f"{base}/publishers/google"
     assert not is_native_gemini_base_url(f"{base}/endpoints/openapi")
     assert not is_vertex_express_base_url("https://us-central1-aiplatform.googleapis.com.example/v1")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+        (
+            " https://generativelanguage.googleapis.com/v1beta/interactions/ ",
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+        (
+            "https://generativelanguage.googleapis.com/v1alpha/INTERACTIONS",
+            "https://generativelanguage.googleapis.com/v1alpha",
+        ),
+        (
+            "https://generativelanguage.googleapis.com/v1beta//interactions",
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+        (
+            "https://proxy.example/gemini/v1beta/interactions/",
+            "https://proxy.example/gemini/v1beta",
+        ),
+    ],
+)
+def test_normalize_gemini_base_url_strips_versioned_interactions_suffix(raw, expected):
+    assert normalize_gemini_base_url(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "https://proxy.example/interactions",
+        "https://proxy.example/v1beta/extra",
+        "https://generativelanguage.googleapis.com/v1beta/openai/interactions",
+        "https://generativelanguage.googleapis.com/v1beta/interactions/abc",
+    ],
+)
+def test_normalize_gemini_base_url_preserves_other_paths(base):
+    assert normalize_gemini_base_url(base) == f"{base}/v1beta"

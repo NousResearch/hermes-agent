@@ -185,7 +185,7 @@ is_vertex_express_base_url(base_url: str) -> bool
 
 ## normalize_gemini_base_url [#normalize_gemini_base_url]
 
-Gemini native base URL with the API version segment guaranteed. Google's own client treats the base as a host root and appends the version itself, so users configure `GEMINI_BASE_URL` (or a proxy root like `http://localhost:4000/gemini`) that way; our request builders expect `{base}/models/{model}:generateContent` — without `/v1beta` that is a guaranteed 404. Trailing slashes and an `/openai` suffix are stripped; an existing version segment (`v1`, `v1beta`, `v1alpha`, ...) is kept; empty input returns `DEFAULT_GEMINI_BASE_URL`. Only the LAST path segment is inspected, so `.../v1beta/extra` still gets `/v1beta` appended; this does not decide routing (see `is_native_gemini_base_url`).
+Gemini native base URL with the API version segment guaranteed. Google's own client treats the base as a host root and appends the version itself, so users configure `GEMINI_BASE_URL` (or a proxy root like `http://localhost:4000/gemini`) that way; our request builders expect `{base}/models/{model}:generateContent` — without `/v1beta` that is a guaranteed 404. Trailing slashes and an `/openai` suffix are stripped, as is a trailing `/interactions` suffix when it immediately follows an API version segment; an existing version segment (`v1`, `v1beta`, `v1alpha`, ...) is kept; empty input returns `DEFAULT_GEMINI_BASE_URL`. Otherwise only the LAST path segment is inspected, so unversioned `.../interactions` and `.../v1beta/extra` still get `/v1beta` appended; this does not decide routing (see `is_native_gemini_base_url`).
 
 `from hermes_sdk.gemini import normalize_gemini_base_url`
 

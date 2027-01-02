@@ -184,3 +184,41 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_maintenance_retries_gc_after_pruning_stale_ref(history, monkeypatch):
+    import json
+
+    from agent.checkpoints.pruning import GC_PENDING_NAME
+
+    base, project, manager = history
+    store = checkpoints._store_path(base)
+    meta = checkpoints._project_meta_path(store, checkpoints._project_hash(str(project)))
+    state = json.loads(meta.read_text(encoding="utf-8"))
+    state["last_touch"] = 1
+    meta.write_text(json.dumps(state), encoding="utf-8")
+    original = checkpoint_maintenance._run_git
+    gc_calls = []
+
+    def fail_first_gc(args, *rest, **kwargs):
+        if args[0] == "gc":
+            gc_calls.append(args)
+            if len(gc_calls) == 1:
+                return False, "", "simulated git gc timeout"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoint_maintenance, "_run_git", fail_first_gc)
+
+    first = checkpoint_maintenance.prune_checkpoints(retention_days=1, checkpoint_base=base)
+    assert first["deleted_stale"] == 1
+    assert first["errors"] == 1
+    assert manager.list_checkpoints(str(project)) == []
+    pending_after_failure = (store / GC_PENDING_NAME).exists()
+
+    second = checkpoint_maintenance.prune_checkpoints(retention_days=1, checkpoint_base=base)
+    assert second["deleted_stale"] == 0
+    assert second["errors"] == 0
+    assert len(gc_calls) == 2
+    assert second["bytes_freed"] > 1024 * 1024
+    assert pending_after_failure
+    assert not (store / GC_PENDING_NAME).exists()

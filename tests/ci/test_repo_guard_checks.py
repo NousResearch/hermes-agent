@@ -277,6 +277,80 @@ def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     return step.outputs()["found"]
 
 
+# Built from pieces, like every payload line here: "~" is dropped before the line is committed.
+@pytest.mark.parametrize("line, found", [
+    ("ex~ec(base64.b85decode(blob))", "true"),
+    ("ex~ec(zlib.decompress(blob))", "true"),
+    ("ev~al(bytes.fromhex(blob).decode())", "true"),
+    ("ex~ec(binascii.unhexlify(blob))", "true"),
+    ("ex~ec(codecs.decode(blob, 'rot13'))", "true"),
+    ("get~attr(builtins, 'exec')(blob)", "true"),
+    ('get~attr(__builtins__, "eval")(blob)', "true"),
+    ("subprocess.r~un(bytes.fromhex(blob).decode(), shell=True)", "true"),
+    ("ex~ec(base64.standard_b64decode(blob))", "true"),
+    ("ex~ec(base64.b32hexdecode(blob))", "true"),
+    ("ex~ec(base64.z85decode(blob))", "true"),
+    ("ex~ec(bytearray.fromhex(blob).decode())", "true"),
+    ("get~attr(__import__('builtins'), 'exec')(blob)", "true"),
+    ("__builtins__~['eval'](blob)", "true"),
+    ("__builtins__~.get('exec')(blob)", "true"),
+    ("builtins.__dict__~['exec'](blob)", "true"),
+    ("builtins.__dict__~.get('exec')(blob)", "true"),
+    # Each way the builtin can be spelled as a call, also inside a string that holds a script.
+    ("builtins.ex~ec(base64.b64decode(blob))", "true"),
+    ("__builtins__.ev~al(base64.b64decode(blob))", "true"),
+    ("__import__('builtins').ex~ec(base64.b64decode(blob))", "true"),
+    (r"code = 'import base64\nex~ec(base64.b64decode(blob))'", "true"),
+    # Next to the base64 calls any name that ends in the call counts, such as an alias.
+    ("b.ex~ec(base64.b64decode(blob))", "true"),
+    (r"code = 'import base64\x0aex~ec(base64.b64decode(blob))'", "true"),
+    ("__import__('builtins', fromlist=['x']).ex~ec(base64.b64decode(blob))", "true"),
+    # Next to the other decoders: every escape, and builtins named earlier on the line.
+    (r"code = 'import zlib\x0aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\012ex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\u000aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\U0000000aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib;\fex~ec(zlib.decompress(blob))'", "true"),
+    ("import builtins as b; b.ex~ec(zlib.decompress(blob))", "true"),
+    ("__import__('builtins', fromlist=['x']).ex~ec(zlib.decompress(blob))", "true"),
+    ("sys.modules.get('builtins', None).ev~al(zlib.decompress(blob))", "true"),
+    ("__import__('builtins' + '')   .ex~ec(zlib.decompress(blob))", "true"),
+    ("_builtins.ex~ec(zlib.decompress(blob))", "true"),
+    (r"code = 'import zlib\nbuiltins.ex~ec(zlib.decompress(blob))'", "true"),
+    # Each standard way to reach the builtins namespace.
+    ("__builtins__.__dict__~['exec'](blob)", "true"),
+    ("__import__('builtins').__dict__~['exec'](blob)", "true"),
+    ("vars(builtins)~['exec'](blob)", "true"),
+    ("vars(__builtins__)~['eval'](blob)", "true"),
+    ("vars(__import__('builtins'))~.get('exec')(blob)", "true"),
+    ("globals()['__builtins__']~['exec'](blob)", "true"),
+    ("get~attr(globals()['__builtins__'], 'exec')(blob)", "true"),
+    ("get~attr(globals().get('__builtins__'), 'exec')(blob)", "true"),
+    ("get~attr(sys.modules['builtins'], 'exec')(blob)", "true"),
+    ("get~attr(importlib.import_module('builtins'), 'eval')(blob)", "true"),
+    # Ordinary code that a wider pattern would report.
+    ("config = ast.literal_ev~al(zlib.decompress(blob).decode())", "false"),
+    ("state = gzip.decompress(blob); model.ev~al()", "false"),
+    ("match = regex.ex~ec(bytes.fromhex(blob).decode())", "false"),
+    ("proc = await create_subprocess_ex~ec(tool, bytes.fromhex(key))", "false"),
+    ("data = bytearray.fromhex(blob)", "false"),
+    ("__builtins__~['len'](items)", "false"),
+    ("get~attr(builtins, 'len')(items)", "false"),
+    ("vars(builtins)~['len'](items)", "false"),
+    ("get~attr(sys.modules['builtins'], 'len')(items)", "false"),
+    ("handler = shell_builtins~['exec']", "false"),
+    ("names = ('builtins', 'exec')", "false"),
+    ("shell_builtins = regex.ex~ec(zlib.decompress(blob))", "false"),
+    ("exec_ = get~attr(moves.builtins, 'exec')", "false"),
+    ("data = zlib.decompress(blob)", "false"),
+    ("subprocess.r~un(cmd, encoding='utf-8').stdout.decode()", "false"),
+    ("curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", "false"),
+])
+def test_supply_chain_scan_flags_other_encodings_but_not_ordinary_code(repo, step, line, found):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    assert _scan_pr(repo, step, base, {"mod.py": line.replace("~", "") + "\n"}) == found
+
+
 def _module_with_payload() -> tuple[str, str]:
     """A module that already holds a payload-shaped line, and a different payload line."""
     decode = "base64." + "b64decode"

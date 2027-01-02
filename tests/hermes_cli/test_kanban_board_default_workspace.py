@@ -10,7 +10,12 @@ it when no explicit workspace is given.
 Behavior contracts covered:
 
 * ``write_board_metadata`` validates the kind and clears on "".
-* A ``worktree`` default requires a ``default_workdir`` anchor.
+* A ``worktree`` default requires a ``default_workdir`` anchor inside a git
+  repository (``dir``: any absolute directory) — checked at the write, both
+  when the kind is declared and when the workdir changes under one.
+* The dashboard API keeps ``default_workspace_kind`` as the effective default
+  its existing clients prefill from, and reports/accepts the declaration as
+  ``declared_workspace_kind`` so a read-modify-write cannot mint one.
 * ``create_task`` inherits the declared kind for omitted workspaces, and an
   explicit ``scratch`` still overrides it (the #106342 opt-out contract).
 * CLI: ``boards create --default-workspace`` and
@@ -126,7 +131,36 @@ class TestBoardMetadataKind:
         with pytest.raises(ValueError, match="dir"):
             kb.write_board_metadata("demo", default_workspace_kind="dir")
 
+    def test_worktree_kind_requires_git_workdir(self, fresh_home, tmp_path):
+        # A nonempty workdir is not necessarily a usable anchor: dispatch
+        # raises "not inside a git repo" for worktree, so the declaration is
+        # refused at the write; dir accepts the same plain directory.
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        with pytest.raises(ValueError, match="git repository"):
+            kb.create_board("demo", default_workdir=str(plain), default_workspace_kind="worktree")
+        assert not kb.board_metadata_path("demo").exists()
+        kb.create_board("demo", default_workdir=str(plain), default_workspace_kind="dir")
+        assert kb.read_board_metadata("demo")["default_workspace_kind"] == "dir"
 
+    @pytest.mark.parametrize("kind", ["worktree", "dir"])
+    def test_persistent_kind_requires_absolute_workdir(self, fresh_home, kind):
+        with pytest.raises(ValueError, match="absolute"):
+            kb.create_board("demo", default_workdir="relative/dir", default_workspace_kind=kind)
+
+    def test_moving_declared_worktree_anchor_outside_git_refused(self, fresh_home, repo, tmp_path):
+        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        with pytest.raises(ValueError, match="git repository"):
+            kb.write_board_metadata("demo", default_workdir=str(plain))
+        assert kb.read_board_metadata("demo")["default_workdir"] == str(repo)
+        # Clearing the declaration first makes the same re-point fine.
+        kb.write_board_metadata("demo", default_workspace_kind="")
+        kb.write_board_metadata("demo", default_workdir=str(plain))
+        meta = kb.read_board_metadata("demo")
+        assert meta["default_workspace_kind"] is None
+        assert meta["default_workdir"] == str(plain)
 
     def test_hand_edited_garbage_kind_refused_at_create_task(self, fresh_home):
         # board.json is hand-editable and validation is write-side only; a
@@ -166,7 +200,23 @@ class TestCreateTaskDefaultKind:
             task = kb.get_task(conn, tid)
         assert task.workspace_kind == "worktree"
 
+    def test_declared_worktree_resolves_without_a_task_path(self, fresh_home, repo):
+        # The point of the declaration: a card created with no workspace at
+        # all is born worktree, and dispatch's real resolver materializes
+        # <repo>/.worktrees/<id> from the board anchor.
+        from hermes_cli import kanban_db_workspace as kbw
 
+        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
+        with kbc.connect_closing(board="demo") as conn:
+            tid = kb.create_task(conn, title="t", board="demo")
+            task = kb.get_task(conn, tid)
+        assert task.workspace_kind == "worktree"
+        # No per-task path was given: the card inherits the board anchor.
+        assert task.workspace_path == str(repo)
+        resolved = kbw.resolve_workspace(task, board="demo")
+        assert resolved.is_dir()
+        assert resolved.parent.name == ".worktrees"
+        assert resolved.parent.parent.resolve() == repo.resolve()
 
     def test_explicit_scratch_overrides_board_default(self, fresh_home, repo):
         kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
@@ -301,6 +351,12 @@ class TestDashboardDeclaredVsEffective:
         assert r.status_code == 400, r.text
         assert "default_workdir" in r.json()["detail"]
 
+    def test_post_boards_rejects_worktree_on_plain_directory(self, client, fresh_home, tmp_path):
+        r = client.post("/api/plugins/kanban/boards", json={
+            "slug": "demo2", "default_workdir": str(tmp_path), "declared_workspace_kind": "worktree"})
+        assert r.status_code == 400, r.text
+        assert "git repository" in r.json()["detail"]
+
     def test_explicit_scratch_through_api_beats_declared_worktree(self, client, fresh_home, repo):
         # What the dialogs send for an explicit scratch on a persistent board.
         kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
@@ -333,11 +389,11 @@ class TestCli:
         assert rc == 0
         assert kb.read_board_metadata("demo")["default_workspace_kind"] == "dir"
 
-    def test_set_default_workspace_round_trip(self, fresh_home, capsys):
+    def test_set_default_workspace_round_trip(self, fresh_home, repo, capsys):
         kb.create_board("demo")
         rc = _run_cli("set-default-workspace", "demo", "worktree", home=fresh_home)
         assert rc == 2  # guard: no default_workdir yet
-        kb.write_board_metadata("demo", default_workdir="/tmp/whatever")
+        kb.write_board_metadata("demo", default_workdir=str(repo))
         rc = _run_cli("set-default-workspace", "demo", "worktree", home=fresh_home)
         assert rc == 0
         assert kb.read_board_metadata("demo")["default_workspace_kind"] == "worktree"
@@ -369,8 +425,4 @@ class TestExport:
             meta = json.load(tf.extractfile("demo/board.json"))
         assert meta["default_workspace_kind"] is None
         assert meta["default_workdir"] is None
-
-
-
-
 

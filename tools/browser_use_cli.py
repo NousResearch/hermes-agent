@@ -30,7 +30,8 @@ from agent.image_replay import retain_tool_image
 from agent.redact import redact_sensitive_text
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
-    own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
+    own_process_groups, own_running_process, register_child, release_process_group_once_empty, spawn_env,
+    spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
@@ -909,7 +910,7 @@ def _published_daemon_pid(env: dict) -> Optional[int]:
 
 def _own_harness_daemon_until_owned(env: dict) -> Optional[bool]:
     """Periodic check while browser_exec runs: own the daemon as soon as it publishes its pid, then
-    stop (False). It also stops once the daemon can never be ours (Windows, a managed worker, a daemon
+    stop (False). It also stops once the daemon can never be ours (a managed worker, a daemon
     another Hermes started), instead of re-checking every tick for the whole call."""
     return None if _own_harness_daemon(env) is None else False
 
@@ -957,10 +958,8 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     Runs after every browser_exec (and while a long one runs, until the daemon is owned): a pid
     already owned for this daemon costs one file read.
 
-    Returns True once the daemon is owned, False when it can never be (Windows, a managed worker, a
-    daemon another Hermes started), None when there is nothing to own yet."""
-    if os.name != "posix":
-        return False  # Windows: the harness daemon is outside this process's job; nothing to register.
+    Returns True once the daemon is owned, False when it can never be (a managed worker, a daemon
+    another Hermes started, a job Windows refuses), None when there is nothing to own yet."""
     from agent.runtime_session_store import is_worker_process
     if is_worker_process():
         # A managed per-turn worker never owns it, so a killed worker does not take the browser the
@@ -979,11 +978,14 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
                 return True
         proc = psutil.Process(pid)
         argv = proc.cmdline()
-        if (os.getsid(pid) != pid or proc.uids().real != os.getuid()  # windows-footgun: ok — posix-only, returned above
-                or argv[argv.index("-m") + 1] != "browser_harness.daemon"):
+        if argv[argv.index("-m") + 1] != "browser_harness.daemon":
+            return None
+        if os.name == "posix" and (os.getsid(pid) != pid or proc.uids().real != os.getuid()):  # windows-footgun: ok — gated
             return None
         if not spawned_by_this_process(pid):
             return False  # another Hermes on the same BU_NAME started it: that Hermes owns it
+        if os.name == "nt" and not own_running_process(proc):
+            return False
     except (OSError, ValueError, IndexError, psutil.Error) as exc:
         logger.debug("browser_exec: no harness daemon to supervise for %s: %s", daemon[-1], exc)
         return None

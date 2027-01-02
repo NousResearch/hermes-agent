@@ -5,6 +5,7 @@ import json
 import pytest
 
 from agent.secret_scope import UnscopedSecretError
+from hermes_cli.auth_constants import AuthError
 from hermes_cli.plugin_host_wire import PluginHostError, error_payload, raise_remote
 from hermes_cli.plugin_rpc import PluginClientRequestError
 from hermes_sdk.services import HttpError, OAuthError
@@ -93,6 +94,16 @@ def test_an_unreadable_secret_keeps_its_class_and_what_it_names():
         assert type(info.value) is UnscopedSecretError and str(info.value) == str(original)
         assert (info.value.secret_name, info.value.developer_detail) == ("DEMO_API_KEY", "no scope installed")
         assert info.value.__notes__ == ["no scope installed"]
+
+
+def test_an_auth_error_keeps_what_the_credential_pool_reads():
+    details = {"provider": "acme", "code": "gone", "relogin_required": True, "retry_after": 3.0, "retryable": False}
+    for raised in (AuthError, type("Refined", (AuthError,), {})):
+        with pytest.raises(AuthError) as info:
+            _roundtrip(raised("no", **details))
+        assert type(info.value) is AuthError and (str(info.value), vars(info.value)) == ("no", details)
+    with pytest.raises(PluginHostError):
+        _roundtrip(type("AuthError", (Exception,), {})("mine"))
 
 
 def test_a_plugins_own_class_named_like_the_secret_error_is_a_plugin_host_error():

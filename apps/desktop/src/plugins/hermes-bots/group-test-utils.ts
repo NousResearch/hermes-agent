@@ -43,6 +43,7 @@ export const HELD_GROUP_ROOM: DurableGroupChat = {
   rosterOrder: 2,
   pinned: true,
   sectionId: 'work',
+  unseated: ['work::gamma'],
   syncRevision: 4
 }
 

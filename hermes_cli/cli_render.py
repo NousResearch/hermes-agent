@@ -445,6 +445,8 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     panel_width = max(20, _terminal_columns() - 4)
 
     normalized_mode = str(mode or "render").strip().lower()
+    if normalized_mode != "raw":
+        text = math_as_unicode(text or "")
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
         return _RichText(realign_markdown_tables(_strip_markdown_syntax(mark_line_breaks(text or "")), panel_width))
@@ -457,6 +459,17 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     # Rich drops <br> and glues the words around it; two trailing spaces are a Markdown line break.
     plain = realign_markdown_tables(mark_line_breaks(plain, "  \n"), panel_width)
     return Markdown(plain)
+
+
+def math_as_unicode(text: str) -> str:
+    """A whole answer with its ``$...$`` math as symbols; code rows stay as written."""
+    from agent.latex_macros import math_row_as_unicode
+    from hermes_cli.cli_modern_layout import _next_fence
+    rows, fence = [], None
+    for row in text.split("\n"):
+        is_code, fence = _next_fence(row, fence)
+        rows.append(row if is_code else math_row_as_unicode(row))
+    return "\n".join(rows)
 
 
 def _post_stream_transform_output(response: str, result: dict | None) -> str:

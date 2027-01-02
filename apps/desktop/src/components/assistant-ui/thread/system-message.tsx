@@ -1,7 +1,7 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import type { ReplySegment, ReplyStyle } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, Fragment, useCallback, useRef, useState } from 'react'
+import { type FC, Fragment, type ReactNode, use, useCallback, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -13,6 +13,8 @@ import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-repo
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { FoldToggleContext } from '@/components/assistant-ui/thread/work-fold-anchor'
+import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -268,6 +270,33 @@ const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; t
   )
 }
 
+/** A command's multi-line answer. It is open while it is the newest thing the user did, and folds to
+ *  the same short preview as a long code block once they send their next message. */
+const LongSlashOutput: FC<{ children: ReactNode }> = ({ children }) => {
+  const movedOn = useAuiState(s => {
+    const index = s.thread.messages.findIndex(message => message.id === s.message.id)
+
+    return index >= 0 && s.thread.messages.slice(index + 1).some(message => message.role === 'user')
+  })
+
+  // Opened at the end of the chat it is read from its first line, so the view holds as for a "Worked for" line.
+  const onFoldToggle = use(FoldToggleContext)
+  const [opened, setOpened] = useState(false)
+
+  const onToggle = (opening: boolean) => {
+    onFoldToggle(opening)
+    setOpened(opening)
+  }
+
+  return (
+    <div data-opened={opened ? '' : undefined} data-slot="aui_command-output">
+      <ExpandableBlock defaultExpanded={!movedOn} fadesContent onToggle={onToggle}>
+        {children}
+      </ExpandableBlock>
+    </div>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -372,15 +401,17 @@ const SystemMessageBody: FC = () => {
       >
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
-          <SlashOutput
-            className={cn(
-              'mt-0.5 block whitespace-pre-wrap',
-              tabular &&
-                'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
-            )}
-            segments={slashSegments}
-            text={output}
-          />
+          <LongSlashOutput>
+            <SlashOutput
+              className={cn(
+                'mt-0.5 block whitespace-pre-wrap',
+                tabular &&
+                  'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
+              )}
+              segments={slashSegments}
+              text={output}
+            />
+          </LongSlashOutput>
         ) : (
           <>
             <span className="mx-1.5 text-muted-foreground/35">·</span>

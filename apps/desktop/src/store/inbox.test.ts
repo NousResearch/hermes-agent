@@ -1,3 +1,4 @@
+import { GatewayTransportError } from '@hermes/shared'
 import { atom, type WritableAtom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -32,7 +33,9 @@ import { $activeConnectionId as activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
+import { $routeRequest } from '@/store/recovery-requests'
 import { $gatewayState, $sessions } from '@/store/session'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import type { ProfileInfo } from '@/types/hermes'
 
 import {
@@ -40,10 +43,15 @@ import {
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxMarkingAll,
   $inboxUnreadCount,
+  $inboxUnsupported,
   _resetInboxForTests,
+  findInboxResult,
   INBOX_TICK_MIN_GAP_MS,
   type InboxItem,
+  inboxResultFromSearch,
+  markAllInboxRead,
   markInboxItemRead,
   refreshInbox,
   watchInbox
@@ -379,6 +387,42 @@ describe('inbox store', () => {
     expect(alerts()).toEqual(['Job waiting'])
   })
 
+  it.each([
+    ['hides an archived result at once and reads it back when that is undone', true, 1],
+    ['leaves an archived result to a gateway that goes on listing it', false, 2]
+  ])('%s', async (_, archive, shown) => {
+    const stop = watchInbox()
+    let items = [item('a'), item('b')]
+    requestGatewayForAgent.mockImplementation(async () => ({ archive, items, unread_count: items.length }))
+    await refreshInbox()
+    // Another agent's run of the same id is not this one.
+    tombstoneSessions(['a'], { connection_id: 'local', profile: 'work' })
+    expect($inboxItems.get()).toHaveLength(2)
+
+    tombstoneSessions(['a'], { connection_id: 'local', profile: 'default' })
+    expect([$inboxItems.get().length, $inboxUnreadCount.get()]).toEqual([shown, shown])
+
+    items = archive ? [item('b')] : items
+    await refreshInbox()
+    items = [item('a'), item('b')]
+    untombstoneSessions(['a'], { connection_id: 'local', profile: 'default' })
+    await vi.waitFor(() => expect($inboxItems.get()).toHaveLength(2))
+    expect(alerts()).toEqual([])
+    untombstoneSessions(['a'])
+    stop()
+  })
+
+  it('does not announce an old result that archiving another one let back into the list', async () => {
+    serveList([item('new', { delivered_at: 20 })])
+    await refreshInbox()
+    serveList([item('old', { delivered_at: 10 })])
+    await refreshInbox()
+    expect(alerts()).toEqual([])
+    serveList([item('news', { delivered_at: 30 }), item('old', { delivered_at: 10 })])
+    await refreshInbox()
+    expect(alerts()).toEqual(['Job news'])
+  })
+
   it('keeps the error up for a failed agent until that agent answers, whatever its siblings say', async () => {
     setProfiles('default', 'work')
     const answers: Record<string, () => unknown> = {
@@ -430,6 +474,21 @@ describe('inbox store', () => {
     answers.work = unsupported
     await refreshInbox(new Set(['work']))
     expect([$inboxAvailable.get(), $inboxLoadError.get()]).toEqual([false, false])
+  })
+
+  it('calls the Inbox unsupported only while no visible agent offers it', async () => {
+    $activeConnectionId.set('lab')
+    setProfiles('default', 'work')
+    let workIsOld = false
+    requestGatewayForAgent.mockImplementation(async (_, profile) =>
+      profile === 'default' || workIsOld ? unsupported() : { items: [], unread_count: 0 }
+    )
+    await refreshInbox()
+    expect([$inboxUnsupported.get(), $inboxLoaded.get()]).toEqual([false, true])
+
+    workIsOld = true
+    await refreshInbox()
+    expect([$inboxUnsupported.get(), $inboxAvailable.get()]).toEqual([true, false])
   })
 
   it('keeps Retry when the visible agents change while disconnected, dropping failures that left', async () => {
@@ -518,6 +577,95 @@ describe('inbox store', () => {
     expect(notify).toHaveBeenCalledTimes(1)
   })
 
+  it('publishes nothing for an unchanged answer, and keeps the other rows when one changes', async () => {
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    const [a, b] = $inboxItems.get()
+    const published = vi.fn()
+    const stop = $inboxItems.listen(published)
+
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    expect(published).not.toHaveBeenCalled()
+
+    serveList([item('a'), item('b', { unread: false })])
+    await refreshInbox()
+    stop()
+    expect(published).toHaveBeenCalledTimes(1)
+    expect($inboxItems.get()[0]).toBe(a)
+    expect($inboxItems.get()[1]).toEqual({ ...b, unread: false })
+  })
+
+  it('sends an alert about one result to that result, and one about several to the list', async () => {
+    serveList([])
+    await refreshInbox()
+    serveList([item('a')])
+    await refreshInbox()
+    serveList([item('a'), item('b'), item('c')])
+    await refreshInbox()
+
+    const [one, several] = dispatchNativeNotification.mock.calls.map(([alert]) => alert.activate as string)
+
+    expect(several).toBe('/inbox')
+    expect(one.split('?')[0]).toBe('/inbox')
+    expect(inboxResultFromSearch(one.slice(one.indexOf('?')))).toEqual({
+      connectionId: 'local',
+      profile: 'default',
+      session_id: 'a'
+    })
+
+    // The in-app card's Open goes to the same place.
+    for (const [card, path] of [
+      [notify.mock.calls[0][0], one],
+      [notify.mock.calls[1][0], several]
+    ]) {
+      expect(card.action.label).toBe('Open')
+      card.action.onClick()
+      expect($routeRequest.get()?.path).toBe(path)
+    }
+  })
+
+  it('finds and reads a result of an agent this window does not show', async () => {
+    serveList([item('mine')])
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+    serveList([item('theirs')])
+
+    const row = await findInboxResult({ connectionId: 'lab', profile: 'work', session_id: 'theirs' })
+    requestGatewayForAgent.mockResolvedValueOnce({})
+    await markInboxItemRead(row!)
+
+    expect(requestGatewayForAgent.mock.calls).toEqual([
+      ['lab', 'work', 'inbox.list', { limit: 200 }],
+      ['lab', 'work', 'inbox.read', { read: true, session_id: 'theirs' }]
+    ])
+    expect($inboxUnreadCount.get()).toBe(1)
+  })
+
+  it.each(['has not loaded', 'loaded before it was filed'])('reads a result opened while its list %s', async state => {
+    const loaded = state !== 'has not loaded'
+
+    if (loaded) {
+      serveList([item('older')])
+      await refreshInbox()
+    }
+
+    const lists = holdLists()
+    const refresh = refreshInbox()
+    const row = { ...item('new'), connectionId: 'local', key: JSON.stringify(['local', 'default', 'new']), profile: 'default' }
+    await markInboxItemRead(row)
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.read', { read: true, session_id: 'new' })
+    // The list read that was under way answers from before the write.
+    lists.answer('default', item('new'))
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['default']))
+    lists.answer('default', item('new', { unread: false }))
+    await refresh
+
+    expect($inboxItems.get().map(entry => entry.unread)).toEqual([false])
+    expect($inboxUnreadCount.get()).toBe(0)
+  })
+
   it('rolls an optimistic read back when inbox.read fails, and keeps it through a stale page', async () => {
     serveList([item('a'), item('b')])
     await refreshInbox()
@@ -546,6 +694,78 @@ describe('inbox store', () => {
       read: true,
       session_id: 'a'
     })
+  })
+
+  it('marks every unread row read on its own agent, six at a time, leaving a result that lands meanwhile', async () => {
+    setProfiles('default', 'work')
+    const listed = Array.from({ length: 10 }, (_, i) => item(`run-${i}`, { unread: i > 0 }))
+    requestGatewayForAgent.mockImplementation(async () => ({ items: listed, unread_count: 9 }))
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+
+    let active = 0
+    let peak = 0
+    const held: Array<() => void> = []
+    requestGatewayForAgent.mockImplementation(async (_, profile, method) => {
+      if (method === 'inbox.list') {
+        return profile === 'work'
+          ? { items: [item('late'), ...listed], unread_count: 10 }
+          : { items: listed, unread_count: 9 }
+      }
+
+      peak = Math.max(peak, ++active)
+      await new Promise<void>(resolve => held.push(resolve))
+      active--
+
+      return {}
+    })
+    const run = markAllInboxRead()
+    // Every row changes at once; a second press does nothing.
+    expect([$inboxUnreadCount.get(), $inboxMarkingAll.get()]).toEqual([0, true])
+    await markAllInboxRead()
+    await refreshInbox()
+    await vi.waitFor(() => {
+      held.splice(0).forEach(release => release())
+      expect($inboxMarkingAll.get()).toBe(false)
+    })
+    await run
+
+    const reads = requestGatewayForAgent.mock.calls.filter(call => call[2] === 'inbox.read')
+    const wanted = listed.slice(1).map(row => row.session_id)
+    for (const profile of ['default', 'work']) {
+      expect(reads.filter(call => call[1] === profile).map(call => call[3].session_id)).toEqual(wanted)
+    }
+    expect(peak).toBe(6)
+    expect($inboxItems.get().filter(row => row.unread).map(row => row.session_id)).toEqual(['late'])
+    expect($inboxUnreadCount.get()).toBe(1)
+  })
+
+  it('keeps saved rows read when some fail, throws once, and stops asking an agent that went silent', async () => {
+    setProfiles('default', 'work')
+    const listed = Array.from({ length: 20 }, (_, i) => item(`run-${i}`))
+    requestGatewayForAgent.mockImplementation(async () => ({ items: listed, unread_count: 20 }))
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+    requestGatewayForAgent.mockImplementation(async (_, profile, __, params) => {
+      if (profile === 'work') {
+        throw new GatewayTransportError('no_reply', 'request timed out')
+      }
+
+      if (params.session_id === 'run-3' || params.session_id === 'run-7') {
+        throw new Error(`refused ${params.session_id}`)
+      }
+
+      return {}
+    })
+    await expect(markAllInboxRead()).rejects.toThrow()
+
+    const unread = (profile: string) =>
+      $inboxItems.get().filter(row => row.profile === profile && row.unread).map(row => row.session_id)
+    expect(unread('default')).toEqual(['run-3', 'run-7'])
+    expect(unread('work')).toHaveLength(20)
+    expect($inboxUnreadCount.get()).toBe(22)
+    expect($inboxMarkingAll.get()).toBe(false)
+    expect(requestGatewayForAgent.mock.calls.filter(call => call[1] === 'work').length).toBeLessThanOrEqual(6)
   })
 
   it('keeps Inbox and Retry reachable while a new scope loads and after a transient failure', async () => {

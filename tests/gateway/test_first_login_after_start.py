@@ -298,7 +298,7 @@ async def test_a_late_relay_does_not_hold_another_agents_inbox(cron_home, tmp_pa
     home = tmp_path / "profiles" / "b"
     home.mkdir(parents=True)
     filed = []
-    monkeypatch.setattr("cron.inbox.file_run", lambda job, content: filed.append(content))
+    monkeypatch.setattr("cron.inbox.file_run", lambda job, content, **_outcome: filed.append(content))
     monkeypatch.setattr(gateway_run, "_handoff_watch_scopes", lambda _r: [(None, None), ("b", home)])
     late = _late_runner("relay")
     late._profile_adapters["b"] = {}

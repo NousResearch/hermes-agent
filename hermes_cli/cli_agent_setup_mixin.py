@@ -72,7 +72,7 @@ def _credential_pool_notice(provider: str) -> tuple:
         if not pool.has_credentials() or pool.has_available():
             return False, []
         next_at = pool.next_available_at()
-        entries = pool.entries()
+        entries = pool.candidates()
     except Exception:
         return False, []
     lines = []
@@ -156,14 +156,14 @@ def _user_row_text(message) -> str | None:
     words, without the context the row carries for the model. None for a row only the model reads."""
     from session_rules.turns import (
         STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
-    from session_rules.typed_ask import typed_ask_view
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     # A compaction carrier shows only the ask it carries, never its handoff or frame.
     if (shown := project_compaction_message_for_display(message)) is None:
         return None
     # A mid-turn steer shows the user's words, not the model-facing marker.
     steer = steer_display_text(message) if message.get("display_kind") == STEER_DISPLAY_KIND else None
     return withheld_prompt_text(message) or steer or _user_display_text(
-        (typed_ask_view(shown) or shown).get("content"))
+        (job_prompt_view(shown) or typed_ask_view(shown) or shown).get("content"))
 
 
 def _tool_calls_summary(tool_calls) -> str:

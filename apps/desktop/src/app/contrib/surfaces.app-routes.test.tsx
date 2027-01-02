@@ -31,6 +31,7 @@ vi.mock('../page-views', () => ({
   ConnectionsView: () => <div data-testid="connections-view" />,
   DesignSystemView: () => null,
   InboxView: () => null,
+  MailView: () => null,
   MessagingView: () => null
 }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))

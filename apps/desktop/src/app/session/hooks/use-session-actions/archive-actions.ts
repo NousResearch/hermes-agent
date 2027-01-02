@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 
 import { getApiRequestProfile } from '@/api/client'
+import { $workspaceIsPage } from '@/app/routes'
 import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
@@ -255,7 +256,8 @@ export function useArchiveActions({
       )
 
       if (wasSelected) {
-        startFreshSessionDraft(true)
+        // Behind a page (the Inbox), only the chat goes: the page the user is on stays.
+        startFreshSessionDraft({ preserveRoute: $workspaceIsPage.get(), replaceRoute: true })
       }
 
       try {

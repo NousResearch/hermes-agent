@@ -620,7 +620,7 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                 if not _entry_serves_endpoint(leased_entry, base_url):
                     child_pool.release_lease(leased_cred_id)
                     leased_entry = next(
-                        (e for e in child_pool.entries() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
+                        (e for e in child_pool.candidates() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
                         None,
                     )
                     leased_cred_id = child_pool.acquire_lease(leased_entry.id) if leased_entry is not None else None

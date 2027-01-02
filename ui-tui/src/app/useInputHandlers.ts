@@ -589,28 +589,11 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return patchOverlayState({ subscription: null })
     }
 
-    if (overlay.skillsHub) {
-      return patchOverlayState({ skillsHub: false })
-    }
-
-    if (overlay.pluginsHub) {
-      return patchOverlayState({ pluginsHub: false })
-    }
-
-    if (overlay.connectors) {
-      return patchOverlayState({ connectors: false })
-    }
-
-    if (overlay.sessions) {
-      return patchOverlayState({ sessions: false })
-    }
-
-    if (overlay.agents) {
-      return patchOverlayState({ agents: false })
-    }
-
-    if (overlay.journey) {
-      return patchOverlayState({ journey: false })
+    const closeableOverlays = ['skillsHub', 'pluginsHub', 'connectors', 'mail', 'sessions', 'agents', 'journey'] as const
+    for (const key of closeableOverlays) {
+      if (overlay[key]) {
+        return patchOverlayState({ [key]: false })
+      }
     }
 
     if (overlay.widget) {

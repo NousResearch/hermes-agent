@@ -501,6 +501,7 @@ export const en: Translations = {
       microphoneNeedsHttps:
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
+      microphoneBlockedByWindows: 'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
@@ -3291,6 +3292,7 @@ export const en: Translations = {
     runAgain: 'Run again',
     deliveryLabels: {
       local: 'This desktop',
+      inbox: 'Inbox',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -3531,6 +3533,7 @@ export const en: Translations = {
     results: 'Results',
     pinned: 'Pinned',
     resizePinned: 'Resize Pinned (double-click to reset)',
+    resizeGroupChats: 'Resize Group chats (double-click to reset)',
     hidePinnedDetails: 'Hide profile and gateway',
     showPinnedDetails: 'Show profile and gateway',
     sessions: 'Sessions',
@@ -5554,6 +5557,8 @@ export const en: Translations = {
     attachImages: 'Attach images',
     clipboard: 'Clipboard',
     noClipboardImage: 'No image found in clipboard',
+    clipboardFileElsewhere:
+      'The file you copied isn’t saved on this computer (it may come from Remote Desktop), so it can’t be pasted here. Paste it into a folder on this computer first, then attach it from there.',
     clipboardPasteFailed: 'Clipboard paste failed',
     dropFiles: 'Drop files',
     dropFilesMore: (count: number) => `and ${count} more`,
@@ -5617,6 +5622,7 @@ export const en: Translations = {
   },
 
   pageDescriptions: {
+    inbox: 'Results your agents sent you, newest first.',
     library: 'Images, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services this agent runs on. Sign in with an account or add a key.',

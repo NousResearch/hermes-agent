@@ -180,10 +180,12 @@ def _save_on_older_gateway(connection, session_id, fmt, filename, redact):
           else t("cli.session.save_failed", error="the gateway returned no file"))
 
 
-def _write_save(session_id, fmt, filename, render):
+def _write_save(session_id, fmt, filename, render, overwrite=False):
     """Write a ``/save`` export on this machine: ``filename`` as typed (relative to the cwd), else
-    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home."""
+    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home. An existing file is
+    kept and the export lands beside it as ``<stem>-N`` unless ``overwrite`` was given."""
     from cli import datetime
+    from hermes_cli.session_export import write_new_file
     saved_dir = get_hermes_home() / "sessions" / "saved"
     try:
         saved_dir.mkdir(parents=True, exist_ok=True)
@@ -200,10 +202,13 @@ def _write_save(session_id, fmt, filename, render):
 
     try:
         content = render()
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+        if overwrite:
+            path.write_text(content, encoding="utf-8")
+        target = path if overwrite else write_new_file(path, content)
         label = {"json": "JSON", "md": t("cli.session.format_markdown"), "html": "HTML"}[fmt]
-        print(t("cli.session.save_ok", path=path, label=label))
+        print(t("cli.session.save_ok", path=target, label=label))
+        if target != path:
+            print(f"       {t('cli.session.save_kept_existing', name=path.name)}")
         if session_id:
             print(f"       {t('cli.session.save_resume_hint', session_id=session_id)}")
     except Exception as e:  # health: allow BLE001 -- /save's user boundary (main's, moved here): any render/write failure is printed
@@ -731,12 +736,10 @@ class CLISessionMixin:
         redaction pass before writing.
         """
         from hermes_cli.session_export import (
-            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save, split_save_args)
 
-        parts = cmd.split()[1:]
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        parts, flags = split_save_args(cmd.split()[1:])
+        redact, overwrite = "redact" in flags, "overwrite" in flags
         if not parts:
             print(SAVE_USAGE)
             return
@@ -755,7 +758,7 @@ class CLISessionMixin:
                 return
             content = _export_on_gateway(store.connection, self.session_id, fmt, filename, redact)
             if content is not None:
-                _write_save(self.session_id, fmt, filename, lambda: content)
+                _write_save(self.session_id, fmt, filename, lambda: content, overwrite)
             return
 
         # Prefer the durable DB row (metadata + tool calls); fall back to in-memory history.
@@ -783,7 +786,7 @@ class CLISessionMixin:
             from hermes_cli.session_export_md import redact_session_data
 
             session_data = redact_session_data(session_data)
-        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt))
+        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt), overwrite)
 
     def _publish_truncated_history(self, truncated: list, *, invalidate_prompt: bool) -> None:
         """Install a rewound history and mirror it onto the agent (flush index reset so the

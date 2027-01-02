@@ -52,6 +52,8 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -547,7 +549,10 @@ def test_merged_summary_keeps_the_carriers_native_blocks(llm, wire, tasks):
 # -- 4. a lock-contended overflow pass defers; a lock loser keeps the attempt ------------------------------------
 
 _SID = "lock-session"
-_RIVAL = "pid=4242:tid=1:agent=deadbeef:nonce=abcd1234"
+# The rival is live for the dead-owner probe everywhere: holding this process' pid keeps it out of the reclaim
+# path even where a bare pid is trusted (no PID namespaces, so no pidns= stamp), while tid/agent/nonce still mark
+# it as another path's holder. A fixed foreign pid is reclaimed there and the contention turns never contend.
+_RIVAL = f"pid={os.getpid()}:tid=1:agent=deadbeef:nonce=abcd1234"
 _SKIP_LOG = "compression skipped: another path is compressing"
 
 
@@ -740,3 +745,16 @@ def test_an_overflow_pass_that_waits_out_the_lock_sends_only_the_compacted_reque
     assert (result.get("completed"), result.get("final_response")) == (True, reply)
     assert not result.get("compression_exhausted") and not result.get("compression_deferred")
     assert holder_after is None  # the turn's own pass released the lease it took after the wait
+
+
+def test_the_simulated_rival_holder_is_never_reclaimed_as_a_dead_owner(monkeypatch):
+    """The contention fixture's rival must read as live to the probe that reclaims dead holders: on a platform
+    without PID namespaces (macOS, Windows) an unstamped ``pid=`` is trusted, so the probe runs for real there and
+    a fixed foreign pid frees the row before the turns above ever see contention."""
+    import process_identity
+
+    monkeypatch.setattr(process_identity, "_local_pid_namespace", lambda: process_identity._UNSUPPORTED)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    assert process_identity.holder_process_is_dead(f"pid={gone.pid}:tid=2:agent=0:nonce=0")  # the probe does run
+    assert not process_identity.holder_process_is_dead(_RIVAL)

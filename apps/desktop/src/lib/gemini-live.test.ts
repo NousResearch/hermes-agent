@@ -522,6 +522,25 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('a fresh session after a drop is told the newest words of a long turn', async () => {
+    vi.useFakeTimers()
+    const api = installSessionApi()
+    const { session, ws } = await startLiveSession()
+    const hear = (text: string) => ws.receive({ serverContent: { inputTranscription: { text } } })
+
+    hear('We walked along the sea and had lunch. '.repeat(40))
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    hear('Now book the train home.')
+    ws.drop(1006, '')
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+
+    const { history } = (api.mock.calls[1][0] as { body: { history: { content: { text: string }[] }[] } }).body
+    // The gateway keeps the first 600 characters of each turn.
+    expect(history.at(-1)?.content[0].text.slice(0, 600)).toMatch(/Now book the train home\.$/)
+
+    session.close()
+  })
+
   it('defers goAway rotation past an active turn and rotates after turnComplete or the 4s fallback', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()

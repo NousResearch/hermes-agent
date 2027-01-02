@@ -214,6 +214,15 @@ def test_a_portable_packages_catalog_entry_must_state_its_version(tmp_path):
     assert [name for name, ok, _ in report.checks if not ok] == ["catalog entry version"]
 
 
+@pytest.mark.platforms("posix")
+def test_a_scan_warning_names_the_folder_and_escapes_the_file_name(tmp_path):
+    plugin = _make_plugin(tmp_path, manifest=BASE_MANIFEST)
+    (plugin / "lib").mkdir()
+    (plugin / "lib/a\x1b[2Kb.py").write_text("eval('1 + 1')\n", encoding="utf-8")
+    warnings = "".join(validate_plugin_dir(plugin).warnings)
+    assert "(lib/a\\x1b[2Kb.py:1)" in warnings and "\x1b" not in warnings
+
+
 class TestCapabilityProbe:
     def test_undeclared_tool_registration_fails_with_diff(self, tmp_path):
         init = (

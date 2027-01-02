@@ -543,6 +543,7 @@ export const frOverrides = {
       microphoneNeedsHttps:
         "Le micro nécessite une connexion sécurisée. Ouvrez la Webapp en HTTPS, ou via un tunnel SSH vers 127.0.0.1, pour l'utiliser.",
       microphonePermissionDenied: "L'autorisation du microphone a été refusée.",
+      microphoneBlockedByWindows: 'Windows bloque le microphone. Activez Hermes Agent (ou les applications de bureau) dans Paramètres > Confidentialité et sécurité > Microphone.',
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
@@ -3843,6 +3844,7 @@ export const frOverrides = {
     runAgain: 'Relancer',
     deliveryLabels: {
       local: 'Ce bureau',
+      inbox: 'Boîte de réception',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4084,6 +4086,7 @@ export const frOverrides = {
     results: 'Résultats',
     pinned: 'Épinglées',
     resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    resizeGroupChats: 'Redimensionner les discussions de groupe (double-clic pour réinitialiser)',
     hidePinnedDetails: 'Masquer le profil et le gateway',
     showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
@@ -4948,6 +4951,7 @@ export const frOverrides = {
   },
   onboarding: frOnboarding,
   pageDescriptions: {
+    inbox: 'Les résultats envoyés par vos agents, les plus récents en premier.',
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
@@ -6305,6 +6309,8 @@ export const frOverrides = {
     attachImages: 'Joindre des images',
     clipboard: 'Presse-papiers',
     noClipboardImage: 'Aucune image trouvée dans le presse-papiers',
+    clipboardFileElsewhere:
+      'Le fichier copié n’est pas enregistré sur cet ordinateur (il vient peut-être du Bureau à distance) et ne peut donc pas être collé ici. Collez-le d’abord dans un dossier de cet ordinateur, puis joignez-le depuis ce dossier.',
     clipboardPasteFailed: 'Échec du collage depuis le presse-papiers',
     dropFiles: 'Déposer des fichiers',
     dropFilesMore: (count: number) => `et ${count} de plus`,

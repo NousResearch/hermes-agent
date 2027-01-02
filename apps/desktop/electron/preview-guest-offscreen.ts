@@ -16,6 +16,7 @@
 
 import type { WebContents } from 'electron'
 
+import { isAskingIn } from './app-question'
 import { type GuestCommand, noteGuestCommand } from './preview-guest-leave-question'
 
 const hiddenGuests = new Set<number>()
@@ -71,6 +72,11 @@ export function isPreviewGuestShown(guest: WebContents): boolean {
 export function commandFocusedGuest(command: GuestCommand, focused: null | undefined | WebContents): boolean {
   if (!focused || focused.isDestroyed() || focused.getType() !== 'webview' || isPreviewGuestHidden(focused)) {
     return false
+  }
+
+  // Claimed, and nothing done: the page is what its window is asking about.
+  if (isAskingIn(focused.hostWebContents)) {
+    return true
   }
 
   const history = focused.navigationHistory

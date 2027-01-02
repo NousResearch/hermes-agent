@@ -12,6 +12,7 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 - no queued/started admission, live managed worker, in-flight agent/cron/API run, background
   process or async delegation, active heartbeat/loop, a goal parked on a wait barrier (its wake is
   due here, not on the next start), pending handoff or hosted-room task;
+- no trigger on a connected app that this gateway receives events for;
 - no stopped subagent still owed an automatic resume or its give-up report (``delegation.auto_resume``).
 
 Every probe fails CLOSED: an unreadable source counts as work, so the gateway stays up. A gateway with
@@ -219,6 +220,8 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
     try:
         if count_clients and (reason := _client_busy(runner, window)):
             return reason
+        if count_clients and getattr(runner, "_app_triggers_wanted", False):  # events wait out a restart
+            return "an app trigger needs this gateway"
         if not count_clients and _attaching(runner):
             return "client attaching"
         if runner._draining or not runner._running:

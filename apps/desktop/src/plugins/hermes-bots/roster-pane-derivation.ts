@@ -130,7 +130,7 @@ export function deriveRosterRows(input: RosterRowsInput) {
   const groupRows = groupNames
     .map(name => ({
       name,
-      members: groupChatMemberBots(name, roster, allMeta)
+      members: groupChatMemberBots(name, roster, allMeta, groupRooms)
     }))
     .filter(row => groupMatchesRosterFilters(row.name, row.members, allMeta, query, gatewayFilter))
     .map((row): RosterGroupRow => ({

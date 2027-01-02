@@ -10,9 +10,9 @@ from agent.insights import (
 )
 from persistence.sqlite.conversation.usage_analytics import _InsightQueries
 from agent.usage_pricing import (
-    format_duration_compact as _format_duration,
     has_known_pricing as _has_known_pricing,
 )
+from hermes_cli.duration_format import format_duration_compact as _format_duration
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_location
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session, seed_usage
@@ -177,6 +177,13 @@ class TestFormatDuration:
     def test_hours_with_minutes(self):
         result = _format_duration(5400)  # 1.5 hours
         assert result == "1h 30m"
+
+    @pytest.mark.parametrize("seconds", [59.5, 59.99, 3570, 3599.9])
+    def test_never_prints_a_full_unit_below_the_next_one(self, seconds):
+        # 59.6 s read "60s" and 59.6 min read "60m": 60 of a unit always rolls into the next one.
+        # The status bar and /usage read it as ``cli.format_duration_compact``.
+        from cli import format_duration_compact as cli_format
+        assert not {_format_duration(seconds), cli_format(seconds)} & {"60s", "60m"}
 
 class TestBarChart:
     def test_basic_bars(self):

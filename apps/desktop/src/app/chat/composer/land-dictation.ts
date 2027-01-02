@@ -16,6 +16,15 @@ const noteLanded = (scope: null | string, text: string, take: object) => {
 
 export const forgetLandedWords = (scope: null | string) => void landed.delete(draftKey(scope))
 
+/** Words another part of the app (a plugin, a card) put in the draft. */
+export const noteInsertedWords = (scope: null | string, text: string) =>
+  text.trim() ? noteLanded(scope, text, {}) : undefined
+
+/** Whether `text` is, holds or is cut from words that were dictated into this draft or put there by
+ *  another part of the app, so the person did not type it. */
+export const holdsLandedWords = (scope: null | string, text: string): boolean =>
+  (landed.get(draftKey(scope)) ?? []).some(entry => entry.text.includes(text) || text.includes(entry.text))
+
 /** Where `take`'s earlier words stand in the draft, or -1 unless they are certainly its own: put
  *  there once, by this take alone, with nothing sent since, on lines of their own. */
 function ownWordsAt(scope: null | string, draft: string, preview: string, take: object): number {

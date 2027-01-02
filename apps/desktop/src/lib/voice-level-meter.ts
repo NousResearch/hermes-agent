@@ -6,7 +6,7 @@ export function startVoiceLevelMeter(
   source: MediaStreamAudioSourceNode,
   onLevel: (level: number, audioTimeMs: number, isCurrent: boolean) => void,
   onError: () => void
-): { stop: () => void; ready: Promise<boolean> } {
+): { stop: () => void; ready: Promise<boolean>; setSource: (next: MediaStreamAudioSourceNode) => void } {
   let disposed = false
   let node: AudioWorkletNode | null = null
   let connected = false
@@ -34,6 +34,16 @@ export function startVoiceLevelMeter(
 
     node.disconnect()
     node = null
+  }
+
+  /** Read another capture from now on; the meter and its clock run on. */
+  const setSource = (next: MediaStreamAudioSourceNode) => {
+    if (node && connected) {
+      source.disconnect(node)
+      next.connect(node)
+    }
+
+    source = next
   }
 
   const fail = () => {
@@ -92,5 +102,5 @@ export function startVoiceLevelMeter(
     settleReady(true)
   })().catch(fail)
 
-  return { stop, ready }
+  return { stop, ready, setSource }
 }

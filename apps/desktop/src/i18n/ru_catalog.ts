@@ -62,6 +62,7 @@ export const ruCatalog = {
   updatedDate: 'Обновлено',
   repository: 'Репозиторий',
   documentation: 'Документация',
+  tierLabels: { official: 'Официальный', verified: 'Проверенный', community: 'Сообщество' },
   noResults: 'Совпадений нет',
   tryAnother: 'Попробуйте другой запрос или сбросьте фильтры.',
   clearFilters: 'Сбросить фильтры',

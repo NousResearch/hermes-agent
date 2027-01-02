@@ -3877,11 +3877,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             approval_id = next(counter)
             buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
                        for label, choice, _ in prompt.actions]
-            def on_sent(_msg):
+            def on_sent(msg):
                 self._approval_state[approval_id] = prompt.session_key
                 if prompt.request_id:
                     self._approval_request_ids[approval_id] = prompt.request_id
                 self._approval_kinds[approval_id] = prompt.kind
+                prompt.watch(self, prompt.chat_id, sent_message_id(msg), lambda: approval_id in self._approval_state)
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
         return await self._send_prompt(
             "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
@@ -4419,8 +4420,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 label = t("platform.telegram.approval." + {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(choice, "resolved_generic"))
                 edit_text = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
             else:
-                label = t("platform.telegram.approval.expired")
-                edit_text = approval_expired_text("platform.telegram.approval.expired_detail", label=label)
+                label = approval_expired_text("platform.telegram.approval.expired", request_id=request_id)
+                edit_text = approval_expired_text("platform.telegram.approval.expired_detail", request_id=request_id, label=label)
             await answer_callback(query, label[:_TOAST_LIMIT])
             await edit_keeping_prompt(self, query, edit_text)
         # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.

@@ -224,7 +224,7 @@ Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the
 
 If you pause at 8/12, `/goal resume` keeps you at 8/12 with four turns left. At 12/12, resuming gives you another 12 turns. `/goal resume 5` explicitly starts a new five-turn round.
 
-### When the model gives no reply
+### When the model gives no reply or the turn fails
 
 Sometimes a model ends a goal turn with nothing at all, even after the turn's own retries. There is nothing to judge, so the goal pauses after that one turn instead of paying for more of them, and tells you:
 
@@ -232,7 +232,9 @@ Sometimes a model ends a goal turn with nothing at all, even after the turn's ow
 ⏸ Goal paused — the model ended this turn without a reply. Use /goal resume to try again, /model to switch model, or /goal clear to stop.
 ```
 
-Turns that failed or that you stopped keep their own handling, and a background notice the model had nothing to add to does not pause the goal.
+A turn that failed after its own retries (provider down, key rejected, no credit) pauses the goal the same way and names the cause, for example `⏸ Goal paused — the AI model service is overloaded right now.` Nothing is retried until you run `/goal resume`.
+
+Turns that you stopped or that never started keep their own handling, and a background notice the model had nothing to add to does not pause the goal.
 
 ### User messages always preempt
 

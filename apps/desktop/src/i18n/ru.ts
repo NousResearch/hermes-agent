@@ -223,6 +223,7 @@ export const ruOverrides = {
       microphoneNeedsHttps:
         'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
+      microphoneBlockedByWindows: 'Windows блокирует микрофон. Включите Hermes Agent (или классические приложения) в Параметры > Конфиденциальность и защита > Микрофон.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
@@ -2665,6 +2666,7 @@ export const ruOverrides = {
     },
     deliveryLabels: {
       local: 'Это приложение',
+      inbox: 'Входящие',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -2901,6 +2903,7 @@ export const ruOverrides = {
     results: 'Результаты',
     pinned: 'Закреплённые',
     resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
+    resizeGroupChats: 'Изменить размер групповых чатов (двойной щелчок — сброс)',
     hidePinnedDetails: 'Скрыть профиль и шлюз',
     showPinnedDetails: 'Показать профиль и шлюз',
     sessions: 'Сеансы',
@@ -4674,6 +4677,8 @@ export const ruOverrides = {
     attachImages: 'Прикрепить изображения',
     clipboard: 'Буфер обмена',
     noClipboardImage: 'Изображение в буфере обмена не найдено',
+    clipboardFileElsewhere:
+      'Скопированный файл не сохранён на этом компьютере (возможно, он скопирован через удалённый рабочий стол), поэтому вставить его сюда нельзя. Сначала вставьте его в папку на этом компьютере, затем прикрепите оттуда.',
     clipboardPasteFailed: 'Вставка из буфера обмена не удалась',
     dropFiles: 'Перетащите файлы',
     dropFilesMore: (count: number) => `и ещё ${count}`,
@@ -4716,6 +4721,7 @@ export const ruOverrides = {
     }
   },
   pageDescriptions: {
+    inbox: 'Результаты, которые прислали ваши агенты, сначала новые.',
     library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
     agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
     providers: 'Сервисы ИИ, на которых работает этот агент. Войдите в аккаунт или добавьте ключ.',

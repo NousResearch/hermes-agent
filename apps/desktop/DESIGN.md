@@ -400,9 +400,9 @@ Below New chat the sidebar follows the same panel (Centre 16292:15509): sections
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
 Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
-(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
-the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
-uppercase. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
+(empty for a read chat, open or not; brand for unread news; the status tones while a turn runs or
+waits), their tags, ages and statuses in the mono font, 10px uppercase. A color the user gave a chat is
+a 3x16px bar before that slot in every state, never a dot, so it cannot read as unread. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
 1px inset brand rule (HADESK-834), so it outranks the agent card that contains it. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
@@ -1817,7 +1817,7 @@ Settings → Appearance → Window layout offers **Minimize to tray**, off by de
 local to this desktop installation. When enabled, minimizing ordinary windows
 hides them without stopping their work. Close, Alt+F4, and Cmd+Q keep their
 normal behavior. The tray's **Show Hermes** restores hidden windows;
-**Quit Hermes** keeps the ordinary active-work confirmation and teardown.
+**Quit Hermes** asks and tears down like any other quit (see **Leaving the app**).
 On macOS the tray lives in the menu bar; the Dock icon hides only when no normal
 window remains visible and returns on restore. If the tray is unavailable,
 ordinary minimize/close behavior is retained rather than hiding an unreachable app.
@@ -2061,6 +2061,14 @@ so glass and message-bubble transparency do not reveal scrolling text.
   that wants the answer inline instead of a mounted dialog calls `confirm()`
   from `src/store/confirm.ts`, which renders this same primitive through the
   single `ConfirmHost` at the shell — the way `notify()` backs notifications.
+- **Leaving the app:** quitting or closing a window asks when it would lose
+  something: unsaved file edits, unsaved text in a Browser page, or, when the app
+  owns a server that stops with it (some SSH connections), a running chat. A
+  chat that keeps running on its gateway is not a reason to ask. The question is
+  the same `ConfirmDialog`, opened on the safe answer (`electron/app-question.ts`).
+  Restarting to update asks about file edits the same way. The native box stays for
+  a window that cannot show it, for a reload, and for prompts raised before any
+  window exists.
 
 ## Chat typography
 
@@ -2183,8 +2191,8 @@ ink beside the brand pixel.
   `--z-modal-backdrop` / `--z-modal` / `--z-modal-popover`, `--z-over-modal`
   (toasts, tooltips, command surfaces) and `--z-over-modal-content`,
   `--z-switcher-backdrop` / `--z-switcher`, then the boot chain
-  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`. Plain
-  `z-10`/`z-20` are still right for stacking _within_ one component.
+  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`, then
+  `--z-app-question` (whether to quit). Plain `z-10`/`z-20` are still right for stacking _within_ one component.
 
 ## Iconography & brand
 

@@ -528,10 +528,14 @@ def _goal_followup_after_turn(
         goal_followup = recovery_prompt or None
     except Exception as _goal_recovery_exc:
         _hook_failure("goal compression recovery", _goal_recovery_exc)
-    if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
+    from hermes_cli.goals.no_reply import ended_without_reply, failed_turn_reason
+    failure = failed_turn_reason(result)
+    if compression_exhausted or not (failure or _is_successful_goal_turn(result, status, raw)):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=not failure)) is not None:
+            if failure and goal_mgr.state.created_at > (_turn_started_at(session) or float("inf")):  # ty: ignore[unresolved-reference]
+                return goal_followup  # set while this turn ran: the failure is not the new goal's
             from hermes_cli.goals import count_active_delegations, judge_on_agent_route
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
@@ -541,10 +545,9 @@ def _goal_followup_after_turn(
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
             with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
-                from hermes_cli.goals.no_reply import ended_without_reply
                 no_reply = goal_mgr.is_active() and ended_without_reply(result)
                 decision = goal_mgr.evaluate_after_turn(
-                    "" if no_reply else raw, user_initiated=bool(user_message), user_message=user_message,
+                    "" if no_reply or failure else raw, failure=failure, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
                 if goal_mgr.superseded:
                     decision = goal_mgr.continue_after_edit(decision) or decision

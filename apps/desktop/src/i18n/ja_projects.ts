@@ -62,6 +62,11 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'リポジトリ',
   lowDiskCreateAnyway: 'それでも作成',
   lowDiskCreating: '作成中…',
+  gitInitTitle: 'このフォルダーで Git を初期化しますか？',
+  gitInitBody:
+    'このフォルダーはまだ Git リポジトリではありません。ワークツリーを作成するため、Hermes はここに空の最初のコミットを持つリポジトリを初期化できます。ファイルはそのまま残り、コミットされません。新しいワークツリーは空の状態で始まり、現在このフォルダーにあるファイルは含まれません。',
+  gitInitFolder: 'フォルダー',
+  gitInitConfirm: 'Git を初期化',
   worktreeProjectLabel: 'プロジェクト',
   worktreeProjectPlaceholder: 'プロジェクトを検索…',
   worktreeProjectNone: 'フォルダのあるプロジェクトがありません',

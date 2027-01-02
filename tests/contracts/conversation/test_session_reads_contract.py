@@ -271,6 +271,17 @@ def test_session_ids_with_model_config_key_newest_first(backend, scope_a):
     assert store_a.sessions.session_ids_with_model_config_key("absent") == ()
 
 
+def test_recent_model_config_key_ids_leave_out_what_the_user_archived(backend, scope_a):
+    store_a = backend.open(scope_a)
+    for sid in ("rk-1", "rk-2", "rk-3"):
+        store_a.sessions.create(_new(sid, model_config={"onboarding": 1}))
+    store_a.sessions.set_archived(SessionId("rk-3"), True)
+    # CONTRACT: a deliberately archived session takes no place in the bounded page; restoring it lists it again.
+    assert store_a.sessions.recent_model_config_key_ids("onboarding", 1) == ("rk-2",)
+    store_a.sessions.set_archived(SessionId("rk-3"), False)
+    assert store_a.sessions.recent_model_config_key_ids("onboarding", 2) == ("rk-3", "rk-2")
+
+
 # ── empty candidates and picker rows ──────────────────────────────────────────
 
 

@@ -5,6 +5,7 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { downloadBlob } from '@/lib/download'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
@@ -283,7 +284,20 @@ export function useVoiceRecorder({
     }
 
     // Persistent: sending a message clears other notices, and this one holds the only recording.
-    const offer = { persistent: true, secondaryAction: { label: t.common.retry, onClick: () => void again() } }
+    // A take over the gateway's or the provider's size limit (HTTP 413) is refused every time: hand over the file.
+    const tooLarge = /\b413: /.test(String(error)) || (error as { reason?: unknown } | null)?.reason === 413
+
+    const saveTake = () => {
+      downloadBlob(audio, `recording.${audio.type.split(/[/;]/)[1] || 'webm'}`)
+      offerRetry(error, dictation, audio) // the press closed the notice, and the save dialog can be cancelled
+    }
+
+    const offer = {
+      persistent: true,
+      secondaryAction: tooLarge
+        ? { label: t.common.save, onClick: saveTake }
+        : { label: t.common.retry, onClick: () => void again() }
+    }
 
     if (error) {
       notifyError(error, voiceCopy.transcriptionFailed, offer)

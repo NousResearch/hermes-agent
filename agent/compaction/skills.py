@@ -227,8 +227,11 @@ def _build_verbatim_user_section(
 
     for item in quotable:
         room = budget - reserved - used
-        if room <= 0 or not quote(item, cap, room):
+        if room <= 0:
             break
+        # A quote too long for the room left is skipped, never a stop: a shorter correction behind it still fits, and
+        # the skipped one would have taken the whole remaining budget as a cut quote (#181216).
+        quote(item, cap, room)
     if opening is not None:
         quote(opening, _LEAN_OPENING_MESSAGE_MAX_CHARS, budget - used)
     return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
@@ -300,6 +303,35 @@ def carried_sections(summary: str) -> CarriedSections:
             for entry in anchor_index_entries(section):
                 anchors.setdefault((entry.label, entry.value), entry)
     return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
+
+
+# The Goal line only a deterministic fallback writes. A model-written summary must not keep it: the claim is the
+# fallback's, and its presence in a previous summary is how the recovery pass recognizes one to hand over its quotes.
+_STATIC_FALLBACK_MARKER = "Recovered from a deterministic fallback because the LLM context summarizer was unavailable."
+_FALLBACK_QUOTE_RECOVERY_NOTE = (
+    "The handoff above is a deterministic fallback, and a fallback writes no narrative: a change the user made after "
+    "the opening request survives only in the quotes below. Carry every instruction still current, and the latest "
+    "change where they disagree, into the updated summary; code re-attaches the section itself."
+)
+
+
+def is_static_fallback_summary(text: str | None) -> bool:
+    """Whether *text* is a deterministic fallback handoff: it writes no narrative, so its quotes hold the only record
+    of a change the user made after the opening request (#181216). A user may quote the marker line in their own
+    message, so only the body outside the code-built sections decides it."""
+    return _STATIC_FALLBACK_MARKER in without_code_built_sections(text or "")
+
+
+def static_fallback_quote_section(text: str | None) -> str:
+    """*text*'s user quotes when *text* is a deterministic fallback handoff, else "".
+
+    A fallback writes no narrative, so its quotes hold the only record of a change made after the opening request;
+    the model summary that replaces it has to read them or the change is gone (#181216). They travel under the
+    code-built heading, so a copy the summarizer writes anyway is dropped like every other copy."""
+    if not is_static_fallback_summary(text):
+        return ""
+    quotes = carried_sections(text or "").quotes
+    return f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}{_build_verbatim_user_section([], carried=quotes)}" if quotes else ""
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:

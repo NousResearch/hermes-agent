@@ -14,7 +14,7 @@ from agent.turn_recovery import _pool_may_recover_from_rate_limit
 def _pool(entries: int = 2):
     p = MagicMock()
     p.has_available.return_value = True
-    p.entries.return_value = list(range(entries))
+    p.candidates.return_value = list(range(entries))
     return p
 
 

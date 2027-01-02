@@ -703,6 +703,20 @@ export async function removeSupersededPayloadCopy(host: CleanupHost, supersededK
   return true
 }
 
+/** Whether a live process or an installed gateway unit uses anything under `dir`. */
+export async function payloadDirInUse(dir: string, serviceUnitDirs: string[]): Promise<boolean> {
+  const real: string = await fs.promises.realpath(dir).catch(() => dir)
+  const spellings: string[] = [dir, real].flatMap(at => [`${at}${path.sep}`, systemdQuoted(`${at}${path.sep}`)])
+
+  return (
+    (await procHeldPaths()).some(used => used.startsWith(`${real}${path.sep}`)) ||
+    (await gatewayUnits(serviceUnitDirs)).some(unit => spellings.some(spelling => unit.includes(spelling)))
+  )
+}
+
+/** Keep another app's cleanup off a copy this process borrows. */
+export const holdBorrowedPayloadCopy = (build: string): Promise<boolean> => holdPayloadCopy(build, path.basename(build))
+
 async function copyBuild(host: PayloadCopyHost, build: string, partial: string): Promise<void> {
   const { root, key, source } = host.plan
   const freeBytes = host.freeBytes ?? statfsFree

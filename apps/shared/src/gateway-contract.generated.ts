@@ -2239,6 +2239,25 @@ export interface BotDeliveryRow {
   error?: string | null
 }
 export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_you' | 'failed'
+/** Fetch the current Hermes Mail workspace view for the signed-in user. */
+export interface HermesMailStatusParams {
+  profile?: string | null
+}
+/** Response from ``hermes_mail.status`` or ``hermes_mail.control``. */
+export interface HermesMailControlResult {
+  available: boolean
+  view?: Record<string, unknown> | null
+  links?: Record<string, unknown> | null
+  expires_at?: string | null
+  sync_state?: Record<string, unknown> | null
+  error_code?: string | null
+  error_message?: string | null
+}
+/** Dispatch a typed Hermes Mail control action on behalf of the signed-in user. */
+export interface HermesMailControlParams {
+  profile?: string | null
+  action: Record<string, unknown>
+}
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
@@ -2275,6 +2294,7 @@ export interface ClientCapabilitiesParams {
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
+  control_refusal_generation?: boolean
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2328,6 +2348,7 @@ export interface ClientCapabilitiesResult {
   device_bridge_connections?: boolean
   device_bridge_allowlist?: boolean
   device_bridge_hardware?: boolean
+  control_refusal_generation?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -5792,9 +5813,11 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
+/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  archive?: boolean
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5805,6 +5828,7 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  failed?: boolean | null
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -6999,6 +7023,7 @@ export interface MessageCompletePayload {
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
+  stop_reason?: 'max_tokens' | 'max_turn_requests' | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -7565,6 +7590,10 @@ export interface RpcMethods {
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
   'handoff.state': { params: HandoffStateParams; result: HandoffStateResult }
+  /** Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes). */
+  'hermes_mail.control': { params: HermesMailControlParams; result: HermesMailControlResult }
+  /** Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability. */
+  'hermes_mail.status': { params: HermesMailStatusParams; result: HermesMailControlResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
@@ -8032,6 +8061,8 @@ export const RPC_METHODS = [
   'handoff.fail',
   'handoff.request',
   'handoff.state',
+  'hermes_mail.control',
+  'hermes_mail.status',
   'i18n.catalog',
   'i18n.languages',
   'image.attach',

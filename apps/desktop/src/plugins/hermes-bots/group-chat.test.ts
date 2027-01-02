@@ -1113,7 +1113,7 @@ describe('sync worker', () => {
         members: [{ name: 'beta' }],
         sessions: {},
         syncRevision: 0,
-        watermarks: {}
+        watermarks: { 't::beta': 1 }
       }
     } as unknown as Record<string, GroupChat>)
 
@@ -1216,8 +1216,9 @@ describe('sync worker', () => {
     // Seated the way durableGroupChatMembers stores members from older
     // builds: this Desktop's connection ids, no install_id, all remoteSource.
     const seat = (name: string, connectionId = 'mine') => ({ name, connectionId, remoteSource: true, sourceScoped: true })
-    const driven = (roomId: string, members: object[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
-      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
+    const driven = (roomId: string, members: ReturnType<typeof seat>[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
+      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }],
+      watermarks: Object.fromEntries(members.map(member => [`${roomId}::${member.connectionId}::${member.name}`, 1])) })
 
     // Used here too, but a newer copy from another Desktop then replaced its
     // seats: that Desktop's `team` is not this Desktop's.
@@ -1299,9 +1300,10 @@ describe('sync worker', () => {
 
     host.profileRoutes = routes
     expect(await room.chat.dropForeignGroupChats()).toBe(true)
-    // The cleanup itself rewrites the shared machine's mirror without the leak.
+    // The cleanup itself rewrites the shared machine's mirror without the leak, and without a
+    // copy of `Support`: an agent of that name there is no proof that it is the member.
     await drain(() => gateways.team.revision < 2, 80)
-    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room', 'name:Support'])
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
     // The machine's own `Support` has an id and no message of the one adopted here: another room.
     expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Support 2', 'Unprovable'])
     expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Support 2', 'Unprovable'])

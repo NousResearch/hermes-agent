@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 
-import { type ProfileScope, testMcpServer } from '@/hermes'
-import { freshProbe, probeCache, probeKey, serverFingerprint } from '@/lib/mcp-probe-cache'
+import { type McpTestResult, type ProfileScope, testMcpServer } from '@/hermes'
+import { freshProbe, PROBE_TTL_MS, probeCache, probeKey, serverFingerprint } from '@/lib/mcp-probe-cache'
 import { type McpServerEntry, type McpServers, serverEnabled } from '@/lib/mcp-servers'
 import { countEnabledTools } from '@/lib/mcp-tool-filter'
 
@@ -11,6 +11,15 @@ export interface ProbeOptions {
   refresh?: boolean
   useCache?: boolean
 }
+
+interface MountedProbe {
+  at: number
+  epoch: number
+  key: string
+  value: Probe
+}
+
+const NO_PLUGIN_SERVERS: readonly { enabled: boolean; name: string }[] = []
 
 export interface McpProbes {
   costFor: (name: string, entry: McpServerEntry) => ServerCost
@@ -32,77 +41,137 @@ export interface UseMcpProbesOptions {
   servers: McpServers
 }
 
+/** The cache key of `name` as configured now, or null when neither the config nor a plugin has it. */
+const currentKey = (
+  {
+    pluginServers,
+    scopeProfileKey,
+    servers
+  }: Required<Pick<UseMcpProbesOptions, 'pluginServers' | 'scopeProfileKey' | 'servers'>>,
+  name: string
+): null | string =>
+  name in servers || pluginServers.some(server => server.name === name)
+    ? probeKey(name, servers[name], scopeProfileKey)
+    : null
+
 export function useMcpProbes({
   appProfile,
-  pluginServers = [],
+  pluginServers = NO_PLUGIN_SERVERS,
   profile,
   profileEpoch,
   scopeProfileKey,
   servers
 }: UseMcpProbesOptions): McpProbes {
-  const [probes, setProbes] = useState<Record<string, Probe>>({})
-  const probesRef = useRef(probes)
-  probesRef.current = probes
+  const [mountedProbes, setMountedProbes] = useState<Record<string, MountedProbe>>({})
+  const probesRef = useRef(mountedProbes)
+  const scope = { pluginServers, profile, scopeProfileKey, servers }
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
 
   const [toolCalls30d, setToolCalls30d] = useState<null | Record<string, number>>(null)
 
+  const replaceProbes = (next: Record<string, MountedProbe>) => {
+    // Update synchronously so superseding calls and effect replays see the new owner.
+    probesRef.current = next
+    setMountedProbes(next)
+  }
+
+  const putProbe = (serverName: string, key: string, value: Probe, at = Date.now()): MountedProbe => {
+    const mounted = { key, value, at, epoch: profileEpoch.current }
+    replaceProbes({ ...probesRef.current, [serverName]: mounted })
+
+    return mounted
+  }
+
   const setProbe = (serverName: string, value: Probe) => {
-    setProbes(current => ({ ...current, [serverName]: value }))
+    // Sign-in supersedes a pending probe, but not a replacement server configured while it ran.
+    const key = currentKey(scope, serverName)
+    if (key !== null && key === currentKey(scopeRef.current, serverName)) {
+      putProbe(serverName, key, value)
+    }
   }
 
   const runProbe = async (serverName: string, options?: ProbeOptions) => {
-    const epoch = profileEpoch.current
-    const key = probeKey(serverName, servers[serverName], scopeProfileKey)
+    // The caller's closure can predate a config edit; the request reads the saved config.
+    const current = scopeRef.current
+    const key = currentKey(current, serverName)
 
-    if (options?.useCache && !options.refresh) {
-      const cached = freshProbe(key)
-
-      if (cached) {
-        setProbes(current => ({ ...current, [serverName]: cached }))
-
-        return
-      }
+    // Not in the config this view holds yet (just added): the effect below probes it once it is.
+    if (key === null) {
+      return
     }
 
-    setProbes(current => ({ ...current, [serverName]: 'probing' }))
+    const epoch = profileEpoch.current
+
+    if (options?.useCache && !options.refresh && freshProbe(key)) {
+      const { at, result } = probeCache.get(key)!
+      putProbe(serverName, key, result, at)
+
+      return
+    }
+
+    const pending = putProbe(serverName, key, 'probing')
+    let result: McpTestResult
 
     try {
-      const result = await testMcpServer(serverName, profile ?? undefined, options)
-
-      if (profileEpoch.current !== epoch) {
-        return
-      }
-
-      probeCache.set(key, { at: Date.now(), result })
-      setProbes(current => ({ ...current, [serverName]: result }))
+      result = await testMcpServer(serverName, current.profile ?? undefined, options)
     } catch (err) {
-      if (profileEpoch.current !== epoch) {
-        return
-      }
-
-      const result = { ok: false, error: err instanceof Error ? err.message : String(err), tools: [] }
-      probeCache.set(key, { at: Date.now(), result })
-      setProbes(current => ({ ...current, [serverName]: result }))
+      result = { ok: false, error: err instanceof Error ? err.message : String(err), tools: [] }
     }
+
+    // A newer probe, a sign-in, a config edit or a profile switch owns the row now.
+    if (
+      profileEpoch.current !== epoch ||
+      probesRef.current[serverName] !== pending ||
+      currentKey(scopeRef.current, serverName) !== key
+    ) {
+      return
+    }
+
+    const at = Date.now()
+    probeCache.set(key, { at, result })
+    putProbe(serverName, key, result, at)
   }
 
+  const probes = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(mountedProbes)
+          .filter(([name, mounted]) => mounted.key === currentKey({ pluginServers, scopeProfileKey, servers }, name))
+          .map(([name, mounted]) => [name, mounted.value])
+      ),
+    [mountedProbes, pluginServers, scopeProfileKey, servers]
+  )
+
   useEffect(() => {
-    for (const [serverName, server] of Object.entries(servers)) {
-      if (!serverEnabled(server) || probesRef.current[serverName] !== undefined) {
-        continue
-      }
+    const enabled = new Set([
+      ...pluginServers.filter(server => server.enabled).map(server => server.name),
+      ...Object.keys(servers).filter(name => serverEnabled(servers[name]))
+    ])
 
-      void runProbe(serverName, { useCache: true })
+    // Retire removed/changed rows and pending requests of a disabled server or an
+    // earlier epoch; a late request must not regain ownership when its row is reused.
+    const mountedRows = Object.entries(probesRef.current)
+
+    const retained = mountedRows.filter(
+      ([name, mounted]) =>
+        mounted.key === currentKey(scopeRef.current, name) &&
+        (mounted.value !== 'probing' || (enabled.has(name) && mounted.epoch === profileEpoch.current))
+    )
+
+    if (retained.length !== mountedRows.length) {
+      replaceProbes(Object.fromEntries(retained))
     }
-    for (const pluginServer of pluginServers) {
-      if (!pluginServer.enabled || probesRef.current[pluginServer.name] !== undefined) {
-        continue
-      }
 
-      void runProbe(pluginServer.name, { useCache: true })
+    for (const serverName of enabled) {
+      const mounted = probesRef.current[serverName]
+
+      if (!mounted || (mounted.value !== 'probing' && Date.now() - mounted.at >= PROBE_TTL_MS)) {
+        void runProbe(serverName, { useCache: true })
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginServers, servers])
+  }, [pluginServers, scopeProfileKey, servers])
 
   useEffect(() => {
     const epoch = profileEpoch.current
@@ -152,9 +221,9 @@ export function useMcpProbes({
   }, [probes, servers, toolCalls30d])
 
   const retainProbes = (entries: McpServers, prevServers: McpServers) => {
-    setProbes(current =>
+    replaceProbes(
       Object.fromEntries(
-        Object.entries(current).filter(
+        Object.entries(probesRef.current).filter(
           ([name]) => name in entries && serverFingerprint(entries[name]) === serverFingerprint(prevServers[name] ?? {})
         )
       )
@@ -162,7 +231,7 @@ export function useMcpProbes({
   }
 
   const resetForProfileSwitch = () => {
-    setProbes({})
+    replaceProbes({})
     setToolCalls30d(null)
   }
 

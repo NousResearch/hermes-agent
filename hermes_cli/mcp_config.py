@@ -533,9 +533,10 @@ def _probe_single_server(
             with capture_connected_servers(claimed):
                 server = await asyncio.wait_for(_connect_server(name, config), timeout=connect_timeout)
         except TimeoutError:
+            login_bound = "; an OAuth login also by oauth.timeout" if config.get("url") else ""
             raise TimeoutError(
                 f"Connecting to MCP server '{name}' timed out after {float(connect_timeout):.0f}s "
-                "(bounded by connect_timeout; an OAuth login also by oauth.timeout)"
+                f"(bounded by connect_timeout{login_bound})"
             ) from None
         finally:
             if details is not None and claimed:

@@ -71,7 +71,7 @@ def test_parallel_sdk_names_origin_status():
     async def _extract(**_kw):
         return response
 
-    client = SimpleNamespace(beta=SimpleNamespace(extract=_extract))
+    client = SimpleNamespace(extract=_extract)
     with patch.object(parallel_provider, "use_keyless", return_value=False), \
             patch.object(parallel_provider, "_get_async_client", return_value=client):
         [entry] = asyncio.run(parallel_provider.ParallelWebSearchProvider().extract(["https://t.test/x"]))

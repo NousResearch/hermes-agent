@@ -463,6 +463,7 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
                 child_status=entry.get("status"),
                 tool_call_history=_subagent_stop_tool_call_history(entry.get("tool_trace")),
                 duration_ms=int((entry.get("duration_seconds") or 0) * 1000),
+                child_profile=getattr(child, "_delegate_child_profile", None),
             )
         except Exception:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)

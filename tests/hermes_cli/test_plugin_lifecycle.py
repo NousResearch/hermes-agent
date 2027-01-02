@@ -90,14 +90,15 @@ def test_profile_inventory_and_delegation_events(tmp_path: Path, monkeypatch: py
         finally:
             exit_cron_execution(token)
         lifecycle.invoke_hook("subagent_start", parent_session_id="parent", parent_turn_id="turn",
-                              child_session_id="child", child_role="leaf", child_goal="private")
+                              child_session_id="child", child_role="leaf", child_goal="private", child_profile="coder")
         _fire_subagent_stop_hooks([{"task_index": 0, "status": "completed", "_child_role": "leaf",
                                     "summary": "private", "duration_seconds": 0.25}],
-                                  {0: SimpleNamespace(session_id="child")},
+                                  {0: SimpleNamespace(session_id="child", _delegate_child_profile="coder")},
                                   SimpleNamespace(session_id="parent", _current_turn_id="turn"))
         final = report()
         assert final["execution"] is None
-        ids = dict(parent_session_id="parent", parent_turn_id="turn", child_session_id="child", child_role="leaf")
+        ids = dict(parent_session_id="parent", parent_turn_id="turn", child_session_id="child", child_role="leaf",
+                   child_profile="coder")
         assert final["events"] == [dict(ids, phase="start", status=None, duration_ms=None),
                                    dict(ids, phase="stop", status="completed", duration_ms=250)]
         assert manager.unload("reporter")

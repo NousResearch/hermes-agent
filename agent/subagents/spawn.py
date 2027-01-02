@@ -271,7 +271,7 @@ def _build_child_agent(
     from run_agent import AIAgent
     from agent.delegation_context import delegated_child_context
     from agent.subagents.resumable import endpoint_identity
-    from agent.subagents.routes import delegated_profile_scope, leaves_profile  # health: allow PLC0415 -- lazy before this PR too: routes loads the delegation registry
+    from agent.subagents.routes import child_profile_name, delegated_profile_scope, leaves_profile  # health: allow PLC0415 -- routes loads the delegation registry
     # Role is depth-derived: a child may delegate iff the kill switch is on and
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
@@ -340,6 +340,7 @@ def _build_child_agent(
         conversation_id=conversation_id(parent_agent),  # plugins see one conversation per delegation tree
         # Another profile's plugins never see this profile's user, nor do that child's own children.
         sender_id="" if leaves_profile(profile_home) else sender,
+        child_profile=child_profile_name(profile_home, parent_agent),
         cache_scope=sibling_cache_scope(parent_agent), parent_ref=parent_ref,
         # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
         # settlement must not take the old child's cost (``settle_child_cost``).
@@ -457,6 +458,7 @@ def _build_child_agent(
             parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
             child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
             child_role=effective_role, child_goal=goal, sender_id=sender,
+            child_profile=identity.child_profile,
         )
     return child
 

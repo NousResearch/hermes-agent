@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { orderProjectsByIds, sortProjectsForOverview } from './model'
+import { makeSessionInfo } from '@/test/session-info'
+
+import { expandedProjectSessions, orderProjectsByIds, sortProjectsForOverview } from './model'
 import { NO_PROJECT_ID, type SidebarProjectTree } from './workspace-groups'
 
 function makeProject(id: string, sessionCount: number): SidebarProjectTree {
@@ -74,5 +76,28 @@ describe('sortProjectsForOverview', () => {
     const projects = [makeProject('scanned', 0), active, home()]
 
     expect(ids(sortProjectsForOverview(projects, 'active'))).toEqual([NO_PROJECT_ID, 'active', 'scanned'])
+  })
+})
+
+describe('expandedProjectSessions', () => {
+  it('lists a chat compressed since the project was opened once, under its new id', () => {
+    const chat = (id: string, last_active: number, root?: string) =>
+      makeSessionInfo({ _lineage_root_id: root, id, last_active })
+    const hydrated = {
+      ...makeProject('work', 2),
+      repos: [
+        {
+          groups: [{ id: 'main', label: 'main', path: '/work', sessions: [chat('notes', 20), chat('plan', 10)] }],
+          id: 'repo',
+          label: 'work',
+          path: '/work',
+          sessionCount: 2
+        }
+      ]
+    }
+
+    const rows = expandedProjectSessions([chat('plan-2', 30, 'plan')], hydrated, [])
+
+    expect(rows.map(row => row.id)).toEqual(['plan-2', 'notes'])
   })
 })

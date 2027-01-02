@@ -31,6 +31,9 @@ class _Attached(Exception):
 class _ClientSocket:
     """The dashboard client's socket as the relay sees it: it sends nothing while the relay dials."""
     query_params: dict = {}
+    headers: dict = {}
+    base_url = 'http://localhost:9120/'
+    app = SimpleNamespace(state=SimpleNamespace(listener_public_url=''))
 
     def __init__(self):
         self.closed = []
@@ -211,6 +214,12 @@ def test_the_mark_is_minted_only_for_an_interactive_dashboard_sign_in(tmp_path):
 
     assert grant(mint(via='dashboard-login'))['via'] == 'dashboard-login'
     assert 'via' not in grant(mint())
+    # Where the relayed browser is served, for a sign-in that returns there: an address or nothing.
+    assert grant(mint(browser_base='http://localhost:19120'))['browser_base'] == 'http://localhost:19120'
+    assert 'browser_base' not in grant(mint())
+    for bad in ('localhost:19120', 'javascript:alert(1)', 'http://a b', 7):
+        assert mint(browser_base=bad)['ok'] is False, bad
+    assert mint('native-http', browser_base='http://localhost:19120')['ok'] is False
     for refused in (mint(via='desktop'), mint(via=True), mint(via=None), mint('native-http', via='dashboard-login')):
         assert refused['ok'] is False, refused
 
@@ -237,6 +246,26 @@ async def test_a_gateway_older_than_the_mark_still_serves_the_relayed_chat(monke
         if connection is not None:
             await connection.close()
         close_stores_under(rig.authority.persistence.scope.profile_dir)
+
+
+def test_a_gateway_that_knows_the_mark_keeps_it_when_it_does_not_know_the_browsers_address(monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client, gateway_runtime
+    asked = []
+
+    def older(home, request, timeout=5):
+        params = json.loads(request)['params']
+        asked.append(params)
+        if 'browser_base' in params:
+            return json.dumps({'ok': False, 'error': gateway_client._UNKNOWN_TICKET_PARAMS}).encode() + b'\n'
+        return json.dumps({'ok': True, 'protocol': 1, 'id': 1, 'result': {
+            'ticket': 't', 'profile_id': '/h', 'instance_id': 'i', 'runtime_protocol': 1}}).encode() + b'\n'
+    monkeypatch.setattr(gateway_client, 'private_control_query', older)
+    monkeypatch.setattr(gateway_runtime, 'control_home_for', lambda home, endpoint: home)
+    endpoint = SimpleNamespace(profile_id='/h', instance_id='i')
+    assert gateway_client._session_ticket('/h', endpoint, via='dashboard-login', browser_base='http://localhost:1') == 't'
+    assert [set(p) & {'via', 'browser_base'} for p in asked] == [{'via', 'browser_base'}, {'via'}]
 
 
 @pytest.mark.asyncio

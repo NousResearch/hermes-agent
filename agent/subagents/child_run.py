@@ -620,7 +620,7 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                 if not _entry_serves_endpoint(leased_entry, base_url):
                     child_pool.release_lease(leased_cred_id)
                     leased_entry = next(
-                        (e for e in child_pool.entries() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
+                        (e for e in child_pool.candidates() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
                         None,
                     )
                     leased_cred_id = child_pool.acquire_lease(leased_entry.id) if leased_entry is not None else None
@@ -989,6 +989,7 @@ def _build_child_goal_message(goal: str, images: list[str], child) -> Any:
         mode = decide_image_input_mode(
             str(getattr(child, "provider", "") or ""), str(getattr(child, "model", "") or ""), cfg,
             requested_provider=str(getattr(child, "requested_provider", "") or ""),
+            base_url=(getattr(child, "base_url", "") or "").strip() or None,
         )
         if mode == "native":
             parts, skipped = build_native_content_parts(goal, paths, urls)
@@ -1140,6 +1141,8 @@ class _ChildRun:
             self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
             status=status or entry["status"], duration_seconds=entry["duration_seconds"],
             summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
+            # Typed beside the note-carrying text so line renderers show the reason and the note from the field.
+            **({"missed_steer": steer} if steer else {}),
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1414,6 +1417,8 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if steer:  # typed beside the note-carrying text (see ``finish_failed``)
+            complete_kwargs["missed_steer"] = steer
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

@@ -35,7 +35,7 @@ _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_discover_memory_provider_statuses = late("_discover_memory_provider_statuses", "hermes_cli.web_server_memory")
+_named_memory_provider_status = late("_named_memory_provider_status", "hermes_cli.web_server_memory")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
@@ -410,8 +410,7 @@ def _install_memory_provider_setup(name: str) -> dict[str, Any]:
     if not results:
         results.append(_command_result(kind="setup", name=name, status="no_declared_steps"))
     ok = all(result["status"] != "failed" for result in results)
-    statuses = {row["name"]: row for row in _discover_memory_provider_statuses()}
-    return {"ok": ok, "provider": name, "results": results, "status": statuses.get(name)}
+    return {"ok": ok, "provider": name, "results": results, "status": _named_memory_provider_status(name)}
 
 
 # ── Legacy provider surface (provider.config_schema()) ────────────────────────

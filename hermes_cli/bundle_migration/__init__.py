@@ -11,6 +11,7 @@ Modules:
 - ``service_handoff``: OS service stop/remove, gateway PID stop, and bundled service re-registration.
 - ``cleanup``: scoped shim/PATH/leftover/checkout cleanup and migration orchestration.
 - ``state_compat``: D7b saved-state compatibility refusal and CLI exit-code helpers.
+- ``local_agent``: stop or move what runs from the agent Hermes Light downloaded.
 - ``cli``: dry-run previews, interactive confirmation, and shared CLI argument dispatch.
 """
 

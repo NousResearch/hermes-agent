@@ -4,7 +4,11 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { refreshLinuxBundledGatewayService, repairLinuxBundledGatewayService } from './bundle-process-handoff'
+import {
+  refreshLinuxBundledGatewayService,
+  repairLinuxBundledGatewayService,
+  rewriteSystemdBundlePayloadPaths
+} from './bundle-process-handoff'
 
 // Fedora Atomic: /home links to /var/home. Desktop sees $HOME; `hermes gateway install` writes the resolved path.
 let base: string
@@ -72,3 +76,88 @@ it.skipIf(process.platform === 'win32')(
     expect(fs.readFileSync(other, 'utf8')).toBe(otherText)
   }
 )
+
+// Written by `hermes gateway install` for a payload below a folder named `100%`.
+const PERCENT_UNIT = `[Unit]
+Description=Hermes Agent Gateway - Messaging Platform Integration
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart="@BASE@/100%%/.local/share/hermes/bundles/1.0.2-old/agent-payload/hermes-agent/.hermes/bin/hermes" "gateway" "run"
+WorkingDirectory=@BASE@/100%%/.local/share/hermes/bundles/1.0.2-old/agent-payload/hermes-agent
+Environment="PATH=@BASE@/100%%/.local/share/hermes/bundles/1.0.2-old/agent-payload/hermes-agent/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+Environment="HERMES_HOME=@BASE@/100%%/.hermes"
+Environment="HERMES_SUPERVISED_CHILD=1"
+Restart=always
+RestartSec=5
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartPreventExitStatus=78
+KillMode=mixed
+KillSignal=SIGTERM
+ExecReload=/bin/kill -USR1 $MAINPID
+ExecStop=-"@BASE@/100%%/.local/share/hermes/bundles/1.0.2-old/agent-payload/hermes-agent/.hermes/bin/hermes" "--run-module" "gateway.systemd_stop_mark"
+ExecStopPost=-"@BASE@/100%%/.local/share/hermes/bundles/1.0.2-old/agent-payload/hermes-agent/.hermes/bin/hermes" "--run-module" "gateway.cgroup_cleanup"
+TimeoutStopSec=70
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+`
+
+// The same unit from an older release: `%` is doubled in the commands only.
+const OLDER_PERCENT_UNIT = PERCENT_UNIT.split('\n')
+  .map(line => (/^(?:Environment|WorkingDirectory)=/.test(line) ? line.replaceAll('%%', '%') : line))
+  .join('\n')
+
+it.skipIf(process.platform === 'win32').each([
+  ['current', PERCENT_UNIT],
+  ['older release', OLDER_PERCENT_UNIT]
+])(
+  'an update finds and moves every line that names a payload below a percent folder (%s unit)',
+  async (_name, text) => {
+    const bundles = path.join(base, '100%', '.local', 'share', 'hermes', 'bundles')
+    const next = path.join(bundles, '1.0.3-new', 'agent-payload')
+    const launcher = path.join(payload(home, 'new'), 'bin', 'hermes')
+    fs.mkdirSync(path.join(bundles, '1.0.2-old', 'agent-payload'), { recursive: true })
+    fs.writeFileSync(
+      path.join(bundles, '1.0.2-old', 'install-stamp.json'),
+      JSON.stringify({
+        payload: 'bundled',
+        distribution: 'desktop-app',
+        source: 'build',
+        updateMechanism: 'electron-updater',
+        tag: 'v1.0.2'
+      })
+    )
+    fs.mkdirSync(path.join(next, 'bin'), { recursive: true })
+    fs.copyFileSync(launcher, path.join(next, 'bin', 'hermes'))
+    fs.writeFileSync(unit, text.replaceAll('@BASE@', base))
+
+    expect(await refreshLinuxBundledGatewayService(next, deps())).toBe(true)
+
+    const moved = PERCENT_UNIT.replaceAll('1.0.2-old', '1.0.3-new').replaceAll(PRIVATE, 'bin/hermes')
+    const homeLine = /^Environment="HERMES_HOME=.*$/m // names no payload, so it stays as it was
+    expect(fs.readFileSync(unit, 'utf8')).toBe(
+      moved.replace(homeLine, () => homeLine.exec(text)![0]).replaceAll('@BASE@', base)
+    )
+  }
+)
+
+it('keeps a dollar sign single in Environment= and doubles it in commands', () => {
+  const written = (build: string): string =>
+    [
+      `ExecStart="/srv/a$$b 100%%/${build}/bin/hermes" "gateway" "run"`,
+      `WorkingDirectory=/srv/a$b 100%%/${build}`,
+      `Environment="PATH=/usr/bin:/srv/a$b 100%%/${build}/tools"`
+    ].join('\n')
+
+  expect(rewriteSystemdBundlePayloadPaths(written('old'), '/srv/a$b 100%/new', '/srv/a$b 100%/old')).toBe(
+    written('new')
+  )
+})

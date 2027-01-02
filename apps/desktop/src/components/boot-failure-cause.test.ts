@@ -9,6 +9,7 @@ const CAUSES = {
   permission: 'permission copy',
   portInUse: 'port copy',
   savedState: 'saved state copy',
+  storageCorrupt: 'storage corrupt copy',
   timedOut: 'timed out copy'
 }
 
@@ -36,11 +37,17 @@ describe('local boot failure classification', () => {
     expect(classifyLocalBootFailure(error)).toBe('savedState')
   })
 
-  it('does not blame saved work for a failure that only names a profile like the reason', () => {
-    const error =
-      'Gateway inaccessible (unsafe_control_permissions). /home/x/.hermes/profiles/incompatible_saved_state has mode 0777, writable by another user.'
+  it.each([
+    'Gateway inaccessible (storage_corrupt). the chat database is damaged: /home/x/timeout/state.db. To recover it, follow https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery#recovering-readable-rows-from-a-damaged-database.',
+    'Gateway inaccessible (profile_parked). session store unusable: storage_corrupt (the chat database is damaged: /home/x/timeout/state.db. To recover it, follow https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery#recovering-readable-rows-from-a-damaged-database): database disk image is malformed.'
+  ])('classifies a damaged chat database, whichever gateway refused it', error => {
+    expect(classifyLocalBootFailure(error)).toBe('storageCorrupt')
+  })
 
-    expect(classifyLocalBootFailure(error)).not.toBe('savedState')
+  it.each(['incompatible_saved_state', 'storage_corrupt'])('does not take a profile name for the reason (%s)', name => {
+    const error = `Gateway inaccessible (unsafe_control_permissions). /home/x/.hermes/profiles/${name} has mode 0777, writable by another user.`
+
+    expect(classifyLocalBootFailure(error)).toBeNull()
   })
 
   it('keeps the raw output out of the headline and behind details', () => {

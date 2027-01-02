@@ -56,6 +56,15 @@ switch is unavailable and SQLite may still checkpoint once on close, so copy
 `state.db`, `state.db-wal` and `state.db-shm` together before restarting
 anything.
 
+When `SQLITE_CORRUPT` in the launch profile's store ends a gateway start, the
+start fails with `storage_corrupt`, and Desktop's startup screen and the CLI name
+the file and the recovery guide. A malformed schema or a damaged search index
+keeps its own error, because Hermes tries to repair those itself. Damage in a
+served secondary profile's store does not stop the others: a store that cannot be
+opened or taken over, or that fails Bot Chat recovery, parks its profile
+(`profile_parked`); after the repair, restart the gateway. Any other step that
+meets the damage is logged and skipped.
+
 The gateway and the agent flush path treat the quarantine like a replaced
 file: pending transcripts go to `sessions/<id>.jsonl` and the gateway
 `pending_messages/` spool instead of the retry queue, and the FTS one-shot
@@ -63,15 +72,7 @@ rebuild never runs on the damaged file. The quarantine is per process — the
 shared handle stays poisoned for every holder until the process restarts on a
 repaired or restored file. Do not run `hermes doctor --fix` while the gateway
 is still up. Next steps:
-
-```bash
-hermes gateway stop
-HERMES_HOME="$HOME/.hermes" hermes sessions recover --source "$HOME/.hermes/state.db" --inspect-only
-# if recoverable:
-HERMES_HOME="$HOME/.hermes" hermes sessions recover --source "$HOME/.hermes/state.db" --output "$HOME/recovered-state.db"
-```
-
-or restore the newest snapshot from `state-snapshots/`.
+[Recovering readable rows from a damaged database](../user-guide/session-storage-recovery.md#recovering-readable-rows-from-a-damaged-database).
 
 ## Explicit repair
 

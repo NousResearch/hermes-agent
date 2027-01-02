@@ -792,6 +792,7 @@
     "boot.causes.permission",
     "boot.causes.portInUse",
     "boot.causes.savedState",
+    "boot.causes.storageCorrupt",
     "boot.causes.timedOut",
     "boot.crashNotice.getHelp",
     "boot.crashNotice.killedHint",

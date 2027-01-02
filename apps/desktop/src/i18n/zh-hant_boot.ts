@@ -44,7 +44,8 @@ export const zhHantBoot = {
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
     },
     causes: {
-      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。'
+      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。',
+      storageCorrupt: '儲存對話的檔案已損壞，Hermes 無法開啟它。請依照復原指南找回其中仍可讀取的對話，然後重試。'
     },
     failure: {
       title: 'Hermes 無法啟動',

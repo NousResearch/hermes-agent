@@ -57,7 +57,9 @@ export const frBoot = {
       installMissing:
         "Une partie de l'installation de Hermes est manquante. Choisissez Réparer l'installation pour la restaurer.",
       savedState:
-        "Cette version de Hermes ne peut pas lire une partie de votre travail enregistré ; elle n'a donc pas démarré."
+        "Cette version de Hermes ne peut pas lire une partie de votre travail enregistré ; elle n'a donc pas démarré.",
+      storageCorrupt:
+        "Un fichier qui contient vos conversations est endommagé ; Hermes ne peut donc pas l'ouvrir. Suivez le guide de récupération pour retrouver les conversations encore présentes dans ce fichier, puis réessayez."
     },
     failure: {
       title: "Hermes n'a pas pu démarrer",

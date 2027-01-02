@@ -18,6 +18,9 @@ from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
+# The ``drain_reason`` of a gateway that refused with its control socket already up: its record explains the drain.
+START_REFUSED = "start_refused"
+
 
 @dataclass(frozen=True)
 class StartRefusal:
@@ -29,14 +32,16 @@ def _record_path(home: Path) -> Path:
     return home / "logs" / "gateway-start-refusal.json"
 
 
-def record_start_refusal(home: Path, reason_code: str, detail: str) -> None:
-    """Best effort: the boot already fails with the refusal itself."""
+def record_start_refusal(home: Path, reason_code: str, detail: str) -> bool:
+    """Best effort: the boot already fails with the refusal itself. False: it could not be written."""
     path = _record_path(home)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json_write(path, {"at": time.time(), "reason_code": reason_code, "detail": detail})
+        return True
     except OSError:
         logger.debug("could not record why the gateway refused to start", exc_info=True)
+        return False
 
 
 def start_refusal_since(home: Path, asked_at: float) -> StartRefusal | None:

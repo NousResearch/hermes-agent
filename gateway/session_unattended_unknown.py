@@ -141,7 +141,10 @@ def settle_recovered_unattended(store, epoch) -> int:
             continue
         if row.get('principal_id') == CRON_PRINCIPAL_ID:
             _end_cron_run_session(store, row['target_session_id'], resolved.outcome)
-        release_admission_media(store, row['admission_id'])
+        try:
+            release_admission_media(store, row['admission_id'])
+        except Exception:  # best effort, as after any other turn: it must not end the start
+            logger.exception('Terminal media cleanup failed for admission %s', row['admission_id'])
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
                     row['admission_id'], row['target_session_id'])

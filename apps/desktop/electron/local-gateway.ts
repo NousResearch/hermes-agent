@@ -270,7 +270,7 @@ async function reensureDuringRestart(
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
     const replaced = (payload.state === 'ready' || isEarlyAttach(payload)) && payload.endpoint?.instance_id !== staleInstance
-    const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
+    const refused = SAVED_STATE_REFUSED.has(payload.reason_code) // another ensure only starts it again
 
     if (last || restartWait || replaced || refused) {return { result, payload }}
     let timer: ReturnType<typeof setTimeout> | undefined

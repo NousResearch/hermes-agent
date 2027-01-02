@@ -57,7 +57,9 @@ export const enBoot = {
       diskFull: 'The disk is full, so Hermes could not start.',
       portInUse: 'Another program is using the network port Hermes needs.',
       installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back.",
-      savedState: "This version of Hermes can't read some of your saved work, so it didn't start."
+      savedState: "This version of Hermes can't read some of your saved work, so it didn't start.",
+      storageCorrupt:
+        "A file that stores your chats is damaged, so Hermes can't open it. Follow the recovery guide to get back the chats still in that file, then try again."
     },
     failure: {
       title: "Hermes couldn't start",

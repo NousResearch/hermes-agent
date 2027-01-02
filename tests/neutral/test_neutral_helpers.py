@@ -21,6 +21,7 @@ from persistence.core.errors import (
     CorruptStoreError,
     DeletedWalGeneration,
     DiskFull,
+    MalformedSchema,
     NotFound,
     SearchIndexCorrupt,
     SessionRowMissing,
@@ -31,7 +32,13 @@ from persistence.core.keys import session_key_profile
 from session_keys import profile_from_session_key
 from session_rescue import divert_session_transcript_jsonl
 from session_retention import remove_session_files
-from storage_errors import classify_persistence_error, is_disk_full_error, is_lock_contention, is_malformed_db_error
+from storage_errors import (
+    classify_persistence_error,
+    is_disk_full_error,
+    is_lasting_damage,
+    is_lock_contention,
+    is_malformed_db_error,
+)
 
 
 @pytest.mark.parametrize(("key", "keyed", "namespaced"), [
@@ -62,6 +69,16 @@ def test_a_session_key_names_its_profile(key, keyed, namespaced):
 ])
 def test_a_contract_error_answers_by_its_type_first(error, cause):
     assert classify_persistence_error(error) == cause
+
+
+@pytest.mark.parametrize(("error", "lasting"), [
+    (CorruptStoreError("damaged"), True),
+    (MalformedSchema("schema"), False),
+    (SearchIndexCorrupt("index"), False),
+    (StoreContention("held"), False),
+])
+def test_damage_hermes_repairs_itself_is_not_lasting(error, lasting):
+    assert is_lasting_damage(error) is lasting
 
 
 def test_a_declared_cause_outranks_the_text():

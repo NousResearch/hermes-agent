@@ -52,8 +52,8 @@ class GatewayDiscovery:
     # Human-readable cause behind a bounded ``reason_code`` when the owner published one (the
     # multiplexer's park reason), or the redacted output tail of a start this call made that died
     # (``runtime_exited``), or why that gateway refused to start, in its own words
-    # (``incompatible_saved_state``), or the unsafe local control node a discovery refused (path, owner uid or
-    # mode, and the fix); never raw peer data.
+    # (``incompatible_saved_state``, ``storage_corrupt``), or the unsafe local control node a discovery refused
+    # (path, owner uid or mode, and the fix); never raw peer data.
     detail: str | None = None
     # The endpoint a gateway that is still logging in to its chat platforms offers local clients. Only
     # ``ensure_gateway_runtime(early=True)`` hands it out, as ``starting``/``early_attach`` with ``endpoint`` set.
@@ -193,12 +193,16 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
     restart_wait = state == "draining" and payload.get("drain_reason") == RESTART_WAIT_REASON
     if state in {"starting", "draining", "conflict"} and not restart_wait:
         # An auto-started gateway ending through its idle exit names that, so its clients wait
-        # for it to go and start a fresh one instead of reporting a refusal.
-        idle = state == "draining" and payload.get("drain_reason") == "idle_exit"
+        # for it to go and start a fresh one instead of reporting a refusal. One that refused its start
+        # names that, and the record it left tells every client that asks while it closes why. Spelled out:
+        # a gateway that an update left running holds a ``gateway_start_refusal`` without that name.
+        named = payload.get("drain_reason") if state == "draining" else None
+        if named == "start_refused" and (refused := _recorded_refusal({home: 0.0})):
+            return refused
         early = None
         if state == "starting" and payload.get(EARLY_ATTACH):
             early = _endpoint({**payload, "state": "ready", "capabilities": payload[EARLY_ATTACH]}, home, control_home).endpoint
-        return GatewayDiscovery(state, reason_code="idle_exit" if idle else None, early=early)
+        return GatewayDiscovery(state, reason_code=named if named in ("idle_exit", "start_refused") else None, early=early)
     if state != "ready" and not restart_wait:
         return GatewayDiscovery("inaccessible", reason_code="invalid_runtime_state")
     capabilities = payload.get("capabilities")

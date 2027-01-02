@@ -801,7 +801,9 @@ describe('secondary stalled-dial budget', () => {
     for (const permanent of [
       "Error invoking remote method 'hermes:connection:get-for': Error: Gateway incompatible (runtime_protocol). Use hermes gateway status for recovery.",
       'hermes gateway ensure produced no result (exit 2): invalid choice. Update Hermes or check the profile, then retry.',
-      'Invalid local gateway endpoint'
+      'Invalid local gateway endpoint',
+      'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /h/state.db.',
+      'Gateway inaccessible (storage_corrupt). the chat database is damaged: /h/state.db.'
     ]) {
       closeSecondaryGateways()
       gatewayMocks.instances.length = 0

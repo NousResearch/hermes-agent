@@ -14,7 +14,7 @@ import type { DesktopConnectionConfig, DesktopOauthLoginResult } from '@/global'
 import { useI18n } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
-import { DESKTOP_DOCS_URL, ROLLBACK_DOCS_URL } from '@/lib/docs'
+import { DESKTOP_DOCS_URL, ROLLBACK_DOCS_URL, STORAGE_RECOVERY_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
@@ -168,18 +168,18 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
 
   const cause = classifyLocalBootFailure(input.bootError)
 
-  // Neither Retry nor Repair changes what this version can read, so the way back leads.
-  if (cause === 'savedState') {
+  // Neither Retry nor Repair changes what is in the chat database, so the way back leads.
+  if (cause === 'savedState' || cause === 'storageCorrupt') {
     const guideAction: RecoveryAction = {
       key: 'saved-state-guide',
       label: copy.savedStateGuide,
-      onClick: () => openExternalLink(ROLLBACK_DOCS_URL),
+      onClick: () => openExternalLink(cause === 'savedState' ? ROLLBACK_DOCS_URL : STORAGE_RECOVERY_DOCS_URL),
       icon: <ExternalLink />
     }
 
     return {
       actions: [guideAction, { ...retryAction, variant: 'secondary' }, { ...settingsAction, variant: 'ghost' }],
-      hint: copy.savedStateHint
+      hint: cause === 'savedState' ? copy.savedStateHint : ''
     }
   }
 

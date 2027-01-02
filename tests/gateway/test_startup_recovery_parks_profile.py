@@ -12,11 +12,15 @@ import pytest
 
 from gateway import run_runtime, run_runtime_listener
 from gateway.config import Platform
+from persistence.core.errors import CorruptStoreError
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.fixtures.storage_holder import raw_holder
 
 
-def _runtime(tmp_path, monkeypatch, failing):
+_LEFTOVER = RuntimeError("leftover receipt the store cannot answer")
+
+
+def _runtime(tmp_path, monkeypatch, failing, error=_LEFTOVER):
     from gateway.session_authorities import SessionAuthorities
     launch = (tmp_path / "root").resolve()
     homes = {n: (tmp_path / "profiles" / n).resolve() for n in ("beta", "gamma")}
@@ -48,7 +52,7 @@ def _runtime(tmp_path, monkeypatch, failing):
     async def recover_bot(authority):
         recovered.append(authority.profile_id)
         if authority.profile_id == str(failing):
-            raise RuntimeError("leftover receipt the store cannot answer")
+            raise error
 
     async def fake_api(runner_):
         return SimpleNamespace(api_origin="http://127.0.0.1:1")
@@ -60,16 +64,20 @@ def _runtime(tmp_path, monkeypatch, failing):
     return runner, launch, homes, recovered, parked
 
 
-def test_a_secondary_whose_recovery_fails_is_parked_and_the_rest_start(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error,told", [
+    (_LEFTOVER, ("leftover receipt", "rescan")),  # the reason, and how the profile comes back
+    (CorruptStoreError("database disk image is malformed"), ("session store unusable: storage_corrupt (",)),  # a rescan meets it again
+])
+def test_a_secondary_whose_recovery_fails_is_parked_and_the_rest_start(tmp_path, monkeypatch, error, told):
     from gateway.runtime_ownership import process_ownership
-    runner, launch, homes, recovered, parked = _runtime(tmp_path, monkeypatch, failing=tmp_path / "profiles" / "beta")
+    runner, launch, homes, recovered, parked = _runtime(
+        tmp_path, monkeypatch, failing=tmp_path / "profiles" / "beta", error=error)
     process_ownership.reserve([homes["beta"]])
     try:
         asyncio.run(run_runtime_listener.start_gateway_runtime_api(runner))
         assert runner.session_runtime_descriptor["api_origin"] == "http://127.0.0.1:1"
         assert recovered == [str(launch), str(homes["beta"]), str(homes["gamma"])]
-        assert "beta" in parked and "leftover receipt" in parked["beta"]
-        assert "rescan" in parked["beta"], "the parked reason does not say how the profile comes back"
+        assert all(text in parked["beta"] for text in told)
         assert runner.session_authorities.for_home(homes["beta"]) is None
         assert not process_ownership.owns(homes["beta"]), "a parked profile keeps its reservation"
         assert [n for n, _ in runner.config._runtime_profile_homes] == ["gamma"]

@@ -55,7 +55,9 @@ export const esBoot = {
       diskFull: 'El disco está lleno, así que Hermes no pudo iniciarse.',
       portInUse: 'Otro programa está usando el puerto de red que necesita Hermes.',
       installMissing: 'Falta parte de la instalación de Hermes. Elige Reparar instalación para restaurarla.',
-      savedState: 'Esta versión de Hermes no puede leer parte de tu trabajo guardado, así que no se inició.'
+      savedState: 'Esta versión de Hermes no puede leer parte de tu trabajo guardado, así que no se inició.',
+      storageCorrupt:
+        'Un archivo donde se guardan tus chats está dañado, así que Hermes no puede abrirlo. Sigue la guía de recuperación para rescatar los chats que aún quedan en el archivo y vuelve a intentarlo.'
     },
     failure: {
       title: 'Hermes no pudo iniciarse',

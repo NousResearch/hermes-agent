@@ -221,7 +221,8 @@ export const zhOverrides = {
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
     causes: {
-      savedState: '此版本的 Hermes 无法读取你保存的部分工作，因此没有启动。'
+      savedState: '此版本的 Hermes 无法读取你保存的部分工作，因此没有启动。',
+      storageCorrupt: '保存对话的文件已损坏，Hermes 无法打开它。请按照恢复指南找回其中仍可读取的对话，然后重试。'
     },
     failure: {
       title: 'Hermes 无法启动',

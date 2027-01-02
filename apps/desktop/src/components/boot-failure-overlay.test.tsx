@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
-import { ROLLBACK_DOCS_URL } from '@/lib/docs'
+import { ROLLBACK_DOCS_URL, STORAGE_RECOVERY_DOCS_URL } from '@/lib/docs'
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -240,7 +240,11 @@ describe('BootFailureOverlay', () => {
     expect(screen.queryByRole('button', { name: en.boot.failure.useLocalGateway })).toBeNull()
   })
 
-  it.each([true, false])('leads with the way back when saved work is unreadable (bundled=%s)', async bundled => {
+  it.each([
+    { bundled: true, cause: 'savedState', code: 'incompatible_saved_state', guide: ROLLBACK_DOCS_URL },
+    { bundled: false, cause: 'savedState', code: 'incompatible_saved_state', guide: ROLLBACK_DOCS_URL },
+    { bundled: false, cause: 'storageCorrupt', code: 'storage_corrupt', guide: STORAGE_RECOVERY_DOCS_URL }
+  ] as const)('leads with the way back when saved work is unreadable ($cause, bundled=$bundled)', async ({ bundled, cause, code, guide }) => {
     const openExternal = vi.fn()
 
     const restore = stubDesktop(
@@ -250,20 +254,21 @@ describe('BootFailureOverlay', () => {
 
     $desktopBoot.set({
       ...$desktopBoot.get(),
-      error: 'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/.hermes/state.db.'
+      error: `Gateway inaccessible (${code}). /home/x/.hermes/state.db.`
     })
 
     try {
       await act(async () => { render(<BootFailureOverlay />) })
-      expect(screen.getByText(en.boot.causes.savedState)).toBeTruthy()
-      expect(screen.getByText(en.boot.failure.savedStateHint)).toBeTruthy()
+      expect(screen.getByText(en.boot.causes[cause])).toBeTruthy()
+      // Going back to a newer version cannot mend a damaged file.
+      expect(Boolean(screen.queryByText(en.boot.failure.savedStateHint))).toBe(cause === 'savedState')
       // Reinstalling this version cannot read the newer saved work either.
       expect(screen.queryByRole('button', { name: /repair|reinstall/i })).toBeNull()
       // Still there for after the user has restored or updated.
       expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
 
       fireEvent.click(screen.getByRole('button', { name: en.boot.failure.savedStateGuide }))
-      expect(openExternal).toHaveBeenCalledWith(ROLLBACK_DOCS_URL)
+      expect(openExternal).toHaveBeenCalledWith(guide)
     } finally {
       restore()
     }

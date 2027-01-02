@@ -20,12 +20,26 @@ import sys
 import threading
 import uuid
 
-from hermes_cli.gateway_start_refusal import record_start_refusal
+from hermes_cli.gateway_start_refusal import START_REFUSED, record_start_refusal
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
 from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
+from storage_errors import is_lasting_damage
+from storage_user_copy import STORAGE_RECOVERY_DOCS_URL
 
 logger = logging.getLogger(__name__)
+
+
+class _DamagedStore(RuntimeError):
+    """*home*'s ``state.db`` is damaged: every start meets it again until the file is replaced. The text leads with
+    ``reason``, like ``IncompatibleSavedState``'s: a parked profile's client gets only the text."""
+
+    reason = 'storage_corrupt'  # storage_user_copy's code for the same damage
+
+    def __init__(self, home, error):
+        self.detail = (f"the chat database is damaged: {home / 'state.db'}. To recover it, follow "
+                       f'{STORAGE_RECOVERY_DOCS_URL}#recovering-readable-rows-from-a-damaged-database')
+        super().__init__(f'{self.reason} ({self.detail}): {error}')
 
 
 def reserved_profile_homes(runner):
@@ -92,7 +106,7 @@ async def _build_profile_authority(runner, name, home, *, register):
     persistence = await asyncio.to_thread(open_profile_store, runner, home)
     with _profile_runtime_scope(home, hydrate_secrets=False):
         if persistence is None:
-            raise RuntimeError(_store_open_failure(runner, home))
+            raise _store_open_failure(runner, home)
         from persistence_assembly import open_persistence
         if persistence.scope.profile_dir != home:
             raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
@@ -111,6 +125,8 @@ async def _build_profile_authority(runner, name, home, *, register):
                 registry.remove(home)
             elif isinstance(exc, IncompatibleSavedState):
                 _warn_unreadable_saved_state(name, home, exc)
+            if is_lasting_damage(exc):  # the open did not read that page, taking the file over did
+                raise _DamagedStore(home, exc) from exc
             raise
         authority.store_reference = reference
     registry.replace(home, authority)
@@ -125,11 +141,24 @@ def _warn_unreadable_saved_state(name, home, exc):
 
 def _record_refused_boot(homes, exc):
     """Leave the launch store's refusal in every home this boot held: a client of any of them saw that profile's
-    gateway starting, and asks there why it went."""
-    detail = (f"this version of Hermes cannot use {homes[0][1] / 'state.db'}: {exc.verdict.reason}. "
-              f"{saved_state_way_back(exc.verdict.blocking_features)}")
-    for _name, home in homes:
-        record_start_refusal(home, exc.reason, detail)
+    gateway starting, and asks there why it went. Returns whether all of them have it."""
+    detail = exc.detail if isinstance(exc, _DamagedStore) else (
+        f"this version of Hermes cannot use {homes[0][1] / 'state.db'}: {exc.verdict.reason}. "
+        f"{saved_state_way_back(exc.verdict.blocking_features)}")
+    saved = [record_start_refusal(home, exc.reason, detail) for _name, home in homes]  # every home gets its try
+    return all(saved)
+
+
+def record_late_damage(runner, exc):
+    """``_record_refused_boot`` for damage that only a later step met: *exc* ended the start, if anything did. The
+    file is the launch profile's: a served one's damage never ends the start (``contain_damage``)."""
+    if is_lasting_damage(exc):
+        homes = reserved_profile_homes(runner)
+        damage = _DamagedStore(homes[0][1], exc)
+        logger.error('%s', damage)
+        if _record_refused_boot(homes, damage):  # else an earlier start's record would answer for this one
+            # Clients already reach this gateway, and a waiting Bot Chat message can keep it closing for 45 s.
+            runner.session_runtime_descriptor['drain_reason'] = START_REFUSED
 
 
 def open_profile_store(runner, home):
@@ -187,10 +216,13 @@ def _store_open_failure(runner, home):
     path = home / 'state.db'
     caches = (getattr(getattr(runner, 'session_store', None), '_db_handle_cache', None),
               getattr(runner, '_session_db_handle_cache', None))
-    error = next((e for e in (c.last_error(home) for c in caches if c is not None) if e), '')
-    if error:
-        return f'{path} did not open: {error}'
-    return f'{path} is unavailable (its last open failed; retry pending)'
+    for cache in caches:
+        damaged, error = cache.last_error(home) if cache is not None else (False, '')
+        if damaged:
+            return _DamagedStore(home, error)
+        if error:
+            return RuntimeError(f'{path} did not open: {error}')
+    return RuntimeError(f'{path} is unavailable (its last open failed; retry pending)')
 
 
 def _park_reserved_profile(runner, name, home, exc):
@@ -276,7 +308,7 @@ async def initialize_gateway_runtime(runner):
             await _build_profile_authority(runner, name, home, register=index == 0)
         except Exception as exc:
             if index == 0:  # the launch profile's store is the process's own; nothing to park it behind
-                if isinstance(exc, IncompatibleSavedState):
+                if isinstance(exc, (IncompatibleSavedState, _DamagedStore)):
                     _record_refused_boot(homes, exc)
                 raise
             _park_reserved_profile(runner, name, home, exc)
@@ -293,14 +325,14 @@ def release_unknown_turn_markers(runner):
     admission recovered ``unknown`` (the owner died before its terminal commit) owes no reply, so
     its marker is cleared rather than ledgered as a delivery the FIFO never committed. A terminal
     admission keeps its marker: its persisted reply is ledgered and sent once, never re-run."""
-    from gateway.session_authorities import admission_owner, owner_scope
+    from gateway.session_authorities import admission_owner, contain_damage, owner_scope
     from gateway.session_persistence import authority_persistence
     from persistence.core.errors import StoreUnavailable
     store = getattr(runner, 'session_store', None)
     if store is None:
         return
     for authority in _authorities(runner):
-        with owner_scope(authority):
+        with contain_damage(authority, 'its crash markers'), owner_scope(authority):
             if (persistence := authority_persistence(authority)) is None:
                 raise StoreUnavailable(f'no storage handle for {authority.profile_id}')
             unknown = persistence.admissions.pending_targets(statuses=frozenset({'unknown'}))
@@ -650,8 +682,10 @@ async def serve_profile_runtime(runner, name, home):
             _recover_published_api_turns(runner, authority)
         if getattr(runner, 'session_control_server', None) is not None:
             await _ensure_hosted_service(runner, authority)
-    except BaseException:
+    except BaseException as exc:
         await _withdraw_failed_serve(registry, home, authority)
+        if is_lasting_damage(exc):
+            raise _DamagedStore(home, exc) from exc
         raise
     _publish_served_set(runner)
     try:
@@ -775,6 +809,9 @@ async def _recover_profile_bot_mailbox(runner, authority):
             return
         registry.remove(home)
         _publish_served_set(runner)
+        if is_lasting_damage(exc):
+            _park_reserved_profile(runner, name, home, _DamagedStore(home, exc))
+            return
         release_profile_home(runner, home)
         park_profile(runner, name, f'startup recovery failed (a control-socket rescan, '
                                    f'`hermes -p {name} gateway run`, serves it again): {exc}')
@@ -785,21 +822,29 @@ async def recover_gateway_native_sessions(runner):
 
     Stored envelopes are input, not authority to create a route or reconnect a
     transport. The authority preflights every queued sender before any claim.
+    A served profile's damaged store never stops the others (``contain_damage``).
     """
-    from gateway.session_authorities import owner_scope, serving_authorities
+    from gateway.session_authorities import contain_damage, owner_scope, serving_authorities
+    from persistence.core.errors import CorruptStoreError
     authorities = serving_authorities(runner)
     if not authorities:
         return {}
-    from gateway.session_hosted_service import ensure_hosted_service
-    await ensure_hosted_service(runner)
+    from gateway.session_hosted_service import _ensure_hosted_service, ensure_hosted_service
+    try:
+        await ensure_hosted_service(runner)
+    except CorruptStoreError:  # it stops at the damaged one: prepare the others too
+        for authority in authorities:
+            with contain_damage(authority, 'Group Chats for every profile'):
+                await _ensure_hosted_service(runner, authority)
     from gateway.session_local_startup import recover_local_sessions_async
     from gateway.platforms.webhook_ingress import recover_webhook_finalizations
     results = {}
     for authority in authorities:
-        with owner_scope(authority):
-            await recover_local_sessions_async(authority, schedule=True)
-            await recover_webhook_finalizations(authority)
-        results.update(await recover_profile_native_sessions(runner, authority))
+        with contain_damage(authority, 'its queued work'):
+            with owner_scope(authority):
+                await recover_local_sessions_async(authority, schedule=True)
+                await recover_webhook_finalizations(authority)
+            results.update(await recover_profile_native_sessions(runner, authority))
     return results
 
 

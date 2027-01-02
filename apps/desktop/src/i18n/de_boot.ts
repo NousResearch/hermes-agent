@@ -57,7 +57,9 @@ export const deBoot = {
       installMissing:
         'Ein Teil der Hermes-Installation fehlt. Wählen Sie „Installation reparieren“, um sie wiederherzustellen.',
       savedState:
-        'Diese Version von Hermes kann einen Teil Ihrer gespeicherten Arbeit nicht lesen und wurde deshalb nicht gestartet.'
+        'Diese Version von Hermes kann einen Teil Ihrer gespeicherten Arbeit nicht lesen und wurde deshalb nicht gestartet.',
+      storageCorrupt:
+        'Eine Datei, in der Ihre Chats gespeichert sind, ist beschädigt, deshalb kann Hermes sie nicht öffnen. Holen Sie die darin noch enthaltenen Chats mit der Anleitung zur Wiederherstellung zurück und versuchen Sie es dann erneut.'
     },
     failure: {
       title: 'Hermes konnte nicht gestartet werden',

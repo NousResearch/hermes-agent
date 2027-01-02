@@ -20,6 +20,9 @@ purpose and every turn answers with a message like:
 This page is the guide that message links to. Nothing is lost when you see it; the
 refusal exists precisely so nothing gets lost.
 
+If Hermes says the chat database is damaged instead, go to
+[Recovering readable rows from a damaged database](#recovering-readable-rows-from-a-damaged-database).
+
 ## The fix in three steps
 
 1. **Quit every Hermes process on that agent.** Desktop app, gateway, dashboard, cron:
@@ -101,27 +104,50 @@ no gateway is running and some other process holds the database.
 
 If every Hermes process is stopped, `hermes doctor` no longer lists a holder, and the
 gateway still refuses to write when you start it, the file itself may be damaged. Stop
-everything again and inspect without writing:
-
-```bash
-hermes sessions recover --source ~/.hermes/state.db --inspect-only
-```
-
-`--inspect-only` never modifies the file. If it reports the store as recoverable, follow the
-command it prints, or restore the newest snapshot from `state-snapshots/`. The mechanics
-behind all of this are in the developer guide:
+everything again and run `hermes doctor` once more. If it says that `state.db` has structural
+corruption, follow [the steps below](#recovering-readable-rows-from-a-damaged-database). The
+mechanics behind all of this are in the developer guide:
 [State DB recovery](../developer-guide/state-db-recovery.md) and
 [Session storage](../developer-guide/session-storage.md).
 
-## Recovering readable rows from a damaged database
+## Recovering readable rows from a damaged database [#recovering-readable-rows-from-a-damaged-database]
 
-An old log handle is not evidence of corruption. Try the steps above first. If the database itself is damaged, stop writers and keep the original database and its sidecars together. Work offline on a preserved copy:
+If Hermes says the chat database is damaged, build a new file from the rows that can still be read. These steps never change the damaged one. A message about an old copy of the write-ahead log is not damage: for that one, use [the three steps above](#the-fix-in-three-steps).
 
-```bash
-hermes sessions recover --source saved/state.db --inspect-only
-hermes sessions recover --source saved/state.db --output recovered.db
-```
+1. **Quit the Desktop app from its menu, any terminal chats and any dashboard (`hermes dashboard --stop`), and stop the gateway for every agent.** One gateway can serve several agents, so do this even when only one of them is damaged. Keep Hermes closed, and do not update it, until the last step.
 
-If normal recovery fails, `hermes sessions recover --source saved/state.db --output partial.db --allow-partial` attempts to salvage readable ranges. Use a **new output path**. Check `partial.db.recovery.json` for skipped ranges before relying on the result: a verified output can still be missing data. Recovery does not replace the active database. `--allow-partial` cannot be combined with `--inspect-only`.
+   ```bash
+   hermes gateway stop --all
+   ```
 
-If the table schemas themselves are unreadable, `--allow-partial` falls back to last-resort page-level salvage through the `sqlite3` command-line shell. That lane requires `sqlite3` 3.55.0 or newer built with `sqlite_dbpage` (for example from `brew install sqlite` or the precompiled `sqlite-tools` from sqlite.org) on `PATH`. Ordinary recovery and row-range salvage run through Python's SQLite library and do not require the `sqlite3` shell.
+   If it asks to interrupt running work, answer `y`. `No gateway processes found` is fine. If the terminal does not know `hermes`, type `~/.local/bin/hermes` instead.
+
+2. **Move the damaged database and its sidecars out of the way, together.** The file is `~/.hermes/state.db`, or `~/.hermes/profiles/<name>/state.db` for another agent. The startup screen names it under **Details**; the notice in the chat list names only the agent, and `default` is the main one. For another agent, type `cd ~/.hermes/profiles/<name>` instead of `cd ~/.hermes`:
+
+   ```bash
+   cd ~/.hermes && mkdir saved && mv state.db* saved/
+   ```
+
+   If `saved` already exists, use new names in steps 2 to 4 (`saved2`, `recovered2.db`).
+
+3. **Recover into a new file:**
+
+   ```bash
+   hermes sessions recover --source saved/state.db --output recovered.db --allow-partial
+   ```
+
+   `recovered.db.recovery.json` lists the damaged parts it had to skip. If it recovers nothing, install the `sqlite3` version it names and run it again. If that is not possible, or it says `Do not install it`, delete the output (`rm recovered.db*`) and use the newest snapshot from before the damage as the source: `state-snapshots/<folder>/state.db`.
+
+4. **Put the new file in place and start Hermes:**
+
+   ```bash
+   mv -i recovered.db state.db
+   ```
+
+   If it asks to overwrite `state.db`, answer `n`: Hermes was opened in between. Repeat step 1 and move `state.db*` to another folder first, or the new file is damaged too. If Hermes still says the chat database is damaged, wait a minute and try again: the old gateway may still be closing.
+
+Group chats, and messages that were still waiting for an answer, are not copied: they stay only in `saved/state.db`. Send those messages again. Keep `saved/` until you have checked your conversations. Chats named `[recovered 1] session metadata was unreadable` lost their own record: you can read their messages, but to go on you have to start a new chat. To redo the recovery, run step 3 again from `saved/state.db` into a new name (`recovered2.db`).
+
+On Windows, use PowerShell. In step 2 type `cd $env:LOCALAPPDATA\hermes`, `mkdir saved` and `mv state.db* saved` one by one; in step 4 leave out `-i`.
+
+If the table schemas themselves are unreadable, `--allow-partial` falls back to last-resort page-level salvage through the `sqlite3` command-line shell. That lane requires `sqlite3` 3.55.0 or newer built with `sqlite_dbpage` (for example the precompiled `sqlite-tools` from sqlite.org, or `brew install sqlite` followed by `export PATH="$(brew --prefix sqlite)/bin:$PATH"`) on `PATH`. Ordinary recovery and row-range salvage run through Python's SQLite library and do not require the `sqlite3` shell.

@@ -342,6 +342,20 @@ def _displace_bot_chat(store, sid):
     return store.sessions.retitle_canonical_bot_chat(sid, name)
 
 
+def _bot_chat_cwd(home):
+    from gateway.session_local import load_profile_config
+    terminal = load_profile_config(home).get('terminal')
+    configured = terminal.get('cwd') if isinstance(terminal, dict) else None
+    if isinstance(configured, str) and configured.strip():
+        try:
+            path = Path(configured).expanduser()
+            if path.is_absolute() and path.is_dir():
+                return str(path)
+        except (OSError, RuntimeError, ValueError):
+            logger.debug("Bot Chat workspace unavailable", exc_info=True)
+    return str(Path.home())
+
+
 async def _create_bot_chat(authority, actor, *, displace=None):
     """No Bot Chat yet (or *displace*, an API conversation holding its title, is moved aside first): mint it the way ``hermes chat --in ~ -c "Bot Chat" --create-if-missing``
     did on the CLI lane this door replaced, so a fresh profile's first delivery has somewhere
@@ -384,7 +398,7 @@ async def _create_bot_chat(authority, actor, *, displace=None):
         # A creation staged by an older build, before this flag, resumes as it was staged.
         if not staged_creation_follows(authority, actor, request_id):
             params.pop('follow_profile_config')
-        ref = stage_local_session(authority, actor, params)
+        ref = stage_local_session(authority, actor, params, bot_workspace=_bot_chat_cwd(store.scope.profile_dir))
         if isinstance(ref, dict):
             await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))
             ref = restore_local_session(authority, ref['session_id'])

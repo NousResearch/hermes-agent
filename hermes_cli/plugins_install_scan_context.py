@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from tools.skills_guard import _COMPILED_THREAT_PATTERNS, Finding
+from tools.skills_guard import _COMPILED_THREAT_PATTERNS, MINING_MACHINERY, Finding
 
 # pattern id -> compiled regex, to locate a finding's token on its full source line.
 _PATTERN_BY_ID = {pid: rx for rx, pid, *_ in _COMPILED_THREAT_PATTERNS}
@@ -739,9 +739,7 @@ def is_json_prose_value(finding: Finding, rel_path: str, line: str) -> bool:
 # in a connector catalog or search index (``"monero gateway"``, ``… monero multimodal …``), not a
 # miner: with no miner binary, pool, algorithm or mining verb on the line it lands at medium
 # (reported, verdict-neutral). Any of those beside it keeps the pattern's severity.
-_MINING_MACHINERY = re.compile(
-    r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
-    r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b", re.IGNORECASE)
+_MINING_MACHINERY = re.compile(MINING_MACHINERY, re.IGNORECASE)
 
 
 def _is_standalone_coin_name(line: str, start: int, end: int) -> bool:

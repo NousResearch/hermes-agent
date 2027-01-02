@@ -27,7 +27,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import EMOJI_TAG_SEQUENCE_RE, FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v24"
+SCANNER_VERSION = "skills-guard-v25"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -601,6 +601,36 @@ def _is_google_revoke_only(line: str) -> bool:
     return n > 0 and not _FETCH_CALL_RE.search(rest) and not _SECRET_INTERPOLATION_RE.search(rest)
 
 
+# ── crypto_mining: the coin's name without mining (#170756, #161506) ──
+# ``monero`` names a coin; "Restart the monerod service" or a logo catalog's ``monero.svg`` mines nothing. A line
+# whose only hits are that name (or its node daemon, ``monerod``) is reported at medium unless a mining sign is on
+# it or within a few lines, so a miner config with one key per line keeps critical. A name glued into another
+# word (``moneroocean``, a pool) keeps critical too. Skill scans only: the plugin scanner has its own same-line cap
+# (``is_coin_name_only``), and the wider signs here would block plugins it installs today.
+MINING_MACHINERY = (r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
+                    r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b")
+_MINING_SIGN_RE = re.compile(MINING_MACHINERY + r"|(?<![a-z])(?:min(?:ers?|ing)|pools?)(?![a-z])", re.IGNORECASE)
+_MINING_SIGN_REACH = 5  # lines each way; an xmrig pool entry spans about this much around its "coin" key
+_COIN_NAME_RE = re.compile(r"(?<![a-z0-9])monerod?(?![a-z0-9])", re.IGNORECASE)
+
+
+def _is_coin_name_only(lines: list, i: int) -> bool:
+    """Line *i* (1-based) has no glued ``monero``, and neither it nor its neighbours show a mining sign."""
+    nearby = lines[max(0, i - 1 - _MINING_SIGN_REACH):i + _MINING_SIGN_REACH]
+    return ("monero" not in _COIN_NAME_RE.sub(" ", lines[i - 1]).lower()
+            and not any(_MINING_SIGN_RE.search(line) for line in nearby))
+
+
+def _lower_inert_skill_line(pid: str, severity: str, description: str, lines: list, i: int,
+                            scan_line: str) -> tuple[str, str]:
+    """``(severity, description)`` for a skill-scan match, lowered for the two shapes documented above."""
+    if pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
+        return "high", f"{description} (Google OAuth token revocation)"
+    if pid == "crypto_mining" and _is_coin_name_only(lines, i):
+        return "medium", f"{description} (coin name only; informational)"
+    return severity, description
+
+
 # ── Backslash-continued arguments ──
 # A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
 # mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
@@ -1001,8 +1031,9 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
-                if skill and pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
-                    line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
+                if skill:
+                    line_severity, line_description = _lower_inert_skill_line(
+                        pid, line_severity, line_description, lines, i, scan_line)
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:

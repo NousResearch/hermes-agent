@@ -1,0 +1,17 @@
+name: klava-mind
+title: Klava Mind
+repo: https://github.com/klava-labs/klava-mind
+sha: bbcf00e08aba66c813e1a20c13affb3f361a6a82
+version: "0.2.5"
+description: "Long-term memory that stays on your machine: remembers your conversations (very short and trivial turns are skipped), finds them by meaning, by words and by the date a question names (\"two weeks ago\", \"in August\"), and offers them before a reply when they are close enough, an old answer together with the newer one. Forgetting hides a turn; no agent tool deletes it for good, that takes the terminal command `hermes klava-mind erase`, which asks first. `hermes klava-mind import` brings in the conversations from before the plugin. Everyone who writes to the agent has a separate memory, and so does each group chat. English and Russian. Recall works without model calls, a server or an API key. Disclosure — saves the text of conversations unencrypted in klava-mind/memory.sqlite under the profile's home (private to the owner on Linux and macOS; on Windows it relies on the user profile's own permissions); on first start downloads one search model (about 475 MB, checksum-verified) from huggingface.co into klava-mind/model/ and makes no other network calls, no telemetry; recalled text goes to the chat model as part of the prompt; the import command, which never starts by itself and asks first unless given `--yes`, reads Hermes's state.db read-only, gives each person only their own conversations and masks common shapes of keys and passwords; an agent with terminal access could run the import and erase commands too; runs in-process on a background thread, plus a short-lived one per lookup before a reply, and uses about 300 MB of memory."
+maintainer: klava-labs
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/klava-labs/klava-mind/blob/bbcf00e08aba66c813e1a20c13affb3f361a6a82/README.md
+platforms: []
+capabilities:
+  provides_tools: [klava_mind_forget, klava_mind_recall]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

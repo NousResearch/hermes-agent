@@ -914,8 +914,7 @@ class GatewayBusySessionMixin:
             return
         if self._queue_during_drain_enabled(effective_mode):
             queued = self._queue_or_replace_pending_event(session_key, event)
-            action = self._status_action_gerund()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            message = t("gateway.busy.drain_queued" if queued else "gateway.busy.drain_not_queued", action=action)
+            message = t("gateway.busy.drain_queued" if queued else "gateway.busy.drain_not_queued", action=self._status_action_gerund())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         else:
             message = t("gateway.busy.drain_rejected", action=self._status_action_gerund())
         await self._send_busy_reply(event, adapter, message)
@@ -1178,17 +1177,13 @@ class GatewayBusySessionMixin:
             head, tail = t("gateway.busy.redirected_head"), t("gateway.busy.redirected_tail")
         elif is_queue_mode and demoted_for_subagents:
             # Explain the demotion: the follow-up didn't kill the subagent; /stop is the escape hatch.
-            head = t("gateway.busy.subagent_working_head")
-            tail = self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail")
+            head, tail = t("gateway.busy.subagent_working_head"), (self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail"))
         elif is_queue_mode and demoted_for_compression:
-            head = t("gateway.busy.compressing_head")
-            tail = self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail")
+            head, tail = t("gateway.busy.compressing_head"), (self._BUSY_DEMOTED_TAIL if queued else t("gateway.busy.demoted_not_queued_tail"))
         elif is_queue_mode:
-            head = t("gateway.busy.queued_head" if queued else "gateway.busy.queue_not_queued_head")
-            tail = t("gateway.busy.queued_tail" if queued else "gateway.busy.queue_not_queued_tail")
+            head, tail = t("gateway.busy.queued_head" if queued else "gateway.busy.queue_not_queued_head"), t("gateway.busy.queued_tail" if queued else "gateway.busy.queue_not_queued_tail")
         else:
-            head = t("gateway.busy.interrupting_head")
-            tail = t("gateway.busy.interrupting_tail" if queued else "gateway.busy.interrupt_not_queued_tail")
+            head, tail = t("gateway.busy.interrupting_head"), t("gateway.busy.interrupting_tail" if queued else "gateway.busy.interrupt_not_queued_tail")
         message = t("gateway.busy.ack", head=head, detail=status_detail, tail=tail)
 
         # One-time onboarding hint about the queue/interrupt knob (flag persisted to config.yaml).
@@ -1290,8 +1285,7 @@ class GatewayBusySessionMixin:
         await self._busy_interrupt_and_ack(event, session_key, adapter, _busy_state, running_agent, _steer, queued=queued)
         return True
 
-    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer,
-                                       *, queued: bool = True) -> None:
+    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer, *, queued: bool = True) -> None:
         """Interrupt-mode abort (voice transcribed) and the busy ack, after the steer/redirect resolution.
         Shared by the in-process busy handler and the session authority's busy preempt."""
         from gateway.run import _AGENT_PENDING_SENTINEL
@@ -1617,9 +1611,8 @@ class GatewayBusySessionMixin:
                                   ack: Optional[str] = None, stop_epoch: Optional[int] = None) -> Optional[bool]:
         """A turn of its own after the current run. True: committed in the background like a busy
         text follow-up (``dispatch_shared_busy``), and ``ack`` is sent once the row commits, never
-        on the transport's earlier release or a refusal. False: the in-process slot (no authority)
-        stored the event, and the caller answers with ``ack`` itself. None: the in-process slot did
-        not store the event (no usable pending slot), and the caller must not claim it was queued."""
+        on the transport's earlier release or a refusal. False: the in-process slot stored the event
+        (caller answers with ``ack``). None: nothing stored (no usable slot); don't claim queued."""
         event._mute_exempt = True  # a slash command's own turn: commands pierce /mute
         if not self._command_turn_admitted(event, session_key):
             return False if self._enqueue_fifo(session_key, event, adapter) else None

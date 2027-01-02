@@ -26,6 +26,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from agent import provider_media
 from agent.provider_base import CatalogProviderBase
 from agent.secret_scope import get_secret_str
+from hermes_platform.resolver import locate_command
+from tools.context import is_interrupted
 from utils.booleans import parse_bool_token
 
 logger = logging.getLogger(__name__)
@@ -109,6 +111,21 @@ MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "
 # Generation inputs excluded from source operations unless explicitly supported.
 MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion")
 SEED_RANGE = (0, 2**32 - 1)
+
+
+def render_interrupted() -> bool:
+    """Check for a stopped turn before submitting another paid job."""
+    return is_interrupted()
+
+
+def video_command(tool: str) -> tuple[str, ...]:
+    """Resolve the local video toolchain using the host's executable lookup rules."""
+    if tool not in ("ffmpeg", "ffprobe"):
+        raise ValueError("Expected ffmpeg or ffprobe")
+    command = locate_command(tool).command
+    if not command:
+        raise RuntimeError(f"{tool} is not installed; editing a clip needs it")
+    return tuple(command)
 
 
 def whole_number(name: str, value: Any) -> Optional[int]:

@@ -31,6 +31,11 @@ export const ENGINE_COPY: Record<
     label: c.voiceEngineGrokLive,
     needsKey: c.voiceEngineGrokLiveNeedsKey,
     short: c.voiceEngineGrokLiveShort
+  }),
+  'openrouter-live': c => ({
+    label: c.voiceEngineOpenRouterLive,
+    needsKey: c.voiceEngineOpenRouterLiveNeedsKey,
+    short: c.voiceEngineOpenRouterLiveShort
   })
 }
 

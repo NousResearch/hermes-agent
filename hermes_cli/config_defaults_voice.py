@@ -15,6 +15,9 @@ VOICE_DEFAULTS = {
     #                 (no Google plan covers Live)
     #   elevenlabs-live — ElevenLabs Realtime speech-to-speech over WebSocket; needs an ElevenLabs
     #                 API key ($0.08/min + model tokens, from the plan's credits); never picked by auto
+    #   openrouter-live — an OpenRouter realtime model (default fish-audio/realtime-1-mini,
+    #                 $0.02/min) over OpenRouter's realtime alpha WebSocket; needs OPENROUTER_API_KEY;
+    #                 never picked by auto (its key is also the chat provider's)
     # A live engine answers small talk, general knowledge and arithmetic itself and hands real
     # work (tools, files, accounts, current information) to Hermes, which answers with the model
     # and tools you have selected. Existing configs keep "chained" (config migration v58).
@@ -84,6 +87,22 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the ElevenLabs voice persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" overrides ELEVENLABS_API_KEY for this mode only
+    },
+    "openrouter_live": {
+        # Default: fish-audio/realtime-1-mini ($0.02/min, full-duplex, function tools, no caller
+        # transcript). Other OpenRouter realtime model ids may be set; see
+        # speech/voice/openrouter_live.py for the per-model quirks.
+        "model": "fish-audio/realtime-1-mini",
+        # Voice name the model accepts; empty = the model's default voice. Fish Audio defaults to
+        # an American English voice ("Reese"): for Polish set a Polish Fish voice ID (32 hex chars
+        # from the Fish Audio library) here.
+        "voice": "",
+        # Spoken language for Fish Audio's `fish.language` extension: "auto" detects it, a BCP-47
+        # tag ("pl", "en") makes the agent always speak that language.
+        "language": "auto",
+        # Extra sentences appended to the OpenRouter voice persona (tone, pacing, language).
+        "instructions": "",
+        # optional "api_key" overrides OPENROUTER_API_KEY for this mode only
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

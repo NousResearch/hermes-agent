@@ -14,14 +14,24 @@ import urllib.error
 
 import pytest
 
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
+from speech.voice import (
+    elevenlabs_live,
+    gemini_live,
+    grok_live,
+    live,
+    live_engines,
+    live_policy,
+    openrouter_live,
+)
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
 _KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
-         "elevenlabs-live": "sk_eleven_test"}
-_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
+         "elevenlabs-live": "sk_eleven_test", "openrouter-live": "or-test-key"}
+_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live", "openrouter-live"]
+# Engines whose session start is an HTTP mint (OpenRouter's alpha dials the socket with the key).
+_MINT_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -60,6 +70,7 @@ def keys(monkeypatch):
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
+    monkeypatch.setattr(openrouter_live, "_api_key", lambda _s: key_for("openrouter-live"))
     return state
 
 
@@ -105,6 +116,7 @@ def _use_config(monkeypatch, voice):
     ({"gemini-live"}, "gemini-live"),
     # ElevenLabs is opt-in: a TTS key alone must never start billed live calls under auto.
     ({"elevenlabs-live"}, "chained"),
+    ({"openrouter-live"}, "chained"),
     (set(), "chained"),
 ])
 def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
@@ -154,7 +166,7 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
     result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n", history=history))
 
-    body = vendor[engine]
+    body = vendor[engine] if engine in vendor else None
     instructions, tools = {
         "gpt-live": lambda: (body["session"]["instructions"], None),
         "grok-live": lambda: (result["session_update"]["session"]["instructions"],
@@ -162,14 +174,17 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
         "gemini-live": lambda: (body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
                                 [d["name"] for d in body["bidiGenerateContentSetup"]["tools"][0]["functionDeclarations"]]),
         "elevenlabs-live": lambda: (body["session"]["instructions"], [t["name"] for t in body["session"]["tools"]]),
+        "openrouter-live": lambda: (result["session_update"]["session"]["instructions"],
+                                    [t["name"] for t in result["session_update"]["session"]["tools"]]),
     }[engine]()
     assert LIVE_PERSONA in instructions
     assert tools in (None, _HANDOFF_TOOLS)
     assert result["engine"] == engine
-    assert _KEYS[engine] not in json.dumps(result)
+    if engine != "openrouter-live":
+        assert _KEYS[engine] not in json.dumps(result)
 
 
-@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("engine", _MINT_ENGINES)
 def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
@@ -200,12 +215,13 @@ def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine
 
     result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n", history=[]))
 
-    body = vendor[engine]
+    body = vendor[engine] if engine in vendor else None
     instructions = {
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
         "elevenlabs-live": lambda: body["session"]["instructions"],
+        "openrouter-live": lambda: result["session_update"]["session"]["instructions"],
     }[engine]()
     assert instructions.index("Always reply in Indonesian.") < instructions.index("Speak slowly.")
 
@@ -267,7 +283,7 @@ _KEY_REFUSALS = {
 }
 
 
-@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("engine", _MINT_ENGINES)
 def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace_it(keys, monkeypatch, engine):
     """The call-could-not-start notice for a bad key is a sentence, never the vendor's raw JSON."""
     status, body, vendor_name, reason, env = _KEY_REFUSALS[engine]
@@ -363,8 +379,105 @@ def test_greeting_gate_rides_back_to_the_renderer_only(keys, vendor, monkeypatch
     result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
 
     assert result["greeting"] == expected
-    assert DEFAULT_GREETING not in json.dumps(vendor[engine])
+    if engine != "openrouter-live":
+        assert DEFAULT_GREETING not in json.dumps(vendor[engine])
     assert resolve_voice_live_status(voice)["greeting"] is bool(expected)
+
+
+def test_openrouter_dials_the_alpha_socket_with_the_key_and_a_fish_session(keys, monkeypatch):
+    """OpenRouter's realtime alpha has no client secret: the renderer receives the key (it
+    dials ``wss://openrouter.ai/api/alpha/realtime?model=<id>`` with the OpenAI subprotocol) and
+    the server-built ``session.update``. The default Fish model takes no caller transcript, gets
+    semantic VAD and declares the shared hand-off tools."""
+    keys.available = {"openrouter-live"}
+    _use_config(monkeypatch, {"voice_chat_mode": "openrouter-live"})
+    result = create_live_session(LiveSessionRequest(engine="openrouter-live"))
+
+    assert result["engine"] == "openrouter-live"
+    assert result["token"] == _KEYS["openrouter-live"]
+    assert result["url"] == "wss://openrouter.ai/api/alpha/realtime?model=fish-audio%2Frealtime-1-mini"
+    assert result["model"] == openrouter_live.DEFAULT_OPENROUTER_LIVE_MODEL == "fish-audio/realtime-1-mini"
+    assert result["voice"] == ""
+    update = result["session_update"]
+    assert update["type"] == "session.update"
+    session = update["session"]
+    assert session["type"] == "realtime" and "model" not in session
+    assert session["output_modalities"] == ["audio"]
+    assert session["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 24_000}
+    assert session["audio"]["output"] == {"format": {"type": "audio/pcm", "rate": 24_000}}
+    assert "transcription" not in session["audio"]["input"]  # Fish refuses a non-null value
+    assert session["audio"]["input"]["turn_detection"]["type"] == "semantic_vad"
+    assert [tool["name"] for tool in session["tools"]] == _HANDOFF_TOOLS
+    assert LIVE_PERSONA in session["instructions"]
+
+
+@pytest.mark.parametrize("model, transcription, vad", [
+    ("x-ai/grok-voice", True, "server_vad"),
+    ("elevenlabs/realtime-v1-mini", True, "semantic_vad"),
+    ("qwen/qwen3.8-omni-flash-realtime", False, "server_vad"),
+])
+def test_openrouter_adapts_the_session_to_each_models_wire_quirks(keys, monkeypatch, model, transcription, vad):
+    keys.available = {"openrouter-live"}
+    _use_config(monkeypatch, {"openrouter_live": {"model": model}})
+    result = create_live_session(LiveSessionRequest(engine="openrouter-live"))
+
+    assert result["model"] == model
+    assert result["url"].endswith("?model=" + model.replace("/", "%2F"))
+    audio_in = result["session_update"]["session"]["audio"]["input"]
+    assert ("transcription" in audio_in) is transcription
+    assert audio_in["turn_detection"]["type"] == vad
+
+
+def test_openrouter_voice_is_forwarded_only_when_configured(keys, monkeypatch):
+    keys.available = {"openrouter-live"}
+    _use_config(monkeypatch, {"openrouter_live": {"model": "x-ai/grok-voice", "voice": "rex"}})
+    session = create_live_session(LiveSessionRequest(engine="openrouter-live"))["session_update"]["session"]
+    assert session["audio"]["output"]["voice"] == "rex"
+
+
+def test_openrouter_fish_language_rides_the_fish_extension_only_when_set(keys, monkeypatch):
+    """Fish Audio defaults to an American English voice: `language: pl` makes it speak Polish.
+    Only a Fish model gets the extension, and `auto` (the default) leaves detection on."""
+    keys.available = {"openrouter-live"}
+    _use_config(monkeypatch, {"openrouter_live": {"language": "auto"}})
+    session = create_live_session(LiveSessionRequest(engine="openrouter-live"))["session_update"]["session"]
+    assert "fish" not in session
+
+    _use_config(monkeypatch, {"openrouter_live": {"voice": "8075530f39304733bf7ef4aa3a343ca0", "language": "pl"}})
+    session = create_live_session(LiveSessionRequest(engine="openrouter-live"))["session_update"]["session"]
+    assert session["fish"] == {"language": "pl"}
+    assert session["audio"]["output"]["voice"] == "8075530f39304733bf7ef4aa3a343ca0"
+
+    _use_config(monkeypatch, {"openrouter_live": {"model": "x-ai/grok-voice", "language": "pl"}})
+    session = create_live_session(LiveSessionRequest(engine="openrouter-live"))["session_update"]["session"]
+    assert "fish" not in session
+
+
+@pytest.mark.parametrize("spelling", ["openrouter", "OpenRouter", "or-live", "openrouter_live"])
+def test_openrouter_mode_spellings(spelling):
+    assert live_engines.voice_chat_mode({"voice_chat_mode": spelling}) == "openrouter-live"
+
+
+def test_openrouter_status_reports_the_key_without_being_auto_picked(keys):
+    keys.available = set()
+    status = resolve_voice_live_status({"voice_chat_mode": "openrouter-live"})
+    assert status["mode"] == "openrouter-live" and status["available"] is False
+    assert "OpenRouter API key" in status["reason"]
+    assert status["engines"]["openrouter-live"]["credentials"] == {"subscription": False, "api_key": False}
+
+    keys.available = {"openrouter-live"}
+    status = resolve_voice_live_status({"voice_chat_mode": "openrouter-live"})
+    row = status["engines"]["openrouter-live"]
+    assert (row["available"], row["source"], row["auth"]) == (True, "OpenRouter API key", "api_key")
+    assert row["model"] == "fish-audio/realtime-1-mini"
+    assert _KEYS["openrouter-live"] not in json.dumps(status)
+
+
+def test_openrouter_without_a_key_refuses_before_any_socket(keys, monkeypatch):
+    keys.available = set()
+    _use_config(monkeypatch, {"voice_chat_mode": "openrouter-live"})
+    with pytest.raises(MissingLiveCredential):
+        create_live_session(LiveSessionRequest(engine="openrouter-live"))
 
 
 class _RawAnswer:

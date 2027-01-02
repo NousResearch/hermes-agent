@@ -1109,3 +1109,53 @@ describe('RealtimeSocketLiveSession (ElevenLabs)', () => {
     expect(await closeAfter(30_000, 1006)).toBe('connection_lost')
   })
 })
+
+describe('RealtimeSocketLiveSession (OpenRouter)', () => {
+  // OpenRouter's realtime alpha has no client secret: the gateway's token is the OpenRouter key
+  // and it rides the OpenAI subprotocol. Like ElevenLabs the model takes no `force_message`, so
+  // Hermes' reply and notes go out as `<system>`-tagged user text.
+  const userTexts = (socket: FakeSocket) =>
+    socket.sent
+      .filter(event => (event.item as { role?: string } | undefined)?.role === 'user')
+      .map(event => ((event.item as { content: Array<{ text: string }> }).content[0] ?? { text: '' }).text)
+
+  it('dials with the OpenAI-Realtime subprotocols and asks the gateway for its own engine', async () => {
+    const api = installApi('')
+    const { session, socket } = await connect(handlers(), 'openrouter-live')
+
+    expect(api.mock.calls[0][0]).toMatchObject({ body: { engine: 'openrouter-live' } })
+    expect(socket.protocols).toEqual(['realtime', 'openai-insecure-api-key.ephemeral-xai'])
+    expect(socket.sent[0]).toEqual(SESSION_UPDATE)
+    session.close()
+  })
+
+  it('says each reply sentence word for word as <system>-tagged user text', async () => {
+    installApi('')
+    const { session, socket } = await connect(handlers(), 'openrouter-live')
+    session.speak('call_1', 'Three tests pass.')
+
+    expect(userTexts(socket)).toEqual([
+      '<system>Say this to the user now, word for word, then stop: Three tests pass.</system>'
+    ])
+    expect(socket.sent.at(-1)).toEqual({ type: 'response.create' })
+    expect(socket.sent.some(event => event.type === 'conversation.item.create' &&
+      (event.item as { role?: string } | undefined)?.role === 'system')).toBe(false)
+    session.close()
+  })
+
+  it('has no session cap: a 1000 close after ten minutes is a normal close, not a lost link', async () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      installApi('')
+      const h = handlers()
+      const { socket } = await connect(h, 'openrouter-live')
+      vi.setSystemTime(1_000_000 + 600_500)
+      socket.onclose?.({ code: 1000 })
+
+      expect(h.onClosed.mock.calls[0]?.[0]).toBe('closed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

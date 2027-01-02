@@ -109,8 +109,8 @@ async def test_authority_busy_follow_up_deletes_its_own_progress_bubbles(monkeyp
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
     finish = adapter._finish_session_task
 
-    def finish_and_signal(session_key, interrupt_event):
-        finish(session_key, interrupt_event)
+    def finish_and_signal(session_key, interrupt_event, event):
+        finish(session_key, interrupt_event, event)
         first_task_done.set()
     adapter._finish_session_task = finish_and_signal
 

@@ -3723,8 +3723,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         """Tail of /stop, /new, /reset: release the command-scoped guard, then
         spawn a fresh processing task for any follow-up queued meanwhile."""
         await self._flush_text_debounce_now(session_key)
+        if self._active_sessions.get(session_key, command_guard) is not command_guard:
+            return
         pending_event = self._pending_messages.pop(session_key, None)
-        self._release_session_guard(session_key, guard=command_guard)
+        self._cleanup_finished_session_task(session_key, command_guard)
         if pending_event is not None:
             self._start_session_processing(pending_event, session_key)
 
@@ -4172,19 +4174,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         await run_post_delivery_callback(self.pop_post_delivery_callback(
             session_key, generation=generation), _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
-    def _finish_session_task(self, session_key: str, interrupt_event: asyncio.Event) -> None:
-        """Requeue late arrivals for a new owner or spawn a drain; release only our own guard."""
-        late_pending = self._pending_messages.pop(session_key, None)
-        current_task = asyncio.current_task()
-        if late_pending is not None:
-            existing_task = self._session_tasks.get(session_key)
-            if existing_task is not None and existing_task is not current_task:
-                # A follow-up already owns the session. Requeue instead of spawning a second drain (#17758).
-                self._pending_messages[session_key] = late_pending
-            else:
-                logger.debug("[%s] Late-arrival pending message during cleanup — spawning drain task", self.name)
-                self._spawn_drain_task(late_pending, session_key)
-        elif current_task is not None and self._session_tasks.get(session_key) is current_task:
+    def _finish_session_task(self, session_key: str, interrupt_event: asyncio.Event, event: MessageEvent) -> None:
+        """Take the pending slot only after delivery, while this turn still owns the handoff."""
+        from gateway.platforms.base_session_command import command_owns_handoff
+        owner = self._session_tasks.get(session_key)
+        if owner is not None and owner is not asyncio.current_task():
+            return
+        if command_owns_handoff(self, self._active_sessions.get(session_key)):
+            return
+        if (pending := self._pending_messages.get(session_key)) is not None:
+            delay = self._requeue_backoff_delay(session_key, pending, event)
+            if not delay:  # a backed-off event stays queued until the drain task wakes
+                self._pending_messages.pop(session_key)
+            self._spawn_drain_task(pending, session_key, delay=delay)
+        elif owner is not None:
             self._cleanup_finished_session_task(session_key, interrupt_event)
 
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
@@ -4280,18 +4283,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             await self._run_processing_hook(
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
-            await self._flush_text_debounce_now(session_key)
-            if session_key in self._pending_messages:
-                pending_event = self._pending_messages[session_key]
-                delay = self._requeue_backoff_delay(session_key, pending_event, event)
-                if not delay:  # a backed-off event stays queued until the drain task wakes
-                    self._pending_messages.pop(session_key)
-                logger.debug("[%s] Processing queued follow-up message", self.name)
-                self._clear_session_guard(session_key)
-                await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
-                await self._fire_post_delivery_callback(session_key, generation)  # done before the follow-up starts
-                self._spawn_drain_task(pending_event, session_key, delay=delay)
-                return  # Drain task owns the session now.
         except asyncio.CancelledError:
             expected = asyncio.current_task() in self._expected_cancelled_tasks
             outcome = ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE
@@ -4320,14 +4311,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
                     if run_gen is not None:  # an unscoped pop would take a newer turn's callback
                         await self._fire_post_delivery_callback(session_key, run_gen)
                     return
-                # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.
-                await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
-                await self._fire_post_delivery_callback(session_key, run_gen)
-                # Callback work or a late refresh may have recreated typing — one final bounded stop.
-                await self._stop_typing_refresh(event.source.chat_id, None, metadata=_typing_metadata, stop_attempts=1, event=event)
-                # Flush any timer that missed the in-band drain, then reconcile ownership.
-                await self._flush_text_debounce_now(session_key)
-                self._finish_session_task(session_key, interrupt_event)
+                try:
+                    # Stop typing before callbacks, then clear any refresh they recreated.
+                    await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
+                    await self._fire_post_delivery_callback(session_key, run_gen)
+                    await self._stop_typing_refresh(event.source.chat_id, None, metadata=_typing_metadata, stop_attempts=1, event=event)
+                finally:
+                    # Include arrivals during delivery, even if the callback was cancelled.
+                    await self._flush_text_debounce_now(session_key)
+                    self._finish_session_task(session_key, interrupt_event, event)
             if abandoned:
                 turn_context.run(defer_turn_cleanup, loop, self, session_key, interrupt_event, owner, typing_task, finish)
             else:
@@ -4387,8 +4379,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     async def _drain_after(self, pending_event: MessageEvent, session_key: str, delay: float,
                            guard: Optional[asyncio.Event]) -> None:
         if delay > 0:
+            from gateway.platforms.base_session_command import command_owns_handoff
             await asyncio.sleep(delay)
             await self._flush_text_debounce_now(session_key)  # as every other task exit does
+            if (self._session_tasks.get(session_key) is not asyncio.current_task()
+                    or command_owns_handoff(self, self._active_sessions.get(session_key))):
+                return
             if (popped := self._pending_messages.pop(session_key, None)) is None:  # consumed elsewhere during the back-off
                 self._cleanup_finished_session_task(session_key, guard)
                 return

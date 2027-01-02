@@ -168,7 +168,8 @@ async def test_normal_path_releases_session_guard():
     await adapter.cancel_background_tasks()
 
 @pytest.mark.asyncio
-async def test_drain_task_cancellation_releases_session():
+@pytest.mark.parametrize("cancel_during", ["handler", "callback"])
+async def test_drain_task_cancellation_releases_session(cancel_during):
     """If the in-band drain task is cancelled (e.g. user sent ``/stop``
     mid-drain), the session guard and task registry must still get
     cleaned up — the cancelled drain task's own ``finally`` runs and
@@ -184,14 +185,22 @@ async def test_drain_task_cancellation_releases_session():
 
     drain_hit_handler = asyncio.Event()
 
+    async def block():
+        drain_hit_handler.set()
+        await asyncio.Event().wait()
+
     async def handler(event):
         if event.text == "M0":
             # Queue a pending follow-up so an in-band drain task gets spawned.
             adapter._pending_messages[sk] = _make_event(text="M1")
             return "ok"
-        # M1 is the drained follow-up — hang so we can cancel the drain task.
-        drain_hit_handler.set()
-        await asyncio.Event().wait()
+        if event.text == "M2":
+            return "follow-up reply"
+        if cancel_during == "callback":
+            adapter.register_post_delivery_callback(sk, block)
+            adapter._pending_messages[sk] = _make_event(text="M2")
+            return "ok"
+        await block()
 
     adapter._message_handler = handler
 
@@ -205,7 +214,7 @@ async def test_drain_task_cancellation_releases_session():
     assert drain_task is not None, "in-band drain did not install a drain task"
     assert drain_task is not first_task, "M0 did not hand the session to a separate drain task"
 
-    # Cancel the drain task mid-handler (a drain that never reaches the handler ends the wait too).
+    # Cancel M1 in its handler or while delivering its callback.
     await asyncio.wait({hit, drain_task}, return_when=asyncio.FIRST_COMPLETED)
     hit.cancel()
     assert not drain_task.done(), "drain task finished before we could cancel"
@@ -215,6 +224,11 @@ async def test_drain_task_cancellation_releases_session():
     # The drain task's own finally must have released both registries. Checked before
     # cancel_background_tasks(), which empties them itself and would hide a leak.
     assert drain_task.cancelled()
+    if cancel_during == "callback":
+        await _wait_for_session_tasks(adapter, sk)
+        assert sum(call.kwargs.get("content") == "follow-up reply"
+                   for call in adapter._send_with_retry.call_args_list) == 1
+        assert sk not in adapter._pending_messages
     assert sk not in adapter._active_sessions, (
         "cancelled drain task did not release _active_sessions[sk] — "
         "the session stays permanently pinned as busy after a /stop mid-drain"

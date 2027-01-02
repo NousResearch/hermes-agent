@@ -26,7 +26,8 @@ def _project_instead_of_summary(
 
     Room: while the provider still holds the prefix, the prune makes it read almost the whole prompt again. One that
     lands just under the threshold only adds that cost to the summary due a few calls later, so there it must also
-    leave the headroom a compaction needs not to count as marginal (``MARGINAL_HEADROOM_FRACTION``).
+    leave the headroom a compaction needs not to count as marginal (``MARGINAL_HEADROOM_FRACTION``). A request already
+    over the model's window is exempt: it cannot be sent as it is, and a summary that times out would end the turn.
 
     Fit: the projected rows rewrite the anchored prefix, so they are re-measured rough. Everything the caller's
     pressure carried beyond the rough rows (the provider-vs-rough gap of an anchored reading, request-only
@@ -36,7 +37,8 @@ def _project_instead_of_summary(
     re-priced for the rewrite (the provider count less the removed rough size: the whole gap kept), which is
     installed on commit, so the next request assembly reads the same anchored figure; it is never floored at
     the pre-projection real reading, which priced the bodies being stubbed. Without such an anchor the next
-    assembly floors at the last real reading, so the fit does too. A MoA route is never projected: its advisor
+    assembly floors at the last real reading, so the fit does too; the room is read without that floor, which still
+    counts the results being removed. A MoA route is never projected: its advisor
     guidance is request-only, absent from the anchor and unknown post-tool. The rewrite holds the session
     compression lock (skipped while another holder has it) and releases it before any fallback summary.
     Engines without explicit ``accept`` are not projected."""
@@ -48,6 +50,7 @@ def _project_instead_of_summary(
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
     from agent.compaction.context_accounting import anchored_context_tokens, repriced_usage_anchor
+    from agent.compaction.persistence.locks import request_exceeds_model_window
 
     if has_replayable_native_compaction_checkpoint(agent, messages):
         # Rows before a replayable native Responses checkpoint are excluded from the wire request,
@@ -62,25 +65,27 @@ def _project_instead_of_summary(
     anchored_before = anchored_context_tokens(messages, anchor)
     carried = max(pressure - anchored_before, 0) if anchored_before is not None else 0
     cold = prompt_cache_is_cold(agent)
-    ceiling = None if cold else _warm_prefix_ceiling(agent, compressor)
+    ceiling = None if cold or request_exceeds_model_window(agent, pressure) else _warm_prefix_ceiling(agent, compressor)
     with _session_compression_lock(agent) as locked:
         if not locked:
             return messages
         detached = detach_undispatched_steer_rows(agent, messages)
         result, repriced = messages, None
         try:
-            def _projected_pressure(projected: list) -> int:
+            def _projected_pressure(projected: list) -> tuple[int, int]:
+                """``(request size for the fit, request size for the room it leaves)``."""
                 measured = [*projected, *detached] if detached else projected
                 rough = _tc._preflight_request_tokens(agent, measured, system_prompt or "", anchored=False)
                 anchor_after = repriced_usage_anchor(anchor, messages, projected) if anchored_before is not None else None
                 reading = anchored_context_tokens(measured, anchor_after) if anchor_after is not None else None
                 if reading is None:
-                    return _pressure_with_real_floor(compressor, rough + overhead)
-                return max(reading + carried, rough + request_only)
+                    return _pressure_with_real_floor(compressor, rough + overhead), rough + overhead
+                after = max(reading + carried, rough + request_only)
+                return after, after
 
             def _worth_committing(projected: list) -> bool:
-                after = _projected_pressure(projected)
-                if flow._request_verdict(agent, compressor, after)[0].allow:
+                fit, after = _projected_pressure(projected)
+                if flow._request_verdict(agent, compressor, fit)[0].allow:
                     return False
                 if ceiling is None or after <= ceiling:
                     return True

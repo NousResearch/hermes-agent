@@ -90,6 +90,7 @@ def _run_gate(
     provider: str = "openrouter",
     threshold: int = 20_000,
     cached_tokens: int = 0,
+    window: int = 40_000,
 ):
     guard = guard or TurnCompactionGuard()
     home = Path(os.environ["HERMES_HOME"])
@@ -104,6 +105,7 @@ def _run_gate(
         with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
+        comp.context_length = window
         comp._threshold_tokens = threshold
         if last_prompt_tokens:
             comp.update_from_response({"prompt_tokens": last_prompt_tokens, "completion_tokens": 100, "total_tokens": last_prompt_tokens + 100})
@@ -404,6 +406,30 @@ def test_a_prune_that_breaks_a_warm_cache_must_buy_real_room(cached_tokens, room
     assert len(summaries) == int(summarized) and bool(_stubbed(v.messages)) is not summarized
     if summarized:
         assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before] and _pruned_files() == []
+
+
+def _tight_warm_gate(**options):
+    """The gate for a warm chat whose prune would land 5% under the threshold."""
+    _before, v, _summaries, _comp, agent, _skips = _run_gate("continue")
+    projected = tc._preflight_request_tokens(agent, v.messages, "sys")
+    for name in _pruned_files():
+        name.unlink()
+    Path(os.environ["HERMES_HOME"], "state.db").rename(Path(os.environ["HERMES_HOME"], "sizing.db"))
+    return _run_gate("continue", threshold=int(projected / 0.95), cached_tokens=20_000, **options)
+
+
+def test_a_chat_over_the_models_window_keeps_the_prune_that_fits():
+    """It cannot be sent as it is, so refusing the prune leaves only the summary, and its timeout ends the turn."""
+    _before, v, summaries, _comp, _agent, _skips = _tight_warm_gate(window=8_000)
+    assert summaries == [] and _stubbed(v.messages)
+
+
+def test_room_is_not_measured_with_the_results_being_removed():
+    """Without a usage anchor the last real reading floors the fit; it still counts the removed results, so as a
+    measure of room it would refuse a prune that frees most of the chat."""
+    _before, v, summaries, _comp, _agent, _skips = _run_gate(
+        "continue", threshold=20_000, last_prompt_tokens=19_000, cached_tokens=16_000)
+    assert summaries == [] and _stubbed(v.messages)
 
 
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):

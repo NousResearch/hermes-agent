@@ -454,10 +454,9 @@ class CLITuiRuntimeMixin:
             from hermes_cli.model_switch_providers import prewarm_picker_cache_async
             prewarm_picker_cache_async()
 
-        # Pre-import the agent runtime (~1.5s: run_agent + OpenAI SDK) off-thread; the import
-        # lock makes an early submit block on the remaining work rather than redo it.
-        # Skipped when Termux defers agent startup on purpose.
-        if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
+        # The gateway owns the agent and SDK for an attached session. Importing
+        # them in the viewer competes with drawing the prompt for no first-turn benefit.
+        if not getattr(self, "_gateway_session_open", False) and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             threading.Thread(target=_prewarm_agent_runtime, name="agent-runtime-prewarm", daemon=True).start()
 
         # Redaction is ON by default; be loud when the operator turned it off.

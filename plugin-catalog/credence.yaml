@@ -1,0 +1,27 @@
+name: credence
+repo: https://github.com/landenjackson/hermes-credence-plugin
+sha: c1af430b3ccf92861038364b8a73c0bcc138e2a0
+description: >-
+  Per-human trust for multi-user Hermes deployments. Every platform user starts as a
+  Stranger whose tool calls are limited to read-only lookups; capability is granted to a
+  verified human identity by the Owner, level by level (Stranger < Acquaintance <
+  Verified < Owner) — never to a route, a feature, or a model. Owner level itself is
+  configuration-only, so a trust system cannot promote itself. Identity is resolved
+  from the task-local session context: only CLI, TUI and Desktop callers (the surfaces
+  a human sits at) are the machine Owner — webhooks, scheduled jobs, api_server and
+  the Bighelp local surface are platform callers, gated by level, and can never
+  promote or demote. The chat ID counts as an Owner coordinate only in direct
+  messages, so a listed group ID cannot make a group's members the Owner.
+  credence_status shows each caller only their own entry — never another user's ID,
+  level or strikes. Two denied approvals drop one level, never below Stranger.
+  Callers that resolve to no identity fail closed to Stranger. Local SQLite under
+  plugin-data/credence: identity levels and strike counts — no network I/O, no LLM
+  calls, no telemetry, and no prompt content stored. Reads config.yaml solely for
+  plugins.entries.credence.settings.owner_platform_user, via ctx.get_config with a
+  raw-yaml fallback for the dashboard process.
+maintainer: landenjackson
+tier: community
+category: tools
+docs_url: https://github.com/landenjackson/hermes-credence-plugin#readme
+requires_hermes: ">=0.23.0"
+version: "0.1.0"

@@ -41,6 +41,12 @@ afterEach(() => {
 })
 
 describe('the redesign’s settings in search', () => {
+  it('finds the routine tray preference apart from native job alerts', () => {
+    const id = SETTING_IDS.notifications.routineResultsInTray
+    expect(matchedIds('routine tray')).toContain(id)
+    expect(target(id).label).toBe(TRANSLATIONS.en.settings.notifications.routineResultsInTray)
+  })
+
   it('finds Interface mode by a locale’s own mode names', () => {
     const t = TEST_CATALOGS.zh
     const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!

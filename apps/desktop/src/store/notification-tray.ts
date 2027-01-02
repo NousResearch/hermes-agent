@@ -32,6 +32,14 @@ export interface TrayItemSource {
   keepWhileAbsent?: boolean
 }
 
+/** In-app presentation only, stored in this browser/device like the tray's read state.
+ *  The scheduler, delivery targets, native notifications and routine attention stay untouched. */
+export const $routineResultsMuted = persistentAtom(
+  'hermes.desktop.notificationTray.muteRoutineResults.v1',
+  false,
+  Codecs.bool
+)
+
 const SEEN_KEY = 'hermes.desktop.notificationTray.seen.v1'
 
 export const $traySeen = persistentAtom<string[]>(SEEN_KEY, [], Codecs.stringArray)

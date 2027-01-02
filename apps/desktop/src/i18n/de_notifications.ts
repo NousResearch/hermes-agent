@@ -4,6 +4,10 @@ export const deNotifications = {
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',
   enableAllDesc: 'Aus schaltet jede Benachrichtigung unten stumm.',
+  trayHeading: 'Benachrichtigungszentrale',
+  routineResultsInTray: 'Routine-Ergebnisse anzeigen',
+  routineResultsInTrayDesc:
+    'Erfolgreiche Routineläufe in der Benachrichtigungszentrale anzeigen. Fehler, andere Warnungen und die konfigurierte Zustellung bleiben unverändert.',
   focusedHint: 'Abschluss-Alerts feuern nur, während Hermes im Hintergrund ist.',
   kinds: {
     approval: {

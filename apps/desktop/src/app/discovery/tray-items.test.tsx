@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { routineNeedsAttention } from '@/app/routines/routine-model'
 import { $routineSelection } from '@/app/routines/routines-store'
 import { type BillingApi, BillingApiProvider } from '@/app/settings/billing/api'
 import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
@@ -12,7 +13,7 @@ import { $freeTierRoute, setFreeTierRoute } from '@/store/free-tier'
 import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
 import { _resetMobileAppPaidPlanForTests, forgetMobileAppPlan } from '@/store/mobile-app-notice'
-import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $routineResultsMuted, $trayCleared, $traySeen } from '@/store/notification-tray'
 import { $connection, $gatewayState } from '@/store/session'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
@@ -82,6 +83,7 @@ const tray = () => screen.getByRole('dialog', { name: copy.tray.title })
 
 beforeEach(() => {
   window.localStorage.clear()
+  $routineResultsMuted.set(false)
   $traySeen.set([])
   $trayCleared.set([])
   $cronJobs.set([])
@@ -122,6 +124,83 @@ describe('the routine result in the notifications tray', () => {
 
     expect(screen.getByText('Routines page')).toBeTruthy()
     expect($routineSelection.get()).toEqual({ connectionId: null, id: 'daily-brief', profile: 'default' })
+  })
+
+  it('mutes only successful routine result cards and their unread news, including later runs', () => {
+    renderShell()
+    act(() => $cronJobs.set([job()]))
+    fireEvent.click(bell())
+    expect(within(tray()).getByText('Daily brief')).toBeTruthy()
+    expect(notificationTray.$unseen.get().has('routine-result')).toBe(true)
+
+    act(() => $routineResultsMuted.set(true))
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+    expect(notificationTray.$unseen.get().has('routine-result')).toBe(false)
+
+    const newRun = job({
+      last_run_at: '2026-12-02T10:00:00Z',
+      latest_execution: { delivery_outcome: 'delivered', id: 'exec-2', status: 'completed' }
+    })
+    const jobs = [
+      newRun,
+      job({ id: 'failed', latest_execution: { id: 'exec-failed', status: 'failed' } }),
+      job({
+        id: 'undelivered',
+        last_status: 'delivery_failed',
+        latest_execution: { delivery_outcome: 'failed', id: 'exec-undelivered', status: 'completed' }
+      }),
+      job({ id: 'overdue', next_run_at: '2000-01-01T00:00:00Z' })
+    ]
+
+    act(() => {
+      $cronJobs.set(jobs)
+      setFreeTierNotices([
+        {
+          id: 'warning',
+          placement: 'tray',
+          tone: 'warning',
+          title: 'Trial ends in 2 days',
+          body: 'Upgrade to keep your Cloud Agent running.',
+          ctaLabel: 'Upgrade plan'
+        }
+      ])
+    })
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+    expect(within(tray()).getByText('Trial ends in 2 days')).toBeTruthy()
+    expect(notificationTray.$unseen.get().has('free-tier-notice')).toBe(true)
+    expect(notificationTray.$unseen.get().has('routine-result')).toBe(false)
+    // The Routines sidebar and routine panel still see the same problem records.
+    expect($cronJobs.get()).toBe(jobs)
+    expect(
+      $cronJobs
+        .get()
+        .filter(item => routineNeedsAttention(item))
+        .map(item => item.id)
+    ).toEqual(['failed', 'undelivered', 'overdue'])
+
+    act(() => $routineResultsMuted.set(false))
+    expect(within(tray()).getByText('Daily brief')).toBeTruthy()
+    expect(notificationTray.$unseen.get().has('routine-result')).toBe(true)
+  })
+
+  it('preserves a read or dismissed result while muted', () => {
+    renderShell()
+    act(() => $cronJobs.set([job()]))
+    notificationTray.markItemSeen('routine-result')
+
+    act(() => {
+      $routineResultsMuted.set(true)
+      notificationTray.markAllSeen()
+      $routineResultsMuted.set(false)
+    })
+    expect(notificationTray.$unseen.get().has('routine-result')).toBe(false)
+
+    act(() => {
+      notificationTray.clear('routine-result')
+      $routineResultsMuted.set(true)
+      $routineResultsMuted.set(false)
+    })
+    expect(notificationTray.$listed.get().some(({ id }) => id === 'routine-result')).toBe(false)
   })
 
   it('dismisses this run until a newer one, then lights the bell again', () => {

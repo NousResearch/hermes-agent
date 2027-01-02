@@ -491,6 +491,14 @@ export const SETTINGS_MANIFEST = {
         description: t.settings.notifications.browserPermission.states.default
       })
     },
+    routineResultsInTray: {
+      subpage: 'alerts',
+      keywords: ['notifications', 'routine', 'scheduled job', 'cron', 'result', 'tray', 'bell', 'mute'],
+      copy: t => ({
+        label: t.settings.notifications.routineResultsInTray,
+        description: t.settings.notifications.routineResultsInTrayDesc
+      })
+    },
     phonePresence: {
       subpage: 'alerts',
       keywords: ['phone', 'mobile', 'push', 'active', 'away', 'idle', 'presence', 'quiet'],

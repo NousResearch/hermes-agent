@@ -4,6 +4,10 @@ export const esNotifications = {
   intro: 'Notificaciones del sistema operativo (no avisos dentro de la app). Por dispositivo.',
   enableAll: 'Activar notificaciones',
   enableAllDesc: 'Desactivado silencia todas las notificaciones siguientes.',
+  trayHeading: 'Bandeja de notificaciones',
+  routineResultsInTray: 'Mostrar resultados de rutinas',
+  routineResultsInTrayDesc:
+    'Muestra las ejecuciones correctas de rutinas en la bandeja de notificaciones. Los fallos, otros avisos y la entrega configurada no cambian.',
   focusedHint: 'Los avisos de finalización solo se activan cuando Hermes está en segundo plano.',
   kinds: {
     approval: {

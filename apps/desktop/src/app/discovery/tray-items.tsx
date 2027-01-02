@@ -40,7 +40,12 @@ import {
   mobileAppPaidHere
 } from '@/store/mobile-app-notice'
 import { $newVersionReady } from '@/store/new-version'
-import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
+import {
+  $routineResultsMuted,
+  createNotificationTray,
+  type TrayItemSource,
+  type TrayItemState
+} from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 import { $connection, $gatewayState } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
@@ -614,7 +619,9 @@ function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
 }
 
 /** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
-const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
+const $routineResult = computed([$cronJobs, $routineResultsMuted], (jobs, muted) =>
+  muted ? null : latestRoutineResult(jobs)
+)
 
 const $routineResultItem = computed($routineResult, result => (result ? { news: result.revision } : null))
 
@@ -776,7 +783,13 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
 /** The tray's items, in the order they list. */
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { Card: SignUpCard, $state: $signUpItem, id: 'sign-up', section: 'from-hermes' },
-  { Card: RoutineResultCard, $state: $routineResultItem, id: 'routine-result', section: 'from-hermes' },
+  {
+    Card: RoutineResultCard,
+    $state: $routineResultItem,
+    id: 'routine-result',
+    keepWhileAbsent: true,
+    section: 'from-hermes'
+  },
   { Card: AppUpdateCard, $state: $pendingUpdate, id: 'app-update', section: 'app-updates' },
   { Card: BackendUpdateWaitCard, $state: $backendUpdateWaitItem, id: 'backend-update-wait', section: 'app-updates' },
   { Card: UsageStatsCard, $state: $usageStatsItem, id: 'usage-stats', section: 'from-hermes' },

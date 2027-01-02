@@ -13,6 +13,9 @@ import {
   setCompletionSoundVolume
 } from '@/store/completion-sound'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
+import { setNativeNotifyEnabled, setNativeNotifyKind } from '@/store/native-notifications'
+import { $routineResultsMuted } from '@/store/notification-tray'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { NotificationsSettings } from './notifications-settings'
 
@@ -32,6 +35,7 @@ vi.mock('@/store/native-notifications', async () => {
 })
 
 beforeEach(() => {
+  $routineResultsMuted.set(false)
   vi.useFakeTimers()
   setHapticsMuted(false)
   setCompletionSoundVolume(DEFAULT_COMPLETION_SOUND_VOLUME)
@@ -40,6 +44,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
+  $routineResultsMuted.set(false)
   stopThinkingSound()
   setHapticsMuted(false)
   setCompletionSoundVolume(DEFAULT_COMPLETION_SOUND_VOLUME)
@@ -176,4 +182,30 @@ it('previews the volume only for keys that actually moved the slider', () => {
   fireEvent.keyDown(slider, { key: 'ArrowRight' })
   fireEvent.keyUp(slider, { key: 'ArrowRight' })
   expect(audio).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('persists the routine-result tray switch independently of disabled native alerts (portal=%s)', portal => {
+  $shellChoice.set(portal)
+  const settings = () =>
+    render(
+      <MemoryRouter>
+        <NotificationsSettings subpage="alerts" />
+      </MemoryRouter>
+    )
+  settings()
+  const toggle = screen.getByRole('switch', { name: 'Show routine results' })
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  expect(toggle.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(toggle)
+  expect($routineResultsMuted.get()).toBe(true)
+  expect(localStorage.getItem('hermes.desktop.notificationTray.muteRoutineResults.v1')).toBe('true')
+  expect(setNativeNotifyEnabled).not.toHaveBeenCalled()
+  expect(setNativeNotifyKind).not.toHaveBeenCalled()
+
+  cleanup()
+  settings()
+  const restored = screen.getByRole('switch', { name: 'Show routine results' })
+  expect(restored.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(restored)
+  expect($routineResultsMuted.get()).toBe(false)
 })

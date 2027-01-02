@@ -21,6 +21,7 @@ import {
   setNativeNotifyKind,
   takeAnnouncedTurn
 } from './native-notifications'
+import { $routineResultsMuted } from './notification-tray'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { $approvalRequest, APPROVAL_RESPOND_REQUEST_TIMEOUT_MS, clearAllPrompts, setApprovalRequest } from './prompts'
 import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
@@ -207,6 +208,18 @@ describe('dispatchNativeNotification focus gating', () => {
 })
 
 describe('dispatchNativeNotification preferences', () => {
+  it('still sends approval, input, and Inbox alerts when routine result cards are muted', () => {
+    $routineResultsMuted.set(true)
+    try {
+      dispatchNativeNotification({ kind: 'approval', sessionId: freshSession(), title: 'Approve' })
+      dispatchNativeNotification({ kind: 'input', sessionId: freshSession(), title: 'Input needed' })
+      dispatchNativeNotification({ global: true, kind: 'inbox', title: 'Scheduled job result' })
+      expect(notify.mock.calls.map(([message]) => message.kind)).toEqual(['approval', 'input', 'inbox'])
+    } finally {
+      $routineResultsMuted.set(false)
+    }
+  })
+
   it('suppresses everything when the master switch is off', () => {
     setNativeNotifyEnabled(false)
     dispatchNativeNotification({ kind: 'approval', sessionId: freshSession(), title: 'approve' })

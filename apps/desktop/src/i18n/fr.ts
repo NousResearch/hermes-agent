@@ -1160,6 +1160,9 @@ export const frOverrides = {
       turnWorkFoldTitle: 'Réduire les tours terminés en une ligne',
       turnWorkFoldDesc:
         'Quand un tour se termine, ses lignes d’outils et les notes entre elles sont regroupées en une seule ligne « A travaillé ». Désactivez cette option pour garder le journal du travail dans la conversation.',
+      keepReplyStartTitle: 'Garder le début des réponses visible',
+      keepReplyStartDesc:
+        'Le défilement s’arrête à la première ligne des longues réponses. Désactivé, il suit le texte le plus récent.',
       uiScaleTitle: "Échelle de l'interface",
       uiScaleDesc: (percent: number) =>
         `Redimensionne le texte et les contrôles dans toute l'application. Cmd/Ctrl avec +, - et 0 fonctionne aussi. Actuel : ${percent}%.`,

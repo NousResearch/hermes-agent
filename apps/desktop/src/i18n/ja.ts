@@ -685,6 +685,8 @@ export const jaOverrides = {
       turnWorkFoldTitle: '完了したターンを1行に折りたたむ',
       turnWorkFoldDesc:
         'ターンが終わると、ツールの行とその間に書かれたメモを「作業しました」の1行に折りたたみます。オフにすると、作業の内容がチャットに残ります。',
+      keepReplyStartTitle: '返信の冒頭を表示したままにする',
+      keepReplyStartDesc: '長い返信は最初の行で自動スクロールが止まります。オフの場合は最新のテキストを追います。',
       uiScaleTitle: 'UI スケール',
       uiScaleDesc: (percent: number) =>
         `アプリ全体の文字と UI を拡大縮小します。Cmd/Ctrl と +、-、0 でも変更できます。現在: ${percent}%`,

@@ -906,6 +906,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       reasoningCollapsedDesc: string
       turnWorkFoldTitle: string
       turnWorkFoldDesc: string
+      keepReplyStartTitle: string
+      keepReplyStartDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string

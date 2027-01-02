@@ -319,6 +319,8 @@ export const zhHantSettings = {
       turnWorkFoldTitle: '將結束的回合摺疊為一行',
       turnWorkFoldDesc:
         '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
+      keepReplyStartTitle: '保持回覆開頭可見',
+      keepReplyStartDesc: '長回覆捲動到第一行時停止。關閉時跟隨最新文字。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,

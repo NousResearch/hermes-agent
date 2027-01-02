@@ -368,6 +368,12 @@ export const SETTINGS_MANIFEST = {
       'turnWorkFold',
       'turnWorkFold'
     ),
+    keepReplyStart: redesignedAppearanceSetting(
+      'chat-display',
+      ['scroll', 'auto-scroll', 'follow', 'stream', 'top of reply', 'reading position', 'jump', 'bottom'],
+      'keepReplyStart',
+      'keepReplyStart'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],

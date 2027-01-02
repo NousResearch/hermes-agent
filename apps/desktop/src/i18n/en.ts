@@ -1093,6 +1093,8 @@ export const en: Translations = {
       turnWorkFoldTitle: 'Fold finished turns into one line',
       turnWorkFoldDesc:
         'When a turn finishes, collapse its tool rows and the notes between them into a single “Worked for” line. Turn off to keep the work log in the transcript.',
+      keepReplyStartTitle: 'Keep the start of replies in view',
+      keepReplyStartDesc: 'Long replies stop scrolling at their first line. Off follows the newest text.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>
         `Scales text and controls across the whole app. Cmd/Ctrl with +, - and 0 also works. Current: ${percent}%.`,

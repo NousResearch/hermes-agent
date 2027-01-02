@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, cast
 
+from agent.acp_session_reuse import SessionTurn
 from agent.acp_openai_bridge import (
     completion_to_stream_chunks as _completion_to_stream_chunks,
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
@@ -239,6 +240,16 @@ def _format_messages_as_prompt(
     return "\n\n".join(section.strip() for section in sections if section and section.strip())
 
 
+def _format_follow_up_prompt(messages: list[dict[str, Any]]) -> str:
+    """Prompt for a reopened session, which already holds the earlier turns and tool definitions."""
+    sections = [_PROMPT_PREAMBLE[2], "New messages since your last reply:"]
+    for message in messages:
+        role = str(message.get("role") or "unknown").strip().lower()
+        if rendered := _render_message_content(message.get("content")):
+            sections.append(f"{_ROLE_LABELS.get(role, 'Context')}:\n{rendered}")
+    return "\n\n".join(sections)
+
+
 def _render_message_content(content: Any) -> str:
     if content is None:
         return ""
@@ -388,6 +399,7 @@ class ACPClient:
         # while its own leaked.
         self._active_processes: set[subprocess.Popen[str]] = set()
         self._active_process_lock = threading.Lock()
+        self._turn_state = threading.local()  # the SessionTurn of the completion this thread is running
 
     @staticmethod
     def _terminate_process(proc: subprocess.Popen[str]) -> None:
@@ -423,8 +435,15 @@ class ACPClient:
         seconds = _effective_timeout(timeout)
         if self._timeout_cap is not None:
             seconds = min(seconds, self._timeout_cap)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=seconds, model=model)
+        route = [self._acp_command, self._acp_args, self._acp_cwd, self.base_url, tools, tool_choice]
+        turn = SessionTurn(route, list(messages or []), _render_message_content)
+        self._turn_state.turn = turn
+        try:
+            response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=seconds, model=model)
+        finally:
+            self._turn_state.turn = None
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
+        turn.commit(cleaned_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
             reasoning_details=None,
@@ -537,13 +556,23 @@ class ACPClient:
             raise TimeoutError(f"Timed out waiting for {self.label} response to {method}.")
 
         try:
-            _request("initialize", _INITIALIZE_PARAMS)
-            session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
+            initialized = _request("initialize", _INITIALIZE_PARAMS) or {}
+            session = self._open_session(_request, initialized.get("agentCapabilities") or {})
             if not str(session.get("sessionId") or "").strip():
                 raise RuntimeError(f"{self.label} did not return a sessionId.")
             yield session, _request
         finally:
             self._release_process(proc)
+
+    def _open_session(self, request: Callable[..., Any], capabilities: dict[str, Any]) -> dict[str, Any]:
+        """The session a completion continues when the agent can reopen it, else a new one."""
+        turn: SessionTurn | None = getattr(self._turn_state, "turn", None)
+        session = turn.open(request, capabilities, self._acp_cwd) if turn else None
+        if session is None:
+            session = request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
+        if turn:
+            turn.session_id = str(session.get("sessionId") or "").strip()
+        return session
 
     def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
         """Return the enabled models advertised by a short-lived authenticated ACP session."""
@@ -571,6 +600,9 @@ class ACPClient:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
                                    self.label, requested_model,
                                    exc.display_text if isinstance(exc, ReportedCauseError) else exc)
+            turn: SessionTurn | None = getattr(self._turn_state, "turn", None)
+            if turn and turn.resumed:
+                prompt_text = _format_follow_up_prompt(turn.new_messages)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}

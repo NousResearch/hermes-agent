@@ -179,9 +179,13 @@ def list_page(holder, query: SessionQuery, limit: Optional[int], after: Optional
     more = limit is not None and len(keys) > limit
     keys = keys[:limit] if more else keys
     seen = {k[2] for k in keys}
-    pins = [k for k in pins if k[2] not in seen]
-    rows = _hydrate(holder, scope, keys + pins, compact)
-    return [r for r in rows if r[0][2] in seen], [r for r in rows if r[0][2] not in seen], more, total
+    rows = _hydrate(holder, scope, keys + [k for k in pins if k[2] not in seen], compact)
+    page, pinned = [r for r in rows if r[0][2] in seen], [r for r in rows if r[0][2] not in seen]
+    if limit is not None and more and len(page) < limit:
+        # Chats deleted since the ranking left gaps, and a page without rows would read as the last: fill it from below.
+        rest, _, more, _ = list_page(holder, query, limit - len(page), SessionListKey(*keys[-1]), False, compact)
+        page += rest
+    return page, pinned, more, total
 
 
 # ── changes ──
@@ -208,11 +212,12 @@ def _head(conn, db_path) -> Optional[tuple[str, int]]:
     return _digest(instance, cookie, version, os.stat(db_path).st_ino), int(revision or 0)
 
 
-def _anchor(conn, revision: int) -> Optional[str]:
+def _anchor(conn, revision: int) -> str:
     if revision == 0:
         return _digest(0)
     row = conn.execute(f"SELECT session_id FROM {SESSION_CHANGE_JOURNAL} WHERE revision = ?", (revision,)).fetchone()
-    return None if row is None else _digest(revision, row[0])
+    # An older version counted revisions without a journal: its last one is a baseline. Every later one needs its row.
+    return _digest("baseline", revision) if row is None else _digest(revision, row[0])
 
 
 def change_mark(holder) -> Optional[SessionChangeMark]:
@@ -220,8 +225,7 @@ def change_mark(holder) -> Optional[SessionChangeMark]:
         head = _head(conn, holder.db_path)
         if head is None:
             return None
-        anchor = _anchor(conn, head[1])
-        return None if anchor is None else SessionChangeMark(head[0], head[1], anchor)
+        return SessionChangeMark(head[0], head[1], _anchor(conn, head[1]))
     return _in_one_read(holder, read)
 
 
@@ -281,20 +285,14 @@ def list_changes(holder, query: SessionQuery, since: SessionChangeMark, limit: i
 
     def read(conn):
         taken, last = _take(conn, scope, span, limit)
-        anchor = _anchor(conn, last)
-        if anchor is None:
-            return None
         family = _family(conn, taken, scope.heads) if taken else set()
         family -= _never_listed(conn, scope, family)
         where = f"s.id IN {_IDS} AND (({scope.where})" + (f" OR ({scope.pins}))" if scope.include_pinned else ")")
         params = [json.dumps(sorted(family)), *scope.params, *(scope.pin_params if scope.include_pinned else ())]
         keys = [_key(r) for r in _all(conn, _ranked(scope, where, _ORDER), params)] if family else []
-        return family, keys, SessionChangeMark(since.store, last, anchor)
+        return family, keys, SessionChangeMark(since.store, last, _anchor(conn, last))
 
-    found = _in_one_read(holder, read)
-    if found is None:
-        return None
-    family, keys, mark = found
+    family, keys, mark = _in_one_read(holder, read)
     holder.flush_for_read()
     rows = _hydrate(holder, scope, keys, compact)
     shown = {sid for _, row in rows for sid in (row["id"], *(row.get("_lineage_ids") or ()))}

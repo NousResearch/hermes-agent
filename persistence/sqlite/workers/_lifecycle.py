@@ -5,6 +5,7 @@ import time
 
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._schema_ddl import _MERGE_DISPLAY_META
+from persistence.sqlite.conversation._store.list_journal import journals_messages
 
 
 def escape_like(text: str) -> str:
@@ -184,6 +185,7 @@ def worker_message_api_content(holder, conn, session_id, payload):
          _encode_content(payload['content']))).rowcount}
 
 
+@journals_messages
 def worker_user_content(holder, conn, session_id, payload):
     """Rewrite ONE active user row of this session, same guards as the store's ``set_user_message_content``."""
     if set(payload) - {'display_metadata'} != {'row_id', 'content'}:

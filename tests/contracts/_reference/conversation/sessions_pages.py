@@ -19,7 +19,9 @@ from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from .sessions_delete import _continued_parent
 from .sessions_listing import SessionListingMixin
 
-_MARKERS = ("_branched_from", "_delegate_from", "_reset_from", "_chat_adopted", "_voice_chat")
+_MARKERS = ("_branched_from", "_delegate_from", "_reset_from", "_chat_adopted", "_voice_chat", "_fork_after_row_id")
+
+_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id")
 
 
 def _digest(*parts: Any) -> str:
@@ -82,6 +84,7 @@ class SessionPagesMixin(SessionListingMixin):
         cells = {**row, **self._owned_columns(scope, sid)}
         config = _config(row)
         turns = min(cells["runtime_generation"], 2) if row["source"] == "oneshot" else 0
+        turns = (turns, self._preview(scope, sid), *(row[f] for f in _IDENTITY))
         return (*(cells.get(f) for f in SESSION_PROJECTION_FIELDS[1:]), *(repr(config.get(m)) for m in _MARKERS), turns)
 
     def _journal(self, scope) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
+from persistence.sqlite.conversation._store.list_journal import journal_listing_change
 from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
@@ -289,7 +290,7 @@ _UNSTAMPED_EDGE_CHILD_SQL = f"""
 {_non_continuation_child_sql("child.", "parent.id")}"""
 
 
-def stamp_compression_ancestors(conn, session_id: str) -> None:
+def stamp_compression_ancestors(conn, session_id: str) -> int:
     """Copy *session_id*'s ``created_source`` onto compression ancestors that have none.
 
     A list page shows a compressed conversation as its root, painted as the tip, and filters on the root's
@@ -297,24 +298,28 @@ def stamp_compression_ancestors(conn, session_id: str) -> None:
     usage write stamps only the tip; stamping the chain in that same transaction keeps the root matchable without a
     list-time chain walk. Each hop must be the parent's preferred continuation (``_CHAIN_STEP_SQL``); ``unknown``
     and ``local`` count as unset. An ancestor already on the same surface is walked through; another surface stops
-    it. A chain with no unset ancestor returns after one query."""
+    it. A chain with no unset ancestor returns after one query. Returns the rows stamped."""
     row = conn.execute(_CREATED_ROW_SQL, (session_id,)).fetchone()
     surface = row["created_source"] if row else None
     if surface in _UNSET_CREATED_SOURCES:
-        return
+        return 0
     if conn.execute(_UNSET_ANCESTOR_SQL, (session_id, surface, _CHAIN_CAP)).fetchone() is None:
-        return
+        return 0
+    stamped = 0
     current, parent_id = session_id, row["parent_session_id"]
     for _ in range(_CHAIN_CAP):
         parent = parent_id and conn.execute(_CREATED_ROW_SQL, (parent_id,)).fetchone()
         if not parent or parent["created_source"] not in (*_UNSET_CREATED_SOURCES, surface):
-            return
+            return stamped
         step = conn.execute(_CHAIN_STEP_SQL, (parent_id,)).fetchone()
         if step is None or step["id"] != current:
-            return
+            return stamped
         if parent["created_source"] != surface:
             conn.execute("UPDATE sessions SET created_source = ? WHERE id = ?", (surface, parent_id))
+            journal_listing_change(conn, parent_id)
+            stamped += 1
         current, parent_id = parent_id, parent["parent_session_id"]
+    return stamped
 
 
 def stamp_legacy_compression_chains(holder: StoreHolder) -> int:
@@ -322,10 +327,7 @@ def stamp_legacy_compression_chains(holder: StoreHolder) -> int:
     ``stamp_compression_ancestors``. One idempotent write transaction, so the owner runs it on every start: a store
     with nothing to repair pays one scan of sessions under the write lock. Returns the rows stamped."""
     def _do(conn):
-        before = conn.total_changes
-        for row in conn.execute(_UNSTAMPED_EDGE_CHILD_SQL).fetchall():
-            stamp_compression_ancestors(conn, row["id"])
-        return conn.total_changes - before
+        return sum(stamp_compression_ancestors(conn, row["id"]) for row in conn.execute(_UNSTAMPED_EDGE_CHILD_SQL).fetchall())
     return holder._execute_write(_do)
 
 

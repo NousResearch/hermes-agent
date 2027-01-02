@@ -865,15 +865,23 @@ Returns the 20 most recent sessions with metadata (model, token counts, timestam
 - `total` is counted on the first page and repeated on later ones.
 - A nonzero `offset`, `limit=0`, a malformed cursor, or a cursor from another profile, order or set of filters is a `400`.
 
-`GET /api/profiles/sessions` takes the same parameters; one cursor covers every profile. A profile that cannot be read is named in `errors` and keeps its place, so its rows come on the next page that can read it. `narrow_cursor=1` lets a narrower list (one profile or one source) continue after another list's cursor; with that list's `since` as well, the narrower list's token starts where the broader one stood. `with_totals=1` adds `profile_totals` to a changes reply. `GET /api/profiles/sessions/sidebar?cursor_paging=1` gives each of `recents`, `cron` and `messaging` its own `next_cursor` and the reply one `changes_token`; `before_cursor` fills only that slice.
+`GET /api/profiles/sessions` takes the same parameters; one cursor covers every profile. A profile that cannot be read is named in `errors` and keeps its place, as does one whose store is missing for a while, so its rows come on the next page that can read it. When a page has no rows and only such profiles are left, `next_cursor` is `null`. `narrow_cursor=1` lets a narrower list (one profile or one source) continue after another list's cursor; with that list's `since` as well, the narrower list's token starts where the broader one stood. `with_totals=1` adds `profile_totals` to a changes reply. `GET /api/profiles/sessions/sidebar?cursor_paging=1` gives each of `recents`, `cron` and `messaging` its own `next_cursor` and the reply one `changes_token`; `before_cursor` fills only that slice.
 
 ### GET /api/sessions/changes
 
 `since=<changes_token>` with the same filters as the list returns what changed in it: `sessions` (changed rows in the list's shape), `deleted_ids` (deleted, or no longer in the list), `next_token`, `has_more` and `reset`. `limit` (1 to 100, default 50) bounds one reply; with `has_more`, ask again with `next_token`. The token keeps the `order` the list was read in, so changed rows and their `sort_keys` use that order.
 
-Drop `deleted_ids` first, then insert or replace `sessions`. A chat continued under a new id replaces any row whose id is in its `_lineage_ids`. `reset: true` means the server cannot tell what changed (the token is too old, the store was replaced or restored, or the filters differ): read the list again. Tokens survive a restart. Activity heartbeats without a new message and token or cost counters alone are not reported.
+Drop `deleted_ids` first, then insert or replace `sessions`. A chat continued under a new id replaces any row whose id is in its `_lineage_ids`. `reset: true` means the server cannot tell what changed (the token is too old, the store was replaced or restored, or the filters differ): read the list again. Tokens survive a restart. Activity heartbeats without a new message and counters alone (tokens, cost, transcript revision) are not reported.
 
-For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead. `with_totals=1` adds `total` to a reply with changes, and `sort_keys=1` adds each row's sort key beside `sessions` on any cursor page or changes reply. A sidebar changes reply gives `messaging.total` for all profiles and `profile_totals` for those that changed.
+For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead. Two profiles can hold the same id, so apply `deleted` (`{profile, id}` pairs) rather than `deleted_ids`, and match `_lineage_ids` only within the row's own profile.
+
+Totals come with changes only:
+
+- `GET /api/sessions/changes?with_totals=1`: `total`.
+- `GET /api/profiles/sessions?with_totals=1`: `profile_totals` for the profiles that changed, and with `narrow_cursor=1` for every profile. There is no `total`. A profile that could not be read then gets its count in the first reply that reads it.
+- `GET /api/profiles/sessions/sidebar`: `messaging.total` over all profiles, `messaging.profile_totals` and `recents.profiles_usage` for the profiles that changed, without `with_totals`.
+
+`sort_keys=1` adds each row's sort key beside `sessions` on any cursor page or changes reply.
 
 ### GET /api/config
 

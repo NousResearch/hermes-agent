@@ -510,9 +510,26 @@ def pick_local_port() -> int:
 WINDOWS_MUX_REQUIRED = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
 
 
+def _windows_native_ssh() -> str | None:
+    """Windows' in-box OpenSSH, or None off Windows or when it is not installed.
+
+    Git for Windows' MSYS ssh.exe often sits ahead of it on PATH. It re-parses
+    the Windows command line, which mangles quoted remote commands, so the
+    native client wins whenever it exists.
+    """
+    if sys.platform != "win32":
+        return None
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or "C:\\Windows"
+    candidate = Path(root) / "System32" / "OpenSSH" / "ssh.exe"
+    return str(candidate) if candidate.is_file() else None
+
+
 def resolve_ssh_binary(*, require_mux: bool = False) -> str:
     if require_mux and sys.platform == "win32":
         raise SshReachError("unsupported-platform", WINDOWS_MUX_REQUIRED)
+    native = _windows_native_ssh()
+    if native:
+        return native
     from hermes_platform.resolver import locate_command
 
     found = locate_command("ssh").command

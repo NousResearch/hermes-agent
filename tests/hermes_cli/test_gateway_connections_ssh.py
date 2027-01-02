@@ -517,3 +517,45 @@ def test_reuse_proof_requires_our_nonce_protocol_and_intact_runtime(proof, verdi
 ])
 def test_only_slug_profiles_cross_into_the_spawn_argv(value, expected):
     assert backend_profile_arg(value) == expected
+
+
+def test_resolve_ssh_binary_prefers_windows_native_openssh(monkeypatch, tmp_path):
+    from hermes_cli import gateway_connections_ssh_transport as transport
+
+    native = tmp_path / "System32" / "OpenSSH" / "ssh.exe"
+    native.parent.mkdir(parents=True)
+    native.write_text("")
+    monkeypatch.setattr(transport.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+
+    assert transport.resolve_ssh_binary() == str(native)
+
+
+def test_resolve_ssh_binary_falls_back_to_path_without_native_openssh(monkeypatch, tmp_path):
+    from hermes_cli import gateway_connections_ssh_transport as transport
+    from hermes_platform import resolver
+
+    class _Found:
+        command = ["C:/Git/usr/bin/ssh.exe"]
+
+    monkeypatch.setattr(transport.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(resolver, "locate_command", lambda _name: _Found())
+
+    assert transport.resolve_ssh_binary() == "C:/Git/usr/bin/ssh.exe"
+
+
+def test_resolve_ssh_binary_ignores_windows_openssh_elsewhere(monkeypatch, tmp_path):
+    from hermes_cli import gateway_connections_ssh_transport as transport
+    from hermes_platform import resolver
+
+    class _Found:
+        command = ["/usr/bin/ssh"]
+
+    (tmp_path / "System32" / "OpenSSH").mkdir(parents=True)
+    (tmp_path / "System32" / "OpenSSH" / "ssh.exe").write_text("")
+    monkeypatch.setattr(transport.sys, "platform", "linux")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(resolver, "locate_command", lambda _name: _Found())
+
+    assert transport.resolve_ssh_binary() == "/usr/bin/ssh"

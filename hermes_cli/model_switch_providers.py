@@ -420,24 +420,32 @@ def _auth_store_has_provider(*keys: str) -> bool:
         return False
 
 
-def _raw_pool_usable(hermes_id: str, *, for_picker: bool = False) -> bool:
+def _raw_pool_usable(hermes_id: str, unusable: set[str], *, for_picker: bool = False) -> bool:
     """Section-1 pool check: only consult the pool when auth.json lists a raw entry."""
     try:
         from hermes_cli.auth import _load_auth_store
         store = _load_auth_store()
         if store and store.get("credential_pool", {}).get(hermes_id):
-            return _credential_pool_is_usable(hermes_id, raw_pool_present=True, for_picker=for_picker)
+            return _pool_usable(hermes_id, unusable, raw_pool_present=True, for_picker=for_picker)
     except Exception:
         pass
     return False
 
 
-def _pool_usable(slug: str, *, for_picker: bool = False) -> bool:
+def _pool_usable(slug: str, unusable: set[str], *, raw_pool_present: bool = False, for_picker: bool = False) -> bool:
+    """Check *slug*'s pool once per scan: the sections overlap, and every check re-reads the login files.
+
+    *unusable* holds only this scan's "no" answers (a "yes" claims the slug, so nothing asks again), never
+    credentials: a login remembered here could be written back after a concurrent sign-out."""
+    if slug in unusable:
+        return False
     try:
-        return _credential_pool_is_usable(slug, for_picker=for_picker)
+        if _credential_pool_is_usable(slug, raw_pool_present=raw_pool_present, for_picker=for_picker):
+            return True
     except Exception as exc:
         logger.debug("Credential pool check failed for %s: %s", slug, exc)
-        return False
+    unusable.add(slug)
+    return False
 
 
 def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> bool:
@@ -826,13 +834,14 @@ def _collect_authed_provider_slugs(
     excluded_set = {str(p).strip().lower() for p in excluded if p}
     slugs: list[str] = []
     seen: set[str] = set()
+    unusable: set[str] = set()
 
     def _emit(slug: str, *keys: str) -> None:
         slugs.append(slug)
         seen.update(k.lower() for k in keys)
 
     for hermes_id, _mdev_id, _pconfig, env_vars in _iter_builtin_candidates(models_dev_data, excluded_set, seen):
-        if _any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id):
+        if _any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, unusable):
             _emit(hermes_id, hermes_id)
 
     mdev_to_hermes = {v: k for k, v in models_dev_provider_map().items()}
@@ -842,7 +851,7 @@ def _collect_authed_provider_slugs(
             continue
         if (
             _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-            or _auth_store_has_provider(pid, hermes_slug) or _pool_usable(hermes_slug)):
+            or _auth_store_has_provider(pid, hermes_slug) or _pool_usable(hermes_slug, unusable)):
             _emit(hermes_slug, pid, hermes_slug)
 
     for cp in CANONICAL_PROVIDERS:
@@ -851,7 +860,7 @@ def _collect_authed_provider_slugs(
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = bool(
             cp_config and cp_config.api_key_env_vars and _any_env(cp_config.api_key_env_vars, _scoped_key_env))
-        if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
+        if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, unusable):
             _emit(cp.slug, cp.slug)
 
     # The curated readers never use the generic cache. Prefetch would force a live
@@ -888,6 +897,7 @@ class _PickerBuild:
     expired: dict[str, OAuthExpiry] = field(default_factory=dict)
     results: list = field(default_factory=list)
     seen_slugs: set = field(default_factory=set)  # lowercase-normalized to catch case variants
+    unusable_pools: set[str] = field(default_factory=set)  # see _pool_usable
     # Effective base URLs of every built-in row: section 4 hides ``custom_providers`` duplicates.
     builtin_endpoints: set = field(default_factory=set)
     # (display_name, base_url) pairs from section 3 so section 4 skips overlapping rows.
@@ -1035,7 +1045,7 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             continue
         # Per-profile scope, never raw os.environ: a secondary profile's picker otherwise listed the
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
-        if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
+        if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, b.unusable_pools, for_picker=b.for_picker)):
             continue
         model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs,
                                          incomplete=b.incomplete_catalogs)
@@ -1076,11 +1086,7 @@ def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> 
     if not has_creds:
         # Full auto-seeding pool check catches external stores (Codex CLI ~/.codex/auth.json)
         # not yet in auth.json.
-        try:
-            if _credential_pool_is_usable(hermes_slug, for_picker=b.for_picker):
-                has_creds = True
-        except Exception as exc:
-            logger.debug("Credential pool check failed for %s: %s", hermes_slug, exc)
+        has_creds = _pool_usable(hermes_slug, b.unusable_pools, for_picker=b.for_picker)
     if not has_creds and hermes_slug == "anthropic":
         # The pool gates anthropic behind is_provider_explicitly_configured() (aux tasks must not
         # consume Claude Code tokens); the picker is discovery-oriented, so read the files directly.
@@ -1156,8 +1162,10 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             sib_vars = set(sib.api_key_env_vars) if sib else set()
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
-        has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker) or (
-            _is_aws_sdk(cp_config) and _has_aws_sdk_creds_for_listing(cp.slug, b.current_provider))
+        has_creds = (
+            has_creds or _auth_store_has_provider(cp.slug)
+            or _pool_usable(cp.slug, b.unusable_pools, for_picker=b.for_picker)
+            or (_is_aws_sdk(cp_config) and _has_aws_sdk_creds_for_listing(cp.slug, b.current_provider)))
         if not has_creds and cp_config is not None and cp_config.auth_type == "external_process":
             # Subprocess-backed providers own their auth; the binary resolving is the credential
             # evidence for listing (same gate as the section-2 overlay rows and hermes auth status).

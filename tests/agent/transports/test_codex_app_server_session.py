@@ -224,6 +224,10 @@ class TestLifecycle:
         base = {"cwd": "/tmp", "personality": "none"}
         assert named == {**base, "modelProvider": "my-gateway", "model": "gpt-5.4"}
         assert "sk-secret" not in repr(named)
+        # Profile delegation preserves the qualified provider identity on the child.
+        assert thread_start_params(provider="custom:my-gateway", requested_provider="custom:my-gateway",
+                                   model="gpt-5.4") == named
+        assert thread_start_params(provider="custom:my-gateway", model="gpt-5.4") == named
         assert thread_start_params(provider="openai-codex", requested_provider="openai-codex", model="gpt-5.4") == {
             **base, "model": "gpt-5.4"}
         assert thread_start_params(provider="custom", requested_provider="custom", model="gpt-5.4") == {**base, "model": "gpt-5.4"}

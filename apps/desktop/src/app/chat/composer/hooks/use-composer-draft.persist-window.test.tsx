@@ -126,6 +126,31 @@ describe('useComposerDraft — the draft stash window starts at the keystroke', 
     expect(takeSessionDraft(SCOPE).text).toBe('hello closing')
   })
 
+  it('saves a file attached after the last keystroke, under its own chat only', () => {
+    stashSessionDraft(SCOPE, 'hello', [])
+    const { rerender } = render(<Harness />)
+    const file = { id: 'file:a', kind: 'file' as const, label: 'a.txt', path: '/home/me/a.txt' }
+    const saved = (scope: string) => JSON.parse(window.localStorage.getItem(DRAFT_STASH_STORAGE_KEY)!).drafts[scope]
+
+    act(() => mainComposerScope.add(file))
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_PERSIST_DEBOUNCE_MS)
+    })
+    expect(saved(SCOPE)).toMatchObject({ attachments: [file], text: 'hello' })
+
+    // And when the window closes inside the debounce.
+    act(() => mainComposerScope.add({ ...file, id: 'file:b' }))
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(saved(SCOPE).attachments).toHaveLength(2)
+
+    rerender(<Harness scope={OTHER_SCOPE} />)
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_PERSIST_DEBOUNCE_MS)
+    })
+    expect(saved(SCOPE).attachments).toHaveLength(2)
+    expect(saved(OTHER_SCOPE)).toBeUndefined()
+  })
+
   it('does not write a draft another window sent back when this untouched window closes', () => {
     stashSessionDraft(SCOPE, 'sent from the other window', [])
     render(<Harness />)

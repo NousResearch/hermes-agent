@@ -41,8 +41,8 @@ export function matchingDraftRetry(
     : undefined
 }
 
-/** The identity a loaded draft carries. The draft store persists text only, so a draft that comes
- *  back after the page died has lost its attachments: its identity then names exactly what is
+/** The identity a loaded draft carries. A draft that comes back after the page died without
+ *  its attachments (none could be stored) has lost them: its identity then names exactly what is
  *  offered (the words), and Enter on it is still the explicit retry instead of a new message. */
 export function loadedDraftRetry(
   retry: ComposerDraftRetry | undefined,

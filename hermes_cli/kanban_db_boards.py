@@ -118,12 +118,33 @@ def write_board_metadata(
     # workspace resolution instead of at this write (#123288) — dir raises
     # "workspace_kind=dir but no workspace_path" just like worktree does.
     _kind = (meta.get("default_workspace_kind") or "").strip()
-    if _kind in {"worktree", "dir"} and not (meta.get("default_workdir") or "").strip():
-        raise ValueError(
-            f"default_workspace_kind {_kind!r} requires the board default_workdir "
-            "to be set (the anchor defaulted tasks resolve against); set it "
-            "with `hermes kanban boards set-default-workdir <slug> <path>`"
-        )
+    if _kind in {"worktree", "dir"}:
+        _workdir = (meta.get("default_workdir") or "").strip()
+        if not _workdir:
+            raise ValueError(
+                f"default_workspace_kind {_kind!r} requires the board default_workdir "
+                "to be set (the anchor defaulted tasks resolve against); set it "
+                "with `hermes kanban boards set-default-workdir <slug> <path>`"
+            )
+        # A nonempty anchor is not necessarily one dispatch can use
+        # (kanban_db_workspace.resolve_workspace raises on a relative path and,
+        # for worktree, outside a git repository): refuse it at this write —
+        # declaring the kind, or changing the workdir under a declared one —
+        # instead of when every defaulted task dies at dispatch.
+        from hermes_cli import kanban_db_workspace as kbw
+
+        anchor = Path(_workdir).expanduser()
+        if not anchor.is_absolute():
+            raise ValueError(
+                f"default_workspace_kind {_kind!r} requires an absolute board "
+                f"default_workdir, got {_workdir!r}"
+            )
+        if _kind == "worktree" and kbw._git_toplevel(anchor) is None:
+            raise ValueError(
+                f"default_workspace_kind 'worktree' requires the board default_workdir "
+                f"to be inside a git repository; {_workdir!r} is not (declare 'dir' for "
+                "a plain directory, or point default_workdir at a repository)"
+            )
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)

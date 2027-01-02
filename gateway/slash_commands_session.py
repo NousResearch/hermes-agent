@@ -349,6 +349,8 @@ class GatewaySessionCommandsMixin:
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
+        from agent.subagents.background import interrupt_for_session, withdraw_waiting
+        withdraw_waiting("session_reset", session_key=session_key)
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
@@ -377,7 +379,6 @@ class GatewaySessionCommandsMixin:
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
-            from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()

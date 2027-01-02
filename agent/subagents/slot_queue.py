@@ -80,6 +80,12 @@ def queue_full_refusal(max_running: int) -> dict[str, str]:
         "end your turn) and call again, or do this task yourself.")}
 
 
+def stopping_refusal() -> dict[str, str]:
+    return {"status": "rejected", "reason": QUEUE_FULL, "error": (
+        "Not started: every background subagent slot is in use and the gateway is stopping, so no new call may wait "
+        "for one. Call again after the restart.")}
+
+
 def _take_launch(record: Record, launches: Launches) -> None:
     if (launch := record.pop("_launch", None)) is not None:
         launches.append(launch)

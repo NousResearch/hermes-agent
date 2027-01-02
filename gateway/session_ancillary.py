@@ -578,23 +578,25 @@ async def stop_processes(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
+    withdrawn = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'withdraw_waiting')
 
     def kill():
         results = [registry.kill_process(pid, source='process.stop', consume_output=False) for pid in targets]
         return sum(r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r
                    for r in results)
     killed = await asyncio.to_thread(kill) if targets else 0
-    return {'killed': killed, 'delegations': await asyncio.to_thread(_interrupt_delegations, connection.authority, ref)}
+    interrupted = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'interrupt_for_session')
+    return {'killed': killed, 'delegations': withdrawn + interrupted}
 
 
-def _interrupt_delegations(authority, ref):
+def _stop_delegations(authority, ref, step):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
     module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
-    return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
-                                        parent_session_id=physical_target(authority, ref), reason='/stop')
+    return getattr(module, step)(session_key=authority.sessions[ref.session_id].route,
+                                 parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
 def _finished_delegations(target, lineage=frozenset()):

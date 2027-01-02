@@ -19,7 +19,7 @@ from contextvars import copy_context
 from gateway.config import Platform
 from gateway.reaction_notes import pending_reaction_note
 from gateway.run_topics import telegram_dm_io
-from gateway.turn_setup_io import run_store_setup
+from gateway.turn_setup_io import run_setup_io, run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -801,6 +801,11 @@ class GatewayTurnPrepareMixin:
         if _lease_token is not None:
             self._session_state(_quick_key).turn.lease_tokens[run_generation] = _lease_token
 
+    def _hmwa_retried_attempt_note(self, session_key, session_id, text):
+        from agent.retried_attempt import read_retried_attempt_note
+        store = self.session_store._persistence_for_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return read_retried_attempt_note(store, session_id, text)
+
     async def _hmwa_first_contact_notes(self, source, history, turn_sidecar_notes, internal=False):
         """First-ever-message onboarding note + one-time 'no home channel' prompt (both only when
         the session has no history). Delivered on the user message (sidecar), NOT the ephemeral
@@ -1029,6 +1034,10 @@ class GatewayTurnPrepareMixin:
         if persist_user_display_kind is None and not event.internal:
             if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
                 turn_sidecar_notes.append(_reaction_note)
+            # An image turn has no sidecar: its notes become part of the stored message.
+            if not event.media_urls and (_retry_note := await run_setup_io(
+                    self, self._hmwa_retried_attempt_note, session_key, session_entry.session_id, event.text)):
+                turn_sidecar_notes.append(_retry_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

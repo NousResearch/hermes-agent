@@ -800,6 +800,21 @@ def _adopt_store_tail_without_row_ids(session: dict, history: list, version: int
         session["history_version"] = version + 1
 
 
+def _stage_retried_attempt_note(session: dict, agent, text: Any) -> None:
+    """What a failed attempt at this same request already ran (``/retry``), for the model only."""
+    from agent.retried_attempt import read_retried_attempt_note
+    from agent.turn_context import consume_gateway_turn_context_notes
+
+    key = session.get("session_key")
+    if not key:
+        return
+    with _session_db(session) as db, _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]  # bound by server.py
+        note = read_retried_attempt_note(persistence, key, text) if persistence is not None else ""
+    if note:
+        prior = consume_gateway_turn_context_notes(agent)
+        agent._gateway_turn_context_notes = f"{prior}\n\n{note}" if prior else note
+
+
 def _install_has_prior_sessions(session: dict) -> bool:
     """True when this install already has session rows beyond the current one.
 
@@ -912,6 +927,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # surface — no-op unless this is the install's very first message ever.
     _stage_first_contact_onboarding_note(session, agent, not st.history)
     _stage_onboarding_turn_note(sid, agent, not st.history)
+    if not images:  # an image turn has no sidecar: its notes become part of the stored message
+        _stage_retried_attempt_note(session, agent, text)
     cwd = _session_cwd(session)
     _register_session_cwd(session)
     cols = session.get("cols", 80)

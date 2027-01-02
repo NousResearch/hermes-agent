@@ -142,3 +142,16 @@ def test_release_handed_off_receipts_is_one_write(store):
     _lineage_seed(store)
     build_seed(store, _handed_off)
     assert_one_write(store, lambda: store.bindings.release_handed_off_receipts(epoch=1, lanes=frozenset({"telegram"})))
+
+
+# ── move_local_routes ─────────────────────────────────────────────────────────
+
+
+def test_move_local_routes_is_one_write(store):
+    _lineage_seed(store)
+    assert_one_write(store, lambda: store.bindings.move_local_routes(epoch=1, old_name="default", new_name="work"))
+
+
+def test_record_yolo_is_one_write(store):
+    seed(store, reserved(make_binding()))
+    assert_one_write(store, lambda: store.bindings.record_yolo(epoch=1, session_id=SessionId(SID), enabled=False))

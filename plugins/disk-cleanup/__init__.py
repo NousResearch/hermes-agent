@@ -116,7 +116,15 @@ def _on_post_tool_call(tool_name: str = "", args: Optional[dict[str, Any]] = Non
         except Exception:
             continue
         category = dg.guess_category(p) if created else None
-        if category is not None and dg.track(str(p), category, silent=True) and category == "test":
+        if category is None:
+            continue
+        try:
+            tracked = dg.track(str(p), category, silent=True)
+        except TimeoutError as exc:
+            # Lock held elsewhere longer than the lock budget: a hook is best-effort, skip.
+            dg._log(f"SKIP: {p} ({exc})")
+            continue
+        if tracked and category == "test":
             with _lock:
                 _recent_test_tracks.setdefault(_owner(task_id, session_id), set()).add(str(p))
 
@@ -229,6 +237,9 @@ def _handle_slash(raw_args: str) -> Optional[str]:
         return f"Unknown subcommand: {argv[0]}\n\n{_HELP_TEXT}"
     try:
         return handler(argv)
+    except TimeoutError:
+        return ("disk-cleanup: tracked.json is busy in another Hermes process; "
+                "try again in a moment.")
     except FileNotFoundError as exc:
         # A session still bound to a deleted/renamed profile: the state boundary refused to recreate it.
         home = named_profile_home(dg.get_hermes_home())

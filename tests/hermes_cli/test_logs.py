@@ -105,6 +105,31 @@ class TestMatchesFilters:
 # ---------------------------------------------------------------------------
 
 class TestReadTail:
+    def test_zero_lines_skips_filtered_history(self, tmp_path):
+        path = tmp_path / "agent.log"
+        path.write_text("2026-01-01 00:00:00 INFO gateway.run: match\n")
+        assert _read_tail(path, 0, has_filters=True, component_prefixes=("gateway",)) == []
+        assert _read_tail(path, 0, search="match") == []
+
+    def test_search_alone_skips_record_parsing(self, tmp_path, monkeypatch):
+        path = tmp_path / "agent.log"
+        path.write_text("first line\nmatching line\n")
+
+        def unexpected_filter(**kwargs):
+            raise AssertionError("substring search should not need a record filter")
+
+        monkeypatch.setattr("hermes_cli.logs._LineFilter", unexpected_filter)
+        assert _read_tail(path, 1, search="MATCH") == ["matching line\n"]
+
+    def test_sparse_component_in_large_log(self, tmp_path):
+        path = tmp_path / "agent.log"
+        hit = "2026-01-01 00:00:00 INFO gateway.run: match\n"
+        noise = "2026-01-01 00:00:01 INFO tools.file: " + "x" * 512 + "\n"
+        path.write_text(hit + noise * 2100, encoding="utf-8")
+        assert path.stat().st_size > 1_048_576
+
+        assert _read_tail(path, 1, has_filters=True, component_prefixes=("gateway",)) == [hit]
+
     def test_read_small_file(self, tmp_path):
         log_file = tmp_path / "test.log"
         lines = [f"2026-01-01 00:00:0{i} INFO x: line {i}\n" for i in range(10)]

@@ -681,6 +681,7 @@ export const deOverrides = {
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
       'nav.commandPalette': 'Befehlspalette öffnen',
       'nav.commandCenter': 'Befehlszentrum öffnen',
+      'nav.chats': 'Chats öffnen',
       'nav.settings': 'Einstellungen öffnen',
       'nav.profiles': 'Profile öffnen',
       'nav.capabilities': 'Skills öffnen',

@@ -337,7 +337,8 @@ The band carries the leading cluster past the rail (Back and Forward through the
 history, `app/shell/history-position.ts`), the open session's title pill with "+" at the stage's
 leading edge, and the panel toggles at the end. Settings has its own Back rule: detail pages return
 to Settings home. Home is a top-level destination with no Back button or Back action; use the rail
-to switch sections. Other pages with nothing behind them return to chat.
+to switch sections, or the Open chats shortcut (`nav.chats`), which does what the rail's Chats does.
+Other pages with nothing behind them return to chat.
 Pages cover the chat, they do not replace it (`contrib/route-cover.tsx`): a route overlay or
 workspace page paints over a chat that stays mounted, skipped by style, layout and paint
 (`content-visibility: hidden`), inert and aria-hidden, so returning to Chats is a flip with its

@@ -273,6 +273,8 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Navigation ───────────────────────────────────────────────────────────
   { id: 'nav.commandPalette', category: 'navigation', defaults: ['mod+k', 'mod+p'] },
   { id: 'nav.commandCenter', category: 'navigation', defaults: ['mod+.'] },
+  // Back to the chat from Settings or any page. Unbound like its sibling destinations.
+  { id: 'nav.chats', category: 'navigation', defaults: [] },
   { id: 'nav.settings', category: 'navigation', defaults: ['mod+,'] },
   { id: 'nav.profiles', category: 'navigation', defaults: [] },
   { id: 'nav.capabilities', category: 'navigation', defaults: [] },

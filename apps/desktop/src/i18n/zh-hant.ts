@@ -60,6 +60,7 @@ export const zhHantOverrides = {
       'editor.redo': '重做',
       'editor.cancel': '取消編輯',
       'agents.new': '新增設定檔（設定檔頁面）',
+      'nav.chats': '開啟對話',
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
       'view.editPreview': '編輯預覽中的檔案',

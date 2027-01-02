@@ -645,6 +645,7 @@ export const en: Translations = {
       'keybinds.openPanel': 'Open keyboard shortcuts',
       'nav.commandPalette': 'Open command palette',
       'nav.commandCenter': 'Open command center',
+      'nav.chats': 'Open chats',
       'nav.settings': 'Open settings',
       'nav.profiles': 'Open profiles',
       'nav.capabilities': 'Open skills',

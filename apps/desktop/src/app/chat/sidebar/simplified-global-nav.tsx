@@ -88,7 +88,7 @@ import {
   noteTileFocus,
   refreshTileFocus,
   rememberChat,
-  restoreChat,
+  returnToChats,
   shareChatReturn
 } from './chat-return'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
@@ -1048,24 +1048,15 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         RAIL_LANDINGS[item.area]?.()
 
         if (item.area === 'chat') {
-          const back = restoreChat(returnToChat.current)
-          const route = back.route ?? item.route
+          const { route, tile } = returnToChats(returnToChat.current)
 
-          if (route) {
-            // A restored tab rides its visit on the return's own entry, so Back and Forward replay
-            // the tab instead of falling back to the workspace. `onNavigate` cannot carry state.
-            if (back.tile) {
-              navigateToSessionVisit(navigate, route, back.tile)
-
-              return
-            }
-
+          // A restored tab rides its visit on the return's own entry, so Back and Forward replay
+          // the tab instead of falling back to the workspace. `onNavigate` cannot carry state.
+          if (tile) {
+            navigateToSessionVisit(navigate, route, tile)
+          } else {
             onNavigate({ ...item, route })
-
-            return
           }
-
-          onNavigate(item)
 
           return
         }

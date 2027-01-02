@@ -341,6 +341,7 @@ export const ruOverrides = {
       'keybinds.openPanel': 'Открыть горячие клавиши',
       'nav.commandPalette': 'Открыть палитру команд',
       'nav.commandCenter': 'Открыть центр команд',
+      'nav.chats': 'Открыть чаты',
       'nav.settings': 'Открыть настройки',
       'nav.profiles': 'Открыть профили',
       'nav.capabilities': 'Открыть навыки',

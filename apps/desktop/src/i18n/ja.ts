@@ -83,6 +83,7 @@ export const jaOverrides = {
       'editor.redo': 'やり直す',
       'editor.cancel': '編集をキャンセル',
       'agents.new': '新しいプロファイル（プロファイルページ）',
+      'nav.chats': 'チャットを開く',
       'nav.back': '戻る',
       'nav.forward': '進む',
       'view.editPreview': 'プレビュー中のファイルを編集',

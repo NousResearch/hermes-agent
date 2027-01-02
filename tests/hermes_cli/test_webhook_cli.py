@@ -7,9 +7,14 @@ import stat
 import threading
 from argparse import Namespace
 
+from agent.secret_scope import (
+    reset_multiplex_context, reset_secret_scope, set_multiplex_context, set_secret_scope,
+)
 from hermes_cli.webhook import (
     webhook_command,
     _get_webhook_base_url,
+    _get_webhook_config,
+    _is_webhook_enabled,
     _load_subscriptions,
     _mutate_subscriptions,
     _subscriptions_path,
@@ -260,3 +265,54 @@ class TestWebhookEnabledGate:
         webhook_command(_make_args(webhook_action="list"))
         out = capsys.readouterr().out
         assert "not enabled" in out.lower()
+
+    @pytest.mark.parametrize(("config", "env", "url", "extra"), [
+        pytest.param(None, {"WEBHOOK_ENABLED": "on", "WEBHOOK_PORT": "9101"}, "http://localhost:9101",
+                     {"port": 9101}, id="env-only"),
+        pytest.param({"enabled": True, "extra": {"host": "10.0.0.5", "port": 9000}}, {"WEBHOOK_PORT": "9102"},
+                     "http://10.0.0.5:9102", {"host": "10.0.0.5", "port": 9102}, id="yaml-enabled-env-port"),
+        pytest.param({"enabled": True, "extra": {"port": 9000}}, {}, "http://localhost:9000",
+                     {"port": 9000}, id="yaml-only"),
+        pytest.param({"enabled": False}, {"WEBHOOK_ENABLED": "true", "WEBHOOK_PORT": "9103"}, None,
+                     {"port": 9103}, id="yaml-disable-wins"),
+        pytest.param(None, {"WEBHOOK_PORT": "9104", "WEBHOOK_SECRET": "s"}, None, {}, id="port-only"),
+        pytest.param({}, {"WEBHOOK_PORT": "9104", "WEBHOOK_SECRET": "s"}, None,
+                     {"port": 9104, "secret": "s"}, id="empty-block-port-only"),
+    ])
+    @pytest.mark.parametrize("scoped", [False, True], ids=["process-env", "profile-scope"])
+    def test_gate_and_url_follow_the_gateway(self, tmp_path, capsys, monkeypatch, config, env, url, extra, scoped):
+        """The real gate, reading env as the gateway does: under a multiplexer the profile's own values only."""
+        monkeypatch.setattr("hermes_cli.webhook._is_webhook_enabled", _is_webhook_enabled)
+        if config is not None:
+            (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {"webhook": config}}), encoding="utf-8")
+        launch = {"WEBHOOK_ENABLED": "true", "WEBHOOK_PORT": "9999", "WEBHOOK_SECRET": "launch"} if scoped else env
+        for name in ("WEBHOOK_ENABLED", "WEBHOOK_PORT", "WEBHOOK_SECRET"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in launch.items():
+            monkeypatch.setenv(name, value)
+
+        multiplex = set_multiplex_context(scoped)
+        scope = set_secret_scope(env if scoped else None, profile_home=str(tmp_path))
+        try:
+            result = webhook_command(_make_args(webhook_action="subscribe", name="s"))
+            resolved = _get_webhook_config()["extra"]
+        finally:
+            reset_secret_scope(scope)
+            reset_multiplex_context(multiplex)
+
+        out = capsys.readouterr().out
+        assert resolved == extra
+        if url is None:
+            assert result == 1 and "not enabled" in out and not _load_subscriptions()
+        else:
+            assert f"URL:    {url}/webhooks/s\n" in out
+
+    def test_env_secret_and_yaml_public_url_reach_the_resolved_config(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {"webhook": {
+            "enabled": True, "public_url": "https://hook.example", "extra": {"secret": "yaml"}}}}), encoding="utf-8")
+        monkeypatch.delenv("WEBHOOK_ENABLED", raising=False)
+        monkeypatch.setenv("WEBHOOK_SECRET", "from-env")
+
+        extra = _get_webhook_config()["extra"]
+
+        assert (extra["secret"], extra["public_url"]) == ("from-env", "https://hook.example")

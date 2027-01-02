@@ -29,6 +29,7 @@ from gateway.config import (
     _has_usable_api_server_key,
     SHARED_LISTENER_MIRROR_PLATFORMS,
 )
+from gateway.config_loader import platform_blocks
 from gateway.platform_env import INT, csv_extras, env_extras
 from utils import is_truthy_value
 
@@ -493,6 +494,19 @@ def saved_platform_config(home: Path, name: str) -> PlatformConfig:
     if chat is not None:
         config.home_channel = HomeChannel.from_dict({**chat, "platform": Platform(name).value})
     return config
+
+
+def webhook_platform_config(home: Path) -> PlatformConfig:
+    """The webhook platform as the gateway resolves it for the profile at *home*: its saved block, then the
+    ``WEBHOOK_*`` environment step. Call it inside that profile's scope. Read-only, and it loads no other
+    platform: for ``hermes webhook`` and the other readers outside the gateway."""
+    config = GatewayConfig()
+    block = platform_blocks(home).get(Platform.WEBHOOK.value)
+    if block is not None:  # ``_webhook`` reads a port or secret alone only for a configured block, even an empty one
+        config.platforms[Platform.WEBHOOK] = PlatformConfig.from_dict({**block, "home_channel": None})
+    _webhook(config)
+    _scrub_explicit_markers(config)
+    return config.platforms.get(Platform.WEBHOOK, PlatformConfig())
 
 
 def saved_platform_settings(home: Path, name: str) -> "PlatformSettings":

@@ -14,9 +14,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict
 
-from hermes_constants import display_hermes_home
+from gateway.config_env import webhook_platform_config
+from hermes_constants import display_hermes_home, get_hermes_home
 from utils import atomic_json_write
-from hermes_cli.config import cfg_get
 
 
 _SUBSCRIPTIONS_FILENAME = "webhook_subscriptions.json"
@@ -109,13 +109,9 @@ def _replace_subscription(name: str, route: dict, expected: object) -> dict:
 
 
 def _get_webhook_config() -> dict:
-    """Load webhook platform config. Returns {} if not configured."""
-    try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
-        return cfg_get(cfg, "platforms", "webhook", default={})
-    except Exception:
-        return {}
+    """The active profile's webhook ``enabled`` / ``extra``, as the gateway resolves them (config.yaml + env)."""
+    webhook = webhook_platform_config(get_hermes_home())
+    return {"enabled": webhook.enabled, "extra": webhook.extra}
 
 
 def _is_webhook_enabled() -> bool:

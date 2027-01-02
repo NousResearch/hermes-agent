@@ -377,3 +377,14 @@ def test_an_answer_arrives_when_transcript_paths_are_hidden(model, tmp_path, mon
     model.reply = lambda _messages: {"role": "assistant", "content": '{"found": 3}'}
     run = runtime.run_agent("count", schema={"type": "object"}, cwd=tmp_path)
     assert run.data == {"found": 3}
+
+
+def test_a_resumed_run_follows_only_the_limits_it_was_started_with():
+    webhook, cron = {"HERMES_SESSION_PLATFORM": "webhook"}, {"HERMES_CRON_SESSION": "1"}
+
+    def resumed(place, saved):
+        return host.approval_limits(host.process_env(host.with_saved_limits(place, saved)))
+
+    assert resumed(cron, webhook) == webhook
+    assert resumed(webhook, cron) == cron
+    assert resumed(cron, {}) == cron  # a person's run gains nothing from who resumes it, and loses no limit

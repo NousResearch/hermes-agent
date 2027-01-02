@@ -57,6 +57,15 @@ def approval_limits(env: Mapping[str, str]) -> dict[str, str]:
     return limits
 
 
+def with_saved_limits(env: Mapping[str, str], saved: Mapping[str, str]) -> dict[str, str]:
+    """*env* under the approval limits a run was started with. They replace those of the place that resumes it: with
+    both set, the guard would follow whichever it reads first. A person's run resumed by a cron job or webhook keeps
+    that place's limits."""
+    from agent.turn_lineage import TURN_LINEAGE_ENV
+    own = {*_LIMIT_MARKERS, TURN_LINEAGE_ENV, "HERMES_SESSION_PLATFORM"} if saved else set()
+    return {**{k: v for k, v in env.items() if k not in own}, **saved}
+
+
 def process_env(base: Mapping[str, str]) -> dict[str, str]:
     """The environment of a process that will run swarm agents, from the starting shell's *base*.
 

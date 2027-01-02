@@ -41,7 +41,7 @@ def refusal() -> Optional[str]:
 
 def launch(run: Any, *, skip_pilot: bool = False) -> bool:
     """Start the run's own process, which outlives this one; True once it took the run."""
-    from agent.swarm.host import PLATFORM_ENV, process_env
+    from agent.swarm.host import PLATFORM_ENV, process_env, with_saved_limits
     from hermes_cli._launchers import runtime_command
     from hermes_cli._subprocess_compat import popen_detached
     from agent.swarm.runs import START_TIMEOUT_S
@@ -54,7 +54,7 @@ def launch(run: Any, *, skip_pilot: bool = False) -> bool:
         *(["--skip-pilot"] if skip_pilot else [])])
     # A resume keeps the tools and the approval limits of the place that started the run, wherever it is resumed from.
     request = run.request
-    env = process_env({**os.environ, **request["approval_limits"], PLATFORM_ENV: request["platform"]})
+    env = process_env({**with_saved_limits(os.environ, request["approval_limits"]), PLATFORM_ENV: request["platform"]})
     with open(run.folder / "worker.log", "ab") as log:
         # detached-spawn: ok -- a run must survive the chat or shell that started it; `hermes swarm stop` ends it
         process = popen_detached(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=request["cwd"],

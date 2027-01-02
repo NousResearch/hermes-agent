@@ -527,8 +527,8 @@ def live_shared_session_dbs() -> list[StoreHolder]:
 
 
 @contextlib.contextmanager
-def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]:
-    """Borrow live handles with registry references pinned for the whole block.
+def borrow_live_shared_session_dbs(*, only: Optional[Path] = None) -> Generator[list[StoreHolder], None, None]:
+    """Pin live handles for the block, optionally just the one at a canonical path.
 
     Maintenance must not operate on the unowned snapshot returned by
     :func:`live_shared_session_dbs`: the last real owner could otherwise
@@ -537,9 +537,8 @@ def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]
     the ``finally`` block releases it even when maintenance raises.
     """
     with _lock:
-        borrowed_generations = [
-            generation for generation in _generations.values() if not generation.retired
-        ]
+        candidates = _generations.values() if only is None else (_generations.get(only),)
+        borrowed_generations = [g for g in candidates if g is not None and not g.retired]
         borrowed = [generation.db for generation in borrowed_generations]
         for generation in borrowed_generations:
             generation.refcount += 1
@@ -548,6 +547,36 @@ def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]
     finally:
         for db in reversed(borrowed):
             release(db)
+
+
+def _current_wal_holder(db: StoreHolder) -> bool:
+    return (not db._read_conns_closed and not db._db_replaced and not db._db_corrupt
+            and wal_active_on(db.db_path, db._db_file_identity)
+            and not db._db_file_was_replaced() and not db._wal_generation_was_lost())
+
+
+@contextlib.contextmanager
+def borrow_watch_reader(path: Path) -> Generator[Optional[StoreHolder], None, None]:
+    """Use an idle reader only. Never inherit a caller's snapshot, wait for the pool or reopen a writer."""
+    with borrow_live_shared_session_dbs(only=path) as holders:
+        if not holders or holders[0]._read_pool.empty():
+            yield None
+            return
+        db = holders[0]
+        if (db._pinned_read_conn() is not None or getattr(db._thread_read_conn, "conn", None) is not None
+                or not db._read_budget.has_spare_capacity(needed=1) or not _current_wal_holder(db)):
+            yield None
+            return
+        # The maintenance verbs nest on this thread's lease. Check capacity again after checkout
+        # because a foreground request could have borrowed a reader in the meantime.
+        with db._idle_reader() as conn:
+            if conn is None or conn.in_transaction or not db._read_budget.has_spare_capacity(needed=0):
+                yield None
+                return
+            yield db
+            # A profile sweep can retire even a pinned generation. Let the watcher retry on its next pass.
+            if not _current_wal_holder(db):
+                raise StoreReplaced("Session store changed during a watch read")
 
 
 def stats() -> dict[str, int]:

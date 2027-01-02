@@ -21,15 +21,20 @@ import threading
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterator, Mapping, Optional
 
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
 from persistence.core.context import _canonical_dir
+from persistence.housekeeping.maintenance import SessionMaintenance
+
+if TYPE_CHECKING:
+    from persistence.sqlite._holder import StoreHolder
 
 __all__ = [
     "Persistence",
+    "SessionWatchReader",
     "close_all_stores",
     "close_stores_under",
     "close_when_collected",
@@ -39,6 +44,7 @@ __all__ = [
     "open_persistence",
     "open_persistence_reader",
     "open_profile_repair",
+    "open_session_watch",
     "open_store_admin",
     "profile_scope",
     "storage_health",
@@ -340,6 +346,39 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
         yield handle
 
 
+def _lent_store(holder: StoreHolder) -> Persistence:
+    """A temporary handle for a holder already pinned by the registry."""
+    from persistence.sqlite import SQLiteBackend
+
+    scope = profile_scope(home=Path(holder.db_path).parent)
+    backend = SQLiteBackend.lending(scope.hermes_home_key, holder)
+    return Persistence(scope, read_only=False, bind=lambda: backend.open(scope), release=backend.close)
+
+
+class SessionWatchReader:
+    """Only the session-list reads. A borrowed store also has a writer, which must stay private."""
+
+    def __init__(self, maintenance: SessionMaintenance) -> None:
+        self.session_projection_revision = maintenance.session_projection_revision
+        self.session_projection_digest = maintenance.session_projection_digest
+        self.session_change_window = maintenance.session_change_window
+
+
+@contextmanager
+def open_session_watch(path: Path, *, patience_s: float) -> Generator[SessionWatchReader, None, None]:
+    """Read the session list on this thread with a short-lived lease on an idle local WAL reader.
+    For a cold, busy or external store, open the usual independent reader with the watcher's lock wait."""
+    from persistence.sqlite import _registry
+
+    with _registry.borrow_watch_reader(path) as holder:
+        if holder is not None and _provider_for_home(path.parent) == "sqlite":
+            with _lent_store(holder) as store:
+                yield SessionWatchReader(store.maintenance)
+            return
+    with open_persistence_reader(path, patience_s=patience_s, record_init_error=False) as reader:
+        yield SessionWatchReader(reader.maintenance)
+
+
 @contextmanager
 def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[Any]:
     """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on
@@ -445,15 +484,10 @@ def live_stores() -> Iterator[list[Persistence]]:
     """A handle on every store this process holds open, for in-process maintenance such as the deferred search-index
     retry. Each store stays open for the block even when its last owner releases it meanwhile; a handle acts on the
     store as it is held and never opens it again. The handles close when the block exits."""
-    from persistence.sqlite import SQLiteBackend, _registry
+    from persistence.sqlite import _registry
 
     with _registry.borrow_live_shared_session_dbs() as holders:
-        handles = []
-        for holder in holders:
-            scope = profile_scope(home=Path(holder.db_path).parent)
-            backend = SQLiteBackend.lending(scope.hermes_home_key, holder)
-            handles.append(Persistence(scope, read_only=False, bind=lambda backend=backend, scope=scope: backend.open(scope),
-                                       release=backend.close))
+        handles = [_lent_store(holder) for holder in holders]
         try:
             yield handles
         finally:

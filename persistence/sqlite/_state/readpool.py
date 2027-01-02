@@ -370,6 +370,11 @@ class _PathReadBudget:
             self.reclaim_idle(exclude=requester) and self.permits.acquire(blocking=False)
         )
 
+    def has_spare_capacity(self, *, needed: int) -> bool:
+        """Only lend to background polls when the path still has room for foreground reads."""
+        with self._lock:
+            return self._in_use + needed < _READ_POOL_MAX
+
     def note_borrow(self) -> None:
         """A pooled reader was handed to a read."""
         with self._lock:

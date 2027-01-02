@@ -523,15 +523,15 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
 
 
 def _session_rows_sig(db_path: Path, mtime):
-    from persistence_assembly import open_persistence_reader
+    from persistence_assembly import open_session_watch
 
-    with open_persistence_reader(db_path, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
-        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
+    with open_session_watch(db_path, patience_s=_WATCH_READ_TIMEOUT_S) as reader:
+        revision = reader.session_projection_revision(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
         if revision is not None:
             # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
             # file's identity is part of what it means.
             return ("revision", _db_identity(db_path), revision), False
-        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
+        projection = reader.session_projection_digest(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
         # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.

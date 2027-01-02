@@ -16,10 +16,13 @@ class GatewayRuntimeInitMixin:
         self._service_tier = self._load_service_tier()
         self._show_reasoning = self._load_show_reasoning()
         self._busy_input_mode = self._load_busy_input_mode()
+        self._busy_input_modes_by_platform = self._load_busy_input_mode_by_platform()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         self._busy_text_mode = self._load_busy_text_mode()
+        self._busy_text_mode_explicit = self._load_busy_text_mode_explicit()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Secondary-profile busy modes snapshotted at multiplex startup; handlers never reread config.
         self._busy_input_modes_by_profile: Dict[str, str] = {}
         self._busy_text_modes_by_profile: Dict[str, str] = {}
+        self._busy_text_modes_explicit_by_profile: Dict[str, bool] = {}
         self._busy_text_timing = self._busy_text_timing_from_config(_load_gateway_config())
         self._busy_text_timing_by_profile: Dict[str, tuple[float, float]] = {}
         self._human_delay = self._human_delay_from_config(_load_gateway_config())

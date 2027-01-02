@@ -77,7 +77,9 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
 
 
 # Canonical set of per-platform overrideable keys (for validation).
-OVERRIDEABLE_KEYS = frozenset(_GLOBAL_DEFAULTS.keys())
+# busy_input_mode is overrideable per platform but has no _GLOBAL_DEFAULTS entry: its
+# gateway-wide default is managed by _load_busy_input_mode() (env/config), not this module.
+OVERRIDEABLE_KEYS = frozenset(_GLOBAL_DEFAULTS.keys()) | {"busy_input_mode"}
 
 
 def resolve_display_setting(user_config: dict, platform_key: str, setting: str, fallback: Any = None) -> Any:
@@ -197,8 +199,20 @@ def _norm_int(value: Any) -> int:
         return 0
 
 
+_BUSY_INPUT_MODES = ("interrupt", "queue", "steer")
+
+
+def _norm_busy_input_mode(value: Any) -> str | None:
+    """Normalise a busy-input mode; ``None`` for a typo so resolution falls through."""
+    if value is None:
+        return None
+    val = str(value).strip().lower()
+    return val if val in _BUSY_INPUT_MODES else None
+
+
 _NORMALISERS: dict[str, Any] = {
     "tool_progress": _norm_tristate("all", "off", {"off", "new", "all", "verbose", "log"}),
+    "busy_input_mode": _norm_busy_input_mode,
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
     "interim_assistant_messages": _norm_bool,

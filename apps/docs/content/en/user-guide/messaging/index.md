@@ -629,6 +629,18 @@ display:
 
 All four keys are read from each agent's own `config.yaml`, so multiplexed agents keep independent busy policies; there is no process-environment override.
 
+A single platform can override the gateway-wide mode with `display.platforms.<platform>.busy_input_mode`:
+
+```yaml
+display:
+  busy_input_mode: interrupt
+  platforms:
+    telegram:
+      busy_input_mode: queue   # this platform queues; the rest keep the global mode
+```
+
+Overrides are loaded at gateway startup, so restart the gateway after changing one. An invalid value is ignored and that platform inherits the global mode.
+
 The first time you message a busy agent on any platform, Hermes appends a one-line reminder to the busy-ack explaining the knob (`"💡 First-time tip — …"`). The reminder fires once per install — a flag under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
 
 If you find the busy acknowledgment noisy, set `display.busy_ack_enabled: false`. Input handling is unchanged; only the confirmation message is hidden.

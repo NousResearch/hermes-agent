@@ -92,6 +92,26 @@ def test_load_busy_text_mode_follows_input_mode_and_honors_legacy(tmp_path, monk
     assert gateway_run.GatewayRunner._load_busy_text_mode() == "interrupt"
 
 
+def test_load_busy_text_mode_explicit_reports_legacy_knob(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.delenv("HERMES_GATEWAY_BUSY_TEXT_MODE", raising=False)
+
+    (tmp_path / "config.yaml").write_text("display:\n  busy_input_mode: queue\n", encoding="utf-8")
+    assert gateway_run.GatewayRunner._load_busy_text_mode_explicit() is False
+
+    (tmp_path / "config.yaml").write_text(
+        "display:\n  busy_input_mode: queue\n  busy_text_mode: interrupt\n", encoding="utf-8"
+    )
+    assert gateway_run.GatewayRunner._load_busy_text_mode_explicit() is True
+
+    (tmp_path / "config.yaml").write_text("display:\n  busy_input_mode: queue\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_TEXT_MODE", "queue")
+    assert gateway_run.GatewayRunner._load_busy_text_mode_explicit() is True
+
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_TEXT_MODE", "bogus")
+    assert gateway_run.GatewayRunner._load_busy_text_mode_explicit() is False
+
+
 def test_load_signal_interrupt_grace_timeout_from_typed_config(
     tmp_path, monkeypatch, caplog
 ):

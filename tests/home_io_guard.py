@@ -13,12 +13,12 @@ import threading
 
 
 def _pm_generation_dirs(prefixes) -> set[Path]:
-    """The PM generation dir (``<installs>/<key>/{environments,test-environment}/<gen>``) around
+    """The PM generation dir (``<installs>/<key>/{environments,test-environment,test-environments}/<gen>``) around
     each prefix that is a generation's ``venv``."""
     found = set()
     for prefix in prefixes:
         venv = Path(prefix).resolve()
-        if venv.name in ("venv", ".venv") and venv.parent.parent.name in ("environments", "test-environment"):
+        if venv.name in ("venv", ".venv") and venv.parent.parent.name in ("environments", "test-environment", "test-environments"):
             found.add(venv.parent)
     return found
 
@@ -31,7 +31,7 @@ _INTERPRETER_PREFIXES = tuple({
     # interpreter's installation, not Hermes state.
     Path(p).resolve() for p in sys.path if p and Path(p).name in ("site-packages", "dist-packages")
 } | {
-    # scripts/run_tests.sh runs a PM generation venv (<installs>/<key>/{environments,test-environment}
+    # scripts/run_tests.sh runs a PM generation venv (<installs>/<key>/{environments,test-environment,test-environments}
     # /<gen>/venv) that sits under the home whenever HOME is the run's fake home. The generation dir
     # around the venv is that interpreter's installation too: `hermes update` probes
     # <venv>/../hermes_cli/main.py to find the checkout owning its venv (update_owning_install).

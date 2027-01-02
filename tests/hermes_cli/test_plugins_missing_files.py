@@ -41,6 +41,16 @@ def test_list_shows_an_enabled_plugin_whose_files_are_gone(home, capsys):
     assert [(row["name"], row["source"]) for row in rows if row["status"] == "missing"] == [("gone", _SOURCE)]
 
 
+@pytest.mark.parametrize("disabled", [[], ["gone"]])
+def test_missing_memory_provider_is_selected_without_an_enabled_entry(home, capsys, disabled):
+    (home / "config.yaml").write_text(yaml.safe_dump(
+        {"memory": {"provider": "gone"}, "plugins": {"disabled": disabled}}), encoding="utf-8")
+    plugins_cmd.cmd_list(type("A", (), {"json": True, "enabled": True})())
+    rows = json.loads(capsys.readouterr().out)
+
+    assert [row["name"] for row in rows if row["status"] == "missing"] == ([] if disabled else ["gone"])
+
+
 def test_remove_forgets_a_plugin_whose_files_are_gone(home):
     (home / "auth.json").write_text(json.dumps(
         {"providers": {}, "plugin_oauth": {"gone:acme": {"access_token": "a"}, "present:acme": {"access_token": "b"}}}),

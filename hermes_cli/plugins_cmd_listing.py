@@ -97,7 +97,9 @@ def missing_installs(entries: list, records: dict) -> dict[str, dict]:
 def missing_enabled_plugins(entries: list, records: dict) -> dict[str, dict]:
     """The :func:`missing_installs` that config still turns on."""
     from hermes_cli.plugin_identity import plugin_identity, plugin_listed
-    enabled, disabled = _pc()._get_enabled_set(), _pc()._get_disabled_set()
+    # Selecting a memory provider turns it on without adding it to plugins.enabled.
+    enabled = _pc()._get_enabled_set() | _pc()._category_active_names()
+    disabled = _pc()._get_disabled_set()
     return {name: record for name, record in missing_installs(entries, records).items()
             if plugin_listed(plugin_identity(name), enabled) and not plugin_listed(plugin_identity(name), disabled)}
 

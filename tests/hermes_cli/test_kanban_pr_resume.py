@@ -33,8 +33,8 @@ def test_explicit_unblock_after_dependency_citation_resumes_once(board):
     assert kb.unblock_task(board, tid)
     assert dispatch.check_respawn_guard(board, tid) is None
     spawned = []
-    first = dispatch.dispatch_once(board, spawn_fn=lambda task, workspace: spawned.append(task.id))
-    second = dispatch.dispatch_once(board, spawn_fn=lambda task, workspace: spawned.append(task.id))
+    first = dispatch.dispatch_once(board, spawn_fn=lambda task, workspace, board=None: spawned.append(task.id))
+    second = dispatch.dispatch_once(board, spawn_fn=lambda task, workspace, board=None: spawned.append(task.id))
     assert [row[0] for row in first.spawned] == [tid]
     assert not second.spawned
     assert spawned == [tid]
@@ -91,3 +91,43 @@ def test_unblock_does_not_override_a_newer_or_ambiguous_pr(board, ordering):
     result = dispatch.dispatch_once(board, dry_run=True)
     assert dict(result.respawn_guarded)[tid] == "active_pr"
     assert not result.spawned
+
+
+def test_scheduled_wake_keeps_task_owned_pr_guarded(board):
+    tid = kb.create_task(board, title="Waiting for CI", assignee="dev")
+    kb.claim_task(board, tid)
+    kb.add_comment(board, tid, author="dev", body="Opened https://github.com/example/app/pull/173")
+    assert kb.schedule_task(board, tid, until="2020-01-01T00:00:00Z")
+    with kb.write_txn(board):
+        board.execute("UPDATE task_comments SET created_at=created_at-10 WHERE task_id=?", (tid,))
+    kb.recompute_ready(board)
+    assert kb.get_task(board, tid).status == "ready"
+    assert dispatch.check_respawn_guard(board, tid) == "active_pr"
+    result = dispatch.dispatch_once(board, dry_run=True)
+    assert dict(result.respawn_guarded)[tid] == "active_pr"
+    assert not result.spawned
+
+
+@pytest.mark.parametrize("payload", ['{"automatic":true}', '{"deadline":123}', '[]', 'invalid'])
+def test_synthetic_or_unreadable_unblock_keeps_pr_guarded(board, payload):
+    tid = kb.create_task(board, title="Existing PR", assignee="dev")
+    kb.add_comment(board, tid, author="dev", body="Opened https://github.com/example/app/pull/174")
+    with kb.write_txn(board):
+        board.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) "
+            "SELECT task_id, 'unblocked', ?, created_at+1 FROM task_comments WHERE task_id=?",
+            (payload, tid),
+        )
+    assert dispatch.check_respawn_guard(board, tid) == "active_pr"
+
+
+def test_no_pr_skips_dependency_lookup(board):
+    tid = kb.create_task(board, title="New task", assignee="dev")
+    kb.add_comment(board, tid, author="dev", body="Still investigating")
+    queries = []
+    board.set_trace_callback(queries.append)
+    try:
+        assert dispatch.check_respawn_guard(board, tid) is None
+    finally:
+        board.set_trace_callback(None)
+    assert not any("task_links" in query.lower() for query in queries)

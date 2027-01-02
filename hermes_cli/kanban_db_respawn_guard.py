@@ -145,15 +145,11 @@ def check_respawn_guard(
     # 4. PR links guard duplicate work, except exact completed-parent publications.
     # A later operator unblock, owner handoff or review return authorizes resuming
     # existing work (#111910); crash/reclaim and no-op assignment do not.
-    dependency_prs = _completed_parent_prs(conn, task_id)
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if any(url not in dependency_prs for url in
-                       _RESPAWN_GUARD_PR_URL_RE.findall(_kb._lossy_text(c["body"]) or ""))]
-    if pr_times:
+    latest = _latest_guarded_pr(conn, task_id, now)
+    if latest is not None:
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
+                conn, "task_events", task_id, latest,
                 "AND kind IN ('assigned', 'changes_requested', 'review_reopened', 'unblocked')", cols=", kind, payload", strict=True)):
             return None
         return "active_pr"
@@ -161,7 +157,21 @@ def check_respawn_guard(
     return None
 
 
-def _completed_parent_prs(conn: sqlite3.Connection, task_id: str) -> set[str]:
+def _latest_guarded_pr(conn: sqlite3.Connection, task_id: str, now: int) -> Optional[int]:
+    """Only look up provenance when a recent comment contains a PR link."""
+    mentions = {}
+    for stamp, comment in _rows_since(
+            conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+            cols=", body", unreadable=now):  # unreadable timestamps stay guarded
+        for url in _RESPAWN_GUARD_PR_URL_RE.findall(_kb._lossy_text(comment["body"]) or ""):
+            mentions[url] = max(stamp, mentions.get(url, stamp))
+    if not mentions:
+        return None
+    dependencies = _completed_parent_prs(conn, task_id, set(mentions))
+    return max((stamp for url, stamp in mentions.items() if url not in dependencies), default=None)
+
+
+def _completed_parent_prs(conn: sqlite3.Connection, task_id: str, candidates: set[str]) -> set[str]:
     """Exact structured publications of done direct parents, unless the child owns them.
 
     Prose is not completion evidence. A child's bound contract or published_pr
@@ -177,11 +187,15 @@ def _completed_parent_prs(conn: sqlite3.Connection, task_id: str) -> set[str]:
     urls = set()
     for row in rows:
         url = _kb._json_dict(row["metadata"]).get("published_pr")
-        if isinstance(url, str):
+        if isinstance(url, str) and url in candidates:
             urls.add(url)
+    if not urls:
+        return urls
     owned = conn.execute("SELECT completion_contract FROM tasks WHERE id=?", (task_id,)).fetchone()
     if owned:
         urls.discard(owned["completion_contract"])
+    if not urls:
+        return urls
     for row in conn.execute("SELECT metadata FROM task_runs WHERE task_id=?", (task_id,)):
         published = _kb._json_dict(row["metadata"]).get("published_pr")
         if isinstance(published, str):
@@ -233,6 +247,12 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
     ``kanban.default_assignee`` write would otherwise lift ``active_pr`` for
     the very implementer that opened the PR. Events without ``from`` (written
     before it was recorded) are not trusted as handoffs — fail closed."""
+    if kind == "unblocked":
+        # Manual unblocks can be SQL NULL. Timer wakes predate the automatic flag.
+        if payload is None:
+            return True
+        data = _kb._json_or(payload)
+        return isinstance(data, dict) and not data.get("automatic") and "deadline" not in data
     if kind != "assigned":
         return True
     data = _kb._json_or(payload, {})

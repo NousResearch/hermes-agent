@@ -1348,6 +1348,14 @@ class GatewaySlashCommandsMixin(
         from gateway.slash_access import policy_for_runner_source
         from hermes_cli.approval_mode import run_approval_mode_command
         requested = event.get_command_args().strip() or None
+        # Under approval delegation a requester must not weaken the profile's
+        # approval policy: profile-wide mode changes (manual|smart|off) are
+        # limited to configured delegation admins. /approvals (status) and
+        # preapproved-only (per-chat, stricter) stay available.
+        if requested and requested.strip().lower() != "preapproved":
+            from gateway.approval_delegation import delegation_bypass_refusal
+            if (refusal := delegation_bypass_refusal(event.source)) is not None:
+                return refusal
         # This mutates profile-wide security policy. The central slash gate can allow selected
         # commands to non-admin users, so enforce admin again at this side-effect boundary.
         # Unconfigured policies remain unrestricted.
@@ -1396,6 +1404,11 @@ class GatewaySlashCommandsMixin(
         # would strand a bypass already on in a now-refused chat.
         enable = not (persisted or is_session_yolo_enabled(session_key)) if choice is None else choice
         if enable:
+            # Under approval delegation the requester must not enable the bypass for
+            # their own session: that would skip the admin-routed approval path.
+            from gateway.approval_delegation import delegation_bypass_refusal
+            if (refusal := delegation_bypass_refusal(event.source)) is not None:
+                return EphemeralReply(refusal)
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.
             if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
@@ -1693,9 +1706,261 @@ class GatewaySlashCommandsMixin(
             return session_key, t(stale_key), []
         return session_key, t(none_key), []
 
+    async def _try_handle_delegated_approval(
+        self, event: MessageEvent, choice: str
+    ) -> Optional[str]:
+        """Check if this is a delegated approval and handle it.
+
+        Returns a response string if delegation was handled, or None if
+        this is not a delegated approval (caller should proceed with
+        normal approval logic).
+
+        Shared by /approve and /deny handlers.
+        """
+        from gateway.approval_delegation import (
+            is_admin_user, pending_delegations_for_admin,
+            release_delegation_request, resolve_delegation,
+            delivery_adapter_for_platform, source_profile,
+        )
+        source = event.source
+        _src_plat = source.platform.value if hasattr(source.platform, "value") else str(source.platform)
+        _src_chat_id = str(source.chat_id or "")
+        _src_uid = str(source.user_id or "")
+        _deleg_profile = source_profile(source)
+
+        if resolve_delegation(_src_plat, _src_chat_id, _deleg_profile) is None:
+            return None  # Not a delegated admin chat
+
+        # Verify the user is a configured admin — typed /approve or /deny must
+        # come from the actual admin, not just any member of the admin's chat.
+        if not is_admin_user(_src_plat, _src_uid):
+            logger.warning(
+                "[approval-delegation] Unauthorized user %s (%s) "
+                "attempted to resolve delegated approval",
+                _src_uid, _src_plat,
+            )
+            return None  # Silently ignore — attacker shouldn't know delegation exists
+
+        def _reply(key: str, fallback: str) -> str:
+            try:
+                from agent.i18n import t as _t
+                v = _t(key)
+                return fallback if (not v or v.startswith("gateway.")) else v
+            except Exception:
+                return fallback
+
+        # Only requests the delegation entry actually BINDS are resolvable here —
+        # never another pending approval in the user's session (e.g. one whose
+        # redirect fell back to the user's own chat, or an older entry).
+        candidates = pending_delegations_for_admin(_src_plat, _src_chat_id, _deleg_profile)
+        if not candidates:
+            return None  # Nothing delegated is pending — normal handler answers
+
+        raw_args = ""
+        try:
+            raw_args = str(event.get_command_args() or "").strip()
+        except Exception:
+            raw_args = ""
+        tokens = raw_args.split()
+        lowered = [tok.lower() for tok in tokens]
+        resolve_all = "all" in lowered
+        extra: list[str] = []
+        if choice != "deny":
+            for tok, low in zip(tokens, lowered):
+                if low == "all" or low in _APPROVE_CHOICE_BY_ARG:
+                    continue
+                extra.append(tok)
+            if any(low in ("always", "permanent", "permanently") for low in lowered):
+                choice = "always"
+            elif any(low in ("session", "ses") for low in lowered):
+                choice = "session"
+            else:
+                choice = "once"
+        else:
+            for tok, low in zip(tokens, lowered):
+                if low == "all":
+                    continue
+                extra.append(tok)
+
+        # A selector prefix picks one delegated session/request when several are
+        # pending; ambiguity without one is refused (never guess which user).
+        selector = extra[0] if extra else ""
+        selected = None
+        selector_matched = False
+        selected_ids: Optional[list[str]] = None
+        if selector:
+            # A request-id prefix is more specific than a session prefix: keep the
+            # matched request, not just its session — resolving pending_ids[:1]
+            # would settle the OLDEST request instead of the one the admin named.
+            rid_hits = [(c, rid) for c in candidates for rid in c[2] if rid.startswith(selector)]
+            session_hits = [c for c in candidates if c[0].startswith(selector)]
+            if len(rid_hits) == 1:
+                selected, selector_matched = rid_hits[0][0], True
+                selected_ids = [rid_hits[0][1]]
+            elif len(rid_hits) > 1:
+                return _reply("gateway.approval_delegation.ambiguous",
+                              "Multiple delegated approvals are pending — tap a button card, or add an id prefix.")
+            elif len(session_hits) == 1:
+                selected, selector_matched = session_hits[0], True
+            elif len(session_hits) > 1:
+                return _reply("gateway.approval_delegation.ambiguous",
+                              "Multiple delegated approvals are pending — tap a button card, or add an id prefix.")
+        if selected is None:
+            if len(candidates) == 1:
+                if selector and choice != "deny":
+                    return _reply("gateway.approval_delegation.expired",
+                                  "This approval request has expired.")
+                selected = candidates[0]
+            else:
+                return _reply("gateway.approval_delegation.ambiguous",
+                              "Multiple delegated approvals are pending — tap a button card, or add an id prefix.")
+
+        target_sk, _entry, pending_ids = selected
+        reason = ""
+        if choice == "deny":
+            reason = (" ".join(extra[1:] if selector_matched else extra))[:280].strip()
+
+        from approval.gate import approve_gateway_text_requests, resolve_gateway_approval
+
+        # Resolve ONLY the selected bound ids — an id prefix settles that request;
+        # without one, oldest first like the in-session handler, never FIFO over
+        # the whole session queue.
+        if selected_ids is not None:
+            target_ids = selected_ids
+        else:
+            target_ids = pending_ids if resolve_all else pending_ids[:1]
+        if choice == "deny":
+            # Denial is always allowed (there is no Deny-only contract for denials).
+            count = sum(
+                resolve_gateway_approval(target_sk, choice, reason=reason or None, request_id=rid)
+                for rid in target_ids
+            )
+        else:
+            # Same shared contract as the in-session /approve: refuse the whole
+            # selection if a Deny-only text prompt is included, and use the tier
+            # each request was actually granted (a request that offered less than
+            # asked settles at its own widest tier — never report a wider grant).
+            settled = approve_gateway_text_requests(target_sk, choice, target_ids)
+            if settled is None:
+                notice = _reply("gateway.exec_approval.text_prompt_deny_only",
+                                "The full approval prompt is too long for this platform, so only Deny is offered. Review it in the CLI or Desktop app.")
+                return f"⛔ (0/{len(target_ids)}) — {notice}" if len(target_ids) > 1 else notice
+            count = len(settled)
+            if count:
+                choice = next((c for c in ("always", "session", "once") if c in settled), choice)
+        for rid in target_ids:
+            release_delegation_request(_src_plat, _src_chat_id, target_sk, rid,
+                                       profile=_deleg_profile)
+
+        if not count:
+            return _reply("gateway.approval_delegation.expired",
+                          "This approval request has expired.")
+
+        # Notify original user (cross-platform)
+        user_platform = _entry.get("user_platform", "")
+        user_chat_id = _entry.get("user_chat_id", "")
+        user_chat_meta = _entry.get("user_chat_meta")
+
+        if user_chat_id and user_platform:
+            from gateway.config import Platform as _Plat
+            _user_plat_enum = None
+            try:
+                _user_plat_enum = _Plat(user_platform)
+            except (ValueError, KeyError):
+                pass
+            _user_thread = (user_chat_meta.get("thread_id") if isinstance(user_chat_meta, dict) else None)
+            _user_adapter = (
+                delivery_adapter_for_platform(self, _user_plat_enum, _deleg_profile,
+                                              chat_id=user_chat_id, thread_id=_user_thread)
+                if _user_plat_enum else None)
+            if _user_adapter:
+                try:
+                    from agent.async_utils import safe_schedule_threadsafe
+                    try:
+                        from agent.i18n import t as _t
+                        _notify_key = "admin_approved" if choice != "deny" else "admin_denied"
+                        _notify_msg = _t(f"gateway.approval_delegation.{_notify_key}")
+                    except Exception:
+                        _notify_msg = "✅ Admin approved. Executing..." if choice != "deny" else "❌ Admin denied the operation."
+                    _notify_fut = safe_schedule_threadsafe(
+                        _user_adapter.send(
+                            user_chat_id,
+                            _notify_msg,
+                            metadata=user_chat_meta,
+                        ),
+                        asyncio.get_running_loop(),
+                        logger=logger,
+                        log_message="Delegation user notify error",
+                    )
+                    if _notify_fut is not None:
+                        await asyncio.wrap_future(_notify_fut)
+                except Exception:
+                    pass
+
+        logger.info(
+            "Admin resolved delegated approval for session %s (%s)",
+            target_sk[:16], choice,
+        )
+        try:
+            from agent.i18n import t as _t
+            _res_key = "resolved_approved" if choice != "deny" else "resolved_denied"
+            return _t(f"gateway.approval_delegation.{_res_key}", choice=choice)
+        except Exception:
+            return f"{'Approved' if choice != 'deny' else 'Denied'} ({choice})."
+
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
+        # Approval delegation: an admin may resolve approvals belonging to *other*
+        # users' sessions, so this check must run BEFORE the local pending-approval
+        # gate below (which would answer "nothing pending" in the admin's own chat).
+        _delegated_result = await self._try_handle_delegated_approval(event, "approve")
+        if _delegated_result is not None:
+            return _delegated_result
+
+        # Delegated-away session: the notification was redirected to an admin, but
+        # the agent thread still blocks on the LOCAL queue entry — without this
+        # gate the user could type /approve in their own chat and self-resolve
+        # the approval that delegation deliberately routed away from them.
+        # (/deny intentionally stays available: refusing is always safe; an admin
+        # who IS a participant of this chat can still approve; and a session whose
+        # redirect FAILED has no live entry, so the normal self-approve UX holds.)
+        _deleg_gate_on = False
+        try:
+            from gateway.approval_delegation import (
+                is_delegation_enabled, is_admin_user, is_session_delegated_away,
+            )
+            _deleg_gate_on = is_delegation_enabled()
+            if _deleg_gate_on:
+                _src = event.source
+                _sk = self._session_key_for_source(_src)
+                if (_sk and is_session_delegated_away(_sk)
+                        and not is_admin_user(
+                            _src.platform.value if hasattr(_src.platform, "value") else str(_src.platform),
+                            str(_src.user_id or ""))):
+                    logger.warning(
+                        "[approval-delegation] Blocked non-admin self-approve for delegated session %s",
+                        _sk[:16],
+                    )
+                    try:
+                        from agent.i18n import t as _t
+                        return _t("gateway.approval_delegation.admin_only")
+                    except Exception:
+                        return "⛔ This approval was delegated to an admin. Only the admin can approve it."
+        except Exception as _deleg_gate_err:
+            if _deleg_gate_on:
+                # Delegation is enabled: a gate that cannot be evaluated must not fail
+                # open — that would let the requester answer the routed-away approval.
+                logger.warning(
+                    "[approval-delegation] Self-approve gate check failed — failing closed: %s",
+                    _deleg_gate_err)
+                try:
+                    from agent.i18n import t as _t
+                    return _t("gateway.approval_delegation.admin_only")
+                except Exception:
+                    return "⛔ This approval was delegated to an admin. Only the admin can approve it."
+            logger.debug("[approval-delegation] Self-approve gate check failed: %s", _deleg_gate_err)
+
         from approval.gate import approve_gateway_text_requests
         from approval.schedule_card import pending_gateway_approvals
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
@@ -1745,6 +2010,12 @@ class GatewaySlashCommandsMixin(
         ``/deny <reason>`` (or ``/deny all <reason>``) attaches a one-line reason that is relayed back to
         the agent so it can adapt instead of only hearing "denied". Ported from qwibitai/nanoclaw#2832.
         """
+        # Approval delegation: as in /approve, must run BEFORE the local
+        # pending-approval gate (the admin resolves *other* sessions).
+        _delegated_result = await self._try_handle_delegated_approval(event, "deny")
+        if _delegated_result is not None:
+            return _delegated_result
+
         from approval.gate import resolve_gateway_approval
         from approval.schedule_card import pending_gateway_approvals
         # A leading "all" denies every pending command; the rest (or the whole arg string without

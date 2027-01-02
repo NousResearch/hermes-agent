@@ -57,6 +57,27 @@ The full set of keys:
 | `mcp_reload_confirm` | `true` | When true, `/reload mcp` asks before rebuilding the MCP tool set. Rebuilding invalidates the provider prompt cache (tool schemas live in the system prompt), so the next message re-sends full input tokens. Users who click **Always Approve** flip this key to `false`. |
 | `destructive_slash_confirm` | `true` | When true, destructive session slash commands (`/clear`, `/new`, `/reset`, `/undo`) prompt before discarding conversation state. Three-option dialog (Approve Once / Always Approve / Cancel) routed through native yes/no buttons on Telegram, Discord, and Slack; text fallback elsewhere. Users who click **Always Approve** flip this key to `false`. The TUI also honors this setting for its `/clear`, `/new`, and `/reset` modal; `HERMES_TUI_NO_CONFIRM=1` force-skips that modal regardless of the configured value. |
 
+### Approval delegation (`approvals.delegation`)
+
+Route a non-admin's dangerous-command approval to the configured administrators instead of blocking on the requesting user's own chat. Off by default.
+
+```yaml
+approvals:
+  delegation:
+    enabled: true
+    admins:
+      - platform: telegram
+        user_id: "123456789"        # the admin's platform user id
+        chat_id: "123456789"        # optional destination chat (defaults to user_id)
+```
+
+- `approvals.delegation.enabled` — turn approval delegation on for this profile. Each profile on a multiplexed gateway reads its own `config.yaml`, so its admin list applies to that profile's turns.
+- `approvals.delegation.admins` — administrators an approval is routed to, tried in order. Each entry needs `platform` and `user_id`; `chat_id` is the chat that receives the prompt (defaults to the admin's user id). Incomplete entries are dropped with a warning.
+- Delegated prompts use the destination adapter's native buttons only when that adapter enforces the delegated admin's identity on clicks; other adapters get a plain-text prompt the admin answers with `/approve` / `/deny`.
+- The admin's `/approve` / `/deny` resolves only requests bound to that delegation. When several are waiting, add a request-id prefix (`/approve <id-prefix>`) — the text prompt includes the request id.
+- Administrators are never delegated; their own approvals stay in their chat. When no administrator is reachable, the prompt falls back to the requesting user's chat.
+- While delegation is enabled, a non-admin requester cannot weaken the approval policy for themselves: `/yolo` (enable) and profile approval-mode changes (`/approvals manual|smart|off`) are limited to configured delegation admins (`/approvals preapproved` stays available — it is stricter). Configure the gateway's own `allow_admin_from` lists as well so requester-side admin surfaces match this boundary.
+
 | Mode | Behavior |
 |------|----------|
 | **smart** (default) | Use an auxiliary LLM to assess risk. Low-risk commands (e.g., `python -c "print('hello')"`) are auto-approved for that command only. Genuinely dangerous commands are auto-denied. Commands with a specific serious risk (a force push to `main`, stopping a service, discarding uncommitted work) escalate to a manual prompt. One class never reaches the auxiliary LLM: `osascript` that can destroy work the agent did not create (closing a document with `saving no`, quitting an app, deleting files, sending keystrokes, `do shell script`), or whose script is not visible on the command line. Only the operator can consent to that, so it always prompts, and the answer covers that one command. |

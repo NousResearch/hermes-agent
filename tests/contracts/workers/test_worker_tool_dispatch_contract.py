@@ -11,6 +11,7 @@ from persistence import ExecutionGeneration, SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId
 from persistence.workers.receipts import WorkerToolDispatch
+from persistence.workers.vocabulary import TOOL_CALL_ID_MAX_CHARS
 from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import EXECUTION, SESSION, begin_epoch, ident, last_sequence, refused, revision, user, worker
 
@@ -63,7 +64,8 @@ def test_the_wire_operation_and_the_typed_verb_share_one_receipt(backend, scope_
 @pytest.mark.parametrize("payload", [
     {"tool_call_id": "", "tool_name": "terminal"},
     {"tool_call_id": "call-1", "tool_name": ""},
-    {"tool_call_id": "c" * 1025, "tool_name": "terminal"},
+    {"tool_call_id": "call-1", "tool_name": "n" * 1025},
+    {"tool_call_id": "c" * (TOOL_CALL_ID_MAX_CHARS + 1), "tool_name": "terminal"},
     {"tool_call_id": 7, "tool_name": "terminal"},
     {"tool_call_id": "call-1"},
     {"tool_call_id": "call-1", "tool_name": "terminal", "extra": 1},
@@ -74,6 +76,16 @@ def test_a_malformed_payload_commits_nothing(backend, scope_a, payload):
     with refused("invalid_params"):
         store.worker_executions.persist_operation(**ident(epoch), operation="tool.dispatch", payload=payload)
     assert (last_sequence(backend, scope_a, epoch), store.worker_executions.tool_dispatches(session_id=SESSION)) == (0, ())
+
+
+def test_a_long_provider_tool_call_id_commits_and_replays(backend, scope_a):
+    store, epoch = worker(backend, scope_a)
+    # LiteLLM packs Gemini thinking signatures (>20 KiB) into tool_call_id (#179147).
+    long_id = "call_123456__thought__" + "A" * 24_576
+    record = _dispatch(store, epoch, call_id=long_id, name="read_file")
+    assert record.tool_call_id == long_id
+    assert _dispatch(store, epoch, call_id=long_id, name="read_file") == record
+    assert store.worker_executions.tool_dispatches(session_id=SESSION) == (record,)
 
 
 def test_the_receipt_fences_refuse_before_any_evidence(backend, scope_a):

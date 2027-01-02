@@ -31,7 +31,12 @@ from persistence.workers.sessions import (
     WorkerSessionCreate,
     WorkerTitleResult,
 )
-from persistence.workers.vocabulary import SIDECAR_KEYS, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
+from persistence.workers.vocabulary import (
+    SIDECAR_KEYS,
+    TOOL_CALL_ID_MAX_CHARS,
+    WORKER_CONSTRUCTOR_CONFIG_KEYS,
+    WORKER_MESSAGE_FIELDS,
+)
 
 from .receipt import Handler, Step, denied, refuse, text
 from .receipts import tool_dispatch_record
@@ -355,7 +360,10 @@ def _tool_dispatch(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     """Writes nothing: the stored receipt is the evidence ``tool_dispatches`` reads."""
     if not isinstance(payload, dict) or set(payload) != {"tool_call_id", "tool_name"}:
         refuse("invalid_params")
-    return {"tool_dispatch": {"session_id": step.session_id, "tool_call_id": text(payload["tool_call_id"]),
+    tool_call_id = payload["tool_call_id"]
+    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > TOOL_CALL_ID_MAX_CHARS:
+        refuse("invalid_params")
+    return {"tool_dispatch": {"session_id": step.session_id, "tool_call_id": tool_call_id,
                               "tool_name": text(payload["tool_name"]), "dispatched_at": time.time()}}
 
 

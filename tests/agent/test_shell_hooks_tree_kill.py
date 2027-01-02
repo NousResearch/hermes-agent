@@ -198,8 +198,16 @@ def test_interrupt_kills_hook_and_propagates(tmp_path):
     script.write_text(f'#!/usr/bin/env bash\necho $$ > "{marker}"\nsleep 300\n', encoding="utf-8")
     script.chmod(0o755)
 
+    waiting = threading.Event()
+
+    def note_the_wait(proc):
+        real = proc.communicate
+        proc.communicate = lambda **kwargs: (waiting.set(), real(**kwargs))[1]
+
     def interrupt_once_running():
-        """Interrupt only once the hook is up, so the signal lands inside spawn_hook."""
+        """Interrupt only once the hook is up and spawn_hook waits for it: the hook can write its
+        marker before ``Popen`` has even returned, when there is no process to clean up yet."""
+        waiting.wait(20)
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             if marker.exists() and marker.read_text().strip():
@@ -210,7 +218,7 @@ def test_interrupt_kills_hook_and_propagates(tmp_path):
     interrupter = threading.Thread(target=interrupt_once_running, daemon=True)
     interrupter.start()
     with pytest.raises(KeyboardInterrupt):
-        spawn_hook(_spec(str(script), timeout=300), "{}")
+        spawn_hook(_spec(str(script), timeout=300), "{}", on_spawn=note_the_wait)
     interrupter.join(timeout=5)
 
     hook_pid = _read_marker(marker)

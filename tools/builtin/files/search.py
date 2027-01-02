@@ -1679,7 +1679,7 @@ class Searcher:
             parts.extend(["-C", str(context)])
         if output_mode not in _OUTPUT_MODE_FLAGS:  # BusyBox grep lacks --null, its cut turns NUL into LF
             parts.append("$(echo x | grep -q --null x 2>/dev/null"
-                         " && ! printf 'a\\0b\\n' | cut -c1-5 | grep -qa '^a$' && echo --null)")
+                         " && [ $(printf 'a\\0b\\n' | cut -c1-5 | wc -l) -eq 1 ] && echo --null)")
         if file_glob:
             parts.extend(["--include", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:

@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import json
 import os
 import sys
@@ -660,6 +661,43 @@ def _sync_adapter(desired_payloads, registry):
         user=SimpleNamespace(id=999),
     )
     return adapter, fake_http
+
+
+def _discord_http_error(name, status, code, message):
+    """discord.py's own error where it is installed (the core test environment ships without it)."""
+    try:
+        errors = importlib.import_module("discord.errors")
+    except ImportError:
+        return type(name, (Exception,), {"status": status, "code": code})(message)
+    return getattr(errors, name)(SimpleNamespace(status=status, reason=message), {"code": code, "message": message})
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_survives_commands_that_vanished_after_the_listing():
+    """Discord answers 404/10063 for a listed command another process removed meanwhile. A vanished
+    obsolete command counts as deleted, a vanished current one is created, and the rest still syncs."""
+    def command(name, description="new"):
+        return {"name": name, "description": description, "type": 1, "options": []}
+    adapter, http = _sync_adapter(
+        [command("edited"), command("later")], [_registry_entry(1, command("gone")), _registry_entry(2, command("edited", "old"))])
+    unknown = _discord_http_error("NotFound", 404, 10063, "Unknown application command")
+    http.delete_global_command.side_effect = http.edit_global_command.side_effect = unknown
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert [call.args[1]["name"] for call in http.upsert_global_command.await_args_list] == ["edited", "later"]
+    assert (summary["deleted"], summary["updated"], summary["created"]) == (1, 0, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [("NotFound", 404, 10002), ("Forbidden", 403, 50001)])
+async def test_safe_sync_still_stops_on_other_discord_errors(error):
+    desired = {"name": "edited", "description": "new", "type": 1, "options": []}
+    adapter, http = _sync_adapter([desired], [_registry_entry(2, {**desired, "description": "old"})])
+    http.edit_global_command.side_effect = refused = _discord_http_error(*error, "refused")
+    with pytest.raises(type(refused)):
+        await adapter._safe_sync_slash_commands()
+    http.upsert_global_command.assert_not_awaited()
 
 
 _ADMIN_COMMAND = {

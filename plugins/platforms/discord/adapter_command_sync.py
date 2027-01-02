@@ -2,7 +2,12 @@
 install types/contexts every command is registered with."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Awaitable, Callable, Optional
+
+logger = logging.getLogger(__name__)
+
+_UNKNOWN_APPLICATION_COMMAND = 10063  # Discord's error code for a command id that no longer exists
 
 
 def app_command_scopes(app_info: Any) -> Optional[tuple[Any, Any]]:
@@ -127,15 +132,26 @@ class DiscordCommandSyncMixin:
             nonlocal mutation_count
             if mutation_count:
                 await self._sleep_between_command_sync_mutations()
-            result = await call(*args)
             mutation_count += 1
-            return result
+            return await call(*args)
+
+        async def mutate_existing(call, command, *args) -> bool:
+            """``mutate`` a listed command; False when Discord dropped it since we listed it."""
+            try:
+                await mutate(call, app_id, command["id"], *args)
+            except Exception as exc:
+                if getattr(exc, "code", None) != _UNKNOWN_APPLICATION_COMMAND:
+                    raise
+                logger.info("Discord command /%s no longer existed during the slash command sync", command.get("name"))
+                return False
+            return True
+
         # Delete obsolete commands FIRST: an upsert pushing the live total over 100 fails with
         # 30032 (breaks ALL slash commands), so an app at the cap must shrink before creating.
         obsolete_keys = set(existing_by_key.keys()) - set(desired_by_key.keys())
         for key in obsolete_keys:
             current = existing_by_key.pop(key)
-            await mutate(http.delete_global_command, app_id, current["id"])
+            await mutate_existing(http.delete_global_command, current)
             summary["deleted"] += 1
         for key, desired in desired_by_key.items():
             current = existing_by_key.pop(key, None)
@@ -166,7 +182,10 @@ class DiscordCommandSyncMixin:
                 await mutate(http.upsert_global_command, app_id, desired)
                 summary["recreated"] += 1
                 continue
-            await mutate(http.edit_global_command, app_id, current["id"], desired)
-            summary["updated"] += 1
+            if await mutate_existing(http.edit_global_command, current, desired):
+                summary["updated"] += 1
+            else:
+                await mutate(http.upsert_global_command, app_id, desired)
+                summary["created"] += 1
         summary["total"] = len(desired_payloads)
         return summary

@@ -13,6 +13,7 @@ import time
 import pytest
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
+from tests.waiting import async_wait_until
 
 _buzz_mod = load_plugin_adapter("buzz")
 BuzzAdapter = _buzz_mod.BuzzAdapter
@@ -116,10 +117,23 @@ class _ScriptedWebSocket(_FakeWebSocket):
     a clean close.
     """
 
-    def __init__(self, anext_behavior):
+    def __init__(self, anext_behavior, *, answers_pings=False):
         super().__init__()
         self._anext_behavior = anext_behavior
+        self._answers_pings = answers_pings
+        self.pong_waiters = []
         self.exited = False
+
+    @property
+    def pings(self):
+        return len(self.pong_waiters)
+
+    async def ping(self):
+        pong_waiter = asyncio.get_running_loop().create_future()
+        if self._answers_pings:
+            pong_waiter.set_result(0.001)
+        self.pong_waiters.append(pong_waiter)
+        return pong_waiter
 
     async def __aenter__(self):
         return self
@@ -132,6 +146,14 @@ class _ScriptedWebSocket(_FakeWebSocket):
 
     async def __anext__(self):
         return await self._anext_behavior()
+
+
+async def _cancel(task):
+    task.cancel()
+    try:
+        await asyncio.wait_for(task, 5.0)
+    except (TimeoutError, asyncio.CancelledError):
+        pass
 
 
 @pytest.mark.asyncio
@@ -148,6 +170,7 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
 
     adapter = _make_adapter()
     monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.05)
+    monkeypatch.setattr(_buzz_mod, "_WS_PING_PROBE_TIMEOUT", 0.05)
     caplog.set_level(logging.WARNING)
     states = []
     monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda status, **kw: states.append(kw["platform_state"]))
@@ -189,8 +212,177 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
 
     assert len(sockets) >= 2, "idle read watchdog did not force a reconnect"
     assert sockets[0].exited, "the silent connection was not closed before reconnecting"
+    assert sockets[0].pings == 1, "the watchdog must probe with a ping before giving up"
     assert any("went silent" in record.message for record in caplog.records)
     assert states[:2] == ["retrying", "connected"], f"health must flip to retrying and back, got {states}"
+
+
+@pytest.mark.asyncio
+async def test_websocket_loop_keeps_quiet_connection_that_answers_pings(monkeypatch):
+    """Quiet channels are not a dead relay (#173432).
+
+    No data frame arrives for several idle bounds, but every ping gets its
+    pong: the socket must stay open, and the read that was pending all along
+    still delivers the frame that finally comes.
+    """
+    adapter = _make_adapter()
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr(_buzz_mod, "_WS_PING_PROBE_TIMEOUT", 0.5)
+    handled = []
+
+    async def record(websocket, subscriptions, message):
+        handled.append(message)
+
+    monkeypatch.setattr(adapter, "_handle_ws_message", record)
+
+    frames = asyncio.Queue()
+    sockets = []
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(frames.get, answers_pings=True)
+        sockets.append(ws)
+        return ws
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(
+            lambda: sockets and sockets[0].pings >= 3, timeout=5, what="three idle probes of the quiet connection"
+        )
+        frames.put_nowait(json.dumps(["NOTICE", "still here"]))
+        await async_wait_until(lambda: handled, timeout=5, what="the frame after the quiet stretch")
+    finally:
+        await _cancel(task)
+
+    assert len(sockets) == 1, "a connection that answers pings was torn down for being quiet"
+    assert handled == [["NOTICE", "still here"]]
+
+
+def _probe_test_adapter(monkeypatch, frames, sockets, handled):
+    """An adapter whose relay never answers pings; frames come from ``frames``."""
+    adapter = _make_adapter()
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr(_buzz_mod, "_WS_PING_PROBE_TIMEOUT", 30.0)  # far away: the probe stays in flight
+
+    async def record(websocket, subscriptions, message):
+        handled.append(message)
+
+    monkeypatch.setattr(adapter, "_handle_ws_message", record)
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(frames.get)
+        sockets.append(ws)
+        return ws
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_websocket_frame_arriving_mid_probe_is_handled_without_waiting_for_the_pong(monkeypatch):
+    """The pending read races the ping probe: a frame is dispatched at once, not after the probe settles."""
+    frames, sockets, handled = asyncio.Queue(), [], []
+    adapter = _probe_test_adapter(monkeypatch, frames, sockets, handled)
+
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(lambda: sockets and sockets[0].pings >= 1, timeout=5, what="the idle ping probe")
+        frames.put_nowait(json.dumps(["NOTICE", "mid-probe"]))
+        # Well inside the 30s probe: dispatch must not wait for the pong.
+        await async_wait_until(lambda: handled, timeout=2, what="the frame that arrived mid-probe")
+    finally:
+        await _cancel(task)
+
+    assert handled == [["NOTICE", "mid-probe"]], "a frame that arrived during the probe waited for the pong"
+    assert len(sockets) == 1
+    assert sockets[0].pong_waiters[0].cancelled(), "the settled race left its ping probe running"
+
+
+@pytest.mark.asyncio
+async def test_websocket_read_loop_cancelled_mid_probe_cancels_the_probe(monkeypatch):
+    """Cancelling the loop while a ping is in flight must not leave the probe task pending."""
+    frames, sockets, handled = asyncio.Queue(), [], []
+    adapter = _probe_test_adapter(monkeypatch, frames, sockets, handled)
+
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(lambda: sockets and sockets[0].pings >= 1, timeout=5, what="the idle ping probe")
+    finally:
+        await _cancel(task)
+    await asyncio.sleep(0)
+
+    assert sockets and sockets[0].pings == 1
+    assert sockets[0].pong_waiters[0].cancelled(), "cancelling the read loop leaked the in-flight ping probe"
+
+
+async def _reconnects_after_failed_probe(monkeypatch, caplog, ping):
+    """Run the loop against a silent relay whose ``ping`` is replaced; return the sockets and warnings."""
+    import logging
+
+    import websockets as _ws_mod
+
+    adapter = _make_adapter()
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr(_buzz_mod, "_WS_PING_PROBE_TIMEOUT", 0.05)
+    caplog.set_level(logging.WARNING)
+    sockets = []
+
+    async def silent_anext():
+        await asyncio.Event().wait()
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(silent_anext)
+        ws.ping = ping
+        sockets.append(ws)
+        return ws
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(lambda: len(sockets) >= 2, timeout=5, what="a reconnect after the failed probe")
+    finally:
+        await _cancel(task)
+    return sockets, [record.message for record in caplog.records]
+
+
+@pytest.mark.asyncio
+async def test_websocket_ping_that_raises_reconnects(monkeypatch, caplog):
+    """A ping refused by a closed transport is a dead connection, not a quiet one."""
+    from websockets.exceptions import ConnectionClosedError
+
+    async def refused_ping():
+        raise ConnectionClosedError(None, None)
+
+    sockets, warnings = await _reconnects_after_failed_probe(monkeypatch, caplog, refused_ping)
+
+    assert sockets[0].exited, "the dead connection was not closed before reconnecting"
+    assert any("ping probe failed" in message for message in warnings), warnings
+
+
+@pytest.mark.asyncio
+async def test_websocket_ping_that_ignores_cancellation_still_reconnects(monkeypatch, caplog):
+    """A ping wedged below asyncio must not hold the probe's bound hostage (#112049)."""
+    release_parked_ping = asyncio.Event()
+
+    async def wedged_ping():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release_parked_ping.wait()
+            raise
+
+    try:
+        sockets, warnings = await _reconnects_after_failed_probe(monkeypatch, caplog, wedged_ping)
+    finally:
+        release_parked_ping.set()
+
+    assert sockets[0].exited, "the wedged connection was not closed before reconnecting"
+    assert any("no pong" in message for message in warnings), warnings
 
 
 @pytest.mark.asyncio

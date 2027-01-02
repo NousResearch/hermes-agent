@@ -241,6 +241,39 @@ def last_drained_steer_id(agent, session_id):
     return str(part.steer_id).strip()
 
 
+def last_drained_steer_identity(agent, steer_text):
+    """Return the exact ``(session_id, steer_id)`` pair for one drained part.
+
+    A joined or unidentified drain has no safe single identity. The row's own
+    session is authoritative; neither the Agent's current session nor text is
+    used as a substitute.
+    """
+    drained, parts = vars(agent).get("_steer_last_drain", (None, []))
+    if drained != steer_text or not parts or len(parts) != 1:
+        return None
+    part = _coerce_steer_part(parts[0])
+    if str(drained) != part.text:
+        return None
+    session_id, steer_id = part.session_id, part.steer_id
+    if (session_id is None or isinstance(session_id, bool)
+            or not str(session_id).strip() or steer_id is None
+            or isinstance(steer_id, bool) or not str(steer_id).strip()):
+        return None
+    return str(session_id).strip(), str(steer_id).strip()
+
+
+def pending_steer_identity_fields(agent, steer_text):
+    """Return result fields for a complete leftover identity, or an empty dict."""
+    identity = last_drained_steer_identity(agent, steer_text)
+    if identity is None:
+        return {}
+    session_id, steer_id = identity
+    return {
+        "pending_steer_session_id": session_id,
+        "pending_steer_id": steer_id,
+    }
+
+
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
     return "\n\n[Additional user correction]\n".join(part.text for part in parts) or None
 
@@ -515,16 +548,27 @@ class InterruptControlMixin:
         self._turn_user_intervened = True
         return True
 
-    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None,
+                 steer_id=None, session_id=None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
-        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text."""
+        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text.
+        WebUI identity, when supplied, must be a complete pair and is retained on the redirect part."""
         if not text or not text.strip():
             return False
+        if steer_id is not None or session_id is not None:
+            if (session_id is None or isinstance(session_id, bool)
+                    or not str(session_id).strip() or steer_id is None
+                    or isinstance(steer_id, bool) or not str(steer_id).strip()):
+                raise ValueError("session_id and steer_id must be supplied together")
+            session_id = str(session_id).strip()
+            steer_id = str(steer_id).strip()
         cleaned = text.strip()
 
         _native_steer = _ic_codex_method(self, "request_steer")
+        if _native_steer is not None and (steer_id is not None or session_id is not None):
+            raise ValueError("native steer cannot carry WebUI composite identity")
         if _native_steer is not None:
             with _ic_lock(self, "_pending_redirect_lock"):
                 if self._interrupt_requested:
@@ -543,7 +587,10 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice, **({"ticket": ticket} if ticket is not None else {}))
+            accepted = self.steer(
+                cleaned, voice=voice, steer_id=steer_id, session_id=session_id,
+                **({"ticket": ticket} if ticket is not None else {}),
+            )
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
@@ -564,7 +611,9 @@ class InterruptControlMixin:
             # Until the next iteration takes this correction, Stop may still erase the draft.
             # Leave its admission withdrawable even if the redirect is cleared without a drain.
             earlier = vars(self).get("_pending_redirect_parts") or ([SteerPart(None, existing)] if existing else [])
-            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice)]
+            self._pending_redirect_parts = [
+                *earlier, SteerPart(ticket, cleaned, voice, steer_id, session_id)
+            ]
             self._pending_redirect = _redirect_text(self._pending_redirect_parts)
             if ticket is not None:
                 with _ic_lock(self, "_pending_steer_lock"):

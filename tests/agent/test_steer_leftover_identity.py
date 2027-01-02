@@ -7,7 +7,9 @@ seam; it is not a port of that PR or a gateway end-to-end reproduction.
 
 import threading
 
-from agent.interrupt_control import InterruptControlMixin
+from agent.interrupt_control import (
+    InterruptControlMixin, last_drained_steer_identity, pending_steer_identity_fields,
+)
 
 
 class _Control(InterruptControlMixin):
@@ -41,3 +43,19 @@ def test_leftover_handback_does_not_resurrect_consumed_same_text_ticket():
     assert control.withdraw_steer("consumed") is False
     assert control.withdraw_steer("unread") is True
     assert control._drain_pending_steer() is None
+
+
+def test_drained_leftover_identity_fields_require_a_complete_pair():
+    control = _Control()
+    control.steer("identified", steer_id="steer-42", session_id="session-a")
+    assert control._drain_leftover_steer() == "identified"
+    assert last_drained_steer_identity(control, "identified") == ("session-a", "steer-42")
+    assert pending_steer_identity_fields(control, "identified") == {
+        "pending_steer_session_id": "session-a",
+        "pending_steer_id": "steer-42",
+    }
+
+    control.steer("unidentified")
+    assert control._drain_leftover_steer() == "unidentified"
+    assert last_drained_steer_identity(control, "unidentified") is None
+    assert pending_steer_identity_fields(control, "unidentified") == {}

@@ -35,7 +35,8 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id')
+                 'refused_turn_boundary_row_id', 'pending_steer', 'pending_steer_session_id',
+                 'pending_steer_id', 'silence_turn_id')
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -77,9 +78,16 @@ def accept_result(result):
         raise ValueError('invalid_worker_result')
     if result.get('silence_turn_id') is not None and (not isinstance(result['silence_turn_id'], str) or not result['silence_turn_id']):
         raise ValueError('invalid_worker_result')
+    identity = (result.get('pending_steer_session_id'), result.get('pending_steer_id'))
+    if any(value is not None for value in identity) and (
+            not result.get('pending_steer')
+            or not all(isinstance(value, str) and value.strip() for value in identity)):
+        raise ValueError('invalid_worker_result')
     accepted = dict(result)
     if not accepted.get('pending_steer'):
         accepted.pop('pending_steer', None)
+        accepted.pop('pending_steer_session_id', None)
+        accepted.pop('pending_steer_id', None)
     for key in STRUCTURED_FIELDS:
         if accepted.get(key) is None:
             # A failure other than a billing wall or a free-tier refusal carries no block.

@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from persistence.core.errors import AuthorityRefusal
 from agent.interrupt_control import InterruptControlMixin
-from gateway.session_busy_controls import correct
+from gateway.session_busy_controls import correct, deliver_latched_steers
 from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit, _wire_turn_agent
 
 
@@ -60,6 +61,82 @@ async def test_steer_before_adoption_reaches_the_rebuilt_agent_not_the_stale_cac
         await asyncio.wait_for(authority.sessions['s'].task, 5)
         assert seen['next'] is None
         assert not authority.pending_steers
+
+
+def test_latched_delivery_preserves_complete_identity(monkeypatch):
+    from gateway import session_busy_controls
+
+    monkeypatch.setattr(session_busy_controls, 'person_input_joined', lambda *a, **k: None)
+    agent = Agent()
+    authority = SimpleNamespace(profile_id='default')
+    deliver_latched_steers(authority, 's', agent, [
+        ('identified', None, None, 's', 'steer-42'),
+        ('unidentified', None, None, None, None),
+    ])
+    assert [(part.session_id, part.steer_id) for part in agent._pending_steer_parts] == [
+        ('s', 'steer-42'), (None, None),
+    ]
+
+    with pytest.raises(ValueError):
+        deliver_latched_steers(authority, 's', Agent(), [
+            ('foreign', None, None, 'other', 'steer-42'),
+        ])
+
+
+@pytest.mark.asyncio
+async def test_socket_steer_requires_and_forwards_complete_identity(monkeypatch):
+    from gateway import session_busy_controls, session_control_actions
+    from gateway.session_contract import SessionRef
+
+    class RecordingAgent:
+        def __init__(self):
+            self.calls = []
+
+        def steer(self, text, **kwargs):
+            self.calls.append((text, kwargs))
+            return True
+
+    class Authority:
+        profile_id = 'default'
+        epoch = 0
+        _managed_workers = {}
+
+        def __init__(self):
+            self.agent = RecordingAgent()
+
+        def authorize(self, *args):
+            return None
+
+        def steer_agent(self, ref, generation, text, voice, **kwargs):
+            self.steer_kwargs = kwargs
+            return self.agent, False
+
+        async def with_running_generation_async(self, session_id, generation, apply):
+            return apply()
+
+    authority = Authority()
+    connection = SimpleNamespace(authority=authority, actor=ACTOR)
+    ref = SessionRef('default', 's')
+    monkeypatch.setattr(session_busy_controls, 'authorize', lambda *args: None)
+    monkeypatch.setattr(session_busy_controls, 'notify_person_joined', lambda *args, **kwargs: None)
+    monkeypatch.setattr(session_control_actions, 'has_running_goal', lambda *args: False)
+
+    async def no_pause(*args):
+        return None
+
+    monkeypatch.setattr(session_control_actions, 'pause_interrupted_goal', no_pause)
+    params = {
+        'session_id': 's', 'text': 'identified', 'execution_generation': 1,
+        'steer_id': 'steer-42',
+    }
+    result = await correct(connection, ref, params, verb='steer')
+    assert result['status'] == 'queued'
+    assert authority.agent.calls == [(
+        'identified', {'session_id': 's', 'steer_id': 'steer-42'},
+    )]
+
+    with pytest.raises(AuthorityRefusal):
+        await correct(connection, ref, {**params, 'session_id': 'other'}, verb='steer')
 
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32

@@ -284,6 +284,12 @@ def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if result.get("pending_steer"):
         # Undelivered steer text rides on every terminal event/status for client replay.
         fields["pending_steer"] = result["pending_steer"]
+        identity = (
+            result.get("pending_steer_session_id"), result.get("pending_steer_id")
+        )
+        if all(isinstance(value, str) and value.strip() for value in identity):
+            fields["pending_steer_session_id"] = identity[0].strip()
+            fields["pending_steer_id"] = identity[1].strip()
     return status, fields
 
 
@@ -1475,6 +1481,36 @@ def _steer_refused(_openai_error, run_id):
                        code="run_not_accepting_steer", status=409)
 
 
+def _steer_identity_kwargs(body, status, agent=None, owned=None):
+    """Validate and return optional explicit ``session_id``/``steer_id`` kwargs.
+
+    Text-only API callers retain their existing behavior. Once either identity
+    half is supplied, both are required and the session must match the run's
+    durable owner; no current-agent or text fallback is allowed.
+    """
+    raw_session = body.get("session_id")
+    raw_steer = body.get("steer_id")
+    if raw_session is None and raw_steer is None:
+        return {}
+    if (raw_session is None or isinstance(raw_session, bool)
+            or not str(raw_session).strip() or raw_steer is None
+            or isinstance(raw_steer, bool) or not str(raw_steer).strip()):
+        raise ValueError("session_id and steer_id must be supplied together")
+    expected = None
+    if owned is not None:
+        expected = owned[1].get("target_session_id")
+    if expected is None and isinstance(status, dict):
+        expected = status.get("session_id")
+    if expected is None and agent is not None:
+        expected = getattr(agent, "session_id", None)
+    if expected is None or str(raw_session).strip() != str(expected).strip():
+        raise ValueError("steer session_id does not match the run owner")
+    return {
+        "session_id": str(expected).strip(),
+        "steer_id": str(raw_steer).strip(),
+    }
+
+
 async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs/{run_id}/steer — inject guidance into a running agent."""
     _openai_error = _api_server._openai_error
@@ -1501,6 +1537,11 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
         return _json_error(
             _openai_error, "Missing non-empty steer text; expected 'input', 'message', or 'text'.",
             code="invalid_steer_input", status=400)
+    try:
+        steer_kwargs = _steer_identity_kwargs(body, status, agent, owned)
+    except ValueError as exc:
+        return _json_error(
+            _openai_error, str(exc), code="invalid_steer_identity", status=400)
     if owned is not None:
         from gateway.session_contract import SessionRef
         authority, row = owned
@@ -1509,7 +1550,10 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
             # Before the claimed turn adopts its agent the steer is latched for that agent.
             agent, latched = await authority.with_running_generation_async(
                 sid, row['generation'],
-                lambda: authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text))
+                lambda: authority.steer_agent(
+                    SessionRef(authority.profile_id, sid), row['generation'], steer_text,
+                    **steer_kwargs,
+                ))
         except (KeyError, AuthorityRefusal):
             agent = None
         if not latched and not hasattr(agent, "steer"):
@@ -1519,7 +1563,7 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
             _mark_run_event(self, run_id, "run.steered", accepted=True)
             return web.json_response({"object": "hermes.run.steer", "run_id": run_id, "accepted": True})
     try:
-        accepted = bool(agent.steer(steer_text))
+        accepted = bool(agent.steer(steer_text, **steer_kwargs))
     except Exception as exc:
         logger.exception("[api_server] steer failed for run %s", run_id)
         return _json_error(_openai_error, _api_server._redact_api_error_text(exc), code="steer_failed", status=500)

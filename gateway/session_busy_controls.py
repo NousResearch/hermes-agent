@@ -228,11 +228,18 @@ def person_input_joined(authority, ref, *, client=None):
 
 
 def deliver_latched_steers(authority, session_id, agent, steers):
-    """Deliver latched ``(text, voice, client)`` steers to *agent* under ``live.event_stream.lock``."""
+    """Deliver latched text and optional composite identity to the adopted agent."""
     from gateway.session_contract import SessionRef
     ref = SessionRef(authority.profile_id, session_id)
-    for text, voice, client in steers:
-        agent.steer(text, **({'voice': voice} if voice else {}))
+    for text, voice, client, owner, steer_id in steers:
+        kwargs = {'voice': voice} if voice else {}
+        if owner is not None or steer_id is not None:
+            if (owner is None or isinstance(owner, bool) or not str(owner).strip()
+                    or steer_id is None or isinstance(steer_id, bool)
+                    or not str(steer_id).strip() or str(owner).strip() != session_id):
+                raise ValueError('invalid latched steer identity')
+            kwargs.update(session_id=str(owner).strip(), steer_id=str(steer_id).strip())
+        agent.steer(text, **kwargs)
         person_input_joined(authority, ref, client=client)
 
 
@@ -280,7 +287,7 @@ async def steer_attachments(authority, attachments):
 async def correct(connection, ref, params, *, verb):
     interrupted_at = time.time()
     attachments = params.get('attachments')
-    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside', 'attachments'}
+    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside', 'attachments', 'steer_id'}
             or not isinstance(params.get('text'), str)
             or (not params['text'].strip() and not attachments)
             or (attachments is not None and verb != 'steer')
@@ -301,6 +308,13 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
+    identity = {}
+    if 'steer_id' in params:
+        raw_steer = params.get('steer_id')
+        if (raw_steer is None or isinstance(raw_steer, bool) or not str(raw_steer).strip()
+                or str(params.get('session_id') or '').strip() != str(ref.session_id).strip()):
+            raise AuthorityRefusal('invalid_params')
+        identity = {'session_id': str(ref.session_id).strip(), 'steer_id': str(raw_steer).strip()}
     from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
     delivered_text = params['text']
@@ -317,7 +331,7 @@ async def correct(connection, ref, params, *, verb):
         client = getattr(connection, 'client', None) if verb == 'steer' else None
         agent, latched = authority.steer_agent(
             ref, generation, delivered_text if verb == 'steer' else None, voice,
-            **({'client': client} if client is not None else {}),
+            **({'client': client} if client is not None else {}), **identity,
         )
         if latched:
             notify_person_joined(authority, ref, connection)
@@ -338,7 +352,10 @@ async def correct(connection, ref, params, *, verb):
         # During a request, discard the unfinished draft. Between requests redirect refuses;
         # preserve steer delivery in that gap. During tools redirect already steers and yields.
         redirect = getattr(agent, 'redirect', None) if yield_goal else None
-        accepted = (callable(redirect) and redirect(delivered_text)) or method(delivered_text, **spoken)
+        method_kwargs = {**spoken, **identity}
+        accepted = (callable(redirect) and redirect(delivered_text, **identity)) or method(
+            delivered_text, **method_kwargs
+        )
         if accepted:
             notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),

@@ -51,6 +51,8 @@ def abort_turn_on_interrupt(
     _leftover_steer = settle_turn_end(agent).leftover
     if _leftover_steer:
         result["pending_steer"] = _leftover_steer
+        from agent.interrupt_control import pending_steer_identity_fields
+        result.update(pending_steer_identity_fields(agent, _leftover_steer))
     return result
 
 

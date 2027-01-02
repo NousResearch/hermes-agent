@@ -690,6 +690,8 @@ def _settle_leftover_steer(agent, result) -> bool:
     leftover, user_stop = settle_turn_end(agent)
     if leftover:
         result["pending_steer"] = leftover
+        from agent.interrupt_control import pending_steer_identity_fields
+        result.update(pending_steer_identity_fields(agent, leftover))
         from agent.voice_turn_route import note_leftover_aside
         note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
     return user_stop

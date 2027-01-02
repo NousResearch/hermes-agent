@@ -93,9 +93,17 @@ def run_projection(adapter, run_id):
         pending = list(live.controls.snapshot(row['target_session_id'], row['generation']))
         if any(prompt.get('kind') == 'approval' for prompt in pending):
             status = 'waiting_for_approval'  # the documented run state main's run store reports
+    pending_fields = {}
+    if result.get('pending_steer'):
+        pending_fields['pending_steer'] = result['pending_steer']
+        identity = (result.get('pending_steer_session_id'), result.get('pending_steer_id'))
+        if all(isinstance(value, str) and value.strip() for value in identity):
+            pending_fields['pending_steer_session_id'] = identity[0].strip()
+            pending_fields['pending_steer_id'] = identity[1].strip()
     return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
-            'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}
+            'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {},
+            **pending_fields}
 
 
 async def send_clarify(adapter, *, chat_id, **kwargs):

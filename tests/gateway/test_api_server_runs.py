@@ -1014,6 +1014,52 @@ class TestSteerRun:
         assert event["accepted"] is True
 
     @pytest.mark.asyncio
+    async def test_steer_running_agent_preserves_composite_identity(self, adapter):
+        app = _create_runs_app(adapter)
+        agent = MagicMock()
+        agent.steer.return_value = True
+        agent.session_id = "sid"
+        adapter._active_run_agents["run_123"] = agent
+        adapter._run_streams["run_123"] = _RunStream()
+        adapter._set_run_status("run_123", "running", session_id="sid")
+        _claim_run(adapter, "run_123")
+
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post(
+                "/v1/runs/run_123/steer",
+                json={
+                    "input": "tighten the ending",
+                    "session_id": "sid",
+                    "steer_id": "steer-42",
+                },
+            )
+            payload = await resp.json()
+
+        assert resp.status == 200, payload
+        agent.steer.assert_called_once_with(
+            "tighten the ending", steer_id="steer-42", session_id="sid"
+        )
+
+    @pytest.mark.asyncio
+    async def test_steer_rejects_incomplete_or_foreign_identity(self, adapter):
+        app = _create_runs_app(adapter)
+        agent = MagicMock()
+        adapter._active_run_agents["run_123"] = agent
+        adapter._run_streams["run_123"] = _RunStream()
+        adapter._set_run_status("run_123", "running", session_id="sid")
+        _claim_run(adapter, "run_123")
+
+        async with TestClient(TestServer(app)) as cli:
+            for body in (
+                {"input": "missing owner", "steer_id": "steer-42"},
+                {"input": "missing id", "session_id": "sid"},
+                {"input": "foreign owner", "session_id": "other", "steer_id": "steer-42"},
+            ):
+                resp = await cli.post("/v1/runs/run_123/steer", json=body)
+                assert resp.status == 400, await resp.json()
+        agent.steer.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_steer_nonexistent_run_returns_404(self, adapter):
         app = _create_runs_app(adapter)
         async with TestClient(TestServer(app)) as cli:

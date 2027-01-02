@@ -231,8 +231,9 @@ class SessionAuthority:
         # session -> (generation, reason): a gateway restart/shutdown Stop latched before that generation's agent
         # or managed worker existed; it labels the adopted agent's interrupt, or a pre-bootstrap result (GW-22).
         self.pending_stop_causes = {}
-        # session -> (generation, [(text, voice, client)]) accepted before that generation adopted an agent;
-        # adopt_agent hands it to that agent (never a later generation's), the drain drops the rest.
+        # session -> (generation, [(text, voice, client, session_id, steer_id)]) accepted before that
+        # generation adopted an agent; adopt_agent hands it to that agent (never a later generation's),
+        # the drain drops the rest. Identity halves remain separate from the gateway client/ticket.
         self.pending_steers = {}
         # session -> (generation, {admission_id: delivered}): queued admissions prompt.steer_queued handed
         # to that running claim (gateway/session_queued_controls.py); its settlement decides each one.
@@ -1410,12 +1411,22 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
-    def steer_agent(self, ref, generation, text, voice=None, *, client=None):
+    def steer_agent(self, ref, generation, text, voice=None, *, client=None,
+                    steer_id=None, session_id=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
-        resident one is the previous turn's cached agent, which this turn may replace, so *text* is
-        latched for the agent this generation adopts (adopt_agent, under the same lock):
-        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing."""
+        resident one is the previous turn's cached agent, which this turn may replace, so *text* and
+        any explicit WebUI identity are latched for the agent this generation adopts (adopt_agent,
+        under the same lock): ``(None, True)``. A claim with no steer seam (cron, managed worker)
+        latches nothing."""
+        identity = {}
+        if steer_id is not None or session_id is not None:
+            if (session_id is None or isinstance(session_id, bool)
+                    or not str(session_id).strip() or steer_id is None
+                    or isinstance(steer_id, bool) or not str(steer_id).strip()
+                    or str(session_id).strip() != str(ref.session_id).strip()):
+                raise AuthorityRefusal('invalid_params')
+            identity = {'session_id': str(session_id).strip(), 'steer_id': str(steer_id).strip()}
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
@@ -1425,7 +1436,10 @@ class SessionAuthority:
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
         latched, texts = self.pending_steers.get(ref.session_id, (None, []))
-        steer = (text, voice, dict(client) if isinstance(client, dict) else client)  # ``voice``: voice_turn_route
+        steer = (
+            text, voice, dict(client) if isinstance(client, dict) else client,
+            identity.get('session_id'), identity.get('steer_id'),
+        )  # ``voice``: voice_turn_route; identity is not the gateway client/ticket
         self.pending_steers[ref.session_id] = (generation, [*texts, steer] if latched == generation else [steer])
         return None, True
 

@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; {1} satır / {2} karakter atlandı]"
 libText.text.pasteLinesChip: "[{0} satır]"
 libText.text.resultLabel: "Sonuç"
 libText.text.showingLiveTail: "canlı son kısım gösteriliyor"
+libText.text.unclosedFence: "{0} (kapanmamış)"
 
 pickers.common.error: "hata: {0}"
 pickers.common.filter: "filtre: {0}"

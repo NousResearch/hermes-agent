@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; пропущено {1} рядків / {2}
 libText.text.pasteLinesChip: "[{0} рядків]"
 libText.text.resultLabel: "Результат"
 libText.text.showingLiveTail: "показано живий хвіст виводу"
+libText.text.unclosedFence: "{0} (незакрито)"
 
 pickers.common.error: "помилка: {0}"
 pickers.common.filter: "фільтр: {0}"

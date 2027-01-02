@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; {1}줄 / {2}자 생략]"
 libText.text.pasteLinesChip: "[{0}줄]"
 libText.text.resultLabel: "결과"
 libText.text.showingLiveTail: "실시간 끝부분 표시 중"
+libText.text.unclosedFence: "{0} (닫히지 않음)"
 
 pickers.common.error: "오류: {0}"
 pickers.common.filter: "필터: {0}"

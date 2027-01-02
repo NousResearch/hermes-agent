@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; пропущено {1} строк / {2} �
 libText.text.pasteLinesChip: "[{0} строк]"
 libText.text.resultLabel: "Результат"
 libText.text.showingLiveTail: "показан живой хвост вывода"
+libText.text.unclosedFence: "{0} (незакрыто)"
 
 pickers.common.error: "ошибка: {0}"
 pickers.common.filter: "фильтр: {0}"

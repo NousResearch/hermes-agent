@@ -164,7 +164,7 @@ export const StreamingMd = memo(function StreamingMd({ cols, compact, t, text }:
         <Md cols={cols} compact={compact} key={i} t={t} text={block} />
       ))}
 
-      {tail ? <Md cols={cols} compact={compact} t={t} text={tail} /> : null}
+      {tail ? <Md cols={cols} compact={compact} streaming t={t} text={tail} /> : null}
     </Box>
   )
 })

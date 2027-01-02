@@ -1,6 +1,7 @@
 import { Box, Link, stringWidth, Text } from '@hermes/ink'
 import { Fragment, memo, type ReactNode, useMemo } from 'react'
 
+import { messages } from '../i18n/runtime.js'
 import { ensureEmojiPresentation } from '../lib/emoji.js'
 import { normalizeExternalUrl } from '../lib/externalLink.js'
 import { BOX_CLOSE, BOX_OPEN, texToUnicode } from '../lib/mathUnicode.js'
@@ -814,10 +815,117 @@ const cacheSet = (b: Map<string, ReactNode[]>, key: string, v: ReactNode[]) => {
   }
 }
 
-function MdImpl({ cols, compact, t, text }: MdProps) {
+// One fenced code block opening at `lines[i]` (`fence` is its FENCE_RE match):
+// scan to the closer, then render as nested Markdown, a highlighted or diff
+// block, or — for a fence left open in FINAL output — a muted label with the
+// body handed back to the main loop. Returns the block kind to open, its node,
+// and the index the caller resumes at.
+function renderCodeFence(
+  lines: string[],
+  fence: RegExpMatchArray,
+  i: number,
+  key: number,
+  { cols, compact, streaming, t }: Pick<MdProps, 'cols' | 'compact' | 'streaming' | 't'>
+): { kind: 'code' | 'paragraph'; node: ReactNode; next: number } {
+  const fenceStart = i
+  const char = fence[1]![0] as '`' | '~'
+  const len = fence[1]!.length
+  const lang = fence[2]!.trim().toLowerCase()
+  const block: string[] = []
+  let closed = false
+
+  for (i++; i < lines.length; i++) {
+    const close = lines[i]!.match(FENCE_CLOSE_RE)?.[1]
+
+    if (close && close[0] === char && close.length >= len) {
+      closed = true
+      break
+    }
+
+    block.push(lines[i]!)
+  }
+
+  if (i < lines.length) {
+    i++
+  }
+
+  // Unclosed fence at end of FINAL input (the model drifted into prose
+  // without closing): show the opener as a muted label and re-parse the body
+  // through the main loop so the prose structure after the drift point
+  // survives. MdInline would half-eat the backticks, so this is a plain Text.
+  // While streaming the closer simply has not arrived yet, so an open fence
+  // stays a literal code block (see StreamingMd).
+  if (!closed && !streaming) {
+    return {
+      kind: 'code',
+      next: fenceStart + 1,
+      node: (
+        <Box key={key} paddingLeft={2}>
+          <Text color={t.color.muted}>{`─ ${messages().libText.text.unclosedFence(lang || 'code')}`}</Text>
+        </Box>
+      )
+    }
+  }
+
+  if (['md', 'markdown'].includes(lang)) {
+    return {
+      kind: 'paragraph',
+      next: i,
+      node: <Md cols={cols} compact={compact} key={key} t={t} text={block.join('\n')} />
+    }
+  }
+
+  const isDiff = lang === 'diff'
+  const highlighted = !isDiff && isHighlightable(lang)
+
+  return {
+    kind: 'code',
+    next: i,
+    node: (
+      <Box flexDirection="column" key={key} paddingLeft={2}>
+        {lang && !isDiff && <Text color={t.color.muted}>{'─ ' + lang}</Text>}
+
+        {block.map((l, j) => {
+          if (highlighted) {
+            return (
+              <Text key={j}>
+                {highlightLine(l, lang, t).map(([color, text], kk) =>
+                  color ? (
+                    <Text color={color} key={kk}>
+                      {text}
+                    </Text>
+                  ) : (
+                    <Text key={kk}>{text}</Text>
+                  )
+                )}
+              </Text>
+            )
+          }
+
+          const add = isDiff && l.startsWith('+')
+          const del = isDiff && l.startsWith('-')
+          const hunk = isDiff && l.startsWith('@@')
+
+          return (
+            <Text
+              backgroundColor={add ? t.color.diffAdded : del ? t.color.diffRemoved : undefined}
+              color={add ? t.color.diffAddedWord : del ? t.color.diffRemovedWord : hunk ? t.color.muted : undefined}
+              dimColor={isDiff && !add && !del && !hunk && l.startsWith(' ')}
+              key={j}
+            >
+              {l}
+            </Text>
+          )
+        })}
+      </Box>
+    )
+  }
+}
+
+function MdImpl({ cols, compact, streaming, t, text }: MdProps) {
   const nodes = useMemo(() => {
     const bucket = cacheBucket(t)
-    const cacheKey = `${compact ? '1' : '0'}|${cols ?? ''}|${text}`
+    const cacheKey = `${compact ? '1' : '0'}${streaming ? '1' : '0'}|${cols ?? ''}|${text}`
     const cached = cacheGet(bucket, cacheKey)
 
     if (cached) {
@@ -888,75 +996,11 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
       const fence = line.match(FENCE_RE)
 
       if (fence) {
-        const char = fence[1]![0] as '`' | '~'
-        const len = fence[1]!.length
-        const lang = fence[2]!.trim().toLowerCase()
-        const block: string[] = []
+        const { kind, node, next } = renderCodeFence(lines, fence, i, key, { cols, compact, streaming, t })
 
-        for (i++; i < lines.length; i++) {
-          const close = lines[i]!.match(FENCE_CLOSE_RE)?.[1]
-
-          if (close && close[0] === char && close.length >= len) {
-            break
-          }
-
-          block.push(lines[i]!)
-        }
-
-        if (i < lines.length) {
-          i++
-        }
-
-        if (['md', 'markdown'].includes(lang)) {
-          start('paragraph')
-          nodes.push(<Md cols={cols} compact={compact} key={key} t={t} text={block.join('\n')} />)
-
-          continue
-        }
-
-        start('code')
-
-        const isDiff = lang === 'diff'
-        const highlighted = !isDiff && isHighlightable(lang)
-
-        nodes.push(
-          <Box flexDirection="column" key={key} paddingLeft={2}>
-            {lang && !isDiff && <Text color={t.color.muted}>{'─ ' + lang}</Text>}
-
-            {block.map((l, j) => {
-              if (highlighted) {
-                return (
-                  <Text key={j}>
-                    {highlightLine(l, lang, t).map(([color, text], kk) =>
-                      color ? (
-                        <Text color={color} key={kk}>
-                          {text}
-                        </Text>
-                      ) : (
-                        <Text key={kk}>{text}</Text>
-                      )
-                    )}
-                  </Text>
-                )
-              }
-
-              const add = isDiff && l.startsWith('+')
-              const del = isDiff && l.startsWith('-')
-              const hunk = isDiff && l.startsWith('@@')
-
-              return (
-                <Text
-                  backgroundColor={add ? t.color.diffAdded : del ? t.color.diffRemoved : undefined}
-                  color={add ? t.color.diffAddedWord : del ? t.color.diffRemovedWord : hunk ? t.color.muted : undefined}
-                  dimColor={isDiff && !add && !del && !hunk && l.startsWith(' ')}
-                  key={j}
-                >
-                  {l}
-                </Text>
-              )
-            })}
-          </Box>
-        )
+        start(kind)
+        nodes.push(node)
+        i = next
 
         continue
       }
@@ -1138,10 +1182,14 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
         const task = bullet[2]!.match(TASK_RE)
         const marker = task ? (task[1]!.toLowerCase() === 'x' ? '☑' : '☐') : '•'
 
+        // Marker in a fixed-width gutter so wrapped lines hang-indent under
+        // the item text instead of resetting to column 0 (Pi-style lists).
         nodes.push(
-          <Box key={key} paddingLeft={indentDepth(bullet[1]!) * 2}>
-            <Text wrap="wrap-trim">
+          <Box flexDirection="row" key={key} paddingLeft={indentDepth(bullet[1]!) * 2}>
+            <Box flexShrink={0}>
               <Text color={t.color.muted}>{marker} </Text>
+            </Box>
+            <Text wrap="wrap-trim">
               <MdInline color={t.color.text} t={t} text={task ? task[2]! : bullet[2]!} />
             </Text>
           </Box>
@@ -1155,10 +1203,13 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
 
       if (numbered) {
         start('list')
+
         nodes.push(
-          <Box key={key} paddingLeft={indentDepth(numbered[1]!) * 2}>
-            <Text wrap="wrap-trim">
+          <Box flexDirection="row" key={key} paddingLeft={indentDepth(numbered[1]!) * 2}>
+            <Box flexShrink={0}>
               <Text color={t.color.muted}>{numbered[2]}. </Text>
+            </Box>
+            <Text wrap="wrap-trim">
               <MdInline color={t.color.text} t={t} text={numbered[3]!} />
             </Text>
           </Box>
@@ -1271,7 +1322,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
     cacheSet(bucket, cacheKey, nodes)
 
     return nodes
-  }, [cols, compact, t, text])
+  }, [cols, compact, streaming, t, text])
 
   return <Box flexDirection="column">{nodes}</Box>
 }
@@ -1283,6 +1334,9 @@ type Kind = 'blank' | 'code' | 'heading' | 'list' | 'paragraph' | 'quote' | 'rul
 interface MdProps {
   cols?: number
   compact?: boolean
+  /** True while tokens are still arriving: an open fence is in flight, not
+   *  malformed, so it renders as a literal code block instead of recovering. */
+  streaming?: boolean
   t: Theme
   text: string
 }

@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}؛ حُذف {1} سطر / {2} حرف]"
 libText.text.pasteLinesChip: "[{0} سطر]"
 libText.text.resultLabel: "النتيجة"
 libText.text.showingLiveTail: "عرض الذيل المباشر"
+libText.text.unclosedFence: "{0} (غير مغلق)"
 
 pickers.common.error: "خطأ: {0}"
 pickers.common.filter: "تصفية: {0}"

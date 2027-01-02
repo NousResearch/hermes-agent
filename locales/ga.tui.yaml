@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; {1} líne / {2} carachtar fágtha ar lár
 libText.text.pasteLinesChip: "[{0} líne]"
 libText.text.resultLabel: "Toradh"
 libText.text.showingLiveTail: "eireaball beo á thaispeáint"
+libText.text.unclosedFence: "{0} (gan dhúnadh)"
 
 pickers.common.error: "earráid: {0}"
 pickers.common.filter: "scagaire: {0}"

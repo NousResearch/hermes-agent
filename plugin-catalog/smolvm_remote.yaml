@@ -1,0 +1,31 @@
+name: smolvm_remote
+title: smolvm server
+repo: https://github.com/jbielick/hermes-smolvm-remote
+sha: 5607ce723803a4295482c0a5d1dc4cffcf40ad74
+version: "0.8.0"
+description: >-
+  Runs Hermes's terminal, file and code tools in microVMs on another computer that runs
+  `smolvm serve`, one microVM per chat. Can ask before a microVM reaches a new site, and can have
+  smolvm add tokens to requests so that the agent never holds them. Derived from smolmachines, which
+  runs microVMs on the same computer as Hermes; this one uses smolvm's HTTPS API instead of its SDK.
+  Disclosure — commands, files and output go to the smolvm server you configure, over mutual TLS with a
+  client key read from a directory you name; every client that server accepts can use every microVM on
+  it. Hermes secrets that you name in the `credentials` setting are sent to that server, which adds
+  them to requests to the hosts you list. MicroVMs reach every public site unless you turn on site
+  approvals. By default they stay on the server with their files until you delete them; with
+  `terminal.container_persistent: false`, each is deleted with its files once its chat has been idle
+  for a while. Hermes skips its dangerous-command prompts on this backend, as on its other container
+  backends. No telemetry.
+maintainer: jbielick
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/jbielick/hermes-smolvm-remote#readme
+known_issues:
+  - "Needs your own smolvm server with client certificates. Made for smolvm 1.46.3."
+  - "Site approvals need a Hermes newer than 1.1.2. An older one keeps new sites blocked."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_approval_response]
+  provides_middleware: []
+  requires_env: []

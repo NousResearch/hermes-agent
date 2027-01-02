@@ -76,6 +76,13 @@ _OAUTH_BLOCKS = (
         ("Error:", "error", None, False))),
     ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
 
+_OAUTH_PROVIDER_IDS = {
+    "get_codex_auth_status": "openai-codex",
+    "get_qwen_auth_status": "qwen-oauth",
+    "get_minimax_oauth_auth_status": "minimax-oauth",
+    "get_xai_oauth_auth_status": "xai-oauth",
+}
+
 _APIKEY_PROVIDERS = {
     "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "Kimi / Moonshot": ("KIMI_API_KEY",),
     "StepFun Step Plan": ("STEPFUN_API_KEY",), "MiniMax": ("MINIMAX_API_KEY",),
@@ -103,7 +110,6 @@ def _render_api_keys(ctx):
 
 
 def _render_auth_providers(ctx):
-    _status._section("Auth Providers")
     from hermes_cli import auth
     try:
         # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
@@ -130,36 +136,58 @@ def _render_auth_providers(ctx):
     ctx.nous_inference_present = inference = bool(
         nous_status.get("inference_credential_present") or (info and info.inference_credential_present)
     )
+
+    # Same relevance rules as `hermes doctor`: omit unconfigured optional OAuth rows and collapse
+    # the section when none remain.
+    from hermes_cli.doctor_auth import configured_oauth_providers, oauth_provider_should_show
+    try:
+        home = _status.get_hermes_home()
+    except Exception:
+        home = None
+    configured_oauth = configured_oauth_providers(home)
+    nous_show = oauth_provider_should_show("nous", nous_status, configured=configured_oauth)
+    visible_blocks = [
+        (name, getter, hint, rows)
+        for name, getter, hint, rows in _OAUTH_BLOCKS
+        if oauth_provider_should_show(
+            _OAUTH_PROVIDER_IDS.get(getter, getter), statuses.get(getter, {}), configured=configured_oauth)
+    ]
+    if not (nous_show or visible_blocks):
+        return
+    _status._section("Auth Providers")
+
     if nous_status.get("free_tier"):
         # Free tier: never rendered as an account login (no account ids, no refresh row).
-        from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
-        _status._row("Nous Portal", True, f"{FREE_TIER_LABEL} · {GUEST_MODEL}")
-        _status._detail("", UPGRADE_HINT)
-        inference_url = nous_status.get("inference_base_url")
-        if inference_url:
-            _status._detail("Inference:", inference_url)
-        for name, getter, hint, rows in _OAUTH_BLOCKS:
+        if nous_show:
+            from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
+            _status._row("Nous Portal", True, f"{FREE_TIER_LABEL} · {GUEST_MODEL}")
+            _status._detail("", UPGRADE_HINT)
+            inference_url = nous_status.get("inference_base_url")
+            if inference_url:
+                _status._detail("Inference:", inference_url)
+        for name, getter, hint, rows in visible_blocks:
             _oauth_block(name, statuses.get(getter, {}), hint, rows)
         return
-    nous_error = nous_status.get("error")
-    _status._row("Nous Portal", logged_in,
-         "logged in" if logged_in else "not logged in (Nous inference key configured)" if inference
-         else "not logged in (run: hermes portal)")
-    portal_url = nous_status.get("portal_base_url") or "(unknown)"
-    inference_url = nous_status.get("inference_base_url") or (info.inference_base_url if info else None)
-    for label, value, show in (
-        ("Portal URL:", portal_url, logged_in or portal_url != "(unknown)" or nous_error),
-        ("Inference:", inference_url, inference and inference_url),
-        ("Access exp:", _format_iso_timestamp(nous_status.get("access_expires_at")),
-         logged_in or nous_status.get("access_expires_at")),
-        ("Key exp:", _format_iso_timestamp(nous_status.get("agent_key_expires_at")),
-         logged_in or inference or nous_status.get("agent_key_expires_at")),
-        ("Refresh:", "yes" if nous_status.get("has_refresh_token") else "no",
-         logged_in or nous_status.get("has_refresh_token")),
-        ("Error:", nous_error, nous_error)):
-        if show:
-            _status._detail(label, value)
-    for name, getter, hint, rows in _OAUTH_BLOCKS:
+    if nous_show:
+        nous_error = nous_status.get("error")
+        _status._row("Nous Portal", logged_in,
+             "logged in" if logged_in else "not logged in (Nous inference key configured)" if inference
+             else "not logged in (run: hermes portal)")
+        portal_url = nous_status.get("portal_base_url") or "(unknown)"
+        inference_url = nous_status.get("inference_base_url") or (info.inference_base_url if info else None)
+        for label, value, show in (
+            ("Portal URL:", portal_url, logged_in or portal_url != "(unknown)" or nous_error),
+            ("Inference:", inference_url, inference and inference_url),
+            ("Access exp:", _format_iso_timestamp(nous_status.get("access_expires_at")),
+             logged_in or nous_status.get("access_expires_at")),
+            ("Key exp:", _format_iso_timestamp(nous_status.get("agent_key_expires_at")),
+             logged_in or inference or nous_status.get("agent_key_expires_at")),
+            ("Refresh:", "yes" if nous_status.get("has_refresh_token") else "no",
+             logged_in or nous_status.get("has_refresh_token")),
+            ("Error:", nous_error, nous_error)):
+            if show:
+                _status._detail(label, value)
+    for name, getter, hint, rows in visible_blocks:
         _oauth_block(name, statuses.get(getter, {}), hint, rows)
 
 

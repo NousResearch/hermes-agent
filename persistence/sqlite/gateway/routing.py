@@ -22,7 +22,7 @@ from persistence.gateway.routing import (
 
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _session_row_dict
-from ..conversation._store.list_journal import journal_difference, row_state
+from ..conversation._store.list_journal import journal_listing_change, row_state
 from ..conversation._store.local import owned_lineage_ids
 from ..conversation._store.sessions import _own_profile_name
 from ..conversation.sessions import session_record
@@ -182,7 +182,10 @@ class SQLiteRoutingRepository:
         query_params = [session_id, *identity] if ancestors else [*identity, session_id]
 
         def _do(conn):
-            before = row_state(conn, session_id)
+            # A compressed chat lists with its root's identity, so every row this stamps is compared.
+            stamped = [row[0] for row in conn.execute(
+                f"{_COMPRESSION_LINEAGE_CTE} SELECT id FROM compression_lineage", (session_id,))] if ancestors else [session_id]
+            before = [row_state(conn, sid) for sid in stamped]
             conn.execute(
                 f"""{_COMPRESSION_LINEAGE_CTE if ancestors else ""}
                    UPDATE sessions
@@ -194,7 +197,8 @@ class SQLiteRoutingRepository:
                    {"WHERE id IN (SELECT id FROM compression_lineage)" if ancestors else "WHERE id = ?"}""",
                 query_params,
             )
-            journal_difference(conn, session_id, row_state, before)
+            if any(held is not None and row_state(conn, sid) != held for sid, held in zip(stamped, before, strict=True)):
+                journal_listing_change(conn, session_id)
             if ancestors:
                 # An explicit repoint to a messaging lane moved these rows: the local conversation whose receipt
                 # names one of them goes with it in the same write, or it would match neither lane.

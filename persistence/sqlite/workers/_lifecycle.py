@@ -5,7 +5,7 @@ import time
 
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._schema_ddl import _MERGE_DISPLAY_META
-from persistence.sqlite.conversation._store.list_journal import journals_messages
+from persistence.sqlite.conversation._store.list_journal import journaled_message
 
 
 def escape_like(text: str) -> str:
@@ -185,21 +185,19 @@ def worker_message_api_content(holder, conn, session_id, payload):
          _encode_content(payload['content']))).rowcount}
 
 
-@journals_messages
 def worker_user_content(holder, conn, session_id, payload):
     """Rewrite ONE active user row of this session, same guards as the store's ``set_user_message_content``."""
     if set(payload) - {'display_metadata'} != {'row_id', 'content'}:
         raise AuthorityRefusal('invalid_params')
     from ..conversation._store.messages import _encode_content, _encode_display_metadata
-    if 'display_metadata' not in payload:
+    row_id, sets, params = _row_id(payload), 'content=?', [_encode_content(payload['content'])]
+    if 'display_metadata' in payload:
+        sets += f', api_content=NULL, display_metadata={_MERGE_DISPLAY_META}'
+        params.append(_encode_display_metadata(payload['display_metadata']))
+    with journaled_message(conn, session_id, row_id):
         return {'value': conn.execute(
-            "UPDATE messages SET content=? WHERE id=? AND session_id=? AND role='user' AND active=1",
-            (_encode_content(payload['content']), _row_id(payload), session_id)).rowcount}
-    return {'value': conn.execute(
-        f"UPDATE messages SET content=?, api_content=NULL, display_metadata={_MERGE_DISPLAY_META} "
-        "WHERE id=? AND session_id=? AND role='user' AND active=1",
-        (_encode_content(payload['content']), _encode_display_metadata(payload['display_metadata']),
-         _row_id(payload), session_id)).rowcount}
+            f"UPDATE messages SET {sets} WHERE id=? AND session_id=? AND role='user' AND active=1",
+            (*params, row_id, session_id)).rowcount}
 
 
 WORKER_LIFECYCLE_HANDLERS = {

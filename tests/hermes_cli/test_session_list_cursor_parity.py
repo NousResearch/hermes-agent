@@ -289,6 +289,39 @@ def test_narrowed_totals_include_quiet_profiles_at_limit(client, homes):
     assert body["profile_totals"] == {"default": 1, "worker": 1}
 
 
+@pytest.mark.parametrize("gone", [False, True])
+def test_narrowed_profile_set(client, homes, gone):
+    fill(homes["default"], n=2)
+    worker = homes["worker"]
+    if gone:
+        fill(worker, "w", 1)
+    first = get(client, MANY, cursor_paging=1, limit=1)
+    if gone:
+        worker.rename(worker.parent / ".away")
+    with store(homes["default"]) as s:
+        s.sessions.set_title("c00", "updated")
+    body = get(client, MANY, since=first["changes_token"], narrow_cursor=1, source="cli", with_totals=1)
+    assert body["reset"] is gone
+    if not gone:
+        assert ids(body["sessions"]) == ["c00"] and body["profile_totals"] == {"default": 2}
+
+
+@pytest.mark.parametrize("carry_page", [False, True])
+def test_narrowed_visibility_change(client, homes, carry_page):
+    home = homes["worker"]
+    with store(home) as s:
+        chat(s, "p", 1)
+        chat(s, "q", 2)
+        chat(s, "child", 3, "subagent", parent_session_id="p", model_config={"_delegate_from": "p"})
+    first = get(client, MANY, cursor_paging=1, limit=1, order="recent")
+    (home / "config.yaml").write_text("sessions:\n  show_subagents: true\n", encoding="utf-8")
+    ask = dict(since=first["changes_token"], narrow_cursor=1, profile="worker", order="recent")
+    if carry_page:
+        page = get(client, MANY, before_cursor=first["next_cursor"], **ask)
+        ask = dict(since=page["changes_token"], profile="worker")
+    assert get(client, MANY, **ask)["reset"] is True
+
+
 @pytest.mark.parametrize("edit_again", [False, True])
 def test_narrowed_total_retries_a_quiet_profile(client, homes, failing, edit_again):
     for name, home in homes.items():

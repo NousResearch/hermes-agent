@@ -18,7 +18,7 @@ from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
-from ..conversation._store.list_journal import journal_generation, journaled, row_state
+from ..conversation._store.list_journal import journal_generation, journaled_row
 from ._runtime import _epoch, _json, _sqlite_text, _text, replay_mutation_receipt
 
 
@@ -304,7 +304,7 @@ def _import(holder, conn, session_id, payload, *, owner, memberships):
 
 def _mark_voice_chat(conn, session_id):
     """Mark a voice-only chat (``_voice_chat`` in ``model_config``): the listing admits it with no message."""
-    with journaled(conn, session_id, row_state):
+    with journaled_row(conn, session_id):
         changed = conn.execute(
             "UPDATE sessions SET model_config = json_set(CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,"
             " '$._voice_chat', json('true')) WHERE id = ?", (session_id,)).rowcount

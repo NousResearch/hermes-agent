@@ -5,7 +5,7 @@ import json
 import time
 from persistence.conversation.sessions import path_text
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite.conversation._store.list_journal import journal_difference, row_state
+from persistence.sqlite.conversation._store.list_journal import journal_row_difference, row_state
 from persistence.sqlite.conversation._store.prompt_refs import drop_prompts_if_unreferenced
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
 
@@ -98,7 +98,7 @@ def insert_session_row_in_transaction(
             display_name, time.time(),
         ),
     )
-    journal_difference(conn, session_id, row_state, before)
+    journal_row_difference(conn, session_id, before)
     # An existing row keeps the prompt it had: the text stored above then belongs to nobody.
     drop_prompts_if_unreferenced(conn, system_prompt_hash)
     if parent_session_id:

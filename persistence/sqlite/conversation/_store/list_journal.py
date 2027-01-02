@@ -9,24 +9,37 @@ from __future__ import annotations
 
 import functools
 import json
+import sqlite3
 from contextlib import contextmanager
-from typing import Any, Callable, Generator, Iterable, Mapping, Optional
+from typing import Any, Generator, Iterable, Mapping, Optional
 
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSIONS_LIST_REVISION_KEY,
 )
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite.conversation._store.portability import _FIRST_BRANCH_MESSAGES_SQL, fork_point
-from persistence.sqlite.conversation._store.sql_common import _sql_last_message_at, _sql_preview_raw, _sql_refused_shown
+from persistence.sqlite.conversation._store.sql_common import (
+    CONTENT_REFUSED_DISPLAY_KIND, _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _PREVIEW_ROW_SELECT,
+)
 
 #: ``model_config`` keys a listing's filters, chain walk or rows read.
 LISTING_MARKERS = frozenset({"_branched_from", "_delegate_from", "_reset_from", "_chat_adopted", "_voice_chat",
                              "_fork_after_row_id"})
 #: Identity cells of a listed row outside ``SESSION_PROJECTION_FIELDS``, each filled in once.
-_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id")
+_IDENTITY = ("created_source", "user_id", "chat_id", "chat_type", "thread_id", "transport_profile")
 _ROW_STATE_SQL = f"SELECT model_config, {', '.join(_IDENTITY)} FROM sessions WHERE id = ?"
-_MESSAGE_STATE_SQL = (f"SELECT s.model_config, s.started_at, {_sql_preview_raw()}, {_sql_last_message_at()}, "
-                      f"{_sql_refused_shown()} FROM sessions s WHERE s.id = ?")
+_SHOWN = f"m.role = 'user' AND m.content IS NOT NULL AND {_PREVIEW_ELIGIBLE_SQL}"
+#: What one message gives a listing: its preview text, its text as a branch's first message, and a refused prompt
+#: that is still shown.
+_MESSAGE_STATE_SQL = (f"SELECT CASE WHEN {_SHOWN} THEN {_PREVIEW_ROW_SELECT} END, CASE WHEN {_SHOWN} THEN {_PREVIEW_RAW_SELECT} END, "
+                      f"m.compacted = 1 AND COALESCE(m.display_kind, '') = '{CONTENT_REFUSED_DISPLAY_KIND}' "
+                      "FROM messages m WHERE m.id = ? AND m.session_id = ?")
+#: Rows looked at for an earlier message that gives the preview. A chat that opens with more rows without one records
+#: a revision its list did not need.
+_EARLIER_ROWS = 32
+_EARLIER_SHOWN_SQL = (
+    "SELECT 1 FROM (SELECT e.role, e.content, e.display_kind FROM messages e INDEXED BY idx_messages_session "
+    "WHERE e.session_id = ?1 AND (e.timestamp, e.id) < (SELECT timestamp, id FROM messages WHERE id = ?2) "
+    f"ORDER BY e.timestamp, e.id LIMIT {_EARLIER_ROWS}) m WHERE {_SHOWN} LIMIT 1")
 
 
 def journal_listing_change(conn, session_id: str) -> None:
@@ -77,44 +90,79 @@ def journal_marker_patch(conn, session_id: str, before: Mapping[str, Any], patch
         _journal_moved(conn, session_id)
 
 
-def row_state(conn, session_id: str) -> Optional[tuple]:
+def _read_row(conn, sql: str, params: tuple) -> Any:
+    """The row, None without one, or a value equal to no other when its text is damaged: the write around this read
+    must go through, as it may be the one that repairs it. Every other error is the caller's."""
+    try:
+        return conn.execute(sql, params).fetchone()
+    except UnicodeDecodeError:
+        return object()
+    except sqlite3.OperationalError as exc:
+        if "could not decode to utf-8" not in str(exc).lower():
+            raise
+        return object()
+
+
+def row_state(conn, session_id: str) -> Any:
     """What a listing reads of the row itself that no trigger watches; None without a row."""
-    row = conn.execute(_ROW_STATE_SQL, (session_id,)).fetchone()
-    return None if row is None else (_markers(row[0]), *row[1:])
+    row = _read_row(conn, _ROW_STATE_SQL, (session_id,))
+    return (_markers(row[0]), *row[1:]) if isinstance(row, (tuple, sqlite3.Row)) else row
 
 
-def message_state(conn, session_id: str) -> Optional[tuple]:
-    """What a listing reads of the row's messages: preview, first message after the fork, last message, and a
-    refused prompt that is still shown."""
-    row = conn.execute(_MESSAGE_STATE_SQL, (session_id,)).fetchone()
-    if row is None:
-        return None
-    marks = _markers(row[0])
-    branch = None
-    if marks.get("_branched_from"):
-        forks = json.dumps([fork_point(session_id, marks.get("_fork_after_row_id"), row[1])], default=lambda _blob: None)
-        branch = _shape_preview(conn.execute(_FIRST_BRANCH_MESSAGES_SQL, (forks,)).fetchone()[0])
-    return _shape_preview(row[2]), branch, row[3], row[4]
-
-
-def journal_difference(conn, session_id: str, state: Callable[[Any, str], Optional[tuple]], before: Optional[tuple]) -> None:
-    """Journal *session_id* when *state* no longer reads *before*. A new or deleted row is the triggers' own."""
-    if before is not None and (after := state(conn, session_id)) is not None and after != before:
-        (_journal_moved if state is row_state else journal_listing_change)(conn, session_id)
+def journal_row_difference(conn, session_id: str, before: Any) -> None:
+    """Journal *session_id* when :func:`row_state` no longer reads *before*. A new or deleted row is the triggers' own."""
+    if before is not None and (after := row_state(conn, session_id)) is not None and after != before:
+        _journal_moved(conn, session_id)
 
 
 @contextmanager
-def journaled(conn, session_id: str, state: Callable[[Any, str], Optional[tuple]]) -> Generator[None, None, None]:
-    before = state(conn, session_id)
+def journaled_row(conn, session_id: str) -> Generator[None, None, None]:
+    before = row_state(conn, session_id)
     yield
-    journal_difference(conn, session_id, state, before)
+    journal_row_difference(conn, session_id, before)
 
 
-def journals_messages(write):
-    """``write(holder, conn, session_id, ...)`` changes stored messages in place, which no trigger reports."""
+def _message_state(conn, session_id: str, row_id: int) -> Any:
+    row = _read_row(conn, _MESSAGE_STATE_SQL, (row_id, session_id))
+    return (_shape_preview(row[0]), _shape_preview(row[1]), bool(row[2])) if isinstance(row, (tuple, sqlite3.Row)) else row
+
+
+@contextmanager
+def journaled_message(conn, session_id: str, row_id: int) -> Generator[None, None, None]:
+    """Around an edit of one stored message, which no trigger reports. The cost does not grow with the chat: the
+    message is read by id, and only a changed one looks at the chat's first rows for an earlier preview."""
+    before = _message_state(conn, session_id, row_id)
+    yield
+    after = _message_state(conn, session_id, row_id)
+    if after == before:
+        return
+    if isinstance(before, tuple) and isinstance(after, tuple) and before[2] == after[2]:
+        state = row_state(conn, session_id)
+        branch = not isinstance(state, tuple) or state[0].get("_branched_from")
+        if not branch and conn.execute(_EARLIER_SHOWN_SQL, (session_id, row_id)).fetchone() is not None:
+            return
+    journal_listing_change(conn, session_id)
+
+
+@contextmanager
+def journaled_transcript(conn, session_id: str) -> Generator[None, None, None]:
+    """Around a write that replaces a chat's messages. It reads none of them, as the chat can be long: a changed
+    message or tool-call count is the triggers' own, and a rewrite that leaves both as they were is recorded here."""
+    def revision() -> int:
+        row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
+        return (row[0] or 0) if row is not None else 0
+    before = revision()
+    yield
+    if conn.execute(f"SELECT 1 FROM {SESSION_CHANGE_JOURNAL} WHERE revision > ? AND session_id = ? LIMIT 1",
+                    (before, session_id)).fetchone() is None:
+        journal_listing_change(conn, session_id)
+
+
+def journals_transcript(write):
+    """:func:`journaled_transcript` around ``write(holder, conn, session_id, ...)``."""
     @functools.wraps(write)
     def run(holder, conn, session_id, *args, **kwargs):
-        with journaled(conn, session_id, message_state):
+        with journaled_transcript(conn, session_id):
             return write(holder, conn, session_id, *args, **kwargs)
     return run
 

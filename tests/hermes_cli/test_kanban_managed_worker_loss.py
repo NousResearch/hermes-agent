@@ -126,6 +126,65 @@ class _Board:
 
 # --- A1: a killed worker under a LIVE claim is booked crashed within one tick --------------
 
+@pytest.mark.parametrize("heartbeat_age", [1200, 10000])
+@pytest.mark.parametrize("exit_code, expected", [
+    (0, "protocol_violation"),
+    (kb.KANBAN_RATE_LIMIT_EXIT_CODE, "rate_limited"),
+])
+def test_expired_claim_preserves_bound_worker_verdict(board, heartbeat_age, exit_code, expected):
+    """A delayed tick must interpret the same receipt as an on-time tick, exactly once."""
+    tid = "t_delayed"
+    run = board.running(tid, claim_expires_in=-120, heartbeat_age=heartbeat_age,
+                        dead_seconds=heartbeat_age + 60, admission=("terminal", "completed"))
+    identity = {"pid": _absent_pid(base=3_970_000), "claim_lock": board.state(tid)["claim_lock"]}
+    board.event(tid, run, "worker_bound", identity, NOW - 1100)
+    board.event(tid, run, "worker_result", {**identity, "exit_code": exit_code}, NOW - 1050)
+    board.conn.commit()
+
+    tick = board.tick()
+    assert tick.reclaimed == 0
+    assert tid in (tick.crashed if exit_code == 0 else tick.rate_limited)
+    assert board.state(tid)["status"] == "ready"
+    assert board.state(tid)["consecutive_failures"] == 0
+    assert board.state(tid)["claim_lock"] is None
+    assert board.run(run)["outcome"] == ("crashed" if exit_code == 0 else "rate_limited")
+    board.tick()
+    kinds = [r[0] for r in board.conn.execute("SELECT kind FROM task_events WHERE task_id=?", (tid,))]
+    assert kinds.count(expected) == 1
+    assert "reclaimed" not in kinds
+
+
+@pytest.mark.parametrize("wrong", ["claim_lock", "pid"])
+def test_unmatched_exit_does_not_preempt_expired_claim(board, wrong):
+    tid = "t_unmatched"
+    run = board.running(tid, claim_expires_in=-120, dead_seconds=1200, admission=("terminal", "completed"))
+    identity = {"pid": _absent_pid(base=3_970_000), "claim_lock": board.state(tid)["claim_lock"]}
+    board.event(tid, run, "worker_bound", identity, NOW - 100)
+    result = {**identity, "exit_code": 0, wrong: "other" if wrong == "claim_lock" else _absent_pid(base=3_980_000)}
+    board.event(tid, run, "worker_result", result, NOW - 90)
+    board.conn.commit()
+    assert board.tick().reclaimed == 1
+    assert board.run(run)["outcome"] == "reclaimed"
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_exit_does_not_reserve_a_live_or_foreign_worker_for_crash_sweep(board, monkeypatch, local):
+    tid = "t_not_dead_here"
+    run = board.running(tid, claim_expires_in=-120, dead_seconds=1200,
+                        admission=("terminal", "completed"))
+    claim = board.state(tid)["claim_lock"]
+    if not local:
+        claim = f"remote-{claim}"
+        board.conn.execute("UPDATE tasks SET claim_lock=? WHERE id=?", (claim, tid))
+        board.conn.execute("UPDATE task_runs SET claim_lock=? WHERE id=?", (claim, run))
+    identity = {"pid": _absent_pid(base=3_970_000), "claim_lock": claim}
+    board.event(tid, run, "worker_bound", identity, NOW - 1100)
+    board.event(tid, run, "worker_result", {**identity, "exit_code": 0}, NOW - 1050)
+    board.conn.commit()
+    monkeypatch.setattr(kbd, "_worker_alive", lambda pid, started_at: local)
+    assert not kanban_owner_recovery.owner_reclaim_blocked(board.conn, tid)
+
+
 def test_a_killed_managed_worker_is_disposed_of_within_one_tick(board):
     run_id = board.running("t_killed", claim_expires_in=900, heartbeat_age=30,
                            worker_lost="managed_worker_failed")

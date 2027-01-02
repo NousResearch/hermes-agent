@@ -1536,6 +1536,7 @@ export const ChatBar = memo(function ChatBar({
     busy,
     draftRef,
     editorRef,
+    gateway,
     insertText,
     menuOpen: Boolean(trigger),
     recordUndoPoint,
@@ -1662,6 +1663,7 @@ export const ChatBar = memo(function ChatBar({
         candidates={historySuggest.candidates}
         disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
         editorRef={editorRef}
+        onAcceptPriority={promptSuggestion.acceptInline}
         onBeforeAccept={recordUndoPoint}
         onDismissPriority={promptSuggestion.dismiss}
         prioritySuggestion={promptSuggestion.inlineOffer}

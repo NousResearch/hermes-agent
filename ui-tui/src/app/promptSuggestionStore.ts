@@ -75,13 +75,15 @@ export function handlePromptSuggestionKey(
   liveDraft = '',
   renderedDraft = '',
   cursorAtEnd = true,
-  canPaintSuffix?: (draft: string, suffix: string) => boolean
+  canPaintSuffix?: (draft: string, suffix: string) => boolean,
+  onFeedback?: (action: 'accept' | 'dismiss', text: string) => void
 ): boolean {
   if (!suggestion) {
     return false
   }
 
-  const suffix = promptSuggestionSuffix(renderedDraft + suggestion, liveDraft)
+  const fullText = renderedDraft + suggestion
+  const suffix = promptSuggestionSuffix(fullText, liveDraft)
 
   if (!suffix) {
     return false
@@ -94,6 +96,7 @@ export function handlePromptSuggestionKey(
 
   if (key.escape) {
     dismissPaintedPromptSuggestion()
+    onFeedback?.('dismiss', fullText)
 
     return false
   }
@@ -106,6 +109,7 @@ export function handlePromptSuggestionKey(
   }
 
   setInput(liveDraft + suffix)
+  onFeedback?.('accept', fullText)
 
   return true
 }

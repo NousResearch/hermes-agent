@@ -50,6 +50,77 @@ def collect_deprecated_env_vars(env_map: dict | None) -> list[tuple[str, str]]:
             if env_map.get(name) is not None and str(env_map[name]).strip() != ""]
 
 
+# MoA settings that may also be written as a mapping (``moa_config._coerce_fanout``, ``_reference_slots``) -> its fields.
+_MOA_MAPPINGS = {"fanout": ("mode", "n"), "reference_models": ("provider", "model", "reasoning_effort", "enabled")}
+
+
+def collect_unknown_config_keys(raw_config: dict | None) -> list[tuple[str, str | None]]:
+    """``(dotted_path, did_you_mean)`` for on-disk config keys the runtime never reads.
+
+    Walks the raw (on-disk) tree and asks ``hermes config set``'s validator
+    (``_validate_config_key``) about every path, so doctor and ``config set`` share ONE
+    schema: the optional roots DEFAULT_CONFIG omits (``platform_toolsets``, ``timeouts``),
+    open mappings (``compression.model_thresholds.<model>``, ``providers.<name>``), platform
+    ``extra`` fields and ``platforms.<name>`` containers are all accepted, the same way the
+    write path accepts them. A raw DEFAULT_CONFIG walk flagged every one of those as a typo.
+    An unknown section is reported once and not descended into (``modle:`` is one finding,
+    not one per child). Underscore-prefixed keys are intentionally non-schema and skipped.
+    A dot inside a key (a model id such as ``gpt-4.1``) is escaped the way ``config set`` takes it.
+    Values are never echoed.
+    """
+    from gateway.config_loader import _TOPLEVEL_BRIDGE, _is_platform_name
+    from hermes_cli.config import _validate_config_key
+    from hermes_cli.config_runtime_keys import is_runtime_read_section
+
+    findings: list[tuple[str, str | None]] = []
+    if not isinstance(raw_config, dict):
+        return findings
+    bridged = {row[0]: row[2] for row in _TOPLEVEL_BRIDGE}
+
+    def _dotted(path: tuple[str, ...]) -> str:
+        return ".".join(part.replace(".", "\\.") for part in path)
+
+    def _walk(node: dict, shown: tuple[str, ...], schema: tuple[str, ...]) -> None:
+        """``shown`` is the path in the file, ``schema`` the one it is checked as: the gateway reads
+        ``gateway.streaming`` as ``streaming`` (``bridge_toplevel_keys``)."""
+        for key, value in node.items():
+            if not isinstance(key, str) or key.startswith("_"):
+                continue
+            path, known_as, section = (*shown, key), (*schema, key), isinstance(value, dict)
+            if not shown and key.isupper() and not isinstance(value, (dict, list)):
+                continue  # ``TELEGRAM_HOME_CHANNEL: ...``: root scalars become env vars (bridge_config_scalars)
+            if shown in ((), ("gateway",)):
+                if section and _is_platform_name(key):
+                    continue  # a platform's block (``merge_platform_sections``); its adapter owns the fields
+                if key in bridged and (shown or bridged[key] != "nested"):
+                    if section and _validate_config_key(_dotted((key,)))[0]:
+                        _walk(value, path, (key,))
+                    continue
+            fields = _MOA_MAPPINGS.get(key) if section and known_as[0] == "moa" else None
+            if fields:
+                findings.extend((_dotted((*path, str(child))), None) for child in value if child not in fields)
+                continue
+            is_known, suggestion = _validate_config_key(_dotted(known_as))
+            if not is_known and not (section and is_runtime_read_section(list(known_as), [str(c) for c in value])):
+                findings.append((_dotted(path), suggestion))
+            elif section:
+                _walk(value, path, known_as)
+
+    _walk(raw_config, (), ())
+    return findings
+
+
+def unknown_config_key_lines(raw_config: dict | None, limit: int = 15) -> list[str]:
+    """One warn line per unrecognized key (``hermes doctor`` and ``hermes config check`` both print these)."""
+    unknown = collect_unknown_config_keys(raw_config)
+    lines = [f"Unrecognized config key '{path}' "
+             + (f"(did you mean '{hint}'?)" if hint else "(no reader found: a typo, an obsolete key or a plugin's own key)")
+             for path, hint in unknown[:limit]]
+    if len(unknown) > limit:
+        lines.append(f"... and {len(unknown) - limit} more unrecognized keys")
+    return lines
+
+
 def collect_relay_plugin_cutover_findings(raw_config: dict | None, env_map: dict | None) -> list[tuple[str, str]]:
     """Return actionable findings for the removed Hermes Relay plugin."""
     from hermes_cli.relay_plugin_cutover import (LEGACY_RELAY_EXPORT_ENV_VARS, RELAY_PLUGINS_CONFIG_ENV,
@@ -76,7 +147,8 @@ def collect_relay_plugin_cutover_findings(raw_config: dict | None, env_map: dict
 
 def report_deprecated_config_and_env(raw_config: dict | None = None, env_map: dict | None = None) -> list[tuple[str, str]]:
     """Emit non-failing doctor warnings for deprecated config keys and env vars; returns the findings reported.
-    Does not mutate config/env and does not append to the blocking ``issues`` list."""
+    Does not mutate config/env and does not append to the blocking ``issues`` list.
+    Also warns on unknown config.yaml keys (possible typos or obsolete keys)."""
     deprecated = collect_deprecated_config_keys(raw_config) + collect_deprecated_env_vars(env_map)
     # Unlike obsolete key names, the opt-in depends on expansion and managed overrides.
     from hermes_cli.config import cfg_get, load_config_readonly
@@ -87,13 +159,17 @@ def report_deprecated_config_and_env(raw_config: dict | None = None, env_map: di
     findings = deprecated + relay_cutover
     if not findings:
         check_ok("No deprecated config keys or env vars")
-        return findings
     for legacy, replacement in deprecated:
         check_warn(f"Deprecated: {legacy}", f"(use {replacement} instead)")
         check_info(f"Replace {legacy} → {replacement} (warn-only; not auto-migrated here)")
     for legacy, replacement in relay_cutover:
         check_warn(f"Breaking Relay migration: {legacy}", f"({replacement})")
         check_info(f"Migrate {legacy}: {replacement}")
+    unknown_lines = unknown_config_key_lines(raw_config)
+    for line in unknown_lines:
+        check_warn(line)
+    if not unknown_lines:
+        check_ok("No unrecognized config keys")
     return findings
 
 

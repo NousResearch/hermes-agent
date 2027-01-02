@@ -145,11 +145,11 @@ def without_default(defaults: set[str]) -> list[str]:
     """Settings Hermes reads that ``DEFAULT_CONFIG`` leaves out: the known roots, the ``model:`` fields, the
     declared runtime keys, and any key that has a flag or a variable."""
     from hermes_cli.config import _EXTRA_KNOWN_ROOT_KEYS
-    from hermes_cli.config_runtime_keys import CORE_RUNTIME_KEYS
+    from hermes_cli.config_runtime_keys import CORE_RUNTIME_KEYS, CORE_RUNTIME_SUBTREES
     from tools.tool_backend_helpers import selection_config_keys
 
     sections = {key.split(".")[0] for key in defaults}
-    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *selection_config_keys(), *environment(), *FLAGS.values(),
+    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *CORE_RUNTIME_SUBTREES, *selection_config_keys(), *environment(), *FLAGS.values(),
             *(f"model.{field}" for field in MODEL_FIELDS)}
     return sorted(key for key in read - defaults if key not in sections)
 

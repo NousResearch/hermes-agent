@@ -11,6 +11,7 @@ import sys
 from typing import List, Tuple
 from hermes_cli.config_env_refs import env_ref_scan_text
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
+from hermes_cli.version_info import hermes_user_agent
 from tools.mcp.credential_values import publish_server_credentials
 from tools.mcp.models import _env_ref_name, _prepend_path
 import json
@@ -153,11 +154,15 @@ def _build_mcp_http_client(
         strict=strict_redirect_headers,
         configured_header_names=configured_header_names or set(),
     )
+    # Ensure a default User-Agent is present unless the configured headers already set one.
+    request_headers = dict(headers) if headers else {}
+    if not any(key.lower() == "user-agent" for key in request_headers):
+        request_headers["User-Agent"] = hermes_user_agent("Hermes-Agent")
     kwargs: dict = {
         "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
-        **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
+        **_present(mounts=mounts, headers=request_headers or None, auth=oauth_auth),
     }
     if rejection_sink is not None:
         kwargs["event_hooks"] = {

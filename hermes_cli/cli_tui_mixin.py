@@ -47,7 +47,6 @@ from prompt_toolkit.styles import Style as PTStyle
 from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
-from hermes_cli import cli_enter_burst as _enter_burst
 from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label
 from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
@@ -983,7 +982,11 @@ class CLITuiMixin:
             return
         text, images = payload
         buf = event.app.current_buffer
-        buf.text = text
+        if buf.text != text:
+            # A restored draft is not a paste: without the skip flag a long stash would
+            # collapse into a paste file the moment it comes back to the composer.
+            self._skip_paste_collapse = True
+            buf.text = text
         buf.cursor_position = len(text)
         # Extend rather than replace attachments: the user may have attached something new since
         # the stash was taken and dropping it silently would be data loss.
@@ -1683,41 +1686,12 @@ class CLITuiMixin:
     def _tui_on_text_changed(self, buf):
         """Fallback paste collapse for terminals without bracketed paste.
 
-        Either heuristic triggers: many characters added in one event (paste delivered in one
-        tick), or the newline count jumped by 4+ (terminals that feed characters individually
-        but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
+        Delegates to ``hermes_cli.cli_paste_collapse``: only the span a single change inserted
+        can collapse, so typed and restored drafts stay in the composer.
         """
-        self._tui_last_text_change = _enter_burst.note_text_change(self)
-        from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
-        text = _strip_leaked_bracketed_paste_wrappers(buf.text)
-        text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)
-        if _had_mouse_reports:
-            self._recover_terminal_input_modes(reason="mouse reports leaked into prompt buffer")
-        if text != buf.text:
-            cursor = min(buf.cursor_position, len(text))
-            self._tui_paste_just_collapsed = True
-            buf.text = text
-            buf.cursor_position = cursor
-            self._tui_prev_text_len = len(text)
-            self._tui_prev_newline_count = text.count('\n')
-            return
-        chars_added = len(text) - self._tui_prev_text_len
-        self._tui_prev_text_len = len(text)
-        if self._tui_paste_just_collapsed or self._skip_paste_collapse:
-            self._tui_paste_just_collapsed = False
-            self._skip_paste_collapse = False
-            self._tui_prev_newline_count = text.count('\n')
-            return
-        line_count = text.count('\n')
-        newlines_added = line_count - self._tui_prev_newline_count
-        self._tui_prev_newline_count = line_count
-        is_paste = chars_added > 1 or newlines_added >= 4
-        if (
-            self._tui_paste_over_threshold(text, line_count, "paste_collapse_threshold_fallback")
-            and is_paste
-            and not text.startswith('/')):
-            buf.text = self._tui_collapse_paste(text, line_count, fallback=True)
-            buf.cursor_position = len(buf.text)
+        from hermes_cli import cli_paste_collapse
+
+        cli_paste_collapse.on_text_changed(self, buf)
 
     def _tui_handle_prompt_stash(self, event):
         """Ctrl+S: composer has content → push onto the stash and clear; empty + one stashed →
@@ -2201,6 +2175,7 @@ class CLITuiMixin:
         input_area.window.height = _input_height
         # Paste collapsing state (large pastes are saved to a file and replaced by a placeholder).
         self._tui_paste_counter = 0
+        self._tui_prev_text = ""
         self._tui_prev_text_len = 0
         self._tui_prev_newline_count = 0
         self._tui_paste_just_collapsed = False

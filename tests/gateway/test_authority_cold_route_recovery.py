@@ -354,14 +354,15 @@ async def test_a_row_whose_lane_has_no_entry_mounts_live(tmp_path):
     assert cold.authority.sessions['unrouted'].detached is False
 
 
-def _compressed_lane(tmp_path):
+def _compressed_lane(tmp_path, tip_source='telegram'):
     """A messaging conversation compressed once: root ``lane-root`` ended ``compression``, its
-    continuation ``lane-tip`` copies the route columns; the lane's entry names the tip."""
+    continuation ``lane-tip`` copies the route columns; the lane's entry names the tip.
+    *tip_source*: the surface whose agent compressed (``desktop`` when the chat continued there)."""
     route = _seed(tmp_path, 'lane-root', _source(), routed=False)
     runner = _Runner(tmp_path)
     db = runner._session_db
     source = _source()
-    seed_session(db, 'lane-tip', 'telegram', session_key=route, chat_id=source.chat_id,
+    seed_session(db, 'lane-tip', tip_source, session_key=route, chat_id=source.chat_id,
                  user_id=source.user_id, chat_type='dm', origin_json=json.dumps(source.to_dict()),
                  parent_session_id='lane-root')
     db.sessions.end('lane-root', 'compression')

@@ -150,6 +150,20 @@ def messaging_owner_ref(authority, ref):
     return ref if owner == ref.session_id else SessionRef(ref.profile_id, owner)
 
 
+def lane_root(authority, sid):
+    """The messaging mount that compression segment *sid* belongs to: its lineage root, when both rows
+    are on the same route. The segment's own label does not decide: it names the surface whose agent
+    compressed (``desktop`` for a chat continued there). None for any other row."""
+    sessions = authority_persistence(authority).sessions
+    row = sessions.get(sid)
+    if row is None or not row.session_key:
+        return None
+    root = authority.logical_owner(sid)
+    if root == sid or not mountable(authority, root) or sessions.get(root).session_key != row.session_key:
+        return None
+    return root
+
+
 def handed_off_ref(authority, session_id):
     """The mount of *session_id* when it is a local conversation a messaging lane took over
     (``/handoff``, a platform ``/resume``): created by a local surface, now routed on a lane this

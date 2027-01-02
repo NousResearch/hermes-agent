@@ -147,9 +147,9 @@ def _owner_ref(authority, ref, params):
     policy pick) keeps the listed id: its busy gate, generation fence and eviction are keyed by
     the session it writes, so authorizing it on the owner while writing the segment would bypass
     the owner's FIFO. A segment of a live local owner therefore stays a named refusal for those,
-    as on main. A delete of a messaging conversation's later compression segment, or a viewer
-    model/reasoning pick or ``/compress`` on it, resolves to its lineage root, where its lane's
-    session lives (``messaging_owner_ref``, as resume does)."""
+    as on main. A metadata control or delete of a messaging conversation's later compression
+    segment, or a viewer model/reasoning pick or ``/compress`` on it, resolves to its lineage root,
+    where its lane's session lives (as resume does)."""
     if params.get('operation') in CHAT_PICKS or params.get('operation') == 'compress':
         # A messaging chat's picks and /compress target its lane's mount (its lineage root): a
         # compression segment names that root. Any other row (e.g. LOCAL) keeps its id.
@@ -164,6 +164,10 @@ def _owner_ref(authority, ref, params):
         owner = bindings.delete_owner(ref.session_id).owner
     else:
         owner = bindings.lineage_owner(ref.session_id)
+        if owner == ref.session_id:
+            # A messaging lane mounts its lineage root, whichever surface wrote the listed segment (#161582).
+            from gateway.session_route_recovery import lane_root
+            owner = lane_root(authority, ref.session_id) or owner
     if owner == ref.session_id and params.get('operation') == 'delete':
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)

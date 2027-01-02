@@ -37,6 +37,7 @@ import { $settingsScopeProfile } from '@/store/settings-scope'
 
 import { CONTROL_TEXT } from './constants'
 import { settingsScopeProfile, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
+import { useVaultFilter } from './vault-filter'
 import { VaultCredentialRow, VaultLayout, VaultSourceRow } from './vault-rows'
 
 // Vault data is private to one (connection, profile); the cache key carries that owner so a
@@ -394,6 +395,8 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     return (data ?? []).filter(item => !item.backend || !managers.has(item.backend) || unlocked.has(item.backend))
   }, [data, externalSources, sourcesFailed])
 
+  const { visible: visibleItems, ...filter } = useVaultFilter(items, owner)
+
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.
   const closeAdd = useCallback(() => {
@@ -552,7 +555,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     [invalidate, requestGateway]
   )
 
-  const credentialRows = items.map(item => (
+  const credentialRows = visibleItems.map(item => (
     <VaultCredentialRow
       item={item}
       key={item.id}
@@ -651,6 +654,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       after={after}
       credentialRows={credentialRows}
       dialogs={dialogs}
+      filter={{ ...filter, shown: visibleItems.length }}
       itemCount={isPending ? null : items.length}
       offline={gatewayState !== 'open'}
       onAdd={() => openAdd()}

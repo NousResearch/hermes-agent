@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
+import { SearchField } from '@/components/ui/search-field'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -19,6 +21,7 @@ import {
   SettingsOverview
 } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { VAULT_SEARCH_FROM, type VaultFilter } from './vault-filter'
 import type { VaultItem, VaultKind, VaultSource } from './vault-settings'
 
 interface VaultCredentialRowProps {
@@ -200,6 +203,8 @@ interface VaultLayoutProps {
   credentialRows: ReactNode
   sourceRows: ReactNode
   dialogs: ReactNode
+  /** The redesign's search and kind filter over the saved items. */
+  filter: VaultFilter
   /** Null while the first read is in flight. */
   itemCount: null | number
   /** Null while the first read is in flight. */
@@ -269,11 +274,48 @@ function ClassicVault({ after, credentialRows, sourceRows, dialogs, itemCount, s
   )
 }
 
+/** Search and kind above the card, for a list long enough to need them. An active filter keeps them, so a
+ *  list that shrinks can never stay filtered without its controls. */
+function VaultFilterBar({ filter, itemCount }: { filter: VaultFilter; itemCount: null | number }) {
+  const { t } = useI18n()
+  const v = t.settings.vault
+
+  if (itemCount === null || (itemCount < VAULT_SEARCH_FROM && !filter.active)) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <SearchField
+        containerClassName="w-auto min-w-48 flex-1"
+        escapeClears
+        onChange={filter.setQuery}
+        placeholder={v.searchPlaceholder}
+        value={filter.query}
+        variant="box"
+      />
+      <SegmentedControl
+        aria-label={v.kindField}
+        onChange={filter.setKind}
+        options={[
+          { id: 'all', label: v.filterAll },
+          { id: 'login', label: v.kinds.login },
+          { id: 'payment', label: v.kinds.payment },
+          { id: 'address', label: v.kinds.address }
+        ]}
+        sizing="content"
+        value={filter.kind}
+      />
+    </div>
+  )
+}
+
 function RedesignVault({
   after,
   credentialRows,
   sourceRows,
   dialogs,
+  filter,
   itemCount,
   offline,
   sourceCount,
@@ -296,9 +338,10 @@ function RedesignVault({
         {showCredentials && (
           <SettingsGroup
             description={pages.vault.credentialsDesc}
-            meta={itemCount ? v.count(itemCount) : undefined}
+            meta={itemCount ? (filter.active ? v.matchCount(filter.shown, itemCount) : v.count(itemCount)) : undefined}
             title={pages.vault.credentials}
           >
+            <VaultFilterBar filter={filter} itemCount={itemCount} />
             {itemCount === null && unreachable ? (
               <SettingsCard>
                 <SettingsEmptyRow title={pages.vault.offline} />
@@ -308,6 +351,17 @@ function RedesignVault({
             ) : (
               <SettingsCard>
                 {itemCount === 0 && <SettingsEmptyRow title={v.emptyDesc} />}
+                {itemCount > 0 && filter.shown === 0 && (
+                  <EmptyState
+                    action={
+                      <Button onClick={filter.clear} size="sm" type="button" variant="outline">
+                        {v.clearFilters}
+                      </Button>
+                    }
+                    description={v.noMatchesDesc}
+                    title={v.noMatches}
+                  />
+                )}
                 {credentialRows}
                 <SettingsAddRow onClick={onAdd}>{v.add}</SettingsAddRow>
               </SettingsCard>

@@ -42,6 +42,7 @@ import { queryClient } from '@/lib/query-client'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { $settingsScopeProfile } from '@/store/settings-scope'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
 
@@ -80,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   queryClient.clear()
 })
 
@@ -166,4 +168,38 @@ it('vault.add secrets never enter the mutation cache', async () => {
         .map(m => m.state.variables)
     )
   ).not.toContain('fixture-retained-password')
+})
+
+it("another profile's vault starts unfiltered, even without a remount", async () => {
+  $shellChoice.set(true)
+  respond = async (profile, method) =>
+    method === 'vault.sources'
+      ? { sources }
+      : {
+          items: Array.from({ length: 6 }, (_, index) => ({
+            id: `${profile}-${index}`,
+            kind: 'login',
+            label: `${profile} site ${index}`,
+            origin: `https://site-${index}.example`,
+            created_at: ''
+          }))
+        }
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <VaultSettings />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+  await screen.findByText('default site 0')
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'default' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Login' }))
+  expect(screen.getByText('6 of 6')).toBeTruthy()
+
+  act(() => $activeGatewayProfile.set('other-profile'))
+
+  expect(await screen.findByText('other-profile site 0')).toBeTruthy()
+  expect(screen.getByText('6 saved')).toBeTruthy()
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
 })

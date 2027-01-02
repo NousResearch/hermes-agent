@@ -1449,6 +1449,13 @@ export const ruOverrides = {
     },
     // Edit saved item. Other vault strings: overlay-gaps.json.
     vault: {
+      matchCount: (shown, total) => `${shown} из ${total}`,
+      searchPlaceholder: 'Поиск по названию, имени пользователя или сайту',
+      filterAll: 'Все',
+      noMatches: 'Ничего не найдено',
+      noMatchesDesc: 'Попробуйте другой запрос или сбросьте фильтры.',
+      clearFilters: 'Сбросить фильтры',
+      kinds: { login: 'Логин', payment: 'Банковская карта', address: 'Адрес' },
       sources: {
         unlockedDesc:
           'Остаётся разблокированным, пока вы не нажмёте «Заблокировать» или Hermes не завершит работу. Задачи по расписанию и чаты сохраняют доступ. Интерактивные сеансы 1Password могут истечь раньше.',

@@ -1002,6 +1002,12 @@ export const deOverrides = {
       blurb:
         'Sagen Sie „melde mich bei GitHub an“, und der Agent meldet Sie an. Beim ersten Mal auf einer Anmeldeseite fragt er Sie direkt dort nach dem Login; danach läuft es einfach. Passwörter sind auf diesem Rechner verschlüsselt und werden direkt in die Seite eingetragen – das Modell sieht sie nie.',
       count: n => `${n} gespeichert`,
+      matchCount: (shown, total) => `${shown} von ${total}`,
+      searchPlaceholder: 'Nach Name, Benutzername oder Website suchen',
+      filterAll: 'Alle',
+      noMatches: 'Keine passenden Einträge',
+      noMatchesDesc: 'Versuche eine andere Suche oder setze die Filter zurück.',
+      clearFilters: 'Filter zurücksetzen',
       loadFailed: 'Gespeicherte Einträge konnten nicht geladen werden',
       empty: 'Noch nichts gespeichert',
       emptyDesc:

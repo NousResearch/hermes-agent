@@ -1005,6 +1005,12 @@ export const esOverrides = {
       blurb:
         'Di “inicia sesión en GitHub” y el agente lo hará por ti. La primera vez que encuentre una página de inicio de sesión, te pedirá los datos ahí mismo; después, simplemente funcionará. Las contraseñas se cifran en este equipo y se introducen directamente en la página: el modelo nunca las ve.',
       count: n => `${n} guardado${n === 1 ? '' : 's'}`,
+      matchCount: (shown, total) => `${shown} de ${total}`,
+      searchPlaceholder: 'Buscar por nombre, usuario o sitio',
+      filterAll: 'Todos',
+      noMatches: 'Ningún elemento coincide',
+      noMatchesDesc: 'Prueba otra búsqueda o borra los filtros.',
+      clearFilters: 'Borrar filtros',
       loadFailed: 'No se pudieron cargar los elementos guardados',
       empty: 'Todavía no hay nada guardado',
       emptyDesc:

@@ -34,6 +34,7 @@ import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
+import { dmOutboundRefusal, readDmOutboundPolicy } from './dm_outbound_policy.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
@@ -104,6 +105,11 @@ const SEND_READ_RECEIPTS =
   typeof process.env.WHATSAPP_SEND_READ_RECEIPTS === 'string' &&
   ['1', 'true', 'yes', 'on'].includes(process.env.WHATSAPP_SEND_READ_RECEIPTS.toLowerCase());
 
+// Which chats may receive an AI message (off by default; see ./dm_outbound_policy.js).
+// Read once at startup, like every other bridge policy: the bridge bakes it in and the
+// gateway fingerprints it, so a policy edit lands on the next bridge start.
+const DM_OUTBOUND_POLICY = readDmOutboundPolicy(process.env);
+
 const PORT = parseInt(getArg('port', '3000'), 10);
 const SESSION_DIR = getArg('session', path.join(process.env.HOME || '~', '.hermes', 'whatsapp', 'session'));
 // Cache directories: the Python gateway passes the profile-aware paths via
@@ -126,7 +132,7 @@ try {
   // The helpers are in the hash: an adapter must never adopt a bridge whose auth or message code is stale.
   const entryPath = fileURLToPath(import.meta.url);
   const digest = createHash('sha256');
-  for (const sourcePath of [entryPath, ...['bridge_auth.js', 'bridge_helpers.js'].map((name) => path.join(path.dirname(entryPath), name))]) {
+  for (const sourcePath of [entryPath, ...['bridge_auth.js', 'bridge_helpers.js', 'dm_outbound_policy.js'].map((name) => path.join(path.dirname(entryPath), name))]) {
     digest.update(path.basename(sourcePath));
     digest.update('\0');
     digest.update(readFileSync(sourcePath));
@@ -1027,6 +1033,13 @@ app.post('/send', async (req, res) => {
     return res.status(400).json({ error: 'chatId and message are required' });
   }
 
+  // The outbound policy: a chat the policy refuses gets no bubble, and the refusal is
+  // permanent so the gateway's delivery ledger settles the row instead of retrying it.
+  const dmRefusal = dmOutboundRefusal(chatId, DM_OUTBOUND_POLICY);
+  if (dmRefusal) {
+    return res.status(403).json({ error: dmRefusal, permanent: true });
+  }
+
   try {
     const chunks = splitLongMessage(formatOutgoingMessage(message));
     const messageIds = [];
@@ -1067,6 +1080,12 @@ app.post('/edit', async (req, res) => {
     return res.status(400).json({ error: 'chatId, messageId, and message are required' });
   }
 
+  // The same gate as /send: an edit is a message.
+  const dmRefusal = dmOutboundRefusal(chatId, DM_OUTBOUND_POLICY);
+  if (dmRefusal) {
+    return res.status(403).json({ error: dmRefusal, permanent: true });
+  }
+
   try {
     const key = { id: messageId, fromMe: true, remoteJid: chatId };
     const chunks = splitLongMessage(formatOutgoingMessage(message));
@@ -1092,6 +1111,11 @@ app.post('/edit', async (req, res) => {
 
 // Send media (image, video, document) natively
 app.post('/send-media', async (req, res) => {
+  // The same gate as /send: a media file is a message too.
+  const dmRefusal = dmOutboundRefusal((req.body || {}).chatId, DM_OUTBOUND_POLICY);
+  if (dmRefusal) {
+    return res.status(403).json({ error: dmRefusal, permanent: true });
+  }
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
   }
@@ -1197,6 +1221,11 @@ app.post('/send-media', async (req, res) => {
 // approvals need text fallback and explicit confirmation semantics above this
 // low-level transport helper.
 app.post('/send-poll', async (req, res) => {
+  // The same gate as /send: a poll is a message too.
+  const dmRefusal = dmOutboundRefusal((req.body || {}).chatId, DM_OUTBOUND_POLICY);
+  if (dmRefusal) {
+    return res.status(403).json({ error: dmRefusal, permanent: true });
+  }
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
   }
@@ -1219,6 +1248,11 @@ app.post('/send-poll', async (req, res) => {
 
 // Send native WhatsApp location pin
 app.post('/send-location', async (req, res) => {
+  // The same gate as /send: a location pin is a message too.
+  const dmRefusal = dmOutboundRefusal((req.body || {}).chatId, DM_OUTBOUND_POLICY);
+  if (dmRefusal) {
+    return res.status(403).json({ error: dmRefusal, permanent: true });
+  }
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
   }

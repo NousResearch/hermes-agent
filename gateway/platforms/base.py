@@ -3346,6 +3346,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             logger.debug("[%s] Failed to resolve media delivery scope", self.name, exc_info=True)
             return contextlib.nullcontext()
 
+    async def outbound_policy_refusal(self, source: Optional[SessionSource]) -> Optional[str]:
+        """Why this platform refuses to put an AI reply in *source*'s chat, or None to allow it.
+
+        The delivery-ledger bracket asks BEFORE it records the obligation, so a refused send
+        leaves no ledger row for the redelivery sweep to pick up. The default allows every
+        chat, so a platform without an outbound policy behaves exactly as before; a platform
+        that has one (WhatsApp: no AI replies in personal DMs) overrides this.
+        """
+        return None
+
     def _final_delivery_adapter(self, source: Optional[SessionSource]) -> "BasePlatformAdapter":
         """The runner's CURRENT adapter for a new final-response send: a reconnect can swap the
         registry adapter mid-task; an unsent final response belongs on the replacement transport,

@@ -25,13 +25,15 @@ import { toggleTerminalPane } from './reveal-focus'
 import { terminalHost, type TerminalHost } from './terminal-gateway'
 import {
   $activeTerminalId,
+  $terminalCommands,
   $terminalHostsMixed,
   $terminals,
   closeAllTerminals,
   closeOtherTerminals,
   closeTerminal,
   selectTerminal,
-  type TerminalEntry
+  type TerminalEntry,
+  terminalLabel
 } from './terminals'
 
 const RAIL_ACTION =
@@ -129,11 +131,12 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   const { t } = useI18n()
   const registry = useStore($connectionsRegistry)
   const mixed = useStore($terminalHostsMixed)
+  const name = terminalLabel(term, useStore($terminalCommands, { keys: [term.id] })[term.id])
   const host = terminalHost(term, registry)
   // Where the shell runs. This device stays unlabeled until a tab runs elsewhere.
   const shown = host === 'removed' || (host && (mixed || host.connection.kind !== 'local')) ? host : null
   const hostLabel = shown === 'removed' ? t.rightSidebar.terminalGatewayRemoved : shown?.connection.label
-  const label = `${index + 1}. ${term.title}${shown ? ` · ${hostLabel}` : ''}`
+  const label = `${index + 1}. ${name}${shown ? ` · ${hostLabel}` : ''}`
 
   return (
     <ContextMenu>
@@ -176,7 +179,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               />
               {horizontal && (
                 <span className="min-w-0 truncate">
-                  {term.title}
+                  {name}
                   {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
                   {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
                 </span>
@@ -192,7 +195,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               button (a nested button is invalid and a click would select the tab
               before closing it). The pane-wide control stays the trailing
               chevron above; the context menu keeps Close others / Close all. */}
-          <TerminalTabClose horizontal={horizontal} term={term} />
+          <TerminalTabClose horizontal={horizontal} id={term.id} name={name} />
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -212,21 +215,22 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
 
 interface TerminalTabCloseProps {
   horizontal: boolean
-  term: TerminalEntry
+  id: string
+  name: string
 }
 
 /** The redesign pill's ×. Kept out of TerminalRailItem so each component stays
  *  under the code-health complexity budget and the close gesture reads in one
  *  place. Classic renders nothing: its tabs close by gesture or context menu, so
  *  no pixel of the 28px square is a close target. */
-function TerminalTabClose({ horizontal, term }: TerminalTabCloseProps) {
+function TerminalTabClose({ horizontal, id, name }: TerminalTabCloseProps) {
   const { t } = useI18n()
 
   if (!horizontal) {
     return null
   }
 
-  const closeLabel = `${t.common.close} ${term.title}`
+  const closeLabel = `${t.common.close} ${name}`
 
   return (
     <Tip label={closeLabel} placement="toolbar">
@@ -238,7 +242,7 @@ function TerminalTabClose({ horizontal, term }: TerminalTabCloseProps) {
           // a close as a tab press.
           event.preventDefault()
           event.stopPropagation()
-          closeTerminal(term.id)
+          closeTerminal(id)
         }}
         type="button"
       >

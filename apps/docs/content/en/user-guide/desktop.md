@@ -473,7 +473,7 @@ On macOS, the Dock icon hides only when no ordinary Hermes window remains visibl
 
 A real terminal lives in the right sidebar, next to the file browser:
 
-- **Ctrl+`** shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one.
+- **Ctrl+`** shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one. On Linux and macOS each local tab is named after the command running in it (`npm run dev`, `vim notes.md`) and takes its shell's name back when that command ends; only the program and a plain script, file, subcommand or host are shown, never the values of its options.
 - **Shells persist while hidden.** Closing or hiding the panel doesn't kill your shell — every open terminal stays mounted with its scrollback and running processes intact until you explicitly close it.
 - **Add to chat** — select terminal output and send it into the composer as context for your next message.
 

@@ -1,7 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import type { WebglAddon } from '@xterm/addon-webgl'
 import type { Terminal } from '@xterm/xterm'
-import { atom, computed, type ReadableAtom } from 'nanostores'
+import { atom, computed, map, type ReadableAtom } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
 import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
@@ -575,6 +575,7 @@ export function removeExitedTerminal(id: string): void {
 
   const next = list.filter(term => term.id !== id)
   $terminals.set(next)
+  reportTerminalCommand(id, null)
 
   if ($activeTerminalId.get() === id) {
     const slot = (next[index] ?? next[index - 1])?.id ?? null
@@ -685,6 +686,19 @@ export function renameTerminal(id: string, title: string): void {
   $terminals.set(
     $terminals.get().map(term => (term.id === id ? { ...term, title: trimmed || term.title, auto: false } : term))
   )
+}
+
+/** The command in front of each tab's shell right now, by tab id. Display only, and apart
+ *  from `$terminals` because every change there writes the list all windows share. */
+export const $terminalCommands = map<Record<string, string | undefined>>({})
+
+/** What the tab is called: the running command until it ends, unless the user named the tab. */
+export const terminalLabel = (term: TerminalEntry, command?: string): string =>
+  (term.kind === 'user' && term.auto && command) || term.title
+
+/** A live terminal reports the command in front of its shell; null puts the shell's name back. */
+export function reportTerminalCommand(id: string, command: null | string): void {
+  $terminalCommands.setKey(id, command || undefined)
 }
 
 /** A live terminal reports its resolved shell; adopt it as the label only while

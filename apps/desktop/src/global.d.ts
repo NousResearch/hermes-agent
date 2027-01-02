@@ -833,6 +833,9 @@ declare global {
          *  only; null on Windows or when unavailable). Used to reopen a tab
          *  where the user last `cd`'d. */
         cwd: (id: string) => Promise<string | null>
+        /** Short, secret-free name of the command in front of the shell; null while
+         *  the shell itself is, or when unknowable (Windows, SSH). Display only. */
+        foregroundCommand?: (id: string) => Promise<string | null>
         /** Explicit close: terminate the shell, including a disconnected attachment. */
         dispose: (id: string) => Promise<boolean>
         /** Browser cleanup releases the viewer without terminating its shell. */

@@ -1377,7 +1377,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         state["last_auth_error"] = {
                             "provider": self.provider,
                             "code": getattr(exc, "code", "unknown"),
-                            "message": str(exc),
+                            "message": redact_error_text(
+                                str(exc), (store_access, store_refresh, entry.access_token, entry.refresh_token)),
                             "reason": "credential_pool_refresh_failure",
                             "relogin_required": True,
                             "at": datetime.now(UTC).isoformat(),
@@ -1404,6 +1405,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 store_refresh = str(state.get("refresh_token") or "").strip()
                 if not store_refresh or store_refresh == str(entry.refresh_token or "").strip():
                     auth_mod._quarantine_nous_oauth_state(state, exc, reason="credential_pool_refresh_failure")
+                    # The store may hold none of the row's tokens, so the quarantine could not know them.
+                    marker = state["last_auth_error"]
+                    marker["message"] = redact_error_text(
+                        marker["message"], (entry.access_token, entry.refresh_token, entry.agent_key))
                     auth_mod._quarantine_nous_pool_entries(auth_store, exc, reason="credential_pool_refresh_failure")
                     _save_provider_state(auth_store, "nous", state)
                     _save_auth_store(auth_store)

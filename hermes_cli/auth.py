@@ -34,6 +34,7 @@ from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
+from agent.credential_pool_errors import redact_error_text
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
@@ -1704,14 +1705,13 @@ def _tls_state_from_verify(verify: Any) -> dict[str, Any]:
     return {"insecure": verify is False, "ca_bundle": verify if isinstance(verify, str) else None}
 
 
-def _last_auth_error_marker(
-    provider: str, error: AuthError, *, reason: str, default_code: Optional[str] = None,
-) -> dict[str, Any]:
-    """The ``last_auth_error`` record persisted when dead OAuth material is quarantined."""
-    return {
-        "provider": provider, "message": str(error), "reason": reason, "relogin_required": True,
-        "code": error.code if default_code is None else (error.code or default_code),
-        "at": datetime.now(UTC).isoformat()}
+def _last_auth_error_marker(provider: str, error: AuthError, *, reason: str, tokens: dict[str, Any],
+                            default_code: Optional[str] = None) -> dict[str, Any]:
+    """The ``last_auth_error`` record persisted when dead OAuth ``tokens`` are quarantined; a server can echo them."""
+    secrets = [tokens.get(k) for k in ("access_token", "refresh_token", "agent_key")]
+    message = error._saved_message = redact_error_text(error._saved_message or str(error), secrets)
+    return {"provider": provider, "message": message, "reason": reason, "relogin_required": True,
+            "code": error.code or default_code, "at": datetime.now(UTC).isoformat()}
 
 
 _FLAT_OAUTH_TOKEN_KEYS = ("access_token", "refresh_token", "expires_at", "expires_in", "obtained_at")
@@ -1720,10 +1720,10 @@ _FLAT_OAUTH_TOKEN_KEYS = ("access_token", "refresh_token", "expires_at", "expire
 def _quarantine_flat_oauth_state(state: dict[str, Any], provider: str, exc: AuthError) -> None:
     """Strip dead tokens from a flat OAuth state after a terminal runtime refresh failure so
     subsequent calls fail fast without a network retry (mirrors the Nous / xAI / Codex pattern)."""
+    state["last_auth_error"] = _last_auth_error_marker(
+        provider, exc, reason="runtime_refresh_failure", tokens=state, default_code="refresh_failed")
     for _k in _FLAT_OAUTH_TOKEN_KEYS:
         state.pop(_k, None)
-    state["last_auth_error"] = _last_auth_error_marker(
-        provider, exc, reason="runtime_refresh_failure", default_code="refresh_failed")
 
 
 def _coerce_ttl_seconds(expires_in: Any) -> int:

@@ -355,8 +355,9 @@ it('never submits a truncated wake take and re-arms for a clean retry', async ()
   })
 })
 
-// The 60 s conversation timeout closes a leased take too — it is a hard cap,
-// not a completed utterance, so the same visible retry path applies.
+// The turn cap (voice.max_recording_seconds, 120 s by default — #140482) closes
+// a leased take too — it is a hard cap, not a completed utterance, so the same
+// visible retry path applies.
 it('marks a timed-out leased wake take truncated and re-arms the retry', async () => {
   vi.useFakeTimers()
   mocks.mic.start.mockClear()
@@ -410,7 +411,7 @@ it('marks a timed-out leased wake take truncated and re-arms the retry', async (
   expect(mocks.mic.start).toHaveBeenCalledTimes(1)
 
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(120_000)
     await vi.advanceTimersByTimeAsync(0)
   })
 

@@ -1,0 +1,35 @@
+name: lucra-tax
+title: Lucra Tax
+repo: https://github.com/LucraTax/lucra-tax-plugin
+sha: 283a42e44f632ef11e30b7cfce03e25048fa584e
+subdir: plugins/lucra-tax
+description: >-
+  Tax deduction tracking and bookkeeping for self-employed people, landlords and small
+  businesses in the US and Canada. Review transactions, categorize expenses, upload receipts
+  and get totals. It does not prepare, sign or file a tax return, or give tax advice.
+  Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/): Lucra Tax's hosted
+  MCP server plus two skills, no plugin code. Requires a Lucra Tax account and browser
+  sign-in (hermes mcp login lucra); some actions need a paid plan. Disclosure: hosted-only
+  connector; every tool call goes to app.lucra.tax signed in as the user, and tool results
+  (the user's transactions, merchants, amounts, accounts and uploaded documents) enter the
+  session context and so reach the user's model provider. Write-capable tools edit the
+  user's own account: categories, merchants, tax assignments and manual transactions. Edits
+  to transactions are recorded in the change history and can be undone, newest first;
+  imported files and newly created merchants cannot. No tool moves money or links a bank
+  account. To upload a file, the skills have the agent send it with an HTTP PUT (for example
+  curl) to a one-time Lucra Tax link. Hermes stores and refreshes the OAuth tokens. The tool
+  list comes from Lucra Tax's server at run time, so the pinned commit does not cover it.
+maintainer: LucraTax
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://help.lucra.tax
+version: "0.1.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing and enabling: hermes mcp login lucra"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

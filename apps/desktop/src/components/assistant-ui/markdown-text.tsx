@@ -72,6 +72,7 @@ import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
 import { CachedPluginBlock } from './cached-plugin-block'
+import { codexThreadFromMarkdownHref, CodexThreadLink, codexThreadMarkdownHref } from './codex-thread-link'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -110,12 +111,14 @@ interface MarkdownNode {
 
 // File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
 // `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
-function remarkFileLinks() {
+function remarkInternalLinks() {
   return function visit(node: MarkdownNode): void {
     if (node.type === 'link' && node.url) {
-      const relative = isRelativeFileLinkTarget(node.url)
+      const thread = codexThreadMarkdownHref(node.url)
 
-      if (relative) {
+      if (thread) {
+        node.url = thread
+      } else if (isRelativeFileLinkTarget(node.url)) {
         // The preview resolves against the session's cwd; the inline player needs a rooted path. A section
         // anchor or query (`guide.md#install`) is not part of the file name; a line reference is kept.
         node.url = previewMarkdownHref(node.url.replace(/(?:\?|#(?!L\d+(?:-L?\d+)?$)).*$/i, ''))
@@ -130,7 +133,7 @@ function remarkFileLinks() {
 
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
-  remarkFileLinks,
+  remarkInternalLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
@@ -346,6 +349,12 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
 
   if (previewTarget) {
     return <PreviewAttachment target={previewTarget} />
+  }
+
+  const thread = codexThreadFromMarkdownHref(href)
+
+  if (thread) {
+    return <CodexThreadLink id={thread}>{childrenToText(children) || 'Codex'}</CodexThreadLink>
   }
 
   const sessionRef = sessionRefFromMarkdownHref(href)

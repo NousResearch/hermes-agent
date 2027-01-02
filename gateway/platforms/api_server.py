@@ -2303,11 +2303,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @_require_auth
     async def _handle_skills(self, request: web.Request) -> web.Response:
-        """GET /v1/skills — deterministic JSON listing of installed skills (name, description,
-        category), the same set ``/skills list`` shows."""
+        """GET /v1/skills — installed skills; ``?include_disabled=true`` adds disabled ones with ``enabled``."""
         try:
             from tools.skills_tool import find_all_skills, sort_skills
-            skills = sort_skills(find_all_skills(skip_disabled=False))
+            include_disabled = _coerce_request_bool(request.query.get("include_disabled"))
+            skills = sort_skills(find_all_skills(skip_disabled=include_disabled, with_enabled=include_disabled))
         except Exception:
             logger.exception("GET /v1/skills failed")
             return _error_response("Failed to enumerate skills", 500, err_type="server_error")

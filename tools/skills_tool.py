@@ -601,13 +601,20 @@ def _skill_catalog(
     return [dict(s) for s in skills]
 
 
-def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
+def find_all_skills(*, skip_disabled: bool = False, with_enabled: bool = False) -> list[dict[str, Any]]:
     """Loadable skills (name, description, category): ``name`` is what skill_view() accepts —
     the declared name, or the exact relative path for a same-tier duplicate. Shadowed and
     unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI) and marks
-    an install on the revoked list with ``revoked``, the reason."""
+    an install on the revoked list with ``revoked``, the reason. ``with_enabled=True`` (only with
+    ``skip_disabled=True``) adds ``enabled``: false when the declared name or the load name is
+    disabled in config, or the install is revoked."""
+    if with_enabled and not skip_disabled:
+        raise ValueError("with_enabled requires skip_disabled=True")
+    disabled = _get_disabled_skill_names() if with_enabled else set()
     return [{"name": s["load_name"], "description": s["description"], "category": s["category"],
-             **({"revoked": s["revoked"]} if s["revoked"] else {})}
+             **({"revoked": s["revoked"]} if s["revoked"] else {}),
+             **({"enabled": not s["revoked"] and not skill_utils.is_disabled_entry(s, disabled)}
+                if with_enabled else {})}
             for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
 
 

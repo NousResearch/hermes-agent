@@ -1,0 +1,57 @@
+name: genealogist
+version: "0.2.0"
+description: "Build a family tree from old records, and see what’s documented and what’s still a guess."
+maintainer: robertvoy
+tier: community
+repo: https://github.com/robertvoy/hermes-genealogist
+sha: "61c9561c4215505bd150a247568a65f87e0185c3"
+image: https://raw.githubusercontent.com/robertvoy/hermes-genealogist/61c9561c4215505bd150a247568a65f87e0185c3/assets/marketplace-card.webp
+title: Genealogist
+category: research
+tags: [genealogy, family-history, family-tree, ancestors, relatives, ancestry, gedcom, handwriting, transcribe, translate, archives]
+toolsets: [skills, file, vision, web, browser, terminal]
+job: "I read historical records, investigate family connections and build an interactive family tree you can open offline."
+not_my_job: "I don’t edit online trees, contact people, order records or publish findings."
+instructions: "Start with a question, a family story or a record. A rough date and place help, but you don’t need a tree. Leave out sensitive details of living people."
+starters:
+- label: Follow a family story
+  prompt: "I have a family story but no records yet. Ask me about it, then tell me the first record to look for."
+- label: Explore the example tree
+  prompt: "Show me the fictional Ríos family tree. Which connection is still a hypothesis?"
+- label: Read an old record
+  prompt: "Help me read and translate an old family record. What part should I share?"
+- label: Try a sample mystery
+  prompt: "Try this fictional puzzle without searching online. I found a photo in Grandma’s recipe book. On the back she wrote ‘Our first shop, 1936’. The sign says Ríos Bakery, but the town directory lists two bakeries run by people called Ríos. How can I tell which one was hers?"
+- label: Bring in my Ancestry tree
+  prompt: "How can I open my Ancestry tree locally and share just one family for review?"
+playbooks:
+- name: trace-a-family
+  title: Trace a family
+  description: "Turn a story into a search shaped by the place, period, language and community."
+- name: read-a-record
+  title: Read a record
+  description: "Separate the original wording, translation and interpretation of a document."
+- name: test-a-connection
+  title: Test a connection
+  description: "Compare namesakes and competing explanations before accepting a relationship."
+- name: document-a-branch
+  title: Document a branch
+  description: "Audit a line of descent or write a sourced family story with a reusable research note."
+- name: build-family-tree
+  title: Build a family tree
+  description: "Create a searchable offline tree with records, stories and confidence on each link."
+- name: search-historical-archives
+  title: Search historical archives
+  description: "Find the right archive, register and page for a place and period."
+- name: preserve-family-evidence
+  title: Preserve family evidence
+  description: "Keep originals, citations, translations, conflicting accounts and search notes together."
+- name: discover-family-stories
+  title: Discover family stories
+  description: "Reconstruct a life through work, migration, property and local events."
+- name: import-ancestry-tree
+  title: Bring in an Ancestry tree
+  description: "Open an owned GEDCOM locally and extract the relevant family for review."
+- name: read-ancestry-records
+  title: Read Ancestry records
+  description: "Compare a profile or hint with the underlying record without changing the tree."

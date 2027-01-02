@@ -12,6 +12,7 @@ import { RICH_INPUT_SLOT } from '../chat/composer/rich-editor'
 import { WiredPane } from '../contrib/wiring'
 
 import { useHudClickThrough } from './click-through'
+import { useHudEscapeDismiss } from './escape-dismiss'
 import { useHudGameOverlay } from './game-overlay'
 import { useHudGlass } from './glass'
 import { useHudGoto, useReportHudSession } from './handoff'
@@ -220,6 +221,10 @@ export function HudShell() {
   // hand the app window back whatever conversation ended up here.
   useReportHudSession()
   useHudGoto(useNavigate())
+
+  // Escape dismisses the HUD as the fallback for an unclaimed press (see
+  // escape-dismiss.ts for the ownership ladder).
+  useHudEscapeDismiss()
 
   // Which screen EDGE the window is parked against. Parked tight to the top,
   // the composer flips to the window's top edge and the thread grows DOWN

@@ -93,6 +93,11 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     // waiting for the next move (blurring with the cursor parked on the bar
     // must not make the bar untouchable until you jiggle the mouse).
     let point: { x: number; y: number } | null = null
+    // Whether the pointer's whereabouts have been observed at all. `point`
+    // alone cannot say: null is both "never seen" (startup, under a possibly
+    // stationary cursor) and "known to have left" (blur, mouseleave, the
+    // native feed's off-window null) — and those two want opposite answers.
+    let observed = false
 
     // Hit-test rather than enumerate. Everything the HUD doesn't want to catch
     // — the shell's dead space, the sheet, the faded band — is
@@ -101,6 +106,24 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     // dialog. Listing those instead is how links and dialogs ended up
     // unclickable, since portalled overlays live outside the shell.
     const apply = () => {
+      // Before the first pointer observation the window has no idea whether it
+      // is under the cursor. Deciding "nothing there" from a missing point is
+      // what made a freshly opened HUD swallow its first clicks: it armed
+      // click-through immediately, so the click that landed on the bar before
+      // any mousemove existed went to the app behind it. Stay solid until the
+      // pointer's whereabouts are known. A known departure is different: it
+      // falls through with no hit, which hands the window back (subject to
+      // the focus pins in `hudIgnoresMouse`) — the deliberate hand-back the
+      // native off-window notification exists for.
+      if (!observed) {
+        if (ignoring !== false) {
+          ignoring = false
+          setIgnoreMouse(false)
+        }
+
+        return
+      }
+
       const hit = point ? document.elementFromPoint(point.x, point.y) : null
       const next = hudIgnoresMouse(root, hit, document.activeElement, document.hasFocus())
 
@@ -111,6 +134,7 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     }
 
     const onMove = (event: MouseEvent) => {
+      observed = true
       point = { x: event.clientX, y: event.clientY }
       apply()
     }
@@ -122,6 +146,9 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     // this never fires. `null` is the cursor leaving the window, which is the
     // `onLost` answer.
     const offCursor = window.hermesDesktop?.hud?.onCursor?.(next => {
+      // An explicit null is a known departure, not startup uncertainty: the
+      // feed has looked and the cursor is off-window.
+      observed = true
       point = next
       apply()
     })
@@ -133,6 +160,7 @@ export function useHudClickThrough(rootRef: RefObject<HTMLElement | null>): void
     // costs nothing to give up — `forward: true` keeps the moves arriving while
     // ignoring, so the bar is solid again well before a click reaches it.
     const onLost = () => {
+      observed = true
       point = null
       apply()
     }

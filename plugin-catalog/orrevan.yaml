@@ -1,0 +1,25 @@
+name: orrevan
+title: Orrevan
+repo: https://github.com/Endemine/hermes-orrevan
+sha: 14440282371d24e4e86f1d569dd88fda9dfaebfa
+description: >-
+  Use Orrevan's uncensored and abliterated open-weight models in Hermes through its
+  OpenAI-compatible API. The plugin reads the model list, context windows and reasoning levels from
+  the public `GET https://orrevan.com/api/v1/models` without the API key, with a built-in list as
+  fallback. Disclosure: Hermes sends prompts, chat history, images, tool definitions and tool results
+  with `ORREVAN_API_KEY` to `https://orrevan.com/api/v1` (or `ORREVAN_BASE_URL`), and Orrevan passes
+  them to the provider that runs the chosen model. If a model is busy or its provider blocks a
+  request, Orrevan may answer with another of its models at that model's price; the response names
+  it. Usage is billed from prepaid credit. No tools, hooks, telemetry or file access.
+maintainer: Endemine
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Endemine/hermes-orrevan#readme
+version: "1.0.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ORREVAN_API_KEY

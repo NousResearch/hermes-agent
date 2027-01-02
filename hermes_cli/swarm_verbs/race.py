@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import signal
-import sys
+
+from agent.i18n import t
+from hermes_cli.swarm_verbs._shared import fail, refusal
 
 _DIRECTIONS = {
     "higher": "The score command prints a number on its last line; higher is better",
@@ -21,12 +23,11 @@ def _count(text: str) -> int:
     return value
 
 
-def add_race_parser(subparsers) -> None:
-    """Attach ``race`` to the ``hermes swarm`` group."""
+def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "race", help="Fresh agents try to beat one score; Hermes runs the score and keeps the best result",
         description="Agents work on one measurable goal, each in its own git worktree. Hermes runs the score command "
-                    "itself on a clean copy of every attempt. Each round starts a fresh agent from the best verified "
+                    "itself on a fresh checkout of every attempt. Each round starts a fresh agent from the best verified "
                     "result. The best is left on a branch; nothing is merged.")
     parser.add_argument("goal", nargs="?", help="What to improve, in plain words")
     parser.add_argument("--score", metavar="COMMAND", help="Command that measures an attempt")
@@ -66,8 +67,7 @@ def _print_board(race_id: str) -> int:
     try:
         print(Board.load(race_id).render())
     except FileNotFoundError:
-        print(f"No race {race_id} found." if race_id else "No race has been run yet.", file=sys.stderr)
-        return 1
+        return fail(t("swarm_race.not_found"))
     return 0
 
 
@@ -77,42 +77,44 @@ def _run(args) -> int:
     from agent.swarm.race_tree import RaceError
     from agent.swarm.runtime import close_hosts, max_agents, run_agent, stop_agents
 
+    if why := refusal():
+        return fail(why)
     env = process_env(os.environ)
     os.environ.clear()
     os.environ.update(env)
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends the race like Ctrl-C
+    spec = RaceSpec(goal=args.goal, command=args.score, direction=args.direction, lanes=args.lanes, rounds=args.rounds,
+                    patience=args.patience, target=args.target, protect=args.protect, editable=args.editable,
+                    score_timeout=args.score_timeout)
     try:
-        spec = RaceSpec(goal=args.goal, command=args.score, direction=args.direction, lanes=args.lanes,
-                        rounds=args.rounds, patience=args.patience, target=args.target, protect=args.protect,
-                        editable=args.editable, score_timeout=args.score_timeout)
         race = Race(spec, os.getcwd(), run_agent=run_agent, stop_agents=stop_agents, report=_say)
         _introduce(race, max_agents())
         board = race.run()
     except RaceError as exc:
-        print(f"Cannot race: {exc}", file=sys.stderr)
-        return 2
+        return fail(t("swarm_race.cannot", reason=exc))
     except KeyboardInterrupt:
-        print("Stopped before the first attempt.", file=sys.stderr)
-        return 130
+        return fail(t("swarm_race.stopped_early"))
     finally:
         close_hosts()
-    print(f"\n{board.render()}")
+    _say(f"\n{board.render()}")
     if board.best:
-        print(f"\nNothing was merged. Look: git diff {board.start_commit[:10]} {board.best_branch}\n"
-              f"Take it: git merge {board.best_branch}")
+        _say("\n" + t("swarm_race.take_it", look=f"git diff {board.start_commit[:10]} {board.best_branch}",
+                      take=f"git merge {board.best_branch}"))
     return 0 if board.best or race.judge.reaches_target(board.start_readings) else 1
 
 
 def _introduce(race, at_once: int) -> None:
     board = race.board
-    _say(f"Race {board.id}: {board.lanes} lane(s), up to {board.rounds} rounds each. "
-         f"Scoreboard: hermes swarm race --board {board.id}")
-    _say("Attempts may not change: " + (", ".join(board.protected) or
-                                        "nothing. Name the files that do the scoring with --protect"))
+    _say(t("swarm_race.intro", id=board.id, lanes=board.lanes, rounds=board.rounds,
+           command=f"hermes swarm race --board {board.id}"))
+    _say(t("swarm_race.protected", files=", ".join(board.protected)) if board.protected
+         else t("swarm_race.nothing_protected"))
+    if shared := race.repo.shared_folders():
+        _say(t("swarm_race.shared_folders", folders=", ".join(shared)))
     if race.repo.dirty:
-        _say("Your uncommitted changes are not part of the race: it starts from your last commit.")
+        _say(t("swarm_race.uncommitted"))
     if board.lanes > at_once:
-        _say(f"Only {at_once} agents run at once (delegation.max_concurrent_children); the other lanes wait their turn.")
+        _say(t("swarm_race.few_slots", count=at_once))
 
 
 def _say(line: str) -> None:

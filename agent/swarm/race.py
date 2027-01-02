@@ -11,19 +11,23 @@ from __future__ import annotations
 import contextvars
 import logging
 import threading
-import uuid
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 
+from agent.i18n import t
 from agent.swarm import race_board as rb
 from agent.swarm.race_board import Attempt, Board
-from agent.swarm.race_score import PASS, Judge, ScoreFileChanged
+from agent.swarm.race_score import PASS, Judge, ScoreCut, ScoreFileChanged
 from agent.swarm.race_tree import AttemptTree, Commit, RaceError, Repo
 from agent.swarm.runtime import AgentRun, HermesPaused
 
 logger = logging.getLogger(__name__)
 
+# What agents are told. English, like every prompt; the user's words are in the catalog.
+_DIRECTION = {"higher": "higher is better", "lower": "lower is better", "pass": "it must pass"}
 RunAgent = Callable[..., AgentRun]
 _WIND_DOWN_SECONDS = 15.0  # for stopped agents to let go of their worktrees
 
@@ -64,28 +68,37 @@ class Race:
         self._since_best = 0
         self._stop = ""
         self._threads: list[threading.Thread] = []
+        self._start_error: Exception | None = None
 
     # -- the user's view -------------------------------------------------------------------------
 
     def run(self) -> Board:
         """Run to the end -> the finished board. Ctrl-C ends it too, and the best so far is kept."""
-        self._measure_start()
         try:
+            # Git and scores run in threads only, so an interrupt never lands between making a tree and removing it.
+            self._start_threads(self._measure_start)
+            self._wait()
+            if self._start_error:
+                raise self._start_error
             if not self._stop:
-                self._start_lanes()
-                self._wait_for_lanes()
+                self._start_threads(*(partial(self._lane, lane) for lane in range(1, self.spec.lanes + 1)))
+                self._wait()
         except KeyboardInterrupt:
-            self.stop("you stopped it", now=True)
-            self._wait_for_lanes(time.monotonic() + _WIND_DOWN_SECONDS)
+            self.stop(t("swarm_race.ended.by_user"), now=True)
+            self._wait(time.monotonic() + _WIND_DOWN_SECONDS)
+            if not self.board.attempts:
+                raise
         finally:
-            self._finish()
+            if self.board.start_readings and not self._start_error:
+                self._finish()
         return self.board
 
     def stop(self, reason: str, *, now: bool = False) -> None:
-        """Start no further attempt. *now* also stops the agents at work; else they finish and are judged."""
+        """Start no further attempt. *now* also ends the agents and the score at work; else they finish."""
         with self._lock:
             self._stop = self._stop or reason
         if now:
+            self.judge.stop()
             self._stop_agents(reason)
 
     def _finish(self) -> None:
@@ -93,35 +106,46 @@ class Race:
         with self._lock:
             for attempt in board.attempts:
                 if attempt.status == rb.WORKING:
-                    attempt.status, attempt.reason = rb.CUT_OFF, "the race ended first"
+                    attempt.status, attempt.reason = rb.CUT_OFF, t("swarm_race.why.race_ended")
             if board.best:
                 self.repo.set_branch(board.best_branch, self._commits[board.best])
-            total = board.lanes * board.rounds
-            board.stopped = self._stop or f"all {total} attempts used (lanes: {board.lanes}, rounds: {board.rounds})"
+            board.stopped = self._stop or t("swarm_race.ended.used_up")
             board.save()
 
     # -- lanes -------------------------------------------------------------------------------------
 
     def _measure_start(self) -> None:
+        try:
+            self.board.start_readings = self._read_start()
+        except ScoreCut:
+            return
+        except Exception as exc:  # health: allow BLE001 -- run() raises it again in the caller's thread
+            self._start_error = exc
+            return
+        self.board.save()
+        self._report(t("swarm_race.board.start", score=rb.show(self.board.start_readings)))
+        if self.judge.reaches_target(self.board.start_readings):
+            self.stop(t("swarm_race.ended.start_is_enough"))
+
+    def _read_start(self) -> list[float]:
+        readings: list[float] = []
         for _ in range(2):
             reading = self.judge.read(self.repo.start, self._name("start"))
             if reading.value is None:
-                raise RaceError(f"the score command gives no score for your starting point, so there is nothing to "
-                                f"beat: {reading.problem}")
-            self.board.start_readings.append(reading.value)
-        self.board.save()
-        self._report(f"Start: {rb.show(self.board.start_readings)}")
-        if self.judge.reaches_target(self.board.start_readings):
-            self.stop("your starting point already reaches the target")
+                raise RaceError(t("swarm_race.error.no_start_score", problem=reading.problem))
+            readings.append(reading.value)
+        if self.spec.direction == PASS and len(set(readings)) > 1:  # no result could beat both
+            raise RaceError(t("swarm_race.error.unreliable_check", score=rb.show(readings)))
+        return readings
 
-    def _start_lanes(self) -> None:
-        self._threads = [threading.Thread(target=contextvars.copy_context().run, args=(self._lane, lane),
-                                          name=f"race-{self.board.id}-{lane}", daemon=True)
-                         for lane in range(1, self.spec.lanes + 1)]
+    def _start_threads(self, *jobs: Callable[[], None]) -> None:
+        self._threads = [threading.Thread(target=contextvars.copy_context().run, args=(job,),
+                                          name=f"race-{self.board.id}-{n}", daemon=True)
+                         for n, job in enumerate(jobs, 1)]
         for thread in self._threads:
             thread.start()
 
-    def _wait_for_lanes(self, deadline: float = float("inf")) -> None:
+    def _wait(self, deadline: float = float("inf")) -> None:
         for thread in self._threads:
             while thread.is_alive() and time.monotonic() < deadline:
                 thread.join(0.5)  # short waits keep Ctrl-C prompt on every platform
@@ -136,6 +160,8 @@ class Race:
                 self.board.save()
             try:
                 self._attempt(attempt)
+            except ScoreCut:
+                attempt.status, attempt.reason = rb.CUT_OFF, t("swarm_race.why.race_ended")
             except Exception as exc:  # one broken attempt must not take the lane or its siblings down
                 logger.warning("race %s attempt %s failed", self.board.id, attempt.n, exc_info=True)
                 attempt.status, attempt.reason = rb.CRASHED, str(exc)[:200]
@@ -147,12 +173,13 @@ class Race:
         with self._lock:
             self._since_best = 0 if attempt.status == rb.NEW_BEST else self._since_best + 1
             if attempt.status == rb.NEW_BEST and self.judge.reaches_target(attempt.readings):
-                self.stop("the target is reached" if self.spec.direction != PASS else "the check passes", now=True)
+                goal = "passes" if self.spec.direction == PASS else "target"
+                self.stop(t(f"swarm_race.ended.{goal}"), now=True)
             elif self._since_best >= self.spec.patience * self.spec.lanes:
-                self.stop(f"{self.spec.patience} rounds in a row without a better result")
+                self.stop(t("swarm_race.ended.patience", count=self.spec.patience))
             self.board.save()
-        self._report(f"#{attempt.n} lane {attempt.lane}: {attempt.status}, score {rb.show(attempt.readings)}"
-                     f" ({rb.told(attempt)})")
+        self._report(t("swarm_race.event", n=attempt.n, lane=attempt.lane, score=rb.show(attempt.readings),
+                       status=t(f"swarm_race.status.{attempt.status}"), tried=rb.told(attempt)))
 
     # -- one attempt ------------------------------------------------------------------------------
 
@@ -176,16 +203,18 @@ class Race:
         if run.status != "completed":
             cut = run.status == "interrupted" and self._stop
             attempt.status = rb.CUT_OFF if cut else rb.CRASHED
-            attempt.reason = "the race ended first" if cut else f"{run.status}: {rb.one_line(run.error)}".rstrip(": ")
+            attempt.reason = (t("swarm_race.why.race_ended") if cut
+                              else f"{run.status}: {rb.one_line(run.error)}".rstrip(": "))
             return
         if touched := tree.changed(self.judge.protected, result):
-            attempt.status, attempt.reason = rb.REJECTED, f"changed protected files: {', '.join(touched[:5])}"
+            attempt.status = rb.REJECTED
+            attempt.reason = t("swarm_race.why.protected_changed", files=", ".join(touched[:5]))
             return
         with self._lock:
             twin = self._trees.setdefault(result.tree, attempt.n)
         if twin != attempt.n:
             attempt.status = rb.UNCHANGED
-            attempt.reason = f"same files as attempt #{twin}" if twin else "same files as the starting point"
+            attempt.reason = t("swarm_race.why.same_as_attempt", n=twin) if twin else t("swarm_race.why.same_as_start")
             return
         self._score(attempt, result)
 
@@ -220,9 +249,9 @@ class Race:
         start = f"attempt #{attempt.base}, the best so far" if attempt.base else "the user's original files"
         blocks = [
             f"Goal: {spec.goal}",
-            f"Score command: {spec.command} ({rb.DIRECTION_TEXT[spec.direction]}"
+            f"Score command: {spec.command} ({_DIRECTION[spec.direction]}"
             + (f", target {spec.target:g}" if spec.target is not None else "") + ")\n"
-            "Hermes runs it on a clean checkout of your commit after you finish. That number decides; a number you "
+            "Hermes runs it on a fresh checkout of your commit after you finish. That number decides; a number you "
             "report is ignored. You may run it yourself while you work.",
             f"Work only in {tree.workdir}, a git worktree on branch {tree.branch}. It holds {start} "
             f"(score {rb.show(board.best_readings)}). Files git ignores are not part of your result.",
@@ -234,6 +263,6 @@ class Race:
         if spec.lanes > 1:
             blocks.append(f"{spec.lanes - 1} other agents work on the same goal at the same time. You are number "
                           f"{attempt.lane}: prefer an idea the others are less likely to start with.")
-        blocks.append("Find one change that beats that score and does not repeat a failed idea, check it, and commit it. "
+        blocks.append("Find one change that beats that score and does not repeat a failed idea, check it, commit it. "
                       "End your reply with one line: TRIED: what you changed and why, under 150 characters.")
         return "\n\n".join(blocks)

@@ -7,13 +7,13 @@ existing sweep and archive rules cover them. Nothing here touches the user's che
 from __future__ import annotations
 
 import os
-import re
 import shlex
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.i18n import t
 from agent.subagents.worktree import (
     create_subagent_worktree,
     finalize_subagent_worktree,
@@ -21,20 +21,24 @@ from agent.subagents.worktree import (
     resolve_repo_root,
 )
 from hermes_cli._subprocess_compat import harden_git_argv, workspace_git
-from hermes_cli.worktree_ops import _copy_worktree_includes, _worktreeinclude_entries
+from hermes_cli.worktree_ops import _copy_worktree_includes, _path_is_within_root, _worktreeinclude_entries
+from hermes_cli.worktree_registry import record_worktree_repo
 from utils.git import run_git
 
 _TIMEOUT = 120
 _AUTHOR = ("-c", "user.name=Hermes", "-c", "user.email=hermes@localhost")
 
 
-# `create_subagent_worktree` puts "subagent-" before the name `Race` gives an attempt.
-_ATTEMPT_TREE = re.compile(r"[/\\]\.worktrees[/\\]subagent-race-[0-9a-f]+-\d+(?:[/\\]|$)")
+# The attempt trees this process has open. Each thread adds and removes only its own.
+_open_trees: set[str] = set()
 
 
 def in_attempt_tree(path: str | None) -> bool:
-    """Is *path* inside a race attempt's own worktree? Its agent needs no second one: work done there is lost."""
-    return bool(path and _ATTEMPT_TREE.search(path))
+    """Is *path* in a tree a race is using now? Its agent needs no second one: work done there is lost."""
+    if not path or not _open_trees:
+        return False
+    real = Path(os.path.realpath(path))
+    return any(str(folder) in _open_trees for folder in (real, *real.parents))
 
 
 class RaceError(RuntimeError):
@@ -68,14 +72,14 @@ class Repo:
     @classmethod
     def open(cls, cwd: str) -> Repo:
         if not local_backend_active():
-            raise RaceError("a race needs the local terminal backend: attempts are git worktrees on this computer")
+            raise RaceError(t("swarm_race.error.not_local"))
         root = resolve_repo_root(cwd)
         if root is None:
-            raise RaceError(f"{cwd} is not inside a git repository")
+            raise RaceError(t("swarm_race.error.no_repo", path=cwd))
         try:
             sha = git(root, "rev-parse", "--verify", "HEAD")
         except RaceError as exc:
-            raise RaceError("this repository has no commit yet; commit your starting point first") from exc
+            raise RaceError(t("swarm_race.error.no_commit")) from exc
         subdir = os.path.relpath(os.path.realpath(cwd), os.path.realpath(root))
         return cls(root=root, subdir="" if subdir == "." else subdir, start=commit_of(root, sha),
                    dirty=bool(git(root, "status", "--porcelain", "--untracked-files=no")))
@@ -83,6 +87,13 @@ class Repo:
     def tracked(self, path: str) -> bool:
         """Is *path* (relative to the root) a file, or a folder holding files, of the starting commit?"""
         return bool(git(self.root, "ls-tree", "-r", "--name-only", self.start.sha, "--", path))
+
+    def shared_folders(self) -> list[str]:
+        """Folders of ``.worktreeinclude`` that every copy links to: writing there writes in the user's checkout."""
+        root = Path(self.root).resolve()
+        names = [entry.strip("/") or "." for entry in _worktreeinclude_entries(self.root)]
+        return [name for name in names if (root / name).is_dir() and not self.tracked(name)
+                and _path_is_within_root((root / name).resolve(), root)]
 
     def protected_paths(self, command: str, extra: Sequence[str],
                         editable: Sequence[str] = ()) -> tuple[list[str], list[str]]:
@@ -95,7 +106,7 @@ class Repo:
         try:
             words = shlex.split(command)
         except ValueError as exc:
-            raise RaceError(f"the score command cannot be read: {exc}") from exc
+            raise RaceError(t("swarm_race.error.bad_command", error=exc)) from exc
         free = {os.path.normpath(os.path.join(self.subdir, path)) for path in editable}
         inside: dict[str, None] = {}
         outside: dict[str, None] = {}
@@ -110,25 +121,28 @@ class Repo:
                 if full.is_file():
                     outside[str(full)] = None
                 elif wanted:
-                    raise RaceError(f"--protect {word}: no such file")
+                    raise RaceError(t("swarm_race.error.no_such_file", path=word))
                 continue
             rel = os.path.normpath(os.path.join(self.subdir, value))
             if rel == "." or rel.startswith(".."):
                 if wanted:
-                    raise RaceError(f"--protect {word}: name a file or folder inside the repository")
+                    raise RaceError(t("swarm_race.error.no_such_file", path=word))
                 continue
             if self.tracked(rel):
                 if rel not in free:
                     inside[Path(rel).as_posix()] = None
             elif wanted or os.path.isfile(os.path.join(self.root, rel)):
-                raise RaceError(f"{value} is not committed, so a clean copy of an attempt would not have it. "
-                                "Commit it first.")
+                raise RaceError(t("swarm_race.error.not_committed", path=value))
         return list(inside), list(outside)
 
     @contextmanager
     def clean_copy(self, commit: Commit, name: str) -> Iterator[str]:
-        """A fresh checkout of *commit*, removed afterwards -> the folder the score command runs in."""
-        path = Path(self.root) / ".worktrees" / name
+        """A fresh checkout of *commit*, removed afterwards -> the folder the score command runs in.
+
+        Named and registered like a subagent's tree, so the worktree sweep finds one left by a killed process.
+        """
+        path = Path(self.root) / ".worktrees" / f"subagent-{name}"
+        record_worktree_repo(self.root)
         path.parent.mkdir(parents=True, exist_ok=True)
         git(self.root, "worktree", "add", "--detach", str(path), commit.sha, worktree_add=True)
         try:
@@ -160,6 +174,8 @@ class AttemptTree:
         self.path, self.branch = info["path"], info["branch"]
         git(self.path, "reset", "--hard", base.sha)
         _copy_worktree_includes(repo.root, Path(self.path))
+        self._key = os.path.realpath(self.path)
+        _open_trees.add(self._key)
 
     @property
     def workdir(self) -> str:
@@ -186,6 +202,7 @@ class AttemptTree:
 
     def close(self) -> str:
         """Remove the tree -> the branch that keeps its work, or "" when there was none to keep."""
+        _open_trees.discard(self._key)
         finalize_subagent_worktree(self._info)
         kept = git(self.repo.root, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{self.branch}")
         return self.branch if kept else ""

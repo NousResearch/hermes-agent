@@ -5,6 +5,7 @@
     "../../../reference/automation-blueprints-catalog",
     "../delegation",
     "../swarm",
+    "../swarm-race",
     "../kanban",
     "../codex-app-server-runtime",
     "../kanban-tutorial",

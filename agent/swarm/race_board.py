@@ -15,19 +15,22 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent.i18n import t
+from agent.markdown_tables import _disp_width
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write
 
+# Attempt statuses; their words for the user are ``swarm_race.status.*``.
 WORKING = "working"
-NEW_BEST = "new best"
-NOT_BETTER = "not better"
-NOT_CONFIRMED = "not confirmed"
-NO_SCORE = "no score"
+NEW_BEST = "new_best"
+NOT_BETTER = "not_better"
+NOT_CONFIRMED = "not_confirmed"
+NO_SCORE = "no_score"
 CRASHED = "crashed"
 REJECTED = "rejected"
-UNCHANGED = "no change"
-CUT_OFF = "cut off"
+UNCHANGED = "no_change"
+CUT_OFF = "cut_off"
 
 _NOTE_CHARS = 160
 _TOLD_ATTEMPTS = 30
@@ -87,7 +90,7 @@ class Board:
             path = board_path(Path(race_id).name)
         else:
             path = max(boards_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, default=board_path("none"))
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8-sig"))
         data["attempts"] = [Attempt(**row) for row in data["attempts"]]
         return cls(**data)
 
@@ -105,36 +108,35 @@ class Board:
 
     def render(self) -> str:
         """The whole scoreboard as plain text."""
-        done = sum(1 for a in self.attempts if a.status != WORKING)
-        state = f"Stopped: {self.stopped}" if self.stopped else (
-            "Running" if self.alive else "Stopped: the process running it is gone")
+        done, total = sum(1 for a in self.attempts if a.status != WORKING), self.lanes * self.rounds
+        ended = self.stopped or ("" if self.alive else t("swarm_race.ended.process_gone"))
         lines = [
-            f"Race {self.id}: {self.goal}",
-            f"Score: {self.command} ({DIRECTION_TEXT[self.direction]})",
-            f"{state}. {done} of {self.lanes * self.rounds} attempts done.",
-            f"Start: {show(self.start_readings)}",
-            (f"Best:  {show(self.best_readings)} from attempt #{self.best}, branch {self.best_branch}"
-             if self.best else "Best:  nothing beat the starting point yet"),
+            t("swarm_race.board.title", id=self.id, goal=self.goal),
+            t("swarm_race.board.score", command=self.command, direction=t(f"swarm_race.direction.{self.direction}")),
+            t("swarm_race.board.stopped", reason=ended, done=done, total=total) if ended
+            else t("swarm_race.board.running", done=done, total=total),
+            t("swarm_race.board.start", score=show(self.start_readings)),
+            t("swarm_race.board.best", score=show(self.best_readings), n=self.best, branch=self.best_branch)
+            if self.best else t("swarm_race.board.no_best"),
         ]
         if self.attempts:
-            rows = [("#", "lane", "from", "result", "score", "branch", "what was tried")]
-            rows += [(str(a.n), str(a.lane), f"#{a.base}" if a.base else "start", a.status, show(a.readings),
-                      a.branch or "-", told(a)) for a in self.attempts]
-            widths = [max(len(row[i]) for row in rows) for i in range(6)]
-            lines += ["", *("  ".join([*(cell.ljust(w) for cell, w in zip(row[:6], widths, strict=True)), row[6]]).rstrip()
-                            for row in rows)]
+            columns = ("lane", "from", "result", "readings", "branch", "tried")
+            rows = [["#", *(t(f"swarm_race.board.{name}") for name in columns)]]
+            rows += [[str(a.n), str(a.lane), f"#{a.base}" if a.base else "-", t(f"swarm_race.status.{a.status}"),
+                      show(a.readings), a.branch or "-", told(a)] for a in self.attempts]
+            widths = [max(_disp_width(row[i]) for row in rows) for i in range(len(columns))]
+            lines += ["", *("  ".join([*(cell + " " * (width - _disp_width(cell))
+                                         for cell, width in zip(row, widths, strict=False)), row[-1]]) for row in rows)]
         return "\n".join(lines)
 
     def history(self) -> str:
         """The record a fresh agent gets: one line per finished attempt, newest last."""
         finished = [a for a in self.attempts if a.status != WORKING]
-        lines = [f"- #{a.n} ({a.status}, score {show(a.readings)}): {told(a)}" for a in finished[-_TOLD_ATTEMPTS:]]
+        lines = [f"- #{a.n} ({a.status.replace('_', ' ')}, score {show(a.readings)}): {told(a)}"
+                 for a in finished[-_TOLD_ATTEMPTS:]]
         if len(finished) > _TOLD_ATTEMPTS:
             lines.insert(0, f"- ({len(finished) - _TOLD_ATTEMPTS} older attempts left out)")
         return "\n".join(lines)
-
-
-DIRECTION_TEXT = {"higher": "higher is better", "lower": "lower is better", "pass": "must pass"}
 
 
 def boards_dir() -> Path:
@@ -146,7 +148,8 @@ def board_path(race_id: str) -> Path:
 
 
 def show(readings: Sequence[float]) -> str:
-    return " then ".join(f"{value:.6g}" for value in readings) or "-"
+    """The readings in the order they were taken."""
+    return " / ".join(f"{value:.6g}" for value in readings) or "-"
 
 
 def told(attempt: Attempt) -> str:

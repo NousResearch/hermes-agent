@@ -13,9 +13,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent.i18n import t
 from agent.swarm.race_tree import Commit, RaceError, Repo
 from hermes_cli._subprocess_compat import bounded_probe_run
-from terminal_backends.local import build_subprocess_env
 
 HIGHER, LOWER, PASS = "higher", "lower", "pass"
 # A number standing on its own, or with a unit after it ("12.5ms", "97%"). Not the 99 of "p99".
@@ -25,6 +25,10 @@ _NO_COMMAND = (126, 127)
 
 class ScoreFileChanged(RaceError):
     """A score file outside the repository changed, so later scores mean something else. Ends the race."""
+
+
+class ScoreCut(Exception):
+    """The race was stopped before this reading was complete."""
 
 
 def read_number(output: str) -> float | None:
@@ -54,6 +58,7 @@ class Judge:
     target: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _digests: dict[str, str] = field(default_factory=dict)
+    _stopped: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self) -> None:
         self._digests = {path: _digest(path) for path in self.outside}
@@ -69,34 +74,41 @@ class Judge:
             return False
         return all(value <= self.target if self.direction == LOWER else value >= self.target for value in readings)
 
+    def stop(self) -> None:
+        """End the running score and everything it started; this and every later :meth:`read` raises ScoreCut."""
+        self._stopped.set()
+
     def read(self, commit: Commit, name: str) -> Reading:
         with self._lock:
+            if self._stopped.is_set():
+                raise ScoreCut
             for path, digest in self._digests.items():
                 if _digest(path) != digest:
-                    raise ScoreFileChanged(f"the score file {path} was changed during the race, so scores no longer compare")
+                    raise ScoreFileChanged(t("swarm_race.ended.score_file_changed", path=path))
             with self.repo.clean_copy(commit, name) as workdir:
                 return self._run(workdir)
 
     def _run(self, workdir: str) -> Reading:
-        import pm.shell
+        from terminal_backends.local import _find_bash, build_subprocess_env
 
-        bash = pm.shell.bash()
-        if not bash:
-            raise RaceError("no shell found to run the score command")
-        done = bounded_probe_run([bash, "-c", self.command], cwd=workdir, env=build_subprocess_env(),
-                                 timeout=self.timeout, owned=True, raise_on_spawn_failure=True)
+        done = bounded_probe_run([_find_bash(), "-c", self.command], cwd=workdir, env=build_subprocess_env(),
+                                 timeout=self.timeout, owned=True, raise_on_spawn_failure=True, cancel=self._stopped)
+        if self._stopped.is_set():
+            raise ScoreCut
         if done is None:
-            return Reading(0.0 if self.direction == PASS else None, f"no result within {self.timeout:g} s")
+            late = t("swarm_race.why.timeout", seconds=f"{self.timeout:g}")
+            return Reading(0.0 if self.direction == PASS else None, late)
         last = _last_line(done.stderr) or _last_line(done.stdout)
         if done.returncode in _NO_COMMAND:
-            return Reading(None, f"the score command could not be run: {last}")
-        if self.direction == PASS:
-            return Reading(1.0) if done.returncode == 0 else Reading(0.0, last or f"exit code {done.returncode}")
+            return Reading(None, t("swarm_race.why.no_command", output=last))
         if done.returncode != 0:
-            return Reading(None, f"exit code {done.returncode}: {last}")
+            failed = t("swarm_race.why.exit_code", code=done.returncode, output=last)
+            return Reading(0.0 if self.direction == PASS else None, failed)
+        if self.direction == PASS:
+            return Reading(1.0)
         value = read_number(done.stdout)
         if value is None:
-            return Reading(None, f"the last line must hold exactly one number, got: {_last_line(done.stdout)!r}")
+            return Reading(None, t("swarm_race.why.no_number", output=repr(_last_line(done.stdout))))
         return Reading(value)
 
 

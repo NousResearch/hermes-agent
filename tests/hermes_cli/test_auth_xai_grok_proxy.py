@@ -257,16 +257,24 @@ def test_xai_proxy_adapter_attaches_origin_scoped_grok_headers(tmp_path, monkeyp
     assert extra["x-grok-client-version"] == "1.0.99"
     assert "X-Unrelated" not in extra
 
-    sess = SimpleNamespace(request=AsyncMock())
-    fake_aiohttp = SimpleNamespace(ClientSession=lambda **_kw: sess, ClientTimeout=lambda **_kw: None, ClientError=OSError)
+    from aiohttp import web
+
+    sess = SimpleNamespace(request=AsyncMock(), closed=False)
+    fake_aiohttp = SimpleNamespace(
+        ClientSession=lambda **_kw: sess,
+        ClientTimeout=lambda **_kw: None,
+        DummyCookieJar=lambda: None,
+        ClientError=OSError,
+    )
+    app = web.Application()
     with patch("hermes_cli.proxy.server.aiohttp", fake_aiohttp):
-        asyncio.run(_open_upstream(SimpleNamespace(headers={}, method="POST", query_string=""), "/responses", b"{}", overridden))
+        asyncio.run(_open_upstream(SimpleNamespace(headers={}, method="POST", query_string="", app=app), "/responses", b"{}", overridden))
         sent = httpx.Headers(sess.request.await_args.kwargs["headers"])
         assert sent.get_list("x-grok-client-version") == ["1.0.99"]
         assert "x-unrelated" not in sent
 
         asyncio.run(_open_upstream(
-            SimpleNamespace(headers={"X-Grok-Client-Version": "2.0.0"}, method="POST", query_string=""),
+            SimpleNamespace(headers={"X-Grok-Client-Version": "2.0.0"}, method="POST", query_string="", app=app),
             "/responses", b"{}", overridden,
         ))
         sent_inbound = httpx.Headers(sess.request.await_args.kwargs["headers"])

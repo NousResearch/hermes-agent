@@ -38,7 +38,13 @@ from hermes_cli.kanban_constants import (
     task_path_segment,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
-from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, restore_loop_triage
+from hermes_cli.kanban_triage.hold import (
+    HELD_REASON,
+    _LOOP_PARKED_SQL,
+    is_loop_parked,
+    restore_all_loop_triage,
+    restore_loop_triage,
+)
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -2002,51 +2008,36 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
     with write_txn(conn):
         # Before the todo scan so a wake landing in ``todo`` is promoted this call.
         promoted += wake_due_scheduled(conn, int(time.time()))
-        todo_rows = conn.execute(
-            "SELECT id, status, consecutive_failures, max_retries "
-            "FROM tasks WHERE status IN ('todo', 'blocked')"
+        restore_all_loop_triage(conn)
+        candidates = conn.execute(
+            "SELECT id, status FROM tasks "
+            "WHERE ("
+            "  status = 'todo' "
+            "  OR (status = 'blocked' AND COALESCE(consecutive_failures, 0) < COALESCE(max_retries, ?))"
+            ") "
+            "AND NOT (" + _LOOP_PARKED_SQL + ") "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM task_links l "
+            "  JOIN tasks p ON p.id = l.parent_id "
+            "  WHERE l.child_id = tasks.id AND p.status NOT IN ('done', 'archived')"
+            ")",
+            (int(failure_limit),),
         ).fetchall()
-        for row in todo_rows:
+        for row in candidates:
             task_id = row["id"]
             cur_status = row["status"]
-            if restore_loop_triage(conn, task_id, cur_status):
-                continue
             if cur_status == "blocked" and _has_sticky_block(conn, task_id):
-                # Explicit human-intervention block; only ``unblock_task`` may exit it.
                 continue
-            parents = conn.execute(
-                "SELECT t.status FROM tasks t "
-                "JOIN task_links l ON l.parent_id = t.id "
-                "WHERE l.child_id = ?", (task_id,),
-            ).fetchall()
-            if all(p["status"] in ("done", "archived") for p in parents):
-                resume_status = _resume_status_from_events(conn, task_id)
-                if cur_status == "blocked":
-                    # At the breaker limit, no auto-recovery (else block ->
-                    # recover -> respawn -> exhaust -> block forever). The
-                    # counter is preserved so it accumulates across cycles.
-                    failures = int(row["consecutive_failures"] or 0)
-                    task_limit = row["max_retries"]
-                    effective_limit = (
-                        int(task_limit) if task_limit is not None
-                        else int(failure_limit)
-                    )
-                    if failures >= effective_limit:
-                        continue
-                    conn.execute(
-                        "UPDATE tasks SET status = ? "
-                        "WHERE id = ? AND status = 'blocked'", (resume_status, task_id),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE tasks SET status = ? WHERE id = ? AND status = 'todo'",
-                        (resume_status, task_id),
-                    )
-                _append_event(
-                    conn, task_id, "promoted",
-                    {"status": resume_status} if resume_status != "ready" else None,
-                )
-                promoted += 1
+            resume_status = _resume_status_from_events(conn, task_id)
+            conn.execute(
+                "UPDATE tasks SET status = ? WHERE id = ? AND status = ?",
+                (resume_status, task_id, cur_status),
+            )
+            _append_event(
+                conn, task_id, "promoted",
+                {"status": resume_status} if resume_status != "ready" else None,
+            )
+            promoted += 1
     return promoted
 
 

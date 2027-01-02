@@ -75,6 +75,15 @@ def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> 
     return True
 
 
+def restore_all_loop_triage(conn: sqlite3.Connection) -> None:
+    """Batch-reconcile leaked automatic landings for all todo/blocked cards."""
+    conn.execute(
+        "UPDATE tasks SET status = 'triage' "
+        "WHERE status IN ('todo', 'blocked') AND claim_lock IS NULL AND "
+        + _LOOP_PARKED_SQL,
+    )
+
+
 def release_loop_park(conn: sqlite3.Connection, task_id: str) -> None:
     """Record successful explicit recovery inside the caller's write transaction."""
     from hermes_cli.kanban_db import _append_event  # kanban_db imports this module while it loads

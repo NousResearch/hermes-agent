@@ -245,7 +245,29 @@ def _base_subprocess_env() -> dict:
     namespace_harness_dirs(env, hermes_home_key(), {**env, "XDG_CONFIG_HOME": profile_xdg})
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
+    # Native daemon self-supervision (browser-harness >= 0.1.14, BH_OWNER_PID): the daemon exits when
+    # this process dies, including on Windows where _own_harness_daemon cannot reach it. The owner is
+    # this long-lived process, never the transient CLI subprocess and never a managed per-turn worker
+    # (a killed worker must not take the browser the next turn's worker drives).
+    # health: allow PLC0415 -- same lazy session-store import as _own_harness_daemon; avoids loading persistence at tool discovery
+    from agent.runtime_session_store import is_worker_process
+    if is_worker_process():
+        env.pop("BH_OWNER_PID", None)
+    else:
+        env["BH_OWNER_PID"] = str(os.getpid())
     return env
+
+
+def _arm_owned_browser_lifecycle(env: dict, local_engine: Optional[str], private_browser: Optional[str]) -> None:
+    """Arm the daemon's idle close only for an exclusive Hermes-launched local CDP browser.
+
+    Shared, external, real-profile, Lightpanda and provider browsers belong to the session layer or
+    their provider. Always clear an inherited flag first so it cannot arm a browser this call does
+    not own.
+    """
+    env.pop("BH_OWNS_BROWSER", None)
+    if local_engine == "local" and private_browser:
+        env["BH_OWNS_BROWSER"] = "1"
 
 
 def _read_browser_cfg() -> dict:
@@ -1192,6 +1214,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
+    # Native idle exit (browser-harness >= 0.1.14, BH_OWNS_BROWSER): only an owned local browser
+    # is safe for the daemon to close on idle, never a shared/external/provider browser.
+    _arm_owned_browser_lifecycle(env, local_engine, private_browser)
     cloud_fallback = _take_cloud_fallback_note(env)
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code

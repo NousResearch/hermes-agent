@@ -69,7 +69,7 @@ def test_default_local_launch_argv_is_headless(monkeypatch, tmp_path):
         captured.append(argv)
         return _Proc()
 
-    monkeypatch.setattr(launcher, "_spawn", capture_spawn)
+    monkeypatch.setattr(launcher, "_spawn_private_browser", capture_spawn)
     monkeypatch.setattr(launcher, "_start_time", lambda pid: None)
     monkeypatch.setattr(launcher, "_terminate", lambda pid, start_time, proc: None)
     browser, err = launcher.launch_chromium("win-headless", executable="chrome.exe",

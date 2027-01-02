@@ -579,6 +579,19 @@ def _spawn(argv: list[str], env: dict, user_data_dir: str) -> subprocess.Popen:
                                 **_spawn_kwargs())
 
 
+def _spawn_private_browser(argv: list[str], env: dict, user_data_dir: str) -> subprocess.Popen:
+    """Spawn a throwaway Chromium. Windows binds it to this process's kill-on-close owned-children job
+    before it runs, so an abruptly killed Hermes also stops the browser and its helpers. A persistent
+    shared-profile Chromium stays on :func:`_spawn`: another Hermes process may hold that browser."""
+    if os.name != "nt":
+        return _spawn(argv, env, user_data_dir)
+    from hermes_cli.process_identity import spawn_owned
+    log_path = os.path.join(user_data_dir, _LAUNCH_LOG)
+    with open(log_path, "wb") as log:
+        return spawn_owned(argv, purpose="browser-chromium", stdin=subprocess.DEVNULL,
+                           stdout=log, stderr=log, env=env, **_spawn_kwargs())
+
+
 def _attach_running(key: str, user_data_dir: str, home_key: str) -> Optional[LaunchedBrowser]:
     """The live Chromium already on shared profile ``user_data_dir``, leased (caller holds its lock)."""
     running = running_instance(user_data_dir)
@@ -778,7 +791,7 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
     argv = build_chromium_argv(executable, udd, packaged=packaged, headed=_resolve_headed(headed, env),
                                sandbox_bypass=sandbox_bypass, extra_args=extra_args)
     try:
-        proc = _spawn(argv, env, udd)
+        proc = (_spawn_private_browser if ephemeral else _spawn)(argv, env, udd)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"Failed to launch Chromium ({executable}): {exc}"
     start_time = _start_time(proc.pid)

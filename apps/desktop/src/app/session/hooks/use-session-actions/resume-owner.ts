@@ -38,9 +38,24 @@ export function ambientResumeConnectionId(): string {
   // Keep the legacy primary-local profile door: main may resolve a named
   // profile to its own remote override (#94166). A registry secondary is
   // already an explicit source, even when it is This device under Home.
-  return ambientConnection?.mode === 'remote' || (ambientConnection?.registryScoped && !isActivePrimary())
-    ? ambientConnection.connectionId?.trim() || ''
-    : ''
+  const described =
+    ambientConnection?.mode === 'remote' || (ambientConnection?.registryScoped && !isActivePrimary())
+      ? ambientConnection.connectionId?.trim() || ''
+      : ''
+
+  if (described || isActivePrimary()) {
+    return described
+  }
+
+  // The descriptor is published after the socket in front, and a failed lookup
+  // keeps the previous one, so it can still name this device while a saved
+  // machine's socket is in front. That socket's own connection is then the
+  // source of the list: the dial, the session owner, the transcript scope and
+  // every later request must name it, or the chat is dialed there and asked
+  // for here.
+  const front = activeGatewayConnectionId()
+
+  return front && front !== LOCAL_CONNECTION_ID ? front : ''
 }
 
 /**

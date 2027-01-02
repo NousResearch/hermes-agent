@@ -21,7 +21,9 @@ const deps = vi.hoisted(() => ({
   ensureGatewayProfile: vi.fn(async () => undefined),
   onPrimary: true,
   openGatewayForAgent: vi.fn(async () => undefined),
-  openGatewayForProfile: vi.fn(async () => undefined)
+  openGatewayForProfile: vi.fn(async () => undefined),
+  requestGatewayForAgent: vi.fn(async () => undefined),
+  requestGatewayForProfile: vi.fn(async () => undefined)
 }))
 
 vi.mock('@/store/gateway', async importActual => ({
@@ -29,7 +31,9 @@ vi.mock('@/store/gateway', async importActual => ({
   activeGatewayConnectionId: () => deps.activeConnectionId,
   isActivePrimary: () => deps.onPrimary,
   openGatewayForAgent: deps.openGatewayForAgent,
-  openGatewayForProfile: deps.openGatewayForProfile
+  openGatewayForProfile: deps.openGatewayForProfile,
+  requestGatewayForAgent: deps.requestGatewayForAgent,
+  requestGatewayForProfile: deps.requestGatewayForProfile
 }))
 
 vi.mock('@/store/profile', async importActual => ({
@@ -39,6 +43,7 @@ vi.mock('@/store/profile', async importActual => ({
 }))
 
 const { ambientResumeConnectionId, openResumeGateway, resolveResumeOwner } = await import('./resume-owner')
+const { requestForSessionProfile } = await import('@/store/session-request-router')
 
 beforeEach(() => {
   deps.activeConnectionId = null
@@ -113,9 +118,16 @@ describe('openResumeGateway keeps an ownerless resume on the visible source', ()
 describe('an ownerless resume while the window descriptor lags the connection in front', () => {
   const resume = async () => {
     const ambient = ambientResumeConnectionId()
-    const { resolvedConnectionId } = resolveResumeOwner(undefined, { id: 's', profile: 'default' } as never, ambient)
+
+    const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(
+      undefined,
+      { id: 's', profile: 'default' } as never,
+      ambient
+    )
 
     await openResumeGateway(resolvedConnectionId, undefined, 'default')
+
+    return sessionOwner
   }
 
   it('stays on the connection in front when the descriptor still names this device', async () => {
@@ -123,10 +135,36 @@ describe('an ownerless resume while the window descriptor lags the connection in
     deps.onPrimary = false
     $connection.set({ baseUrl: 'http://127.0.0.1', mode: 'local' } as never)
 
-    await resume()
+    // The owner names that connection too. A bare `default` would send the chat's own requests
+    // through this window's primary socket: dialed there, asked for here, "session not found".
+    const owner = await resume()
 
+    expect(owner).toEqual({ connectionId: 'nailde', profile: 'default' })
     expect(deps.ensureGatewayAgent).toHaveBeenCalledWith('nailde', 'default')
     expect(deps.ensureGatewayProfile).not.toHaveBeenCalled()
+
+    await requestForSessionProfile(owner, vi.fn(), 'session.resume', { session_id: 's' })
+
+    expect(deps.requestGatewayForAgent).toHaveBeenCalledWith('nailde', 'default', 'session.resume', expect.anything())
+    expect(deps.requestGatewayForProfile).not.toHaveBeenCalled()
+  })
+
+  it("keeps the bare profile door while this window's own socket is in front", async () => {
+    // A primary that is itself a saved machine answers the bare name on its own socket.
+    deps.activeConnectionId = 'nailde'
+    deps.onPrimary = true
+    $connection.set({ baseUrl: 'http://127.0.0.1', mode: 'local' } as never)
+
+    expect(ambientResumeConnectionId()).toBe('')
+  })
+
+  it('keeps the bare profile door for a profile socket that belongs to no saved machine', async () => {
+    deps.activeConnectionId = null
+    deps.onPrimary = false
+    $connection.set({ baseUrl: 'http://127.0.0.1', mode: 'local' } as never)
+
+    expect(await resume()).toBe('default')
+    expect(deps.ensureGatewayProfile).toHaveBeenCalledWith('default')
   })
 
   it('takes the descriptor when it already names the connection in front', async () => {

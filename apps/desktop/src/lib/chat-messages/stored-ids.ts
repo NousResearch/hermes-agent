@@ -19,9 +19,10 @@ export function storedRendererId(message: SessionMessage, kind: string): string 
   return typeof uid === 'string' && uid ? `history-synthetic-${kind}-uid-${encodeURIComponent(uid)}` : undefined
 }
 
-// Without a physical row, two compaction rows that share a logical uid (or two
-// legacy rows with the same timestamp fallback) resolve to the same renderer
-// id, and duplicate React keys are the remount class stable ids exist to stop.
+// Without a physical row, two compaction rows that share a logical uid resolve
+// to the same renderer id, and duplicate React keys are the remount class
+// stable ids exist to stop. (The timestamp fallback in hydration already
+// includes the page index, so UID-only rows are the demonstrated collision.)
 // Later repeats get a deterministic `-dup-N` suffix in transcript order, so a
 // re-read of the same page yields the same ids and the first keeps its own.
 export function withUniqueMessageIds<T extends { id: string }>(messages: T[]): T[] {

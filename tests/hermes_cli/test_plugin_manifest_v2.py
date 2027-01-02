@@ -568,7 +568,7 @@ class TestDirectoryPluginKeepsIdentityOverEntryPoint:
 
     def test_loader_and_listing_prefer_the_installed_directory(self, hermes_home, monkeypatch):
         from hermes_cli.plugins_manifest import PluginManifest
-        _write_plugin(hermes_home / "plugins", "twin")
+        installed = _write_plugin(hermes_home / "plugins", "twin")
         _enable(hermes_home, ["twin"])
         twin_ep = PluginManifest(name="twin", version="9.9.9", description="pip twin",
                                  source="entrypoint", path="twin_pkg:register", key="twin")
@@ -583,4 +583,4 @@ class TestDirectoryPluginKeepsIdentityOverEntryPoint:
         from hermes_cli.plugins_cmd import _discover_all_plugins
         rows = [r for r in _discover_all_plugins() if r[0] == "twin"]
         assert [r[3] for r in rows] == ["user"]
-        assert str(rows[0][4]).endswith("plugins/twin")
+        assert rows[0][4] == installed

@@ -12,6 +12,7 @@ falling back to ``os.environ``. Design: ``apps/docs/content/en/developer-guide/m
 from __future__ import annotations
 
 import os
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -250,7 +251,8 @@ def current_secret_scope_home() -> Optional[str]:
 
 
 def _environ_or(name: str, default: Optional[str]) -> Optional[str]:
-    val = os.environ.get(name)
+    getter = getattr(sys.modules.get("gateway.bridged_env"), "committed_env_get", None)
+    val = getter(name) if getter is not None else os.environ.get(name)
     return val if val is not None else default
 
 

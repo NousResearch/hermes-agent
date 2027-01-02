@@ -77,7 +77,7 @@ def _warn_explicit_disable_beats_env(platform: Platform) -> None:
         return
     _EXPLICIT_DISABLE_WARNED.add(platform)
     names = _enable_credential_names(platform)
-    present = [n for n in names if (os.environ.get(n) or "").strip()]
+    present = [n for n in names if getenv(n).strip()]
     creds = ", ".join(present or names) or "its credentials"
     logger.warning(
         "Platform '%s' is explicitly disabled by platforms.%s.enabled: false in "

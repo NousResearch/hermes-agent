@@ -401,3 +401,27 @@ def test_the_release_lookup_names_the_newest_merged_stable_tag_on_any_history(hi
         info = _git_version_info(repo)
 
     assert (info.base_version, info.distance) == expected
+
+
+def test_version_probe_disables_promisor_lazy_fetch(tmp_path, monkeypatch):
+    """A version probe is read-only. Inheriting the checkout's promisor settings, asking about a
+    commit the clone never fetched downloads its history, and the 3 s timeout kills only git --
+    orphaning an index-pack that leaves a ~100 MB tmp_pack in .git/objects/pack per probe."""
+    import types
+
+    from hermes_cli import version_info
+
+    captured: dict = {}
+
+    def fake_run(argv, **kwargs):
+        captured.update(kwargs)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    # Patch only ``run``: replacing the whole ``subprocess`` binding also removes
+    # ``SubprocessError``, which ``_run_git``'s except clause resolves through this module.
+    monkeypatch.setattr(version_info.subprocess, "run", fake_run)
+
+    assert version_info._run_git(tmp_path, "rev-parse", "HEAD") is None  # empty stdout
+
+    assert captured["env"]["GIT_NO_LAZY_FETCH"] == "1"
+    assert captured["env"]["GIT_OPTIONAL_LOCKS"] == "0"

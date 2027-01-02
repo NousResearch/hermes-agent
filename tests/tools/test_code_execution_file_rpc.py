@@ -273,3 +273,548 @@ def test_a_reply_the_sandbox_cannot_take_answers_once_with_an_error(tmp_path, mo
     finally:
         stop.set()
         poller.join(timeout=10)
+
+
+def _local_shell():
+    """An env.execute double backed by a real local bash, matching the real contract:
+    takes stdin_data and returns {"output", "returncode"} without raising on nonzero exit."""
+    from pm.shell import bash
+
+    shell = bash()
+    assert shell
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
+                                    env=dict(os.environ), input=stdin_data or "",
+                                    capture_output=True, text=True, check=False)
+            return {"output": result.stdout, "returncode": result.returncode}
+
+    return Shell()
+
+
+def _start_poller(env, rpc, allowed, token="right-token"):
+    log, counter, stop = [], [0], threading.Event()
+    poller = threading.Thread(target=_rpc_poll_loop, args=(env, str(rpc), "owner", log, counter,
+                              10, frozenset(allowed), stop, token), daemon=True)
+    poller.start()
+    return poller, stop
+
+
+def _publish_req(rpc, name, request):
+    """Atomic publish, matching the shipped stub's tmp+rename so the poller can
+    never read a half-written request."""
+    tmp = rpc / (name + ".tmp")
+    tmp.write_text(json.dumps(request))
+    os.rename(tmp, rpc / name)
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_dispatches_once_when_response_write_fails(tmp_path, monkeypatch):
+    """A req file whose response cannot be written must not be re-dispatched on
+    the next poll cycle: side-effecting calls are at-most-once. The dir is made
+    unwritable before the poller starts, so the consume-rm fails (rc!=0, counted)
+    and every delivery attempt fails."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    _publish_req(rpc, "req_000001", {"seq": 1, "token": "right-token",
+                                   "tool": "terminal", "args": {"command": "x"}})
+    req = rpc / "req_000001"
+    os.chmod(rpc, 0o555)                      # reads/listings work, rm and res writes fail
+    poller, stop = _start_poller(_local_shell(), rpc, {"terminal"})
+    try:
+        deadline = time.monotonic() + 5
+        while not seen and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert seen == ["terminal"]           # dispatched exactly once
+        stop.wait(.6)                         # several more poll cycles
+        assert seen == ["terminal"]           # no re-dispatch despite the surviving req
+        assert req.exists()                   # rm could not run; suppressed, not re-dispatched
+        assert not (rpc / "res_000001").exists()
+    finally:
+        os.chmod(rpc, 0o755)
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_answers_by_filename_seq_not_body_seq(tmp_path, monkeypatch):
+    """The requester polls res_<file seq>, so the response name must come from the
+    req filename, not the forgeable/malformed seq field in the body. A non-integer
+    body seq used to raise after dispatch and leave the req file to re-dispatch."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    # A planted res_<digits> DIRECTORY must be swept, not swallow the response via mv.
+    (rpc / "res_000007").mkdir()
+    seen = []
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    poller, stop = _start_poller(_local_shell(), rpc, {"terminal"})
+    try:
+        req = rpc / "req_000007"
+        _publish_req(rpc, "req_000007", {"seq": "abc", "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        res = rpc / "res_000007"
+        deadline = time.monotonic() + 5
+        while not res.is_file() and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert res.is_file(), "res_000007 missing (planted dir not swept or write failed)"
+        assert json.loads(res.read_text()) == {"ok": True}
+        assert seen == ["terminal"]           # answered once, named for the file seq
+        assert not req.exists()
+        # A name outside req_<digits> can never be answered: removed, never dispatched.
+        bad = rpc / "req_evil"
+        _publish_req(rpc, "req_evil", {"seq": 1, "token": "right-token",
+                                     "tool": "terminal", "args": {"command": "x"}})
+        deadline = time.monotonic() + 5
+        while bad.exists() and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert not bad.exists()
+        assert seen == ["terminal"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_never_redispatches_when_rm_silently_fails(tmp_path, monkeypatch):
+    """If the consume-rm reports success but the file persists (weird fs, raced
+    recreate), the dispatched map must still keep dispatch at-most-once."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    shell = _local_shell()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            # Simulate a silent rm failure on the req file: report success, keep the file.
+            if "rm -rf" in command and "req_000003" in command:
+                return {"output": "", "returncode": 0}
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    poller, stop = _start_poller(Shell(), rpc, {"terminal"})
+    try:
+        _publish_req(rpc, "req_000003", {"seq": 3, "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        deadline = time.monotonic() + 5
+        while not seen and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert seen == ["terminal"]
+        stop.wait(.6)                         # req_000003 keeps listing; must not re-dispatch
+        assert seen == ["terminal"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_keeps_dispatched_identity_across_one_missing_listing(tmp_path, monkeypatch):
+    """One truncated/empty listing must not forget that req_000003 already ran: if the
+    consume-rm silently failed and the file is listed again next cycle, it is not
+    dispatched a second time. After two consecutive misses the identity is released."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+    shell = _local_shell()
+
+    class Shell:
+        def __init__(self):
+            self.dispatched = threading.Event()
+            self.empty_listings = 0
+
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            # The one empty listing happens AFTER the dispatch, never before the request
+            # is published (an earlier empty listing would prove nothing).
+            if "find " in command and "-name 'req_*'" in command and self.dispatched.is_set():
+                if self.empty_listings == 0:
+                    self.empty_listings += 1
+                    return {"output": "", "returncode": 0}   # one truncated listing
+            if "rm -rf" in command and "req_000003" in command:
+                return {"output": "", "returncode": 0}       # silent rm failure; file survives
+            return shell.execute(command, cwd=cwd, timeout=timeout)
+
+    fake = Shell()
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        fake.dispatched.set()
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    poller, stop = _start_poller(fake, rpc, {"terminal"})
+    try:
+        _publish_req(rpc, "req_000003", {"seq": 3, "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        deadline = time.monotonic() + 5
+        while not seen and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert seen == ["terminal"]           # dispatched once
+        stop.wait(.6)                         # covers the empty listing and the sightings after
+        assert fake.empty_listings == 1
+        assert seen == ["terminal"]           # one missing listing did not clear the identity
+        assert (rpc / "req_000003").exists()
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_retries_undispatched_request_after_rm_transport_error(tmp_path, monkeypatch):
+    """An rm that raises (transport failure) leaves the request undispatched; the
+    next cycle retries it, and it must still dispatch exactly once."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen, rm_attempts = [], [0]
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    shell = _local_shell()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if "rm -rf" in command and "req_000005" in command:
+                rm_attempts[0] += 1
+                if rm_attempts[0] == 1:
+                    raise RuntimeError("transport drop")   # rm ack lost before it ran
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    poller, stop = _start_poller(Shell(), rpc, {"terminal"})
+    try:
+        req = rpc / "req_000005"
+        _publish_req(rpc, "req_000005", {"seq": 5, "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        res = rpc / "res_000005"
+        deadline = time.monotonic() + 5
+        while not res.exists() and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert res.exists(), "res_000005 never written after rm retry"
+        assert seen == ["terminal"]           # retried once, dispatched once
+        assert not req.exists()
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_sweeps_non_dict_and_newline_named_reqs(tmp_path, monkeypatch):
+    """JSON that parses to a non-dict (null) must not wedge the loop on
+    request.get; a name containing a newline must be removed byte-exact, not
+    mint a phantom req_<digits> spelling that survives forever. A later legit
+    request still dispatches."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    poller, stop = _start_poller(_local_shell(), rpc, {"terminal"})
+    try:
+        weird = rpc / "req_0000\nphantom"
+        weird.write_text("null")
+        nodict = rpc / "req_000004"
+        nodict.write_text("null")
+        _publish_req(rpc, "req_000006", {"seq": 6, "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        res = rpc / "res_000006"
+        deadline = time.monotonic() + 5
+        while not res.exists() and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert res.exists(), "legit req starved behind a wedged non-dict file"
+        assert seen == ["terminal"]
+        deadline = time.monotonic() + 5
+        while (nodict.exists() or weird.exists()) and time.monotonic() < deadline:
+            stop.wait(.01)
+        assert not nodict.exists() and not weird.exists()
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_keeps_dispatched_identity_across_failed_listings(tmp_path, monkeypatch):
+    """A failed find (nonzero exit) is not an empty directory: it must keep the
+    dispatched identity, never prune it, and back off; once listings work again the
+    surviving request is still not dispatched twice."""
+    from pm.shell import bash
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+    dispatch_done = threading.Event()
+    fail_listings = threading.Event()
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        dispatch_done.set()
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    shell = _local_shell()
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    fake_find = fakebin / "find"
+    fake_find.write_text("#!/bin/sh\nexit 1\n")
+    fake_find.chmod(0o755)
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if "rm -rf" in command and "req_000003" in command:
+                return {"output": "", "returncode": 0}       # silent rm failure; file survives
+            if "find " in command and fail_listings.is_set():
+                env = dict(os.environ)
+                env["PATH"] = str(fakebin) + os.pathsep + env.get("PATH", "")
+                result = subprocess.run([bash(), "-c", command], cwd=cwd, timeout=timeout,
+                                         env=env, input=stdin_data or "",
+                                         capture_output=True, text=True, check=False)
+                return {"output": result.stdout, "returncode": result.returncode}
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    poller, stop = _start_poller(Shell(), rpc, {"terminal"})
+    try:
+        _publish_req(rpc, "req_000003", {"seq": 3, "token": "right-token",
+                                       "tool": "terminal", "args": {"command": "x"}})
+        assert dispatch_done.wait(5)
+        fail_listings.set()
+        stop.wait(1.0)                        # several failed listings in a row
+        fail_listings.clear()
+        stop.wait(0.6)                        # recovery: the surviving req is listed again
+        assert seen == ["terminal"]
+        assert (rpc / "req_000003").exists()
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_backs_off_across_recurring_per_item_errors(tmp_path, monkeypatch):
+    """A read/remove exception on one request must grow error_streak across cycles even
+    though every listing succeeded: the reset belongs after the whole cycle completes."""
+    from tools.code_execution_rpc import _rpc_poll_loop
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    (rpc / "req_000001").write_text(json.dumps(
+        {"seq": 1, "token": "tok", "tool": "terminal", "args": {}}), encoding="utf-8")
+    shell = _local_shell()
+
+    class FailingRemoveShell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if "rm -rf" in command and "req_000001" in command:
+                raise RuntimeError("transport drop")
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    class FakeStop:
+        def __init__(self):
+            self.calls = 0
+
+        def is_set(self):
+            return self.calls >= 4
+
+        def wait(self, seconds=None):
+            waits.append(seconds)
+            self.calls += 1
+            return False
+
+    waits = []
+    _rpc_poll_loop(FailingRemoveShell(), str(rpc), "owner", [], [0], 5,
+                   frozenset({"terminal"}), FakeStop(), "tok")
+    assert waits == [0.2, 0.4, 0.8, 1.6]
+
+
+@pytest.mark.platforms("posix")
+def test_poll_loop_answers_oversized_request_with_a_size_error(tmp_path, monkeypatch):
+    """A valid request over the read cap must be answered by filename with a size error,
+    not truncated into malformed JSON and dropped silently (the caller would wait 300s)."""
+    from tools.code_execution_rpc import MAX_FILE_RPC_REQUEST_BYTES
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    seen = []
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    poller, stop = _start_poller(_local_shell(), rpc, {"terminal"})
+    try:
+        _publish_req(rpc, "req_000010", {
+            "seq": 10, "token": "right-token", "tool": "terminal",
+            "args": {"command": "x" * (MAX_FILE_RPC_REQUEST_BYTES + 1024)},
+        })
+        res = rpc / "res_000010"
+        deadline = time.monotonic() + 10
+        while not res.exists() and time.monotonic() < deadline:
+            stop.wait(.02)
+        assert res.exists(), "oversized request was never answered"
+        assert "too large" in json.loads(res.read_text(encoding="utf-8"))["error"]
+        assert seen == []
+        deadline = time.monotonic() + 5
+        while (rpc / "req_000010").exists() and time.monotonic() < deadline:
+            stop.wait(.02)
+        assert not (rpc / "req_000010").exists()
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_generated_file_rpc_refuses_an_oversized_request_before_writing(tmp_path, monkeypatch):
+    """The generated sender refuses a payload over the poller's read cap up front, so the
+    caller gets an immediate error instead of waiting out the reply timeout."""
+    from tools.code_execution_rpc import MAX_FILE_RPC_REQUEST_BYTES
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    monkeypatch.setenv("HERMES_RPC_DIR", str(rpc))
+    monkeypatch.setenv("HERMES_RPC_TOKEN", "tok")
+    namespace = {}
+    exec(generate_hermes_tools_module(["write_file"], transport="file"), namespace)
+    with pytest.raises(RuntimeError, match="file-RPC limit"):
+        namespace["write_file"](path="big.txt", content="x" * (MAX_FILE_RPC_REQUEST_BYTES + 1))
+    assert list(rpc.iterdir()) == []
+
+
+def _stub_call(namespace, tool, *args):
+    """Run one generated-stub call in a thread (the stub waits for its reply file)."""
+    box = {}
+
+    def run():
+        try:
+            box["result"] = namespace[tool](*args)
+        except BaseException as exc:  # surfaced by the test
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, box
+
+
+@pytest.mark.platforms("posix")
+def test_identical_call_from_a_fresh_stub_process_is_dispatched(tmp_path, monkeypatch):
+    """A restarted stub process restarts _seq at 1, so its first call shares req_000001's
+    filename and payload with the previous process's completed call. The per-publication
+    request_id must make it a new request even while the old identity is still remembered
+    across one missing listing."""
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    monkeypatch.setenv("HERMES_RPC_DIR", str(rpc))
+    monkeypatch.setenv("HERMES_RPC_TOKEN", "right-token")
+    seen = []
+    call_started = threading.Event()
+    held = threading.Event()
+    release = threading.Event()
+
+    def dispatch(name, args, **kwargs):
+        seen.append(name)
+        call_started.set()
+        return json.dumps({"ok": True})
+
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
+    shell = _local_shell()
+
+    class Shell:
+        def __init__(self):
+            self.blocked = False
+
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            # Hold the first listing after dispatch and report the old request gone (one
+            # missing listing) while the test publishes the fresh process's call.
+            if "find " in command and "-name 'req_*'" in command and call_started.is_set() and not self.blocked:
+                self.blocked = True
+                held.set()
+                release.wait(5)
+                return {"output": "", "returncode": 0}
+            return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    poller, stop = _start_poller(Shell(), rpc, {"terminal"})
+    try:
+        first_ns = {}
+        exec(generate_hermes_tools_module(["terminal"], transport="file"), first_ns)
+        first_thread, first_box = _stub_call(first_ns, "terminal", "x")
+        first_thread.join(timeout=5)
+        assert first_box.get("result") == {"ok": True}
+        assert seen == ["terminal"]
+
+        assert held.wait(5), "poller never reached the listing after dispatch"
+        second_ns = {}
+        exec(generate_hermes_tools_module(["terminal"], transport="file"), second_ns)
+        second_thread, second_box = _stub_call(second_ns, "terminal", "x")
+        deadline = time.monotonic() + 5
+        while not (rpc / "req_000001").exists() and time.monotonic() < deadline:
+            stop.wait(.01)
+        release.set()
+        second_thread.join(timeout=5)
+        assert second_box.get("result") == {"ok": True}
+        assert seen == ["terminal", "terminal"]
+    finally:
+        release.set()
+        stop.set()
+        poller.join(timeout=10)
+        assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_atomic_remote_write_keeps_the_old_file_when_the_upload_cannot_decode(tmp_path):
+    """Atomic replacement must not delete a working destination before the new content
+    is ready: a failed decode leaves the old file in place."""
+    from tools.code_execution_rpc import _remote_write
+
+    shell = _local_shell()
+    target = tmp_path / "res_000001"
+    target.write_text("old", encoding="utf-8")
+
+    class BrokenUpload:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if stdin_data is not None:
+                return shell.execute(command, cwd=cwd, timeout=timeout, stdin_data="not base64")
+            return shell.execute(command, cwd=cwd, timeout=timeout)
+
+    result = _remote_write(BrokenUpload(), str(target), "new", atomic=True)
+    assert result["returncode"] != 0
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.platforms("posix")
+def test_atomic_remote_write_replaces_a_directory_at_the_target(tmp_path):
+    """A planted directory at the target must still be swept so the rename lands on the
+    name instead of moving the tmp file inside the directory."""
+    from tools.code_execution_rpc import _remote_write
+
+    target = tmp_path / "res_000001"
+    (target / "planted").mkdir(parents=True)
+    result = _remote_write(_local_shell(), str(target), '{"ok": true}', atomic=True)
+    assert result["returncode"] == 0
+    assert target.is_file()
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}

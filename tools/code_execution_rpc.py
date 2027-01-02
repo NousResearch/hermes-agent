@@ -32,6 +32,16 @@ logger = logging.getLogger("tools.code_execution_tool")
 # body is the large case.
 MAX_RPC_REQUEST_BYTES = 64 * 1024 * 1024
 
+# One request file on the file transport. The poller reads at most this many bytes of a request
+# file (a device-backed or huge file must not balloon host memory), and the generated stub
+# refuses a larger payload up front so the caller fails fast instead of waiting out its reply
+# timeout. Keep _MAX_REQUEST_BYTES in _FILE_TRANSPORT_HEADER equal to this.
+MAX_FILE_RPC_REQUEST_BYTES = 1024 * 1024
+
+# Publication identity recorded for a request that was answered as too large, so a surviving
+# file is not answered again every poll cycle. Never equal to a str identity.
+_TOO_LARGE_REQUEST = object()
+
 # How much of a failed call's error the execute_code result shows.
 _ERROR_CHARS = 300
 
@@ -109,7 +119,13 @@ def _remote_write(env, remote_path: str, content: str, *, atomic: bool = False,
     relies on."""
     encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
     target = shlex.quote(remote_path)
-    write = (f"base64 -d > {target}.tmp && mv -f {target}.tmp {target}"
+    # A directory at the target would make `mv -f tmp target` move tmp INSIDE it
+    # with rc 0, so the waiter sees the name and crashes opening a directory:
+    # clear only a directory obstruction (and a planted tmp) first. A regular
+    # target is replaced by the final rename, so a failed decode leaves the old
+    # file in place instead of deleting it before the new content is ready.
+    write = (f"rm -rf {target}.tmp && if [ -d {target} ]; then rm -rf {target}; fi"
+             f" && base64 -d > {target}.tmp && mv -f {target}.tmp {target}"
              if atomic else f"base64 -d > {target}")
     cmd = f"umask 077 && {write}"
     if check:
@@ -307,50 +323,184 @@ def _send_reply(env, path: str, tool_result: str) -> str:
     return error
 
 
+def _list_request_files(run, rpc_dir: str, quoted_rpc_dir: str) -> list[str]:
+    """The req_* entries of *rpc_dir*, byte-exact.
+
+    find -print0 so names round-trip byte-exact: ls line-splitting mints a phantom
+    req_<digits> spelling out of a name containing a newline (the phantom passes the
+    name filter but never exists, so it spins forever), and a req_-named directory
+    lists as itself. An unterminated final entry is a truncated capture and is dropped.
+    A failed find raises instead of looking like an empty directory: an empty listing
+    moves a dispatched request one step closer to being forgotten.
+    """
+    res = run(
+        f"find {quoted_rpc_dir} -mindepth 1 -maxdepth 1 -name 'req_*' -print0 2>/dev/null",
+        cwd="/", timeout=10)
+    if int(res.get("returncode") or 0) != 0:
+        raise RuntimeError(f"req listing failed (rc={res.get('returncode')})")
+    entries = res.get("output", "").split("\0")
+    if entries and entries[-1] != "":
+        entries.pop()
+    return sorted(f for f in entries
+                  if f and not f.endswith(".tmp") and f.startswith(rpc_dir + "/"))
+
+
+def _request_file_seq(req_file: str) -> str | None:
+    """The <digits> suffix of a req_<digits> filename, else None.
+
+    Only req_<ascii digits> names can correlate to the res_<seq> a requester polls;
+    anything else is unanswerable litter (isascii because str.isdigit() also accepts
+    non-ASCII digits).
+    """
+    req_name = req_file.rsplit("/", 1)[-1]
+    file_seq = req_name[4:] if req_name.startswith("req_") else ""
+    return file_seq if file_seq.isascii() and file_seq.isdigit() else None
+
+
+def _read_request_body(run, req_file: str) -> tuple[str, str]:
+    """Regular-file gate + size cap: a FIFO would stall the read for the full timeout,
+    and a huge or device-backed file would balloon host memory (RPC reads must keep
+    bounded_capture off). Reads one byte past the cap to tell a request at the cap from
+    an oversized one. Returns ``(status, body)`` with status ``"ok"``, ``"missing"``
+    (not a regular file or unreadable) or ``"too_large"``."""
+    quoted = shlex.quote(req_file)
+    res = run(f"test -f {quoted} && head -c {MAX_FILE_RPC_REQUEST_BYTES + 1} {quoted}", cwd="/", timeout=10)
+    if int(res.get("returncode") or 0) != 0:
+        return "missing", ""
+    body = res.get("output", "")
+    if len(body.encode("utf-8", "surrogatepass")) > MAX_FILE_RPC_REQUEST_BYTES:
+        return "too_large", ""
+    return "ok", body
+
+
+def _remove_request(run, path: str, rm_failures: dict[str, int]) -> None:
+    """rm -rf (a req_-named DIRECTORY also passes the name filter, and -f would leave
+    it spinning the loop forever; rm never follows symlinks). A transport error raises
+    to the poll loop; a silent rc!=0 is counted so an undeletable file stops costing
+    remote round-trips every cycle."""
+    res = run(f"rm -rf {shlex.quote(path)}", cwd="/", timeout=5)
+    if not int(res.get("returncode") or 0):
+        rm_failures.pop(path, None)
+    else:
+        rm_failures[path] = rm_failures.get(path, 0) + 1
+        if rm_failures[path] == 3:
+            logger.debug("Giving up removing RPC request %s after 3 tries", path)
+
+
+def _prune_request_memory(dispatched: dict[str, object], missing: dict[str, int],
+                           rm_failures: dict[str, int], listed: set[str]) -> None:
+    """Forget a dispatched request identity only after TWO consecutive missing listings:
+    a transiently truncated or empty listing must not make a surviving same-name request
+    look new and dispatch twice. After that the file is really gone, so a later same-name
+    request (a new stub process reuses seq numbers) dispatches again."""
+    for path in list(dispatched):
+        if path in listed:
+            missing.pop(path, None)
+            continue
+        missing[path] = missing.get(path, 0) + 1
+        if missing[path] >= 2:
+            del dispatched[path]
+            del missing[path]
+    for path in list(rm_failures):
+        if path not in listed:
+            del rm_failures[path]
+
+
+def _parse_request(req_file: str, body: str, rpc_token: str):
+    """The request object when *body* is a JSON object carrying a valid token, else None."""
+    try:
+        request = json.loads(body)
+    except (ValueError, RecursionError):
+        logger.debug("Malformed RPC request in %s", req_file)
+        return None
+    # _rpc_token_ok also refuses a non-dict JSON body (null, 5, [...]).
+    if not _rpc_token_ok(request, rpc_token):
+        logger.debug("Malformed or unauthorized RPC request in %s", req_file)
+        return None
+    return request
+
+
+def _request_identity(request: dict, body: str) -> str:
+    """What identifies one publication of a request: the generated stub's per-call
+    ``request_id`` when present, else the raw body. A restarted stub process restarts its
+    seq at 1, so two identical calls from successive processes share a filename and body
+    but not the id; an older or hand-written request without an id still gets at-most-once
+    by body."""
+    request_id = request.get("request_id")
+    return request_id if isinstance(request_id, str) and request_id else body
+
+
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
                    rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
-    thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
-    the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
+    thread. Response names come from the req FILENAME seq (the body seq field is untrusted), and
+    each request is consumed before dispatch so a call runs at most once. Malformed, unauthorized,
+    or unanswerable requests are removed without a response. A stop of the script reaches the
+    dispatched calls only: an interrupted bridge command would lose a reply or leave its request
+    to run again."""
     dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
     run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
+    dispatched = {}    # req path -> publication identity already dispatched (at-most-once)
+    missing = {}       # req path -> consecutive listings a dispatched file was absent
+    rm_failures = {}   # req path -> consecutive rm failures; persistent losers are skipped
+    error_streak = 0
+
     while not stop_event.is_set():
         try:
-            ls_result = run(f"ls -1 {quoted_rpc_dir}/req_* 2>/dev/null || true", cwd="/", timeout=10)
-            output = ls_result.get("output", "").strip()
-            if not output:
-                stop_event.wait(poll_interval)
-                continue
-            req_files = sorted(f for f in (line.strip() for line in output.split("\n"))
-                               if f and not f.endswith(".tmp") and "/req_" in f)
+            req_files = _list_request_files(run, rpc_dir, quoted_rpc_dir)
+            _prune_request_memory(dispatched, missing, rm_failures, set(req_files))
             for req_file in req_files:
                 if stop_event.is_set():
                     break
+                if rm_failures.get(req_file, 0) >= 3:
+                    continue
+                file_seq = _request_file_seq(req_file)
+                if file_seq is None:
+                    _remove_request(run, req_file, rm_failures)
+                    continue
+                status, body = _read_request_body(run, req_file)
+                if status == "missing":
+                    _remove_request(run, req_file, rm_failures)
+                    continue
+                if status == "too_large":
+                    # Never truncate-then-parse: a valid request over the cap would look malformed
+                    # and its caller would wait out the whole reply timeout. Answer it once, by
+                    # filename, with the size limit and consume it.
+                    if dispatched.get(req_file) is not _TOO_LARGE_REQUEST:
+                        dispatched[req_file] = _TOO_LARGE_REQUEST
+                        missing.pop(req_file, None)
+                        _remove_request(run, req_file, rm_failures)
+                        outside_script_stop(
+                            _send_reply, env, f"{rpc_dir}/res_{file_seq}",
+                            tool_error(f"RPC request too large: the request file exceeds "
+                                        f"{MAX_FILE_RPC_REQUEST_BYTES} bytes."))
+                    else:
+                        _remove_request(run, req_file, rm_failures)
+                    continue
+                request = _parse_request(req_file, body, rpc_token)
+                if request is None:
+                    _remove_request(run, req_file, rm_failures)
+                    continue
+                identity = _request_identity(request, body)
+                if dispatched.get(req_file) == identity:
+                    # The consume-rm failed silently or a listing missed: same publication
+                    # re-sighted. Remove it again, but never dispatch it twice.
+                    _remove_request(run, req_file, rm_failures)
+                    continue
+                # Consume BEFORE dispatch: if the response write fails, a surviving req
+                # file would re-run the same side-effecting call every cycle. An rm
+                # transport error raises and retries the still-undispatched request next
+                # cycle (if the rm landed remotely anyway, the file is gone and the
+                # request is dropped; unavoidable without an ack protocol); a silent
+                # rm failure is caught by the dispatched map on the next sighting.
+                _remove_request(run, req_file, rm_failures)
+                dispatched[req_file] = identity
+                missing.pop(req_file, None)
                 call_start = time.monotonic()
-                quoted_req_file = shlex.quote(req_file)
-                read_result = run(f"cat {quoted_req_file}", cwd="/", timeout=10)
-                try:
-                    request = json.loads(read_result.get("output", ""))
-                except (ValueError, RecursionError):
-                    logger.debug("Malformed RPC request in %s", req_file)
-                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
-                    continue
-                if not _rpc_token_ok(request, rpc_token):
-                    logger.debug("Unauthorized RPC request in %s", req_file)
-                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
-                    continue
-                seq = request.get("seq", 0)
-                if not isinstance(seq, int):
-                    # A non-int seq cannot form the res_NNNNNN name the caller
-                    # polls; formatting it after dispatch would raise, leave the
-                    # request in place, and replay the tool call every cycle.
-                    logger.debug("RPC request with malformed seq in %s", req_file)
-                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
-                    continue
                 logged = len(tool_call_log)
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
@@ -363,14 +513,16 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 # escapes; a strict encode would leave the request in place and
                 # replay the tool call every poll cycle.
                 tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
-                try:
-                    undelivered = outside_script_stop(_send_reply, env, f"{rpc_dir}/res_{seq:06d}", tool_result)
-                    if undelivered and len(tool_call_log) > logged:  # the script may ignore it; the agent must not
-                        tool_call_log[-1].setdefault("error", undelivered)
-                finally:  # the call has run: a request left behind would run it again
-                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                undelivered = outside_script_stop(_send_reply, env, f"{rpc_dir}/res_{file_seq}", tool_result)
+                if undelivered and len(tool_call_log) > logged:  # the script may ignore it; the agent must not
+                    tool_call_log[-1].setdefault("error", undelivered)
+            error_streak = 0  # only after the whole cycle: a recurring per-item failure still backs off
         except Exception as e:
+            error_streak += 1
             if not stop_event.is_set():
-                logger.debug("RPC poll error: %s", e, exc_info=True)
+                if error_streak < 4 or error_streak % 50 == 0:
+                    logger.debug("RPC poll error: %s", e, exc_info=True)
+                stop_event.wait(min(poll_interval * 2 ** min(error_streak, 6), 5.0))
+                continue
         if not stop_event.is_set():
             stop_event.wait(poll_interval)

@@ -359,6 +359,10 @@ _FILE_TRANSPORT_HEADER = '''\
 import json, os, shlex, tempfile, threading, time
 
 _RPC_DIR = os.environ.get("HERMES_RPC_DIR") or os.path.join(tempfile.gettempdir(), "hermes_rpc")
+# Mirrors MAX_FILE_RPC_REQUEST_BYTES in tools/code_execution_rpc.py: the poller reads at
+# most this many bytes of a request file, so an oversized request is refused here, up front,
+# instead of being truncated to unparseable JSON and waiting out the 300-second reply timeout.
+_MAX_REQUEST_BYTES = 1048576
 _seq = 0
 # `_seq += 1` is not atomic (read-modify-write), so concurrent _call()
 # invocations from multiple threads could allocate the same sequence number
@@ -376,6 +380,23 @@ def _call(tool_name, args):
     req_file = os.path.join(_RPC_DIR, f"req_{seq_str}")
     res_file = os.path.join(_RPC_DIR, f"res_{seq_str}")
 
+    payload = json.dumps({
+        "tool": tool_name,
+        "args": args,
+        # Informational only: the poller correlates responses by req filename.
+        "seq": seq,
+        # A fresh stub process restarts _seq at 1; this per-publication id (not the
+        # filename or body) is how the poller tells a re-sighted old request from an
+        # identical new call.
+        "request_id": os.urandom(16).hex(),
+        "token": os.environ.get("HERMES_RPC_TOKEN", ""),
+    })
+    if len(payload.encode("utf-8")) > _MAX_REQUEST_BYTES:
+        raise RuntimeError(
+            f"RPC request for {tool_name} is over the {_MAX_REQUEST_BYTES}-byte file-RPC limit; "
+            "shorten the arguments or call the tool directly"
+        )
+
     # Write request atomically (write to .tmp, then rename).
     # encoding="utf-8" is critical: on Windows-hosted remote backends
     # (or any non-UTF-8 locale) the default open() mode would mangle
@@ -385,12 +406,7 @@ def _call(tool_name, args):
     # permissive process umask.
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({
-            "tool": tool_name,
-            "args": args,
-            "seq": seq,
-            "token": os.environ.get("HERMES_RPC_TOKEN", ""),
-        }, f)
+        f.write(payload)
     os.rename(tmp, req_file)
 
     # Wait for response with adaptive polling

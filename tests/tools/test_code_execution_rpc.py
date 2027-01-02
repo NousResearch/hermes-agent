@@ -70,9 +70,43 @@ class _FakeFileRpcEnvironment:
             )
             return {"output": "\n".join(paths)}
 
+        if parts[0] == "find":
+            directory, pattern = parts[1], parts[parts.index("-name") + 1]
+            paths = sorted(
+                os.path.join(directory, name)
+                for name in os.listdir(directory)
+                if fnmatch.fnmatch(name, pattern)
+            )
+            return {"output": "".join(path + "\0" for path in paths), "returncode": 0}
+
+        if parts[:2] == ["test", "-f"]:
+            if not os.path.isfile(parts[2]):
+                return {"output": "", "returncode": 1}
+            with open(parts[2], encoding="utf-8") as request_file:
+                return {"output": request_file.read(1048576), "returncode": 0}
+
+        if parts[:2] == ["head", "-c"]:
+            try:
+                with open(parts[3], encoding="utf-8") as request_file:
+                    return {"output": request_file.read(int(parts[2])), "returncode": 0}
+            except OSError:
+                return {"output": "", "returncode": 1}
+
         if parts[0] == "cat":
             with open(parts[1], encoding="utf-8") as request_file:
                 return {"output": request_file.read()}
+
+        if parts[:2] == ["rm", "-rf"]:
+            path = parts[2]
+            if os.path.isdir(path) and not os.path.islink(path):
+                import shutil
+                shutil.rmtree(path)
+            else:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            return {"output": "", "returncode": 0}
 
         if parts[:2] == ["rm", "-f"]:
             try:

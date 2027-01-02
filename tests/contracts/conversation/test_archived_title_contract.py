@@ -39,12 +39,25 @@ def test_user_rename_takes_a_title_from_an_archived_chat(backend, scope_a, idle_
     # CONTRACT: unarchiving keeps both titles.
     sessions.set_archived(old, False)
     assert (sessions.get_title(old), sessions.get_title(new)) == ("Finance (previous)", "Finance")
-    # CONTRACT: a visible holder still refuses; a second archived holder takes the next number.
+    # CONTRACT: a visible holder still refuses.
     with pytest.raises(TitleConflict):
         sessions.set_title(newer, "Finance")
-    archive(new)
-    assert sessions.set_title(newer, "Finance") is True
-    assert sessions.get_title(new) == "Finance (previous) #2"
+
+
+@pytest.mark.parametrize("idle_sweep", [False, True])
+@pytest.mark.parametrize("title", ["Finance", "x" * MAX_TITLE_LENGTH], ids=["short", "longest"])
+def test_every_chat_that_gave_up_the_same_title_opens_by_its_own(backend, scope_a, idle_sweep, title):
+    sessions = (store := backend.open(scope_a)).sessions
+    archive = store.maintenance.auto_archive_lineage if idle_sweep else (lambda sid: sessions.set_archived(sid, True))
+    chats = [SessionId(f"sess-reuse-{number}") for number in range(4)]
+    for reuses, sid in enumerate(chats):
+        sessions.create(_new(sid))
+        assert sessions.set_title(sid, title) is True
+        # CONTRACT: after each reuse every title is distinct, within the cap, and opens the chat that shows it.
+        shown = {sessions.get_title(chat): chat for chat in chats[:reuses + 1]}
+        assert len(shown) == reuses + 1 and max(map(len, shown)) <= MAX_TITLE_LENGTH
+        assert {name: sessions.resolve_by_title(name) for name in shown} == shown
+        archive(sid)
 
 
 def test_user_rename_fits_the_archived_title_and_spares_hidden_and_bot_chats(backend, scope_a):

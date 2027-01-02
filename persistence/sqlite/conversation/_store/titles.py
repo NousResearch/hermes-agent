@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import re
+from itertools import count
 from typing import Any, Optional
 from persistence.sqlite._schema import (
     TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
@@ -27,12 +28,14 @@ def bot_chat_title_released(archived: Any, auto_archived: Any, tip_end_reason: O
     return bool(archived) and not auto_archived and (tip_end_reason or "") not in _RECOVERABLE_END_REASONS
 
 
-# What an archived chat is called once another chat takes its name. Not " #N": the title lookup prefers
-# numbered rows, so the archived chat would open in place of the one just named. Not "(archived)": that would be
-# wrong after an unarchive.
-_PREVIOUS_TITLE_SUFFIX = " (previous)"
-# Room for the suffix and a " #N" after it when that name is held too.
-_PREVIOUS_TITLE_BASE_LENGTH = MAX_TITLE_LENGTH - len(f"{_PREVIOUS_TITLE_SUFFIX} #9999")
+def _previous_title(conn, title: str) -> str:
+    """What an archived chat is called once another chat takes ``title``: the first free of "<title> (previous)",
+    "<title> (previous 2)", ..., the title cut to fit the cap. Never a trailing " #N": the title lookup prefers
+    numbered rows, so the unnumbered title would open the wrong chat. Not "(archived)": wrong after an unarchive."""
+    suffixes = (" (previous)" if number == 1 else f" (previous {number})" for number in count(1))
+    names = (title[:MAX_TITLE_LENGTH - len(suffix)].rstrip() + suffix for suffix in suffixes)
+    return next(name for name in names
+                if not conn.execute("SELECT 1 FROM sessions WHERE title = ?", (name,)).fetchone())
 
 
 _TITLE_CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -168,8 +171,7 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
     # Listings leave archived chats out, so the user cannot find the holder to free the name (#169404). It keeps a
     # title of its own and stays findable. A hidden row's title is its identity (Bot Chat, group rooms): it never yields.
     if user_rename and conflict["archived"] and not conflict["hidden"] and title != CANONICAL_BOT_CHAT_TITLE:
-        previous = f"{title[:_PREVIOUS_TITLE_BASE_LENGTH].rstrip()}{_PREVIOUS_TITLE_SUFFIX}"
-        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (next_title_in_lineage(conn, previous), conflict_id))
+        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (_previous_title(conn, title), conflict_id))
         return conflict_id
     raise ValueError(f"Title '{title}' is already in use by session {conflict_id}")
 

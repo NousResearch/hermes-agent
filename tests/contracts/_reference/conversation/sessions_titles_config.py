@@ -6,6 +6,7 @@ import copy
 import json
 import re
 import time
+from itertools import count
 from typing import Any, Callable, Mapping, Optional
 
 from persistence import JsonValue, ProfileScope, SessionId
@@ -118,7 +119,7 @@ class SessionTitlesConfigMixin:
         return held
 
     def _resolve_title_conflict(self, scope: ProfileScope, table: dict[str, dict[str, Any]], session_id: str, title: str, *, user_rename: bool = False) -> Optional[str]:
-        """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it to its continuation, a retired canonical Bot Chat and an ended empty visible ghost yield it, and on a user's rename an ordinary visible archived row moves to ``"<title> (previous)"``. Returns the id whose title was cleared or changed."""
+        """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it to its continuation, a retired canonical Bot Chat and an ended empty visible ghost yield it, and on a user's rename an ordinary visible archived row moves to ``"<title> (previous)"``, or the first free ``"<title> (previous N)"``. Returns the id whose title was cleared or changed."""
         holder = next((row for row in table.values() if row["title"] == title and row["session_id"] != session_id), None)
         if holder is None:
             return None
@@ -132,8 +133,10 @@ class SessionTitlesConfigMixin:
             holder["title_source"] = None
             return holder_id
         if user_rename and holder["archived"] and not holder["hidden"] and title != CANONICAL_BOT_CHAT_TITLE:
-            base = title[:MAX_TITLE_LENGTH - len(" (previous) #9999")].rstrip()
-            holder["title"] = self.next_title_in_lineage(f"{base} (previous)")
+            suffixes = (" (previous)" if number == 1 else f" (previous {number})" for number in count(1))
+            names = (title[:MAX_TITLE_LENGTH - len(suffix)].rstrip() + suffix for suffix in suffixes)
+            held = {row["title"] for row in table.values()}
+            holder["title"] = next(name for name in names if name not in held)
             return holder_id
         raise TitleConflict(title, SessionId(holder_id))
 

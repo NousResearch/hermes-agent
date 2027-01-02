@@ -1033,7 +1033,7 @@ class SessionRepository(Protocol):
         ...
 
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
-        """Write a user title (empty clears it and its source); True when the row changed. A compression ancestor, a retired canonical Bot Chat (hidden or visible, by the rule ``get_by_title`` skips it under) or an empty ended ghost yields its title. Any other archived row that is not hidden or titled :data:`CANONICAL_BOT_CHAT_TITLE` is renamed ``"<title> (previous)"`` (cut to fit :data:`MAX_TITLE_LENGTH`, ``#N`` when that is held too) and keeps its title source; any other holder raises :class:`TitleConflict`. Renaming the hidden canonical Bot Chat raises :class:`CanonicalTitleLocked`."""
+        """Write a user title (empty clears it and its source); True when the row changed. A compression ancestor, a retired canonical Bot Chat (hidden or visible, by the rule ``get_by_title`` skips it under) or an empty ended ghost yields its title. Any other archived row that is not hidden or titled :data:`CANONICAL_BOT_CHAT_TITLE` is renamed ``"<title> (previous)"``, or the first free ``"<title> (previous N)"`` from 2 when that is held too (the title cut to fit :data:`MAX_TITLE_LENGTH`), and keeps its title source; any other holder raises :class:`TitleConflict`. Renaming the hidden canonical Bot Chat raises :class:`CanonicalTitleLocked`."""
         ...
 
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:

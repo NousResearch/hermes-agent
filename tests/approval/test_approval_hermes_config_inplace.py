@@ -448,7 +448,6 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     'cd ~/.hermes && (sed -i "1i )" config.yaml)',
     'echo "$(sed -i \'1i )\' ~/.hermes/config.yaml)"',
     'echo "$(sed -i "1i )" ~/.hermes/config.yaml)"',
-    '(find ~/.hermes -name "x)" -exec sed -i s/a/b/ {} +)',
     r'sed -i -e $(echo "1i )" s/\)/x/) ~/.hermes/config.yaml',
     # Every brace list is expanded, past a `${…}` expansion, and an explicit path operand still counts
     # for an `-execdir` action whose search reaches nothing.
@@ -463,7 +462,6 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes -execdir busybox sed -i s/a/b/ config.yaml \\;",
     # A `$(…)` reads in a frame of its own: the `)` a single-quoted pattern holds is text, and the
     # quote it sat in resumes after it.
-    'echo "$(sed -i \'1i )\' ~/.hermes/config.yaml)"',
     'cd ~/.hermes && echo "$(sed -i \'1i )\' config.yaml)"',
     'echo "$(echo `true` && sed -i s/a/b/ ~/.hermes/config.yaml)"',
     # A launcher in a launcher keeps reading: the nested `find` names its own paths.
@@ -473,6 +471,26 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     # A brace list ends at its own `}`, so a nested list and a `${…}` beside a comma both expand.
     "sed -i 's/a/b/' {${HOME}/.hermes/config.yaml,/tmp/x}",
     "sed -i 's/a/b/' ~/.hermes/{foo.{a,b},config.yaml}",
+    # An `-execdir` action marks its own command's text: `-execdir` as a mere word, comment or option
+    # value elsewhere says nothing about the directory a relative operand resolves against.
+    "cd ~/.hermes && echo -execdir $(sed -i s/a/b/ config.yaml)",
+    "cd ~/.hermes && FOO=-execdir sed -i s/a/b/ config.yaml",
+    "cd ~/.hermes && 2>/tmp/-execdir sed -i s/a/b/ config.yaml",
+    "cd ~/.hermes && true # -execdir\nsed -i s/a/b/ config.yaml",
+    "cd ~/.hermes && find /tmp -execdir echo $(sed -i s/a/b/ config.yaml) \\;",
+    # A valid `${…}` is one word, and a malformed `${` is the text it looks like.
+    "xargs -n ${n:- 1} sed -i s/a/b/ ~/.hermes/config.yaml",
+    'echo ${ && (sed -i s/\\)/x/ ~/.hermes/config.yaml) && echo "}"',
+    # A `;)` inside a command's own group is not the end of that command.
+    r'sed -i -e s/\)/x/ -e $(echo s/\)/y/) ~/.hermes/config.yaml',
+    r'sed -i -e $(true; echo s/\)/x/) ~/.hermes/config.yaml',
+    # A nested `find` runs in the directory its action found, and reads its own actions.
+    "find ~/.hermes/config.yaml -execdir env -S 'find . -maxdepth 0 -exec sed -i s/a/b/ config.yaml ;' \\;",
+    "find ~/.hermes -execdir find . -exec sed -i s/a/b/ {} + \\;",
+    "busybox find ~/.hermes -exec true \\; -exec sed -i s/a/b/ {} +",
+    "xargs find ~/.hermes -exec true \\; -exec sed -i s/a/b/ {} +",
+    # An unmatched `{` names nothing, so a later brace list still expands.
+    "sed -i s/a/b/ ~/.hermes/profiles/foo{bar/config.{yaml,yml}",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -556,6 +574,11 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "cd ~/.hermes && busybox find /tmp -execdir sed -i s/a/b/ config.yaml \\;",
     # A redirection whose target never arrives leaves the next command to itself.
     "find ~/.hermes -maxdepth 1 >\nfind /tmp -exec sed -i s/a/b/ {} +",
+    # An `-execdir` action whose search reaches nothing runs nowhere, nested `find` included.
+    "cd ~/.hermes && find /tmp -execdir find . -exec sed -i s/a/b/ {} + \\;",
+    # A literal `(`/`)` in a name pattern is a name, not shell syntax: it cannot match the policy file.
+    "find ~/.hermes -name '*.md (backup)' -exec sed -i 's/a/b/' {} +",
+    '(find ~/.hermes -name "x)" -exec sed -i s/a/b/ {} +)',
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

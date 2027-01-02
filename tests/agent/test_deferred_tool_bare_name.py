@@ -41,12 +41,20 @@ def _validate(arguments, *, name="process_manage",
     ("process_manage", "", {}, "tool_call"),  # the bridge's schema probe refuses the missing 'action'
     ("process_manage", "null", {}, "tool_call"),  # JSON null means "no arguments", same as "" (#159689)
 ])
-def test_real_name_is_rewritten_into_the_bridge_call(name, arguments, expected, executor_name):
+def test_real_name_is_rewritten_into_the_bridge_call(name, arguments, expected, executor_name, monkeypatch):
     """The call runs as a model-written ``tool_call`` would, and signed-thinking turns, which
-    replay from the ordered native sidecars, replay it under the bridge name too."""
+    replay from the ordered native sidecars, replay it under the bridge name too.
+
+    ``process_manage`` is declared by default (the terminal schema names it). This session
+    puts it on an explicit ``defer`` list, which is the case the rewrite still has to cover.
+    """
     from agent.anthropic_message_convert import _convert_assistant_message
     from agent.bedrock_adapter import _assistant_blocks
     from agent.tool_executor import _parse_tool_call
+    from tools.deferral import ToolSearchConfig
+
+    deferred = ToolSearchConfig.from_raw({"enabled": "on", "defer": ["process_manage"]})
+    monkeypatch.setattr("tools.deferral.load_config_readonly", lambda: deferred)
 
     provider_data = {
         "anthropic_content_blocks": [{"type": "thinking", "thinking": "poll it", "signature": "sig"},

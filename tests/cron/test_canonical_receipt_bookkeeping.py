@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from cron import jobs, executions, scheduler_authority
+from cron import jobs, executions, scheduler, scheduler_authority
 from hermes_cli import gateway_client
 
 
@@ -115,6 +115,66 @@ def test_direct_retry_reuses_generated_fire_identity(monkeypatch, initial):
         with pytest.raises(scheduler_authority.CronExecutionUnknown):
             scheduler_authority.run_canonical_job(job)
     assert requests[0] == requests[1]
+
+
+@pytest.mark.parametrize('contents', [
+    pytest.param(b'not JSON', id='corrupt-json'),
+    pytest.param(b'{"params":', id='truncated-json'),
+    pytest.param(b'{"params":{"job_id":"job","request_id":"fire","extra_prompt":null},"note":"\xff"}',
+                 id='invalid-utf8'),
+    pytest.param(b'[]', id='non-object'),
+    pytest.param(b'{}', id='missing-params'),
+    pytest.param(b'{"params":null}', id='non-object-params'),
+])
+def test_unreadable_admission_journal_stops_fire(monkeypatch, contents):
+    journal = scheduler_authority.journal_path('job', 'fire')
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(contents)
+    peer(monkeypatch, lambda method, params: pytest.fail(f'Unexpected RPC {method}'))
+
+    with pytest.raises(scheduler_authority.CronExecutionUnknown):
+        scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire')
+    assert journal.read_bytes() == contents
+
+
+@pytest.mark.parametrize('contents', [b'{"params":', b'{"params":null}', b'{"params":{}}'],
+                         ids=['truncated-json', 'non-object-params', 'missing-identity'])
+def test_pause_for_unknown_preserves_unreadable_journal(contents):
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+    journal = scheduler_authority.journal_path(job['id'], 'fire')
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(contents)
+
+    scheduler_authority.pause_for_unknown(job['id'], 'fire', 'unverified admission')
+    paused = jobs.get_job(job['id'])
+    assert (paused['state'], paused['paused_reason']) == ('paused', 'unverified admission')
+    assert journal.read_bytes() == contents
+
+
+@pytest.mark.parametrize('extra_prompt, expected_state', [('new', 'paused'), ('original', 'scheduled')])
+def test_receipt_only_lifts_pause_for_matching_prompt(monkeypatch, extra_prompt, expected_state):
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+    fire = executions.create_execution(job['id'], source='test')['id']
+    params = {'job_id': job['id'], 'request_id': fire, 'extra_prompt': 'original'}
+    journal = scheduler_authority.journal_path(job['id'], fire)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    saved = json.dumps({'params': params, 'receipt': None}).encode()
+    journal.write_bytes(saved)
+
+    def lose_reply(method, params):
+        raise gateway_client.GatewayClientError('disconnected')
+
+    peer(monkeypatch, lose_reply)
+    scheduler.run_one_job(dict(job, execution_id=fire), extra_prompt=extra_prompt)
+    assert jobs.get_job(job['id'])['state'] == 'paused'
+    if extra_prompt != params['extra_prompt']:
+        assert journal.read_bytes() == saved
+
+    peer(monkeypatch, lambda method, params: {'status': 'terminal', 'job': job,
+                                             'result': [True, 'document', 'answer', None]})
+    scheduler_authority.reconcile_pending()
+    assert not journal.exists()
+    assert jobs.get_job(job['id'])['state'] == expected_state
 
 
 @pytest.mark.parametrize('answer', ['  \n', '[CRON_FAILURE]\nchild task failed'], ids=['blank', 'declared'])

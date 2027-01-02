@@ -3254,7 +3254,7 @@ def _run_one_job_body(
             from cron.scheduler_authority import pause_for_unknown
             # One sanitized string for both stores: _lift_pause matches the pause by its reason.
             reason = sanitize_persisted_error(str(e)) or "unverified admission"
-            pause_for_unknown(job["id"], execution_id, reason)
+            pause_for_unknown(job["id"], execution_id, reason, extra_prompt=extra_prompt)
             give_up_execution(execution_id, reason=reason)
             logger.error("Cron %s paused with unverified admission: %s", job["id"], e)
             return False

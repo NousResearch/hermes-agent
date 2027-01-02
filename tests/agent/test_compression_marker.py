@@ -123,3 +123,144 @@ def test_compaction_user_quotes_preserve_folded_followups_and_trailing_image_ref
     lit_turns = [{"role": "user", "content": literal}]
     assert "in my transcript?" in _build_verbatim_user_section(lit_turns)
     assert "--- Attached Context ---" in _build_verbatim_user_section(lit_turns)
+
+
+def test_attached_file_unlabeled_inner_fence_stripped_using_producer_output(tmp_path):
+    """Unlabeled inner triple-backtick fences inside real @file: output must not end the outer block early."""
+    import asyncio
+    from agent.context_references import preprocess_context_references_async
+    from session_rules.turns import _merge_consecutive_users
+
+    md_path = tmp_path / "notes.md"
+    md_path.write_text(
+        "# Checklist\n\n```\nplain unlabeled example\n```\n\nTail after unlabeled fence.\n",
+        encoding="utf-8",
+    )
+    result = asyncio.run(
+        preprocess_context_references_async(
+            f"@file:{md_path} Follow the checklist.",
+            cwd=tmp_path,
+            context_length=16000,
+            allowed_root=tmp_path,
+        )
+    )
+    assert "--- Attached Context ---" in result.message
+    assert "plain unlabeled example" in result.message
+    assert "Tail after unlabeled fence." in result.message
+
+    single_rows = [{"role": "user", "content": result.message}]
+    for out in (_build_verbatim_user_section(single_rows), ContextCompressor._latest_user_task_snapshot(single_rows)):
+        assert f"@file:{md_path}" in out
+        assert "Follow the checklist." in out
+        assert "--- Attached Context ---" not in out
+        assert "plain unlabeled example" not in out
+        assert "Tail after unlabeled fence." not in out
+
+    merged_no_uid, repairs = _merge_consecutive_users([
+        {"role": "user", "content": result.message},
+        {"role": "user", "content": "Skip step two."},
+        {"role": "user", "content": "Report back when done."},
+    ])
+    assert repairs == 2 and len(merged_no_uid) == 1
+    for out in (_build_verbatim_user_section(merged_no_uid), ContextCompressor._latest_user_task_snapshot(merged_no_uid)):
+        assert "Follow the checklist." in out
+        assert "Skip step two." in out
+        assert "Report back when done." in out
+        assert "--- Attached Context ---" not in out
+        assert "plain unlabeled example" not in out
+        assert "Tail after unlabeled fence." not in out
+
+
+def test_context_warnings_literal_bullets_preserved_while_generated_warnings_stripped(tmp_path):
+    """User-authored Context Warnings headings with ordinary bullets stay intact; generated warnings strip."""
+    import asyncio
+    from agent.context_references import preprocess_context_references_async
+
+    literal = (
+        "Review these notes:\n\n"
+        "--- Context Warnings ---\n"
+        "- auth.py: do not modify\n"
+        "- keep README updated"
+    )
+    lit_turns = [{"role": "user", "content": literal}]
+    for out in (_build_verbatim_user_section(lit_turns), ContextCompressor._latest_user_task_snapshot(lit_turns)):
+        assert "--- Context Warnings ---" in out
+        assert "- auth.py: do not modify" in out
+        assert "- keep README updated" in out
+
+    missing = tmp_path / "missing.md"
+    result = asyncio.run(
+        preprocess_context_references_async(
+            f"@file:{missing} Explain why this failed.",
+            cwd=tmp_path,
+            context_length=16000,
+            allowed_root=tmp_path,
+        )
+    )
+    assert "--- Context Warnings ---" in result.message
+    warn_turns = [{"role": "user", "content": result.message}]
+    for out in (_build_verbatim_user_section(warn_turns), ContextCompressor._latest_user_task_snapshot(warn_turns)):
+        assert "Explain why this failed." in out
+        assert "--- Context Warnings ---" not in out
+        assert "file not found" not in out
+
+    soft_limit = (
+        "@file:/tmp/big.md Summarize this.\n\n"
+        "--- Context Warnings ---\n"
+        "- @ context injection warning: 20000 tokens exceeds the 25% soft limit (16000)."
+    )
+    soft_turns = [{"role": "user", "content": soft_limit}]
+    for out in (_build_verbatim_user_section(soft_turns), ContextCompressor._latest_user_task_snapshot(soft_turns)):
+        assert "Summarize this." in out
+        assert "--- Context Warnings ---" not in out
+        assert "soft limit" not in out
+
+
+def test_three_turn_uidless_fold_with_url_expansion_preserves_middle_correction():
+    """UID-less 3-turn folds starting with an unbounded @url: block must preserve middle user corrections."""
+    from session_rules.turns import _merge_consecutive_users
+
+    u1 = {
+        "role": "user",
+        "content": (
+            "@url:https://example.com/spec Read this spec.\n\n"
+            "--- Attached Context ---\n\n"
+            "🌐 @url:https://example.com/spec (42 tokens)\n"
+            "# Spec Title\n\n"
+            "Section 1 details.\n\n"
+            "Section 2 details."
+        ),
+    }
+    u2 = {"role": "user", "content": "Stop, do not touch auth.py. Only update the README."}
+    u3 = {"role": "user", "content": "Also add a changelog entry."}
+
+    merged_no_uid, repairs = _merge_consecutive_users([dict(u1), dict(u2), dict(u3)])
+    assert repairs == 2 and len(merged_no_uid) == 1
+    for out in (_build_verbatim_user_section(merged_no_uid), ContextCompressor._latest_user_task_snapshot(merged_no_uid)):
+        assert "@url:https://example.com/spec Read this spec." in out
+        assert "Stop, do not touch auth.py. Only update the README." in out
+        assert "Also add a changelog entry." in out
+
+    merged_with_uid, _ = _merge_consecutive_users([
+        {**u1, "message_uid": "u1"},
+        {**u2, "message_uid": "u2"},
+        {**u3, "message_uid": "u3"},
+    ])
+    for out in (_build_verbatim_user_section(merged_with_uid), ContextCompressor._latest_user_task_snapshot(merged_with_uid)):
+        assert "@url:https://example.com/spec Read this spec." in out
+        assert "Stop, do not touch auth.py. Only update the README." in out
+        assert "Also add a changelog entry." in out
+        assert "--- Attached Context ---" not in out
+        assert "Section 1 details." not in out
+        assert "Section 2 details." not in out
+
+    single_url_with_image = [{"role": "user", "content": u1["content"] + "\n@image:/tmp/shot.png"}]
+    for out in (
+        _build_verbatim_user_section(single_url_with_image),
+        ContextCompressor._latest_user_task_snapshot(single_url_with_image),
+    ):
+        assert "@url:https://example.com/spec Read this spec." in out
+        assert "@image:/tmp/shot.png" in out
+        assert "--- Attached Context ---" not in out
+        assert "Section 1 details." not in out
+        assert "Section 2 details." not in out

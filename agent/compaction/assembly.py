@@ -256,19 +256,18 @@ def _mark_model_only_restatement(row: Message) -> None:
 def _typed_user_text(content: str, *, message: Optional[Mapping[str, Any]] = None) -> str:
     """User-typed text for ``/skill`` and ``@file`` turns; keeps line breaks for redaction, strips context footers."""
     from agent.compaction.attempt import _request_text_as_typed
-    from agent.context_references import strip_context_footers
+    from agent.context_references import iter_user_turn_parts, strip_context_footers
     from agent.skill_commands import skills_loaded_by_scaffold
     from session_rules.turns import describe_skill_invocation, extract_user_instruction_from_skill_message
-    from session_rules.user_provenance import merged_text_constituents
-    def _clean(part: str) -> str:
+    def _clean(part: str, allow_unbounded: bool) -> str:
         req = _request_text_as_typed(part)
         if skills_loaded_by_scaffold(req):
             desc, instr = describe_skill_invocation(req, separator=" ") or "", extract_user_instruction_from_skill_message(req) or ""
             one = " ".join(instr.split())
             part = desc.removesuffix(one) + instr if one and desc.endswith(one) else desc
-        return stripped if (stripped := strip_context_footers(part)).strip() else part
-    parts = merged_text_constituents(message, content) if message is not None else None
-    return "\n\n".join(c for p in parts if (c := _clean(p)).strip()) if parts is not None else _clean(content)
+        return stripped if (stripped := strip_context_footers(part, allow_unbounded=allow_unbounded)).strip() else part
+    parts = iter_user_turn_parts(content, message)
+    return "\n\n".join(c for p, unbounded in parts if (c := _clean(p, unbounded)).strip()) if len(parts) > 1 else _clean(*parts[0])
 
 
 @dataclass

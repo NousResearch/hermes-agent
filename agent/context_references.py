@@ -13,7 +13,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Awaitable, Callable, Iterator, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
@@ -179,87 +179,133 @@ _ATTACHED_FOOTER_HEADER = "--- Attached Context ---"
 _ATTACHED_BLOCK_PREFIXES = ("📄 ", "🧾 ", "📎 ", "📁 ", "🌐 ", "📌 ")
 _FENCED_BLOCK_PREFIXES = ("📄 ", "🧾 ")
 _TRAILING_IMAGE_REF_RE = re.compile(r'^@image:(?:"[^"\n]+"|\x27[^\x27\n]+\x27|`[^`\n]+`|\S+)$')
+_WARNING_LABEL = rf"(?:{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|[^\s:]+(?::\d+(?:-\d+)?)?)"
+_SHORT_FILE_WARNING_REASONS = (
+    r"file not found"
+    r"|path is not a file"
+    r"|not expanded \(maximum \d+ @-references per message\)"
+    r"|path (?:uses a Windows NT/device namespace prefix|is outside the allowed workspace"
+    r"|is a sensitive credential|could not be verified against the credential deny-list"
+    r"|belongs to another Hermes profile)"
+)
+_GENERATED_WARNING_LINE_RE = re.compile(
+    rf"^- (?:"
+    rf"@(?: context injection (?:refused|warning): "
+    rf"|(?:diff|staged): "
+    rf"|[A-Za-z][A-Za-z0-9_-]*:(?:{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+): )"
+    rf"|{_WARNING_LABEL}: (?:{_SHORT_FILE_WARNING_REASONS})"
+    rf")"
+)
 
 
-def _is_trailing_image_run(lines: list[str], start: int) -> bool:
-    """True when ``lines[start:]`` contains only ``@image:<ref>`` lines (and optional blank lines)."""
-    seen = False
-    for line in lines[start:]:
-        stripped = line.strip()
+def _trailing_image_run_start(lines: list[str]) -> int:
+    """Index of the first line in a trailing run of ``@image:<ref>`` lines (and blank lines), or ``len(lines)``."""
+    idx = len(lines)
+    first_image = idx
+    while idx > 0:
+        stripped = lines[idx - 1].strip()
         if not stripped:
+            idx -= 1
             continue
-        if not _TRAILING_IMAGE_REF_RE.fullmatch(stripped):
-            return False
-        seen = True
-    return seen
+        if _TRAILING_IMAGE_REF_RE.fullmatch(stripped):
+            idx -= 1
+            first_image = idx
+            continue
+        break
+    return first_image
 
 
 def _is_footer_start(lines: list[str], idx: int) -> bool:
     """True when ``lines[idx]`` starts a real expansion footer rather than a literal prose mention."""
     line = lines[idx]
     if line == _WARNINGS_FOOTER_HEADER:
-        return idx + 1 < len(lines) and lines[idx + 1].startswith("- ")
+        return idx + 1 < len(lines) and bool(_GENERATED_WARNING_LINE_RE.match(lines[idx + 1]))
     if line == _ATTACHED_FOOTER_HEADER:
         probe = idx + 1
-        while probe < len(lines) and not lines[probe].strip():
+        if probe < len(lines) and not lines[probe]:
             probe += 1
         return probe < len(lines) and lines[probe].startswith(_ATTACHED_BLOCK_PREFIXES)
     return False
 
 
-def _consume_fenced_block(lines: list[str], start: int) -> int:
-    """Advance past a ``📄`` / ``🧾`` header and its fenced code block (respecting inner labeled fences)."""
-    n = len(lines)
-    if start + 1 >= n or not lines[start + 1].startswith("```"):
-        return start + 1
-    depth = 1
+def _can_follow_outer_fence(lines: list[str], next_idx: int, trailing_image_start: int) -> bool:
+    if next_idx >= trailing_image_start or not lines[next_idx]:
+        return True
+    return bool(_TRAILING_IMAGE_REF_RE.fullmatch(lines[next_idx].strip()))
+
+
+def _consume_fenced_block(lines: list[str], start: int, trailing_image_start: int) -> int | None:
+    """Advance past a ``📄`` / ``🧾`` header and its fenced code block, or ``None`` if unclosed."""
+    if start + 1 >= trailing_image_start or not lines[start + 1].startswith("```"):
+        return None
+    inner_fences: list[int] = []
     idx = start + 2
-    while idx < n and depth > 0:
+    while idx < trailing_image_start:
         line = lines[idx]
         if line.startswith("```"):
-            depth += 1 if line[3:].strip() else -1
+            rest = line.lstrip("`")
+            ticks = len(line) - len(rest)
+            info = rest.strip()
+            if inner_fences:
+                if not info and ticks >= inner_fences[-1]:
+                    inner_fences.pop()
+            elif info or ticks > 3:
+                inner_fences.append(ticks)
+            elif line == "```" and _can_follow_outer_fence(lines, idx + 1, trailing_image_start):
+                return idx + 1
+            else:
+                inner_fences.append(ticks)
         idx += 1
-    return idx
+    return None
 
 
-def _consume_attached_block(lines: list[str], start: int) -> int:
+def _consume_attached_block(
+    lines: list[str], start: int, trailing_image_start: int, *, allow_unbounded: bool,
+) -> int | None:
     """Advance past one expansion block emitted by ``preprocess_context_references_async``."""
-    n = len(lines)
     head = lines[start]
     if head.startswith(_FENCED_BLOCK_PREFIXES):
-        return _consume_fenced_block(lines, start)
+        return _consume_fenced_block(lines, start, trailing_image_start)
     if head.startswith(("📎 ", "📁 ")):
         idx = start + 1
-        while idx < n and lines[idx].strip() and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[idx].strip()):
+        while idx < trailing_image_start and lines[idx].strip() and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[idx].strip()):
             idx += 1
         return idx
+    if not allow_unbounded:
+        return None
     idx = start + 1
-    while idx < n and not _is_footer_start(lines, idx) and not _is_trailing_image_run(lines, idx):
+    while idx < trailing_image_start and not _is_footer_start(lines, idx):
         idx += 1
     return idx
 
 
-def _skip_footer_section(lines: list[str], idx: int) -> int:
+def _skip_footer_section(
+    lines: list[str], idx: int, trailing_image_start: int, *, allow_unbounded: bool,
+) -> int | None:
     """Consume one ``--- Context Warnings ---`` or ``--- Attached Context ---`` section starting at *idx*."""
-    n = len(lines)
     if lines[idx] == _WARNINGS_FOOTER_HEADER:
         idx += 1
-        while idx < n and lines[idx].startswith("- "):
+        start = idx
+        while idx < trailing_image_start and _GENERATED_WARNING_LINE_RE.match(lines[idx]):
             idx += 1
-        return idx
+        return idx if idx > start else None
     idx += 1
-    while idx < n:
+    consumed = False
+    while idx < trailing_image_start:
         probe = idx
-        while probe < n and not lines[probe].strip():
+        while probe < trailing_image_start and not lines[probe].strip():
             probe += 1
-        if probe < n and lines[probe].startswith(_ATTACHED_BLOCK_PREFIXES):
-            idx = _consume_attached_block(lines, probe)
-            continue
-        break
-    return idx
+        if probe >= trailing_image_start or not lines[probe].startswith(_ATTACHED_BLOCK_PREFIXES):
+            break
+        end = _consume_attached_block(lines, probe, trailing_image_start, allow_unbounded=allow_unbounded)
+        if end is None:
+            break
+        consumed = True
+        idx = end
+    return idx if consumed else None
 
 
-def strip_context_footers(text: str) -> str:
+def strip_context_footers(text: str, *, allow_unbounded: bool = True) -> str:
     """Return *text* without ``--- Context Warnings ---`` / ``--- Attached Context ---`` footers.
 
     Only strips blocks matching the producer's structure (leaving literal prose mentions untouched)
@@ -270,25 +316,46 @@ def strip_context_footers(text: str) -> str:
         return text
     lines = text.split("\n")
     n = len(lines)
+    trailing_image_start = _trailing_image_run_start(lines)
     kept: list[str] = []
     idx = 0
     while idx < n:
         if idx > 0 and _is_footer_start(lines, idx):
-            while kept and not kept[-1].strip():
-                kept.pop()
-            idx = _skip_footer_section(lines, idx)
-            probe = idx
-            while probe < n and not lines[probe].strip():
-                probe += 1
-            if probe >= n:
-                break
-            if kept and not _is_footer_start(lines, probe) and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[probe].strip()):
-                kept.append("")
-            idx = probe
-            continue
+            end = _skip_footer_section(lines, idx, trailing_image_start, allow_unbounded=allow_unbounded)
+            if end is not None:
+                while kept and not kept[-1].strip():
+                    kept.pop()
+                probe = end
+                while probe < n and not lines[probe].strip():
+                    probe += 1
+                if probe >= n:
+                    break
+                if kept and not _TRAILING_IMAGE_REF_RE.fullmatch(lines[probe].strip()):
+                    kept.append("")
+                idx = probe
+                continue
         kept.append(lines[idx])
         idx += 1
     return "\n".join(kept).rstrip()
+
+
+def iter_user_turn_parts(content: str, message: Mapping[str, Any] | None) -> list[tuple[str, bool]]:
+    """Split *content* into ``(part, allow_unbounded)`` pairs for a possibly merged user row.
+
+    Exact ``MERGED_TURN_SPANS`` constituents and unmerged rows allow stripping unbounded
+    ``🌐`` / ``📌`` blocks; a ``MERGED_TURN_PREFIX``-only prefix may hold multiple folded turns,
+    so it fails closed (``allow_unbounded=False``) to preserve ambiguous follow-up instructions.
+    """
+    if message is None:
+        return [(content, True)]
+    from session_rules.turn_spans import span_texts
+    from session_rules.user_provenance import merged_text_constituents
+
+    if (spanned := span_texts(message, content)) is not None:
+        return [(part, True) for part in spanned]
+    if (parts := merged_text_constituents(message, content)) is not None:
+        return [(part, idx > 0) for idx, part in enumerate(parts)]
+    return [(content, True)]
 
 
 UrlFetcher = Callable[[str], str | Awaitable[str]] | None

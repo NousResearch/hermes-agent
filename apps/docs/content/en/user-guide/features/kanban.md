@@ -210,6 +210,42 @@ chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
 so path-traversal tricks can't name a board.
 
+#### Board default workspace kind
+
+A board can declare the workspace kind its new tasks are born with, so
+cards don't repeat `--workspace` on every creation:
+
+```bash
+# Declare (or re-point) the kind: scratch | worktree | dir.
+hermes kanban boards set-default-workdir atm10-server /srv/atm10   # worktree needs a git repo
+hermes kanban boards set-default-workspace atm10-server worktree
+
+# Omit the kind to clear the declaration.
+hermes kanban boards set-default-workspace atm10-server
+```
+
+`worktree` and `dir` anchor tasks in the board's project directory
+(`set-default-workdir` / the dashboard's **Settings**): `worktree` requires
+that directory to be inside a git repository (each task gets
+`<repo>/.worktrees/<id>`), `dir` accepts any absolute directory. An anchor
+dispatch cannot use is refused at the write, not when a task fails to
+dispatch. Delegated child agents cannot change the declaration, like the
+other board settings.
+
+Precedence for a new card's workspace, highest first:
+
+1. An explicit per-task setting (`--workspace`, the task dialogs).
+2. The board's declared kind — including a declared `scratch`, which opts
+   out of a bound Project exactly like an explicit `scratch`.
+3. Otherwise nothing is pinned: a board bound to a Project inherits the
+   Project's repo as a worktree, and the create forms prefill a
+   non-destructive recommendation from the project directory (git repo →
+   worktree, plain directory → dir) that is submitted only if you keep it;
+   with neither, tasks get a disposable scratch workspace.
+
+Clearing the declaration returns the board to step 3 — not necessarily to
+scratch.
+
 ### Managing boards from the dashboard
 
 `hermes dashboard` → Kanban tab shows a board switcher at the top as soon

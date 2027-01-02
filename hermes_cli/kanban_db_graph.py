@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
 
@@ -217,3 +217,14 @@ def _insert_decomposed_child(
     )
     inherit_creator_origin(conn, new_id, root_id, created_at=now)
     return new_id
+
+
+def _missing_task_ids(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
+    """Subset of ``ids`` (order kept) with no ``tasks`` row."""
+    ids = list(ids)
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    rows = conn.execute(f"SELECT id FROM tasks WHERE id IN ({placeholders})", ids).fetchall()
+    present = {r["id"] for r in rows}
+    return [p for p in ids if p not in present]

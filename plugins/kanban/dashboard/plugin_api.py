@@ -1401,6 +1401,10 @@ class CreateBoardBody(BaseModel):
     icon: Optional[str] = None
     color: Optional[str] = None
     default_workdir: Optional[str] = None
+    # Kind tasks are born with when no explicit workspace is set (#123288); None = no declaration.
+    # GET reports the EFFECTIVE kind under ``default_workspace_kind`` and this declaration
+    # separately, so writing a GET payload back cannot mint a declaration (see _annotate_board_meta).
+    declared_workspace_kind: Optional[str] = None
     # Project (id or slug) scoping the board: default_workdir mirrors its primary repo, tasks inherit it.
     project_id: Optional[str] = None
     # Agent whose projects.db holds project_id (any agent's, from GET /projects?all_agents=1); omitted =
@@ -1418,6 +1422,8 @@ class RenameBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     project_id: Optional[str] = None
     project_profile: Optional[str] = None  # owner of project_id (see CreateBoardBody)
+    # None = leave unchanged; "" = clear; value = validated + set (see CreateBoardBody).
+    declared_workspace_kind: Optional[str] = None
 
 
 # Board transfer exchanges filesystem PATHS, not bytes (same contract as profile export/import):
@@ -1495,8 +1501,16 @@ def _board_counts(slug: str) -> dict[str, int]:
         return {}
 
 
+def _declared_workspace_kind(board: dict[str, Any]) -> Optional[str]:
+    """Kind the board declares for tasks without an explicit workspace (#123288); None = undeclared."""
+    return str(board.get("default_workspace_kind") or "").strip() or None
+
+
 def _default_workspace_kind(board: dict[str, Any]) -> str:
-    """Recommend a non-destructive task workspace from board metadata."""
+    """Effective task default: the declared kind when set (#123288), else a metadata recommendation."""
+    declared = str(board.get("default_workspace_kind") or "").strip()
+    if declared:
+        return declared
     workdir = str(board.get("default_workdir") or "").strip()
     if not workdir:
         return "scratch"
@@ -1507,6 +1521,11 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 
 def _annotate_board_meta(meta: dict) -> dict:
+    # ``default_workspace_kind`` keeps the meaning every client has read since it was
+    # introduced (the create forms prefill from it and submit the result): the kind a new task
+    # defaults to. The declaration is reported separately, so a read-modify-write of this
+    # payload never mints one.
+    meta["declared_workspace_kind"] = _declared_workspace_kind(meta)
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
     # Display only: an unresolved project (its owner agent gone) must not 400 a rename or re-point.
     lookup = _project_names()
@@ -1544,6 +1563,8 @@ def list_boards(include_archived: bool = Query(False)):
         # Live cards only — archived tasks are hidden from every default board view,
         # so counting them in the switcher badge would visibly disagree.
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
+        # Effective kind for existing clients, declaration under its own key (_annotate_board_meta).
+        b["declared_workspace_kind"] = _declared_workspace_kind(b)
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
         b["project_name"], b["project_owner_missing"] = project_name(pid, b.get("project_profile"))
@@ -1571,7 +1592,8 @@ def create_board_endpoint(payload: CreateBoardBody):
     with _value_error_400():
         meta = kanban_db.create_board(
             payload.slug, default_workdir=default_workdir, project_id=project_id,
-            project_profile=owner if project_id else None, **_board_display_kwargs(payload))
+            project_profile=owner if project_id else None,
+            default_workspace_kind=payload.declared_workspace_kind, **_board_display_kwargs(payload))
     if payload.switch:
         with _value_error_400():
             kanban_db.set_current_board(meta["slug"])
@@ -1597,9 +1619,14 @@ def rename_board(slug: str, payload: RenameBoardBody):
                 default_workdir = primary_path
         else:
             project_id = ""  # clear the scope
-    meta = kanban_db.write_board_metadata(
-        normed, default_workdir=default_workdir, project_id=project_id,
-        project_profile=owner if project_id else None, **_board_display_kwargs(payload))
+    default_workspace_kind: Optional[str] = None
+    if payload.declared_workspace_kind is not None:
+        default_workspace_kind = payload.declared_workspace_kind.strip()  # "" = clear
+    with _value_error_400():
+        meta = kanban_db.write_board_metadata(
+            normed, default_workdir=default_workdir, project_id=project_id,
+            project_profile=owner if project_id else None,
+            default_workspace_kind=default_workspace_kind, **_board_display_kwargs(payload))
     return {"board": _annotate_board_meta(meta)}
 
 

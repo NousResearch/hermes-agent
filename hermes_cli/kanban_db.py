@@ -37,7 +37,8 @@ from hermes_cli.kanban_constants import (
     VALID_STATUSES,
     task_path_segment,
 )
-from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
+from hermes_cli.kanban_db_graph import _missing_task_ids
+from hermes_cli.kanban_db_project_link import board_task_link, lookup_project, project_from_source_task
 from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, restore_loop_triage
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
@@ -1157,11 +1158,10 @@ def create_task(
         raise ValueError("title is required")
     if initial_status not in VALID_INITIAL_STATUSES:
         raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}")
-    # A project-scoped board anchors every new task to its project's repo
-    # (deterministic worktree + branch) without each surface repeating it.
-    # An explicit ``scratch`` (or ``project_id=""``) is a request for no project:
-    # it must not be upgraded to a worktree in the board's repo (#106342).
-    board_project_id, project_owner = board_project_link(_board_meta_for, board)
+    # The board's declared kind (#123288) pins an unspecified workspace BEFORE the
+    # project-inheritance check: a declared "scratch" is the same no-project opt-out
+    # as an explicit one (#106342); a garbage declaration in board.json raises here.
+    board_project_id, project_owner, workspace_kind = board_task_link(_board_meta_for, board, workspace_kind)
     if project_id is None and workspace_kind != "scratch":
         project_id = board_project_id
     if workspace_kind is None:
@@ -1291,7 +1291,17 @@ def create_task(
 
 
 def _board_meta_for(board: Optional[str]) -> dict:
-    return read_board_metadata(board if board else get_current_board())
+    meta = read_board_metadata(board if board else get_current_board())
+    # board.json is hand-editable: refuse a garbage declared kind loudly instead of
+    # bricking every create_task with an opaque error or birthing scratch silently.
+    kind = meta.get("default_workspace_kind")
+    if kind is not None and (not isinstance(kind, str) or kind.strip() not in VALID_WORKSPACE_KINDS):
+        raise ValueError(
+            f"board {board or get_current_board()!r} declares invalid default_workspace_kind "
+            f"{kind!r} in board.json; must be one of {sorted(VALID_WORKSPACE_KINDS)}. Fix or remove "
+            "the field (`hermes kanban boards set-default-workspace <slug> <scratch|worktree|dir>`)."
+        )
+    return meta
 
 
 def _project_branch_name(project_obj: Any, task_id: str, title: Optional[str]) -> Optional[str]:
@@ -1308,17 +1318,6 @@ def _link(conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
         "INSERT OR IGNORE INTO task_links (parent_id, child_id) VALUES (?, ?)",
         (parent_id, child_id),
     )
-
-
-def _missing_task_ids(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
-    """Subset of ``ids`` (order kept) with no ``tasks`` row."""
-    ids = list(ids)
-    if not ids:
-        return []
-    placeholders = ",".join("?" * len(ids))
-    rows = conn.execute(f"SELECT id FROM tasks WHERE id IN ({placeholders})", ids).fetchall()
-    present = {r["id"] for r in rows}
-    return [p for p in ids if p not in present]
 
 
 def _inherit_notify_subs(

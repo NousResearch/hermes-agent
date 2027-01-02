@@ -897,6 +897,26 @@ describe('truncateRewoundMessages', () => {
 
     expect(truncateRewoundMessages(messages as never, 13, 1).map(message => message.id)).toEqual(['m0', 'm1'])
   })
+
+  it("leaves a prompt that never reached the owner when the owner's event has already cut the chat", () => {
+    const messages = [
+      ...boundMessages(['first question', 'first answer']),
+      live('unsent question', 'user'),
+      { ...live('', 'assistant'), error: 'offline' }
+    ]
+
+    expect(truncateRewoundMessages(messages as never, 13, 1)).toEqual(messages)
+  })
+
+  it('cuts a prompt the gateway stored before its turn failed early, which has no row id either', () => {
+    const messages = [
+      ...boundMessages(['first question', 'first answer']),
+      live('stored question', 'user'),
+      { ...live('', 'assistant'), error: 'no credentials', durableComplete: false }
+    ]
+
+    expect(truncateRewoundMessages(messages as never, 13, 1).map(message => message.id)).toEqual(['m0', 'm1'])
+  })
 })
 
 describe('/steer', () => {

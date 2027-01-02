@@ -13,6 +13,7 @@ from datetime import UTC
 
 from agent.allowance.route import SessionUsageRoute
 from hermes_cli.model_data_policy_guard import data_training_warning
+from hermes_cli.secret_snapshot import reuse_profile_secret_snapshot
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -126,6 +127,7 @@ def _without_slug(rows: list[dict], slug: str) -> list[dict]:
 # ─── Public: payload builder ────────────────────────────────────────────
 
 
+@reuse_profile_secret_snapshot()
 def build_models_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
     picker_hints: bool = False, canonical_order: bool = False, pricing: bool = False,
@@ -306,7 +308,7 @@ def build_model_options_payload(
     refresh = bool(refresh)
     from hermes_cli.auth_zai_kimi import deferred_zai_probe
     # Resolving a provider's credentials can probe its endpoint; a normal open never waits on that.
-    with nullcontext() if refresh else deferred_zai_probe():
+    with reuse_profile_secret_snapshot(), (nullcontext() if refresh else deferred_zai_probe()):
         payload = build_models_payload(
             ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
             picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,

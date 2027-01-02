@@ -20,7 +20,10 @@ process loaded from them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import enum
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -112,28 +115,87 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
     return ProfileSecretSnapshot(home, values, provenance)
 
 
+_SNAPSHOT_CACHE: contextvars.ContextVar[Optional[dict[tuple[object, ...], ProfileSecretSnapshot]]] = (
+    contextvars.ContextVar("hermes_profile_secret_snapshot_cache", default=None)
+)
+
+
+def _snapshot_cache_state() -> tuple[Path, bool, bool, bool, tuple[object, ...]]:
+    from agent.safe_worker_policy import worker_config_snapshot
+    from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
+    from hermes_cli import managed_scope
+    from hermes_constants import get_hermes_home
+
+    home = Path(current_secret_scope_home() or get_hermes_home())
+    frozen = worker_config_snapshot() is not None
+    multiplex = is_multiplex_active()
+    scope_bound = current_secret_scope() is not None
+    key: tuple[object, ...] = (
+        home, frozen, multiplex, scope_bound,
+        managed_scope.get_managed_dir(), profile_env.env_file_generation(),
+    )
+    return home, frozen, multiplex, scope_bound, key
+
+
+def read_current_profile_secret_snapshot(
+    load_read: Callable[[], tuple[Path, Mapping[str, str]]],
+) -> ProfileSecretSnapshot:
+    """Return the active profile's snapshot, reusing the ``reuse_profile_secret_snapshot()`` entry
+    when present and calling *load_read* only on a miss (or outside a reuse block)."""
+    cache = _SNAPSHOT_CACHE.get()
+    if cache is not None:
+        _, _, _, _, key = _snapshot_cache_state()
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+    return current_profile_secret_snapshot(read=load_read())
+
+
+@contextlib.contextmanager
+def reuse_profile_secret_snapshot() -> Iterator[None]:
+    """Memoize ``current_profile_secret_snapshot`` for one read-only build (e.g. model picker).
+
+    Re-entrant: nested calls share the outer cache so ``build_model_options_payload`` ->
+    ``build_models_payload`` -> ``list_authenticated_providers`` read and parse ``.env`` once per
+    profile instead of once per credential lookup. Scoped to the current context and keyed by
+    profile home, secret-scope binding, worker policy, managed dir, and ``env_file_generation()``,
+    so profile switches and in-process ``.env`` writes never reuse a stale or foreign snapshot."""
+    if _SNAPSHOT_CACHE.get() is not None:
+        yield
+        return
+    token = _SNAPSHOT_CACHE.set({})
+    try:
+        yield
+    finally:
+        _SNAPSHOT_CACHE.reset(token)
+
+
 def current_profile_secret_snapshot(*, read: Optional[tuple[Path, Mapping[str, str]]] = None) -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
     source or managed value is lent. A home not the process's own sets no process-global name (the process's, as
     ``get_secret`` reads it); the process's own takes the managed ``.env``'s too, launch-only keys still dropped,
-    as the load applies them over the user's. Built on every call, from the files as they are; *read* is a
-    ``.env`` path and what ``load_env_file`` returned for it just now, used instead of reading that file again."""
-    from agent.safe_worker_policy import worker_config_snapshot
-    from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
-    from hermes_constants import get_hermes_home
-
-    home = Path(current_secret_scope_home() or get_hermes_home())
-    if worker_config_snapshot() is not None:
-        return ProfileSecretSnapshot(home, {}, {})
-    if is_multiplex_active() and current_secret_scope() is None:
+    as the load applies them over the user's. Built on every call, from the files as they are (unless inside
+    ``reuse_profile_secret_snapshot()``); *read* is a ``.env`` path and what ``load_env_file`` returned for it
+    just now, used instead of reading that file again."""
+    cache = _SNAPSHOT_CACHE.get()
+    home, frozen, multiplex, scope_bound, key = _snapshot_cache_state()
+    if cache is not None and read is None and key in cache:
+        return cache[key]
+    if frozen:
+        snapshot = ProfileSecretSnapshot(home, {}, {})
+    elif multiplex and not scope_bound:
         own = _own_dotenv(home, read)
-        return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    owned = _owns(home, None)
-    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else (),
-                     read=read)
-    return _walk(home, layers, process_home=owned, template_env=None)
+        snapshot = ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    else:
+        owned = _owns(home, None)
+        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else (),
+                         read=read)
+        snapshot = _walk(home, layers, process_home=owned, template_env=None)
+    if cache is not None and (read is None or key not in cache):
+        cache[key] = snapshot
+    return snapshot
 
 
 def _own_dotenv(home: Path, read: Optional[tuple[Path, Mapping[str, str]]]) -> Mapping[str, str]:

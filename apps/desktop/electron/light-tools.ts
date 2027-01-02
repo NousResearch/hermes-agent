@@ -168,8 +168,14 @@ export interface LightToolsHost {
 export class LightTools {
   private status: LightToolsState['status'] | null = null
   private percent: number | undefined
+  /** The user removed the tools: they come back only when the user allows an agent or asks for them. */
+  private removed = false
   private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
+  /** Settles once a running job has this build's own tools in place, before any download it goes on to. */
+  private unpacked?: PromiseWithResolvers<void>
+  /** This build's own Git is being put in place: it counts as packed until `changed` has announced it. */
+  private settling = false
 
   constructor(private readonly host: LightToolsHost) {}
 
@@ -256,11 +262,19 @@ export class LightTools {
     const stage = path.join(this.host.root, '.partial')
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
+    this.removed = false
+    this.unpacked = Promise.withResolvers()
     this.active = names
     try {
       for (const name of names) {
         await removeTree(stage)
+        this.settling ||= name === 'git' && Boolean(this.host.pins.git?.bundled)
         await this.installOne(name, this.host.pins[name]!, stage, signal)
+        if (this.host.pins[name]!.bundled && name !== names.at(-1)) {
+          this.settling = false
+          this.host.changed()
+          this.unpacked?.resolve()
+        }
       }
       ended = null
     } catch (error) {
@@ -272,11 +286,15 @@ export class LightTools {
     await removeTree(stage).catch(() => undefined)
     this.status = ended
     this.active = undefined
+    this.unpacked = undefined
+    this.settling = false
     this.host.changed()
   }
 
   private async remove() {
     this.status = 'removing'
+    // Even if deleting fails halfway: the folder may already be out of use.
+    this.removed = true
     try {
       // Nothing to move when an earlier try got that far: finish deleting it.
       await (existsSync(this.host.root) ? this.discard(this.host.root) : removeTree(`${this.host.root}.removed`))
@@ -296,11 +314,29 @@ export class LightTools {
     return done
   }
 
+  /**
+   * This build's own Git while it is still packed: where its bash will be, whether the user removed it or the last
+   * try ended without it, and whether it is going in now (an older one it replaces may already be gone).
+   */
+  packedGit(): { gaveUp: boolean; settling: boolean; shell: string } | null {
+    const pin = this.host.pins.git
+
+    return pin?.bundled && (this.settling || this.wanted().includes('git'))
+      ? {
+          gaveUp: this.removed || this.status === 'failed' || this.status === 'cancelled',
+          settling: this.settling,
+          shell: path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
+        }
+      : null
+  }
+
   /** Something needs a tool this build carries. True once every such tool is in place. */
   async unpackBundled(): Promise<boolean> {
     const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)
-    await this.pending?.done
-    const names = missing()
+    // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
+    const joined = this.active ?? []
+    await (this.unpacked ? Promise.race([this.pending?.done, this.unpacked.promise]) : this.pending?.done)
+    const names = missing().filter(name => !joined.includes(name))
     if (names.length) {
       await (this.pending?.done ?? this.run(signal => this.install(names, signal)))
     }

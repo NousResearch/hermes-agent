@@ -195,7 +195,12 @@ class PluginCatalogEntry:
 
 
 def get_catalog_dir() -> Path:
-    """The ``plugin-catalog/`` directory shipped with this checkout."""
+    """``HERMES_BUNDLED_PLUGIN_CATALOG`` (sealed packaging, e.g. Nix) if it is a directory, else the
+    ``plugin-catalog/`` beside the code."""
+    # health: allow HX002 -- a packager path like HERMES_BUNDLED_AGENT_CATALOG, not a setting
+    override = os.getenv("HERMES_BUNDLED_PLUGIN_CATALOG", "").strip()
+    if override and (packaged := Path(override).resolve()).is_dir():
+        return packaged
     return Path(project_root_str()) / "plugin-catalog"
 
 
@@ -496,6 +501,8 @@ def invalidate_live_cache_for_home(home: Path) -> None:
     """
     try:
         (Path(home) / "cache" / "plugin-catalog.json").unlink(missing_ok=True)
+        # Expired, not deleted: the agent feed's cache also remembers removals, which must outlive it.
+        os.utime(Path(home) / "cache" / "agent-catalog.json", (0, 0))
     except Exception as exc:
         logger.debug("Plugin catalog: could not drop the live cache under %s: %s", home, exc)
 
@@ -534,18 +541,18 @@ def _download_live_catalog(httpx: Any) -> bytes:
     return download_published_json(httpx, LIVE_CATALOG_URLS, _check_live_payload, _DOWNLOAD_DEADLINE_SECONDS)
 
 
-def download_published_json(httpx: Any, urls: tuple[str, ...], check: Callable[[bytes], None],
-                            budget_seconds: float) -> bytes:
+def download_published_json(httpx: Any, urls: tuple[str, ...], check: Callable[[bytes], object],
+                            budget_seconds: float, *, max_bytes: int | None = None) -> bytes:
     """Body of the first of *urls* that answers with a document *check* accepts, following redirects only
     onto :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
-    (see :func:`_read_capped`). The whole download, every URL and redirect included, has
-    *budget_seconds*: httpx's timeout bounds each read, so a body trickling in under
+    or a feed's smaller *max_bytes* (see :func:`_read_capped`). The whole download, every URL and redirect
+    included, has *budget_seconds*: httpx's timeout bounds each read, so a body trickling in under
     it would otherwise hold the caller for minutes."""
     deadline = time.monotonic() + budget_seconds
     failure: Exception = ValueError("live catalog: no URL configured")
     for url in urls:
         try:
-            body = _download_from(httpx, url, deadline, budget_seconds)
+            body = _download_from(httpx, url, deadline, budget_seconds, max_bytes=max_bytes)
             # A mirror answering 200 with a broken document must not stop the next URL being tried.
             check(body)
             return body
@@ -562,7 +569,8 @@ def _check_live_payload(body: bytes) -> None:
         raise ValueError("unexpected live catalog payload")
 
 
-def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float) -> bytes:
+def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float, *,
+                   max_bytes: int | None = None) -> bytes:
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:  # no further URL or redirect once the time is used up
@@ -577,11 +585,12 @@ def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float)
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp, deadline, budget_seconds)
+            return _read_capped(resp, deadline, budget_seconds, max_bytes=max_bytes)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_DEADLINE_SECONDS) -> bytes:
+def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_DEADLINE_SECONDS, *,
+                 max_bytes: int | None = None) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
     give up once ``time.monotonic()`` passes *deadline*.
 
@@ -593,6 +602,7 @@ def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_D
     if encoding not in ("identity", "gzip"):
         raise ValueError(f"live catalog: unsupported content-encoding {encoding!r}")
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+    limit = _MAX_LIVE_BYTES if max_bytes is None else min(_MAX_LIVE_BYTES, max_bytes)
     body = bytearray()
     raw_len = 0
     late = f"live catalog download exceeded {budget_seconds:g}s"
@@ -602,10 +612,10 @@ def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_D
         raw_len += len(chunk)
         if inflate is None:
             body += chunk
-        while inflate is not None and chunk and not inflate.eof and len(body) <= _MAX_LIVE_BYTES:
-            body += inflate.decompress(chunk, _MAX_LIVE_BYTES + 1 - len(body))
+        while inflate is not None and chunk and not inflate.eof and len(body) <= limit:
+            body += inflate.decompress(chunk, limit + 1 - len(body))
             chunk = inflate.unconsumed_tail
-        if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
+        if len(body) > limit or raw_len > limit:
             raise ValueError("live catalog payload too large")
         if time.monotonic() > deadline:
             raise TimeoutError(late)
@@ -709,6 +719,21 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
         logger.debug("Plugin catalog: live fetch failed: %s", exc)
         _live_fetch_failed_until = time.time() + LIVE_CATALOG_FAILURE_TTL_SECONDS
         return _stale_live_cache(cache)
+
+
+_early_refresh_failed_until = 0.0  # a read of a fresh saved copy clears _live_fetch_failed_until
+
+
+def refresh_live_catalog_early() -> bool:
+    """Download the live catalog before its TTL ends, for a caller missing an entry. False when no
+    attempt was made: one failed, or the saved copy was written, within the failure window."""
+    global _early_refresh_failed_until
+    if (live_fetch_recently_failed() or time.time() < _early_refresh_failed_until
+            or live_cache_signature(LIVE_CATALOG_FAILURE_TTL_SECONDS)):
+        return False
+    fetch_live_catalog(force=True)
+    _early_refresh_failed_until = _live_fetch_failed_until
+    return True
 
 
 _in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time

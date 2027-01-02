@@ -14,8 +14,10 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.message_sanitization import coerce_tool_name, deterministic_call_id
+from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
+from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
@@ -81,6 +83,13 @@ def _canonical_issuer_kind(kind: Any) -> Any:
     if isinstance(kind, str) and kind.startswith("other:"):
         return _classify_responses_issuer(base_url=kind[len("other:"):])
     return kind
+
+
+def _requires_reasoning_text(issuer_kind: Any) -> bool:
+    """DeepSeek's own API answers 400 to a replayed reasoning item without a non-empty ``reasoning_text``, even
+    beside its blob; one space satisfies it (#133792). Host only: a proxy in front of it may refuse the field."""
+    return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and matches_reasoning_echo_family(
+        "deepseek", None, None, issuer_kind[len("other:"):])
 
 
 # Per-process throttle for the cross-issuer skip warning.
@@ -250,9 +259,6 @@ _TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
     "clock_call_output": ("id", "call_id", "output", "status"),
 }
 _TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
-# ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating
-# ``deadline: "24h"`` does not renew it, so the turn must end instead of continuing.
-REASONING_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
 
 
 def is_persistent_reasoning_request(api_kwargs: Any) -> bool:
@@ -607,13 +613,14 @@ def _resolve_call_id(
     raw_call_id: Any, raw_item_id: Any, fn_name: str, arguments: Any, index: int, *, canonicalize_fc: bool,
 ) -> str:
     """Pick a non-blank call_id: explicit -> embedded in ``call|fc`` id -> (replay only)
-    canonical ``call_<fc suffix>`` -> deterministic hash of name/arguments/index."""
+    canonical ``call_<fc suffix>`` -> ``fallback_call_id`` (the one owner, so every no-argument
+    spelling gets the same id here as at turn intake and persistence)."""
     embedded_call_id, embedded_response_item_id = _split_responses_tool_id(raw_item_id)
     call_id = raw_call_id if _nonblank(raw_call_id) else embedded_call_id
     if not _nonblank(call_id) and canonicalize_fc:
         call_id = _canonical_call_id_from_fc(embedded_response_item_id)
     if not _nonblank(call_id):
-        call_id = deterministic_call_id(fn_name, arguments, index)
+        call_id = fallback_call_id({"function": {"name": fn_name, "arguments": arguments}}, index)
     return call_id.strip()
 
 
@@ -747,6 +754,8 @@ def _replay_reasoning_items(
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
         wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        if ri.get("type") == "reasoning" and _requires_reasoning_text(current_issuer_kind):
+            wire["content"] = [{"type": "reasoning_text", "text": " "}]  # never the readable text: it is not stored
         replayed.append(_ReplayItem.from_stored(ri, wire))
         if item_id:
             seen_item_ids.add(item_id)
@@ -867,7 +876,7 @@ def _replay_tool_call_items(
         if not _nonblank(fn_name):
             continue
         index = start_index + len(replayed)
-        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
+        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, arguments, index, canonicalize_fc=True)
         if active_variant_ids is not None:
             variant_pairs.append((tool_call_id_variants(tc), call_id))
         if video_calls is not None and fn_name == VIDEO_READ_TOOL:
@@ -1279,6 +1288,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     return {
         "type": "reasoning", "encrypted_content": encrypted,
         "summary": _neutralize_harmony_structure(summary) if ctx.sanitize_harmony_tokens else summary,
+        **({"content": item["content"]} if item.get("content") else {}),
     }
 
 
@@ -1782,10 +1792,11 @@ def _normalize_codex_response(
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
     ``recover_leaked_tool_call=False`` is for callers with no continuation (aux): tool-call-shaped text is
     then kept as ordinary content and judged by the same phase/completion gates as any other answer."""
-    response_status = _lower_or_none(getattr(response, "status", None))
-    incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
-    response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
-    deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
+    ending = responses_stream_ending(response)
+    response_status = ending.status
+    response_incomplete_content_filter = ending.kind is StreamEndKind.CONTENT_FILTER
+    # Repeating ``deadline: "24h"`` does not renew a passed Persistent cutoff: the turn ends instead.
+    deadline_exceeded = ending.kind is StreamEndKind.DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
@@ -1802,8 +1813,8 @@ def _normalize_codex_response(
         response.output = output = [
             SimpleNamespace(type="message", role="assistant", status="completed", content=content),
         ]
-    if response_status in {"failed", "cancelled"}:
-        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
+    if ending.kind in (StreamEndKind.FAILED, StreamEndKind.CANCELLED):
+        raise RuntimeError(_format_responses_error(getattr(response, "error", None), ending.kind.value))
     scan = _OutputScan(response_status)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts

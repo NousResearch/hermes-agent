@@ -113,7 +113,7 @@ def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
     Presence is checked against the canonical marker string; the appended block is plain body text (no
     handoff prefix/scaffolding) and is redacted like all others."""
     summary = _dedupe_pruned_skill_markers(summary)
-    missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
+    missing = [marker for marker in map(_skill_pruned_marker, skill_names) if marker not in summary]
     if not missing:
         return summary
     # How to react to the markers is the handoff's Skill Safety Rule (``with_skill_safety_rule``), not repeated here.
@@ -147,9 +147,7 @@ _SYNTHETIC_USER_ROW_PREFIXES = (
 
 def _synthetic_user_row(content: str) -> bool:
     """True for scaffolding user rows that carry no real user words."""
-    if not isinstance(content, str) or not content.strip():
-        return True
-    if _turns.is_runtime_user_text(content):
+    if not isinstance(content, str) or not content.strip() or _turns.is_runtime_user_text(content):
         return True
     return _turns.strip_leading_timestamp_prefixes(content.lstrip()).lstrip().startswith(_SYNTHETIC_USER_ROW_PREFIXES)
 
@@ -201,14 +199,15 @@ def _build_verbatim_user_section(
     constraints (#169875).
     Each is redacted whole: the cut and the "> " marks break up a key block, which no pattern matches after that.
     ``opening_only``: just a short quote of the ones older than the previous summary."""
+    region = [q for q in map(_region_quotable, reversed(turns)) if q is not None]
+    before_summary = [q for q in region if q.old]
+    opening: _Quotable | None = None
     if opening_only:
-        budget, cap = _ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2
-        quotable = [q for q in map(_region_quotable, reversed(turns)) if q is not None and q.old]
+        budget, cap, quotable = _ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2, before_summary
     else:
         budget, cap = _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS
-        region = [q for q in map(_region_quotable, reversed(turns)) if q is not None]
-        quotable = [q for q in region if not q.old] + [_Quotable(c.text, True) for c in carried] + [q for q in region if q.old]
-    opening = quotable.pop() if quotable and not opening_only else None
+        quotable = [q for q in region if not q.old] + [_Quotable(c.text, True) for c in carried] + before_summary
+        opening = quotable.pop() if quotable else None
     reserved = min(_LEAN_OPENING_MESSAGE_MAX_CHARS, len(opening.content)) if opening else 0
     collected: list[str] = []
     quoted: set[str] = set()
@@ -228,8 +227,11 @@ def _build_verbatim_user_section(
 
     for item in quotable:
         room = budget - reserved - used
-        if room <= 0 or not quote(item, cap, room):
+        if room <= 0:
             break
+        # A quote too long for the room left is skipped, never a stop: a shorter correction behind it still fits, and
+        # the skipped one would have taken the whole remaining budget as a cut quote (#181216).
+        quote(item, cap, room)
     if opening is not None:
         quote(opening, _LEAN_OPENING_MESSAGE_MAX_CHARS, budget - used)
     return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
@@ -241,6 +243,9 @@ def _build_verbatim_user_section(
 # compaction rebuilds all three, carrying the previous summary's anchors and opening brief by code under the same
 # budgets. Handed back to the summarizer ("PRESERVE all"), they returned as model text, the "append only when the
 # heading is missing" guard kept that copy instead of the region's own, and the copy grew every compaction.
+
+_HEADING_LINE_RE = re.compile(r"^## .*", re.MULTILINE)  # ``^`` and ``.`` know no line end but ``\n``
+
 
 @dataclass(frozen=True, slots=True)
 class CarriedSections:
@@ -254,29 +259,17 @@ def _code_built_section_spans(text: str) -> list[tuple[int, int, str]]:
     """``(start, end, heading)`` of every code-built section in *text*: a line that is exactly one of
     :data:`CODE_BUILT_HEADINGS` (a quoted ``> ## ...`` line is quote content) up to the next ``## `` line. Lines
     split on ``\\n`` only, where the quote renderer adds its ``> ``: a lone CR or U+2028 inside a quote stays in it."""
-    spans: list[tuple[int, int, str]] = []
-    offset, open_span = 0, None
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            if open_span is not None:
-                spans.append((open_span[0], offset, open_span[1]))
-            open_span = (offset, line.rstrip()) if line.rstrip() in CODE_BUILT_HEADINGS else None
-        offset += len(line) + 1
-    if open_span is not None:
-        spans.append((open_span[0], len(text), open_span[1]))
-    return spans
+    headings = [(match.start(), match.group().rstrip()) for match in _HEADING_LINE_RE.finditer(text)]
+    ends = [start for start, _ in headings[1:]] + [len(text)]
+    return [(start, end, heading) for (start, heading), end in zip(headings, ends) if heading in CODE_BUILT_HEADINGS]
 
 
 def without_code_built_sections(text: str) -> str:
     """*text* without any code-built section, wherever it sits; narrative after a copied section stays."""
     spans = _code_built_section_spans(text)
-    if not spans:
-        return text
-    kept, cursor = [], 0
-    for start, end, _ in spans:
-        kept.append(text[cursor:start])
-        cursor = end
-    return ("".join(kept) + text[cursor:]).rstrip()
+    for start, end, _ in reversed(spans):
+        text = text[:start] + text[end:]
+    return text.rstrip() if spans else text
 
 
 def _parse_quotes(section: str) -> list[CarriedQuote]:
@@ -310,6 +303,35 @@ def carried_sections(summary: str) -> CarriedSections:
             for entry in anchor_index_entries(section):
                 anchors.setdefault((entry.label, entry.value), entry)
     return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
+
+
+# The Goal line only a deterministic fallback writes. A model-written summary must not keep it: the claim is the
+# fallback's, and its presence in a previous summary is how the recovery pass recognizes one to hand over its quotes.
+_STATIC_FALLBACK_MARKER = "Recovered from a deterministic fallback because the LLM context summarizer was unavailable."
+_FALLBACK_QUOTE_RECOVERY_NOTE = (
+    "The handoff above is a deterministic fallback, and a fallback writes no narrative: a change the user made after "
+    "the opening request survives only in the quotes below. Carry every instruction still current, and the latest "
+    "change where they disagree, into the updated summary; code re-attaches the section itself."
+)
+
+
+def is_static_fallback_summary(text: str | None) -> bool:
+    """Whether *text* is a deterministic fallback handoff: it writes no narrative, so its quotes hold the only record
+    of a change the user made after the opening request (#181216). A user may quote the marker line in their own
+    message, so only the body outside the code-built sections decides it."""
+    return _STATIC_FALLBACK_MARKER in without_code_built_sections(text or "")
+
+
+def static_fallback_quote_section(text: str | None) -> str:
+    """*text*'s user quotes when *text* is a deterministic fallback handoff, else "".
+
+    A fallback writes no narrative, so its quotes hold the only record of a change made after the opening request;
+    the model summary that replaces it has to read them or the change is gone (#181216). They travel under the
+    code-built heading, so a copy the summarizer writes anyway is dropped like every other copy."""
+    if not is_static_fallback_summary(text):
+        return ""
+    quotes = carried_sections(text or "").quotes
+    return f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}{_build_verbatim_user_section([], carried=quotes)}" if quotes else ""
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:

@@ -469,7 +469,14 @@ def test_a_prepared_slot_blocked_after_its_deadline_reports_one_hook(tmp_path, m
             assert slots[0].future.done()
         assert handler.call_count == 0
         assert "timed out after 2.0s" in messages[0]["content"]
-        assert posts == [("first", "timeout")]
+        # One terminal hook per call: the timed-out call from the executor's deadline report, and the
+        # prepared sibling the abandoned batch never released from the skip report (its parked worker's
+        # claim is taken, so its own block stays silent).
+        assert posts == [("first", "timeout"), ("second", "cancelled")]
+        second_worker = slots[0].batch.slots[1].future
+        release.set()
+        concurrent.futures.wait([second_worker], timeout=10)
+        assert [post for post in posts if post[0] == "second"] == [("second", "cancelled")]
     finally:
         release.set()
         approval.unregister_gateway_notify(key)

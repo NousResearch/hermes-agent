@@ -80,7 +80,7 @@ export function ProviderConfigPanel({ profile: requestedProfile, provider }: { p
           setSaved(current => ({ ...current, [field.key]: value }))
         }
       } catch (err) {
-        notifyError(err, `Failed to save ${field.label}`)
+        notifyError(err, `Failed to save ${field.label}`, { durationMs: 0 })
       }
     },
     [profile, provider, saved]

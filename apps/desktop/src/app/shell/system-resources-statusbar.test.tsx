@@ -1,4 +1,4 @@
-import { act, render, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,22 +8,18 @@ import { $statusbarHiddenIds, STATUSBAR_HIDDEN_BY_DEFAULT } from '@/store/status
 // The poll fires getLocalHardware() every 5s while the item is shown; the
 // backend spawns nvidia-smi per poll, so a hidden window must stop polling
 // entirely and resume on visibilitychange (#120262).
-const { getLocalHardware, DEFAULT_HARDWARE } = vi.hoisted(() => {
-  // GiB literals as products, not `n << 30`: JS shifts wrap at 32 bits, so
-  // `8 << 30` is 0 and `6 << 30` is negative — only 1 GiB shifts survive.
-  const GiB = 2 ** 30
-  const DEFAULT_HARDWARE = {
+const { getLocalHardware } = vi.hoisted(() => ({
+  getLocalHardware: vi.fn().mockResolvedValue({
     gpu_name: 'NVIDIA Test GPU',
     gpu_util_percent: 10,
-    vram_total_bytes: 8 * GiB,
-    vram_used_bytes: 1 * GiB,
-    vram_usable_bytes: 6 * GiB,
-    ram_total_bytes: 32 * GiB,
-    ram_available_bytes: 16 * GiB,
+    vram_total_bytes: 8 << 30,
+    vram_used_bytes: 1 << 30,
+    vram_usable_bytes: 6 << 30,
+    ram_total_bytes: 32 << 30,
+    ram_available_bytes: 16 << 30,
     uma: false
-  }
-  return { getLocalHardware: vi.fn().mockResolvedValue(DEFAULT_HARDWARE), DEFAULT_HARDWARE }
-})
+  })
+}))
 
 vi.mock('@/hermes', () => ({ getLocalHardware }))
 
@@ -32,7 +28,6 @@ import { useSystemResourcesStatusbarItem } from './system-resources-statusbar'
 describe('system-resources statusbar polling', () => {
   afterEach(() => {
     getLocalHardware.mockClear()
-    getLocalHardware.mockResolvedValue(DEFAULT_HARDWARE)
     vi.restoreAllMocks()
     $statusbarHiddenIds.set([...STATUSBAR_HIDDEN_BY_DEFAULT])
     $localModelsEnabled.set(true)
@@ -102,42 +97,92 @@ describe('system-resources statusbar polling', () => {
 
     expect(getLocalHardware).not.toHaveBeenCalled()
   })
+})
 
-  it('keeps the single-GPU bar label on the flat fields', async () => {
-    $localModelsEnabled.set(true)
-    $statusbarHiddenIds.set([])
+describe('system-resources statusbar cards', () => {
+  const GIB = 1 << 30
 
-    const { result, unmount } = renderHook(() => useSystemResourcesStatusbarItem())
-    await waitFor(() => expect(result.current.label).toBe('GPU 10% · 1G/8G'))
-    unmount()
+  const host = {
+    gpu_name: 'NVIDIA GeForce RTX 4060 Ti',
+    gpu_util_percent: 34,
+    vram_total_bytes: 16 * GIB,
+    vram_used_bytes: 9 * GIB,
+    vram_usable_bytes: 14 * GIB,
+    vram_label: '16 GB',
+    ram_total_bytes: 64 * GIB,
+    ram_available_bytes: 32 * GIB,
+    uma: false
+  }
+
+  const first = { index: 0, name: host.gpu_name, util_percent: 34, vram_used_bytes: 9 * GIB, vram_total_bytes: 16 * GIB }
+
+  afterEach(() => {
+    cleanup()
+    $statusbarHiddenIds.set([...STATUSBAR_HIDDEN_BY_DEFAULT])
   })
 
-  it('shows every GPU separately on a multi-GPU host', async () => {
-    getLocalHardware.mockResolvedValue({
-      ...DEFAULT_HARDWARE,
-      gpu_name: 'NVIDIA Test GPU 0',
-      gpu_util_percent: 10,
-      gpus: [
-        { name: 'NVIDIA Test GPU 0', util_percent: 10, vram_total_bytes: 8 * 2 ** 30, vram_used_bytes: 1 * 2 ** 30 },
-        { name: 'NVIDIA Test GPU 1', util_percent: 42, vram_total_bytes: 24 * 2 ** 30, vram_used_bytes: 6 * 2 ** 30 }
-      ]
-    })
+  async function shown(hardware: object) {
+    getLocalHardware.mockResolvedValueOnce(hardware)
     $localModelsEnabled.set(true)
     $statusbarHiddenIds.set([])
-
     const { result, unmount } = renderHook(() => useSystemResourcesStatusbarItem())
-    // Bar label: every card's utilization in driver order over the summed memory.
-    await waitFor(() => expect(result.current.label).toBe('GPU 10% | 42% · 7G/32G'))
-
-    // Menu: one indexed block per card, RAM below.
-    const menu = render(<>{result.current.menuContent as ReactNode}</>)
-    const text = menu.container.textContent ?? ''
-    expect(text).toContain('GPU 0 · NVIDIA Test GPU 0')
-    expect(text).toContain('GPU 1 · NVIDIA Test GPU 1')
-    expect(text).toContain('1.0 GB / 8.0 GB')
-    expect(text).toContain('6.0 GB / 24.0 GB')
-    expect(text).toContain('16.0 GB / 32.0 GB')
-    menu.unmount()
+    await waitFor(() => expect(result.current.label).toContain('GPU'))
+    const { container } = render(<>{result.current.menuContent as ReactNode}</>)
+    const answer = { cards: [...container.querySelectorAll('[data-slot="system-resources-gpu"]')], container, label: result.current.label }
     unmount()
+
+    return answer
+  }
+
+  it('shows each card with its own load and memory, and keeps the item short', async () => {
+    const second = { index: 1, name: 'NVIDIA GeForce RTX 4090', util_percent: 91, vram_used_bytes: 20 * GIB, vram_total_bytes: 24 * GIB }
+    const { cards, label } = await shown({ ...host, gpus: [first, second] })
+
+    expect(label).toBe('2× GPU 91% · 29G/40G')
+    expect(cards.map(card => card.textContent)).toEqual([
+      'GPU 0 · NVIDIA GeForce RTX 4060 TiGPU utilization34%GPU memory9.0 GB / 16.0 GB',
+      'GPU 1 · NVIDIA GeForce RTX 4090GPU utilization91%GPU memory20.0 GB / 24.0 GB'
+    ])
+  })
+
+  it('reads a figure a card does not report as unknown, and an idle card as zero', async () => {
+    const silent = { index: 1, name: 'NVIDIA GeForce GT 710', util_percent: null, vram_used_bytes: 0, vram_total_bytes: 2 * GIB }
+    const { cards, label } = await shown({ ...host, gpus: [first, silent] })
+
+    expect(label).toBe('2× GPU 34% · 9G/18G')
+    expect(cards[1].textContent).toBe('GPU 1 · NVIDIA GeForce GT 710GPU utilization—GPU memory0.0 GB / 2.0 GB')
+  })
+
+  it('never shows a sum as complete when a card leaves its figure out', async () => {
+    const quiet = { index: 1, name: 'B', util_percent: 5, vram_used_bytes: null, vram_total_bytes: 24 * GIB }
+    const { label } = await shown({ ...host, gpus: [first, quiet] })
+
+    expect(label).toBe('2× GPU 34% · —/40G')
+  })
+
+  it('says the memory is shared only where it is', async () => {
+    const note = 'Unified memory'
+    const old = { index: 0, name: 'GT 710', util_percent: null, vram_used_bytes: GIB, vram_total_bytes: 2 * GIB }
+    const fallback = { ...host, gpu_name: null, gpu_util_percent: null, vram_used_bytes: null, uma: true }
+    const pooled = { ...first, vram_used_bytes: null, vram_total_bytes: null }
+
+    const discrete = await shown({ ...fallback, gpus: [old, { ...first, index: 1 }] })
+    expect(discrete.container.textContent).not.toContain(note)
+    cleanup()
+
+    const pool = await shown({ ...fallback, gpus: [pooled, { ...pooled, index: 1 }] })
+    expect(pool.container.textContent).toContain(note)
+    cleanup()
+
+    const named = await shown({ ...host, uma: true, gpus: [first, { ...first, index: 1 }] })
+    expect(named.container.textContent).toContain(note)
+  })
+
+  it('leaves a host with one card, or an older backend, as it was', async () => {
+    const { cards, container, label } = await shown(host)
+
+    expect(label).toBe('GPU 34% · 9G/16G')
+    expect(cards).toHaveLength(0)
+    expect(container.textContent).toContain('NVIDIA GeForce RTX 4060 Ti')
   })
 })

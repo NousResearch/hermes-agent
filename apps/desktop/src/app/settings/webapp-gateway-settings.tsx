@@ -90,7 +90,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       // The signed-out account's chats must not paint on the next launch.
       clearAllSidebarSnapshots()
     } catch (err) {
-      notifyError(err, g.signOutFailed)
+      notifyError(err, g.signOutFailed, { durationMs: 0 })
       setSigningOut(false)
     }
   }

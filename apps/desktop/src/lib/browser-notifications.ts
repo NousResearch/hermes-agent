@@ -361,6 +361,27 @@ export interface BrowserNotifyPayload {
   title?: string
 }
 
+/** What this tab showed with the constructor and has not closed. */
+const constructed = new Set<Notification>()
+/** Runtime session id → the tags this tab showed for it. A tag is read back, never worked out again: after a
+ *  profile switch the same chat id could name another profile's chat. */
+const shownTags = new Map<string, Set<string>>()
+
+/** Same contract as Electron's `notifySeen`: this chat is on screen, so close what this tab showed for it. */
+export async function closeBrowserNotifications(sessionId: string): Promise<void> {
+  const tags = shownTags.get(sessionId)
+
+  if (!tags || !browserNotificationsAllowed()) {
+    return
+  }
+
+  shownTags.delete(sessionId)
+  const registration = 'serviceWorker' in navigator ? await notificationWorker() : null
+  const shown = [...constructed, ...((await registration?.getNotifications()) ?? [])]
+
+  shown.filter(notification => tags.has(notification.tag)).forEach(notification => notification.close())
+}
+
 /** For a browser that runs no worker: its own notification, whose click this tab handles. */
 function showWithConstructor(
   title: string,
@@ -369,6 +390,8 @@ function showWithConstructor(
   focusOwner?: BrowserFocusSessionOwner
 ): void {
   const notification = new Notification(title, options)
+  constructed.add(notification)
+  notification.onclose = () => constructed.delete(notification)
 
   notification.onclick = () => {
     // A click on our own notification is the user's request to come back.
@@ -464,6 +487,11 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
       await registration.showNotification(title, { ...options, data })
     } else {
       showWithConstructor(title, options, focusSessionId, focusOwner)
+    }
+
+    // A coalesced one speaks for several chats, so seeing one of them does not close it.
+    if (payload.sessionId && !payload.coalesceKey && options.tag) {
+      shownTags.set(payload.sessionId, (shownTags.get(payload.sessionId) ?? new Set()).add(options.tag))
     }
 
     return true

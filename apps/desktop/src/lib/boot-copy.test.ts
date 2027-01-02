@@ -2,7 +2,8 @@
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from '@/i18n'
+import { BUNDLED_LOCALES } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { resetAppLocaleRegistry } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { providePortalPresentation } from '@/store/shell-presentation'
@@ -74,7 +75,7 @@ describe('boot.webapp locale coverage', () => {
   // Every bundled catalog carries a Webapp boot copy that actually drops the Desktop wording, so
   // no locale silently falls back to its classic string on the browser host.
   it.each(BUNDLED_LOCALES)('%s localizes the Webapp boot copy', locale => {
-    const boot = TRANSLATIONS[locale].boot
+    const boot = TEST_CATALOGS[locale].boot
 
     expect(boot.webapp.ready).not.toBe(boot.ready)
     expect(boot.webapp.steps.startingHermes).not.toBe(boot.steps.startingHermesDesktop)
@@ -83,7 +84,7 @@ describe('boot.webapp locale coverage', () => {
 
   // The loading screen's lead line changes with the host too.
   it.each(BUNDLED_LOCALES)('%s localizes the loading screen copy', locale => {
-    const boot = TRANSLATIONS[locale].boot
+    const boot = TEST_CATALOGS[locale].boot
 
     expect(boot.webapp.loadingHeadline).not.toBe(boot.loadingDesktopHeadline)
   })

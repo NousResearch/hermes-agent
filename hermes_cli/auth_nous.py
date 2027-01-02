@@ -30,6 +30,9 @@ from hermes_cli.auth_constants import (
     NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
+from hermes_cli.login_inheritance import (
+    _SHARED_RENEWAL_KEY, clear_shared_nous_login, login_setting_held, may_publish_nous_login,
+    may_use_shared_nous_login, same_nous_grant)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -514,7 +517,7 @@ def _nous_shared_store_lock(timeout_seconds: float = AUTH_LOCK_TIMEOUT_SECONDS):
     except RuntimeError:
         yield  # No HERMES_HOME yet (pre-setup): fall through without locking.
         return
-    with _file_lock(
+    with login_setting_held(), _file_lock(
         lock_path, _nous_shared_lock_holder, timeout_seconds,
         f"Timed out waiting for shared Nous auth lock ({lock_path})"):
         yield
@@ -534,8 +537,6 @@ _NOUS_SHARED_STATE_KEYS = (
     "refresh_expires_at",
     # Guest (``auth_method: anonymous``) identity: the ``anon_`` credential is the refresh material.
     "auth_method", "account_tier", "anon_token", "user_id", "org_id")
-# Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
-_SHARED_RENEWAL_KEY = "renewal"
 
 
 def _nous_state_order(a: dict[str, Any], b: dict[str, Any]) -> Optional[int]:
@@ -567,7 +568,7 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
     store instead, so sibling profiles stop reading the stale copy. Caller holds the shared lock.
     """
     from hermes_cli.auth import _nonempty_str, _read_shared_nous_state
-    shared = _read_shared_nous_state() or {}
+    shared = _read_shared_nous_state(state) or {}
     renewed = shared.get(_SHARED_RENEWAL_KEY)
     if isinstance(renewed, dict) and _nous_identity(renewed) == _nous_identity(state):
         shared = renewed
@@ -592,7 +593,7 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
         return False
     # A copy without expiry metadata keeps this profile's only when it rotates the SAME grant: a
     # sibling's new approval is a new grant, and inheriting the old one's deadline warns it expires.
-    same_grant = _same_nous_grant(shared, state)
+    same_grant = same_nous_grant(shared, state)
     for key in _NOUS_SHARED_STATE_KEYS:
         value = shared.get(key)
         if value not in {None, ""}:
@@ -604,13 +605,6 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
 
 #: Per-grant expiry metadata: true of one Portal approval, never of a later one.
 _NOUS_GRANT_EXPIRY_KEYS = frozenset({"grant_obtained_at", "refresh_expires_at"})
-
-
-def _same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """True when *a* and *b* are provably rotations of one Portal grant: the access token's ``sid``
-    (the refresh session, stable across rotation, new on every approval) is known and equal."""
-    sid = _decode_jwt_claims(a.get("access_token")).get("sid")
-    return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
 def _nous_shared_shape(src: dict[str, Any]) -> dict[str, Any]:
@@ -675,7 +669,9 @@ def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
     try:
         with _nous_shared_store_lock():
             path = _nous_shared_store_path()
-            held = _read_shared_nous_state()
+            held = _read_shared_nous_state(state, publishing=True)
+            if held is None and not may_publish_nous_login(state):
+                return
             same = held is not None and _nous_identity(held) == _nous_identity(state)
             if renewal and _shared_copy_is_newer(held, state, same=same):
                 _oauth_trace(
@@ -698,10 +694,11 @@ def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
         logger.warning("Failed to write shared Nous auth store: %s", exc)
 
 
-def _read_shared_nous_state() -> Optional[dict[str, Any]]:
+def _read_shared_nous_state(own: Optional[dict[str, Any]] = None, *, publishing: bool = False) -> Optional[dict[str, Any]]:
     """Shared Nous OAuth state when present and well-formed, else None.
 
     None (missing / unreadable / malformed / lacking tokens) means "fall through to device-code".
+    A profile that does not inherit logins sees it only while its login (*own*) is a grant it shares.
     """
     from hermes_cli.auth import _nonempty_str
     try:
@@ -719,14 +716,14 @@ def _read_shared_nous_state() -> Optional[dict[str, Any]]:
         return None
     has_tokens = _nonempty_str(payload.get("anon_token")) or (
         _nonempty_str(payload.get("access_token")) and _nonempty_str(payload.get("refresh_token")))
-    return payload if has_tokens else None
+    return payload if has_tokens and may_use_shared_nous_login(payload, own, publishing=publishing) else None
 
 
-def _clear_shared_nous_state(reason: str) -> None:
-    """Remove the shared Nous OAuth store after a terminal token failure."""
+def _clear_shared_nous_state(reason: str, rejected: Optional[dict[str, Any]] = None) -> None:
+    """Remove the shared Nous OAuth store after a terminal token failure (a profile on its own logins: only *rejected*)."""
     try:
         with _nous_shared_store_lock():
-            _nous_shared_store_path().unlink(missing_ok=True)
+            clear_shared_nous_login(_nous_shared_store_path(), rejected)
         _oauth_trace("nous_shared_store_cleared", reason=reason)
     except Exception as exc:
         logger.debug("Failed to clear shared Nous auth store: %s", exc)
@@ -785,10 +782,11 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     logger.warning(
         "Nous OAuth state quarantined (terminal auth death): %s",
         json.dumps(_quarantine_forensics(state, error, reason), sort_keys=True, ensure_ascii=False))
+    rejected = dict(state)
     for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS):
         state.pop(key, None)
     state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
-    _clear_shared_nous_state(reason)
+    _clear_shared_nous_state(reason, rejected)
     invalidate_nous_auth_status_cache()
 
 

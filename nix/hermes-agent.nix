@@ -57,7 +57,15 @@ let
   pythonLock = callPackage ./pythonLock.nix { };
   python = pythonLock.interpreter;
 
-  packageDependencyGroups = defaultDependencyGroups ++ extraDependencyGroups;
+  # A Nix package cannot install Whisper on first use, so `voice` keeps shipping it for a chosen
+  # stt.local.model; `stt-whisper` is its former name.
+  whisperGroups = {
+    voice = [ "voice" "whisper" ];
+    stt-whisper = [ "whisper" ];
+  };
+  packageDependencyGroups = lib.concatMap (group: whisperGroups.${group} or [ group ]) (
+    defaultDependencyGroups ++ extraDependencyGroups
+  );
 
   # Install stamp values — written to install-stamp.json so the Python
   # runtime (CLI, TUI) reads one file instead of env vars or .git probes.
@@ -164,6 +172,13 @@ let
   # strings instead of raw i18n keys (#23943 / #27632 / #35374).
   bundledLocales = lib.cleanSource ../locales;
 
+  # Agents Marketplace packages. Add reads them from disk, so the store carries
+  # them and HERMES_BUNDLED_AGENT_CATALOG points at them.
+  bundledAgentCatalog = lib.cleanSource ../agent-catalog;
+
+  # An agent is listed only when the plugins it asks for are in this catalog.
+  bundledPluginCatalog = lib.cleanSource ../plugin-catalog;
+
   # Tools come from pm/lock.json, the same builds `hermes pm install`
   # provisions elsewhere. git and openssh are nixpkgs': the lock pins them for
   # win32 only. hermesNpmLib.nodejs is the pinned node with the pinned npm.
@@ -171,6 +186,7 @@ let
     hermesNpmLib.nodejs
     pmPackages.ripgrep
     pmPackages.ffmpeg
+    pmPackages.hermes-asr
     git
     openssh
   ]
@@ -222,6 +238,8 @@ let
         optional-skills = toString bundledOptionalSkills;
         plugins = toString bundledPlugins;
         locales = toString bundledLocales;
+        agent-catalog = toString bundledAgentCatalog;
+        plugin-catalog = toString bundledPluginCatalog;
       };
       frontends = {
         tui = "${hermesTui}/lib/hermes-tui";

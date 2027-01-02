@@ -101,6 +101,27 @@ def _print_curator_config(curator) -> None:
         f"{'' if consolidate else ' (prune-only; LLM merge pass opt-in)'}")
 
 
+def _print_registry_health() -> None:
+    """Summarize near-duplicate pressure without making the user diff directories.
+
+    Kept to counts here: the scan is lexical and its candidates need the
+    per-pair evidence to be judged, which is what `hermes curator audit` prints.
+    """
+    from tools import skills_duplicate_audit
+
+    try:
+        stats = skills_duplicate_audit.count_duplicates()
+    except Exception:
+        return
+    if not stats.get("possible_duplicate_pairs"):
+        return
+    print("\nregistry health:")
+    print(f"  possible duplicate pairs  {stats['possible_duplicate_pairs']}")
+    print(f"  high confidence           {stats['high_confidence_pairs']}")
+    print(f"  medium confidence         {stats['medium_confidence_pairs']}")
+    print("  run `hermes curator audit` for the per-pair evidence")
+
+
 def _cmd_status(args) -> int:
     from agent import curator
     from tools import skill_usage
@@ -112,6 +133,8 @@ def _cmd_status(args) -> int:
     if not rows:
         print("\nno curator-managed skills")
         _print_unmanaged_summary()
+        if getattr(args, "audit", False):
+            _print_registry_health()
         return 0
     by_state: dict = {}
     for r in rows:
@@ -125,6 +148,8 @@ def _cmd_status(args) -> int:
     if pinned:
         print(f"\npinned ({len(pinned)}): {', '.join(pinned)}")
     _print_unmanaged_summary()  # the curation blind spot matters on the managed path too
+    if getattr(args, "audit", False):
+        _print_registry_health()
     # Views and edits count as activity: a skill must not read as "never used" right after
     # skill_view()/skill_manage() touched it. Recency (last_activity_at) and frequency
     # (activity_count) are different signals, so both top-5s are shown.
@@ -619,6 +644,30 @@ _USAGE_SORTS = {
     "activity": (lambda r: r.get("activity_count", 0), True)}
 
 
+def _cmd_audit(args) -> int:
+    """Report near-duplicate skill candidates. Read-only.
+
+    Deterministic and local: no model call, no network, and nothing is written
+    to the skill library. The output is a shortlist for a human, not a merge
+    plan — see tools/skills_duplicate_audit.py for what the signals mean.
+    """
+    import json as _json
+    from tools import skills_duplicate_audit
+
+    candidates = skills_duplicate_audit.scan_duplicates()
+
+    if getattr(args, "json", False):
+        payload = {
+            "summary": skills_duplicate_audit.summarize(candidates),
+            "candidates": [c._asdict() for c in candidates],
+        }
+        print(_json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    print(skills_duplicate_audit.format_duplicate_report(candidates))
+    return 0
+
+
 def _cmd_usage(args) -> int:
     """Usage telemetry for ALL skills on disk (bundled + hub included), with provenance."""
     import json as _json
@@ -668,7 +717,10 @@ _STORE_TRUE = dict(action="store_true")
 
 # argparse wiring: (name, help, handler, *(flags, add_argument kwargs))
 _SUBCOMMANDS = (
-    ("status", "Show curator status and skill stats", _cmd_status),
+    ("status", "Show curator status and skill stats", _cmd_status,
+     _arg("--audit", **_STORE_TRUE, help="Also scan for near-duplicate skill counts")),
+    ("audit", "Report near-duplicate skill candidates (read-only, no LLM)", _cmd_audit,
+     _arg("--json", **_STORE_TRUE, help="Emit the full report as JSON instead of text")),
     (
         "usage", "Show usage telemetry for ALL skills (built-in, hub, agent, plugin) with provenance",
         _cmd_usage,

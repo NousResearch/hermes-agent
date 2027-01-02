@@ -80,6 +80,31 @@ def _terminal(monkeypatch, answer: str) -> list[str]:
     return written
 
 
+def test_dependency_refresh_checks_each_selection_once(tmp_path, monkeypatch):
+    """A dependency-free update still needs activation consent, without rescanning every profile."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_transaction import _refresh_declared_dependencies
+    from pm import workspace
+
+    home = tmp_path / ".hermes"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    target, staged = home / "plugins" / "quiet", tmp_path / "stage" / "quiet"
+    _write_version(target, "1", None, tmp_path / "marker")
+    _write_version(staged, "2", "model-provider", tmp_path / "marker")
+    scans = []
+    select = workspace.enabled_plugin_dirs
+
+    def counted(**kwargs):
+        scans.append((kwargs["staged"], kwargs["installing"]))
+        return select(**kwargs)
+
+    monkeypatch.setattr(workspace, "enabled_plugin_dirs", counted)
+    with pytest.raises(plugins_cmd.PluginOperationError, match="turns the plugin on"):
+        _refresh_declared_dependencies(target, staged, {"name": "quiet"}, interactive=False)
+    assert scans == [(staged, target), (target, target)]
+
+
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
 def test_unattended_update_that_turns_a_plugin_on_is_refused(world):
     """The dashboard/Desktop update has nobody to ask: the update is refused and the old,

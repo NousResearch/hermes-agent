@@ -68,6 +68,13 @@ def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactiv
         raise pc.PluginOperationError(
             f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
         ) from exc
+    _ask_to_activate(target, manifest, interactive=interactive)
+
+
+def _ask_to_activate(target: Path, manifest: dict, *, interactive: bool) -> None:
+    """Require consent for a known inactive-to-active transition without a dependency prompt."""
+    from hermes_cli import plugins_cmd as pc
+
     name = str(manifest.get("name") or target.name)
     if not (interactive and pc._is_tty()):
         raise pc.PluginOperationError(
@@ -117,13 +124,14 @@ def _refresh_declared_dependencies(
     if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
     before, after = read_python_declaration(target), read_python_declaration(staged)
-    after_needs = needs_workspace_member(after)
-    if not after_needs:
-        consent_turning_on(target, staged, manifest, interactive=interactive)
+    # Each activity check resolves every profile. Reuse the staged verdict above.
+    was_active = staged_plugin_active(target, target)
+    if not needs_workspace_member(after):
+        if not was_active:
+            _ask_to_activate(target, manifest, interactive=interactive)
         return
     # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
     # admitted: every one of them is new to the shared environment, however unchanged the manifest is.
-    was_active = staged_plugin_active(target, target)
     before_needs = was_active and needs_workspace_member(before)
     admitted = before.install_requirements if was_active else ()
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)

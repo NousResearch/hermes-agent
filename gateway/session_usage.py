@@ -497,6 +497,31 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     return usage
 
 
+def _session_owner(connection, ref):
+    """``(authority, actor, ref)`` for *ref*: the connection's own profile when it holds the session
+    (or when the connection is not host-scoped), else the served profile whose live sessions or
+    stored rows hold it. A shared client socket sends only ``session_id`` for bot-profile chats, so
+    the launch authority otherwise answers ``not_found``; the sibling walk is limited to host-scoped
+    connections (which already act for every served profile) so a profile-bound connection cannot
+    read another profile's session by id."""
+    authority = connection.authority
+    if ref.session_id in getattr(authority, "sessions", {}) or not getattr(connection, "host_scoped", False):
+        return authority, connection.actor, ref
+    from dataclasses import replace
+    from gateway.session_authorities import all_authorities
+    from gateway.session_contract import SessionRef
+    from gateway.session_persistence import authority_persistence
+    runner = getattr(authority, "runner", None)
+    for sibling in (all_authorities(runner) if runner is not None else []):
+        if sibling is authority:
+            continue
+        if (ref.session_id in getattr(sibling, "sessions", {})
+                or authority_persistence(sibling).sessions.get(ref.session_id) is not None):
+            actor = replace(connection.actor, profile_id=sibling.profile_id)
+            return sibling, actor, SessionRef(sibling.profile_id, ref.session_id)
+    return authority, connection.actor, ref
+
+
 async def account_usage(connection, ref, params):
     """``session.account_usage {session_id}``: the CLI's /usage account blocks for the route this
     session runs (``_session_runtime``: its agent's, else the one its next turn resolves, so
@@ -512,9 +537,9 @@ async def account_usage(connection, ref, params):
     from gateway.session_llm_oneshot import _session_runtime
     from hermes_cli.auth import AuthError
     from gateway.session_local_migration import local_segment_owner
-    ref = local_segment_owner(connection.authority, connection.actor, ref)
-    await connection.authority.resolve(connection.actor, ref)
-    authority = connection.authority
+    authority, actor, ref = _session_owner(connection, ref)
+    ref = local_segment_owner(authority, actor, ref)
+    await authority.resolve(actor, ref)
     runtime = _session_runtime(authority, ref)
     credits_state = getattr(authority.agent(ref), "_credits_state", None)  # the last reply's Nous gauges
 
@@ -539,16 +564,18 @@ async def stats(connection, ref, params):
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
     from gateway.session_local_migration import local_segment_owner
-    ref = local_segment_owner(connection.authority, connection.actor, ref)
-    await connection.authority.resolve(connection.actor, ref)
-    agent = connection.authority.agent(ref)
-    live = connection.authority.sessions.get(ref.session_id)
-    result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
+    authority, actor, ref = _session_owner(connection, ref)
+    ref = local_segment_owner(authority, actor, ref)
+    await authority.resolve(actor, ref)
+    agent = authority.agent(ref)
+    live = authority.sessions.get(ref.session_id)
+    result = usage_stats(agent) | await asyncio.to_thread(compacted_context, authority, ref, live, agent)
     result["compression_count"] = carried_compression_count(live, agent)
     if agent is None:
-        warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
+        warm_until = await asyncio.to_thread(stored_warm_until, authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
-        if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
+        if (miss := await asyncio.to_thread(held_cache_miss, authority, ref)) is not None:
             result["prompt_cache_miss"] = miss
     return result
+

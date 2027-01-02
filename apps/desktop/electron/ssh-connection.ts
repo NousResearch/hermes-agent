@@ -29,17 +29,17 @@
  * rather than retrying in place.
  */
 
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
 
 import { platformDefaultHermesHome } from './data-paths'
 import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
 import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
+import { forgetMaster, rememberMaster, stopMaster } from './ssh-master-processes'
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
@@ -402,43 +402,6 @@ function buildControlArgs(conn, op, extra: string[] = [], connectTimeoutMs?) {
 // fails with "Connection closed" (#181416). Queued behind the first dial, the
 // second opener's liveness check finds that master and attaches to it.
 const controlPathOpens = new Map<string, Promise<void>>()
-
-// The process group each master was dialed in, by ControlPath. `-f` moves the
-// master into a session of its own and leaves its ProxyCommand in this group.
-const masterDialGroups = new Map<string, number>()
-
-// Stop the master behind `controlPath`, and its ProxyCommand, by process: for a
-// master that no longer answers its socket. Only processes naming this exact
-// socket, or still in the group we dialed it in, are touched.
-async function killMaster(controlPath: string): Promise<number> {
-  const dialGroup = masterDialGroups.get(controlPath)
-  masterDialGroups.delete(controlPath)
-  const { stdout } = await promisify(execFile)('ps', ['-axww', '-o', 'pid=,pgid=,args='], {
-    maxBuffer: 32 * 1024 * 1024,
-    timeout: 5_000
-  })
-  const rows = [...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s(.*)$/gm)].map(([, pid, group, args]) => ({
-    pid: Number(pid),
-    group: Number(group),
-    args
-  }))
-  // The dialing ssh exited when the master went to the background. A live
-  // process with that pid is a stranger that got a reused number, and so is its group.
-  const reused = rows.some(row => row.pid === dialGroup)
-  const doomed = rows.filter(
-    row => row.args.includes(`ControlPath=${controlPath} `) || (!reused && row.group === dialGroup)
-  )
-
-  for (const { pid } of doomed) {
-    try {
-      process.kill(pid, 'SIGKILL')
-    } catch {
-      // already gone
-    }
-  }
-
-  return doomed.length
-}
 
 function cancelledOpen(): Error & { kind: string } {
   return Object.assign(new Error('SSH operation was cancelled.'), { kind: 'superseded' })
@@ -1100,6 +1063,8 @@ class SshConnection {
       // can survive a failed teardown with wedged channels (observed on macOS
       // after a mode switch — check succeeds, every exec times out). Verify with
       // a real exec before trusting it; on failure, evict and dial fresh.
+      await this._noteMaster()
+
       if (await this._verifyMuxChannel({ signal })) {
         this._opened = true
 
@@ -1154,10 +1119,7 @@ class SshConnection {
       throw this._connectFailed(result)
     }
 
-    if (result.group) {
-      masterDialGroups.set(this.controlPath, result.group)
-    }
-
+    await this._noteMaster(result.group)
     this._opened = true
     this._logLine('control master established')
   }
@@ -1245,9 +1207,31 @@ class SshConnection {
     }
   }
 
+  // Record which processes answer on this socket while the master still says so itself (`-O check` names its pid).
+  async _noteMaster(dialGroup?: number) {
+    if (process.platform === 'win32' || this._spawnFn !== spawn) {
+      return
+    }
+
+    try {
+      const check: any = await runSsh(buildControlArgs(this, 'check', [], this._connectTimeoutMs), {
+        timeoutMs: this._controlSocketTimeoutMs,
+        command: this.sshBinary
+      })
+
+      const pid = Number(/\(pid=(\d+)\)/.exec(check.stderr)?.[1])
+
+      if (pid > 0) {
+        await rememberMaster(this.controlPath, pid, dialGroup)
+      }
+    } catch (error: any) {
+      this._logLine(`could not record the control master process: ${error.message}`)
+    }
+  }
+
   async _stopStuckMaster() {
     try {
-      const stopped = await killMaster(this.controlPath)
+      const stopped = await stopMaster(this.controlPath)
 
       if (stopped > 0) {
         this._logLine(`stopped a control master that did not answer (${stopped} process(es))`)
@@ -1261,6 +1245,13 @@ class SshConnection {
   // re-attach to the corpse. A master that does not take the exit is stopped by
   // process: without its socket nothing could ever reach it again (#181631).
   async _evictStaleMaster() {
+    const stop = async () => {
+      // Another connection may still be running a command through this master.
+      if (this._controlMasters.count(this.controlPath) <= 1) {
+        await this._stopStuckMaster()
+      }
+    }
+
     try {
       const result = await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
         timeoutMs: this._controlSocketTimeoutMs,
@@ -1269,10 +1260,10 @@ class SshConnection {
       })
 
       if (!sshCloseOk(result)) {
-        await this._stopStuckMaster()
+        await stop()
       }
     } catch {
-      await this._stopStuckMaster()
+      await stop()
     }
 
     try {
@@ -1644,6 +1635,16 @@ class SshConnection {
       return
     }
 
+    // In this socket's queue: a connection that opens now dials after the old master is gone, not into its teardown.
+    await serializeOpenPerControlPath(this.controlPath, {}, () => this._exitMaster())
+    this._opened = false
+  }
+
+  async _exitMaster() {
+    if (this._controlMasters.count(this.controlPath) > 0) {
+      return
+    }
+
     const args = buildControlArgs(this, 'exit', [], this._connectTimeoutMs)
 
     try {
@@ -1657,7 +1658,7 @@ class SshConnection {
         throw this._fail(result)
       }
 
-      masterDialGroups.delete(this.controlPath)
+      forgetMaster(this.controlPath)
       this._logLine('control master closed')
     } catch (error: any) {
       // A master that refuses -O exit is the wedge that poisons re-attach, and a
@@ -1671,8 +1672,6 @@ class SshConnection {
         void 0
       }
     }
-
-    this._opened = false
   }
 }
 

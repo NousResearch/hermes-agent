@@ -151,3 +151,21 @@ def test_a_reader_reads_a_published_commitment_the_reconciliation_would_retain(p
     finally:
         writer.backend.close()
     assert seen["describe"][0] == "ok"
+
+
+@pytest.mark.parametrize("placement", PLACEMENTS)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE hosted_room_events SET payload_json='{bad' WHERE event_id='e1'",
+        "UPDATE hosted_room_attachments SET recipient_member_ids_json='{bad'",
+        "UPDATE hosted_room_attachments SET recipient_member_ids_json='null'",
+    ],
+)
+def test_unreadable_publication_metadata_makes_attachment_unavailable(placement, statement):
+    home, path, meta = _seed(placement)
+    with sqlite3.connect(path) as conn:
+        conn.execute(statement)
+    with open_persistence_reader(home) as reader:
+        seen = _reads(reader, placement, meta["attachment_id"], now=140.0)
+    assert {result[:2] for result in seen.values()} == {("error", "AttachmentNotFoundError")}

@@ -192,9 +192,16 @@ _UA = {"User-Agent": "hermes-pm"}
 def _github_headers() -> dict:
     """Headers for GitHub API calls. A GH_TOKEN / GITHUB_TOKEN env var lifts
     the unauthenticated 60 req/hr cap to 5000 — a full `pm update --check`
-    across every github-sourced package burns the anonymous budget fast."""
+    across every github-sourced package burns the anonymous budget fast. With
+    neither exported, the shared credential ladder's cached `gh auth token`
+    login answers instead; no token ever reaches any other origin, because
+    only `_index_headers`' exact https://api.github.com case gets these."""
     headers = dict(_UA)
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        from hermes_cli.github_api import github_token
+
+        token = github_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers

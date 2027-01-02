@@ -8,6 +8,7 @@ import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
 import * as popout from '@/app/chat/right-rail/preview-popout-bridge'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
 import { registerPreviewScriptRunner } from '@/app/chat/right-rail/preview-script-runner'
+import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -55,7 +56,15 @@ const deps = {
   upsertToolCall: () => undefined
 } as ServerRequestContext['deps']
 
-function deliver(method: string, params: Record<string, unknown>, activeSessionId: null | string, replayed?: boolean) {
+let actionNumber = 0
+
+function deliver(
+  method: string,
+  params: Record<string, unknown>,
+  activeSessionId: null | string,
+  replayed?: boolean,
+  id = method === 'preview.act' ? `srq-action-${++actionNumber}` : 'srq-1'
+) {
   const respond = vi.fn()
   const fail = vi.fn()
   const decline = vi.fn()
@@ -64,7 +73,7 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
   deps.activeSessionIdRef.current = activeSessionId
 
   const handled = handleServerRequest(
-    { decline, fail, id: 'srq-1', method, params, profile: 'default', replayed, respond },
+    { decline, fail, id, method, params, profile: 'default', replayed, respond },
     deps,
     activeSessionId
   )
@@ -632,6 +641,73 @@ describe('preview requests act for the session that asked (#73890)', () => {
     $layoutTree.set(group(['session-tile:stored-b'], { active: 'session-tile:stored-b', id: 'grp-b' }))
     noteActiveTreeGroup('grp-b')
   }
+
+  function previewWithWake() {
+    openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+    const tab = $previewTabs.get()[0]!.id
+    const run = vi.fn(async () => JSON.stringify({ success: true, elements: [] }))
+    const wake = vi.fn()
+    const unbind = registerPreviewScriptRunner(
+      tab,
+      Object.assign(run, {
+        withActivity: async <T>(operation: () => Promise<T>, signal?: AbortSignal) => {
+          wake()
+          signal?.throwIfAborted()
+
+          return operation()
+        }
+      })
+    )
+
+    return { run, tab, unbind, wake }
+  }
+
+  it('does not interrupt the first socket or run the action again when a second socket delivers it', async () => {
+    const { run, tab, unbind } = previewWithWake()
+    const back = vi.fn()
+    const removeNav = registerPreviewNav(tab, { back, forward: vi.fn(), reload: vi.fn() })
+    const act = (action: string, id: string) =>
+      deliver('preview.act', { action, session_id: 'rt-a' }, 'rt-a', false, id)
+
+    try {
+      const first = act('elements', 'srq-inventory')
+      const twin = act('elements', 'srq-inventory')
+      await vi.waitFor(() => expect(first.respond).toHaveBeenCalledOnce(), { timeout: 30_000 })
+      expect(JSON.parse(first.respond.mock.calls[0][0].value)).toMatchObject({ success: true })
+      expect(twin.respond).not.toHaveBeenCalled()
+      expect(run).toHaveBeenCalledOnce()
+
+      // A second copy can arrive *after* a fast action. A fresh request must still work.
+      const nav = act('back', 'srq-back')
+      await vi.waitFor(() => expect(nav.respond).toHaveBeenCalledOnce())
+      const late = act('back', 'srq-back')
+      const next = act('back', 'srq-next')
+      await vi.waitFor(() => expect(next.respond).toHaveBeenCalledOnce())
+      expect(late.decline).toHaveBeenCalledOnce()
+      expect(back).toHaveBeenCalledTimes(2)
+    } finally {
+      removeNav()
+      unbind()
+    }
+  })
+
+  it('keeps one cancellable action and answers on the surviving socket if the first disconnects', async () => {
+    const { run, unbind, wake } = previewWithWake()
+    const act = () => deliver('preview.act', { action: 'elements', session_id: 'rt-a' }, 'rt-a', false, 'srq-stop')
+
+    try {
+      const original = act()
+      original.respond.mockReturnValue(false)
+      const surviving = act()
+      abortPreviewTyping('srq-stop', 'timeout')
+      await vi.waitFor(() => expect(surviving.respond).toHaveBeenCalledOnce(), { timeout: 30_000 })
+      expect(JSON.parse(surviving.respond.mock.calls[0][0].value)).toMatchObject({ error: 'timeout', success: false })
+      expect(wake).toHaveBeenCalledOnce()
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
 
   it("drives the requesting session's page, not the focused tile's", async () => {
     openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')

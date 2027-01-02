@@ -52,6 +52,38 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('ignores a modified paste without a modifier press, but keeps a real hold through a chord', () => {
+  vi.useFakeTimers()
+  root = createRoot(container)
+  act(() => root!.render(<Fixture />))
+  const paste = () => {
+    for (const type of ['keydown', 'keyup']) {
+      window.dispatchEvent(new KeyboardEvent(type, { key: 'v', metaKey: isMacPlatform(), ctrlKey: !isMacPlatform() }))
+    }
+    vi.advanceTimersByTime(400)
+  }
+
+  act(paste)
+  expect($heldTabModifier.get()).toBe(false)
+  act(() => {
+    modifier(true)
+    paste()
+  })
+  expect($heldTabModifier.get()).toBe(true)
+  const flags = { key: 'Shift', metaKey: isMacPlatform(), ctrlKey: !isMacPlatform() }
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { ...flags, shiftKey: true }))
+  })
+  expect($heldTabModifier.get()).toBe(false)
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keyup', flags))
+    vi.advanceTimersByTime(400)
+  })
+  expect($heldTabModifier.get()).toBe(true)
+  act(() => modifier(false))
+  expect($heldTabModifier.get()).toBe(false)
+})
+
 it('reveals only the shortcut target after a hold and clears on release, blur or capture', () => {
   vi.useFakeTimers()
 

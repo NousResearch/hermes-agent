@@ -1,27 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
 
 import { cn } from '@/lib/utils'
+import { $heldModifier } from '@/store/held-modifier'
 
 /** Block wheel until ⌘/Ctrl so map embeds don't hijack transcript scroll. */
 export function ScrollGate() {
-  const [active, setActive] = useState(false)
-
-  useEffect(() => {
-    const sync = (event: KeyboardEvent) => setActive(event.metaKey || event.ctrlKey)
-    const clear = () => setActive(false)
-
-    window.addEventListener('keydown', sync)
-    window.addEventListener('keyup', sync)
-    window.addEventListener('blur', clear)
-
-    return () => {
-      window.removeEventListener('keydown', sync)
-      window.removeEventListener('keyup', sync)
-      window.removeEventListener('blur', clear)
-    }
-  }, [])
+  const active = useStore($heldModifier) !== null
 
   return (
     <div className={cn('group/gate absolute inset-0', active ? 'pointer-events-none' : 'pointer-events-auto')}>

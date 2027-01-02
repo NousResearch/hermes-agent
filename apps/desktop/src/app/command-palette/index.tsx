@@ -71,6 +71,7 @@ import {
   setCommandPaletteOpen
 } from '@/store/command-palette'
 import { completeFlow, recordAction } from '@/store/desktop-metrics'
+import { $heldModifier } from '@/store/held-modifier'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
@@ -696,28 +697,6 @@ function useConnectionsPaletteTerms(portal: boolean) {
   )
 }
 
-/** Live ⌘/⌃-held state while the palette is open; blur clears so ⌘-Tab never strands it. */
-function useModHeld(): boolean {
-  const [modHeld, setModHeld] = useState(false)
-
-  useEffect(() => {
-    const sync = (event: KeyboardEvent) => setModHeld(event.metaKey || event.ctrlKey)
-    const clear = () => setModHeld(false)
-
-    window.addEventListener('keydown', sync, { capture: true })
-    window.addEventListener('keyup', sync, { capture: true })
-    window.addEventListener('blur', clear)
-
-    return () => {
-      window.removeEventListener('keydown', sync, { capture: true })
-      window.removeEventListener('keyup', sync, { capture: true })
-      window.removeEventListener('blur', clear)
-    }
-  }, [])
-
-  return modHeld
-}
-
 /** Ensure Projects (including host-scanned repos) are loaded even when the
  *  sidebar is collapsed (narrow/tablet viewports) or ⌘K opens from another view. */
 export function useEnsurePaletteProjects(): void {
@@ -816,7 +795,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }
   }
 
-  const modHeld = useModHeld()
+  const modHeld = useStore($heldModifier) !== null
 
   // Server-backed sources for the type-to-search groups. This component only
   // exists while the palette is open, so the queries are inherently lazy — no

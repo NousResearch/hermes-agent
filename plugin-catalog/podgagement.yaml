@@ -1,0 +1,20 @@
+name: podgagement
+title: Podgagement
+repo: https://github.com/Podgagement/podgagement-plugins
+sha: d0156b6a3e3c7127e1450701a27c07716e351422
+subdir: plugins/podgagement
+version: "1.0.0"
+description: "See how your podcast is doing and what to do next, with your Podgagement reviews, downloads, chart and search rankings, and listener feedback. Agent Plugins package (plugin.json + mcp.json + skills/), configuration and instructions only, with no local code. Every tool call goes to Podgagement's server at https://mcp.podgagement.com, after an OAuth login where the member picks which podcasts to share and whether access is read-only. Results can include listeners' and sponsors' names, messages, and email addresses. With read and write access, tools can change settings, publish pages and widgets, invite or remove team members, and delete some items; the skills say to ask first. The tools are served by the remote server and are not covered by the pinned sha."
+maintainer: Podgagement
+tier: community
+category: tools
+docs_url: https://github.com/Podgagement/podgagement-plugins/tree/master/plugins/podgagement
+image: https://raw.githubusercontent.com/Podgagement/podgagement-plugins/d0156b6a3e3c7127e1450701a27c07716e351422/submissions/assets/banner.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

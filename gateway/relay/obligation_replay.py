@@ -147,6 +147,7 @@ async def send_relay_obligation(runner, adapter, row, content, metadata):
         platform,
         row["chat_id"],
         content,
+        reply_to=routing.get("reply_to_message_id") if platform == Platform.DISCORD else None,
         metadata=metadata,
         replay=True,
     )

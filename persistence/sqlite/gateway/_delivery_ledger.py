@@ -133,7 +133,7 @@ class DeliveryObligationVerbs:
 
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                 thread_id: Optional[str], content: str, since: float,
-                                adapter_profile: Optional[str] = None) -> None:
+                                adapter_profile: Optional[str] = None, routing_metadata: Optional[str] = None) -> None:
         """Adopt a reply a killed process persisted but never ledgered: unowned and ``attempting``, a no-op when the
         same reply was ledgered since ``since``."""
         now = time.time()
@@ -142,13 +142,13 @@ class DeliveryObligationVerbs:
                 """INSERT OR IGNORE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?
+                    owner_pid, owner_started_at, adapter_profile, routing_metadata)
+                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?, ?
                    WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
                                      WHERE session_key = ? AND content = ? AND created_at >= ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
                  content, now, now, str(adapter_profile).strip() if adapter_profile else "default",
-                 session_key, content, since))
+                 routing_metadata, session_key, content, since))
         with translated():
             self._obligation_write(_do)
 

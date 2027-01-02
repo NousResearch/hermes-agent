@@ -400,3 +400,24 @@ def test_forced_codex_compaction_defers_preflight_until_the_next_real_reading():
         model_context_window=None))
     assert compressor.awaiting_real_usage_after_compression is False
     assert compressor.should_compress(rough) is True
+
+
+def test_codex_compaction_stays_out_of_an_unattended_jobs_progress():
+    from agent.turn_usage import job_capture
+
+    agent = DummyAgent(TurnResult(thread_id="thread-1", turn_id="compact-turn-1"))
+    seen = []
+
+    def compact_thread():
+        seen.append(job_capture.get())
+        return TurnResult(thread_id="thread-1", turn_id="compact-turn-1")
+
+    agent._codex_session.compact_thread = compact_thread
+    owner = (agent, object())
+    token = job_capture.set(owner)
+    try:
+        compress_context(agent, [{"role": "user", "content": "hi"}], "system", approx_tokens=100000,
+                         task_id="test", force=True)
+        assert seen == [None] and job_capture.get() is owner
+    finally:
+        job_capture.reset(token)

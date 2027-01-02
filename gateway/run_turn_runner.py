@@ -34,7 +34,9 @@ from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.session_results import settled_outcome
-from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
+from gateway.turn_context import (
+    TurnAbandoned, TurnContext, turn_abandoned, turn_budget_expired, turn_job_progress,
+)
 from hermes_cli.config import cfg_get
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.plugins_dispatch import stream_held
@@ -1398,11 +1400,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    from agent.anthropic_credentials import capture_claude_code_refusal
-                    from gateway.hud_tab_turn import hud_tab_result
-                    with capture_claude_code_refusal() as claude_refused:
-                        result = hud_tab_result(agent, agent_history, kwargs) or agent.run_conversation(api_message, **kwargs)
-                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
+                    if turn_budget_expired(ctx):
+                        from gateway.session_finite import budget_exhausted_result
+                        result = budget_exhausted_result()
+                    else:
+                        from agent.anthropic_credentials import capture_claude_code_refusal
+                        from gateway.hud_tab_turn import hud_tab_result
+                        with capture_claude_code_refusal() as claude_refused:
+                            if (answered := hud_tab_result(agent, agent_history, kwargs)):
+                                result = answered
+                            elif (progress := turn_job_progress(ctx)) is not None:
+                                result = progress.run(agent, api_message, **kwargs)
+                            else:
+                                result = agent.run_conversation(api_message, **kwargs)
+                            _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

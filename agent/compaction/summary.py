@@ -1142,7 +1142,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ``messages`` is the ``[system, user]`` pair from ``_build_summary_prompt``.
         Raises RuntimeError for empty content or a length-truncated (PARTIAL) summary so the failure
         routes through main-model fallback + cooldown instead of wiping the compacted turns."""
-        # call_llm writes the route it actually selected; never pre-resolve a second, stale pair.
+        from agent.turn_usage import call_job_summary
         _aux_route: dict[str, str] = {}
         call_kwargs: dict[str, Any] = {
             "task": "compression",
@@ -1171,7 +1171,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         try:
             with aux_interrupt_protection():
-                response = self._summary_call_llm()(**call_kwargs)
+                response = call_job_summary(self, self._summary_call_llm(), call_kwargs)
         finally:
             route_known = bool(_aux_route.get("provider") and _aux_route.get("model"))
             _aux_model = _aux_route.get("model") or self.summary_model or self.model or ""

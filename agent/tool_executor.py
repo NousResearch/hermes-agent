@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 
 from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal as fenced_refusal
 from agent.subagents.progress import delegate_spinner_label
-
+from agent.turn_usage import job_progress_for
 from agent.display import (
     KawaiiSpinner, _detect_tool_failure, build_tool_label as _build_tool_label,
     build_tool_preview as _build_tool_preview, get_cute_tool_message as _get_cute_tool_message_impl,
@@ -212,7 +212,7 @@ def _resolve_concurrent_tool_timeout() -> float | None:
     )
 
 
-def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = ()) -> bool:
+def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = (), landed_row=None) -> bool:
     """Flush tool-call progress to the session DB before any UI sees it (a tool side effect can kill the process
     before turn-end persistence runs). ``ahead`` rows (concurrent results that finished before an earlier call) are
     written after ``messages`` outside the live transcript; their markers make the flush skip them once they join."""
@@ -233,13 +233,15 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
             # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
             if getattr(agent, "_last_persistence_error_cause", None) is None:
                 agent._last_persistence_error_cause = "unknown"
-        return persisted
     except Exception as exc:
         agent._incremental_persistence_failed = True
         from storage_errors import classify_persistence_error
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
+    if persisted and (progress := job_progress_for(agent)) is not None:
+        progress.tool(messages, landed_row)
+    return persisted
 
 
 def _image_generate_parallel_limit() -> int:

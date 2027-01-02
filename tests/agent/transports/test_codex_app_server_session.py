@@ -210,7 +210,8 @@ class TestLifecycle:
 
         def build(**kw):
             clients.append(FakeClient())
-            return CodexAppServerSession(**{**kw, "client_factory": lambda **_: clients[-1]})
+            kw["client_factory"] = lambda **_: clients[-1]
+            return CodexAppServerSession(**kw)
         monkeypatch.setattr(sess_mod, "CodexAppServerSession", build)
 
         def thread_start_params(**agent_attrs):

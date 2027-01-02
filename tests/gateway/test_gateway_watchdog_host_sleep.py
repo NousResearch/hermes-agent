@@ -123,6 +123,29 @@ async def test_turn_poll_loop_ignores_host_sleep(clock, monkeypatch):
     assert agent.reads == 2
 
 
+@pytest.mark.asyncio
+async def test_budgeted_job_aborts_active_worker_when_elapsed(monkeypatch):
+    runner = object.__new__(GatewayRunner)
+    turn_ctx = TurnContext(run_budget_deadline=0.0)
+    reaped = threading.Event()
+    monkeypatch.setattr(gateway_run, "_abandon_timed_out_gateway_turn", lambda **kwargs: reaped.set())
+    future = asyncio.get_running_loop().create_future()
+    worker = GatewayRunner._RunAgentWorker(
+        executor_task=future, task_id="budget", process_baseline=frozenset(),
+        worker_done=threading.Event(), timeout_fired=threading.Event(),
+        cleanup_lock=threading.Lock(), is_current=lambda: True,
+    )
+    monitor = asyncio.create_task(asyncio.sleep(0))
+    result = await runner._run_agent_await_turn_worker(
+        worker, turn_ctx, asyncio.Event(), monitor,
+    )
+    await monitor
+    assert result["failed"]
+    assert result["turn_exit_reason"] == "run_budget_exhausted"
+    assert await asyncio.to_thread(reaped.wait, 2)
+    future.cancel()
+
+
 def test_stale_agent_eviction_ignores_host_sleep(clock, monkeypatch):
     monkeypatch.setenv("HERMES_AGENT_TIMEOUT", str(TIMEOUT_S))
     turn = TurnState(ctx=TurnContext(), started_ts=clock.wall)

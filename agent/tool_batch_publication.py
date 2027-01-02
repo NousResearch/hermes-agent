@@ -187,7 +187,7 @@ class ConcurrentBatchLanding:
                 return False
             landed = te._flush_session_db_after_tool_progress(
                 self.agent, self.messages, stage=f"tool result {tool_message.get('name')}{' (ahead)' if held else ''}",
-                ahead=self._held_rows())
+                ahead=self._held_rows(), landed_row=tool_message)
             if held is None:
                 self.next_slot += 1
                 if landed:
@@ -246,6 +246,8 @@ class ConcurrentBatchLanding:
             logger.warning("Guardrail output for tool result %s not stored; its row stays as saved", call_id)
             return
         te.release_replaced_skill_views(self.effective_task_id, [row], [before])
+        if (progress := te.job_progress_for(self.agent)) is not None:
+            progress.update_tool(row)
 
     def _fail(self) -> None:
         """A write failed: land nothing more, start nothing more (parked workers never dispatch), and hand

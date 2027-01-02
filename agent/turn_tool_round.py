@@ -56,6 +56,15 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _report_persisted_tools(agent: Any, messages: list, rows: list[dict]) -> None:
+    if not rows:
+        return
+    from agent.turn_usage import job_progress_for
+    if (progress := job_progress_for(agent)) is not None:
+        for row in rows:
+            progress.tool(messages, row)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -131,6 +140,7 @@ def run_tool_round(
     turn_tool_tally.count_issued(agent, assistant_msg)
 
     # Mixed batch: error-result invalid calls and drop them from execution.
+    first_invalid = len(messages)
     if _invalid_batch_calls:
         for tc in _invalid_batch_calls:
             append_message(messages, {
@@ -172,6 +182,10 @@ def run_tool_round(
         final_response = ""
         failed = True
         return _verdict("break")
+
+    # Compaction may have copied older tool rows without persistence markers.
+    # Only mixed-batch errors were added here. The executor publishes its own results.
+    _report_persisted_tools(agent, messages, messages[first_invalid:])
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.

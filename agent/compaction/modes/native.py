@@ -1068,7 +1068,7 @@ def _book_codex_compaction(agent: Any, result: Any, messages: list, approx_token
     # price or codex's post-install estimate (inputTokens=0). Account it, but leave the verdict to the
     # next real turn; only a ContextEngine declares update_from_response.
     if isinstance(agent.context_compressor, ContextEngine):
-        _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
+        _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False, report_job_usage=False)
 
 
 def _codex_compaction_failed(result: TurnResult) -> bool:
@@ -1077,9 +1077,9 @@ def _codex_compaction_failed(result: TurnResult) -> bool:
 
 def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Optional[TurnResult]:
     """Compact *session* while still owned by *agent*, or return None on detach/swap."""
-    from agent.codex_runtime import _close_codex_session
+    from agent.codex_runtime import _close_codex_session, _compact_codex_thread
     try:
-        result = session.compact_thread() if agent._codex_session is session else None
+        result = _compact_codex_thread(session) if agent._codex_session is session else None
     except BaseException:
         heartbeat.stop("context compression failed")
         raise

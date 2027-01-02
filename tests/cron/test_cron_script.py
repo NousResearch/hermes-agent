@@ -417,6 +417,36 @@ class TestBuildJobPromptWithScript:
         assert "new PR: #123 fix typo" in prompt
         assert "Report any notable changes." in prompt
 
+    def test_script_output_cannot_close_its_own_fence(self, cron_env):
+        """Output that holds a code fence of its own stays inside the data block around it."""
+        from cron.scheduler import _build_job_prompt
+        from gateway.platforms.helpers import fence_step
+
+        (cron_env / "scripts" / "issue.py").write_text(
+            "print('```\\nquoted log\\n```\\nafter the log\\n````\\nlast line')\n")
+        prompt = _build_job_prompt({"prompt": "Report any notable changes.", "script": "issue.py"})
+        opener, outside = None, []
+        for line in prompt.splitlines():
+            was_open, opener = opener, fence_step(line, opener)
+            if was_open is None and opener is None:
+                outside.append(line)
+        assert "after the log" in prompt and "last line" in prompt
+        assert not {"quoted log", "after the log", "last line"} & set(outside)
+        assert "Report any notable changes." in outside
+
+    def test_backticks_joined_by_the_scan_cannot_close_the_fence(self, cron_env):
+        """The prompt scan drops zero-width characters, so the fence is sized for the text without them."""
+        from cron.scheduler import _build_job_prompt
+        from gateway.platforms.helpers import fence_opener_after
+
+        (cron_env / "scripts" / "split.py").write_text(
+            "print('first\\n``\\u200b`\\nafter the split run')\n", encoding="utf-8")
+        prompt = _build_job_prompt({"prompt": "Report any notable changes.", "script": "split.py"})
+        before, found, _ = prompt.partition("\n```\nafter the split run")
+        assert found, "the scan is expected to join the backticks"
+        assert fence_opener_after(before + found) == "````"
+        assert fence_opener_after(prompt) is None
+
     def test_script_error_injected(self, cron_env):
         from cron.scheduler import _build_job_prompt
 

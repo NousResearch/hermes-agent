@@ -65,17 +65,19 @@ def _change_block(diff: Optional[str], output: str) -> str:
     """The prompt block for one change: *diff* against the last output (None on the first run) and the new
     *output*. Whole while the block fits in one tool result, else both cut, plus the file with all of it."""
     def block(diff: Optional[str], output: str) -> str:
-        current = f"### Current output\n\n```\n{output}\n```"
+        fence = prompt_scan.data_fence(output)  # the source's own fences cannot close it
+        current = f"### Current output\n\n{fence}\n{output}\n{fence}"
         if diff is None:
             return (
                 "## Monitor Baseline (first run)\n\n"
                 "This is the first observation of the monitored source — there is "
                 "no previous output to diff against.\n\n" + current
             )
+        fence = prompt_scan.data_fence(diff)
         return (
             "## MONITOR CHANGE DETECTED\n\n"
             "The monitored source's output changed since the last run.\n\n"
-            f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
+            f"### Diff (previous → current)\n\n{fence}diff\n{diff}\n{fence}\n\n" + current
         )
 
     whole = block(diff, output)

@@ -225,6 +225,41 @@ def test_change_block_is_whole_or_names_the_file_that_is(hermes_env, lines, whol
         assert f"line {lines}\nEND" in (get_spillover_dir() / name).read_text(encoding="utf-8")
 
 
+def test_monitor_output_cannot_close_its_own_fence(hermes_env):
+    """A page or script that prints code fences stays inside the diff and output blocks."""
+    from cron.monitor import _change_block, build_monitor_diff
+    from gateway.platforms.helpers import fence_step
+
+    new = "state B\n```\nafter the fence\n"
+    for diff in (None, build_monitor_diff("```\nstate A\n", new)):
+        opener, outside = None, []
+        for line in _change_block(diff, new).splitlines():
+            was_open, opener = opener, fence_step(line.strip(), opener)
+            if was_open is None and opener is None:
+                outside.append(line)
+        assert opener is None
+        assert not [line for line in outside if "after the fence" in line or "state" in line]
+    # The diff can hold a longer run than the new output: each block is measured on its own text.
+    assert "\n``````diff\n" in _change_block(build_monitor_diff("`````\n", "plain\n"), "plain\n")
+
+
+def test_monitor_backticks_joined_by_the_scan_cannot_close_the_fence(hermes_env):
+    """The prompt scan drops zero-width characters, so both fences are sized for the text without them."""
+    from cron.monitor import _change_block, build_monitor_diff
+    from cron.scheduler import _build_job_prompt
+    from gateway.platforms.helpers import fence_opener_after
+
+    def fences_at(diff, new, marker):
+        prompt = _build_job_prompt({"prompt": "Report."}, runtime_data_prompt=_change_block(diff, new))
+        assert "\u200b" not in prompt and fence_opener_after(prompt) is None
+        return [fence_opener_after(prompt[:i]) for i in range(len(prompt)) if prompt.startswith(marker, i)]
+
+    split = "``\u200b`\nafter the split run\n"
+    assert fences_at(None, split, "after the split run") == ["````"]
+    # Only the diff holds the split run here (as a removed line).
+    assert fences_at(build_monitor_diff(split, "plain\n"), "plain\n", "-after the split run") == ["````diff"]
+
+
 def test_flagged_monitor_output_is_never_offered_as_a_file(hermes_env):
     from cron.monitor import _change_block
     from session_rules.media import spillover_names_in_text

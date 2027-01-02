@@ -1,0 +1,27 @@
+name: nexlayer
+title: Nexlayer
+repo: https://github.com/Nexlayer/hermes-provider-nexlayer
+sha: "59308fe43cc544c5539a979e4598b70795676335"
+subdir: nexlayer
+version: "0.1.0"
+description: >-
+  Nexlayer Inference as a Hermes model provider (`--provider nexlayer` or Nexlayer in
+  `hermes model`), serving Muse Glimmer 1.5 with a 1,048,576-token context, tool calls and
+  image input over an OpenAI-compatible API. Hermes reasoning levels are mapped to the ones the
+  API accepts (low, high, xhigh). Disclosure: Hermes reads NEXLAYER_INFERENCE_API_KEY and sends
+  prompts, conversation history, tool definitions, tool results and images to
+  https://inference.nexlayer.com/v1. Usage is billed to your Nexlayer account. The plugin makes
+  no network calls of its own and has no telemetry, file access, commands or dependencies.
+  Submitted by Nexlayer, the operator of the service.
+maintainer: Nexlayer
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Nexlayer/hermes-provider-nexlayer#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - NEXLAYER_INFERENCE_API_KEY

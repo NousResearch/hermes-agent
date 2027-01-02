@@ -82,7 +82,7 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
 @dataclass
 class ResponseUsageOutcome:
     """``compression_attempts`` is the (possibly rearmed-to-zero) budget counter;
-    ``rearmed`` tells the loop to also clear its preflight-block latch."""
+    ``rearmed`` clears the preflight block even when the budget was already zero."""
 
     compression_attempts: int
     rearmed: bool = False
@@ -347,12 +347,31 @@ def flush_pending_moa_usage(
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
 
 
-def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> None:
+def confirms_completed_compaction(pending: bool, prompt_tokens: int, threshold_tokens: int) -> bool:
+    """Only a positive provider count below the current trigger confirms relief."""
+    return pending and 0 < prompt_tokens < threshold_tokens
+
+
+def reset_turn_compaction_record(compressor: Any) -> None:
+    """Clear only an armed turn record; don't create one on legacy or plugin engines."""
+    if getattr(compressor, "_pending_history_compaction_verdict", None) is True:
+        compressor._pending_history_compaction_verdict = False
+
+
+def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> bool:
     """Hand an accepted response's usage to the context engine and consume the pending compaction verdict.
     The host arms ``awaiting_real_usage_after_compression`` on any engine, so the host consumes it: a plugin
-    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself."""
+    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself.
+    Return whether a committed compaction was pending before this reading."""
+    # Model recovery resets the model's strike latch, not the turn's committed history. Engines
+    # without a separate turn record keep their original latch contract.
+    pending = getattr(compressor, "_pending_history_compaction_verdict", None)
+    if not isinstance(pending, bool):
+        pending = bool(getattr(compressor, "_verify_compaction_cleared_threshold", False))
     compressor.update_from_response(usage)
     compressor.awaiting_real_usage_after_compression = False
+    reset_turn_compaction_record(compressor)
+    return pending
 
 
 def discard_pending_compaction_verdict(compressor: Any) -> None:
@@ -373,6 +392,9 @@ def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool
         # preflight deferral isn't latched indefinitely. Zeros, not {}: the
         # contract promises engines prompt/completion/total_tokens.
         feed_compressor_usage(compressor, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+    else:
+        # Recovery may have cleared the model's wait before this usage-less reply.
+        reset_turn_compaction_record(compressor)
     _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
@@ -541,12 +563,7 @@ def record_response_usage(
     # Context authority (compressor, image calibration, anchor, budget rearm) only from a response
     # whose output the transcript keeps; a dropped/reworked reply would price tokens it no longer holds.
     if accepted:
-        # Capture the boundary latch before update_from_response() consumes it: only the real
-        # prompt count right after a compaction rearms the budget.
-        _completed_compaction_pending = bool(
-            getattr(compressor, "_verify_compaction_cleared_threshold", False)
-        )
-        feed_compressor_usage(compressor, usage_dict)
+        _completed_compaction_pending = feed_compressor_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate
@@ -576,9 +593,11 @@ def record_response_usage(
                 max_compression_attempts,
             )
             compression_attempts = 0
-            # Confirmed recovery also clears the loop's stale insufficient-progress verdict
-            # (``_preflight_compression_blocked``), else a later pressure spike grows unchecked.
-            rearmed = True
+        # A prologue compaction or a fallback can leave a stale preflight block with no
+        # attempts spent. The same provider evidence clears that block too.
+        rearmed = confirms_completed_compaction(
+            _completed_compaction_pending, usage_dict["prompt_tokens"], _compression_threshold
+        )
 
         # Stash canonical usage for on_turn_complete(); keep the latest call's.
         agent._last_turn_usage = dict(usage_dict)

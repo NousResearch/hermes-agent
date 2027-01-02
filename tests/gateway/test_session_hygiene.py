@@ -1244,6 +1244,26 @@ def test_bound_model_input_without_hygiene_keeps_context_across_a_long_tool_loop
     assert bounded[2].get("role") != "tool"
 
 
+@pytest.mark.parametrize("before_reply", [1, 20], ids=["inside the window", "before the window"])
+def test_bound_model_input_without_hygiene_keeps_the_request_not_observed_chatter(before_reply):
+    """Group chatter during the tool loop leaves the replay, so the request itself must be the kept user row."""
+    from gateway.run import _TELEGRAM_OBSERVED_CONTEXT_PROMPT_MARKER, _build_gateway_agent_history
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
+
+    rows = [{"role": "user", "content": "[alice] fix the build"}]
+    for i in range(20):
+        rows.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": "t", "arguments": "{}"}}]})
+        rows.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"result {i}"})
+    rows.insert(len(rows) - 2 * before_reply + 2, {"role": "user", "content": "[bob] lunch?", "observed": True})
+    rows.append({"role": "assistant", "content": "fixed, shall I push?"})
+
+    replay, _ = _build_gateway_agent_history(
+        bound_model_input_without_hygiene(rows, 12), channel_prompt=_TELEGRAM_OBSERVED_CONTEXT_PROMPT_MARKER)
+    assert replay[0]["content"] == "[alice] fix the build"
+    assert replay[-1]["content"] == "fixed, shall I push?"
+
+
 @pytest.mark.asyncio
 async def test_hygiene_miss_bounds_the_model_payload(monkeypatch, tmp_path):
     """Turn-hold expiry without a landed summary must not feed the model the whole transcript

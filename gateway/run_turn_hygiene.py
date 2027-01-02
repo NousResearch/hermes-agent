@@ -113,6 +113,12 @@ def compaction_agent_scope(source: Optional[SessionSource], session_key: str) ->
 _HYGIENE_SETUP_ROLES = ("system", "session_meta")
 
 
+def _opens_replay(row: dict[str, Any]) -> bool:
+    """A user row the replay can open on. Observed group chatter is stored as ``user`` too, but
+    ``_build_gateway_agent_history`` moves it out of the history."""
+    return row.get("role") == "user" and not row.get("observed")
+
+
 def _handoff_rows(history: list[Any], end: int, marked: list[int]) -> set[int]:
     """Indices of the newest *marked* row before *end*, with what it needs to stand alone: a row in a
     tool round keeps the whole round, an assistant row keeps the user row before it (#121880)."""
@@ -124,7 +130,7 @@ def _handoff_rows(history: list[Any], end: int, marked: list[int]) -> set[int]:
         index -= 1
     keep = {index}
     if history[index].get("role") == "assistant":
-        keep.update([i for i in range(index) if history[i].get("role") == "user"][-1:])
+        keep.update([i for i in range(index) if _opens_replay(history[i])][-1:])
         for i in range(index + 1, len(history)):
             if history[i].get("role") != "tool":
                 break
@@ -144,7 +150,7 @@ def _bound_with_handoff(history: list[Any], head_end: int, room: int) -> list[An
 
     summaries = [i for i, row in enumerate(history) if _is_context_summary_message(row)]
     checkpoints = [i for i, row in enumerate(history) if has_compaction_checkpoint(row.get("codex_reasoning_items"))]
-    newest_user = max((i for i, row in enumerate(history) if row.get("role") == "user"), default=None)
+    newest_user = max((i for i, row in enumerate(history) if _opens_replay(row)), default=None)
     for wanted in ((summaries, checkpoints), (summaries,), (checkpoints,)):
         if not any(wanted):
             continue
@@ -153,7 +159,7 @@ def _bound_with_handoff(history: list[Any], head_end: int, room: int) -> list[An
                 continue
             keep = set().union(*(_handoff_rows(history, start, marked) for marked in wanted))
             if not keep:
-                if history[start].get("role") == "user":
+                if _opens_replay(history[start]):
                     break  # the plain cut starts here and drops no handoff
                 continue
             if newest_user is not None and newest_user < start:
@@ -161,7 +167,7 @@ def _bound_with_handoff(history: list[Any], head_end: int, room: int) -> list[An
             keep = {i for i in keep if head_end <= i < start}
             if len(keep) > room * 3 // 4:
                 break  # too large to leave room for recent work: try a smaller handoff
-            if len(keep) + len(history) - start <= room and history[min(keep, default=start)].get("role") == "user":
+            if len(keep) + len(history) - start <= room and _opens_replay(history[min(keep, default=start)]):
                 return history[:head_end] + [history[i] for i in sorted(keep)] + history[start:]
     return None
 
@@ -186,13 +192,13 @@ def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[An
     tail_start = len(history) - (limit - head_end)
     # Start the kept tail at a user turn: never open on a tool result or assistant(tool_calls) (#121880).
     while (tail_start < len(history) and isinstance(history[tail_start], dict)
-           and history[tail_start].get("role") != "user"):
+           and not _opens_replay(history[tail_start])):
         tail_start += 1
     if tail_start < len(history):
         return history[:head_end] + history[tail_start:]
     # One long tool loop fills the window. Setup rows alone would blank the chat (#181366), so open on the
     # newest user row before the window and resume at the first whole tool round that fits beside it.
-    anchor = [row for row in history[head_end:] if row.get("role") == "user"][-1:]
+    anchor = [row for row in history[head_end:] if _opens_replay(row)][-1:]
     if not anchor:
         return history[:head_end]
     start = len(history) - (limit - head_end) + 1

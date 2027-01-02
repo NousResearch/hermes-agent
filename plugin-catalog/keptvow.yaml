@@ -1,0 +1,24 @@
+name: keptvow
+title: Keptvow
+repo: https://github.com/lilcityholdings-bit/keptvow
+sha: da29cfd95a602a70551daa87875fabcb93a3e42e
+subdir: hermes/keptvow
+version: "0.1.0"
+description: "Checks a paid link (x402, MPP, HTTP 402) or a wallet before the agent pays it, and gives a dollar limit even for sellers nobody has tried. A yes, or a price within the limit, runs at once. Anything else is held once with the reason, the limit and other sellers; if the agent repeats the call, Hermes asks the person. Free, no key. Disclosure — sends each checked link (scheme, host, port and path; user name, password, query and fragment removed; private addresses never sent) and whether it is a POST, or a wallet and amount the model asks about, to keptvow.com, which asks that link for its price once. It checks seven paying tools of other catalog plugins and MCP servers by default (the tools setting changes the list). When Keptvow can't answer, the call is held once and its repeat goes ahead. With approvals off, a repeated call goes ahead with nobody asked, even after a no. Payments made inside Hermes HTTPX traffic are not seen."
+maintainer: lilcityholdings-bit
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/lilcityholdings-bit/keptvow/blob/da29cfd95a602a70551daa87875fabcb93a3e42e/hermes/keptvow/README.md
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools:
+    - keptvow_check
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

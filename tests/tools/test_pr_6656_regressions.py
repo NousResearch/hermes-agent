@@ -188,6 +188,13 @@ class TestBundleHashFilenameSensitivity:
         b = self._make_bundle({"SKILL.md": "world", "scripts/run.sh": "hello"})
         assert bundle_content_hash(a) != bundle_content_hash(b)
 
+    def test_path_prefix_moved_into_the_previous_files_bytes_changes_hash(self):
+        """The disk twin is `_content_digest`; path + NUL + bytes without lengths let
+        ``docs/`` move into the previous file's content and keep the digest (#172151)."""
+        a = self._make_bundle({"docs/a.md": "notes\n", "docs/z.md": "more\n"})
+        b = self._make_bundle({"docs/a.md": "notes\ndocs/", "z.md": "more\n"})
+        assert bundle_content_hash(a) != bundle_content_hash(b)
+
     def test_bundle_and_disk_hash_match(self, tmp_path):
         """Symmetry contract: the same skill, expressed as a SkillBundle
         and as a directory tree, must produce the same digest. If this

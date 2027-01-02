@@ -590,20 +590,46 @@ class TestScanSkillCached:
         assert result.verdict == "caution"
         assert should_allow_install(result)[0] is False
 
-    def test_cached_verdict_served_when_scanner_version_unchanged(self, tmp_path):
-        """The same scanner version + unchanged content keeps serving the cached verdict
-        (the cache stays useful; only a version/content change invalidates)."""
+    def test_v23_cache_is_rescanned_once_after_digest_framing(self, tmp_path, monkeypatch):
+        """Keep the digest fixed to isolate the version bump, then verify cache reuse."""
         from tools import skills_guard
 
         skill_dir = tmp_path / "fine-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text("# Fine\nNothing to see.\n", encoding="utf-8")
 
+        with monkeypatch.context() as m:
+            m.setattr(skills_guard, "SCANNER_VERSION", "skills-guard-v23")
+            _, old = skills_guard.scan_skill_cached(skill_dir, cache_dir=tmp_path / "cache")
+
         first, prov_first = skills_guard.scan_skill_cached(skill_dir, cache_dir=tmp_path / "cache")
+        assert prov_first["bundle_hash"] == old["bundle_hash"]
         assert prov_first["fresh"] is True
+        assert prov_first["scanner_version"] == skills_guard.SCANNER_VERSION
         second, prov_second = skills_guard.scan_skill_cached(skill_dir, cache_dir=tmp_path / "cache")
         assert prov_second["fresh"] is False
         assert second.verdict == first.verdict == "safe"
+
+    def test_colliding_tree_does_not_hit_the_previous_verdict_cache(self, tmp_path):
+        """The issue repro: rearranging path bytes into a file's content kept the old digest, so the
+        cache served the previous tree and ``fresh`` stayed False (#172151)."""
+        from tools import skills_guard
+
+        skill_dir = tmp_path / "demo"
+        (skill_dir / "docs").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+        (skill_dir / "docs" / "a.md").write_text("notes\n", encoding="utf-8")
+        (skill_dir / "docs" / "z.md").write_text("more\n", encoding="utf-8")
+        _, first = skills_guard.scan_skill_cached(skill_dir, source="someone/repo", cache_dir=tmp_path / "cache")
+        assert first["fresh"] is True
+
+        a, z = skill_dir / "docs" / "a.md", skill_dir / "docs" / "z.md"
+        a.write_bytes(a.read_bytes() + b"docs/")
+        z.rename(skill_dir / "z.md")
+
+        _, second = skills_guard.scan_skill_cached(skill_dir, source="someone/repo", cache_dir=tmp_path / "cache")
+        assert second["fresh"] is True
+        assert second["bundle_hash"] != first["bundle_hash"]
 
     def test_cached_trust_follows_current_trusted_repos(self, tmp_path, monkeypatch):
         """A repo joining or leaving TRUSTED_REPOS re-scans unchanged content under the new trust level
@@ -915,6 +941,20 @@ class TestContentHash:
         f.write_text("version2", encoding="utf-8")
         h2 = content_hash(tmp_path)
         assert h1 != h2
+
+    def test_hash_separates_a_path_prefix_from_the_previous_files_bytes(self, tmp_path):
+        """Two different trees used to serialize to the same path + NUL + bytes stream: moving
+        ``docs/`` from ``docs/z.md`` into the end of ``docs/a.md`` kept the digest (#172151)."""
+        first, second = tmp_path / "first", tmp_path / "second"
+        for root in (first, second):
+            (root / "docs").mkdir(parents=True)
+            (root / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+        (first / "docs" / "a.md").write_text("notes\n", encoding="utf-8")
+        (first / "docs" / "z.md").write_text("more\n", encoding="utf-8")
+        (second / "docs" / "a.md").write_text("notes\ndocs/", encoding="utf-8")
+        (second / "z.md").write_text("more\n", encoding="utf-8")
+
+        assert content_hash(first) != content_hash(second)
 
 
 # ---------------------------------------------------------------------------

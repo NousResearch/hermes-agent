@@ -53,6 +53,7 @@ from utils.files import (
 from utils.urls import (
     base_url_host_matches,
     base_url_hostname,
+    base_url_is_anthropic_gateway,
     base_url_origin,
     base_url_path,
     same_base_url_origin,
@@ -70,6 +71,7 @@ __all__ = [
     "atomic_yaml_write",
     "base_url_host_matches",
     "base_url_hostname",
+    "base_url_is_anthropic_gateway",
     "base_url_origin",
     "base_url_path",
     "content_digest",

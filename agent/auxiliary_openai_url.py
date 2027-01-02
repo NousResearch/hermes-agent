@@ -7,7 +7,7 @@ import logging
 from urllib.parse import urlparse
 
 from agent.proxy_bypass import is_loopback_host
-from utils import base_url_host_matches, base_url_hostname
+from utils import base_url_host_matches, base_url_hostname, base_url_is_anthropic_gateway
 
 logger = logging.getLogger("agent.auxiliary_client")
 
@@ -74,8 +74,7 @@ def _is_anthropic_compatible_host(url: str) -> bool:
         parsed = urlparse(url)
         if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:
             return True
-        path = (parsed.path or "").rstrip("/").lower()
-        return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
+        return base_url_is_anthropic_gateway(url)
     except Exception:
         return False
 

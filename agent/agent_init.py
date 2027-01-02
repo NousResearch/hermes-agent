@@ -51,7 +51,7 @@ from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
 from agent.compaction._in_place import in_place_compaction
-from utils import base_url_host_matches, is_truthy_value
+from utils import base_url_host_matches, base_url_is_anthropic_gateway, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.
 logger = logging.getLogger("run_agent")
@@ -301,8 +301,9 @@ def _resolve_api_mode(agent, api_mode, provider_name, base_url):
     elif agent.provider == "anthropic" or (provider_name is None and host == "api.anthropic.com"):
         agent.api_mode = "anthropic_messages"
         agent.provider = "anthropic"
-    elif url.rstrip("/").endswith("/anthropic"):
-        # Third-party Anthropic-compatible endpoints (MiniMax, DashScope) end in /anthropic.
+    elif base_url_is_anthropic_gateway(url):
+        # Third-party Anthropic-compatible endpoints (MiniMax, DashScope, LiteLLM gateways)
+        # name the native route in the path: /anthropic or e.g. /api-sse-anthropic.
         agent.api_mode = "anthropic_messages"
     elif agent.provider == "bedrock" or (
         host.startswith("bedrock-runtime.") and base_url_host_matches(url, "amazonaws.com")

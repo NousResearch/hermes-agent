@@ -42,7 +42,7 @@ from providers import list_providers
 from hermes_cli.nous_auth.stored_url import usable_inference_url
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
 from hermes_cli.route_identity import provider_owns_route
-from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
+from utils import base_url_host_matches, base_url_hostname, base_url_is_anthropic_gateway, base_url_path, env_int, same_base_url_origin
 
 
 # A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
@@ -179,8 +179,7 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
     mandated = _HOST_MANDATED_API_MODES.get(hostname) or ("codex_responses" if is_official_openai_host(base_url) else None)
     if mandated:
         return mandated
-    path = base_url_path(normalized)
-    if path.endswith(("/anthropic", "/anthropic/v1")) or (hostname == "api.kimi.com" and "/coding" in normalized):
+    if base_url_is_anthropic_gateway(normalized) or (hostname == "api.kimi.com" and "/coding" in normalized):
         # Direct native Anthropic host: realign with providers.determine_api_mode, which already maps this
         # host to anthropic_messages. The exact-hostname match rejects lookalike subdomains
         # (api.anthropic.com.attacker.test) and path-segment spoofing (proxy.test/api.anthropic.com/v1).

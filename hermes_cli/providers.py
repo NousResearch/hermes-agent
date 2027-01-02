@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
-from utils import base_url_host_matches, base_url_hostname
+from utils import base_url_host_matches, base_url_hostname, base_url_is_anthropic_gateway
 
 logger = logging.getLogger(__name__)
 
@@ -449,7 +449,7 @@ def host_mandated_api_mode(base_url: str = "") -> Optional[str]:
     # as the real endpoint. (#32243)
     if hostname == "api.kimi.com" and "/coding" in url_lower:
         return "anthropic_messages"
-    if hostname == "api.anthropic.com" or url_lower.endswith("/anthropic"):
+    if hostname == "api.anthropic.com" or base_url_is_anthropic_gateway(base_url):
         return "anthropic_messages"
     # Official OpenAI host family (canonical + us./eu. data-residency hosts) mandates Responses;
     # the shared predicate keeps this in lockstep with catalog filtering and listing authority.
@@ -578,6 +578,18 @@ def custom_provider_aliases(display_name: str, provider_key: str = "") -> frozen
     return frozenset(aliases)
 
 
+def _custom_entry_transport(entry: dict[str, Any], api_url: str) -> str:
+    """Transport for a ``custom_providers:`` entry: an explicit ``transport``/``api_mode``
+    wins over URL detection; without one, an Anthropic-gateway route (``/anthropic``,
+    ``/api-sse-anthropic``) speaks Messages instead of defaulting to ``openai_chat``."""
+    explicit = entry.get("transport") or entry.get("api_mode")
+    if isinstance(explicit, str) and explicit.strip():
+        from hermes_cli.config_providers import _canonical_api_mode
+        api_mode = _canonical_api_mode(explicit)
+        return next((t for t, mode in TRANSPORT_TO_API_MODE.items() if mode == api_mode), explicit.strip())
+    return "anthropic_messages" if base_url_is_anthropic_gateway(api_url) else "openai_chat"
+
+
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``custom_providers`` list. A stored bare
     ``"custom"`` (corrupt state from a prior model-switch bug) falls back to the first valid entry
@@ -597,7 +609,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
             continue
         provider_key = (entry.get("provider_key") or "").strip()
         pdef = _user_pdef(custom_provider_slug(display_name, provider_key), display_name, api_url,
-                          (entry.get("key_env") or "").strip())
+                          (entry.get("key_env") or "").strip(), _custom_entry_transport(entry, api_url))
         if first_valid is None:
             first_valid = pdef
         if requested in custom_provider_aliases(display_name, provider_key):

@@ -332,7 +332,7 @@ def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Opti
         if model_name:
             result["model"] = model_name
         _lift_common_custom_fields(entry, result, provider_key=provider_key, key_env=_clean(entry.get("key_env", "")),
-                                   api_mode=_rp()._parse_api_mode(entry.get("api_mode")))
+                                   api_mode=_rp()._parse_api_mode(entry.get("api_mode") or entry.get("transport")))
         return result, entry
     return None
 
@@ -487,7 +487,9 @@ def startup_provider_identity(name: str, base_url: Optional[str], model: Optiona
 def _named_entry_wire(rp, requested_provider: str, entry: dict[str, Any], model: Optional[str]) -> tuple[str, str]:
     """``(api_mode, base_url)`` :func:`_resolve_named_custom_runtime` gives *entry* under this spelling of its name."""
     base_url = _clean(entry.get("base_url")).rstrip("/")
-    api_mode = entry.get("api_mode") or rp._detect_api_mode_for_url(base_url) or "chat_completions"
+    # Explicit api_mode/transport wins over URL detection (v12 migration writes ``transport``).
+    api_mode = (rp._parse_api_mode(entry.get("api_mode") or entry.get("transport"))
+                or rp._detect_api_mode_for_url(base_url) or "chat_completions")
     routed = _opencode_entry_wire(rp, requested_provider, entry, model, api_mode, base_url)
     if routed != (api_mode, base_url) and _custom_pool_pick(
             rp, base_url, entry.get("provider_key") or entry.get("name"), probe=True) is not None:

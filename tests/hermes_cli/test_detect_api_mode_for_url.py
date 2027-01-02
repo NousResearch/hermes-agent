@@ -47,3 +47,33 @@ class TestDirectAnthropicHost:
             _detect_api_mode_for_url("https://api.anthropic.com.attacker.test/v1")
             is None
         )
+
+
+class TestAnthropicGatewayPath:
+    """Custom gateways naming the native route in the final path segment.
+
+    Regression for #17438: a LiteLLM-style ``/api-sse-anthropic`` route fell
+    through to ``chat_completions`` because detection only matched a final
+    ``/anthropic`` segment.
+    """
+
+    def test_dash_anthropic_segment_is_anthropic_messages(self):
+        assert _detect_api_mode_for_url("https://proxy.example.com/api-sse-anthropic") == "anthropic_messages"
+
+    def test_dash_anthropic_with_v1_tail_is_openai_surface(self):
+        # Same gateway, /v1 tail: the OpenAI-compatible surface.
+        assert _detect_api_mode_for_url("https://proxy.example.com/api-sse-anthropic/v1") is None
+
+    def test_anthropic_v1_tail_preserved(self):
+        assert _detect_api_mode_for_url("https://proxy.example.com/anthropic/v1") == "anthropic_messages"
+
+    def test_anthropic_subpath_is_not_a_base_url(self):
+        assert _detect_api_mode_for_url("https://proxy.example.com/anthropic/v1/models") is None
+
+    def test_hostname_and_query_do_not_trigger(self):
+        assert _detect_api_mode_for_url("https://anthropic.example.com/v1") is None
+        assert _detect_api_mode_for_url("https://proxy.example.com/v1?route=/anthropic") is None
+
+    def test_segment_merely_containing_anthropic_does_not_trigger(self):
+        assert _detect_api_mode_for_url("https://proxy.example.com/fooanthropic") is None
+        assert _detect_api_mode_for_url("https://proxy.example.com/anthropic-foo") is None

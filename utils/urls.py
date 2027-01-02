@@ -30,6 +30,26 @@ def base_url_path(base_url: str) -> str:
     return (parsed.path if parsed else "").lower().rstrip("/")
 
 
+def base_url_is_anthropic_gateway(base_url: str) -> bool:
+    """True when the base URL *path* names an Anthropic-protocol gateway route.
+
+    Third-party Anthropic-compatible gateways conventionally expose the native Messages
+    protocol under a final ``anthropic`` path segment (``/anthropic``, optionally with a
+    ``/v1`` tail), and some name the whole route segment after it instead
+    (``/api-sse-anthropic``). Only parsed path segments count — an ``anthropic`` hostname
+    or query value must not flip the wire protocol. A ``-anthropic`` segment followed by
+    ``/v1`` is that gateway's OpenAI-compatible surface, not the native route, and a
+    segment merely containing the word (``fooanthropic``, ``anthropic-foo``) is unrelated.
+    """
+    segments = [segment for segment in base_url_path(base_url).split("/") if segment]
+    if not segments:
+        return False
+    last = segments[-1]
+    if last == "anthropic" or last.endswith("-anthropic"):
+        return True
+    return last == "v1" and len(segments) >= 2 and segments[-2] == "anthropic"
+
+
 def base_url_origin(base_url: str) -> tuple[str, str, int]:
     """``(scheme, hostname, effective_port)`` for a base URL; ``("", "", 0)`` on no host/bad port.
 

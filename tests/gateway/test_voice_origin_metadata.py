@@ -97,7 +97,7 @@ async def test_transcribed_voice_note_persists_origin_voice(tmp_path):
         "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "synthetic transcript", "provider": "local_command"},
     ):
-        enriched = await _runner()._enrich_inbound_voice(event, _source(), event.text, [str(clip)])
+        enriched, _transcripts = await _runner()._enrich_inbound_voice(event, _source(), event.text, [str(clip)])
 
     assert "synthetic transcript" in enriched
     assert event.message_type == MessageType.VOICE

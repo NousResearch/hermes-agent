@@ -190,3 +190,20 @@ def test_non_string_and_non_user_rows_survive():
     assert out[0] == req[0]
     assert out[1] == req[1]
     assert out[2]["content"] == "[tg·group·Alice·Room] hello"
+
+
+# ── is_bot (bot-authored turns) ─────────────────────────────────────────────
+
+
+def test_render_is_bot_only_when_opted_in():
+    meta = {**ALICE, "user_name": "Alpha", "is_bot": True}
+    assert render_attribution_prefix(meta) == "[tg·group·Alpha·Room] "
+    assert render_attribution_prefix(meta, fields=(*DEFAULT_FIELDS, "is_bot")) == (
+        "[tg·group·Alpha·Room·bot] "
+    )
+
+
+def test_render_no_bot_part_for_people():
+    assert render_attribution_prefix(ALICE, fields=(*DEFAULT_FIELDS, "is_bot")) == (
+        "[tg·group·Alice·Room] "
+    )

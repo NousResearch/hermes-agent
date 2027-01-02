@@ -909,19 +909,27 @@ def _classify_origin(content):
 def _derive_source_annotation(agent, content=None):
     """Build the default ``display_metadata`` from the agent's source attributes.
 
-    The agent already resolves these at init from the inbound SessionSource, so no
-    per-caller wiring is required. Returns ``None`` when there is nothing worth
-    storing, keeping unannotated rows byte-identical to stock. Untrusted display
-    strings (user_name/chat_name) are neutralized so stored metadata is safe to
-    render anywhere.
+    The agent resolves the session's source at init from the inbound SessionSource, so
+    no per-caller wiring is required. A connection that serves several people (one
+    session source, many senders) has only the per-turn author to tell them apart:
+    ``agent._turn_author`` — set by build_turn_context before the user message is
+    staged; every transport passes it (gateway/run_turn_runner.py) — is therefore
+    preferred for ``user_id`` / ``user_name``, and the session fields remain the
+    per-field fallback. ``is_bot`` is stored only when the author is a bot, so a
+    consumer can mark a message that was not typed by the person (#181591).
+    Returns ``None`` when there is nothing worth storing, keeping unannotated rows
+    byte-identical to stock. Untrusted display strings (user_name/chat_name) are
+    neutralized so stored metadata is safe to render anywhere.
     """
     try:
+        author = getattr(agent, "_turn_author", None)
+        author = author if isinstance(author, dict) else {}
         raw = {
             "platform": getattr(agent, "platform", None),
             "chat_id": getattr(agent, "_chat_id", None) or "",
             "chat_type": getattr(agent, "_chat_type", None) or "",
-            "user_id": getattr(agent, "_user_id", None) or "",
-            "user_name": getattr(agent, "_user_name", None) or "",
+            "user_id": author.get("id") or getattr(agent, "_user_id", None) or "",
+            "user_name": author.get("name") or getattr(agent, "_user_name", None) or "",
             "chat_name": getattr(agent, "_chat_name", None) or "",
         }
         ann = {}
@@ -932,6 +940,8 @@ def _derive_source_annotation(agent, content=None):
                 ann[field] = _neutralize_untrusted(value)
             else:
                 ann[field] = str(value)
+        if author.get("is_bot") is True:
+            ann["is_bot"] = True
         ann["origin"] = _classify_origin(content)
         return ann or None
     except Exception:

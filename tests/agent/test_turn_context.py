@@ -1024,6 +1024,57 @@ def test_display_metadata_gateway_caller_keys_win_over_derived():
     assert meta["gateway_input_owner"] == "agent"
 
 
+# ── per-turn author (turn_author) beats the session source ────────────────────
+#
+# A connection that serves several people has one session source but a different
+# sender each turn: prompt.submit's turn_author ({"id", "name", "is_bot"}) is the
+# only per-message identity. build_turn_context sets agent._turn_author before the
+# user message is staged, so the derivation prefers its id/name per field and
+# falls back to the session fields. is_bot is stored only for bot authors.
+
+
+def test_display_metadata_prefers_turn_author_over_session_source():
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hello from the group",
+        persist_user_display_metadata=_gateway_payload(),
+        turn_author={"id": "300000003", "name": "turnspeaker", "is_bot": False},
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["user_id"] == "300000003"
+    assert meta["user_name"] == "turnspeaker"
+    # the room still comes from the session source
+    assert meta["chat_id"] == "100000001"
+    assert meta["chat_name"] == "Test Chat"
+    assert "is_bot" not in meta
+
+
+def test_display_metadata_turn_author_falls_back_per_field():
+    # parse_turn_author keeps an id-only author; the missing name falls back to the source.
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hi",
+        persist_user_display_metadata=_gateway_payload(),
+        turn_author={"id": "300000003"},
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["user_id"] == "300000003"
+    assert meta["user_name"] == "testuser"
+
+
+def test_display_metadata_marks_bot_turn_author():
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hi",
+        persist_user_display_metadata=_gateway_payload(),
+        turn_author={"id": "bot:alpha", "name": "Alpha", "is_bot": True},
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["user_id"] == "bot:alpha"
+    assert meta["user_name"] == "Alpha"
+    assert meta["is_bot"] is True
+
+
 # ── voice marker shapes ──────────────────────────────────────────────────────
 #
 # Fixtures are built by the gateway's own emitters so they cannot drift from the

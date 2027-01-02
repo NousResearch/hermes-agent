@@ -1,7 +1,7 @@
 """Opt-in attribution prefixes rendered from stored ``display_metadata`` at request assembly.
 
 The attribution chain persists a ``display_metadata`` dict on every user row
-(``platform``, ``chat_type``, ``user_name``, ``chat_name``, ``origin``, …). That field is
+(``platform``, ``chat_type``, ``user_name``, ``chat_name``, ``origin``, ``is_bot``, …). That field is
 persistence-only: the request builder strips it from every outgoing copy, so after a
 compaction or in a merged session the model reads rows with no idea which room or person
 a line came from. This module renders a compact prefix in front of user rows at request
@@ -76,6 +76,8 @@ def render_attribution_prefix(ann: Any, fields: Sequence[str] = DEFAULT_FIELDS) 
     origin = ann.get("origin")
     if "origin" in fields and origin and origin != "text":
         parts.append(str(origin))
+    if "is_bot" in fields and ann.get("is_bot"):
+        parts.append("bot")
     if not parts:
         return ""
     return "[" + "·".join(parts) + "] "

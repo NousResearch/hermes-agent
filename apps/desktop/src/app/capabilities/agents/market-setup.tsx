@@ -35,7 +35,15 @@ import type { AgentRecipe } from './catalog'
 import { missingRoute, needsNewerHermes, readableVersion, unanswered } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { saveMarketSkip } from './market-setup-choices'
-import { decisionKey, reportedPlugin, samePlugin, setupItems, updatePreview, validateSetup } from './market-setup-data'
+import {
+  decisionKey,
+  reportedPlugin,
+  samePlugin,
+  sameRequirement,
+  setupItems,
+  updatePreview,
+  validateSetup
+} from './market-setup-data'
 import type { useMarketAgents } from './use-market-agents'
 
 type Market = ReturnType<typeof useMarketAgents>
@@ -197,8 +205,13 @@ export function useMarketSetup(
         return data
       }
       pendingRead.current = null
-      const mark = (row: CatalogPluginReport) =>
-        samePlugin(row, last.row) && row.identifier === last.row.identifier ? { ...row, attempt: last.attempt } : row
+      // The catalog may have moved since. An interrupted verify saved the row from before the install.
+      const same = (row: CatalogPluginReport) =>
+        sameRequirement(row, last.row) &&
+        row.identifier === last.row.identifier &&
+        row.profile === last.row.profile &&
+        (!last.row.installed_ref || row.installed_ref === last.row.installed_ref)
+      const mark = (row: CatalogPluginReport) => (same(row) ? { ...row, attempt: last.attempt } : row)
       return {
         ...data,
         plugins: data.plugins.map(mark),
@@ -208,7 +221,7 @@ export function useMarketSetup(
   }
   const query = useQuery({ ...options, enabled, refetchOnReconnect: false, refetchOnWindowFocus: false })
   const data = enabled && !query.isError ? query.data : undefined
-  const { legacy, pinned, waiting, failed } = setupAvailability()
+  const { legacy, declaresPlugins, waiting, failed } = setupAvailability()
   const current = setupItems(recipe, data, owner)
   const { update, candidates, additions, preview } = reviewUpdate()
   const items = [...current, ...additions]
@@ -260,15 +273,15 @@ export function useMarketSetup(
   }
 
   function setupAvailability() {
-    const pinned = recipe.plugins.some(row => row.ref)
+    const declaresPlugins = recipe.plugins.length > 0
     // Older catalog POST models forbid extra fields. Never replay a failed Add
     // without pins; only use the old shape on a missing setup route for a plain agent.
-    const legacy = !pinned && missingRoute(query.error)
+    const legacy = !declaresPlugins && missingRoute(query.error)
     const waiting = enabled && query.isPending
     const failed =
-      (!enabled && Boolean(pinned || (profile && source)) && !market.receiptsPending && !market.error) ||
+      (!enabled && Boolean(declaresPlugins || (profile && source)) && !market.receiptsPending && !market.error) ||
       (query.isError && !legacy)
-    return { legacy, pinned, waiting, failed }
+    return { legacy, declaresPlugins, waiting, failed }
   }
 
   function reviewedRelease() {
@@ -342,12 +355,13 @@ export function useMarketSetup(
       const result = { route: hashKey(key), row, attempt: 'uncertain' as CatalogAttempt }
       pendingRead.current = result
       const { plugin } = await checkCatalogPlugin(target, { ...check, phase: 'verify', outcome })
-      if (!samePlugin(plugin, row) || plugin.profile !== target.profile || plugin.identifier !== row.identifier) {
+      if (!sameRequirement(plugin, row) || plugin.profile !== target.profile || plugin.identifier !== row.identifier) {
         throw new Error(labels.reviewError)
       }
       const attempt = plugin.attempt ?? outcome
       if (pendingRead.current === result) {
-        pendingRead.current = attempt === 'restart_required' || attempt === 'uncertain' ? { ...result, attempt } : null
+        pendingRead.current =
+          attempt === 'restart_required' || attempt === 'uncertain' ? { ...result, row: plugin, attempt } : null
       }
       remember(item, attempt === 'failed' || attempt === 'declined' ? attempt : undefined)
     },
@@ -406,11 +420,11 @@ export function useMarketSetup(
         remember(item)
         throw error
       }
-      if (!samePlugin(plugin, row) || plugin.profile !== target.profile || plugin.identifier !== row.identifier) {
+      if (!sameRequirement(plugin, row) || plugin.profile !== target.profile || plugin.identifier !== row.identifier) {
         throw new Error(labels.reviewError)
       }
       if (plugin.attempt === 'restart_required') {
-        pendingRead.current = { route: hashKey(key), row, attempt: 'restart_required' }
+        pendingRead.current = { route: hashKey(key), row: plugin, attempt: 'restart_required' }
       }
       setGuide(undefined)
       remember(item)
@@ -504,7 +518,7 @@ export function useMarketSetup(
       /** Its servers that are switched off. */
       off: owner ? current.filter(item => item.server?.enabled === false) : [],
       /** Whether the agent cannot be added now. */
-      blocked: !profile && (waiting || failed || outdated || Boolean(pinned && !data))
+      blocked: !profile && (waiting || failed || outdated || Boolean(declaresPlugins && !data))
     }
   }
 

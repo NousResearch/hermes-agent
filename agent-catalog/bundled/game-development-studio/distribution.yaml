@@ -7,13 +7,10 @@ hermes_requires: ""
 env_requires: []
 plugins:
   - name: meshy
-    ref: "94a700a16def7531a5f92044072a291b80978129"
     required: false
   - name: elevenlabs-music
-    ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"
     required: false
   - name: elevenlabs-sound-effects
-    ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"
     required: false
 marketplace:
   title: Game Development Studio

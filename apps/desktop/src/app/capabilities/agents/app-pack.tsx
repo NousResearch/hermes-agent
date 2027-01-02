@@ -100,8 +100,9 @@ const keyOf = (item: AppPackDependency) =>
     item.removedReason
   ])
 
+// Queued from the row before the install and retired by a later one, whose ref may have moved.
 const reminderId = (owner: AppPackOwner, item: AppPackDependency) =>
-  `market-key:${JSON.stringify([owner.connectionId, owner.profile, item.name, item.ref])}`
+  `market-key:${JSON.stringify([owner.connectionId, owner.profile, item.name])}`
 
 function canReviewPlugin(actions: AppPackActions, item: AppPackDependency) {
   return Boolean(
@@ -416,7 +417,7 @@ export function useAppPack({
     }
   }, [copy])
   // The sheet owns setup while open. A verified Ready row also retires the
-  // exact reminder left by a previous visit to this copy and plugin revision.
+  // exact reminder left by a previous visit to this copy and plugin.
   useLayoutEffect(() => {
     const pending = reminders.current
     if (failed) {

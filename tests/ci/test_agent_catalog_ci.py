@@ -54,10 +54,6 @@ def origin(tmp_path):
     repo = tmp_path / "origin"
     package = repo / "agents/palette-notes"
     shutil.copytree(EXAMPLE / "palette-notes", package)
-    path = package / "distribution.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["plugins"][0]["ref"] = _reviewed()
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     trap = f"open({str(tmp_path / MARKER)!r}, 'w').close()\n"
     for name in ("setup.py", "conftest.py", "yaml.py", "hermes_cli/__init__.py", "sitecustomize.py"):
         _write(repo, {name: trap, f"agents/palette-notes/skills/palette-decision/{name}": trap})
@@ -66,15 +62,9 @@ def origin(tmp_path):
     return repo
 
 
-def _reviewed() -> str:
-    entry = ROOT / "plugin-catalog/accent-picker.yaml"
-    return yaml.safe_load(entry.read_text(encoding="utf-8"))["sha"]
-
-
 def _gate(tmp_path: Path, origin: Path, **changes) -> subprocess.CompletedProcess:
     listing = yaml.safe_load((EXAMPLE / "palette-notes.yaml.in").read_text(encoding="utf-8"))
     listing.update(maintainer="fixture-owner", repo=REPO_URL, sha=_git(origin, "rev-parse", "HEAD"))
-    listing["plugins"][0]["ref"] = _reviewed()
     listing.update(changes)
     pr = tmp_path / "pr"
     _write(pr, {"agent-catalog/palette-notes.yaml": yaml.safe_dump(listing)})

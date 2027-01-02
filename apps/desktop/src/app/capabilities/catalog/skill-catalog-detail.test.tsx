@@ -62,7 +62,6 @@ it('skill detail page has one real Update button and no inert Update text', asyn
   const { container } = render(
     <QueryClientProvider client={queryClient}>
       <CatalogDetail
-        dialog={false}
         entry={entry}
         kind="skills"
         management={
@@ -75,6 +74,7 @@ it('skill detail page has one real Update button and no inert Update text', asyn
           />
         }
         related={[]}
+        sheet={false}
       />
     </QueryClientProvider>
   )

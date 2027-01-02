@@ -72,6 +72,7 @@ export async function installDuplicateSampler(page: Page): Promise<void> {
 
       const re = new RegExp(source, 'g')
       const forkMarkerSelector = `[data-slot="${forkMarkerSlot}"]`
+      const revealCopiesSelector = '.response-reveal__slices'
       w.__coreSampler = {
         samples: 0,
         violations: [] as { marker: string; count: number; text: string }[],
@@ -91,17 +92,24 @@ export async function installDuplicateSampler(page: Page): Promise<void> {
         return flat.length > 600 ? `${flat.slice(0, 150)} … ${flat.slice(-450)}` : flat
       }
 
-      const transcriptText = (el: HTMLElement): string => {
-        if (el.getAttribute('data-slot') === forkMarkerSlot) {
-          return ''
-        }
+      // The line reveal (response-reveal.tsx) paints each line from a copy while the reply itself is
+      // fully transparent: one visible reply. Copies over a reply that still shows are a duplicate.
+      const standsInForReply = (el: HTMLElement): boolean =>
+        el.matches(revealCopiesSelector) &&
+        el.previousElementSibling !== null &&
+        window.getComputedStyle(el.previousElementSibling).opacity === '0'
 
-        if (!el.querySelector(forkMarkerSelector)) {
-          return el.innerText
+      const transcriptText = (el: HTMLElement): string => {
+        if (el.getAttribute('data-slot') === forkMarkerSlot || standsInForReply(el)) {
+          return ''
         }
 
         if (window.getComputedStyle(el).display === 'none') {
           return ''
+        }
+
+        if (!el.querySelector(`${forkMarkerSelector}, ${revealCopiesSelector}`)) {
+          return el.innerText
         }
 
         return [...el.childNodes]
@@ -262,6 +270,7 @@ export async function openWorkFolds(page: Page): Promise<void> {
 async function renderedView(page: Page): Promise<RenderedView> {
   return page.evaluate(forkMarkerSlot => {
     const forkMarkerSelector = `[data-slot="${forkMarkerSlot}"]`
+    const revealCopiesSelector = '.response-reveal__slices'
     const viewport = ([...window.document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
       el => el.getClientRects().length > 0
     )
@@ -270,17 +279,24 @@ async function renderedView(page: Page): Promise<RenderedView> {
       return { text: '', userBubbles: [] }
     }
 
-    const transcriptText = (el: HTMLElement): string => {
-      if (el.getAttribute('data-slot') === forkMarkerSlot) {
-        return ''
-      }
+    // The line reveal (response-reveal.tsx) paints each line from a copy while the reply itself is
+    // fully transparent: one visible reply. Copies over a reply that still shows are a duplicate.
+    const standsInForReply = (el: HTMLElement): boolean =>
+      el.matches(revealCopiesSelector) &&
+      el.previousElementSibling !== null &&
+      window.getComputedStyle(el.previousElementSibling).opacity === '0'
 
-      if (!el.querySelector(forkMarkerSelector)) {
-        return el.innerText
+    const transcriptText = (el: HTMLElement): string => {
+      if (el.getAttribute('data-slot') === forkMarkerSlot || standsInForReply(el)) {
+        return ''
       }
 
       if (window.getComputedStyle(el).display === 'none') {
         return ''
+      }
+
+      if (!el.querySelector(`${forkMarkerSelector}, ${revealCopiesSelector}`)) {
+        return el.innerText
       }
 
       return [...el.childNodes]

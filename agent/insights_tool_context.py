@@ -62,8 +62,8 @@ def tool_context_lines(platform: str, tool_sessions: dict[str, set[str]], header
     common = sorted(name for name in deferred if reach(name) >= _COMMON_PCT)
     if not rare and not common:
         return []
-    lines = [*header, f"  Tool descriptions take ~{sum(loaded.values()):,} tokens of every {platform} request "
-                      f"({total} {platform} sessions measured)."]
+    lines = [*header, f"  Always-loaded tools take ~{sum(loaded.values()):,} tokens of every {platform} request, without tool",
+             f"  search itself ({total} {platform} sessions measured)."]
     if rare:
         lines += [f"  Always loaded, but used in under {_RARE_PCT}% of those sessions "
                   f"(~{sum(loaded[name] for name in rare):,} tokens):", f"  {'Tool':<28} {'Reach':>7} {'Tokens':>8}"]

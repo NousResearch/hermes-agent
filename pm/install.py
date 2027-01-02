@@ -911,13 +911,13 @@ def _publication(plugins: PluginInput | None):
 def _publish_unbuilt(change, reason: str) -> None:
     """A plugin change that builds nothing: a disabled plugin's code, or any change on a Nix package."""
     from pm import receipt
-    from hermes_cli.runtime_state import finish_publication, recover_publication
+    from hermes_cli.runtime_state import finish_publication, recover_publication_after_failure
 
     try:
         change.publish(paths.repo_root())
         finish_publication(paths.repo_root())
-    except BaseException:
-        recover_publication(paths.repo_root())
+    except BaseException as exc:
+        recover_publication_after_failure(paths.repo_root(), exc)
         raise
     receipt.record_venv_rebuild(False, reason)
 
@@ -948,7 +948,7 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
                       current: bool, repair: bool, explicit: bool, skip_invalid_secondary: bool = False) -> None:
     """Build (unless current), publish the plugin change, then record the selection."""
     from pm import receipt
-    from hermes_cli.runtime_state import finish_publication, recover_publication
+    from hermes_cli.runtime_state import finish_publication, recover_publication_after_failure
 
     try:
         result = {} if current else (package.apply(enabled, explicit=explicit,
@@ -965,8 +965,8 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
         if change is not None:
             finish_publication(paths.repo_root())
         receipt.record_venv_rebuild(not current, "already in sync" if current else "")
-    except BaseException:
-        recover_publication(paths.repo_root())
+    except BaseException as exc:
+        recover_publication_after_failure(paths.repo_root(), exc)
         raise
 
 

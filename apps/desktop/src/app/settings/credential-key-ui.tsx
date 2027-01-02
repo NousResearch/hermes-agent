@@ -472,7 +472,11 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
               editKey={`${group.name}:${group.primary[0]}`}
               expanded={expanded}
               info={group.primary[1]}
-              placeholder={t.settings.credentials.pasteLabelKey(group.name)}
+              placeholder={
+                !primarySet && group.primary[1].in_credential_pool
+                  ? t.settings.credentials.addedWithAuthAdd
+                  : t.settings.credentials.pasteLabelKey(group.name)
+              }
               // The row's name line already carries the Remove button for this key; a second one
               // trailing the field put two trash icons on the same row.
               removeControl={false}

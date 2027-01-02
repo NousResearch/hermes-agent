@@ -1858,6 +1858,7 @@ export const frOverrides = {
     },
     credentials: {
       pasteKey: 'Coller la clé',
+      addedWithAuthAdd: 'Clé ajoutée avec hermes auth add',
       pasteLabelKey: label => `Coller la clé ${label}`,
       optional: 'Facultatif',
       enterValueFirst: "Saisissez d'abord une valeur.",

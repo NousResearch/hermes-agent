@@ -295,6 +295,8 @@ export interface EnvVarInfo {
   // duplicating the richer channel-configuration UI.
   channel_managed?: boolean
   description: string
+  // `hermes auth add` stored a key for this provider outside .env (absent from an older backend).
+  in_credential_pool?: boolean
   is_password: boolean
   is_set: boolean
   // Backend-derived provider grouping hints (from the unified provider catalog
@@ -317,6 +319,7 @@ export interface EnvVarInfo {
 
 export interface EnvProviderProfile {
   description: string
+  in_credential_pool?: boolean
   primary: boolean
   provider: string
   provider_label: string

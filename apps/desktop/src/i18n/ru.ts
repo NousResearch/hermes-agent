@@ -1236,6 +1236,7 @@ export const ruOverrides = {
     },
     credentials: {
       pasteKey: 'Вставить ключ',
+      addedWithAuthAdd: 'Ключ добавлен через hermes auth add',
       pasteLabelKey: label => `Вставить ключ ${label}`,
       optional: 'Необязательно',
       enterValueFirst: 'Сначала введите значение.',

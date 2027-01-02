@@ -394,9 +394,29 @@ async def get_env_vars(profile: Optional[str] = None):
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
+def _credential_pool_providers() -> set[str]:
+    """Providers with an API key added through Hermes (``hermes auth add``), which lives in auth.json and not in
+    ``.env``. Copies of an environment key and OAuth sign-ins are not counted: other rows show those."""
+    from hermes_cli.auth import _pool_entry_is_explicit, read_credential_pool
+
+    def added_key(entry: Any) -> bool:
+        return (isinstance(entry, dict) and _pool_entry_is_explicit(entry)
+                and not str(entry.get("source")).strip().lower().startswith("env:")
+                and (entry.get("auth_type") or "api_key") == "api_key"
+                and entry.get("last_status") != "dead" and bool(entry.get("access_token")))
+
+    try:
+        pool = read_credential_pool()
+    except Exception:  # health: allow BLE001 -- an unreadable auth.json must not take the whole key list down
+        _log.warning("Could not read the credential pool for the key list", exc_info=True)
+        return set()
+    return {provider for provider, entries in pool.items() if isinstance(entries, list) and any(map(added_key, entries))}
+
+
 def _get_env_vars_sync(profile: Optional[str] = None):
     with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
+        pool_providers = _credential_pool_providers()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
 
@@ -407,6 +427,8 @@ def _get_env_vars_sync(profile: Optional[str] = None):
         # gaps (description/url) and always supplies provider grouping hints.
         return {
             "is_set": bool(value),
+            # A key `hermes auth add` stored for this provider. Separate from is_set, which is what this page edits.
+            "in_credential_pool": bool(cat_meta.get("is_password")) and cat_meta.get("provider") in pool_providers,
             "redacted_value": redacted_credential_preview(value),
             "description": info.get("description") or cat_meta.get("description", ""),
             "url": info.get("url") if info.get("url") is not None else cat_meta.get("url"),
@@ -424,7 +446,8 @@ def _get_env_vars_sync(profile: Optional[str] = None):
             # One credential can intentionally serve multiple built-in routes.
             # Preserve those identities so Desktop can render distinct cards
             # that edit the same underlying env var.
-            "provider_profiles": cat_meta.get("provider_profiles", []),
+            "provider_profiles": [{**profile, "in_credential_pool": profile["provider"] in pool_providers}
+                                  for profile in cat_meta.get("provider_profiles", [])],
             # The provider's own index-0 credential flag. Desktop picks a card's
             # main "Paste key" field from this FIRST, so a shared alias that a
             # peer profile contributes (DASHSCOPE_API_KEY for the CN Coding /

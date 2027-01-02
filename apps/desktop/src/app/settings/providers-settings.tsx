@@ -143,6 +143,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
       ? info.provider_profiles.map(profile => ({
           ...info,
           description: profile.description || info.description,
+          in_credential_pool: profile.in_credential_pool,
           provider: profile.provider,
           provider_label: profile.provider_label,
           provider_primary: profile.primary,
@@ -190,7 +191,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
         .sort(([a], [b]) => a.localeCompare(b)),
       description: meta?.description ?? primary[1].description,
       docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
-      hasAnySet: entries.some(([, i]) => i.is_set),
+      hasAnySet: entries.some(([, i]) => i.is_set || i.in_credential_pool),
       name,
       primary,
       priority: providerPriority(name)

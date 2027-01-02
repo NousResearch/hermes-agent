@@ -5916,6 +5916,7 @@
     "settings.connections.updateSkippedTargetChanged",
     "settings.connections.updateUpToDate",
     "settings.connections.urlTitle",
+    "settings.credentials.addedWithAuthAdd",
     "settings.credentials.couldNotSave",
     "settings.credentials.enterValueFirst",
     "settings.credentials.getKey",

@@ -814,6 +814,33 @@ describe('ProvidersSettings', () => {
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })
 
+  it('lists a provider whose key came from `hermes auth add` with the configured keys', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ in_credential_pool: true, provider: 'acme', provider_label: 'Acme' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    expect(await screen.findByPlaceholderText('Key added with hermes auth add')).toBeTruthy()
+    expect(screen.queryByText('Zebra')).toBeNull()
+  })
+
+  it('keeps the paste prompt on a `.env` key when `hermes auth add` added another one', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ in_credential_pool: true, is_set: true, provider: 'acme', provider_label: 'Acme', redacted_value: 'ac…me' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    fireEvent.focus(await screen.findByDisplayValue('ac…me'))
+    expect(await screen.findByPlaceholderText('Paste Acme key')).toBeTruthy()
+  })
+
   it('expands and scrolls to the provider named by a ?key= deep link', async () => {
     Element.prototype.scrollIntoView = vi.fn()
     getEnvVars.mockResolvedValue({

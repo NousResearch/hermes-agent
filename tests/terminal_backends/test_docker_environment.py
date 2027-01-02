@@ -1939,3 +1939,46 @@ def test_non_workspace_container_is_not_an_idle_workspace(monkeypatch):
 
     monkeypatch.setattr(docker_env.subprocess, "run", _inspect)
     assert not docker_env._is_idle_workspace_container("/usr/bin/docker", "cid"), labels
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("disk", [4096, 0])
+def test_disk_quota_warns_on_macos_and_skips_storage_opt(monkeypatch, caplog, disk):
+    """A positive disk limit skipped by Hermes must be visible; zero is opt-out."""
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_env, "_cgroup_limits_ok", True)
+    calls = _mock_subprocess_run(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger=docker_env.__name__):
+        _make_dummy_env(disk=disk, persist_across_processes=False)
+
+    run_args = _run_args_from_calls(calls)
+    assert not any(arg == "--storage-opt" or arg.startswith("--storage-opt=") for arg in run_args)
+    warnings = [r.getMessage() for r in caplog.records if r.name == docker_env.__name__]
+    quota_warnings = [message for message in warnings if "Docker disk limit" in message]
+    assert quota_warnings == (
+        ["Hermes skipped adding the Docker disk limit (4096m) on macOS."] if disk else []
+    )
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("supported", [True, False])
+def test_disk_quota_linux_preserves_storage_opt_behavior(monkeypatch, caplog, supported):
+    """Linux retains the quota flag on supported drivers and its existing warning otherwise."""
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_env, "_cgroup_limits_ok", True)
+    monkeypatch.setattr(docker_env, "_storage_opt_ok", supported)
+    calls = _mock_subprocess_run(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger=docker_env.__name__):
+        _make_dummy_env(disk=4096, persist_across_processes=False)
+
+    run_args = _run_args_from_calls(calls)
+    assert "on macOS" not in caplog.text
+    if supported:
+        index = run_args.index("--storage-opt")
+        assert run_args[index:index + 2] == ["--storage-opt", "size=4096m"]
+        assert "Docker storage driver does not support per-container disk limits" not in caplog.text
+    else:
+        assert not any(arg == "--storage-opt" or arg.startswith("--storage-opt=") for arg in run_args)
+        assert "Docker storage driver does not support per-container disk limits" in caplog.text

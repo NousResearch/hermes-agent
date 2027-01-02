@@ -144,20 +144,32 @@ describe('backend read state shared across devices', () => {
     stop()
   })
 
-  it('lights the dot for a reply that landed while this device was away, once per backend state', async () => {
-    const { bindRosterReads } = await loadActions()
+  it('marks a background reply unread on the first snapshot without replaying a notification', async () => {
+    const { $activityToasts, bindRosterReads, trackInboundActivity } = await loadActions()
     const { $lastRoster } = await import('./data')
 
+    $activityToasts.set(true)
     const stop = bindRosterReads()
-    const unread = hub({ last_active: 200, last_read_at: 120, message_count: 4, unread: true })
+    const lastActive = Math.floor(Date.now() / 1000) - 120
+    const lastReadAt = lastActive - 60
+    const unread = hub({
+      last_active: lastActive,
+      last_read_at: lastReadAt,
+      message_count: 4,
+      preview: 'Message from another bot',
+      unread: true
+    })
     $lastRoster.set([unread])
+    trackInboundActivity([unread])
     expect(markUnreadMock).toHaveBeenCalledWith('hub-chat', 'hub')
+    expect(hostMock.notify).not.toHaveBeenCalled()
+    expect(osNotifyMock).not.toHaveBeenCalled()
 
-    // The user reads it here; a page from before that read must not light it again.
+    // Re-publishing the same backend state must not light the dot again.
     $lastRoster.set([{ ...unread }])
     expect(markUnreadMock).toHaveBeenCalledTimes(1)
 
-    $lastRoster.set([hub({ last_active: 260, last_read_at: 120, message_count: 6, unread: true })])
+    $lastRoster.set([hub({ last_active: lastActive + 60, last_read_at: lastReadAt, message_count: 6, unread: true })])
     expect(markUnreadMock).toHaveBeenCalledTimes(2)
     stop()
   })

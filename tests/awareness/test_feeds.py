@@ -40,6 +40,26 @@ def test_bulk_mail_is_kept_only_in_a_thread_the_user_wrote_in(wrote, kept):
     assert _kept(feeds.gmail(_reader(lambda tool, _: answers[tool]), "1", 0.0)) == kept
 
 
+_GROUP = {"List-Id": "<inquiries.acme.example>", "Precedence": "list", "List-Unsubscribe": "<x>"}
+
+
+@pytest.mark.parametrize("sender, label, headers, kept", [
+    ("Dana <dana@acme.example>", "CATEGORY_FORUMS", _GROUP, ["m"]),  # a colleague, through the company's Google Group
+    ("Lee <lee@customer.example>", "CATEGORY_FORUMS", _GROUP, ["m"]),
+    ("Lee <lee@customer.example>", "CATEGORY_PERSONAL", {"List-Id": "<x.other.example>", "Precedence": "list"}, ["m"]),
+    ("Status <alerts@host.example>", "CATEGORY_UPDATES", {}, ["m"]),  # Gmail files outage and payment alerts there
+    ("News <news@shop.example>", "CATEGORY_UPDATES", {"List-Unsubscribe": "<x>"}, []),
+    ("News <news@shop.example>", "CATEGORY_PROMOTIONS", {}, []),
+    ("News <news@notacme.example>", "CATEGORY_UPDATES", {"Precedence": "bulk"}, [])])
+def test_mail_through_a_group_of_the_users_own_domain_is_not_bulk(sender, label, headers, kept):
+    sent = {"Delivered-To": "me@acme.example", **headers}
+    mail = {"labelIds": ["INBOX", label], "sender": sender,
+            "payload": {"headers": [{"name": name, "value": value} for name, value in sent.items()]}}
+    answers = {"GMAIL_LIST_HISTORY": {"historyId": "2", "history": [{"id": "2", "messagesAdded": [{"message": {"id": "m"}}]}]},
+               "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": mail}
+    assert _kept(feeds.gmail(_reader(lambda tool, _: answers[tool]), "1", 0.0)) == kept
+
+
 def test_an_expired_gmail_cursor_restarts_from_the_last_good_check():
     def answer(tool, args):
         if tool == "GMAIL_LIST_HISTORY":

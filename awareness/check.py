@@ -1,7 +1,8 @@
 """The watched-accounts job's pre-check: read every account, sort what is new, decide whether to run the agent.
 
 It returns what a cron pre-check script prints: the ``wakeAgent`` gate when there is nothing to say, else the
-items for the agent. Reading and deciding cost no model call; sorting costs at most two.
+items for the agent. Reading and deciding cost no model call; sorting costs at most two, each asked
+once more when its answer is broken.
 """
 
 from __future__ import annotations

@@ -14,6 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 from typing import Any, Callable, Mapping, Optional
 
 from tools.connectors.read import ConnectorReadError, read_connector
@@ -105,6 +106,8 @@ def _epoch(value: Any) -> Optional[float]:
 # --- Gmail ---------------------------------------------------------------------------------------
 
 _OWN_LABELS = {"SENT": "own mail", "DRAFT": "draft", "SPAM": "spam", "TRASH": "trash"}
+# Not CATEGORY_UPDATES: Gmail files outage, payment and signing mails there too.
+_BULK_LABELS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"}
 # Where a reply's quoted history or a signature starts: the sender's own words end there.
 _QUOTED = re.compile(r"^(on .{4,200} wrote:|-{2,} ?original message ?-{2,}|_{8,}|sent from my .+|-- ?)$", re.IGNORECASE)
 
@@ -124,6 +127,17 @@ def clean_body(text: str) -> str:
     return folded if len(folded) <= BODY_CHARS else folded[:BODY_CHARS].rsplit(" ", 1)[0] + " ..."
 
 
+def _is_bulk(labels: list[str], headers: Mapping[str, str], sender: str, mailbox: str) -> bool:
+    """Newsletters and the like. A Google Group adds list headers to every mail, a colleague's too: nothing from the
+    domain of *mailbox* or one of its groups is bulk, and ``List-Id`` or ``Precedence: list`` alone say nothing."""
+    own = mailbox.rpartition("@")[2].strip().lower()
+    origins = (parseaddr(sender)[1].rpartition("@")[2], headers.get("list-id", "").rpartition("<")[2].strip("<> "))
+    if own and any(f".{origin.lower()}".endswith(f".{own}") for origin in origins):
+        return False
+    return (not _BULK_LABELS.isdisjoint(labels) or "list-unsubscribe" in headers
+            or headers.get("precedence", "").strip().lower() in ("bulk", "junk"))
+
+
 def _user_wrote_in(read: Reader, thread_id: str) -> bool:
     try:
         thread = read("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", user_id="me", thread_id=thread_id)
@@ -136,14 +150,17 @@ def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
     labels = [str(label) for label in mail.get("labelIds") or ()]
     if own := next((reason for label, reason in _OWN_LABELS.items() if label in labels), None):
         return Item(message_id, {}, skip=own)
-    headers = {str(h.get("name", "")).lower(): str(h.get("value", ""))
-               for h in _list(_dict(mail.get("payload")).get("headers"))}
-    bulk = "list-unsubscribe" in headers or headers.get("precedence", "").strip().lower() in ("bulk", "list", "junk")
-    if bulk and not (headers.get("in-reply-to") and _user_wrote_in(read, str(mail.get("threadId") or ""))):
+    sent = [(str(h.get("name", "")).lower(), str(h.get("value", "")))
+            for h in _list(_dict(mail.get("payload")).get("headers"))]
+    headers = dict(sent)
+    sender = str(mail.get("sender") or headers.get("from") or "")
+    mailbox = next((value for name, value in sent if name == "delivered-to"), "")  # the first one is Gmail's own
+    if _is_bulk(labels, headers, sender, mailbox) and not (
+            headers.get("in-reply-to") and _user_wrote_in(read, str(mail.get("threadId") or ""))):
         return Item(message_id, {}, skip="newsletter or bulk mail")
     text = mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""
     return Item(message_id, {
-        "from": str(mail.get("sender") or headers.get("from") or "")[:200],
+        "from": sender[:200],
         "subject": str(mail.get("subject") or headers.get("subject") or "")[:200],
         "text": clean_body(str(text))}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
 

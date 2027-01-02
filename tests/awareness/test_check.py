@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from datetime import time as clock
 from types import SimpleNamespace
 
-from awareness import check, consent, store
+from awareness import check, consent, sort, store
 from hermes_cli.config import get_config_path, save_config
 from hermes_time import now as real_now
 
@@ -37,6 +37,22 @@ def test_an_unusable_sorting_reply_never_alerts(apps, verdicts, fire):
     verdicts["anything"] = None
     assert fire() is None
     assert store.count("digest") == 1
+
+
+def test_a_broken_sorting_reply_is_asked_for_once_more(apps, verdicts, fire, monkeypatch):
+    consent.set_watching("mcp:mail", True)
+    fire()
+    apps.add("sign today")
+    answer, replies = sort.call_llm, []
+
+    def cut_short_once(*args, **kwargs):
+        replies.append(answer(*args, **kwargs))
+        if len(replies) == 1:
+            replies[0].choices[0].message.content = '{"0": ["needs_now", "wh'
+        return replies[-1]
+
+    monkeypatch.setattr(sort, "call_llm", cut_short_once)
+    assert _subjects(fire()) == ["sign today"] and len(replies) == 2
 
 
 def test_quiet_hours_and_the_daily_cap_send_items_to_one_summary(apps, verdicts, fire, monkeypatch):

@@ -52,6 +52,12 @@ def _verdict(answer: Any) -> tuple[str, str]:
     return _STATES[answer[0]], " ".join(str(answer[1] if len(answer) > 1 else "").split())[:160]
 
 
+def _ask(messages: list[dict[str, str]], items: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
+    response = call_llm(TASK, messages=messages, max_tokens=1000 + 60 * len(items), reasoning_config=_reasoning(),
+                        data_use={use for item in items for use in item["data_use"]})
+    return _reply(extract_content_or_reasoning(response))
+
+
 def sort_items(items: Sequence[Mapping[str, Any]], now: datetime) -> list[tuple[Mapping[str, Any], str, str]]:
     """``(item, state, reason)`` for every item."""
     rows = [{"id": str(index), "app": item["app"], **item["summary"],
@@ -61,9 +67,10 @@ def sort_items(items: Sequence[Mapping[str, Any]], now: datetime) -> list[tuple[
     messages = [{"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": f"Now: {now:%A %Y-%m-%d %H:%M %z}\nItems (JSON):\n```json\n{data}\n```"}]
     try:
-        response = call_llm(TASK, messages=messages, max_tokens=1000 + 60 * len(items),
-                            reasoning_config=_reasoning(), data_use={use for item in items for use in item["data_use"]})
-        reply = _reply(extract_content_or_reasoning(response))
+        try:
+            reply = _ask(messages, items)
+        except ValueError:  # not the JSON asked for, which happens now and then: ask once more
+            reply = _ask(messages, items)
     except Exception as exc:  # health: allow BLE001 -- any failure sends the batch to the summary
         logger.warning("Watched accounts: sorting %d items failed: %s", len(items), exc)
         reply = {}

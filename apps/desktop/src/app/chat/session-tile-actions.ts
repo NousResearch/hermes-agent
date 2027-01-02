@@ -615,7 +615,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
       submissionId?: string,
-      attachmentRefs?: readonly string[]
+      attachmentRefs?: readonly string[],
+      replyTo?: ChatMessage['replyTo']
     ) =>
       runRewindSubmit(
         requestSessionGateway,
@@ -632,7 +633,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         rebindRowIds,
         confirmDeepTruncate,
         submissionId,
-        attachmentRefs
+        attachmentRefs,
+        replyTo
       ),
     [bindRecoveredRuntime, requestSessionGateway]
   )
@@ -700,7 +702,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             durableRowIdsForRebind(messages),
             plan.confirmDeepTruncate,
             plan.submissionId,
-            plan.attachmentRefs
+            plan.attachmentRefs,
+            plan.replyTo
           )
         )
       } catch (err) {

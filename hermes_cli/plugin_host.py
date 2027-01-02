@@ -906,6 +906,10 @@ class PluginHost:
             if isinstance(obj, PluginRegistration):
                 handle_id = next(self._handle_ids)
                 self._handles[handle_id] = obj
+                # Disposal may start on either side: the host sends ``dispose`` (which pops the entry), or the
+                # parent disposes the handle itself (a superseded memory-provider tool, a manager unload). The
+                # table must not keep a handle alive past its owner's release in the second case.
+                obj.add_dispose_callback(lambda _disposed, hid=handle_id: self._handles.pop(hid, None))
                 return {"__handle__": handle_id, "kind": obj.kind, "key": obj.key}
             return None
 

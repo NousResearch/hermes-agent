@@ -1,0 +1,39 @@
+name: install-auditor
+version: "1.0.0"
+description: "Find what your Hermes install missed: stale pins, skipped updates, broken jobs."
+maintainer: 33hodl
+tier: community
+repo: "https://github.com/33hodl/hermes-catalog-agents"
+subdir: agents/install-auditor
+sha: "b5f471e480d5722d3858616cd15713716bbd3448"
+requires_hermes: ">=1.1.3"
+title: Install Auditor
+category: operations
+tags: [hermes, maintenance, updates, config, cron, audit]
+toolsets: [terminal, file, memory, session_search, skills, cronjob, clarify]
+job: "I check your Hermes install for upgrades it missed and jobs that quietly stopped working."
+not_my_job: "I don't switch your model, spend money, delete anything, or change a setting without your agreement."
+instructions: "Ask me for a health check. I'll read your installed version, config, plugins, skills and scheduled jobs, then show the fixes worth making, strongest first. Uses your own Hermes model; no paid services or keys. The weekly routine uses it only once you turn the routine on."
+starters:
+  - label: "Check my install"
+    prompt: "Run an install audit on this Hermes setup. Show what is out of date or pinned in a way that blocks a free upgrade, and what to fix first."
+  - label: "Why did my job fail?"
+    prompt: "Check my scheduled jobs for failures and unexplained pauses. Explain the most important one and what would fix it."
+  - label: "Is my setup behind?"
+    prompt: "Compare my configuration with the shipped defaults and list settings that are stale, retired or turning off automatic updates."
+playbooks:
+  - name: install-audit
+    title: "Check the install"
+    description: "Compare version, config, plugins and skills with what Hermes ships today."
+  - name: cron-triage
+    title: "Check scheduled jobs"
+    description: "Find failed, paused or duplicated jobs and explain the error that caused it."
+  - name: session-store-check
+    title: "Check the chat database"
+    description: "Diagnose lock, WAL and size problems in the session store."
+routines:
+  - id: weekly-audit
+    description: "A Monday check for missed upgrades, stale settings and broken jobs; silent when all is well."
+    name: Weekly install audit
+    schedule: "0 9 * * 1"
+    deliver: inbox

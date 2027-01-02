@@ -1,0 +1,19 @@
+name: agentstatus-seaymyttees
+title: "SeayMy T.Tee's | Story-Driven Graphic Tees"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 6f9b879b1c0e37abb2cc2d7d882bc72317372318
+subdir: plugins/seaymyttees
+version: "1.0.0"
+description: "Public MCP for SeayMy T.Tee's | Story-Driven Graphic Tees, hosted by AgentStatus at https://seaymyttees.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://seaymyttees.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

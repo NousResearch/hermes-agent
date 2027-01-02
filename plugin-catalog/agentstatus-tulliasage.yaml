@@ -1,0 +1,19 @@
+name: agentstatus-tulliasage
+title: "tulliasage.com"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: e79384b3f3287165b875d7facb9bf595484f9c6c
+subdir: plugins/tulliasage
+version: "1.0.0"
+description: "Public MCP for tulliasage.com, hosted by AgentStatus at https://tulliasage.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://tulliasage.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

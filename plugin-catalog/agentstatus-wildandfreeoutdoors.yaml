@@ -1,0 +1,19 @@
+name: agentstatus-wildandfreeoutdoors
+title: "Visa"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: f6fe20537f3b92e9bc8dc171cccde3dd444138c3
+subdir: plugins/wildandfreeoutdoors
+version: "1.0.0"
+description: "Public MCP for Visa, hosted by AgentStatus at https://wildandfreeoutdoors.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://wildandfreeoutdoors.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

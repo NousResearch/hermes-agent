@@ -214,13 +214,13 @@ def resolve_gateway_approval(session_key: str, choice: str,
 
 
 def _settled_choice(entry, choice: str) -> str:
-    """The tier an answer grants *entry*: an ``always`` for a request raised without the Always tier
-    (``allow_permanent`` false: a one-shot class, or ``shared_chat_always: false``) settles as its
-    widest offered tier, so every surface (typed ``/approve all always``, a native card, a coalesced
-    follower) reads the grant that actually applies, request by request."""
-    if choice != "always" or entry.data.get("allow_permanent", True) is not False:
-        return choice
-    return "session" if entry.data.get("allow_session", True) is not False else "once"
+    """The tier an answer grants *entry*: a ``session`` or ``always`` for a request raised without that tier
+    (``allow_session`` false: a one-shot class; ``allow_permanent`` false: that, or ``shared_chat_always:
+    false``) settles as its widest offered tier, so every surface (typed ``/approve all always``, a native
+    card, a coalesced follower) reads the grant that actually applies, request by request."""
+    if choice in ("session", "always") and entry.data.get("allow_session", True) is False:
+        return "once"
+    return "session" if choice == "always" and entry.data.get("allow_permanent", True) is False else choice
 
 
 def _entry_for_request(session_key: str, request_id: Optional[str]):

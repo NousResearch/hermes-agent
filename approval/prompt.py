@@ -377,7 +377,8 @@ def request_elicitation_consent(message: str, description: str, *,
                                          "pattern_keys": ["mcp_elicitation"],
                                          "allow_session": scoped, "allow_permanent": scoped,
                                          **({"prose": True} if ended is not None else {})}, surface=surface,
-                coalesce=ended is None, ended=ended)
+                # The question alone does not name the operation: the reason and the remembered key can differ.
+                identity=repr((remember_key, message, description)), coalesce=ended is None, ended=ended)
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
             return "decline"

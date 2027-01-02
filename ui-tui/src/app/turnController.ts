@@ -34,6 +34,7 @@ import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '
 
 import type { Notice } from './interfaces.js'
 import { resetFlowOverlays } from './overlayStore.js'
+import { forgetShellLines } from './shellLines.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
@@ -1158,6 +1159,7 @@ class TurnController {
   }
 
   startMessage() {
+    forgetShellLines()
     $turnOutcome.set(null)
     this.endReasoningPhase()
     this.clearReasoning()

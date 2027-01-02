@@ -1,0 +1,47 @@
+name: maggie-naples-research
+maintainer: jringrealty
+tier: community
+repo: https://github.com/jringrealty/maggie-research
+subdir: agents/maggie-naples-research
+sha: 12235552314933857b130690394b93091efef7f0
+version: 1.0.0
+description: Public recorded-sales, community and amenity research for Naples, Florida.
+docs_url: https://agentic360homes.com/agent-research.html
+title: Maggie | Naples Real Estate Research
+category: research
+tags:
+- real-estate
+- naples
+- florida
+- recorded-sales
+- community-research
+toolsets:
+- skills
+job: I compare public recorded home sales and community amenities in Naples using
+  Maggie's public research service.
+not_my_job: I do not confirm live listing availability, appraise property, negotiate,
+  submit inquiries or handle client data.
+instructions: Enable the public Maggie research MCP in setup. Ask about a Naples community
+  or compare two neighborhoods. Your Hermes model provider may charge for its usage.
+starters:
+- label: Compare condo sales
+  prompt: Compare recorded condominium sales in Pelican Bay and Grey Oaks over the
+    latest completed reporting period. Give dates, samples and source limitations;
+    not active listings.
+- label: Explore golf and tennis
+  prompt: Compare documented golf and tennis access in Tiburon and Naples Heritage.
+    Give membership caveats and source dates.
+- label: Research in Spanish
+  prompt: Compara las ventas registradas de condominios en Pelican Bay y Grey Oaks.
+    Indica las fechas, las muestras y las limitaciones.
+playbooks:
+- name: naples-public-research
+  title: Research Naples
+  description: Ask Maggie for dated recorded-sales and community research without
+    private data.
+mcp_servers:
+- name: maggie-research
+  description: Public historical Naples research; enable this connection to obtain
+    sourced reports. No account or key required for those tools.
+  url: https://agentic360homes.com/research-mcp
+  required: true

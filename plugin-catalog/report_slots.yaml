@@ -1,0 +1,16 @@
+name: report_slots
+repo: https://github.com/primitivesystemsdev/examples
+sha: "87c16fa6bf92627ac0572cf82a7b15026a8de0cd"
+subdir: examples/hermes/report_slots
+description: Check whether one worker can finish two reports on time and how far apart the requests need to arrive.
+maintainer: primitivesystemsdev
+tier: community
+category: tools
+requires_hermes: ">=1.1.2"
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - compare_report_slots
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

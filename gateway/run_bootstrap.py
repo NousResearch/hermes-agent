@@ -1138,7 +1138,9 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
         from gateway.run_catalog_recovery import begin_catalog_download
         begin_catalog_download(profile_homes, skip=sessions_only)
-        _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only)
+        _recovered, _plugin_recovery = await recover_plugins_for_start(
+            multiplex_profiles=bool(resolved_config.multiplex_profiles), skip=sessions_only,
+        )
         if _recovered and config is None:
             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
 

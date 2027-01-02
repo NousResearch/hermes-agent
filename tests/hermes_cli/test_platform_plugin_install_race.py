@@ -331,7 +331,9 @@ def test_a_gateway_start_waits_one_bounded_budget_for_another_installer(standin,
         from tests.waiting import wait_until
         wait_until(held.exists, timeout=60, what="the other installer to hold the lock")
         result = []
-        worker = threading.Thread(target=lambda: result.append(recover_left_core_at_gateway_start()), daemon=True)
+        worker = threading.Thread(
+            target=lambda: result.append(recover_left_core_at_gateway_start(multiplex_profiles=False)), daemon=True,
+        )
         worker.start()
         worker.join(timeout=120)
         assert not worker.is_alive(), "the gateway start still waits for the other installer"

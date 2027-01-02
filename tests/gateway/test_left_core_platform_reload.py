@@ -5,10 +5,153 @@ duplicate-instance guard), so a home whose platform left core (Yuanbao, Home Ass
 installed by this very start but served it only on the next one.
 """
 
+import asyncio
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 import gateway.run as gateway_run
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delayed", [False, True], ids=["before-runner-start", "after-runner-start"])
+async def test_named_launch_connects_a_platform_when_migration_installs_it(tmp_path, monkeypatch, delayed):
+    from gateway import run_runtime
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.runtime_ownership import process_ownership
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / "fixture" / ".hermes"
+    home = root / "profiles" / "work"
+    home.mkdir(parents=True)
+    (root / "config.yaml").write_text("gateway: {multiplex_profiles: true}\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "agent: {environment_probe: false}\nplatforms: {homeassistant: {enabled: true}}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr("hermes_constants._default_hermes_root_memo", None)
+    monkeypatch.setattr(Platform, "_value2member_map_", Platform._value2member_map_.copy())
+    monkeypatch.setattr(Platform, "_member_map_", Platform._member_map_.copy())
+    monkeypatch.setattr("gateway.run_catalog_recovery._start", None)
+    monkeypatch.setattr("gateway.run_platform_reconcile._RECOVERY_HEAD_START_SECS", 0 if delayed else 30)
+    monkeypatch.setattr("hermes_cli.plugin_catalog._download_live_catalog", lambda _httpx: b'{"entries":[]}')
+    monkeypatch.setenv("HERMES_STARTUP_WARMUP_TIMEOUT", "0")
+
+    loop = asyncio.get_running_loop()
+    installing = asyncio.Event()
+    release_install = threading.Event()
+    ready = asyncio.Event()
+    initial_watch_done = asyncio.Event()
+    finished = asyncio.Event()
+    reconciled = asyncio.Event()
+    initial_platforms = []
+    receipts = []
+    connections = []
+
+    class Adapter(BasePlatformAdapter):
+        async def connect(self, *, is_reconnect=False):
+            connections.append(self.platform.value)
+            self._mark_connected()
+            return True
+
+        async def disconnect(self):
+            self._mark_disconnected()
+
+        async def send(self, *args, **kwargs):
+            raise AssertionError("this fixture has no chat")
+
+        async def get_chat_info(self, chat_id):
+            raise AssertionError("this fixture has no chat")
+
+    def install(_url, *, catalog_name, **kwargs):
+        assert catalog_name == "homeassistant"
+        assert get_hermes_home() == home
+        loop.call_soon_threadsafe(installing.set)
+        assert release_install.wait(timeout=30)
+        (home / "plugins" / catalog_name).mkdir(parents=True)
+        platform_registry.register(PlatformEntry(
+            name=catalog_name, label="Home Assistant", source="plugin", plugin_name=catalog_name,
+            adapter_factory=lambda config: Adapter(config, Platform(catalog_name)),
+            check_fn=lambda: True, is_connected=lambda config: config.enabled,
+        ))
+        return {"ok": True}
+
+    class Runner(gateway_run.GatewayRunner):
+        def __init__(self, config):
+            assert not config.multiplex_profiles
+            initial_platforms.append({platform.value for platform in config.platforms})
+            super().__init__(config)
+
+        async def _profile_reconcile_watcher(self):
+            await super()._profile_reconcile_watcher(interval=float("inf"))
+
+        async def _watch_platforms_during_warmup(self):
+            await super()._watch_platforms_during_warmup()
+            initial_watch_done.set()
+
+        async def reconcile_profile_platforms(self, profile_name, *, reason):
+            receipt = await super().reconcile_profile_platforms(profile_name, reason=reason)
+            if reason == "plugin-installed":
+                receipts.append(receipt)
+                reconciled.set()
+            return receipt
+
+    async def serve(_runner):
+        ready.set()
+        await finished.wait()
+
+    async def no_listener(*args, **kwargs):
+        return True
+
+    async def start_api(runner, **kwargs):
+        runner.session_api = SimpleNamespace(task=loop.create_future())
+
+    async def stop_api(handle):
+        handle.task.cancel()
+
+    monkeypatch.setattr(gateway_run, "GatewayRunner", Runner)
+    monkeypatch.setattr(run_runtime, "wait_gateway_runtime", serve)
+    monkeypatch.setattr("gateway.control_socket.GatewayControlServer.start", no_listener)
+    monkeypatch.setattr("gateway.run_runtime_listener.start_gateway_runtime_api", start_api)
+    monkeypatch.setattr("gateway.run_api.stop_gateway_api", stop_api)
+    monkeypatch.setattr("gateway.run_api.warm_gateway_dashboard", lambda runner: None)
+    monkeypatch.setattr("hermes_cli.plugins_cmd.dashboard_install_plugin", install)
+
+    task = asyncio.create_task(gateway_run.start_gateway(force=True, verbosity=None))
+    try:
+        await asyncio.wait_for(installing.wait(), 20)
+        if delayed:
+            await asyncio.wait_for(ready.wait(), 20)
+            await asyncio.wait_for(initial_watch_done.wait(), 20)
+            assert initial_platforms == [set()]
+        else:
+            assert initial_platforms == []
+        assert connections == []
+        assert receipts == []
+        release_install.set()
+
+        await asyncio.wait_for(ready.wait(), 20)
+        if delayed:
+            await asyncio.wait_for(reconciled.wait(), 20)
+            assert receipts[0]["started"] == ["homeassistant"]
+        else:
+            assert initial_platforms == [{"homeassistant"}]
+            assert receipts == []
+        assert connections == ["homeassistant"]
+    finally:
+        release_install.set()
+        finished.set()
+        try:
+            assert await asyncio.wait_for(task, 30)
+        finally:
+            platform_registry.unregister("homeassistant")
+            process_ownership.close()
 
 
 @pytest.mark.asyncio
@@ -195,7 +338,7 @@ def test_the_launch_homes_migration_reads_its_own_secrets_on_a_multiplexing_star
     previous = is_multiplex_active()
     set_multiplex_active(True)
     try:
-        recover_left_core_at_gateway_start()
+        recover_left_core_at_gateway_start(multiplex_profiles=True)
     finally:
         set_multiplex_active(previous)
 

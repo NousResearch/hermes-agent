@@ -1,6 +1,7 @@
 import './model-picker-filters.css'
 
 import type { ModelOptionProvider } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { Check, ChevronDown, ListFilter, Search } from 'lucide-react'
 import {
   type ComponentProps,
@@ -19,6 +20,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { layoutQuery } from '@/lib/layout-scale'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 
 import { BenchmarkHelpPopover } from './benchmark-help-popover'
@@ -163,6 +165,7 @@ export function ModelPickerFilterBar({
   const [helpOpen, setHelpOpen] = useState(false)
   const barRef = useRef<HTMLDivElement>(null)
   const compact = useCompactPickerBar(barRef)
+  const touchPointer = useStore($touchPointer)
   const filterWrapperRef = useRef<HTMLDivElement>(null)
   const filterTriggerRef = useRef<HTMLButtonElement>(null)
   const filterMenuRef = useRef<HTMLDivElement>(null)
@@ -278,7 +281,9 @@ export function ModelPickerFilterBar({
         <Search aria-hidden="true" className="mp-search-icon" size={16} />
         <input
           aria-label={searchLabel}
-          autoFocus
+          // Touch: no autofocus. Focusing raises the on-screen keyboard, which
+          // resizes the page under the menu; tap the field to search.
+          autoFocus={!touchPointer}
           className="mp-search-input"
           onChange={event => onSearchChange(event.target.value)}
           onKeyDown={event => {

@@ -3,8 +3,10 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { type RefObject, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $touchPointer } from '@/lib/touch-interaction'
+
 import { modelPickerCopy } from '../copy'
-import { ModelPickerFilterBar } from '../filter-controls'
+import { ModelPickerFilterBar, ModelPickerHeaderControls } from '../filter-controls'
 import { DEFAULT_MODEL_PICKER_FILTER_STATE, type ModelPickerFilterState } from '../filter-state'
 
 const copy = modelPickerCopy('en')
@@ -46,6 +48,7 @@ Harness.outerKeyDown = vi.fn()
 
 afterEach(() => {
   cleanup()
+  $touchPointer.set(false)
   Harness.outerKeyDown.mockClear()
 })
 
@@ -365,5 +368,41 @@ describe('the portal model picker filter row', () => {
         window.document.documentElement.style.removeProperty('--browser-ui-scale')
       }
     }
+  })
+})
+
+describe('the model picker header search focus', () => {
+  function header(portal: boolean) {
+    return (
+      <ModelPickerHeaderControls
+        copy={copy}
+        onFilterStateChange={() => {}}
+        onSearchChange={() => {}}
+        onSearchKeyDown={() => {}}
+        pickerOpenId="picker-test"
+        placeholder="Search models"
+        portal={portal}
+        providers={twoProviders}
+        search=""
+        searchLabel="Search models"
+        searchRef={{ current: null }}
+        state={DEFAULT_MODEL_PICKER_FILTER_STATE}
+      />
+    )
+  }
+
+  it.each([true, false])('leaves search unfocused on touch (portal: %s)', portal => {
+    $touchPointer.set(true)
+    render(header(portal))
+
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    expect(search.ownerDocument.activeElement).not.toBe(search)
+  })
+
+  it.each([true, false])('autofocuses search on a fine pointer (portal: %s)', portal => {
+    render(header(portal))
+
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    expect(search.ownerDocument.activeElement).toBe(search)
   })
 })

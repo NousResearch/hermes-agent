@@ -7,8 +7,10 @@ import type { ChatBarState } from '@/app/chat/composer/types'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { composerSpeed } from '@/store/composer-speed'
 import {
   $activeSessionId,
@@ -39,6 +41,7 @@ afterEach(() => {
   setCurrentModelSource('')
   setCurrentServiceTier('')
   $shellChoice.set(null)
+  $touchPointer.set(false)
 })
 
 // #62055: a manual composer pick is sticky and silently overrides the
@@ -97,6 +100,37 @@ function MenuChoice() {
   return <button onClick={() => close?.()}>Choose model</button>
 }
 
+it.each([false, true])('keeps the current model readable in the compact touch picker (live menu: %s)', liveMenu => {
+  $touchPointer.set(true)
+  render(
+    <ModelPill
+      compact
+      disabled={false}
+      model={modelState({ model: 'gpt-6.1-sol-900k', modelMenuContent: liveMenu ? <MenuChoice /> : undefined })}
+    />
+  )
+
+  const picker = screen.getByRole('button')
+  expect(picker.textContent).toContain('GPT-6.1-sol')
+  expect(picker.className).toMatch(/\bmin-w-0\b/)
+  expect(picker.className).toMatch(/\bshrink\b/)
+})
+
+it('keeps the non-touch compact picker icon-only', () => {
+  render(<ModelPill compact disabled={false} model={modelState({ model: 'gpt-6.1-sol-900k' })} />)
+
+  expect(screen.getByRole('button').textContent).toBe('')
+})
+
+it('does not keep a stale compact touch label while its model is unknown', () => {
+  $touchPointer.set(true)
+  const { rerender } = render(<ModelPill compact disabled={false} model={modelState({ model: 'gpt-6.1-sol-900k' })} />)
+
+  rerender(<ModelPill compact disabled={false} model={modelState({ model: '' })} />)
+
+  expect(screen.queryByText('GPT-6.1-sol')).toBeNull()
+})
+
 it('returns to the exact caret or backward selection after the model menu closes', async () => {
   const surface = document.createElement('div')
   surface.dataset.composerTarget = 'main'
@@ -135,42 +169,47 @@ it('returns to the exact caret or backward selection after the model menu closes
 })
 
 describe('ModelPill per-surface model label', () => {
-  it('shows the chat-bar model even when the primary global differs', () => {
-    setCurrentModel('primary/model')
-    $activeSessionId.set('primary-runtime')
+  it.each([false, true])(
+    'shows the chat-bar model even when the primary global differs (compact touch: %s)',
+    compact => {
+      $touchPointer.set(compact)
+      setCurrentModel('primary/model')
+      $activeSessionId.set('primary-runtime')
 
-    const tileView: SessionView = {
-      kind: 'tile',
-      $awaitingResponse: atom(false),
-      $busy: atom(false),
-      $cwd: atom(''),
-      $fast: atom(false),
-      $lastVisibleIsUser: atom(false),
-      $messages: atom([]),
-      $messagesEmpty: atom(true),
-      $model: atom('tile/claude-sonnet'),
-      $provider: atom('anthropic'),
-      $reasoningEffort: atom('high'),
-      $reasoningEffortPending: atom(false),
-      $reasoningEffortWire: atom(''),
-      $runtimeId: atom('tile-runtime'),
-      $storedId: atom('stored-tile'),
-      $transcriptStoredId: atom('stored-tile'),
-      $turnStartedAt: atom<number | null>(null)
+      const tileView: SessionView = {
+        kind: 'tile',
+        $awaitingResponse: atom(false),
+        $busy: atom(false),
+        $cwd: atom(''),
+        $fast: atom(false),
+        $lastVisibleIsUser: atom(false),
+        $messages: atom([]),
+        $messagesEmpty: atom(true),
+        $model: atom('tile/claude-sonnet'),
+        $provider: atom('anthropic'),
+        $reasoningEffort: atom('high'),
+        $reasoningEffortPending: atom(false),
+        $reasoningEffortWire: atom(''),
+        $runtimeId: atom('tile-runtime'),
+        $storedId: atom('stored-tile'),
+        $transcriptStoredId: atom('stored-tile'),
+        $turnStartedAt: atom<number | null>(null)
+      }
+
+      render(
+        <SessionViewProvider value={tileView}>
+          <ModelPill
+            compact={compact}
+            disabled={false}
+            model={modelState({ model: 'tile/claude-sonnet', provider: 'anthropic', modelMenuContent: <div /> })}
+          />
+        </SessionViewProvider>
+      )
+
+      expect(shownName()).toBe('Sonnet')
+      expect(screen.queryByText(/primary/i)).toBeNull()
     }
-
-    render(
-      <SessionViewProvider value={tileView}>
-        <ModelPill
-          disabled={false}
-          model={modelState({ model: 'tile/claude-sonnet', provider: 'anthropic', modelMenuContent: <div /> })}
-        />
-      </SessionViewProvider>
-    )
-
-    expect(shownName()).toBe('Sonnet')
-    expect(screen.queryByText(/primary/i)).toBeNull()
-  })
+  )
 })
 
 // #172952: how much of a name is painted is checked in a browser (webapp-composer-model-name.spec.ts);
@@ -282,9 +321,8 @@ describe('ModelPill label providers', () => {
     expect(label).toHaveBeenCalled()
     unmount()
 
-    // Floating-composer (compact) mode renders only the chevron: providers are
-    // not consulted at all (the chevron has no text to leak, so only the spy
-    // proves the skip).
+    // Non-touch compact mode renders only the chevron. Providers are skipped
+    // in either compact layout; touch shows the core model name instead.
     label.mockClear()
 
     const compactRender = render(
@@ -293,6 +331,17 @@ describe('ModelPill label providers', () => {
 
     expect(label).not.toHaveBeenCalled()
     compactRender.unmount()
+
+    $touchPointer.set(true)
+
+    const touchCompactRender = render(
+      <ModelPill compact disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />
+    )
+
+    expect(label).not.toHaveBeenCalled()
+    expect(screen.getByRole('button').textContent).toContain(formatModelPillLabel('deepseek/deepseek-v4-flash'))
+    touchCompactRender.unmount()
+    $touchPointer.set(false)
 
     // Declining provider: the override text is gone, the core label is back.
     disposers.splice(0).forEach(dispose => dispose())
@@ -435,7 +484,6 @@ describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-5
   })
 })
 
-
 // A keep-alive tab stays MOUNTED while hidden, so an open composer menu must
 // not outlive its pane: the portal would sit over the newly fronted tab and,
 // once the trigger loses layout under a cover, anchor at the viewport corner.
@@ -521,3 +569,28 @@ function PaneHiddenModelPill() {
     </PaneVisibleContext.Provider>
   )
 }
+
+describe('ModelPill forced close', () => {
+  it('does not hand typing focus back when a closed pill becomes disabled', () => {
+    const released = vi.fn()
+    const stop = onReleaseTypingFocus(released)
+
+    try {
+      const view = render(
+        <PaneVisibleContext.Provider value={true}>
+          <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+        </PaneVisibleContext.Provider>
+      )
+
+      view.rerender(
+        <PaneVisibleContext.Provider value={true}>
+          <ModelPill disabled model={modelState({ modelMenuContent: <MenuChoice /> })} />
+        </PaneVisibleContext.Provider>
+      )
+
+      expect(released).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+})

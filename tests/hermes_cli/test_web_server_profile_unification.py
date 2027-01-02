@@ -623,6 +623,11 @@ class TestProfileScopedChatPty:
     def test_chat_argv_scopes_hermes_home(self, isolated_profiles, monkeypatch):
 
         monkeypatch.setattr(
+            _web_server_chat,
+            "_build_gateway_ws_url",
+            lambda: "ws://127.0.0.1:9/api/ws?token=t",
+        )
+        monkeypatch.setattr(
             "hermes_cli.main_tui_launch._make_tui_argv",
             lambda root, tui_dev=False: (["cat"], None),
             raising=False,
@@ -632,6 +637,45 @@ class TestProfileScopedChatPty:
         assert env["HERMES_HOME"] == str(isolated_profiles["worker_beta"])
         # Scoped chat must NOT attach to the dashboard's in-memory gateway.
         assert "HERMES_TUI_GATEWAY_URL" not in env
+
+    @pytest.mark.parametrize(
+        ("launch", "other"), [("default", "worker_beta"), ("worker_beta", "default")]
+    )
+    def test_chat_argv_serving_profile_name_attaches_to_in_memory_gateway(
+        self, isolated_profiles, monkeypatch, launch, other
+    ):
+        """The SPA scopes chat by the name of the profile this dashboard serves.
+        That name is this process's own home, so the chat must attach to the
+        in-memory gateway instead of starting a second backend for its sessions.
+        Any other profile's name keeps its own home and does not attach.
+        """
+        from hermes_cli.web_server_profiles import serving_profile_name
+
+        monkeypatch.setenv("HERMES_HOME", str(isolated_profiles[launch]))
+        monkeypatch.setattr(
+            _web_server_chat,
+            "_build_gateway_ws_url",
+            lambda: "ws://127.0.0.1:9/api/ws?token=t",
+        )
+        monkeypatch.setattr(
+            "hermes_cli.main_tui_launch._make_tui_argv",
+            lambda root, tui_dev=False: (["cat"], None),
+            raising=False,
+        )
+        served = serving_profile_name()
+        assert served == launch
+
+        _argv, _cwd, env = _web_server_chat._resolve_chat_argv(profile=served)
+
+        assert env is not None
+        assert env.get("HERMES_TUI_GATEWAY_URL") == "ws://127.0.0.1:9/api/ws?token=t"
+        assert env["HERMES_HOME"] == str(isolated_profiles[launch])
+
+        _argv, _cwd, env = _web_server_chat._resolve_chat_argv(profile=other)
+
+        assert env is not None
+        assert "HERMES_TUI_GATEWAY_URL" not in env
+        assert env["HERMES_HOME"] == str(isolated_profiles[other])
 
     def test_chat_argv_bridges_selected_profile_terminal_config(
         self, isolated_profiles, monkeypatch

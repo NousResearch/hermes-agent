@@ -592,6 +592,9 @@ const syncWorkspaceTitle = () => {
   // A canonical bot chat's face lives in its tab, so only that main tab gets a
   // lead; every other Portal main tab keeps today's icon-less width.
   const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
+  const botScope = selected ? $botChatScopes.get()[selected] : undefined
+  // A Bot Chat's row is hidden and loads late; its scope already holds the stored title.
+  const baseTitle = stored ? storedSessionTitle(stored) : (botScope?.workspaceTabTitle ?? NEW_SESSION_TITLE)
 
   registry.register({
     id: 'workspace',
@@ -600,11 +603,7 @@ const syncWorkspaceTitle = () => {
     // that. Keeping it here would re-register the pane on every keystroke.
     // A bot chat reads as its BOT: every canonical Bot Chat is stored under
     // the same name, which told two open bots apart by nothing (#99152).
-    title: workspaceOwnerTitle(
-      stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
-      selected ? $botChatScopes.get()[selected] : undefined,
-      selected
-    ),
+    title: workspaceOwnerTitle(baseTitle, botScope, selected),
     data: {
       // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
       // something to say — the sidebar row's working/needs-input/unread mark
@@ -613,16 +612,7 @@ const syncWorkspaceTitle = () => {
       // floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
-          ? () => (
-              <BotChatTabLead
-                sessionId={selected}
-                title={
-                  stored
-                    ? storedSessionTitle(stored)
-                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
-                }
-              />
-            )
+          ? () => <BotChatTabLead sessionId={selected} title={baseTitle} />
           : selected
             ? () => <PortalChatTabMark storedSessionId={selected} />
             : undefined
@@ -634,7 +624,9 @@ const syncWorkspaceTitle = () => {
           ? () => <PortalChatTabStatus storedSessionId={selected} />
           : undefined,
       // A draft's name lives in its composer, not in any session row, so the
-      tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
+      // label subscribes to it. A Bot Chat is never a draft: this label would
+      // cover the bot's name.
+      tabTitle: stored || botChatTab ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.
       headerVeto: $workspaceIsPage.get(),
       // Page-owned controls take the vetoed tab row. Deliberately NOT the

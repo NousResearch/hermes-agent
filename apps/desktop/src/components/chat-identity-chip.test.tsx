@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $workspaceOwnerChats, $workspaceOwnerLabels } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib'
 import {
   CHAT_HEADER_IDENTITY_AREA,
@@ -363,6 +364,25 @@ describe('ChatIdentityChip', () => {
     } finally {
       previewInterfaceMode(null)
       $sessionTiles.set([])
+    }
+  })
+
+  it('drops the chip for a bot chat opened outside Bot Mode, whose tab carries the face', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $workspaceOwnerLabels.set({ 'bot:ada': 'Ada Lovelace' })
+    $workspaceOwnerChats.set({ 'bot:ada': ['hidden-bot-chat'] })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    } finally {
+      previewInterfaceMode(null)
+      $workspaceOwnerLabels.set({})
+      $workspaceOwnerChats.set({})
     }
   })
 

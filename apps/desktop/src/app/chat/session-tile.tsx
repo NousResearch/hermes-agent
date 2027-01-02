@@ -27,7 +27,12 @@ import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/us
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
+import {
+  BotChatTabLead,
+  botChatTabMenuItems,
+  isCanonicalBotChatSession,
+  useCanonicalBotChatSession
+} from '@/components/chat-agent-tab'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
@@ -1567,12 +1572,10 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // send lists the chat; classic keeps the registered placeholder exactly as before.
   tabTitle: storedSessionId => {
     const stored = tileStoredRow(storedSessionId)
-    const explicit = $sessionTiles.get().some(
-      tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle
-    )
     const awaitsTitle = tileAwaitsTitle(stored)
 
-    if (explicit || (stored && !awaitsTitle)) {
+    // A Bot Chat is never a draft: this label would cover the bot's name.
+    if (isCanonicalBotChatSession(storedSessionId) || (stored && !awaitsTitle)) {
       return null
     }
 

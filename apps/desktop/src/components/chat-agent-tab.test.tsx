@@ -3,6 +3,12 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SessionTabMenu } from '@/app/chat/session-tile'
+import {
+  $workspaceOwnerChats,
+  $workspaceOwnerLabels,
+  setWorkspaceOwnerChats,
+  setWorkspaceOwnerLabel
+} from '@/components/pane-shell/workspace-scope'
 import { ActionsContextMenu } from '@/components/ui/actions-menu'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
@@ -69,6 +75,8 @@ describe('bot chat tab identity', () => {
     $chatAgentChipCompact.set(false)
     $botChatScopes.set({})
     $sessionTiles.set([])
+    $workspaceOwnerChats.set({})
+    $workspaceOwnerLabels.set({})
   })
 
   it('renders the agent face as the tab lead with an accessible name and no native title', () => {
@@ -175,6 +183,18 @@ describe('bot chat tab identity', () => {
       $botChatScopes.set({
         'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
       })
+    })
+
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' })).toBeTruthy()
+  })
+
+  it('shows the face once the roster names the chat, whichever door opened it', () => {
+    renderLead()
+    expect(screen.queryByRole('button', { name: 'Ada Lovelace' })).toBeNull()
+
+    act(() => {
+      setWorkspaceOwnerLabel('bot:ada', 'Ada Lovelace')
+      setWorkspaceOwnerChats('bot:ada', ['bot-chat'])
     })
 
     expect(screen.getByRole('button', { name: 'Ada Lovelace' })).toBeTruthy()

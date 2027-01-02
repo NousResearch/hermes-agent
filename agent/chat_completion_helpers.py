@@ -1809,11 +1809,17 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
         return "anthropic_messages"
     if agent._is_azure_openai_url(fb_base_url):
         return "chat_completions"  # Azure serves gpt-5.x on /chat/completions — no Responses API.
+    if fb_provider == "bedrock":
+        # Mantle eligibility comes from the predicate the primary and auxiliary resolvers share: a bare
+        # Mantle-served OpenAI id runs on Responses, keeping the client resolve_provider_client built.
+        # Everything else falls back on Converse; those resolvers' Anthropic Bedrock path is not mirrored.
+        from agent.bedrock_adapter import bedrock_openai_uses_mantle
+        return "codex_responses" if bedrock_openai_uses_mantle(fb_model) else "bedrock_converse"
     # Per-model provider exceptions stay inside the requires-responses predicate.
     if agent._is_direct_openai_url(fb_base_url) or agent._provider_model_requires_responses_api(fb_model, provider=fb_provider):
         return "codex_responses"
     host = base_url_hostname(fb_base_url)
-    if fb_provider == "bedrock" or (host.startswith("bedrock-runtime.") and base_url_host_matches(fb_base_url, "amazonaws.com")):
+    if host.startswith("bedrock-runtime.") and base_url_host_matches(fb_base_url, "amazonaws.com"):
         return "bedrock_converse"
     return "chat_completions"
 

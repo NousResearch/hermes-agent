@@ -212,6 +212,20 @@ class TestScanFile:
         assert len(keys) == 1
         assert real_key in keys[0].match
 
+    def test_aws_key_inside_a_base64_run_is_not_a_key(self, tmp_path):
+        # #172574: an all-caps AKIA + 16 inside a base64-encoded WASM payload (three bundled
+        # whiteboard assets, each match with 'K' before and 'A' after). A key id stands alone.
+        f = tmp_path / "worker.js"
+        real_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        collision = "AGFzbQEAAAAB" + "K" + "AKIA" + "QWERTYUIOP234567" + "AbC+/9xyz="
+        f.write_text(
+            f'const wasm = "{collision}";\n'
+            f'const id = "{real_key}";\n'
+            f"Authorization: AWS4-HMAC-SHA256 Credential={real_key}/20261222/us-east-1/s3/aws4_request\n",
+            encoding="utf-8")
+        keys = [fi for fi in scan_file(f, "worker.js") if fi.pattern_id == "aws_access_key_leaked"]
+        assert [fi.line for fi in keys] == [2, 3]
+
     def test_detect_markdown_injection(self, tmp_path):
         f = tmp_path / "bad.md"
         f.write_text(

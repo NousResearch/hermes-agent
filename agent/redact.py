@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.cli_flags import is_flag_placeholder
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -280,13 +281,22 @@ _CLI_LOGIN_P_RE = re.compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
+_CLI_MYSQL_CLIENTS = r"(?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mysqlcheck|mysqlimport)"
+_CLI_MYSQL_P_RE = re.compile(
+    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b(?:[^\n;|&]|\\\r?\n)*?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
+)
+_CLI_SSHPASS_P_RE = re.compile(
+    r"(?P<flag>\bsshpass\b(?:[^\n;|&]|\\\r?\n)*?\s-p\s*)"
+    rf"(?P<value>{_QUOTED_FLAG_VALUE})"
+)
 # The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
 # where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
 # key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
 _ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
 _CLI_SECRET_ARGV_RE = re.compile(
     rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
-    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
+    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p"
+    r"|sshpass(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
     r"(?P<sep>\s*,\s*)"
     rf"(?P<value>{_ARGV_ITEM_VALUE})(?!\s*:)",
     re.IGNORECASE,
@@ -295,6 +305,8 @@ _CLI_SECRET_ARGV_RE = re.compile(
 # Cheap pre-gates: every flag the regexes above can match contains one of these.
 _CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
 _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
+_CLI_MYSQL_GATE = re.compile(rf"\b{_CLI_MYSQL_CLIENTS}\b")
+_CLI_SSHPASS_GATE = re.compile(r"\bsshpass\b")
 
 # Lowercase / dotted config-file keys (``spring.datasource.password=x``,
 # line-start ``password=x``). Carve-outs vs prose/code/URLs: values stop at
@@ -929,7 +941,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)  # ``--token 60`` is a timeout, not a credential
     if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
         word = stripped if match.re is _CLI_SECRET_ARGV_RE else value
-        if "=" not in match.group("sep") and _is_flag_placeholder(word):
+        if "=" not in match.group("sep") and is_flag_placeholder(word):
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
@@ -937,27 +949,6 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
     return match.group(0)[:start] + masked + match.group(0)[end:]
-
-
-# A space-separated flag is followed by whatever comes next, which in ``--help`` output and
-# prose is a placeholder or a word (``--token TOKEN``, ``[--password PASSWORD]``, ``use
-# --token to pass…``), the next flag (``psql --password -h db``) or a sub-option spec
-# (``docker build --secret id=npmrc``). None of those is the credential.
-# A metavar is upper case (``TOKEN``, ``DB_PASSWORD``), two short snake-case words
-# (``db_name``) or a one-hump camelCase type name (cobra's ``stringArray``); a prose word
-# is short and lower case. A passphrase is longer than that: a long lower-case word
-# (``correcthorsebatterystaple``), three or more words (``correct_horse_battery_staple``,
-# ``correctHorseBatteryStaple``) or anything carrying a digit or symbol is still masked.
-_FLAG_PLACEHOLDER_RE = re.compile(
-    r"(?:[A-Z][A-Z_]*|[a-z]{1,8}|[a-z]{1,8}_[a-z]{1,8}|[a-z]{1,8}[A-Z][a-z]{1,8})[\]).,:;]*"
-    r"|[-\[(<].*|[a-z][\w-]*=.*"
-    r"|\S*(?:xxx|XXX|\.\.\.)"  # a docs sample: ``--api-key sk-or-v1-xxx``
-)
-
-
-def _is_flag_placeholder(value: str) -> bool:
-    """True for an unquoted space-separated flag value that is a word, not a credential."""
-    return value[0] not in "'\"" and _FLAG_PLACEHOLDER_RE.fullmatch(value) is not None
 
 
 def _is_flag_path_reference(flag: str, value: str) -> bool:
@@ -978,7 +969,11 @@ def _redact_cli_secrets(text: str, folded: FoldedText, mask=None) -> str:
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
         if folded.contains(text, CONTAINER_CLI_LITERALS) and _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
-    if ("," in text and folded.contains(text, CLI_FLAG_LITERALS + CONTAINER_CLI_LITERALS)
+        if _CLI_MYSQL_GATE.search(text):
+            text = _CLI_MYSQL_P_RE.sub(sub, text)
+        if _CLI_SSHPASS_GATE.search(text):
+            text = _CLI_SSHPASS_P_RE.sub(sub, text)
+    if ("," in text and folded.contains(text, CLI_FLAG_LITERALS + CONTAINER_CLI_LITERALS + ("sshpass",))
             and _CLI_SECRET_FLAG_GATE.search(text)):
         text = _CLI_SECRET_ARGV_RE.sub(sub, text)
     if folded.contains(text, CONNSTR_LITERALS):

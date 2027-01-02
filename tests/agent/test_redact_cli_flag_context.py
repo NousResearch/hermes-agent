@@ -73,3 +73,49 @@ def test_a_command_line_secret_flag_is_still_masked(text, secret):
     ):
         assert secret not in out, out
         assert any(flag in out for flag in ("-token", "-password", "--api-key", '"-p"'))
+
+
+@pytest.mark.parametrize(
+    "text,secret",
+    [
+        ("mariadb-dump -u nextcloud -p'?!99xTestWort77!?' nextcloud", "?!99xTestWort77!?"),
+        ("mysql -u root -pGeheim123Test db", "Geheim123Test"),
+        ('mysql -u root -P 3306 -p"Geheim123Test" db', "Geheim123Test"),
+        ("mysqldump -u backup -pGeheim123Test db", "Geheim123Test"),
+        ("mariadb -u admin -p'Geheim123Test' db", "Geheim123Test"),
+        ("mysqladmin -u root -pGeheim123Test status", "Geheim123Test"),
+        ("mysqlcheck -u root -pGeheim123Test --all-databases", "Geheim123Test"),
+        ("mysqlimport -u root -pGeheim123Test db table.txt", "Geheim123Test"),
+        ("sshpass -p 'Geheim123Test' ssh -p 2222 user@host", "Geheim123Test"),
+        ("sshpass -pGeheim123Test ssh user@host", "Geheim123Test"),
+        ("mariadb-dump -u nextcloud \\\n  -p'Geheim123Test' nextcloud", "Geheim123Test"),
+        ("sshpass \\\n  -pGeheim123Test ssh user@host", "Geheim123Test"),
+        ('["sshpass", "-p", "Geheim123Test", "ssh", "host"]', "Geheim123Test"),
+    ],
+)
+def test_mysql_and_sshpass_cli_p_flag_passwords_are_masked(text, secret):
+    for out in (
+        redact_sensitive_text(text, force=True),
+        redact_sensitive_text(text, force=True, file_read=True),
+        redact_terminal_output(text, "cat backup.sh", force=True),
+        redact_for_egress(text),
+    ):
+        assert secret not in out, out
+        assert "-p" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssh -p 2222 user@host",
+        "docker run -p 8080:80 nginx",
+        "mkdir -p /tmp/backup-dir",
+        'mysql -u root -p"$MYSQL_PASSWORD" db',
+        "mysql -u root -p mydb",
+        "mysql -u root \\\n  -p mydb",
+        "mysql -u root db\ngrep -phunter2 notes.txt",
+    ],
+)
+def test_unrelated_or_interactive_p_flags_are_not_masked(text):
+    assert redact_sensitive_text(text, force=True) == text
+    assert redact_for_egress(text) == text

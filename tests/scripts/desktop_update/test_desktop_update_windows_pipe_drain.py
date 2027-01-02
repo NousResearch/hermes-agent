@@ -2,8 +2,8 @@
 
 ``scripts/desktop-update/windows.ps1`` runs each update step through
 ``Invoke-HermesStep``, which starts the step with ``RedirectStandardOutput`` /
-``RedirectStandardError``. Reading those pipes back has two failure modes, and
-this fixture covers both because they pull in opposite directions.
+``RedirectStandardError``. The reader must bound waits without throttling the
+running step.
 
 **Waiting for EOF (#90455).** The drain used to collect output with
 ``ReadToEndAsync().Result``. That task does not return when the *step* exits --
@@ -36,6 +36,10 @@ but remain alive and silent in finalization. A post-exit pipe bound cannot help
 that case. The hand-off must terminate the silent child so its existing retry
 and finally paths can write the result, remove the marker, and relaunch Desktop.
 
+**Live child with pipe chatter (#102283).** A resident gateway can keep the
+pipes busy without advancing the update. Frequent output (and the job I/O that
+produces it) must not prevent the idle timeout.
+
 So the contract is: bounded when a descendant holds the pipe open, never slower
 than the step can write, and bounded when the step itself remains alive without
 observable progress. All arms live in the script's own
@@ -60,9 +64,9 @@ WINDOWS_PS1 = REPO_ROOT / "scripts" / "desktop-update" / "windows.ps1"
 def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
     tmp_path: Path,
 ) -> None:
-    """Execute the real hand-off runner against all three step shapes.
+    """Execute the real hand-off runner against leaked pipes and live steps.
 
-    ``-SelfTestPipeDrain`` runs three steps through the real
+    ``-SelfTestPipeDrain`` runs each step through the real
     ``Invoke-HermesStep``:
 
     *leak* -- a step that spawns a grandchild with ``UseShellExecute = $false``
@@ -90,6 +94,13 @@ def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
     ``logs/update.log``, not stdout, for 40+ minutes. The idle watchdog must
     count that growth as progress and let the step run to its natural exit
     instead of killing it at the ceiling with 124.
+
+    *chatter* -- repeated stdout heartbeats without log growth; the idle
+    watchdog must cancel and quiesce the job despite the output.
+
+    *quiet* and *wall* -- a pipe-silent step writing to a file. Job I/O keeps
+    the quiet arm alive without a progress log; even log growth cannot defer
+    the wall arm's hard deadline.
 
     The existing leak/flood arms retain their measured Windows 11 / PowerShell
     5.1 budgets; the stall arm uses the same real runner and process table.
@@ -128,9 +139,7 @@ def test_update_step_survives_pipe_leak_flood_and_live_child_stall(
         ],
         capture_output=True,
         text=True,
-        # Comfortably past both arms' worst cases (the 45s hold, and a metered
-        # flood) so a regression fails with the fixture's own diagnosis instead
-        # of an opaque timeout.
+        # Allow cold starts and the fixture's own diagnostics on regression.
         timeout=300,
         env=env,
         cwd=str(REPO_ROOT),

@@ -1062,9 +1062,28 @@ if ($env:HERMES_UPDATE_DESKTOP_EXIT_SECONDS) {
 # growth of this file (size or mtime) as progress before declaring a stall.
 # Overridable so the pipe-drain self-test can point it at its own file; not
 # documented as a user knob.
+#
+# Pipe bytes are NOT progress (#102283). A resident gateway spawned by
+# `hermes update --gateway` inherits the step's redirected stdout and keeps
+# writing heartbeats after the update's visible work is done. Treating those
+# bytes as activity used to reset the idle clock forever -- hand-off log
+# stuck at "running: python ...", no result file, no relaunch, and a zombie
+# python.exe holding the venv shim for days. Log growth is independent of
+# the pipes; job CPU and I/O can only corroborate progress in a quiet window.
 $script:StepProgressLogPath = Join-Path $LogDir "update.log"
 if ($env:HERMES_UPDATE_PROGRESS_LOG) {
     $script:StepProgressLogPath = $env:HERMES_UPDATE_PROGRESS_LOG
+}
+
+# Hard wall-clock backstop so a step that keeps touching update.log (or a
+# mis-aimed progress-log override) cannot live for days the way #102283 did.
+# Overridable for the self-test; not documented as a user knob.
+$script:StepMaxSeconds = 10800
+if ($env:HERMES_UPDATE_STEP_MAX_SECONDS) {
+    $parsedMax = 0
+    if ([int]::TryParse($env:HERMES_UPDATE_STEP_MAX_SECONDS, [ref]$parsedMax) -and $parsedMax -gt 0) {
+        $script:StepMaxSeconds = $parsedMax
+    }
 }
 
 function Get-StepProgressLogStamp {
@@ -1202,27 +1221,18 @@ function Invoke-HermesStep([string]$Exe, [string[]]$HermesArgs, [string]$Tag) {
     $errTask = $stderrReader.ReadAsync($errBuffer, 0, $errBuffer.Length)
     $abandonAt = $null
     $abandoned = $false
-    $lastProgressAt = Get-Date
+    $stepClock = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastProgressAt = 0.0
     $progressLogStamp = Get-StepProgressLogStamp
     $jobActivity = [HermesUpdateJob]::Activity($job)
+    $sawPipeOutput = $false
     $stalled = $false
     $nextStageCheck = Get-Date
     while ($true) {
         $moved = $false
         $outDone = Step-PipeDrain $stdoutReader ([ref]$outTask) $outBuffer $outSink ([ref]$moved)
         $errDone = Step-PipeDrain $stderrReader ([ref]$errTask) $errBuffer $errSink ([ref]$moved)
-        if ($moved) {
-            $lastProgressAt = Get-Date
-        } elseif ($job -ne [IntPtr]::Zero) {
-            # CPU or I/O spent inside the job is progress too: a pipe-silent
-            # wheel download or extraction is busy, not stalled. One cheap
-            # kernel query per idle pass; never on the hot drain path.
-            $currentActivity = [HermesUpdateJob]::Activity($job)
-            if ($currentActivity -ne $jobActivity) {
-                $jobActivity = $currentActivity
-                $lastProgressAt = Get-Date
-            }
-        }
+        if ($moved) { $sawPipeOutput = $true }
         if ($proc.HasExited) {
             if ($outDone -and $errDone) { break }
             # Clock starts at the step's exit, not at its start: a slow step is
@@ -1233,32 +1243,41 @@ function Invoke-HermesStep([string]$Exe, [string[]]$HermesArgs, [string]$Tag) {
                 $abandoned = $true
                 break
             }
-        } elseif (-not $stalled -and $job -ne [IntPtr]::Zero -and ((Get-Date) - $lastProgressAt).TotalSeconds -ge $script:StepIdleTimeoutSeconds) {
-            # Quiet pipes are how a healthy `hermes update` looks for 40+
-            # minutes: its build output streams to logs/update.log, not the
-            # child's stdout. Growth of that file is progress -- reset the
-            # clock instead of cancelling. Stat'd only once the ceiling is
-            # otherwise reached (at most once per 150ms pass after that), so
-            # the hot drain path never touches the filesystem.
-            $currentLogStamp = Get-StepProgressLogStamp
-            if ($currentLogStamp -ne $progressLogStamp) {
-                $progressLogStamp = $currentLogStamp
-                $lastProgressAt = Get-Date
-            } else {
-                # The child is alive but has produced no observable progress
-                # -- neither on its pipes nor in the update log -- for the
-                # whole bound. Terminate the job, not just its direct process:
-                # retrying while a descendant still mutates the checkout,
-                # venv, or release tree can overlap two installers and
-                # corrupt the install.
-                Write-HandoffLog ("{0}!| step stalled: no stdout/stderr, no update.log growth and no CPU/IO in its process tree for {1}s while pid {2} remained alive; cancelling its process tree." -f $Tag, $script:StepIdleTimeoutSeconds, $proc.Id)
-                $stalled = [HermesUpdateJob]::TerminateAndWait($job, 124, 10000)
-                if (-not $stalled) {
-                    Write-HandoffLog ("{0}!| process-tree cancellation could not prove quiescence; refusing the timeout retry." -f $Tag)
-                    $script:TreeSafeToFinalize = $false
-                    $script:UnquiescedPids = @([HermesUpdateJob]::ProcessIds($job))
-                    [HermesUpdateJob]::Close($job)
-                    throw "Unable to quiesce stalled update process tree"
+        } elseif (-not $stalled -and $job -ne [IntPtr]::Zero) {
+            $now = $stepClock.Elapsed.TotalSeconds
+            $hitWall = $now -ge $script:StepMaxSeconds
+            $hitIdle = ($now - $lastProgressAt) -ge $script:StepIdleTimeoutSeconds
+            if ($hitWall -or $hitIdle) {
+                # Job accounting includes the CPU and I/O spent emitting pipe
+                # heartbeats. Use it for silent downloads/extraction, but not
+                # as independent evidence of progress when the pipes were busy.
+                $currentLogStamp = Get-StepProgressLogStamp
+                $currentActivity = [HermesUpdateJob]::Activity($job)
+                $logAdvanced = $currentLogStamp -ne $progressLogStamp
+                $quietJobAdvanced = -not $sawPipeOutput -and $jobActivity -ge 0 -and $currentActivity -gt $jobActivity
+                if (-not $hitWall -and ($logAdvanced -or $quietJobAdvanced)) {
+                    $progressLogStamp = $currentLogStamp
+                    $jobActivity = $currentActivity
+                    $sawPipeOutput = $false
+                    $lastProgressAt = $now
+                } else {
+                    # Terminate the job, not just its direct process:
+                    # retrying while a descendant still mutates the
+                    # checkout, venv, or release tree can overlap two
+                    # installers and corrupt the install.
+                    if ($hitWall) {
+                        Write-HandoffLog ("{0}!| step exceeded wall-clock limit of {1}s while pid {2} remained alive; cancelling its process tree (#102283)." -f $Tag, $script:StepMaxSeconds, $proc.Id)
+                    } else {
+                        Write-HandoffLog ("{0}!| step stalled: no update.log growth or quiet job activity for {1}s while pid {2} remained alive (pipe chatter ignored); cancelling its process tree (#102283)." -f $Tag, $script:StepIdleTimeoutSeconds, $proc.Id)
+                    }
+                    $stalled = [HermesUpdateJob]::TerminateAndWait($job, 124, 10000)
+                    if (-not $stalled) {
+                        Write-HandoffLog ("{0}!| process-tree cancellation could not prove quiescence; refusing the timeout retry." -f $Tag)
+                        $script:TreeSafeToFinalize = $false
+                        $script:UnquiescedPids = @([HermesUpdateJob]::ProcessIds($job))
+                        [HermesUpdateJob]::Close($job)
+                        throw "Unable to quiesce stalled update process tree"
+                    }
                 }
             }
         }
@@ -1435,6 +1454,13 @@ if ($SelfTestUi) {
 #            goes to logs/update.log, not stdout, for 40+ minutes). Guards the
 #            watchdog's other cliff: the idle ceiling must count update.log
 #            growth as progress and must NOT kill the healthy step.
+#   chatter -- a step that stays alive and keeps writing to stdout (the
+#            resident-gateway heartbeat that defeated the idle clock in
+#            #102283). Pipe chatter must NOT count as progress: the idle
+#            ceiling must still terminate the tree.
+#   quiet   -- a pipe-silent step writing to a file other than update.log.
+#            Its job activity keeps it alive until it finishes or hits the
+#            wall limit, depending on the budget.
 if ($SelfTestPipeDrain) {
     New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue | Out-Null
     $hold = 60
@@ -1452,6 +1478,8 @@ if ($SelfTestPipeDrain) {
     $stallGrandchildPidFile = Join-Path $TempDir "hermes-step-stall-grandchild-$stamp.pid"
     $logStallPs1 = Join-Path $TempDir "hermes-step-logstall-$stamp.ps1"
     $logStallProgress = Join-Path $TempDir "hermes-step-logstall-$stamp.update.log"
+    $chatterProgress = Join-Path $TempDir "hermes-step-chatter-$stamp.missing.log"
+    $jobWorkFile = Join-Path $TempDir "hermes-step-quiet-$stamp.work"
     # UseShellExecute=$false with no redirection is what makes the grandchild
     # inherit our stdout/stderr -- the whole point of the fixture. Anything
     # that redirects (Start-Process, subprocess with stdout=DEVNULL) would
@@ -1490,8 +1518,15 @@ using System.Threading;
 
 public static class SilentStep {
     public static void Main(string[] args) {
-        var self = Process.GetCurrentProcess();
         int holdMs = int.Parse(args[0]) * 1000;
+        if (args.Length == 2) {
+            for (int i = 0; i < holdMs / 1000; i++) {
+                if (args[1] == "chatter") Console.WriteLine("heartbeat {0}", i);
+                else File.AppendAllText(args[1], "work\n");
+                Thread.Sleep(1000);
+            }
+            return;
+        }
         if (args.Length == 1) {
             // No PowerShell engine / periodic timer in the supervised tree. The
             // timeout is only a cleanup backstop if the watchdog never cancels.
@@ -1501,7 +1536,7 @@ public static class SilentStep {
         var start = new ProcessStartInfo(typeof(SilentStep).Assembly.Location, args[0]);
         start.UseShellExecute = false;
         using (var child = Process.Start(start)) {
-            File.WriteAllText(args[1], self.Id.ToString());
+            File.WriteAllText(args[1], Process.GetCurrentProcess().Id.ToString());
             File.WriteAllText(args[2], child.Id.ToString());
             Console.WriteLine("step entered silent finalization");
             child.WaitForExit();
@@ -1523,6 +1558,7 @@ exit 3
     [System.IO.File]::WriteAllText($floodPs1, $floodSource)
     Add-Type -TypeDefinition $stallSource -OutputAssembly $stallExe -OutputType ConsoleApplication -ErrorAction Stop
     [System.IO.File]::WriteAllText($logStallPs1, $logStallSource)
+
     # The leak arm measures post-exit draining, not cold PowerShell startup.
     $savedIdle = $script:StepIdleTimeoutSeconds
     try {
@@ -1593,7 +1629,27 @@ exit 3
     $logStallSw.Stop()
     $logStallElapsed = [Math]::Round($logStallSw.Elapsed.TotalSeconds, 2)
 
-    Remove-Item -LiteralPath $childPs1, $floodPs1, $stallExe, $logStallPs1, $pidFile, $stallPidFile, $stallGrandchildPidFile, $logStallProgress -Force -ErrorAction SilentlyContinue
+    # A missing log isolates both pipe chatter and independently busy jobs.
+    $savedMax = $script:StepMaxSeconds
+    $script:StepProgressLogPath = $chatterProgress
+    $chatterSw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $chatter = Invoke-HermesStep $stallExe @([string]$hold, "chatter") "chatter"
+        $chatterElapsed = [Math]::Round($chatterSw.Elapsed.TotalSeconds, 2)
+        $quietHold = $script:StepIdleTimeoutSeconds + 3
+        $quiet = Invoke-HermesStep $stallExe @([string]$quietHold, $jobWorkFile) "quiet"
+
+        # Set the wall limit before the idle deadline: genuine log growth
+        # cannot defer a wall-clock cancellation.
+        $script:StepProgressLogPath = $jobWorkFile
+        $script:StepMaxSeconds = [Math]::Min(5, $script:StepIdleTimeoutSeconds)
+        $wall = Invoke-HermesStep $stallExe @([string]$hold, $jobWorkFile) "wall"
+    } finally {
+        $script:StepProgressLogPath = $savedProgressLogPath
+        $script:StepMaxSeconds = $savedMax
+    }
+
+    Remove-Item -LiteralPath $childPs1, $floodPs1, $stallExe, $logStallPs1, $jobWorkFile, $pidFile, $stallPidFile, $stallGrandchildPidFile, $logStallProgress -Force -ErrorAction SilentlyContinue
 
     # The grandchild still being alive at return is what makes this a proof
     # rather than a timing coincidence: the pipe was demonstrably still open.
@@ -1621,8 +1677,15 @@ exit 3
     if ($logstall.Code -ne 3) { $problems += "logstall arm exit code $($logstall.Code), expected 3 -- the idle watchdog killed a pipe-silent step whose progress was visible as update.log growth (the shape of every real 40+ min build)" }
     if ($logstall.Output -notmatch "silent but logging") { $problems += "logstall arm step output was lost" }
     if ($logStallElapsed -ge $logStallBudget) { $problems += "logstall arm returned in ${logStallElapsed}s, over the ${logStallBudget}s budget" }
+    $chatterBudget = $script:StepIdleTimeoutSeconds + 30
+    if ($chatterElapsed -ge $chatterBudget) { $problems += "chatter arm returned in ${chatterElapsed}s, over the ${chatterBudget}s budget -- pipe heartbeats reset the idle clock (#102283)" }
+    if ($chatter.Code -ne 124) { $problems += "chatter arm exit code $($chatter.Code), expected 124 -- stdout heartbeats must not count as progress" }
+    if ($chatter.Output -notmatch "heartbeat 1") { $problems += "chatter arm did not capture repeated heartbeats before cancellation" }
+    if (-not $chatter.TreeQuiesced) { $problems += "chatter arm returned without proving its process tree quiescent" }
+    if ($quiet.Code -ne 0) { $problems += "quiet arm exit code $($quiet.Code), expected 0 -- job I/O must count for a pipe-silent step" }
+    if ($wall.Code -ne 124 -or -not $wall.TreeQuiesced) { $problems += "wall arm did not cancel and quiesce a still-progressing job" }
 
-    $detail = "leak: elapsed=${elapsed}s budget=${budget}s code=$($res.Code) grandchildAlive=$leakAlive | flood: ${floodKb}KB in ${floodElapsed}s budget=${floodBudget}s bytes=$floodBytes code=$($flood.Code) | stall: elapsed=${stallElapsed}s budget=${stallBudget}s code=$($stall.Code) childAlive=$stallAlive descendantAlive=$stallGrandchildAlive quiesced=$($stall.TreeQuiesced) | logstall: elapsed=${logStallElapsed}s budget=${logStallBudget}s code=$($logstall.Code)"
+    $detail = "leak: elapsed=${elapsed}s budget=${budget}s code=$($res.Code) grandchildAlive=$leakAlive | flood: ${floodKb}KB in ${floodElapsed}s budget=${floodBudget}s bytes=$floodBytes code=$($flood.Code) | stall: elapsed=${stallElapsed}s budget=${stallBudget}s code=$($stall.Code) childAlive=$stallAlive descendantAlive=$stallGrandchildAlive quiesced=$($stall.TreeQuiesced) | logstall: elapsed=${logStallElapsed}s budget=${logStallBudget}s code=$($logstall.Code) | chatter: elapsed=${chatterElapsed}s budget=${chatterBudget}s code=$($chatter.Code) | quiet: code=$($quiet.Code) | wall: code=$($wall.Code) quiesced=$($wall.TreeQuiesced)"
     if ($problems.Count -gt 0) {
         Write-Host "PIPE-DRAIN SELF-TEST: FAIL $detail -- $($problems -join '; ')"
         exit 1

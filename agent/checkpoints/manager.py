@@ -61,6 +61,14 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.staging import (
+    _exclude_store_args,
+    _is_vanished_path_error,
+    _normalize_path,
+    _stage_all_args,
+    _store_pathspecs,
+    add_with_vanished_retry,
+)
 from agent.checkpoints.user_ignores import checkout_tree, config_ignored
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
@@ -240,10 +248,6 @@ def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out:
     return (from_cwd, f"{esc_rel}/{text}") if {"*", "?", "["} & set(text) else (text, text)
 
 
-def _normalize_path(path_value: str) -> Path:
-    return Path(path_value).expanduser().resolve()
-
-
 def _project_hash(working_dir: str) -> str:
     """Deterministic per-project hash: sha256(abs_path)[:16]."""
     abs_path = str(_normalize_path(working_dir))
@@ -263,39 +267,22 @@ def _index_path(store: Path, dir_hash: str) -> Path:
     return store / _INDEXES_DIRNAME / dir_hash
 
 
-def _store_pathspecs(base: Path, working_dir) -> list[str]:
-    """Pathspecs naming the checkpoint base and its ``store_lock`` file inside ``working_dir``.
-
-    Empty when the base is outside the working directory (or is the working directory
-    itself, where excluding ``.`` would stage nothing).
-    """
-    try:
-        rel = _normalize_path(str(base)).relative_to(_normalize_path(str(working_dir)))
-    except (OSError, ValueError):
-        return []
-    if not rel.parts:
-        return []
-    lock = rel.parent / f".{rel.name}.lock"
-    return [rel.as_posix(), lock.as_posix()]
+def _stage_with_vanished_retry(
+    store: Path, working_dir: str, index_file: Path, timeout: int,
+) -> tuple[bool, str]:
+    """``_stage_all_args`` add with the vanished-path retry; for diff/restore plan staging."""
+    return _add_with_vanished_retry(
+        _stage_all_args(store.parent, working_dir), store, working_dir, index_file, timeout,
+    )
 
 
-def _stage_all_args(base: Path, working_dir) -> list[str]:
-    """``git add -A`` that never stages the checkpoint base itself.
-
-    With HERMES_HOME (or a profile home) as the working directory the store sits inside
-    the snapshotted tree: every snapshot then staged the previous one's packfiles and
-    index, the store grew by about its own size per checkpoint, and the eventual
-    ``add -A`` timeout left ``indexes/<hash>.lock`` behind. Exclude the base and its
-    ``store_lock`` file by pathspec, which works at any nesting depth without rewriting
-    the store's ``info/exclude``.
-    """
-    return ["add", "-A", *_exclude_store_args(base, working_dir)]
-
-
-def _exclude_store_args(base: Path, working_dir) -> list[str]:
-    """``-- :(exclude)<base> :(exclude)<lock>`` for git commands, or ``[]`` when not needed."""
-    paths = _store_pathspecs(base, working_dir)
-    return ["--", *(f":(exclude){p}" for p in paths)] if paths else []
+def _add_with_vanished_retry(
+    add_args: list[str], store: Path, working_dir: str, index_file: Optional[Path], timeout: int,
+) -> tuple[bool, str]:
+    """Retry a staging ``git add`` once when a path vanished while it was scanned (#180139)."""
+    return add_with_vanished_retry(
+        _run_git, add_args, store, working_dir, index_file, timeout,
+    )
 
 
 def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
@@ -542,12 +529,15 @@ def _run_git(
     allowed_returncodes: Optional[set[int]] = None,
     index_file: Optional[Path] = None,
     extra_env: Optional[dict[str, str]] = None,
+    quiet_if=None,
 ) -> tuple[bool, str, str]:
     """Run a git command against the shared store.  Returns (ok, stdout, stderr).
 
     ``allowed_returncodes`` suppresses error logging for known/expected non-zero
     exits while preserving the normal ``ok = (returncode == 0)`` contract.
     Example: ``git diff --cached --quiet`` returns 1 when changes exist.
+    ``quiet_if(stderr)`` also suppresses the ERROR line for a failure the caller
+    handles itself (e.g. a transient vanished path that is about to be retried).
     """
     normalized_working_dir = _normalize_path(working_dir)
     if not normalized_working_dir.exists():
@@ -588,7 +578,8 @@ def _run_git(
         ok = result.returncode == 0
         stdout = os.fsdecode(result.stdout) if "-z" in args else result.stdout.strip()
         stderr = result.stderr.decode("utf-8", errors="replace").strip() if "-z" in args else result.stderr.strip()
-        if not ok and result.returncode not in allowed_returncodes:
+        if (not ok and result.returncode not in allowed_returncodes
+                and not (quiet_if is not None and quiet_if(stderr))):
             logger.error(
                 "Git command failed: %s (rc=%d) stderr=%s",
                 " ".join(cmd), result.returncode, stderr,
@@ -1089,8 +1080,7 @@ class CheckpointManager:
         index_file = _index_path(store, dir_hash)
 
         # Stage the current tree so the name-only diff sees new files too.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        _stage_with_vanished_retry(store, abs_dir, index_file, _GIT_TIMEOUT * 2)
         ok, names_out, err = _run_git(
             ["diff", "--name-only", "-z", commit_hash, "--cached",
              *_exclude_store_args(store.parent, abs_dir)],
@@ -1280,8 +1270,7 @@ class CheckpointManager:
         index_file = _index_path(store, dir_hash)
 
         # Stage current state into the per-project index to compare.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        _stage_with_vanished_retry(store, abs_dir, index_file, _GIT_TIMEOUT * 2)
 
         # A checkpoint taken before the store was excluded may still contain it; never
         # report the store as a change against such a checkpoint.
@@ -1866,16 +1855,21 @@ class CheckpointManager:
                 add_args = ["add", "-A", f"--pathspec-from-file={oversize_pathspec}",
                             "--pathspec-file-nul"]
         try:
-            # LC_ALL=C keeps the vanished-path wording matched below in English.
+            # LC_ALL=C keeps the vanished-path wording matched below in English. The first
+            # attempt's vanished-path failure is retried below, so it logs at DEBUG only.
             ok, _, err = _run_git(
                 add_args, store, working_dir, extra_env={"LC_ALL": "C"},
-                timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                quiet_if=_is_vanished_path_error if _retry else None)
         finally:
             # Removed per attempt so a retry never reuses a stale pathspec file.
             if oversize_pathspec is not None:
                 _unlink_quiet(oversize_pathspec)
-        # A path deleted under the scan is gone for good, so stage once more.
-        if not ok and _retry and ("No such file" in err or "Not a directory" in err):
+        # A path deleted under the scan is gone for good, so rescan and stage once more.
+        if not ok and _retry and _is_vanished_path_error(err):
+            logger.debug(
+                "Checkpoint git-add retried after a path vanished during staging: %s", err
+            )
             return self._stage_with_oversize_preflight(
                 store, working_dir, index_file, _retry=False)
         return ok, err, tracked_oversize

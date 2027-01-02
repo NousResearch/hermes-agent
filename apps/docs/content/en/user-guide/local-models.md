@@ -149,6 +149,84 @@ builds, headless CLI machines), see
 [Run Hermes Locally with Ollama](../guides/local-ollama-setup.md) and
 [Run Local LLMs on Mac](../guides/local-llm-on-mac.md).
 
+### Plan a shared Metal service on macOS
+
+For a trusted multi-user Apple silicon Mac, `scripts/shared_metal.py` renders
+an optional system LaunchDaemon. It does **not** install anything or change
+Hermes settings. A Mac administrator must provision the service. Clients
+need neither the model files nor a shared Hermes home.
+
+From a source checkout, generate and inspect the job as a regular user:
+
+```sh
+python3 scripts/shared_metal.py --ram-gib 64 --weights-gib 24 --reserve-gib 16 --slots 2 --idle 300 --router | plutil -lint -
+```
+
+Omit the pipe to see the XML. Substitute actual unified memory and the
+largest complete model size (sum all shards, then round up to GiB). Reserve
+at least a quarter of RAM for other workloads. The generator budgets another
+8 GiB per slot and asks llama.cpp to fit with a free-memory target. This is
+a starting estimate, **not** a hard cap or live pressure monitor. Start with
+one slot and measure memory pressure and swap under load. The job requests
+65,536 context tokens per slot and sleeps after the specified idle interval.
+
+#### Administrator prerequisites
+
+- Create a dedicated non-login `_hermesmetal` account and a root-owned
+  `/private/var/db/hermes-metal` directory. Keep the entire path, runtime,
+  presets and weights non-writable by the service and other users. Check
+  ACLs and library search paths too. Do not run the service as root.
+- Under that directory, install a verified Metal `bin/llama-server` and
+  matching libraries. Check the generated flags against `--help`. Require a
+  build that supports TLS, API key files and the selected serving mode. Test
+  the actual endpoint and workers before admitting users; do not fall back
+  to plaintext. Reserve `127.0.0.1:18080` and check for conflicts first.
+- Install `tls.crt` with a trusted chain and an IP SAN for `127.0.0.1`,
+  `tls.key`, and `clients.keys` containing a separate random URL-safe token
+  per user (32–256 characters, one per line). Restrict both secret files to
+  root and read access for the service identity only. Never give clients
+  the server key list. Make sure both Python and Hermes trust the issuing CA.
+- In single-model mode omit `--router` and install `models/model.gguf`.
+  Router mode instead requires a root-owned `models.ini`, for example:
+
+```ini
+[glm-4-7-flash]
+model = /private/var/db/hermes-metal/models/GLM-4.7-Flash-Q4_K_M.gguf
+```
+
+The example uses an administrator-published GLM-4.7-Flash GGUF. Use **Find
+more models** in Hermes to select and download a variant, or import a GGUF
+you already have. Before publishing, verify the model loads on your Metal
+build and measure the usable context per slot. Apply the same process for
+other architectures; the job generator does not download or certify models.
+
+Use lowercase IDs with digits, hyphens or underscores. List only complete,
+trusted models, with the first shard of each split. Don't override network,
+security or resource flags in presets. Router mode requests one resident
+model at a time. Model switches can interrupt work; coordinate them. API keys
+control access to the service, not model-level permissions or tenant isolation.
+The service operator can access prompts; use this only within your trust boundary.
+
+Install the reviewed XML as `/Library/LaunchDaemons/org.hermesagent.shared-metal.plist`
+(root:wheel, 0644), validate it with `plutil -lint`, and use `launchctl bootstrap`
+in the system domain. Verify loopback-only listeners, TLS, rejection of missing
+and invalid keys, and generation from two accounts after a normal reboot. If
+Metal is unavailable outside a GUI session, unload the job. For rollback,
+use `launchctl bootout system/org.hermesagent.shared-metal` when idle, move
+the plist out of LaunchDaemons, and remove only the aliases you added.
+
+#### Client enrollment
+
+Each user can export their own `SHARED_METAL_API_KEY` securely in their shell
+and run `python3 scripts/shared_metal.py --discover`. This queries the fixed
+HTTPS endpoint and prints `model_aliases` YAML with a `key_env` reference,
+not the token. Keep the secret available to the chosen Hermes profile. Review
+and merge only missing aliases, then use `/model metal-glm-4-7-flash` (or
+`/model metal-local` in single-model mode). To add another model, have the
+administrator update the preset, refresh the service while idle, and verify
+that the new ID appears. Clients can rerun discovery without downloading
+weights again. No background process edits user settings.
+
 ### Comparing two local servers
 
 Wondering whether another server (an MLX server on a Mac, say) beats the

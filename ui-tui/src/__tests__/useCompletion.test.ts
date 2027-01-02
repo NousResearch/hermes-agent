@@ -1,8 +1,9 @@
+import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { describe, expect, it, vi } from 'vitest'
 
 import { setSlashCatalog } from '../app/slashCatalog.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
-import { completionRequestForInput, offeredSlashCompletions } from '../hooks/useCompletion.js'
+import { completionRequestForInput, offeredSlashCompletions, quoteContextCompletion } from '../hooks/useCompletion.js'
 
 // What `complete.slash` (the classic CLI's completer) returns for `/`, trimmed, with the catalog's
 // `slash_exec` for each registry name (tui_gateway/command_discovery.py).
@@ -156,5 +157,51 @@ describe('completionRequestForInput', () => {
       resetUiState()
       vi.unstubAllEnvs()
     }
+  })
+})
+
+describe('quoteContextCompletion', () => {
+  it('quotes @file:/@folder: values that would not parse back whole', () => {
+    expect(quoteContextCompletion('@file:report (final).txt')).toBe('@file:`report (final).txt`')
+    expect(quoteContextCompletion('@folder:my docs/')).toBe('@folder:`my docs/`')
+    expect(quoteContextCompletion('@file:notes.')).toBe('@file:`notes.`')
+    expect(quoteContextCompletion('@file:notes?')).toBe('@file:`notes?`')
+    expect(quoteContextCompletion('@file:foo:10')).toBe('@file:`foo:10`')
+    expect(quoteContextCompletion('@file:foo:10-20')).toBe('@file:`foo:10-20`')
+    expect(quoteContextCompletion('@file:a)')).toBe('@file:`a)`')
+  })
+
+  it('keeps no-space paren, bracket, and apostrophe paths unquoted so typing on keeps browsing', () => {
+    expect(quoteContextCompletion('@folder:app/(auth)/')).toBe('@folder:app/(auth)/')
+    expect(quoteContextCompletion('@folder:apps/docs/src/app/docs/[lang]/')).toBe(
+      '@folder:apps/docs/src/app/docs/[lang]/'
+    )
+    expect(quoteContextCompletion('@file:app/[id]/edit/page.tsx')).toBe('@file:app/[id]/edit/page.tsx')
+    expect(quoteContextCompletion("@file:it's.txt")).toBe("@file:it's.txt")
+  })
+
+  it('falls back through quote delimiters when the value contains backticks or double quotes', () => {
+    expect(quoteContextCompletion('@file:weird `name` (1).md')).toBe('@file:"weird `name` (1).md"')
+    expect(quoteContextCompletion('@file:a `b` "c".md')).toBe("@file:'a `b` \"c\".md'")
+    expect(quoteContextCompletion('@folder:`weird`/')).toBe('@folder:"`weird`/"')
+  })
+
+  it('leaves plain refs, empty starters, profiles, plugins, slash commands, and bare paths unchanged', () => {
+    expect(quoteContextCompletion('@file:src/main.ts')).toBe('@file:src/main.ts')
+    expect(quoteContextCompletion('@folder:src/')).toBe('@folder:src/')
+    expect(quoteContextCompletion('@file:')).toBe('@file:')
+    expect(quoteContextCompletion('@folder:')).toBe('@folder:')
+    expect(quoteContextCompletion('@diff')).toBe('@diff')
+    expect(quoteContextCompletion('@hermes')).toBe('@hermes')
+    expect(quoteContextCompletion('@plugin:my item')).toBe('@plugin:my item')
+    expect(quoteContextCompletion('/exit')).toBe('/exit')
+    expect(quoteContextCompletion('src/my file.ts')).toBe('src/my file.ts')
+  })
+
+  it('lets Enter submit when the highlighted row already equals the quoted input', () => {
+    const quoted = quoteContextCompletion('@file:report (final).txt')
+
+    expect(completionToApplyOnSubmit(quoted, quoted, 0)).toBeNull()
+    expect(completionToApplyOnSubmit('@file:re', quoted, 0)).toBe('@file:`report (final).txt`')
   })
 })

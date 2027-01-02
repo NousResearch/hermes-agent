@@ -23,24 +23,35 @@ def pending_multi_entry(clarify_id: str) -> Optional[Any]:
     return entry if entry is not None and entry.multi_select and entry.choices else None
 
 
-def multi_keyboard(adapter: Any, clarify_id: str, count: int, selected: set[int]) -> Any:
+# A presentation heuristic to keep captions short, not a display guarantee: a client may clip
+# earlier. Unrelated to Telegram's 64-byte callback_data limit.
+_CAPTION_CAP = 60
+
+
+def choice_label(idx: int, choice: Any, marker: str = "") -> str:
+    """``[marker ]N. choice``, capped; the number ties a clipped caption to its full line in the body."""
+    label = f"{marker} {idx + 1}. {choice}".lstrip()
+    return label if len(label) <= _CAPTION_CAP else f"{label[:_CAPTION_CAP - 1]}…"
+
+
+def multi_keyboard(adapter: Any, clarify_id: str, choices: list, selected: set[int]) -> Any:
     """One toggle row per choice, then Other and Send; callback data stays under Telegram's 64 bytes."""
     from plugins.platforms.telegram import adapter as tg
     button, t = tg.InlineKeyboardButton, tg.t
-    rows = [[button(f"{'☑' if idx in selected else '☐'} {idx + 1}", callback_data=f"cl:{clarify_id}:t{idx}")]
-            for idx in range(count)]
+    rows = [[button(choice_label(idx, choice, '☑' if idx in selected else '☐'), callback_data=f"cl:{clarify_id}:t{idx}")]
+            for idx, choice in enumerate(choices)]
     rows.append([button(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
     rows.append([button(t("platform.telegram.prompt.send"), callback_data=f"cl:{clarify_id}:go")])
     return tg.InlineKeyboardMarkup(rows)
 
 
-def multi_prompt_extras(adapter: Any, clarify_id: str, count: int) -> Optional[tuple[str, Any]]:
+def multi_prompt_extras(adapter: Any, clarify_id: str, choices: list) -> Optional[tuple[str, Any]]:
     """``(hint_html, keyboard)`` for a multi-select prompt, None for a single-select one."""
     from plugins.platforms.telegram.adapter import t
     if pending_multi_entry(clarify_id) is None:
         return None
     return (f"\n\n<i>{html.escape(t('platform.telegram.prompt.multi_hint'))}</i>",
-            multi_keyboard(adapter, clarify_id, count, set()))
+            multi_keyboard(adapter, clarify_id, choices, set()))
 
 
 async def handle_multi_token(adapter: Any, query: Any, clarify_id: str, token: str, prompt: Any,
@@ -86,7 +97,7 @@ async def _toggle(adapter: Any, query: Any, clarify_id: str, entry: Any, selecte
     failure = None
     try:
         await query.edit_message_reply_markup(
-            reply_markup=multi_keyboard(adapter, clarify_id, len(entry.choices), selected ^ {idx}))
+            reply_markup=multi_keyboard(adapter, clarify_id, entry.choices, selected ^ {idx}))
     except TelegramError as exc:
         failure = exc
     # A reset or timeout while the edit was in flight retired this question: retire the card too.

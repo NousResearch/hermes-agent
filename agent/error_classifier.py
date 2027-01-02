@@ -19,7 +19,7 @@ from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
-from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.provider_error_resets import body_reset, is_miscoded_token_throttle, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
@@ -1132,13 +1132,13 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
 def _by_error_code(c: _Ctx, last_resort: bool = False) -> Optional[Verdict]:
     """Structured error codes from the response body. An unwrapped stream error's bare type counts here only when it
     names billing: any other is generic, so the message is read first and the type only as the ``last_resort``."""
-    # Request-validation failure as plain-text ``event: error`` SSE data behind
-    # HTTP 200: retrying cannot succeed, a configured fallback still may.
+    # Request-validation failure as plain-text ``event: error`` SSE data behind HTTP 200: only a fallback may succeed.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
         return _V_FORMAT_ERROR
     code = c.code or (c.bare_type if last_resort or c.bare_type in _BILLING_ERROR_CODES else "")
     family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
-    return _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code)
+    return _V_RATE_LIMIT if is_miscoded_token_throttle(code, c.msg) else (
+        _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code))
 
 
 def _by_message(c: _Ctx) -> Optional[Verdict]:
@@ -1433,7 +1433,7 @@ def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
 
 def _status_429(c: _Ctx) -> Verdict:
     # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
-    if c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values():
+    if (c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values()) and not is_miscoded_token_throttle(c.code, c.msg):
         return _ERROR_CODE_VERDICTS[c.code]
     if wall := google_quota_wall(_error_payload(c.body), c.msg):
         return _v(_R(wall[0]), retryable=False, **_ROTATE_FALLBACK, error_context=wall[1])

@@ -18,10 +18,11 @@ import shutil
 import tarfile
 from datetime import datetime, timezone, UTC
 from itertools import chain, count
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
+from pm.filesystem import is_junction
 from agent.skill_utils import is_excluded_skill_path
 from agent.curator import _read_config_section
 from hermes_cli.sizefmt import format_bytes
@@ -51,6 +52,43 @@ def _excluded_member(ti: tarfile.TarInfo) -> bool:
     parts = Path(ti.name).parts
     dir_parts = parts if ti.isdir() else parts[:-1]
     return any(p in _EXCLUDE_TOP_LEVEL for p in parts) or any(p in TRANSIENT_DIRS for p in dir_parts)
+
+
+# Windows reparse-point errors where the junction entry exists (lstat succeeds), but Windows
+# refuses to follow it: 448 = ERROR_UNTRUSTED_MOUNT_POINT (RedirectionTrust policy),
+# 1921 = ERROR_CANT_RESOLVE_FILENAME (unresolvable/looping mount point).
+_UNFOLLOWABLE_JUNCTION_WINERRORS = frozenset({448, 1921})
+
+
+def _skipped_junction_reason(path: Path) -> Optional[str]:
+    """Return why *path* is an unfollowable Windows directory junction to skip, or None.
+
+    Only missing-target errors (``FileNotFoundError`` / ``NotADirectoryError``) and Windows
+    reparse-traversal refusals (e.g. ``WinError 448`` untrusted mount point) classify a junction
+    as skippable; unrelated I/O errors (such as ``PermissionError`` / ``WinError 5``) return None
+    so ``tarfile`` still fails loudly rather than swallowing them.
+    """
+    if not is_junction(path):
+        return None
+    try:
+        os.stat(path)
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return "dangling_junction"
+    except OSError as e:
+        winerr = getattr(e, "winerror", None)
+        if winerr == 448:
+            return "untrusted_junction"
+        if winerr in _UNFOLLOWABLE_JUNCTION_WINERRORS:
+            return "unfollowable_junction"
+        return None
+
+
+def _read_junction_target(path: Path) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return ""
 
 # Snapshot id: UTC ISO with colons replaced by dashes (Windows-safe filename); optional ``-NN`` suffix for same-second snapshots.
 _ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z(-\d{2})?$")
@@ -131,15 +169,41 @@ def _count_skill_files(base: Path) -> int:
         return 0
 
 
-def _write_manifest(dest: Path, reason: str, archive_path: Path, skills_counted: int, cron_info: dict[str, Any]) -> None:
+def _write_manifest(
+    dest: Path,
+    reason: str,
+    archive_path: Path,
+    skills_counted: int,
+    cron_info: dict[str, Any],
+    skipped_junctions: Optional[list[dict[str, str]]] = None,
+) -> None:
     cron_jobs: dict[str, Any] = {"backed_up": bool(cron_info.get("backed_up", False)), "jobs_count": int(cron_info.get("jobs_count", 0))}
     if not cron_info.get("backed_up"):
         cron_jobs["reason"] = cron_info.get("reason", "not captured")
     if cron_info.get("parse_warning"):
         cron_jobs["parse_warning"] = cron_info["parse_warning"]
-    manifest = {"id": dest.name, "reason": reason, "created_at": datetime.now(UTC).isoformat(), "archive": archive_path.name,
-                "archive_bytes": archive_path.stat().st_size, "skill_files": skills_counted, "cron_jobs": cron_jobs}
+    manifest: dict[str, Any] = {"id": dest.name, "reason": reason, "created_at": datetime.now(UTC).isoformat(), "archive": archive_path.name,
+                                "archive_bytes": archive_path.stat().st_size, "skill_files": skills_counted, "cron_jobs": cron_jobs}
+    if skipped_junctions:
+        manifest["skipped_junctions"] = skipped_junctions
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def format_skipped_junctions_warning(snapshot_dir: Path) -> Optional[str]:
+    """Return a one-line restore-coverage warning when *snapshot_dir* skipped unfollowable junctions."""
+    skipped = _read_manifest(snapshot_dir).get("skipped_junctions")
+    if not isinstance(skipped, list) or not skipped:
+        return None
+    valid = [
+        item for item in skipped
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]
+    ]
+    if not valid:
+        return None
+    paths = [item["path"] for item in valid]
+    all_dangling = all(item.get("reason", "dangling_junction") == "dangling_junction" for item in valid)
+    kind = "dangling" if all_dangling else "unfollowable"
+    return f"skipped {len(paths)} {kind} junction(s) (not covered by restore): " + ", ".join(paths)
 
 
 def _mkdir(path: Path, what: str, *, exist_ok: bool) -> bool:
@@ -201,15 +265,54 @@ def snapshot_skills(reason: str = "manual", *, protect_ids: Optional[set[str]] =
         return None
 
     archive = dest / _ARCHIVE_NAME
+    skipped_junctions: list[dict[str, str]] = []
+
+    def _snapshot_filter(ti: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
+        if _excluded_member(ti):
+            return None
+        if ti.isdir():
+            member_path = skills.joinpath(*PurePosixPath(ti.name).parts)
+            skip_reason = _skipped_junction_reason(member_path)
+            if skip_reason is not None:
+                target = _read_junction_target(member_path)
+                record: dict[str, str] = {"path": ti.name, "reason": skip_reason}
+                if target:
+                    record["target"] = target
+                skipped_junctions.append(record)
+                if skip_reason == "untrusted_junction":
+                    detail = f"WinError 448; target: {target}" if target else "WinError 448"
+                    kind = "untrusted"
+                elif skip_reason == "dangling_junction":
+                    detail = f"missing target: {target}" if target else "target missing"
+                    kind = "dangling"
+                else:
+                    detail = f"unresolvable target: {target}" if target else "unresolvable target"
+                    kind = "unfollowable"
+                logger.warning(
+                    "Curator snapshot skipped %s directory junction %r (%s); "
+                    "it will not be covered by rollback",
+                    kind,
+                    ti.name,
+                    detail,
+                )
+                return None
+        return ti
+
     try:
         with tarfile.open(archive, "w:gz", compresslevel=6) as tf:
             for entry in sorted(skills.iterdir()):
                 if entry.name not in _EXCLUDE_TOP_LEVEL:
                     # arcname relative to skills/ so extraction drops back in cleanly; the filter excludes nested paths too.
-                    tf.add(str(entry), arcname=entry.name, recursive=True,
-                           filter=lambda ti: None if _excluded_member(ti) else ti)
+                    tf.add(str(entry), arcname=entry.name, recursive=True, filter=_snapshot_filter)
         # Cron capture is additive and never fails the snapshot; the manifest records whether it happened so rollback can say "no cron data".
-        _write_manifest(dest, reason, archive, _count_skill_files(skills), _backup_cron_jobs_into(dest))
+        _write_manifest(
+            dest,
+            reason,
+            archive,
+            _count_skill_files(skills),
+            _backup_cron_jobs_into(dest),
+            skipped_junctions=skipped_junctions,
+        )
         _sync_snapshot(dest)
     except (OSError, tarfile.TarError) as e:
         logger.debug("Curator snapshot failed: %s", e, exc_info=True)
@@ -219,6 +322,18 @@ def snapshot_skills(reason: str = "manual", *, protect_ids: Optional[set[str]] =
     # A same-second id reuse after a prune (`...Z` next to a surviving `...Z-02`) sorts BELOW its sibling;
     # the snapshot just written must never be its own prune victim.
     _prune_old(keep=get_keep(), protect=(protect_ids or set()) | {snap_id})
+    if skipped_junctions:
+        all_dangling = all(item.get("reason") == "dangling_junction" for item in skipped_junctions)
+        kind = "dangling" if all_dangling else "unfollowable"
+        logger.warning(
+            "Curator snapshot %s (%s) completed with partial restore coverage: "
+            "skipped %d %s junction(s): %s",
+            snap_id,
+            reason,
+            len(skipped_junctions),
+            kind,
+            ", ".join(item["path"] for item in skipped_junctions),
+        )
     logger.info("Curator snapshot created: %s (%s)", snap_id, reason)
     return dest
 
@@ -389,6 +504,82 @@ def _restore_excluded_subtrees(staged: Path, skills: Path) -> list[str]:
     return failed
 
 
+def _safe_relative_parts(raw_path: Any) -> Optional[tuple[str, ...]]:
+    """Validate a manifest-recorded relative POSIX path and return its parts, or None if unsafe."""
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or "\\" in raw_path:
+        return None
+    if raw_path.startswith("/") or PureWindowsPath(raw_path).anchor:
+        return None
+    parts = PurePosixPath(raw_path).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return None
+    if parts[0] in _EXCLUDE_TOP_LEVEL:
+        return None
+    return parts
+
+
+def _is_real_dir_chain(root: Path, rel_parts: tuple[str, ...]) -> bool:
+    """Return True iff every directory along *root / rel_parts* exists as a real directory
+    without traversing any symlink or Windows junction."""
+    cur = root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink() or is_junction(cur) or not cur.is_dir():
+            return False
+    return True
+
+
+def _restore_skipped_junctions(staged: Path, skills: Path, *snapshots: Path) -> list[str]:
+    """Carry skipped Windows junctions recorded in *snapshots* back from *staged* into *skills*.
+
+    Because snapshots omit dangling/unfollowable junctions, deleting *staged* after extraction
+    would otherwise destroy the live junction entry (even if its target later returns). Uses
+    ``os.rename`` so only the reparse point is moved without ever falling back to ``copytree``.
+    Returns relative POSIX paths whose move failed so *staged* is retained for recovery.
+    """
+    seen: set[tuple[str, ...]] = set()
+    ordered: list[tuple[str, ...]] = []
+    for snap in snapshots:
+        skipped = _read_manifest(snap).get("skipped_junctions")
+        if not isinstance(skipped, list):
+            continue
+        for item in skipped:
+            if not isinstance(item, dict):
+                continue
+            parts = _safe_relative_parts(item.get("path"))
+            if parts is None:
+                logger.warning(
+                    "Ignoring unsafe skipped_junctions path %r in snapshot %s",
+                    item.get("path"),
+                    snap.name,
+                )
+                continue
+            if parts not in seen:
+                seen.add(parts)
+                ordered.append(parts)
+
+    failed: list[str] = []
+    for parts in ordered:
+        parent_parts = parts[:-1]
+        if not _is_real_dir_chain(staged, parent_parts):
+            continue
+        src = staged.joinpath(*parts)
+        if not is_junction(src):
+            continue
+        if not _is_real_dir_chain(skills, parent_parts):
+            continue
+        dest = skills.joinpath(*parts)
+        if os.path.lexists(dest):
+            continue
+        try:
+            os.rename(src, dest)
+        except OSError as e:
+            rel_posix = "/".join(parts)
+            failed.append(rel_posix)
+            logger.debug("Could not restore skipped junction %s: %s", src, e)
+    return failed
+
+
 def _retain_staging(staged: Path, unrestored: list[str], reason: str) -> tuple[bool, str, None]:
     """Keep a staging dir that still holds the only copy of *unrestored* entries and build rollback()'s failure result.
     The dir is renamed out of the prunable prefix (unique suffix on a same-second collision). If the rename fails, the
@@ -505,11 +696,19 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
         shutil.rmtree(staged, ignore_errors=True)
         return (False, f"snapshot extract failed (state restored): {e}", None)
 
-    # Snapshots never contain excluded subtrees (nested ``.git``, ``.hub``, ...), so carry them over from the staged live tree
-    # (top-level ``.git`` is never staged). Then staging is done; the undo handle is the safety snapshot.
-    unrestored = _restore_excluded_subtrees(staged, skills)
+    # Snapshots never contain excluded subtrees (nested ``.git``, ``.hub``, ...) or skipped junctions, so carry them
+    # over from the staged live tree (top-level ``.git`` is never staged). Then staging is done; the undo handle is
+    # the safety snapshot.
+    unrestored_excluded = _restore_excluded_subtrees(staged, skills)
+    unrestored_junctions = _restore_skipped_junctions(staged, skills, target, safety_snapshot)
+    unrestored = unrestored_excluded + unrestored_junctions
     if unrestored:
-        return _retain_staging(staged, unrestored, "snapshot extracted but excluded entries were not carried over")
+        what = (
+            "skipped junctions"
+            if unrestored_junctions and not unrestored_excluded
+            else "excluded entries"
+        )
+        return _retain_staging(staged, unrestored, f"snapshot extracted but {what} were not carried over")
     shutil.rmtree(staged, ignore_errors=True)
 
     # Cron reconciliation failures don't fail the rollback — the skills tree (the main guarantee) is already restored.

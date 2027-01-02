@@ -1,0 +1,24 @@
+name: aimarketplace
+title: AI Marketplace
+repo: https://github.com/AIMarketplaceCloud/hermes-provider-aimarketplace
+sha: "e506ad12053d727545a6aa859804439f14d732b6"
+description: >-
+  AI Marketplace as a Hermes model provider over the OpenAI-compatible Chat Completions API:
+  ordinary and abliterated open-weights models (DeepSeek, GLM, Kimi, Qwen, MiniMax) with one key.
+  Disclosure: submitted by the provider itself, which is a reseller of upstream inference.
+  Registers one model provider and nothing else (no tools, hooks, commands, background processes,
+  shell commands or file access). Prompts, tool schemas and tool results go to
+  https://app.aimarketplace.cloud/v1 (or your own model.base_url) with AIMARKETPLACE_API_KEY;
+  the model list is read from GET /v1/models with the same key. No telemetry.
+maintainer: AIMarketplaceCloud
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/AIMarketplaceCloud/hermes-provider-aimarketplace#readme
+version: "1.0.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - AIMARKETPLACE_API_KEY

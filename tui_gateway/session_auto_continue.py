@@ -648,8 +648,9 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
     notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
         sid, session)
     if notes is not None:
-        user = f"[User message]\n{text}" if isinstance(text, str) else _ac_batch_text(["[User message]", text])
-        text = _ac_batch_text([user, f"[Internal notification, not user input]\n{notes}"])
+        from session_rules.mixed_batches import MIXED_BATCH, NOTIFICATION_LABEL, USER_LABEL, joined_batch
+        user = f"{USER_LABEL}\n{text}" if isinstance(text, str) else _ac_batch_text([USER_LABEL, text])
+        text = _ac_batch_text([user, f"{NOTIFICATION_LABEL}\n{notes}"])
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {}
@@ -662,6 +663,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
     from session_rules.voice_transcripts import merged_batch_display_metadata
     if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
         kwargs["display_metadata"] = metadata
+    if notes is not None and isinstance(text, str):
+        kwargs["display_metadata"] = {**(metadata or {}), MIXED_BATCH: joined_batch(text, [human_text])}
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
     # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
@@ -715,7 +718,8 @@ def _inflight_snapshot(session: dict) -> dict | None:
     turn = session.get("inflight_turn")
     if not isinstance(turn, dict):
         return None
-    user, assistant = str(turn.get("user") or "").strip(), str(turn.get("assistant") or "")
+    from session_rules.mixed_batches import without_background_results  # the running turn reads as its stored row
+    user, assistant = without_background_results(str(turn.get("user") or "").strip(), turn), str(turn.get("assistant") or "")
     streaming, error = bool(turn.get("streaming")), str(turn.get("error") or "").strip()
     if not (user or assistant or streaming or error):
         return None

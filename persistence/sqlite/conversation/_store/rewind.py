@@ -34,6 +34,7 @@ class RewindPlan:
     live_text: Optional[str]
     durable_user: list[int]
     user_ordinal: int
+    kept: Optional[dict[str, Any]] = None  # background results that shared the turn, for a resend of the words alone
 
 
 @dataclass
@@ -139,7 +140,8 @@ def rewind_user_turn(
     try:
         result = rewind_to_message(holder,
             session_id, plan.target_row_id, preserve_compaction_handoff=scaffold is not None,
-            expected_active_ids=plan.expected_active_ids, expected_target_content=plan.expected_target_content)
+            expected_active_ids=plan.expected_active_ids, expected_target_content=plan.expected_target_content,
+            keep_rows=(plan.kept,) if plan.kept else ())
     except ValueError as exc:  # target vanished / changed role under us: same class of failure as out-of-range
         raise RewindTargetUnavailableError(str(exc)) from exc
     if scaffold is not None:
@@ -163,6 +165,8 @@ def rewind_user_turn(
                 warm["_row_id"] = row_id
             if uid := message_uid_or_none(durable_message):
                 warm[MESSAGE_UID] = uid
+    if plan.kept:  # the insert stamped its row id and uid
+        prefix.append({**plan.kept, _DB_PERSISTED_MARKER: True})
     return RewindOutcome(
         prefix=prefix, live_view=live_view,
         live_text=live_text if live_text is not None else flatten_message_text(live_view.get("content")),
@@ -176,6 +180,7 @@ def plan_user_turn_rewind(
     """Every read and check :meth:`rewind_user_turn` makes before its write, with no write: the
     gateway ``/retry`` commits the planned rewind inside its re-send's admission transaction
     (``rewind_in_transaction`` with the plan's pins), so a refused re-send leaves it unapplied."""
+    from session_rules.mixed_batches import kept_results
     from session_rules.turns import history_before_user_originated_turn, retryable_user_text, split_user_originated_turn, user_originated_turn_view
     from session_rules.turns import _is_ephemeral_scaffolding
 
@@ -223,4 +228,6 @@ def plan_user_turn_rewind(
         target_row_id=target_row_id, expected_active_ids=expected_active_ids,
         expected_target_content=stored_view.get("content"), scaffold=scaffold, prefix=prefix,
         durable_prefix=durable_prefix, live_view=live_view, live_text=live_text, durable_user=durable_user,
-        user_ordinal=user_ordinal)
+        user_ordinal=user_ordinal,
+        # /retry sends the results again itself; every other surface hands back only the person's words.
+        kept=None if require_retryable else kept_results({**target, "content": live_view.get("content")}))

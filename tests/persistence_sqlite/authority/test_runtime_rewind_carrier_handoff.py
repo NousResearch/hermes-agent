@@ -32,3 +32,30 @@ def test_rewind_of_carrier_keeps_handoff_and_reports_the_live_ask(store):
     # A rewind to before the compacted span still drops the summary.
     _rewind(holder, get_messages(holder, 's')[0]['id'], 'rewind-all')
     assert get_messages_as_conversation(holder, 's') == []
+
+
+def test_a_rewound_message_leaves_the_background_result_it_shared_for_the_model(store):
+    """A client resends only the person's words (regenerate, restore, edit), so the rewind keeps the result."""
+    from session_rules.mixed_batches import INTERNAL_NOTIFICATION_FOOTER, joined_batch
+    result = f"[Internal notification, not user input]\nBuild finished\n\n{INTERNAL_NOTIFICATION_FOOTER}"
+    mixed = f"[User message]\nwhy is it slow?\n\n{result}"
+    holder = store.holder()
+    create_session(holder, 's', 'test')
+    append_message(holder, 's', 'user', 'older ask')
+    append_message(holder, 's', 'assistant', 'older reply')
+    for attempt, record in enumerate((joined_batch(mixed, ['why is it slow?']), None)):  # recorded, then an old row
+        target = append_message(holder, 's', 'user', mixed, display_metadata=record and {'mixed_batch': record})
+        append_message(holder, 's', 'assistant', 'reply')
+        receipt = _rewind(holder, target, f'rewind-{attempt}')
+        assert receipt['target_message']['content'] == 'why is it slow?'
+        active = get_messages(holder, 's')
+        assert [m['content'] for m in active] == ['older ask', 'older reply', result]
+        assert active[-1]['display_kind'] == 'hidden'
+        # The resent words are an ordinary turn after it: rewinding them again leaves the result where it is.
+        again = append_message(holder, 's', 'user', 'why is it slow?')
+        assert _rewind(holder, again, f'again-{attempt}')['rewound_count'] == 1
+        assert [m['content'] for m in get_messages_as_conversation(holder, 's')][-1] == result
+        _rewind(holder, get_messages(holder, 's')[0]['id'], f'all-{attempt}')
+        assert get_messages(holder, 's') == []
+        append_message(holder, 's', 'user', 'older ask')
+        append_message(holder, 's', 'assistant', 'older reply')

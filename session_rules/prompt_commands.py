@@ -32,8 +32,8 @@ _ATTACHED_CONTEXT = "\n\n--- Attached Context ---\n"
 # their own lines ahead of the prompt (the kinds the gateway reads a command behind); the turn's images and
 # clips are stored after it.
 _LEADING_REFS = re.compile(r"(?:@(?:image|file|url):[^\n]+\n)+\n*", re.IGNORECASE)
-_TRAILING_ATTACHMENTS = re.compile(
-    r"(?:\n+(?:@(?:image|file):|\[(?:Image|Audio|Video) attached(?: at)?: |\[Video frames from |\[screenshot)[^\n]+)+\s*\Z")
+TRAILING_ATTACHMENTS = re.compile(
+    r"(?:\n+(?:@(?:image|file):|\[(?:Image|Audio|Video) attached(?: at)?: |\[Video frames from |\[screenshot|\[audio omitted: )[^\n]+)+\s*\Z")
 
 
 def _between(prompt: str, before: str, after: str) -> str:
@@ -51,7 +51,7 @@ def typed_prompt_command(content: str) -> Optional[str]:
     """``/plan add a cache`` for the prompt that command sent, else None. The command alone when it was typed
     alone, or when *content* is an excerpt that stops before the typed text. Attachments keep their place."""
     lead, prompt = split_leading_refs(content)
-    attached = _TRAILING_ATTACHMENTS.search(prompt)
+    attached = TRAILING_ATTACHMENTS.search(prompt)
     trail = attached.group().rstrip() if attached else ""
     prompt = prompt[:attached.start()] if attached else prompt
     if blueprint := _BLUEPRINT.match(prompt):

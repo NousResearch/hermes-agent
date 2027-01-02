@@ -848,8 +848,9 @@ class CLISessionMixin:
         # physical carrier split so archived original + retained scaffold commit atomically.
         if self._session_db is not None and self.session_id:
             try:
-                truncated = self._session_db.rewind_user_turn(
-                    self.session_id, -1, warm_history=warm_history, require_retryable=True).prefix
+                outcome = self._session_db.rewind_user_turn(  # ty: ignore[missing-attribute]  # as undo_last's
+                    self.session_id, -1, warm_history=warm_history, require_retryable=True)
+                truncated, last_message = outcome.prefix, outcome.live_text or last_message
             except Exception as exc:
                 print(t("cli.session.retry_rewind_failed", error=exc))
                 return None
@@ -906,7 +907,7 @@ class CLISessionMixin:
         cut_idx = _user_turn_indices(warm_history)[target_ordinal]
         removed_count = len(warm_history) - cut_idx
         truncated, live_view = history_before_user_originated_turn(warm_history, cut_idx)
-        removed_text = self._undo_content_to_text(live_view.get("content"))
+        removed_text = self._undo_content_to_text(live_view.get("display_content", live_view.get("content")))
 
         if self._session_db is not None and self.session_id:
             try:
@@ -918,7 +919,8 @@ class CLISessionMixin:
                 return None
             truncated = outcome.prefix
             # Canonical editable prefill: the raw carrier holds the reference-summary wrapper.
-            removed_text = outcome.live_text or removed_text
+            removed_text = (self._undo_content_to_text(outcome.live_view.get("display_content"))
+                            or outcome.live_text or removed_text)
             removed_count = outcome.rewound_count or removed_count
 
         # Publish only after the durable rewind succeeds (or no store exists).

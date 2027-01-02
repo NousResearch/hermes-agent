@@ -23,7 +23,9 @@ def _row(request_id: str, text: str, **display):
 
 
 def test_a_batched_process_exit_is_not_part_of_a_goal_reply():
+    from gateway.session_display import admission_submission, submission_turn_scope
     from gateway.session_queue_batch import compile_claim
+    from session_rules.mixed_batches import without_background_results
 
     user = dict(_row('human', 'not yet'), seq=1)
     notice = dict(_row('process', 'approved'), admission_id='process-exit')

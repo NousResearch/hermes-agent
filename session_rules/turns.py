@@ -18,6 +18,7 @@ from uuid import uuid4
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
+from session_rules.mixed_batches import rewound_content, without_background_results
 from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
@@ -869,7 +870,7 @@ def history_before_user_originated_turn(
     handoff, live_view = split_user_originated_turn(messages[index])
     if live_view is None:
         raise ValueError("selected row is not a user-originated turn")
-    live_view["content"] = typed_prompt_content(live_view.get("content"), messages[index])  # never the placeholder
+    live_view.update(rewound_content(typed_prompt_content(live_view.get("content"), messages[index]), messages[index]))
     return [message.copy() for message in messages[:index]] + ([handoff] if handoff is not None else []), live_view
 
 
@@ -1001,14 +1002,13 @@ def _without_merged_continuation_marker(content: Any) -> Any:
 
 def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str, Any]:
     """*shown* (a display projection of *message*) without the model-only text in front of what was sent:
-    the replay frame of a re-statement, or a continuation marker merged into the row.
-
+    a re-statement's replay frame, a merged continuation marker, background results that shared the turn.
     The re-statement is the same message as the request it repeats (its uid, or a carrier's absorbed uid),
     so the display reads fold the two into one row; this is what that row shows."""
     if restates_inflight_request(message):
         shown["content"] = _without_replay_frame(shown.get("content"))
     if message.get("role") == "user":
-        shown["content"] = _without_merged_continuation_marker(shown.get("content"))
+        shown["content"] = without_background_results(_without_merged_continuation_marker(shown.get("content")), message)
     return shown
 
 

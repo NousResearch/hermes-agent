@@ -15,6 +15,7 @@ from persistence.authority.runtime import (
 )
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
+from session_rules.mixed_batches import kept_results, without_background_results
 from session_rules.turns import typed_prompt_content
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
@@ -210,15 +211,18 @@ def _rewind(holder, conn, session_id, payload):
                                 detail='target user message is no longer in session history')
     # A composite compaction carrier (summary + the next ask in one row) keeps its handoff, as
     # main's rewind does; the receipt reports the live ask, so /retry resubmits it, not the summary.
-    live = _carrier_live_view(holder, conn, physical, payload['target_message_id'])
+    message, live = _carrier_live_view(holder, conn, physical, payload['target_message_id'])
+    kept = kept_results(live and {**message, 'content': live.get('content')} or message)
     target, ids, head, replacement = rewind_in_transaction(holder, conn, physical, payload['target_message_id'],
-        preserve_compaction_handoff=live is not None or payload.get('preserve_compaction_handoff', False))
+        preserve_compaction_handoff=live is not None or payload.get('preserve_compaction_handoff', False),
+        keep_rows=[kept] if kept else ())
     # Receipts are JSON: publish the same public message shape get_messages() returns (decoded
     # content/tool_calls, no internal display_identity BLOB / display_order).
     target = _row_to_message_dict(holder, target, warn_context='rewind receipt', summary_flag=True)
     if live is not None:
         target['content'] = live.get('content')
-    target['content'] = typed_prompt_content(target.get('content'), target)  # /retry, /undo: the typed ask, not the placeholder
+    # /retry, /undo, an edit: the typed ask, not the placeholder. Background results stay in the history (``kept``).
+    target['content'] = without_background_results(typed_prompt_content(target.get('content'), target), target)
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     return {session_id, physical}, {'rewound_count': len(ids), 'target_message': target,
         'new_head_id': head, 'replacement_message_id': replacement}
@@ -256,7 +260,7 @@ def _carrier_live_view(holder, conn, session_id, message_id):
                        (message_id, session_id)).fetchone()
     message = row and _row_to_message_dict(holder, row, warn_context='rewind target', summary_flag=True)
     handoff, live = split_user_originated_turn(message) if message else (None, None)
-    return live if handoff is not None else None
+    return message, (live if handoff is not None else None)
 
 
 def _import(holder, conn, session_id, payload, *, owner, memberships):

@@ -1432,7 +1432,16 @@ def _cmd_stats(args, *, persistence=None):
         print(f"Database size: {_size_mb(db_path):.1f} MB")
 
 
-def _cmd_cost(args, *, persistence=None):
+def _with_unpriced_routes(persistence, rows):
+    """*rows* with ``cost_status`` ``unknown`` on each session that ran any call without a price. The session
+    row keeps only the last call's status, so a partial sum would otherwise read as the whole cost."""
+    since = min((r["started_at"] for r in rows), default=0.0)
+    unpriced = {u["session_id"] for u in persistence.usage_analytics.insight_model_usage(started_since=since)
+                if u["cost_status"] == "unknown"}
+    return [{**r, "cost_status": "unknown"} if r["id"] in unpriced else r for r in rows]
+
+
+def _cmd_cost(args, *, persistence):
     from hermes_cli.config import load_config_readonly
     from hermes_cli.session_cost import (
         CACHE_HIT_WARN_THRESHOLD_PCT, cache_hit_ratio_from_config, format_hit_pct, format_usd,
@@ -1441,12 +1450,13 @@ def _cmd_cost(args, *, persistence=None):
     reader = _surface_reader(persistence)
     ratio = cache_hit_ratio_from_config(load_config_readonly())
     note = (f"Counterfactual: cache reads billed at {ratio:.0%} of the cold input rate "
-            "(config cost.cache_hit_ratio); estimates, not a bill. n/a = no price for that model.")
+            "(config cost.cache_hit_ratio); estimates, not a bill. n/a = some calls have no known price.")
     if getattr(args, "session", None):
         full_id = persistence.sessions.resolve_id(args.session)
         row = reader.get_session(full_id) if full_id else None
         if not row:
             return _not_found(args.session)
+        row, = _with_unpriced_routes(persistence, [row])
         b = session_cost_breakdown(row, cache_hit_ratio=ratio)
         hit = format_hit_pct(b["cache_hit_pct"])
         if b["below_threshold"]:
@@ -1464,7 +1474,9 @@ def _cmd_cost(args, *, persistence=None):
             print(f"  {label + ':':<20}{value}")
         print(note)
         return 0
-    sessions = reader.list_sessions_rich(source=args.source, exclude_sources=_default_exclude(args), limit=args.limit)
+    listed = reader.list_sessions_rich(source=args.source, exclude_sources=_default_exclude(args), limit=args.limit)
+    # A listed compression chain carries its tip's id with its root's counters: read each id's own row.
+    sessions = _with_unpriced_routes(persistence, [r for s in listed if (r := reader.get_session(s["id"]))])
     if not sessions:
         print("No sessions found.")
         return 0

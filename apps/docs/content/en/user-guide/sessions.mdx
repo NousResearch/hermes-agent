@@ -734,7 +734,8 @@ under 70% carry a `⚠`: something (a toolset change, compression, a prompt refr
 invalidated the cached prefix. The counterfactual is an estimate: Hermes stores the session's
 total cost, not a per-token price split, so it assumes cache reads bill at
 `cost.cache_hit_ratio` of the cold input rate (default `0.10`) and attributes cost to input
-tokens by token share. Sessions on a model with no known price show `n/a` instead of `$0`.
+tokens by token share. These figures are for display only: nothing in Hermes limits or stops on them.
+A session with any call on a model with no known price shows `n/a`, not `$0` or a partial total.
 
 ```yaml
 cost:

@@ -9,7 +9,9 @@ re-priced as if billed at the cold input rate::
 
 ``ratio`` is ``cost.cache_hit_ratio`` (cache-read price / cold input price, default 0.10).
 Unpriced usage is persisted as ``estimated_cost_usd = 0`` with ``cost_status = 'unknown'``,
-so ``cost_status`` decides whether a zero is a real price.
+so ``cost_status`` decides whether the stored amount covers the whole session.
+
+Display only: nothing in Hermes may limit or stop on these estimates.
 """
 
 from __future__ import annotations
@@ -51,6 +53,9 @@ def _recorded_cost(row: dict[str, Any], has_usage: bool) -> Optional[float]:
     try:
         cost = float(raw)
     except (TypeError, ValueError):
+        return None
+    # A later call without a price leaves the earlier dollars in place: a partial sum, not the session's cost.
+    if has_usage and status == "unknown":
         return None
     if cost == 0.0 and has_usage and status not in ("included", "actual", "estimated"):
         return None

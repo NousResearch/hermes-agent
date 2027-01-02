@@ -1711,6 +1711,15 @@ def _omitted_headings(content: str, start: int, end: int, limit: int = 15) -> li
     return headings[:limit] + (["..."] if len(headings) > limit else [])
 
 
+def context_files_discovery_disabled() -> bool:
+    """True when host policy suppresses project-context discovery: a hosted safe worker (the project's
+    files are in the agent's sandbox, not this host's), or the ``context_files`` host feature off. One
+    predicate for every caller that must tell a policy-skipped discovery from one that found nothing."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+    return safe_worker_enabled() or not host_feature_enabled("context_files")
+
+
 def load_soul_md(context_length: Optional[int] = None, home_override: Path | None = None) -> Optional[str]:
     """SOUL.md from HERMES_HOME (identity slot #1), or None.
 
@@ -1722,10 +1731,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
     ContextVar falls back to the launch home and reads the wrong profile's SOUL.md (#50233, same class as
     the skills-index leak fixed in #86313).
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    if safe_worker_enabled() or not host_feature_enabled("context_files"):
+    if context_files_discovery_disabled():
         return None
     try:
         from hermes_cli.config import ensure_hermes_home
@@ -1968,10 +1974,7 @@ def build_context_files_prompt(
     AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    if safe_worker_enabled() or not host_feature_enabled("context_files"):
+    if context_files_discovery_disabled():
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
     cwd_path = _context_cwd_path(cwd)
     if cwd_path is None:

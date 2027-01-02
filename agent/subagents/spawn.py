@@ -307,6 +307,8 @@ def _build_child_agent(
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
+        # Scopes the missing-project-context warning to this parent conversation; never enters the prompt.
+        owner_session_id=getattr(parent_agent, "session_id", None),
     )
     if route_instructions:
         child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"

@@ -34,8 +34,8 @@ def _write_plugin(plugin_dir: Path, *, pyproject: str | None = None, manifest: s
 
 
 @pytest.mark.parametrize("deps", [
-    ["cryptography>=50,<51"],
-    ["httpx>=0.27,<1", "PyJWT[crypto]>=2.8", "cryptography>=50,<51"],
+    ["cryptography>=50,<52"],
+    ["httpx>=0.27,<1", "PyJWT[crypto]>=2.8", "cryptography>=50,<52"],
     [],
 ], ids=["mobile-connector-shape", "google-shape", "empty-deps"])
 def test_core_satisfied_default_plugin_passes_cleanly(tmp_path, deps):
@@ -58,7 +58,7 @@ def test_unsatisfied_dep_triggers_rebuild_diagnostic(tmp_path):
         tmp_path / "langfuse-default",
         pyproject=(
             '[project]\nname = "langfuse-default"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51", "langfuse==4.15.2"]\n'
+            'dependencies = ["cryptography>=50,<52", "langfuse==4.15.2"]\n'
         ),
     )
     result = check_default_plugin_venv_rebuild(plugin, project_root=ROOT)
@@ -88,7 +88,7 @@ def test_pyproject_installs_triggers_rebuild_diagnostic(tmp_path, extra_toml, ex
         tmp_path / "buildable-default",
         pyproject=(
             '[project]\nname = "buildable-default"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51"]\n' + extra_toml
+            'dependencies = ["cryptography>=50,<52"]\n' + extra_toml
         ),
     )
     result = check_default_plugin_venv_rebuild(plugin, project_root=ROOT)
@@ -101,7 +101,7 @@ def test_pyproject_installs_triggers_rebuild_diagnostic(tmp_path, extra_toml, ex
 
 @pytest.mark.parametrize("pyproject", [
     # weixin 2.0.0 and qqbot 2.0.0, as pinned by plugin-catalog/{weixin,qqbot}.yaml.
-    'dependencies = ["aiohttp>=3.9,<4", "cryptography>=44,<51"]\n',
+    'dependencies = ["aiohttp>=3.9,<4", "cryptography>=44,<52"]\n',
     'dependencies = ["aiohttp>=3.14.5,<4", "httpx>=0.28.1,<1", "qrcode>=7.4.2,<8"]\n'
     '[project.optional-dependencies]\nsilk = ["pilk>=0.2.4,<0.3"]\n',
 ], ids=["weixin", "qqbot"])
@@ -121,7 +121,7 @@ def test_optional_extra_core_does_not_provide_triggers_rebuild_diagnostic(tmp_pa
         tmp_path / "extra-default",
         pyproject=(
             '[project]\nname = "extra-default"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51"]\n'
+            'dependencies = ["cryptography>=50,<52"]\n'
             '[project.optional-dependencies]\ntelegram = ["langfuse==4.15.2"]\n'
         ),
     )
@@ -248,7 +248,7 @@ def test_ci_default_entry_with_core_satisfied_deps_passes_with_zero_warnings(tmp
     origin, sha = _make_origin(
         tmp_path,
         '[project]\nname = "mobile"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-        'dependencies = ["cryptography>=50,<51"]\n',
+        'dependencies = ["cryptography>=50,<52"]\n',
     )
     entry = _write_catalog_entry(tmp_path, "mobile", sha, tier="official", default=True)
     res = _run_pinned_gate(tmp_path, origin, entry)

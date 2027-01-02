@@ -8,6 +8,7 @@ import { Link, useNavigate } from 'react-router'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { type Translations, useI18n } from '@/i18n'
+import { brandMarketName } from '@/lib/branding'
 import { lazyView } from '@/lib/lazy-view'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
@@ -642,7 +643,7 @@ function capabilitiesShellMeta({
     // category page; the shell hides its header and tabs while it is open.
     hideHeader: catalogDrilldown,
     pageDescription: presentation.pageTitle && !catalogDrilldown ? description : undefined,
-    pageTitle: presentation.pageTitle && !catalogDrilldown ? 'Hermes Market' : undefined,
+    pageTitle: presentation.pageTitle && !catalogDrilldown ? brandMarketName() : undefined,
     tabs
   }
 }

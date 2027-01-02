@@ -21,6 +21,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { brandMarketName, brandName } from '@/lib/branding'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
 import { lastInputModality } from '@/lib/input-modality'
@@ -928,7 +929,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     },
     {
       id: 'capabilities',
-      label: 'Hermes Market',
+      label: brandMarketName(),
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
@@ -1098,7 +1099,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     >
       <div className="portal-nav-header" data-slot="global-nav-header" data-window-drag="">
         <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
-        <span className="portal-nav-brand">Hermes Agent</span>
+        <span className="portal-nav-brand">{brandName()}</span>
         <Tip label={t.titlebar.search}>
           <Button
             aria-hidden={progress < 1 ? true : undefined}

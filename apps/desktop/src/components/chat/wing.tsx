@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { brandName } from '@/lib/branding'
 import { cn } from '@/lib/utils'
 
 // How far the pointer can pull each fringe, as a share of the wing's width.
@@ -79,7 +80,7 @@ export function Wing({ className }: { className?: string }) {
   usePointerPull(ref)
 
   return (
-    <div aria-label="Hermes Agent" className={cn('brand-wing', className)} ref={ref} role="img">
+    <div aria-label={brandName()} className={cn('brand-wing', className)} ref={ref} role="img">
       <span />
       <span />
       <span />

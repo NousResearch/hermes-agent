@@ -1170,13 +1170,14 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
 
 
 # Paused goals stay paused until the user resumes them; every surface's paused row names this.
-GOAL_RESUME_HINT = "/goal resume to continue"
+from hermes_cli.product_identity import goal_notice
+GOAL_RESUME_HINT = goal_notice("resume_hint", "/goal resume to continue")
 # A budget pause's paused_reason starts with this; Desktop's Continue button keys on it (goal-display-state.ts).
 BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 # A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
-NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
+NEEDS_USER_HINT = goal_notice("needs_user_hint", "waiting on you — resumes when you reply that it is done, or /goal resume")
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user", "needs_external"})
 # Idle verify-turn delays after a needs_external pause and after each failed automatic check; past the
 # last, it holds. Surfaces without an idle tick count reply checks instead.
@@ -1888,20 +1889,28 @@ class GoalManager:
             state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[0] if verdict == "needs_external" else 0.0
             return self._pause_decision(
                 f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,
-                f"⏸ Goal waiting on you — paused: {reason} Reply once it's done and I'll check and resume, "
-                "or /goal resume.",
+                goal_notice(
+                    "waiting",
+                    "⏸ Goal waiting on you — paused: {reason} Reply once it's done and I'll check and resume, "
+                    "or /goal resume.",
+                    reason=reason,
+                ),
             )
         if verdict == "blocked":
             return self._pause_decision(
                 f"{UNACHIEVABLE_PAUSE_PREFIX}{reason}", "blocked", reason,
-                f"🚫 Goal judged unachievable — paused: {reason} It stays paused until you /goal resume "
-                "(e.g. once you've unblocked it), or /goal <new objective> to replace it.",
+                goal_notice(
+                    "blocked",
+                    "🚫 Goal judged unachievable — paused: {reason} It stays paused until you /goal resume "
+                    "(e.g. once you've unblocked it), or /goal <new objective> to replace it.",
+                    reason=reason,
+                ),
             )
 
         if verdict == "done":
             state.status = "done"
             self._save()
-            return _decision("done", False, None, "done", reason, f"✓ Goal achieved: {reason}")
+            return _decision("done", False, None, "done", reason, goal_notice("achieved", "✓ Goal achieved: {reason}", reason=reason))
 
         # Persistent judge failures (API unreachable / unparseable output) auto-pause and point at the
         # goal_judge config so a broken judge can't burn the whole turn budget.

@@ -419,9 +419,11 @@ def _beta_header(betas: list) -> dict[str, str]:
 
 def _attribution_headers() -> dict[str, str]:
     """Same client-attribution set sent to OpenRouter / Vercel AI Gateway / Fireworks."""
+    from hermes_cli.product_identity import product_name, website_url
+    from hermes_cli.version_info import hermes_user_agent
     return {
-        "HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent",
-        "User-Agent": f"HermesAgent/{get_version_info().base_version}",
+        "HTTP-Referer": website_url(), "X-Title": product_name(),
+        "User-Agent": hermes_user_agent("HermesAgent"),
     }
 
 

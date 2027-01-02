@@ -111,17 +111,19 @@ def _bundle_unavailable(request: Request, message: str, status_code: int) -> Res
     if "text/html" not in request.headers.get("accept", ""):
         return JSONResponse({"error": message}, status_code=status_code, headers=_NO_STORE)
     from html import escape
+    from hermes_cli.product_identity import product_short_name
     from hermes_cli.webapp_page_policy import page_headers
+    brand = escape(product_short_name())
     html = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        "<title>Hermes is unavailable</title><style>"
+        f"<title>{brand} is unavailable</title><style>"
         "body{font-family:system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 1rem;"
         "line-height:1.5;color:#1c1c1c;background:#fafafa}"
         "@media (prefers-color-scheme:dark){body{color:#e8e8e8;background:#141414}}"
-        "</style></head><body><h1>Hermes is unavailable</h1>"
+        f"</style></head><body><h1>{brand} is unavailable</h1>"
         f"<p>{escape(message)}</p>"
-        "<p>Ask whoever runs this Hermes host to run that command, then reload this page.</p>"
+        f"<p>Ask whoever runs this {brand} host to run that command, then reload this page.</p>"
         "</body></html>"
     )
     return HTMLResponse(html, status_code=status_code, headers=page_headers(request, html, _NO_STORE))
@@ -221,6 +223,8 @@ def mount_spa(application: FastAPI):
         # Only a host that records its surface (the gateway's Webapp) names it to the page.
         surface = getattr(application.state, "ui_surface", None)
         surface_js = "" if surface is None else f"window.__HERMES_UI_SURFACE__={json.dumps(surface)};"
+        from hermes_cli.product_identity import product_short_name, web_branding
+        branding_js = f"window.__HERMES_BRANDING__={json.dumps(web_branding(), ensure_ascii=False)};"
         # The session token must come from the operator (a launch link), never anonymous HTML: any
         # local account, or a sandbox reaching host loopback, can fetch this page. The
         # gateway-hosted listener (gateway/run_api.py) never publishes it either: local clients
@@ -240,7 +244,7 @@ def mount_spa(application: FastAPI):
         from hermes_cli.web_server_profiles import serving_profile_name as _serving_profile_name
         serving_profile_js = json.dumps(_serving_profile_name()).replace("</", "<\\/")
         bootstrap_script = (
-            f"<script>{token_js}"
+            f"<script>{token_js}{branding_js}"
             f"window.__HERMES_DASHBOARD_EMBEDDED_CHAT__={chat_js};"
             f'window.__HERMES_BASE_PATH__="{prefix}";'
             f"window.__HERMES_AUTH_REQUIRED__={'true' if gated else 'false'};"
@@ -259,6 +263,13 @@ def mount_spa(application: FastAPI):
             # /webapp/ the browser would request /webapp/assets/* and get HTML.
             # Anchor the entry links at the listener mount, not the client route.
             html = html.replace('src="./', f'src="{prefix}/').replace('href="./', f'href="{prefix}/')
+        if "<title>Hermes</title>" in html:
+            from html import escape as _escape_title
+            html = html.replace(
+                "<title>Hermes</title>",
+                f"<title>{_escape_title(product_short_name())}</title>",
+                1,
+            )
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)

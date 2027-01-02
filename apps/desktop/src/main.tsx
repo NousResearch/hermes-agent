@@ -46,6 +46,7 @@ import { normalizeLocale } from './i18n/languages'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { warmLocaleCopy } from './i18n/registry'
 import { installBootFrame } from './lib/boot-frame'
+import { brandShortName } from './lib/branding'
 import { installClipboardShim } from './lib/clipboard'
 import { listenForCloudSignIn } from './lib/cloud-signin'
 import { installImeEscapeGuard, installImeShortcutReplay } from './lib/ime'
@@ -138,7 +139,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
 }
 
 if (winParam === 'hud') {
-  document.title = 'Hermes HUD'
+  document.title = `${brandShortName()} HUD`
 }
 
 // Each transparent root used to force its host layers see-through when it

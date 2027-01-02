@@ -36,6 +36,7 @@ import {
 } from '@hermes/shared/i18n'
 import { atom } from 'nanostores'
 
+import { brandTranslations, brandingSignature } from '@/lib/branding'
 import { portalPresentation } from '@/store/shell-presentation'
 
 import {
@@ -377,7 +378,7 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
   ensureBundledCopy(locale, shell)
 
   const version = $appLocaleVersion.get()
-  const cacheKey = `${shell}:${locale}`
+  const cacheKey = `${shell}:${locale}:${brandingSignature()}`
   const cached = resolved.get(cacheKey)
 
   if (cached && cached.version === version) {
@@ -395,6 +396,7 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
     }
   }
 
+  value = brandTranslations(value)
   resolved.set(cacheKey, { version, value })
 
   return value

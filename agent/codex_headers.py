@@ -62,15 +62,16 @@ def codex_cloudflare_headers(access_token: str, *, base_url: str = CODEX_AUX_BAS
     OAuth JWT (see :func:`codex_account_headers`). ``stream_exclusions`` adds
     :data:`CODEX_STREAM_EXCLUSIONS` (Responses clients); non-Responses callers pass False.
     """
+    from hermes_cli.product_identity import product_name, product_slug
+    from hermes_cli.version_info import hermes_user_agent
     if is_official_codex_base_url(base_url):
-        from hermes_cli.version_info import get_version_info
         headers = {
-            "User-Agent": f"HermesAgent/{get_version_info().base_version}",
-            "originator": "hermes-agent",
+            "User-Agent": hermes_user_agent("HermesAgent"),
+            "originator": product_slug(),
             **(CODEX_STREAM_EXCLUSIONS if stream_exclusions else {}),
         }
     else:
-        headers = {"User-Agent": "codex_cli_rs/0.0.0 (Hermes Agent)", "originator": "codex_cli_rs"}
+        headers = {"User-Agent": f"codex_cli_rs/0.0.0 ({product_name()})", "originator": "codex_cli_rs"}
     headers.update(codex_account_headers(access_token))
     return headers
 

@@ -60,17 +60,34 @@ DESKTOP_PAGE: Literal["desktop_page"] = "desktop_page"
 CARD_RETRY: Literal["card_retry"] = "card_retry"
 
 
-def managed_client(*, creates_guest: bool, initiator: Optional[ConnectorInitiator] = AGENT_TOOL, call: Optional[Any] = None):
-    """The real gateway client for a user action. ``creates_guest`` is the caller's declaration that
-    it may create the guest identity when the user has none (a connect, an explicit list); a page
-    read passes False and holds a token already. ``initiator`` names who asked, so every link the
-    client mints is attributed."""
+def _portal_managed_client(*, creates_guest: bool, initiator: Optional[ConnectorInitiator] = AGENT_TOOL, call: Optional[Any] = None):
+    """The native Nous Portal gateway client for a user action."""
     from tools.connectors.gateway.client import ConnectorClient
     from tools.connectors.gateway.errors import ToolGatewayError
 
     if creates_guest and (setup_error := ensure_guest_identity()):
         raise ToolGatewayError(setup_error, code=GUEST_SETUP_FAILED, retryable=True)
     return ConnectorClient(initiator=initiator, call=call)
+
+
+def managed_client(*, creates_guest: bool, initiator: Optional[ConnectorInitiator] = AGENT_TOOL, call: Optional[Any] = None):
+    """Client for the configured connector provider.
+
+    ``creates_guest`` is the caller's declaration that it may create the guest
+    identity when the user has none (a connect, an explicit list); a page read
+    passes False and holds a token already. ``initiator`` names who asked, so
+    every link the client mints is attributed. The default provider is the
+    native Nous Portal gateway; a plugin provider selected by
+    ``tools.connectors.provider`` owns the same client contract.
+    """
+    from agent.connector_provider_registry import get_active_provider
+    from tools.connectors.gateway.errors import ToolGatewayError
+
+    try:
+        provider = get_active_provider()
+        return provider.create_client(creates_guest=creates_guest, initiator=initiator, call=call)
+    except RuntimeError as exc:
+        raise ToolGatewayError(str(exc), retryable=False) from exc
 
 
 def managed_kind(client: Any, action: str, force: bool) -> Kind:

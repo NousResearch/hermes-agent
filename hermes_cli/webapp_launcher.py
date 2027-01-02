@@ -115,10 +115,16 @@ def _open(url: str) -> bool:
 
 # The page a private launch link reaches the browser in: it moves on to the link at once and names nothing
 # else, so the referrer and any script stay out of it.
-_LAUNCH_PAGE = ('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
-                '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
-                '<meta http-equiv="refresh" content="0;url={url}"><title>Opening Hermes</title>'
-                '<p><a href="{url}">Open Hermes Webapp</a></p>\n')
+def _launch_page(url: str) -> str:
+    from html import escape
+    from hermes_cli.product_identity import product_name, product_short_name
+    return (
+        '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        f'<meta http-equiv="refresh" content="0;url={escape(url, quote=True)}">'
+        f'<title>Opening {escape(product_short_name(), quote=True)}</title>'
+        f'<p><a href="{escape(url, quote=True)}">Open {escape(product_name(), quote=True)} Webapp</a></p>\n'
+    )
 
 
 def _open_privately(target: Path, url: str) -> bool:
@@ -145,7 +151,7 @@ def _open_privately(target: Path, url: str) -> bool:
         page = folder / f"launch-{secrets.token_hex(8)}.html"
         fd = os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(_LAUNCH_PAGE.format(url=html.escape(url, quote=True)))
+            stream.write(_launch_page(url))
     except OSError:
         return False
     if _open(page.as_uri()):

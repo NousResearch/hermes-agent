@@ -80,6 +80,10 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "orchestrator owns ordering/precedence/provenance; the source only fetches. Since dotenv usually "
      "loads before discovery, the manager re-pulls enabled plugin sources afterwards.",
      {"normalize": None, "register": "register_source", "param": "source"}),
+    ("register_connector_provider", "connector_provider", "agent.connector_provider_registry",
+     "agent.connector_provider:ConnectorProvider", "connector provider",
+     "Register a hosted connector broker implementing :class:`agent.connector_provider.ConnectorProvider`; selected by ``tools.connectors.provider`` (default ``nous_portal``).",
+     {"normalize": "lower"}),
     ("register_tts_provider", "tts_provider", "agent.tts_registry",
      "agent.tts_provider:TTSProvider", "TTS provider",
      "Register an :class:`agent.tts_provider.TTSProvider`; ``provider.name`` is matched by "

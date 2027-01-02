@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, Optional
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
+from hermes_cli.product_identity import company_name, docs_url, product_name
 from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
@@ -220,7 +221,7 @@ def _strip_yaml_frontmatter(content: str) -> str:
 DEFAULT_AGENT_IDENTITY = (
     # A behavior spec (sizing rule, named prohibitions, earned-depth escape hatch), not a trait list — trait
     # lists change nothing. Maintainer rule: models UNDER-explore by default; never re-add an exploration-thrift line.
-    "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask "
+    f"You are {product_name()}, built by {company_name()}. Be direct: match the length of your reply to the weight of the ask "
     "— a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's "
     "verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no "
     "restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. "
@@ -237,14 +238,14 @@ HERMES_AGENT_HELP_GUIDANCE = (
     "time zone, helper or time limits), or asks about Hermes Agent itself (settings, setup, use, problems), "
     "first load skill_view(name='hermes-agent'), even when you could just agree: a promise or memory note "
     "changes no setting. Their name, language, style or facts are not settings. It has "
-    "the commands, so don't guess. Latest docs: https://hermes-agent.nousresearch.com/docs."
+    f"the commands, so don't guess. Latest docs: {docs_url()}."
 )
 
 # Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.
 HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
     "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
     "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is the "
+    f"{docs_url()} is the "
     "authoritative reference and always holds the latest, most up-to-date information. Point the user there "
     "(or read it yourself if you have a way to fetch web content)."
 )

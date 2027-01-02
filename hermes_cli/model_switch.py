@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- FSSS manual-switch deactivate hook (+18 lines); file sits at the 2000 target, package offset deferred as its own refactor
 """Shared model-switching logic for the CLI and gateway /model commands.
 
 Pipeline: parse flags -> alias resolution -> provider resolution -> credential resolution ->
@@ -1795,7 +1796,23 @@ def switch_model(
             if moves_to_managed_local(current, st.explicit_provider or st.target_provider, user_providers, custom_providers):
                 fail.local_pick_failed = st.validation.get("failed") or ("server" if step is _resolve_switch_credentials else "other")
             return fail
-    return _build_switch_result(st)
+    result = _build_switch_result(st)
+    if getattr(result, "success", False):
+        _fsss_deactivate_on_manual_switch()
+    return result
+
+
+def _fsss_deactivate_on_manual_switch() -> None:
+    """An explicit user model switch wins over an armed FSSS window (design decision): clear
+    it so the next prompt is not yanked back onto the sticky route. Advisory: never raises."""
+    try:
+        from agent import fsss
+
+        if fsss.is_active():
+            fsss.deactivate(reason="model_switch")
+            logger.info("FSSS window cleared by an explicit model switch")
+    except Exception:
+        logger.debug("fsss deactivate on model switch failed", exc_info=True)
 
 
 def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:

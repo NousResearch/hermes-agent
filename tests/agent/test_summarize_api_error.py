@@ -185,3 +185,32 @@ def test_key_quoted_in_a_provider_error_is_masked_on_every_path(monkeypatch, wra
         err.response = SimpleNamespace(text=text)
         summary = AIAgent._summarize_api_error(err)
         assert summary.startswith("HTTP 403") and key[:16] not in summary
+
+
+@pytest.mark.parametrize("raw, reason", [
+    ("Access denied by security policy", "Access denied by security policy"),
+    ('{"type": "error", "error": {"type": "invalid", "message": "image exceeds 8000 pixels"}}', "image exceeds 8000 pixels"),
+    ('[{"error": {"message": "User location is not supported"}}]', "User location is not supported"),
+    # Another account's refusal: no advice about an xAI sign-in the user does not have.
+    ("Your team does not have permission to use model grok-4", "Your team does not have permission to use model grok-4"),
+])
+def test_openrouter_error_names_the_upstream_and_its_reason_on_every_path(monkeypatch, raw, reason):
+    """OpenRouter says "Provider returned error" and keeps who refused, and why, in ``error.metadata``. A key the
+    upstream quotes is masked before the text is cut, wherever the cut falls."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    key = "AIza" + "Sy" + "Q7" * 16 + "x"
+
+    def summaries(raw, name="Azure"):
+        inner = {"message": "Provider returned error", "code": 403, "metadata": {"raw": raw, "provider_name": name}}
+        err: Any = Exception("Error code: 403")
+        err.status_code = 403
+        for err.body, text in ((inner, ""), ({"error": inner}, ""), (None, json.dumps({"error": inner}))):
+            err.response = SimpleNamespace(text=text)
+            yield AIAgent._summarize_api_error(err)
+
+    assert set(summaries(raw)) == {f"HTTP 403: Provider returned error: Azure: {reason}"}
+    for summary in summaries("upstream config\npassword=mysecretvalue123\nend"):
+        assert "mysecretvalue123" not in summary and "\n" not in summary
+    for pad in range(200, 300, 7):
+        for summary in summaries("p" * pad + f" key {key} suspended", name="n" * 50 + f" {key} " + "n" * 500):
+            assert "AIzaSy" not in summary.replace(key[:6] + "...", "") and len(summary) < 400

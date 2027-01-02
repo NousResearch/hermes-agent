@@ -70,8 +70,9 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { isChatGoneForEdit, isPermanentPinRefusal } from '@/store/session-pin-refusal'
-import { isSessionRemovalPending } from '@/store/session-removal'
+import { isSessionRemovalPending, tombstoneRowIds } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { $archivedSessions } from '@/store/sidebar-archive'
 import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -617,9 +618,18 @@ function ownedByPinScopeForInstall(
 }
 
 function loadedSessionRows(): SessionInfo[] {
-  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get(), ...portalSessionRows()].filter(row =>
-    ownedByPinScope(row)
-  )
+  // Archive pages can also carry live pins from the server's back-fill.
+  const archived = $archivedSessions
+    .get()
+    .filter(row => row.archived && !row.hidden && !tombstoneRowIds(row).some(id => isSessionRemovalPending(id)))
+
+  return [
+    ...$sessions.get(),
+    ...$cronSessions.get(),
+    ...$messagingSessions.get(),
+    ...portalSessionRows(),
+    ...archived
+  ].filter(row => ownedByPinScope(row))
 }
 
 /**
@@ -790,6 +800,7 @@ function applyRowPinned(
   setCronSessions(patchRows)
   setMessagingSessions(patchRows)
   setUnlistedSessionOwnerRows(patchRows)
+  $archivedSessions.set(patchRows($archivedSessions.get()))
   patchPortalSessionRows(patchRows)
   patchProjectTreeSessions(patchRows)
 }
@@ -1008,7 +1019,7 @@ function recordAcceptedUnpin(
 }
 
 /**
- * Clear `pinned: true` from every Portal copy of an unpin this pass accepted.
+ * Clear `pinned: true` from cached copies of an unpin this pass accepted.
  *
  * The caches outlive a list page: once recents rolls the row off (it is no
  * longer a survivor `mergeSessionPage` keeps), a stale copy here is the only
@@ -1021,14 +1032,14 @@ function carryAcceptedUnpins(unpinned: ReadonlyMap<string, string>): void {
     return
   }
 
-  patchPortalSessionRows((rows, owner) => {
+  const patchRows = (rows: SessionInfo[], owner?: PortalSessionOwner): SessionInfo[] => {
     let changed = false
 
     const next = rows.map(row => {
       if (
         !row.pinned ||
-        unpinned.get(sessionPinId(row)) !== normalizeProfileKey(row.profile?.trim() || owner.profile) ||
-        !ownedByPinScope(row, owner.connectionId)
+        unpinned.get(sessionPinId(row)) !== normalizeProfileKey(row.profile?.trim() || owner?.profile) ||
+        !ownedByPinScope(row, owner?.connectionId)
       ) {
         return row
       }
@@ -1039,7 +1050,10 @@ function carryAcceptedUnpins(unpinned: ReadonlyMap<string, string>): void {
     })
 
     return changed ? next : rows
-  })
+  }
+
+  $archivedSessions.set(patchRows($archivedSessions.get()))
+  patchPortalSessionRows(patchRows)
 }
 
 /**
@@ -1622,6 +1636,7 @@ export function watchSessionPins(): void {
   $sessions.listen(reconcile)
   $cronSessions.listen(reconcile)
   $messagingSessions.listen(reconcile)
+  $archivedSessions.listen(reconcile)
   // The Portal sidebar renders these next to `$sessions`, and a chat past the
   // page limit may live only here. A cache load is what makes its row resolvable,
   // so it must re-run the push/pull passes.

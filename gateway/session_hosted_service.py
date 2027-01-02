@@ -1,6 +1,7 @@
 """Authority-bound hosted service; no legacy session server is constructed."""
 import asyncio
 import hashlib
+import logging
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -11,7 +12,10 @@ from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity, RoomNotFoundError
+from tui_gateway.hosted_room_driver import MemberMovingError
 from tui_gateway.hosted_room_service import HostedRoomService
+
+logger = logging.getLogger(__name__)
 
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
 _STOP_READS = frozenset({'resolve_exact', 'resume', 'info', 'interrupt', 'history', 'results', 'discard'})
@@ -64,6 +68,7 @@ def probe_native_room_owner(store, *, room_id) -> bool:
 
 
 class CanonicalHostedRoomService(HostedControls, HostedRoomService):
+    seats_owed = False  # what a rename left behind in this store could not be moved yet
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
@@ -231,6 +236,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         self.runtime.wakeup()
         return room
 
+    def settle_seats(self):
+        """Try again to move what a failed repair left; whether anything was left."""
+        owed = self.seats_owed
+        self.seats_owed = owed and not _repair_group_seats(self.authority)
+        return owed
+
     def _owner(self, room_id):
         owner = authority_persistence(self.authority).hosted_rooms.owner(room_id)
         if owner is None:
@@ -245,10 +256,13 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         member = str(payload.get('target_member_id') or payload.get('target_profile'))
         profile = payload['target_profile']
         owner = self._owner(binding.room_id)
-        from gateway.session_hosted_member_homes import stopping_attempt_home
+        from gateway.session_hosted_member_homes import rename_under_way, stopping_attempt_home
         # A Stop is asked where its attempt was admitted, wherever the profile points now.
-        home = (stopping_attempt_home(authority_persistence(self.authority), binding.room_id, member, task)
-                or self.profile_homes().get(profile))
+        home = stopping_attempt_home(authority_persistence(self.authority), binding.room_id, member, task)
+        if home is None:
+            home = self.profile_homes().get(profile)
+            if rename_under_way(profile, home) or home is None and self.settle_seats() and not self.seats_owed:
+                raise MemberMovingError(profile)
         if home is None:
             raise AuthorityRefusal('permission_denied')
         key = binding.room_id, member, profile, owner, str(home)
@@ -258,6 +272,9 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             # reuses its cached transport, and its home must still be recorded.
             record_member_home(authority_persistence(self.authority), binding.room_id, member, home)
         if key not in self.member_rpcs:
+            for stale in [held for held in self.member_rpcs if held[:2] == key[:2] and held[2] != profile]:
+                # Its profile was renamed: that transport answers for the same session under the old name.
+                self.member_rpcs.pop(stale, None)
             if home != Path(self.authority.profile_id):
                 from gateway.session_hosted_transport import HostedRoomOwnerRPC
                 self.member_rpcs[key] = HostedRoomOwnerRPC(home=home,
@@ -374,6 +391,19 @@ async def ensure_hosted_service(runner):
     return active.hosted_room_service
 
 
+def _repair_group_seats(authority):
+    """Whether it ran through. After a failure the groups start as they are, and a turn that misses its member
+    or would open a new session tries again (``settle_seats``)."""
+    from hermes_cli.profile_identity import repair_group_seats
+    try:
+        if rooms := repair_group_seats(authority_persistence(authority)):
+            logger.info('hosted rooms: moved the seats of renamed profiles in %d group(s)', rooms)
+        return True
+    except Exception:  # health: allow BLE001 -- the gateway must start whatever an old name or room holds
+        logger.warning('hosted rooms: could not move the seats of renamed profiles', exc_info=True)
+        return False
+
+
 async def _ensure_hosted_service(runner, authority):
     # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile.
     # Entering owner_scope re-reads the profile's .env and terminal scope synchronously on the
@@ -391,7 +421,9 @@ async def _ensure_hosted_service(runner, authority):
             from persistence_assembly import store_location
             await asyncio.to_thread(import_standalone_rooms, store_location(authority_persistence(authority).scope),
                                     runtime_epoch=authority.epoch)
+            repaired = await asyncio.to_thread(_repair_group_seats, authority)
             service = await asyncio.to_thread(CanonicalHostedRoomService, authority, loop)
+            service.seats_owed = not repaired
             authority.hosted_room_service = service
         if not getattr(service, '_transport_installed', False):
             from gateway.session_hosted_transport import install_hosted_transport

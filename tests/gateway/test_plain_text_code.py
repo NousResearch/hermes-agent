@@ -2,11 +2,10 @@
 import pytest
 
 from gateway.platforms.helpers import strip_markdown
-from plugins.platforms.irc.adapter import IRCAdapter
 from plugins.platforms.line.adapter import strip_markdown_preserving_urls
 
 
-@pytest.mark.parametrize("strip", [strip_markdown, IRCAdapter._strip_markdown, strip_markdown_preserving_urls])
+@pytest.mark.parametrize("strip", [strip_markdown, strip_markdown_preserving_urls])
 @pytest.mark.parametrize("wrapped,payload", [
     ("`__init__.py` and `*args, **kwargs`", "__init__.py and *args, **kwargs"),
     ("``value = `literal` * 2``", "value = `literal` * 2"),

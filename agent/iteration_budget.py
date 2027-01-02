@@ -57,6 +57,19 @@ class IterationBudget:
             return max(0, self.max_total - self._used)
 
 
+def take_back_iteration(agent, iteration_start: tuple[int, bool], budget_charged: bool) -> int:
+    """Undo what ``begin_iteration`` took for an iteration whose call is made again: set back and return the call count
+    from before it (*iteration_start*), and give back its budget charge, or the grace call it spent. A budget refund
+    for a grace call gives nothing back, so a re-made last allowed call ends in the iteration-limit wrap-up."""
+    calls, was_grace = iteration_start
+    agent._api_call_count = calls
+    if budget_charged:
+        agent.iteration_budget.refund()
+    elif was_grace:
+        agent._budget_grace_call = True
+    return calls
+
+
 def allows_another_model_call(agent, api_call_count: int) -> bool:
     """The agent loop's test for making one more model call: under ``max_iterations`` with
     iteration budget left, or the one grace call after the budget ran out."""
@@ -64,4 +77,4 @@ def allows_another_model_call(agent, api_call_count: int) -> bool:
         agent._budget_grace_call)
 
 
-__all__ = ["IterationBudget", "allows_another_model_call"]
+__all__ = ["IterationBudget", "allows_another_model_call", "take_back_iteration"]

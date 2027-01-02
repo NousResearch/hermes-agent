@@ -462,8 +462,13 @@ def kill_process_tree(pid: int, *, sig: Optional[int] = None) -> bool:
         except Exception:
             creationflags = 0
         try:
+            try:
+                from hermes_platform.resolver.windows_system import system_tool
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
             proc = subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                ["taskkill", "/F", "/T", "/PID", str(pid)], executable=taskkill,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False, creationflags=creationflags,
             )
             # taskkill exits non-zero for not-found / access-denied (False = nothing terminated).

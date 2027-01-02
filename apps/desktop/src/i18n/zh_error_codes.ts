@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: '需要先为此对话生成摘要',
+    body: '对话较长时，Hermes 需要先缩短内容才能回复。内容不会丢失。请稍后再发送一次消息。',
+    bodyNoRetry: '部分工具可能已执行。请先检查执行结果，再继续。'
+  },
   auth: {
     title: provider => `${provider} 拒绝了你的 API 密钥`,
     body: () => '已保存的密钥无效或已被撤销。请更新密钥，然后重新发送消息。'
@@ -100,6 +105,14 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   launch_credentials_unavailable: {
     title: '此聊天的 API 密钥已更改',
     body: '此聊天开始时使用的 API 密钥后来已被更改或删除，因此你的消息未发送。打开的聊天不会自行切换到其他密钥。请使用“开始新会话”以使用当前密钥。'
+  },
+  local_model_not_found: {
+    title: (_provider, model) => `在这台电脑上找不到 ${model || '该本地模型'}`,
+    body: '它可能已被删除，或名称输入有误。你的消息没有发送给任何模型。请选择其他模型。'
+  },
+  local_pick_pending: {
+    title: '尚未完成切换到本地模型',
+    body: '你的消息没有发送给任何模型。请重试以完成切换并按提示确认，或选择其他模型。'
   },
   local_runtime_unavailable: {
     title: '无法连接本地模型服务器',

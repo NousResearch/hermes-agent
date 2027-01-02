@@ -132,7 +132,7 @@ metadata:
 
 **Use case for `fallback_for_*`:** Create a skill that serves as a workaround when a primary tool isn't available. For example, a curl-based search skill with `fallback_for_tools: [web_search]` only shows when the `web_search` tool is disabled.
 
-**Use case for `requires_*`:** Create a skill that only makes sense when certain tools are present. For example, a web scraping workflow skill with `requires_toolsets: [web]` won't clutter the prompt when web tools are disabled.
+**Use case for `requires_*`:** Create a skill that only makes sense when certain tools are present. For example, a web scraping workflow skill with `requires_toolsets: [web]` won't clutter the prompt when web tools are disabled. A tool the session reaches through [Tool Search](../user-guide/features/tool-search.md) counts as available.
 
 ### Environment Variable Requirements
 

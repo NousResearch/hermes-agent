@@ -43,8 +43,14 @@ def _iter_process_table() -> list[tuple[int, str]]:
         # pythonw.exe desktop/gateway backend during an update, where a bare wmic spawn would pop a console
         # window.
         from hermes_cli._subprocess_compat import bounded_probe_run
+        try:
+            from hermes_platform.resolver.windows_system import system_tool
+            # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+            wmic = system_tool(r"wbem\WMIC.exe")
+        except ImportError:  # partly updated install without the resolver: run it by name
+            wmic = "wmic"
         result = bounded_probe_run(
-            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+            [wmic, "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
             timeout=10, errors="ignore")
         if result is None or result.returncode != 0 or result.stdout is None:
             return rows
@@ -475,8 +481,13 @@ def _kill_pids_windows(pids: list[int], killed: list[int], failed: list[tuple[in
             elif not pid_is_hermes(pid, expected_start_time=expected_start_time):
                 failed.append((pid, "not hermes-owned or process identity changed"))
             else:
+                try:
+                    from hermes_platform.resolver.windows_system import system_tool
+                    taskkill = system_tool("taskkill")
+                except ImportError:  # partly updated install without the resolver: run it by name
+                    taskkill = None
                 result = subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+                    ["taskkill", "/PID", str(pid), "/F"], executable=taskkill, capture_output=True,
                     stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
                     errors="replace", timeout=10, creationflags=windows_hide_flags(), check=False)
                 if result.returncode == 0:

@@ -32,12 +32,13 @@ from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
-    can_read_skills,
+    SkillTree, can_read_skills,
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    skill_matches_platform, skill_matches_platform_list, still_regular,
 )
+from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tools.skill_revocation import list_version, revoked_skills, split_revoked
@@ -597,6 +598,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
 # Models whose system prompt is sent as the 'developer' role (stronger instruction-following weight);
 # swapped at the API boundary in _build_api_kwargs().
 DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
+# Hosts known to honour that role. Another OpenAI-compatible relay may refuse it (#41125) or silently
+# drop the message, losing the whole system prompt (#81278), so it gets the standard ``system`` role.
+DEVELOPER_ROLE_HOSTS = ("openai.com", "azure.com", "openrouter.ai", "nousresearch.com")
 
 # The renderer works even when a terminal session has no Desktop tools pinned.
 DESKTOP_REPLY_HINT = (
@@ -1052,6 +1056,7 @@ def _skills_prompt_snapshot_path() -> Path:
 
 def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
+    forget_skills_walk()
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
         _BOOT_HEADERS.clear()
@@ -1095,20 +1100,20 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     return version
 
 
-def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int | str]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md, listed by the walk the index scan uses.
-    A listed file that cannot be statted (a dangling link) has only the error name the scan's read records."""
+def _build_skills_manifest(skills_dir: Path, tree: Optional[SkillTree] = None) -> dict[str, list[int | str]]:
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md in *tree*, the walk of *skills_dir* that the
+    index scan uses too."""
+    tree = tree or skill_tree(skills_dir)
+    if tree.manifest is not None:
+        return tree.manifest
     manifest: dict[str, list[int | str]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(str(skills_dir / "_")) - 1
     with _MANIFEST_DIGESTS_LOCK:
         known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
     seen: dict = {}
-    for path in map(str, iter_skill_index_files(skills_dir, "SKILL.md", "DESCRIPTION.md")):
-        try:
-            manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
-        except OSError as e:
-            manifest[path[prefix_len:]] = [f"<{type(e).__name__}>"]
+    for path in tree.files:
+        manifest[path[prefix_len:]] = _manifest_file_version(path, tree.stats[path], known, seen)
     with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
         if seen:
             _MANIFEST_DIGESTS[skills_dir_str] = seen
@@ -1117,7 +1122,13 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int | str]]:
                 _MANIFEST_DIGESTS.popitem(last=False)
         else:
             _MANIFEST_DIGESTS.pop(skills_dir_str, None)
+    tree.manifest = manifest
     return manifest
+
+
+def _listed_skills(root: Path, manifest: dict) -> list[Path]:
+    """Every SKILL.md *manifest* lists for *root*, in walk order."""
+    return [root / rel for rel in manifest if os.path.basename(rel) == "SKILL.md"]
 
 
 def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> Optional[dict]:
@@ -1516,13 +1527,14 @@ def _build_skills_system_prompt_inner(
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
-    manifest = _build_skills_manifest(skills_dir)
+    trees = {d: skill_tree(d) for d in (skills_dir, *(d for _, d in extra_roots))}
+    manifest = _build_skills_manifest(skills_dir, trees[skills_dir])
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
+    extra_manifests = [(t, d, _build_skills_manifest(d, trees[d])) for t, d in extra_roots]
     files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
     notices = revoked_skills(
-        (d / rel for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
-         for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
+        (path for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
+         for path in _listed_skills(d, m)), skills_dir.parent, trees.values())
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
@@ -1564,7 +1576,7 @@ def _build_skills_system_prompt_inner(
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
         candidates, read = [], {}
-        for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
+        for skill_file in still_regular(_listed_skills(skills_dir, manifest)):
             is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Cache only rows read from the bytes the key's manifests list (see scan_matches_manifest).
@@ -1577,10 +1589,11 @@ def _build_skills_system_prompt_inner(
     def scan_extra(tier: int, root: Path, root_manifest: dict) -> list[tuple[dict, bool]]:
         nonlocal consistent
         read: dict = {}
+        listed = _listed_skills(root, root_manifest)
         if tier == TIER_PROJECT:
-            found = _scan_extra_root(root, iter_project_skill_files(root), tier, "Error reading project skill %s: %s", read)
+            found = _scan_extra_root(root, iter_project_skill_files(root, listed), tier, "Error reading project skill %s: %s", read)
         else:
-            found = _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier,
+            found = _scan_extra_root(root, still_regular(listed), tier,
                                      "Error reading external skill %s: %s", read)
         consistent = scan_matches_manifest(root, root_manifest, read, tier) and consistent
         return found
@@ -1638,6 +1651,7 @@ def _build_skills_system_prompt_inner(
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
+        forget_skills_walk()
         return result
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))
@@ -1736,7 +1750,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         # with no `distribution_owned` list owns the whole payload) a scanner hit keeps BLOCKING.
         from hermes_cli.profile_distribution import read_manifest
         try:
-            manifest = read_manifest(soul_path.parent)
+            manifest = read_manifest(soul_path.parent, installed=True)
             user_authored = manifest is None or (bool(manifest.distribution_owned)
                                                  and "SOUL.md" not in manifest.distribution_owned)
         except Exception as e:  # unparseable manifest is still a distribution: fail closed

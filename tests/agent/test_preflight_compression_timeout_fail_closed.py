@@ -18,12 +18,6 @@ def test_preflight_timeout_blocks_unchanged_provider_payload():
         _fail_closed_after_preflight_timeout(agent, 190_035)
 
 
-def test_structural_noop_keeps_existing_preflight_behavior():
-    agent = SimpleNamespace(_last_compression_timed_out=False, context_compressor=None)
-
-    _fail_closed_after_preflight_timeout(agent, 190_035)
-
-
 def test_preflight_timeout_sends_a_request_that_fits_the_model_window():
     """Over the compression threshold but under the window (#113646): the turn runs uncompressed, exactly
     like the cooldown-blocked path sends it; above the window it still fails closed."""

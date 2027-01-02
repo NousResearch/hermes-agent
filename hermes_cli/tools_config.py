@@ -10,6 +10,7 @@ from speech.transcription.settings import BUILTIN_STT_LABELS as _STT_LABELS
 from hermes_cli.cli_output import print_info as _print_info
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import cfg_get, load_config, save_config, get_env_value
+from hermes_cli.config_version_stamp import working_config
 from hermes_cli.nous_subscription import (
     NousSubscriptionFeatures, apply_nous_managed_defaults, get_nous_subscription_features)
 from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
@@ -191,8 +192,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "stt": {
         "name": "Speech-to-Text", "icon": "🎙️",
         "providers": [
-            _row(_STT_LABELS["local"], "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
-                 post_setup="faster_whisper"),
+            _row(_STT_LABELS["local"], "★ recommended · free", "On this machine, 75 languages, no API key", stt_provider="local",
+                 post_setup="local_stt"),
             _row("Nous Subscription", "subscription", "Managed OpenAI transcription billed to your subscription",
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
@@ -391,6 +392,7 @@ def _save_platform_tools(
     offered_plugin_toolset_keys: set[str] | None = None,
 ):
     """Save selected keys; only keys captured from the checklist/explicit action count as offered."""
+    working_config(config)  # callers save this dict again; a stale `base` would outlive the first save's reset
     config.setdefault("platform_toolsets", {})
     # Drop platform-scoped toolsets that don't apply here, so the "Configure all platforms" checklist (or a
     # hand-edited config.yaml) can't turn on `discord` for Telegram.
@@ -809,8 +811,8 @@ def _configure_platforms(config: dict, platform_keys: list[str], *, all_platform
 def tools_command(args=None, first_install: bool = False, config: dict | None = None):
     """Entry point for `hermes tools` / `hermes setup tools`. ``first_install`` skips the menu (checklist + key
     prompts); a wizard-passed ``config`` receives platform_toolsets so its final save_config() keeps them."""
-    if config is None:
-        config = load_config()
+    # This dict is saved more than once; a stale `base` would outlive the first save's reset.
+    config = working_config(load_config() if config is None else config)
     enabled_platforms = _get_enabled_platforms()
 
     print()

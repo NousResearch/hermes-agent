@@ -1,7 +1,7 @@
 import './global-overviews.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -48,6 +48,7 @@ import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { agentRouteOwner } from '../agent-settings/overview-queries'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { OverlayIconButton } from '../overlays/overlay-chrome'
 import { OverlayMain, OverlayNav, type OverlayNavGroup, OverlaySplitLayout } from '../overlays/overlay-split-layout'
@@ -78,6 +79,7 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { type SettingsOwner, SettingsOwnerContext } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -331,6 +333,35 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
   return null
 }
 
+const LINKED_OWNER_PARAMS = ['agentProfile', 'connection', 'panel']
+
+interface LinkedProvidersProps extends ComponentProps<typeof ProvidersSettings> {
+  connectionId: null | string
+  profile: null | string
+}
+
+/** Classic has no agent page: a link into one agent's providers (provider-settings-route.ts) pins them here. */
+function LinkedProvidersSettings({ search, ...props }: ComponentProps<typeof ProvidersSettings> & { search: string }) {
+  const params = new URLSearchParams(search)
+  const link = { connectionId: params.get('connection'), profile: params.get('agentProfile') }
+
+  return <PinnedProvidersSettings key={JSON.stringify(link)} {...props} {...link} />
+}
+
+function PinnedProvidersSettings({ connectionId, onMainModelChanged, profile, ...props }: LinkedProvidersProps) {
+  // Pinned on entry like the agent page (entry.tsx), machine included: without one, reads follow the window and
+  // saves go to the primary machine.
+  const [owner] = useState<SettingsOwner | undefined>(() =>
+    profile ? agentRouteOwner(connectionId, profile) : undefined
+  )
+
+  return (
+    <SettingsOwnerContext.Provider value={owner}>
+      <ProvidersSettings {...props} onMainModelChanged={owner ? undefined : onMainModelChanged} />
+    </SettingsOwnerContext.Provider>
+  )
+}
+
 function useSettingsNavigation(simplified: boolean, search: string) {
   const navigate = useNavigate()
   const page = simplified ? globalSettingsPage(search) : null
@@ -412,7 +443,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     (view: SettingsViewId, page?: string) => {
       const next = new URLSearchParams(search)
 
-      for (const key of [...PAGE_SCOPED_PARAMS, 'pview', 'kview', 'bview']) {
+      for (const key of [...PAGE_SCOPED_PARAMS, ...LINKED_OWNER_PARAMS, 'pview', 'kview', 'bview']) {
         next.delete(key)
       }
 
@@ -788,12 +819,12 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       subpage={subpage}
     />
   ) : activeView === 'providers' ? (
-    <ProvidersSettings
-      key={scopeProfile}
+    <LinkedProvidersSettings
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
       onViewChange={setProviderView}
+      search={search}
       showViewSwitcher={simplified}
       view={providerView}
     />

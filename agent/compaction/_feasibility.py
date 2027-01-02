@@ -1,6 +1,6 @@
 """When the compression feasibility probe runs: after a main-runtime change, once a request first reaches
 the smallest summariser window, and again when a warm agent meets a compression route other than the one
-it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.compaction.conversation_compression``.
+it probed. The probe itself is ``check_compression_model_feasibility`` below.
 
 Kept in its own module, re-exported by ``agent.compaction.attempt``: a process updated in place may
 already hold its pre-update ``attempt`` in ``sys.modules``, without these names, so every caller imports
@@ -12,17 +12,13 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Optional, Protocol, assert_never, runtime_checkable
 
 if TYPE_CHECKING:
     from agent.compaction.route_plan import RouteCompactionPlan
 
 logger = logging.getLogger("agent.compaction.conversation_compression")
-
-
-def _probe(agent: Any) -> None:
-    from agent.compaction.conversation_compression import check_compression_model_feasibility
-    check_compression_model_feasibility(agent)
 
 
 def _mark_checked(agent: Any, route: tuple) -> None:
@@ -88,60 +84,61 @@ def _drop_stale_ceiling(agent: Any) -> None:
                                 api_mode=compressor.api_mode)
 
 
+def _already_probed(agent: Any, route: tuple) -> bool:
+    """Whether the last probe still stands for *route*. A latch with no recorded route (set before route tracking, or
+    by a caller marking the agent checked) is trusted as it always was; one for another route is dropped here."""
+    if not agent._compression_feasibility_checked:
+        return False
+    if agent._compression_feasibility_route in (None, route):
+        return True
+    _drop_stale_ceiling(agent)
+    return False
+
+
+def _probe_now(agent: Any, route: tuple, deferred: str) -> None:
+    """Probe and latch *route*. A failure leaves the latch unset, so the lazy probe at the next compaction re-raises
+    a hard rejection."""
+    try:
+        check_compression_model_feasibility(agent)
+    except Exception as exc:
+        logger.debug(deferred, exc, exc_info=True)
+        return
+    _mark_checked(agent, route)
+
+
 def revalidate_compression_feasibility(agent: Any) -> None:
     """Re-run the aux feasibility probe after the main runtime changed (model switch, fallback activation,
     primary restore). ``update_model()`` already voided the previous ceiling; probing now clamps the trigger
-    before the first compaction on the new window rather than after it (#114707). A probe failure leaves the
-    latch unset so the lazy probe at the next compaction re-raises hard rejections."""
+    before the first compaction on the new window rather than after it (#114707)."""
     agent._compression_feasibility_checked = False
-    if not agent.context_compressor:
-        return
-    route = compression_route_identity()
-    try:
-        _probe(agent)
-    except Exception as exc:
-        logger.debug("Compression feasibility re-check deferred to the next compaction: %s", exc, exc_info=True)
-        return
-    _mark_checked(agent, route)
+    if agent.context_compressor:
+        _probe_now(agent, compression_route_identity(),
+                   "Compression feasibility re-check deferred to the next compaction: %s")
 
 
 def ensure_compression_feasibility_checked(agent: Any, estimated_tokens: int) -> None:
     """Run the deferred aux feasibility probe once a request first reaches ``MINIMUM_CONTEXT_LENGTH`` — the
     smallest window any summariser may have — so an aux clamp lands before the first compaction fires on the
     main-window threshold instead of after it (#114707). Below that size no summariser can be too small, so
-    short sessions keep the probe-free cold start (#28957). A probe failure leaves the latch unset for the
-    lazy probe in ``compress_context`` to re-raise hard rejections. A warm agent whose compression route moved
+    short sessions keep the probe-free cold start (#28957). A warm agent whose compression route moved
     since its last probe (side tasks follow the profile's config.yaml) probes again."""
     if not agent.context_compressor:
         return
     route = compression_route_identity()
-    if agent._compression_feasibility_checked:
-        probed = agent._compression_feasibility_route
-        if probed is None or route == probed:
-            return
-        _drop_stale_ceiling(agent)
+    if _already_probed(agent, route):
+        return
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
-    if int(estimated_tokens or 0) < MINIMUM_CONTEXT_LENGTH:
-        return
-    try:
-        _probe(agent)
-    except Exception as exc:
-        logger.debug("Compression feasibility probe deferred to the first compaction: %s", exc, exc_info=True)
-        return
-    _mark_checked(agent, route)
+    if int(estimated_tokens or 0) >= MINIMUM_CONTEXT_LENGTH:
+        _probe_now(agent, route, "Compression feasibility probe deferred to the first compaction: %s")
 
 
 def lazy_compression_feasibility_check(agent: Any) -> None:
     """The probe ``compress_context`` runs when nothing probed yet, or the route moved since the probe
-    that recorded one; a hard rejection propagates to the caller. A latch with no recorded route (set
-    before route tracking, or by a caller marking the agent checked) is trusted as it always was."""
+    that recorded one; a hard rejection propagates to the caller."""
     route = compression_route_identity()
-    if agent._compression_feasibility_checked:
-        probed = agent._compression_feasibility_route
-        if probed is None or route == probed:
-            return
-        _drop_stale_ceiling(agent)
-    _probe(agent)
+    if _already_probed(agent, route):
+        return
+    check_compression_model_feasibility(agent)
     _mark_checked(agent, route)
 
 
@@ -203,14 +200,9 @@ def _lower_threshold_to_aux_context(
     if main_ctx:
         compressor.threshold_percent = new_threshold / main_ctx
     safe_pct = int((aux_context / main_ctx) * 100) if main_ctx else 50
-    # Mirror the compressor's threshold math (percent floor, output reservation, 64K floor): a suggestion it
-    # would override is silently ignored and this warning reappears every session. External engines: keep it plain.
-    # The "lower the threshold" suggestion must survive the built-in trigger recomputation (#67422):
-    # _effective_threshold_percent() raises sub-75% values back up for main windows under 512K, and
-    # _compute_threshold_tokens() further applies the output-token reservation, the 64K floor, and the
-    # degenerate-window guard. Recommending a value those would override is silently ignored and this
-    # warning would reappear every session — so mirror the compressor's own math and only offer the option
-    # when the recomputed trigger actually fits the auxiliary model's context.
+    # Suggest lowering the threshold only when it would work (#67422): the built-in compressor recomputes the trigger
+    # from it (percent floor under 512K, output reservation, 64K floor), and a value that math overrides is silently
+    # ignored, so this warning would reappear every session. External engines keep the plain suggestion.
     recomputed_threshold = None
     if main_ctx and isinstance(compressor, _CC):
         recomputed_threshold = _CC._compute_threshold_tokens(
@@ -305,6 +297,107 @@ def aux_window_below_trigger(agent: Any, aux_context: int, *, plan: Optional[Rou
     return plan.strategy != "disabled" and aux_context < plan.threshold_tokens
 
 
+@dataclass(frozen=True, slots=True)
+class _Summarizer:
+    """The auxiliary client that will write this session's summaries."""
+
+    client: Any
+    model: str
+    provider: str  # as configured (may be "" or "auto"), or the fallback entry that answered
+
+
+@dataclass(frozen=True, slots=True)
+class _NoSummarizer:
+    """No auxiliary model answers for compression; *provider* is the configured one."""
+
+    provider: str
+
+
+def _resolve_summarizer(agent: Any) -> _Summarizer | _NoSummarizer:
+    from agent.auxiliary_client import (
+        _resolve_task_provider_model, _try_configured_fallback_for_unavailable_client, get_text_auxiliary_client,
+    )
+    try:
+        provider, *_ = _resolve_task_provider_model("compression")
+    except Exception:  # health: allow BLE001 -- the provider only names the summariser; the client lookup below decides
+        provider = ""
+    client, model = get_text_auxiliary_client("compression", main_runtime=agent._current_main_runtime())
+    if client is not None and model:
+        return _Summarizer(client, model, provider)
+    client, model, label = _try_configured_fallback_for_unavailable_client("compression", provider)
+    if client is None or not model:
+        return _NoSummarizer(provider)
+    if "(" in label and label.endswith(")"):
+        provider = label.rsplit("(", 1)[1][:-1]
+    return _Summarizer(client, model, provider)
+
+
+def _report_no_summarizer(agent: Any, provider: str) -> None:
+    if provider and provider != "auto":
+        msg = (
+            f"⚠ Configured auxiliary compression provider '{provider}' is unavailable, "
+            "so older messages in long chats will be cut without a summary. Sign in to that "
+            "provider again, or change auxiliary.compression in your config."
+        )
+    else:
+        msg = (
+            "⚠ No auxiliary LLM provider configured: Hermes has no helper model for summarising "
+            "long chats, so older messages will be cut without a summary. Run `hermes setup` to add one."
+        )
+    _emit_feasibility_notice(agent, msg)
+    logger.warning("No auxiliary LLM provider for compression — summaries will be unavailable.")
+
+
+def _summarizer_window(agent: Any, summarizer: _Summarizer, base_url: str, main_window: int) -> int:
+    """The summariser's context window, resolved with its own provider so provider-specific paths (Bedrock table,
+    OpenRouter API) hit the correct client, not the main model's."""
+    from agent.model_metadata import get_model_context_length
+    # client.api_key may be a callable (Entra bearer); the resolver only needs a key
+    # for live catalogue probes, so pass "" rather than mint a JWT for a lookup.
+    raw_key = summarizer.client.api_key
+    api_key = "" if (callable(raw_key) and not isinstance(raw_key, str)) else str(raw_key or "")
+    provider = summarizer.provider if summarizer.provider and summarizer.provider != "auto" else agent.provider
+    configured = _configured_compression_context_length(agent)
+    if configured is None and _aux_inherits_main_route(agent, summarizer.model, base_url):
+        # Same model on the same route: reuse the main model's already-resolved window (which honours
+        # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
+        # the session threshold to a catch-all catalog value (#89500, #45519).
+        return main_window
+    return get_model_context_length(
+        summarizer.model, base_url=base_url, api_key=api_key, config_context_length=configured,
+        provider=provider, custom_providers=_configured_custom_providers(agent),
+    )
+
+
+def _fit_trigger_to_summarizer(agent: Any, summarizer: _Summarizer, plan: RouteCompactionPlan) -> None:
+    """Refuse a summariser below the minimum window (``ValueError``), lower the trigger to one below it, and
+    withdraw the notice of an earlier lowering once the summariser fits again."""
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
+    base_url = str(summarizer.client.base_url)
+    window = _summarizer_window(agent, summarizer, base_url, plan.context_window)
+    if window and window < MINIMUM_CONTEXT_LENGTH:
+        raise ValueError(
+            f"Auxiliary compression model {summarizer.model} has a context "
+            f"window of {window:,} tokens, which is below the "
+            f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
+            f"Agent.  Choose a compression model with at least "
+            f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
+            f"auxiliary.compression.model in config.yaml), or set "
+            f"auxiliary.compression.context_length to override the "
+            f"detected value if it is wrong."
+        )
+    if aux_window_below_trigger(agent, window, plan=plan):
+        _lower_threshold_to_aux_context(
+            agent, aux_model=summarizer.model, aux_context=window, aux_provider=summarizer.provider,
+            aux_base_url=base_url,
+        )
+    elif agent._last_feasibility_notice is not None:
+        # A stale "auto-lowered" notice must not be replayed (``replay_compression_warning``) for a session that
+        # is no longer clamped (#114707).
+        agent._last_feasibility_notice = None
+        agent._compression_warning = None
+
+
 def check_compression_model_feasibility(agent: Any) -> None:
     """Warn at session start if the aux compression context is below the threshold.
     Called from ``AIAgent.__init__`` (CLI sees it via ``_vprint``); the gateway wires ``status_callback``
@@ -323,84 +416,13 @@ def check_compression_model_feasibility(agent: Any) -> None:
     if plan.strategy == "disabled":
         return
     try:
-        from agent.auxiliary_client import (
-            _resolve_task_provider_model, _try_configured_fallback_for_unavailable_client,
-            get_text_auxiliary_client,
-        )
-        from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
-        # Provider may be "auto"; fall back to the client's base_url hostname so the
-        # user can tell where the compression model is actually called.
-        try:
-            _aux_cfg_provider, _, _, _, _ = _resolve_task_provider_model("compression")
-        except Exception:
-            _aux_cfg_provider = ""
-        client, aux_model = get_text_auxiliary_client("compression", main_runtime=agent._current_main_runtime())
-        if client is None or not aux_model:
-            fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
-                "compression", _aux_cfg_provider
-            )
-            if fb_client is not None and fb_model:
-                client, aux_model = fb_client, fb_model
-                if "(" in fb_label and fb_label.endswith(")"):
-                    _aux_cfg_provider = fb_label.rsplit("(", 1)[1][:-1]
-        if client is None or not aux_model:
-            if _aux_cfg_provider and _aux_cfg_provider != "auto":
-                msg = (
-                    f"⚠ Configured auxiliary compression provider '{_aux_cfg_provider}' is unavailable, "
-                    "so older messages in long chats will be cut without a summary. Sign in to that "
-                    "provider again, or change auxiliary.compression in your config."
-                )
-            else:
-                msg = (
-                    "⚠ No auxiliary LLM provider configured: Hermes has no helper model for summarising "
-                    "long chats, so older messages will be cut without a summary. Run `hermes setup` to add one."
-                )
-            _emit_feasibility_notice(agent, msg)
-            logger.warning("No auxiliary LLM provider for compression — summaries will be unavailable.")
-            return
-        aux_base_url = str(client.base_url)
-        # client.api_key may be a callable (Entra bearer); the resolver only needs a key
-        # for live catalogue probes, so pass "" rather than mint a JWT for a lookup.
-        _raw_aux_key = client.api_key
-        aux_api_key = "" if (callable(_raw_aux_key) and not isinstance(_raw_aux_key, str)) else str(_raw_aux_key or "")
-        # Resolve each model with its own provider so provider-specific paths (Bedrock table, OpenRouter API)
-        # hit the correct client, not the main model's.
-        _aux_provider = (
-            _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else agent.provider
-        )
-        _aux_cfg_ctx = _configured_compression_context_length(agent)
-        if _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url):
-            # Same model on the same route: reuse the main model's already-resolved window (which honours
-            # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
-            # the session threshold to a catch-all catalog value (#89500, #45519).
-            aux_context = plan.context_window
-        else:
-            aux_context = get_model_context_length(
-                aux_model, base_url=aux_base_url, api_key=aux_api_key, config_context_length=_aux_cfg_ctx,
-                provider=_aux_provider, custom_providers=_configured_custom_providers(agent),
-            )
-        # Aux model must meet MINIMUM_CONTEXT_LENGTH like the main model, else it cannot summarise a full window.
-        if aux_context and aux_context < MINIMUM_CONTEXT_LENGTH:
-            raise ValueError(
-                f"Auxiliary compression model {aux_model} has a context "
-                f"window of {aux_context:,} tokens, which is below the "
-                f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
-                f"Agent.  Choose a compression model with at least "
-                f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
-                f"auxiliary.compression.model in config.yaml), or set "
-                f"auxiliary.compression.context_length to override the "
-                f"detected value if it is wrong."
-            )
-        if aux_window_below_trigger(agent, aux_context, plan=plan):
-            _lower_threshold_to_aux_context(
-                agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,
-                aux_base_url=aux_base_url,
-            )
-        elif agent._last_feasibility_notice is not None:
-            # Symmetric un-clamp: the summariser fits again, so the stale "auto-lowered" notice must not be
-            # replayed (``replay_compression_warning``) for a session that is no longer clamped (#114707).
-            agent._last_feasibility_notice = None
-            agent._compression_warning = None
+        match _resolve_summarizer(agent):
+            case _NoSummarizer(provider):
+                _report_no_summarizer(agent, provider)
+            case _Summarizer() as summarizer:
+                _fit_trigger_to_summarizer(agent, summarizer, plan)
+            case unreachable:
+                assert_never(unreachable)
     except ValueError:
         # Hard rejections (aux below minimum context) must propagate so the session refuses to start.
         raise

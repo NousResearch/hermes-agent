@@ -224,6 +224,8 @@ event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assis
 event("reasoning.delta", StreamDeltaPayload, doc="One streamed chunk of the model's reasoning.")
 event("reasoning.started", EmptyPayload,
       doc="The model opened a thinking block; its text may come much later, in one piece, or never.")
+event("turn.finishing", EmptyPayload,
+      doc="The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
 
@@ -354,6 +356,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The chat this turn runs in instead: a reply typed into a scheduled job's chat continues in a new
+    #: one (``gateway/session_cron_fork.py``), which a viewer showing the job's chat opens.
+    continued_session_id: str | None = None
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
@@ -363,6 +368,9 @@ class MessageCompletePayload(Payload):
     #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
     #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
     runtime_footer: str | None = None
+    #: The limit that ended the turn short of an answer: the model's output cap (``max_tokens``) or the
+    #: session's tool-call budget (``max_turn_requests``). Absent when the turn ended any other way.
+    stop_reason: Literal["max_tokens", "max_turn_requests"] | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -690,11 +698,13 @@ event("billing.step_up.verification", BillingStepUpVerificationPayload,
 
 
 class SideAgentCompletePayload(Payload):
-    """``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``."""
+    """``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.
+    ``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it)."""
 
     task_id: str
     text: str
     question: str | None = None
+    silent: bool | None = None
 
 
 event("background.complete", SideAgentCompletePayload, doc="A /background side agent finished.")
@@ -999,6 +1009,8 @@ event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch th
 event("sessions.changed", SessionsChangedPayload,
       doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
+event("plugins.changed", ChangeSignalPayload,
+      doc="An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.")
 event("projects.changed", ProjectsChangedPayload,
       doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")

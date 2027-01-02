@@ -552,6 +552,7 @@ def prepare_api_execution(authority, ref, payload):
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
+            'row': authority.persistence.sessions.get(ref.session_id),
             'live': authority.sessions[ref.session_id]}
 
 
@@ -665,6 +666,24 @@ def api_runtime_locked():
     return current if current and current['settings'].get('confirmed_runtime_lock') else None
 
 
+def _own_session_model(row, stored, runtime):
+    """*stored*, the model column at admission, or the chat's own model when that column only names the fallback that
+    served its last turn (the column is the billing record). The saved route holds the own model, for its own provider:
+    another provider serving this turn (a login fallback, a changed profile) keeps the column, as does a newer pick."""
+    config = (row.model_config if row else None) or {}
+    route, lock = config.get('gateway_runtime') or {}, config.get('browser_model_lock') or {}
+    fell_back = route.get('fallback_active') and row.model == stored and stored not in (lock.get('model'), config.get('model'))
+    recovered = row and row.model != stored and row.model == route.get('model')  # by a turn that ran while this one was queued
+    if not stored or not (fell_back or recovered):
+        return stored
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    serving = session_provider_identity(
+        runtime.get('provider'), runtime.get('requested_provider'), runtime.get('base_url'), route.get('model'))
+    urls = {str(url or '').rstrip('/') for url in (route.get('base_url'), runtime.get('base_url'))}
+    same = serving == route.get('provider') and (serving != 'custom' or len(urls) == 1)  # bare ``custom`` names no endpoint
+    return route.get('model') or stored if same else stored
+
+
 def prepare_api_runtime(model, runtime_kwargs):
     current = api_execution.get()
     if current is None:
@@ -676,7 +695,7 @@ def prepare_api_runtime(model, runtime_kwargs):
         route = configured
     model, _, _, _ = current['adapter']._select_agent_runtime(runtime_kwargs, model,
         requested_model=options.get('requested_model'), requested_provider=options.get('requested_provider'),
-        route=route, session_model=options.get('session_model'),
+        route=route, session_model=_own_session_model(current.get('row'), options.get('session_model'), runtime_kwargs),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
         gateway_session_key=None, session_id=None)
     if options.get('confirmed_runtime_lock'):

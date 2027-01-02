@@ -33,7 +33,9 @@ from hermes_constants import hermes_home_key
 from terminal_backends.backends import is_retired_env
 from tools.clean_truncation import captured_stream
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
-from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
+from tools.code_kernel import (
+    _LIVE_OUTPUT_CHARS, _LIVE_OUTPUT_NAME, RUNNER_CELL_SOURCE, KernelRegistry, live_output_payload, lost_state_note,
+    stale_modules_warning)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ import traceback
 KDIR = os.environ["HERMES_KERNEL_DIR"]
 CELLS = os.path.join(KDIR, "cells")
 _CAPTURE_LIMIT = {capture_limit}
+_LIVE_PATH = os.path.join(CELLS, "{live_name}")
 IDLE_EXIT_SECONDS = {idle_exit}
 
 {cell_source}
@@ -164,13 +167,28 @@ class RemoteKernel:
         except Exception:
             return False
 
+    def stop_and_read_output(self) -> dict[str, Any]:
+        """Kill a cell at its time limit, then return what it had printed, as its reply would have."""
+        live = shlex.quote(f"{self.kernel_dir}/cells/{_LIVE_OUTPUT_NAME}")
+        try:
+            with self._owning_scope():
+                done = self.env.execute(f"{self._kill_cmd()}; head -c {4 * (_LIVE_OUTPUT_CHARS + 8192)} {live} 2>/dev/null",
+                                        cwd="/", timeout=20)
+            return live_output_payload(done.get("output") or "") if done.get("returncode") == 0 else {}
+        except Exception:
+            # The timeout itself must still be reported when the sandbox cannot be read any more.
+            logger.warning("remote kernel: could not read the timed-out cell's output", exc_info=True)
+            return {}
+
+    def _kill_cmd(self) -> str:
+        # Kill the runner's children if the shell gave it a group, then the PID itself.
+        q_pid = shlex.quote(self.pid)
+        return f"pkill -TERM -P {q_pid} 2>/dev/null; kill {q_pid} 2>/dev/null"
+
     def kill(self) -> None:
         """Best-effort kill of the runner and its subprocesses, then rm -rf."""
-        q_pid = shlex.quote(self.pid)
         for cmd, failure in (
-            # Kill the runner's children if the shell gave it a group, then the PID itself.
-            (f"pkill -TERM -P {q_pid} 2>/dev/null; kill {q_pid} 2>/dev/null; true",
-             "remote kernel kill failed (transport?)"),
+            (f"{self._kill_cmd()}; true", "remote kernel kill failed (transport?)"),
             (f"rm -rf {shlex.quote(self.kernel_dir)}", "remote kernel dir cleanup failed"),
         ):
             try:
@@ -266,7 +284,7 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
                          "remote kernel dir setup", timeout=15)
         rpc_token = secrets.token_urlsafe(32)
         _remote_write(env, f"{kernel_dir}/kernel_runner.py", REMOTE_KERNEL_RUNNER_SOURCE.format(
-            cell_source=RUNNER_CELL_SOURCE, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
+            cell_source=RUNNER_CELL_SOURCE, live_name=_LIVE_OUTPUT_NAME, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
         _remote_write(env, f"{kernel_dir}/hermes_tools.py",
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
         # kernel.env is removed after sourcing: the runner's env keeps the
@@ -462,12 +480,14 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     finally:
         in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
+        if cell_status == "timeout":  # first: nothing may run past the limit while its output is read
+            cell_payload = kernel.stop_and_read_output()
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {
         "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
-        "tool_errors": tool_errors_since(tool_call_log),
+        "tool_errors": tool_errors_since(tool_call_log), "stdout_clipped": bool(cell_payload.get("stdout_clipped")),
     }
     if cell_status not in ("ok", "exit"):
         result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
@@ -487,7 +507,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     kernel.execution_count = kernel_info["execution_count"] = int(cell_payload.get("execution_count", 0) or 0)
     if cell_status in ("ok", "exit"):
         result["status"] = "success"
-    result["stdout_clipped"] = bool(cell_payload.get("stdout_clipped"))
     result["stderr_clipped"] = bool(cell_payload.get("stderr_clipped"))
     if state_reset:
         kernel_info["state_reset"] = True

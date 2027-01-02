@@ -328,6 +328,29 @@ describe('useModelControls', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'grok-4.5 applies from your next message' }))
   })
 
+  it('offers sign-in for the agent of the main chat, not the one the window is on', async () => {
+    $activeSessionId.set('session-1')
+    const known = vi
+      .spyOn(SessionStates, 'knownOwnerForSession')
+      .mockReturnValue({ connectionId: 'studio', profile: 'research' })
+    const reason = 'provider_reauth_required'
+    const error = Object.assign(new Error(reason), { data: { field: 'nous', reason } })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        cacheOwnerConnectionId: 'local',
+        cacheProfile: 'default',
+        queryClient: new QueryClient(),
+        requestGateway: vi.fn().mockRejectedValue(error)
+      })
+    )
+
+    await expect(result.current.selectModel({ model: 'hermes', provider: 'nous' })).resolves.toBe(false)
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'studio', profile: 'research' })
+    known.mockRestore()
+  })
+
   it('offers sign-in on the original owner after a refused switch', async () => {
     $activeSessionId.set('session-1')
     const detail = 'Session for test@gmail.com expired. Reconnect to resume.'

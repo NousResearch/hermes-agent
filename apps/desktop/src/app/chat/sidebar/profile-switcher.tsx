@@ -24,7 +24,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useNavigate } from 'react-router'
 
 import type { ProfileScope } from '@/api/client'
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -811,6 +812,15 @@ function EditSoulDialog({
   const [saving, setSaving] = useState(false)
   // A failed read must not leave an empty editor to save over the file.
   const [loadError, setLoadError] = useState<null | string>(null)
+  const editorApi = useRef<CodeEditorApi | null>(null)
+
+  const { question, requestClose } = useDiscardQuestion({
+    active: profileName !== null,
+    editorApi,
+    isDirty: () => content !== original,
+    label: 'SOUL.md',
+    onDiscard: onClose
+  })
 
   useEffect(() => {
     if (!profileName) {
@@ -863,14 +873,14 @@ function EditSoulDialog({
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
       onClose()
     } catch (err) {
-      notifyError(err, p.failedSaveSoul)
+      notifyError(err, p.failedSaveSoul, { durationMs: 0 })
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <Dialog onOpenChange={open => !open && !saving && onClose()} open={profileName !== null}>
+    <Dialog onOpenChange={open => !open && !saving && requestClose()} open={profileName !== null}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
@@ -899,24 +909,26 @@ function EditSoulDialog({
           )}
           {!loading && loadError === null && profileName && (
             <CodeEditor
+              apiRef={editorApi}
               filePath="SOUL.md"
               framed
               initialValue={content}
               key={profileName}
-              onCancel={() => !saving && onClose()}
+              onCancel={() => !saving && requestClose()}
               onChange={setContent}
               onSave={() => void save()}
             />
           )}
         </div>
         <DialogFooter>
-          <Button disabled={saving} onClick={onClose} type="button" variant="ghost">
+          <Button disabled={saving} onClick={requestClose} type="button" variant="ghost">
             {t.common.cancel}
           </Button>
           <Button disabled={saving || loading || loadError !== null} onClick={() => void save()}>
             {saving ? p.saving : p.saveSoul}
           </Button>
         </DialogFooter>
+        {question}
       </DialogContent>
     </Dialog>
   )

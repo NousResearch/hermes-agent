@@ -39,7 +39,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from agent.redact import redact_approval_display
+from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name,
+                          redact_approval_display)
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -50,6 +51,15 @@ _VERBS = ("allow", "ask", "deny")
 _STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 _DISPLAY_ARGS_CHARS = 600
 _TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>.*)\)")
+# ``${NAME}``, alone or after a scheme word. Not ``$NAME`` or ``{name}``: a literal password can look like those.
+_VARIABLE_REFERENCE = re.compile(r"(?:(?:bearer|basic|token|bot) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}", re.IGNORECASE)
+_ROUTING_FIELDS = frozenset({"host", "hostname", "port", "domain", "account"})
+# A name, ``account@host``, ``host:port`` or an IPv6 address; never ``user:password@host``.
+_ROUTING_VALUE = re.compile(r"[\w.+-]{1,253}(?:@[\w.-]{1,253}|:\d{1,5})?"
+                            r"|(?=[^:]*:[^:]*:)[0-9A-Fa-f:.]{2,45}|\[[0-9A-Fa-f:.]{2,45}\](?::\d{1,5})?")
+# Units of text, not credentials: ``max_tokens``, ``stop_tokens``.
+_TEXT_TOKENS = re.compile(r"(?:(?:max|min|input|output|prompt|completion|context|total|stop|special|reasoning|cached)_?)+tokens",
+                          re.IGNORECASE)
 _RECIPIENT_SEPARATORS = re.compile(r"[,;]")
 # Maximal runs between address delimiters; one with an "@" is an address token. A bare character-class
 # run never backtracks, so extraction stays linear on any length or nesting of brackets and quotes.
@@ -260,9 +270,73 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def _mask_secret_fields(value: Any, depth: int = 0) -> Any:
+    """A copy of ``value`` whose credentials read ``***``. A short or quoted header value (``Basic``,
+    ``Digest``) has no shape the text rules know, so a name decides, at any nesting depth: the field's own, the
+    ``name`` / ``key`` beside a ``value``, or the first item of a ``[name, value]`` pair. Past the walk limit
+    the rest is replaced, not shown raw: a deep value must still produce a prompt."""
+    if depth >= REDACT_WALK_MAX_DEPTH:
+        return REDACT_WALK_DEPTH_MARKER
+    if isinstance(value, dict):
+        labels = [held for key, held in value.items() if str(key).casefold() in ("name", "key")]
+        shown = {}
+        for key, held in value.items():
+            names = [key, *labels] if str(key).casefold() == "value" else [key]
+            secret = next((name for name in names if _holds_secret(name, held)), None)
+            shown[key] = _mask_secret_fields(held, depth + 1) if secret is None else _mask_secret(secret, held)
+        return shown
+    if not isinstance(value, (list, tuple)):
+        return value
+    # A first item with a space in it is prose, not a name.
+    if len(value) == 2 and _holds_secret(value[0], value[1]) and not re.search(r"\s", value[0]):
+        return [value[0], _mask_secret(value[0], value[1])]
+    return [_mask_secret_fields(item, depth + 1) for item in value]
+
+
+def _mask_secret(name: str, held: Any) -> Any:
+    """``***`` for a credential, except the parts that say where the call goes: a variable reference, and the
+    host or account in a record. Only ``credentials`` and entries with a ``name`` and a ``value`` are records;
+    in ``passwords: {"account": ...}`` the key is a label and its value the password."""
+    if isinstance(held, str) and _VARIABLE_REFERENCE.fullmatch(held):
+        return held
+    if isinstance(held, (list, tuple)):
+        items = [_mask_secret(name, item) if isinstance(item, (dict, str)) else "***" for item in held]
+        return items if any(item != "***" for item in items) else "***"
+    if isinstance(held, dict) and (name.casefold().endswith(("credential", "credentials")) or {"name", "value"} <= held.keys()):
+        routing = {key: part for key, part in held.items()
+                   if key in _ROUTING_FIELDS and _ROUTING_VALUE.fullmatch(str(part))}
+        # One entry stands for all other fields: an unknown field's name can be the secret itself.
+        return {**routing, **({"***": "***"} if len(routing) < len(held) else {})} if routing else "***"
+    return "***"
+
+
+def _holds_secret(name: Any, held: Any) -> bool:
+    """A credential field by its name or the plural of one. An unset or empty value and a switch under it show
+    nothing secret, nor does a number under a plural: ``tokens: 500`` is a count."""
+    if not isinstance(name, str) or held is None or isinstance(held, bool) or (
+            isinstance(held, (str, list, tuple, dict)) and not held):
+        return False
+    name = name.replace("-", "_")  # ``key-material`` is ``key_material``
+    if _is_credential_name(name):
+        return True
+    return (name.endswith(("s", "S")) and not isinstance(held, (int, float)) and _is_credential_name(name[:-1])
+            and not _TEXT_TOKENS.fullmatch(name))
+
+
+def _is_credential_name(name: str) -> bool:
+    return is_secret_field_name(name) or name.casefold().endswith(("authorization", "cookie", "passphrase"))
+
+
 def _display_invocation(tool_name: str, args: Any) -> str:
+    return _format_invocation(tool_name, _mask_secret_fields(args))
+
+
+def _format_invocation(tool_name: str, masked_args: Any) -> str:
+    """``masked_args`` went through :func:`_mask_secret_fields` once, as the whole call: a part of the call can
+    lack the label that marks its value, and a second pass would mask the host a record still shows."""
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    shown = redact_approval_display(json.dumps(masked_args, sort_keys=True, ensure_ascii=False, default=str),
+                                    force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"

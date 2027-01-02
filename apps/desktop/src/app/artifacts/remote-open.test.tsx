@@ -90,8 +90,8 @@ it.each([false, true])(
     ]) {
       fireEvent.click(await screen.findByRole('button', { name }))
 
-      // In V2 (Library), Markdown files open in the inline preview first; "Open file" launches remotely.
-      if (enabled && name.endsWith('.md')) {
+      // In V2 (Library), Markdown and text files open in the inline preview first; "Open file" launches remotely.
+      if (enabled) {
         fireEvent.click(await screen.findByRole('button', { name: 'Open file' }))
         fireEvent.click(screen.getByRole('button', { name: 'Files' }))
       }

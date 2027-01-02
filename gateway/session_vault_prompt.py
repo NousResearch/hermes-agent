@@ -53,7 +53,7 @@ def vault_prompt_scope(turn, agent):
         # the tool must not tell the agent the user declined a card they were never shown.
         from gateway.session_server_requests import ask_viewer_result
         live = authority.sessions.get(session_id)
-        result = None if live is None else ask_viewer_result(
+        result, _outcome = (None, "undelivered") if live is None else ask_viewer_result(
             live.event_stream, session_id, method, params, timeout=timeout,
             cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
         if result is None:

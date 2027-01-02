@@ -63,6 +63,21 @@ function fixture(overrides: Partial<AppImageStrategyDeps> = {}) {
 }
 
 describe('AppImage strategy', () => {
+  it('stops nothing until the companion of the update is ready', async () => {
+    const prepareCompanion = vi.fn(async (_version: string) => {
+      events.push('companion')
+    })
+    const { events, strategy } = fixture({ light: true, prepareCompanion })
+    prepareCompanion.mockRejectedValueOnce(new Error('offline'))
+
+    await expect(strategy.apply()).rejects.toThrow('offline')
+    expect(events).not.toContain('stop')
+
+    await strategy.apply()
+    expect(prepareCompanion).toHaveBeenLastCalledWith('0.99.1', expect.any(Function))
+    expect(events.slice(-3)).toEqual(['companion', 'stop', 'install'])
+  })
+
   it('counts joining a background download as the download step', async () => {
     const { deps, strategy } = fixture()
     const download = Promise.withResolvers<string[]>()

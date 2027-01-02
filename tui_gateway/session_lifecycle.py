@@ -35,6 +35,8 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
         finally:
             retirement.release()
 
+    previous_thread = session.get("_run_thread") if session is not None else None
+    thread = None
     try:
         thread = spawn_context_thread(run, name=name)
         if session is not None:
@@ -42,6 +44,10 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
         thread.start()
         return thread
     except BaseException:
+        if session is not None and thread is not None and session.get("_run_thread") is thread:
+            # A never-started handle would hide the caller's thread from its own claim checks (``Stop``,
+            # ``_run_submit_turn_thread``'s release), wedging ``running``.
+            session["_run_thread"] = previous_thread
         retirement.release()
         raise
 
@@ -873,8 +879,29 @@ def _ws_session_is_orphaned(session: dict | None) -> bool:
     return bool(_ws_session_is_detached(session) and not session.get("running"))
 
 
+@contextlib.contextmanager
+def _turn_stop_latch(session: dict, *, advance_queue_generation: bool = True):
+    """The user's Stop, latched under ``history_lock`` (the body runs inside it). On exit, after the lock, the
+    session's turn claim (``session["_turn_claim"]``, an ``InterruptScope``) is cancelled: its gate
+    (``_admit_prompt_turn``) then abandons the turn, and a body already tracked in it is hard-interrupted.
+    A claim taken after this Stop gets a fresh token, so a prompt queued after it runs clean.
+    ``advance_queue_generation=False``: a compute-host child applying the parent's busy correction, which left
+    the parent's generation (the queue's owner) where it was."""
+    with session["history_lock"]:
+        session["_turn_cancel_requested"] = True
+        session["queued_prompt"] = None
+        session.pop("queued_prompts", None)
+        if advance_queue_generation:
+            session["_queued_prompt_generation"] = int(session.get("_queued_prompt_generation", 0)) + 1
+        claim = session.get("_turn_claim")
+        yield claim
+    if claim is not None:  # outside history_lock: a hard interrupt may wait on a compression commit
+        claim.cancel("session interrupted", tool_reason=None)
+
+
 def _interrupt_session_turn(
     sid: str, session: dict, *, request_id: str | None = None, orphan: bool = False,
+    advance_queue_generation: bool = True,
 ) -> bool:
     """Apply the shared ``session.interrupt`` contract to one claimed session; returns whether the compute-host control
     channel was used. The WS orphan reaper reuses this so a dead client gets the same partial-history/queue semantics.
@@ -889,17 +916,20 @@ def _interrupt_session_turn(
     should_interrupt = bool(session.get("running")) and not compressing
     run_thread_alive = False
     if use_compute_host:
-        # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
-        # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a child to interrupt.
-        if should_interrupt or session.get("_compute_host_active"):
-            _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+        # Under the lock the isolated dispatch checks its claim in (_submit_prompt_to_compute_host): a turn still
+        # unsent is cancelled here and never sent, and one already sent gets this interrupt behind its frame.
+        with _compute_host_dispatch_lock(session):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
+            # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a
+            # child to interrupt.
+            if should_interrupt or session.get("_compute_host_active"):
+                _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+            with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
+                pass
     else:
         run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
-    with session["history_lock"]:
-        session["_turn_cancel_requested"] = True
-        session["queued_prompt"] = None
-        session.pop("queued_prompts", None)
-        session["_queued_prompt_generation"] = int(session.get("_queued_prompt_generation", 0)) + 1
+        with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
+            pass
     if should_interrupt:
         # Sibling of gateway/run_agent_cache.py::_interrupt_and_clear_session: a user-initiated stop of a
         # live TUI/desktop turn is the same "loop is gone" event for plugins holding per-turn external
@@ -917,12 +947,14 @@ def _interrupt_session_turn(
         except Exception:
             logger.debug("agent_loop_stopped hook dispatch failed", exc_info=True)
     if not use_compute_host:
-        if should_interrupt:
+        if should_interrupt and claim is None:
             from agent.interrupt_compat import request_hard_interrupt
             request_hard_interrupt(session.get("agent"))
         if not run_thread_alive and not compressing:
             with session["history_lock"]:
-                if session.get("running"):
+                # Only a stuck flag is freed: a held claim token means its claimant is still on the way to
+                # its gate (a synthesized turn registers no run thread before its worker), and it releases.
+                if session.get("running") and session.get("_turn_claim") is None:
                     session["running"] = False
                     _clear_inflight_turn(session)
     # Sibling of the #102895 finalize-path fix above: an explicit /stop (or the WS-orphan reaper's

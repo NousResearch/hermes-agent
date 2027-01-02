@@ -1,16 +1,16 @@
 import { $registryVersion } from '@/contrib/registry'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { $bindings, bindingsFor } from '@/store/keybinds'
+import { $bindings, reachableCombo } from '@/store/keybinds'
 
 import { KEYBIND_READONLY } from './actions'
 import { formatCombo } from './combo'
 
-// The formatted first combo for `actionId`, or null when unbound. Rebindable
+// The formatted first combo that runs `actionId`, or null when it has none. Rebindable
 // actions read live from the store; readonly shortcuts (e.g. `composer.steer`)
 // fall back to their fixed combo. Returns null for unknown action ids so the
 // tooltip shows just the text label with no trailing hint.
 export function useKeybindHint(actionId: string): string | null {
-  // `bindingsFor`, not a raw `bindings[id]`: $bindings is seeded at module init
+  // Resolved through `bindingsFor`, not a raw `bindings[id]`: $bindings is seeded at module init
   // from the actions known THEN, so a plugin action contributed later isn't in
   // it and a raw lookup renders no hint at all. The resolver falls through to
   // the stored override and the action's own defaults. Listening to the
@@ -20,7 +20,7 @@ export function useKeybindHint(actionId: string): string | null {
 }
 
 function keybindHint(actionId: string): string | null {
-  const rebindable = bindingsFor(actionId, $bindings.get())[0]
+  const rebindable = reachableCombo(actionId)
 
   if (rebindable) {
     return formatCombo(rebindable)

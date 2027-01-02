@@ -1,4 +1,9 @@
-import { isDefinitiveSessionMutationRejection, LOCAL_CONNECTION_ID, randomUuid } from '@hermes/shared'
+import {
+  isDefinitiveSessionMutationRejection,
+  isGatewayReauthRequired,
+  LOCAL_CONNECTION_ID,
+  randomUuid
+} from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import {
@@ -944,10 +949,32 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
     return existing.promise
   }
 
-  const cached = $portalProjectSessions.get()[key]
+  const epoch = capturePortalSyncEpoch(owner)
+
+  const job = (async () => {
+    // A refresh can move the page's start meanwhile: ask from the new one, at most twice. Load older stays after that.
+    for (let asked = 0; asked < 3; asked += 1) {
+      if (await appendOlderPortalPage(owner, projectId)) {
+        return
+      }
+    }
+  })().finally(() => {
+    if (inFlightProjectSessionsMore.get(key)?.promise === job) {
+      inFlightProjectSessionsMore.delete(key)
+    }
+  })
+
+  inFlightProjectSessionsMore.set(key, { epoch, promise: job })
+
+  return job
+}
+
+/** One request of `loadMorePortalProjectSessions`; false when a refresh outdated its answer. */
+async function appendOlderPortalPage(owner: AgentSidebarOwner, projectId: string): Promise<boolean> {
+  const cached = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]
 
   if (!cached?.hasMore || !cached.nextCursor) {
-    return Promise.resolve()
+    return true
   }
 
   const cursor = cached.nextCursor
@@ -956,7 +983,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
 
-  const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
+  return requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
     owner.profile,
     'projects.project_sessions',
@@ -970,7 +997,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   )
     .then(payload => {
       if (!isPortalSyncCurrent(owner, syncEpoch)) {
-        return
+        return true
       }
 
       const node = payload?.project ?? null
@@ -994,21 +1021,16 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       if (applied) {
         reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
       }
+
+      return applied
     })
     .catch(() => {
       if (isPortalSyncCurrent(owner, syncEpoch)) {
         setPortalProjectSessionsLoadingMore(owner, projectId, false)
       }
-    })
-    .finally(() => {
-      if (inFlightProjectSessionsMore.get(key)?.promise === job) {
-        inFlightProjectSessionsMore.delete(key)
-      }
-    })
 
-  inFlightProjectSessionsMore.set(key, { epoch: syncEpoch, promise: job })
-
-  return job
+      return true
+    })
 }
 
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
@@ -1374,7 +1396,7 @@ export function renamePortalProjectSynced(
       }
     })
     .catch(err => {
-      notifyError(err, 'Could not rename project')
+      notifyError(err, 'Could not rename project', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 
@@ -1456,7 +1478,7 @@ export function setPortalProjectAgentsSynced(
       refreshSharedProjectAgents(owner, sharingAgents)
     })
     .catch(err => {
-      notifyError(err, 'Could not update project sharing')
+      notifyError(err, 'Could not update project sharing', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 }
@@ -1521,7 +1543,7 @@ export function addPortalProjectFolderSynced(
       }
     })
     .catch(err => {
-      notifyError(err, 'Could not attach folder')
+      notifyError(err, 'Could not attach folder', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 }
@@ -1833,6 +1855,10 @@ function applyDetachedLookupResult(params: {
       forgetIds.push(detachedId)
     }
   } else if (result.status === 'rejected' && !isDetachedGoneLookup(result.reason)) {
+    if (isGatewayReauthRequired(result.reason)) {
+      return
+    }
+
     const failures = (detachedTransientFailures.get(failureKey)?.failures ?? 0) + 1
 
     if (failures <= DETACHED_RETRY_DELAYS_MS.length) {

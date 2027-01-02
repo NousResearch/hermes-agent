@@ -16,8 +16,8 @@ export function stageMsixScript(resourcesPath: string): string {
 }
 
 /**
- * How long the stager may run, counted again from its `phase: 'staging'` line: the download and
- * staging get the whole budget after the stager's own bounded wait for Windows' file check.
+ * How long the stager may go without a `phase: 'staging'` line. It writes one after its own bounded
+ * wait for Windows' file check, and one for each further percent, so a slow download is not cut off.
  */
 export const DEFAULT_STAGE_MSIX_TIMEOUT_MS = 20 * 60 * 1000
 

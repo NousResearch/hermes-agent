@@ -40,6 +40,7 @@ def _length_continuation_budgets(agent, attempts=4):
             final_response=None, retry_count=0, max_retries=3, api_call_count=1,
             restart_count=0, length_continue_retries=n,
             _preflight_compression_blocked=False, _turn_exit_reason="unknown",
+            _iteration_start=(0, False), _iteration_budget_charged=True,
         )
         assert verdict.action == "continue"
         budgets.append(agent._ephemeral_max_output_tokens)

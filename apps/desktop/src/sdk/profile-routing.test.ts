@@ -22,7 +22,9 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
     $narrowViewport: atom(false),
-    $paneVisible: () => atom(false)
+    $paneVisible: () => atom(false),
+    $userPlacedPanes: atom(new Set()),
+    noteActiveTreeGroup: vi.fn()
   }
 })
 vi.mock('@/contrib/events', () => ({ onGatewayEvent: vi.fn() }))
@@ -50,7 +52,9 @@ vi.mock('@/store/session', async () => {
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
     getSessionOwnerHints: () => [],
+    knownSessionOwner: () => undefined,
     lineageAliases: (storedId: string) => [storedId],
+    ownerLookupSessionRows: () => [],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
       (activeProfile ?? '').trim() || 'default',
     requestSessionResume: vi.fn(),
@@ -107,6 +111,7 @@ vi.mock('@/store/profile', async () => {
     $newChatConnectionId: atom(null),
     $newChatProfile: atom(null),
     $newChatRoute: atom(null),
+    $profilesByConnection: atom(new Map()),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,
@@ -652,6 +657,30 @@ describe('profile-aware plugin session opens', () => {
     expect($activeGatewayProfile.get()).toBe('remote-worker')
     expect(setSessionOwnerHint).toHaveBeenCalledWith('remote-chat', route)
     expect(openSessionCore).toHaveBeenCalledWith('remote-chat', expect.any(Function), 'in-place')
+  })
+
+  it('withholds the keyboard from the open the user moved on from, and from no other', async () => {
+    const { $frontedChat, enterPane } = await import('@/store/fronted-chat')
+
+    vi.mocked(openSessionCore).mockImplementation(() => enterPane('zone', 'session-tile:late'))
+
+    const typeAfterClick = async () => {
+      $frontedChat.set(null)
+      const watch = await host.prepareUserOpen(null)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+
+      return watch
+    }
+
+    await host.openSession('late', { profile: 'worker', watch: await typeAfterClick() })
+    expect($frontedChat.get()).toBeNull()
+
+    // That click's open came to nothing: the next one starts afresh.
+    await typeAfterClick()
+    await host.openSession('late', { profile: 'worker' })
+    expect($frontedChat.get()).toEqual({ target: 'tile:late' })
+
+    vi.mocked(openSessionCore).mockReset()
   })
 
   it('threads an exact Bot workspace owner into the core session open', async () => {

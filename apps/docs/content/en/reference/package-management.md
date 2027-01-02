@@ -232,7 +232,7 @@ Ordinary Hermes application updates preserve user plugin directories. Explicit
 plugin updates can change the selected plugin's files. A wrapper with no Python
 dependency declaration does not join the shared environment. Its external
 sidecar remains separately owned. See the
-[plugin guide](../developer-guide/plugins/index.md).
+[Python dependencies](../developer-guide/plugins/index.md#python-dependencies) section of the plugin guide.
 
 The first PM generation that replaces a pre-PM `venv/` or `.venv` also carries
 the extras that venv held (Matrix, FAL, ...), so features that worked keep

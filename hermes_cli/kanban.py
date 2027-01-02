@@ -780,6 +780,9 @@ def _cmd_claim(args: argparse.Namespace) -> int:
             existing = kb.get_task(conn, args.task_id)
             if existing is None:
                 return _err(f"no such task: {args.task_id}")
+            if existing.status in ("ready", "review") and (holder := kbw.workspace_holder(conn, args.task_id)):
+                return _err(f"cannot claim {args.task_id}: the worker of {holder} is still in the same directory "
+                            f"({existing.workspace_path})")
             return _err(f"cannot claim {args.task_id}: status={existing.status} "
                         f"lock={existing.claim_lock or '(none)'}")
         workspace = kbw.resolve_workspace(task)

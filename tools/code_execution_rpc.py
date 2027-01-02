@@ -289,6 +289,24 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 logger.debug("RPC conn close error: %s", e)
 
 
+def _send_reply(env, path: str, tool_result: str) -> str:
+    """Write one reply for the waiting script. A backend that cannot take a multi-megabyte result
+    gets a short error instead: with no reply file the script waits out its whole RPC timeout. Returns
+    that error, or an empty string."""
+    try:
+        failed = _remote_write(env, path, tool_result, atomic=True, timeout=60).get("returncode", 0) != 0
+    except Exception:
+        logger.warning("execute_code: sending a %d-character result raised", len(tool_result), exc_info=True)
+        failed = True
+    if not failed:
+        return ""
+    logger.warning("execute_code: a %d-character result could not be sent to the sandbox", len(tool_result))
+    error = (f"The call ran, but its {len(tool_result):,}-character result could not be sent back to this script. "
+             "Do not repeat a call that changes something. Write large output to a file in the sandbox and read it there.")
+    _remote_write(env, path, tool_error(error), atomic=True, timeout=30)
+    return error
+
+
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
                    rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
@@ -333,6 +351,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                     logger.debug("RPC request with malformed seq in %s", req_file)
                     run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
+                logged = len(tool_call_log)
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                     max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
@@ -344,8 +363,12 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 # escapes; a strict encode would leave the request in place and
                 # replay the tool call every poll cycle.
                 tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
-                outside_script_stop(_remote_write, env, f"{rpc_dir}/res_{seq:06d}", tool_result, atomic=True, timeout=60)
-                run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                try:
+                    undelivered = outside_script_stop(_send_reply, env, f"{rpc_dir}/res_{seq:06d}", tool_result)
+                    if undelivered and len(tool_call_log) > logged:  # the script may ignore it; the agent must not
+                        tool_call_log[-1].setdefault("error", undelivered)
+                finally:  # the call has run: a request left behind would run it again
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
         except Exception as e:
             if not stop_event.is_set():
                 logger.debug("RPC poll error: %s", e, exc_info=True)

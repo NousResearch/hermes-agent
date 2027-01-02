@@ -199,7 +199,7 @@ def update_all_unattended() -> dict[str, Any]:
     Returns ``{"results": [{name, status, detail}], "skipped": [{name, reason}], "current": n}``;
     status is ``updated`` / ``current`` / ``failed`` / ``needs_review`` (nothing changed; the
     plugin's own Update action walks the consent or scan review)."""
-    from hermes_cli.plugins_cadence import record_check_results, snapshot_installs
+    from hermes_cli.plugins_cadence import clear_update_notices, record_check_results, snapshot_installs
     from hermes_cli.plugins_cmd_update_all import plan_update_all
     from hermes_cli.plugins_updates import run_checks
 
@@ -208,6 +208,8 @@ def update_all_unattended() -> dict[str, Any]:
     results = run_checks(plugins_dir)
     record_check_results(results, checked)
     plan = plan_update_all(results, checked)
+    for name in plan.current_names:  # already at its target: a pending review asked for an update that ran
+        clear_update_notices(name)
     applied = _apply_together([row.name for row in plan.movable])
     return {"results": [r for r in applied if r["status"] != "held"],
             "skipped": [{"name": row.name, "reason": reason} for row, reason in plan.skipped]

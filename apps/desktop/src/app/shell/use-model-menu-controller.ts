@@ -14,7 +14,7 @@ import {
 } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
 import {
@@ -28,7 +28,7 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $defaultReasoningEffort, noteComposerEdit } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -52,6 +52,9 @@ export interface ModelSelection {
   /** Runtime id of the surface that opened the menu. When set, the switch
    *  targets that session (a tile) instead of the primary `$activeSessionId`. */
   sessionId?: null | string
+  /** Answer whether this pick ended up applied: wait for a confirmation dialog, and say no when a newer
+   *  pick replaced it. Without it an open dialog answers `false` at once. */
+  awaitOutcome?: boolean
 }
 
 export interface ModelMenuHostProps {
@@ -94,7 +97,7 @@ export function useModelMenuController({
   const currentReasoningEffortWire = useStore(view.$reasoningEffortWire)
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
   const modelPresets = useStore($modelPresets)
-  const defaultEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
+  const profileEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
   const touchesPrimary = view.kind === 'primary' && !chatOnly
 
   // Subscribe to the SAME query the menu runs (identical key ⇒ React Query
@@ -112,6 +115,10 @@ export function useModelMenuController({
     { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
+
+  // What this model runs at while nobody picked a level: its `agent.reasoning_overrides` entry, else the profile default.
+  const defaultEffort =
+    currentModelCapabilities(modelOptions.data, optionsProvider, optionsModel)?.configured_effort || profileEffort
 
   const hostScope = optionOwner(ownerConnectionId, profile)
   const latestHostScope = useRef(hostScope)
@@ -162,24 +169,32 @@ export function useModelMenuController({
   const patchPreset = (
     patch: ModelPreset,
     row: { model: string; provider: string },
-    { inheritEffort = false, inheritSpeed = false }: { inheritEffort?: boolean; inheritSpeed?: boolean } = {}
+    {
+      inheritEffort = false,
+      inheritSpeed = false,
+      speedInModelId = false
+    }: { inheritEffort?: boolean; inheritSpeed?: boolean; speedInModelId?: boolean } = {}
   ) => {
     const isNewest = {
       effort: chatOnly || patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
-      speed: chatOnly || modelPresetServiceTier(patch) === undefined ? undefined : nextPresetEdit(row, 'speed')
+      speed:
+        chatOnly || speedInModelId || modelPresetServiceTier(patch) === undefined
+          ? undefined
+          : nextPresetEdit(row, 'speed')
     }
 
     // Selecting a model's fallback must not turn that default into a remembered pick.
     if (!chatOnly) {
       setModelPreset(row.provider, row.model, {
-        ...patch,
+        // The chat still drops a speed tier it had on another model; the remembered Fast choice stays.
+        ...(speedInModelId ? { effort: patch.effort } : patch),
         ...(inheritEffort ? { effort: undefined } : {}),
         ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
       })
     }
 
     if (touchesPrimary) {
-      markComposerSelectionManual()
+      noteComposerEdit()
     }
 
     if (!matchesSurface(resolvedSurfaceRoute(row))) {
@@ -263,9 +278,16 @@ export function useModelMenuController({
     // scopes the switch to that session; with none it's UI state shipped on the
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
-    select: (model, provider, pickToken) => {
+    select: (model, provider, pickToken, awaitOutcome) => {
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
-      const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null })
+
+      const pending = onSelectModel({
+        model,
+        provider,
+        sessionId: activeSessionId || null,
+        ...(awaitOutcome ? { awaitOutcome } : {})
+      })
+
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
       const epoch = afterEpoch !== beforeEpoch ? afterEpoch : bumpModelPickEpoch(pickLedgerKey)
 
@@ -323,5 +345,5 @@ export function useModelMenuController({
     }
   }
 
-  return { activeSessionId, controller, defaultEffort, modelOptions }
+  return { activeSessionId, controller, defaultEffort, modelOptions, profileEffort }
 }

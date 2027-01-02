@@ -90,12 +90,13 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 
 from agent.iteration_budget import IterationBudget
+from agent.child_identity import ChildIdentity
 from hermes_cli.env_loader import load_hermes_dotenv
 import home_retirement
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
-_hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
+_hermes_home = get_hermes_home()
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
 for _env_path in _loaded_env_paths:
     logger.info("Loaded environment variables from %s", _env_path)
@@ -104,9 +105,7 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm
 from tools.context import set_interrupt as _set_interrupt
-from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -130,7 +129,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
 from agent.message_sanitization import uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids
-from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
+from session_rules.turns import coalesce_tool_call_id
 from agent.codex_responses_adapter import (
     _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
     _split_responses_tool_id as _codex_split_responses_tool_id,
@@ -143,10 +142,6 @@ from utils import base_url_host_matches, base_url_hostname, env_float
 
 
 _MAX_TOOL_WORKERS = 8
-
-
-# Spawn the OpenRouter pre-warm thread once per process, not per AIAgent (gateway thread leak).
-_openrouter_prewarm_done = threading.Event()
 
 
 def _quietly(fn: Callable, *args, **kwargs) -> None:
@@ -198,18 +193,6 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: reset_engine_compaction_session(engine))
 
 
-def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
-    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
-
-    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
-    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
-    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
-
-    See issues #11314 and #13636.
-    """
-    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
-
-
 class _StreamErrorEvent(Exception):
     """Provider error synthesized from a standalone Responses ``type=error`` SSE frame (Codex-style backends).
 
@@ -233,6 +216,9 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    # The live endpoint, "" until the runtime binds one; the class default keeps the property
+    # readable on instances built with object.__new__ (tests, resumed turns).
+    _base_url: str = ""
     max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
@@ -289,13 +275,14 @@ class AIAgent(
         skip_memory: bool = False, skip_background_review: bool = False,
         session_db=None, persistence=None, parent_session_id: str | None = None,
         iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-        fallback_model: dict[str, Any] | None = None, credential_pool=None,
+        fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None,
         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
         pass_session_id: bool = False, requested_provider: str | None = None,
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+        *, child_identity: Optional[ChildIdentity] = None, skip_memory_prompt: bool = False,
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
@@ -859,6 +846,8 @@ class AIAgent(
         if media:  # /refine evidence ((path, mime) pairs) the fork reads natively; explicit, never deferred
             from agent.background_review import _media_arg
             kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
+        if review_skills and focus is None and not explicit and getattr(self, "_ask_before_skill_review", False):
+            kwargs["ask_first"] = True
         from agent.voice_turn_route import review_reasoning_scope
         with review_reasoning_scope(self):
             if focus is None and not explicit and _review_should_defer(self, task_cfg):
@@ -870,11 +859,13 @@ class AIAgent(
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
                                      task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> None:
+                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+                                     ask_first: bool = False) -> None:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
         ``focus`` is /refine steering text; ``task_cfg`` is the pre-loaded config block (None on direct calls).
+        ``ask_first``: due only because the user replied or had a file redone, so a small model call decides first.
         ``explicit`` (/refine) forks under the ``refine_review`` write origin, keeping the full
         memory operation set. A deferred review preempted by a live turn is requeued (bounded)
         rather than lost.
@@ -895,14 +886,16 @@ class AIAgent(
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
                 focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit, media=media,
+                ask_first=ask_first,
             )
 
             def _target_with_requeue() -> None:
                 target()
                 self._maybe_requeue_preempted_review(review_run, dict(
-                    messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
-                    focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit, media=media))
+                    messages_snapshot=messages_snapshot, review_memory=review_memory,
+                    review_skills=review_skills and not review_run.skills_settled,
+                    ask_first=ask_first and not review_run.skills_settled, focus=focus,
+                    task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1, explicit=explicit, media=media))
 
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.
@@ -912,6 +905,7 @@ class AIAgent(
             raise
 
     _REVIEW_REQUEUE_MAX_ATTEMPTS = 3
+    _ask_before_skill_review = False  # set by agent.review_signals.reviews_due
 
     def _maybe_requeue_preempted_review(self, review_run, kwargs) -> None:
         """Requeue a deferred-mode review that a live turn cancelled.
@@ -1058,6 +1052,7 @@ class AIAgent(
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
+        _quietly(self._close_retired_wire_clients)
         _quietly(self._close_codex_session)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;
@@ -1214,7 +1209,7 @@ class AIAgent(
 
         tool_calls = assistant_msg.get("tool_calls")
         return isinstance(tool_calls, list) and any(
-            cls._get_tool_call_id_static(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
+            coalesce_tool_call_id(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
         )
 
     @property
@@ -1223,17 +1218,6 @@ class AIAgent(
         return self._interrupt_requested
 
     _build_system_prompt = _forward("agent.system_prompt", "build_system_prompt")
-
-    # Call ID of a tool_call entry (dict or object); policy owner: ``session_rules.turns.coalesce_tool_call_id``.
-    _get_tool_call_id_static = staticmethod(_sanitize_coalesce_tool_call_id)
-
-    @staticmethod
-    def _get_tool_call_name_static(tc) -> str:
-        """Function name of a tool_call entry (dict or object); Gemini requires it on every ``role: tool`` message."""
-        if isinstance(tc, dict):
-            fn = tc.get("function")
-            return (fn.get("name", "") or "") if isinstance(fn, dict) else ""
-        return getattr(getattr(tc, "function", None), "name", "") or ""
 
     _VALID_API_ROLES = frozenset({"system", "user", "assistant", "tool", "function", "developer"})
     _sanitize_api_messages = _forward_static("agent.agent_runtime_helpers", "sanitize_api_messages")

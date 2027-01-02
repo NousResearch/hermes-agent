@@ -11,9 +11,16 @@ export function isTabClipped(shown: number, tab: number, strip: number): boolean
   return shown < Math.min(tab, strip) - EPSILON
 }
 
+/** The longest pause inside a double-click. The pointer can leave between its presses: a finger lifts,
+ *  and a press that may become a drag is captured. */
+const DOUBLE_CLICK_MS = 500
+
 /** Follows scrolling, resizes and neighbours coming and going, without reading layout itself.
  *  Give the returned ref to the tab. It follows the element, not the component: a chat's tab gets a
- *  menu around it with its first message, which replaces its DOM node without drawing the tab again. */
+ *  menu around it with its first message, which replaces its DOM node without drawing the tab again.
+ *
+ *  A tab pressed while cut off scrolls into view under the pointer. It counts as cut off until the
+ *  pointer leaves, or the second press of a double-click would land on its close button. */
 export function useTabClipped(enabled: boolean): [clipped: boolean, tabRef: RefCallback<HTMLElement>] {
   const [clipped, setClipped] = useState(false)
 
@@ -25,23 +32,53 @@ export function useTabClipped(enabled: boolean): [clipped: boolean, tabRef: RefC
         return
       }
 
+      let cut = false
+      let held = false
+      let release = 0
+
+      const update = () => setClipped(cut || held)
+
+      const stay = () => window.clearTimeout(release)
+
+      const onPress = () => {
+        stay()
+        held ||= cut
+      }
+
+      const onLeave = () => {
+        stay()
+
+        if (held) {
+          release = window.setTimeout(() => {
+            held = false
+            update()
+          }, DOUBLE_CLICK_MS)
+        }
+      }
+
       const observer = new IntersectionObserver(
         entries => {
           const entry = entries.at(-1)
 
           if (entry?.rootBounds) {
-            setClipped(
-              isTabClipped(entry.intersectionRect.width, entry.boundingClientRect.width, entry.rootBounds.width)
-            )
+            cut = isTabClipped(entry.intersectionRect.width, entry.boundingClientRect.width, entry.rootBounds.width)
+            update()
           }
         },
         { root: strip, threshold: STEPS }
       )
 
       observer.observe(tab)
+      tab.addEventListener('pointerdown', onPress, true)
+      tab.addEventListener('pointerenter', stay)
+      tab.addEventListener('pointerleave', onLeave)
 
       return () => {
         observer.disconnect()
+        stay()
+        tab.removeEventListener('pointerdown', onPress, true)
+        tab.removeEventListener('pointerenter', stay)
+        tab.removeEventListener('pointerleave', onLeave)
         setClipped(false)
       }
     },

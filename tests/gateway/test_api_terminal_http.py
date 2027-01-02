@@ -125,15 +125,17 @@ def test_every_projection_agrees_with_the_settled_outcome(monkeypatch):
             ('completed', 'failed', 'partial', 'interrupted', 'error'), flags, strict=True) if value is not _ABSENT}
         # Settlement stamps its verdict on the result it is given, so it gets its own copy.
         settled, _ = prepare_result(row, '', 'completed', {'result': {**result, 'messages': []}, 'usage': {}})
+        # Any flag that says the turn did not finish (failed, error, partial, completed=False) fails it.
         expected = ('interrupted' if result.get('interrupted') is True
-                    else 'failed' if result.get('failed') is True or result.get('error') == 'boom' else 'completed')
+                    else 'failed' if (result.get('failed') is True or result.get('error') == 'boom'
+                                      or result.get('partial') is True or result.get('completed') is False)
+                    else 'completed')
         assert settled == settled_outcome(result) == expected, result
         # A caller that already knows the turn failed keeps that verdict unless the flags say otherwise.
         assert settled_outcome(result, default='failed') == ('failed' if settled == 'completed' else settled), result
         assert _executed_outcome({'result': result}) is hooks[settled], result
         assert _persisted_turn(None, [], result, None) == {'status': receipts[settled]}, result
-        unfinished = 'incomplete' if result.get('completed') is False else 'completed'
         assert _response_status(result) == {
-            'interrupted': 'cancelled', 'failed': 'failed', 'completed': unfinished}[settled], result
+            'interrupted': 'cancelled', 'failed': 'failed', 'completed': 'completed'}[settled], result
         cases += 1
     assert cases == 768

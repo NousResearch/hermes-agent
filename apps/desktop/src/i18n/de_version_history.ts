@@ -32,5 +32,8 @@ export const deVersionHistory: VersionHistoryTranslations = {
   restored: when => `Version vom ${when} wiederhergestellt.`,
   conflict: 'Es wurde nichts wiederhergestellt, weil sich die Datei nach dem Öffnen dieses Vergleichs geändert hat. Der Vergleich ist jetzt aktuell: Prüfe ihn und stelle dann erneut wieder her.',
   restoreFailed: reason => `Die Datei wurde nicht wiederhergestellt. ${reason}`,
-  unsaved: 'Diese Datei hat in der Vorschau ungespeicherte Änderungen. Speichere oder verwirf sie, bevor du eine Version wiederherstellst.'
+  unsaved: 'Diese Datei hat in der Vorschau ungespeicherte Änderungen. Speichere oder verwirf sie, bevor du eine Version wiederherstellst.',
+  saveCopy: 'Kopie speichern',
+  copySaved: when => `Kopie der Version vom ${when} gespeichert.`,
+  copyFailed: reason => `Die Kopie wurde nicht gespeichert. ${reason}`
 }

@@ -183,6 +183,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         // its recorded folder stays put.
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: copy.cwdStagedTitle,
           message: copy.cwdStagedMessage
         })

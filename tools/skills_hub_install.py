@@ -262,6 +262,8 @@ def install_from_quarantine(
                 rel = entry
             raise ValueError(f"Installed skill contains symlinks, which is not allowed: {rel}")
 
+    if damage := HubLockFile().damage():  # before the move: the install could not be recorded
+        raise ValueError(damage)
     _replace_install_dir(quarantine_path, install_dir)
     if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
         with suppress(OSError):
@@ -288,6 +290,8 @@ def uninstall_skill(skill_name: str) -> tuple[bool, str]:
     """Remove a hub-installed skill. Refuses to remove builtins."""
     from tools.skills_hub import HubLockFile, append_audit_log
     lock = HubLockFile()
+    if damage := lock.damage():
+        return False, damage
     entry = lock.get_installed(skill_name)
     if not entry:
         return False, f"'{skill_name}' is not a hub-installed skill (may be a builtin)"

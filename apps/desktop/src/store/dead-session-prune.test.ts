@@ -127,6 +127,23 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
+  it('prunes a purged session whose local receipt is missing, and never a storage_unavailable probe', async () => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['purged-pin', 'outage-pin'])
+    getSessionMock.mockImplementation(async id => {
+      if (id === 'purged-pin') {
+        throw new JsonRpcGatewayError('receipt_missing', { code: 4001, data: { reason: 'receipt_missing' } })
+      }
+
+      throw new JsonRpcGatewayError('storage_unavailable', { code: 5001, data: { reason: 'storage_unavailable' } })
+    })
+
+    await __runDeadSessionPrunePass()
+
+    // The missing receipt is terminal, so the stale reference goes; the outage is transient, so it waits.
+    expect($pinnedSessionIds.get()).toEqual(['outage-pin'])
+  })
+
   it('keeps a pin whose session lives on another profile, and caches it as alive', async () => {
     $sessions.set([row('unrelated')])
     $pinnedSessionIds.set(['other-pin'])

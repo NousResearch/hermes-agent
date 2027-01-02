@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import SendResult
 
@@ -35,10 +34,16 @@ def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, r
     return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
 
 
-def snapshot_text(parts: list[str]) -> str:
-    """A forward's text, which stands in for the sender's empty message. The original's author wrote it
-    (a snapshot names none), so its ``@`` references stay literal."""
-    return inert_references("\n".join(parts))
+async def collect_media_by_origin(collect: Any, message: Any, forwarded: list, quoted: list, others: list) -> tuple:
+    """*collect* (``_collect_attachment_media``) over the sender's own files, then a forward's, then the
+    replied-to message's: its four results joined, plus ``MessageEvent.media_origin``."""
+    urls, types, inlined, injections, origins = [], [], [], [], {}
+    for files, origin in ((list(message.attachments), ""), (forwarded, "forwarded"), (quoted, "quoted")):
+        got_urls, got_types, got_inlined, injection = await collect(files, others)
+        urls, types, inlined = urls + got_urls, types + got_types, inlined + got_inlined
+        injections += [injection] if injection else []
+        origins.update(dict.fromkeys(got_urls, origin) if origin else {})
+    return urls, types, inlined, "\n\n".join(injections) or None, origins
 
 
 def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:
@@ -313,7 +318,8 @@ class DiscordMediaMixin:
                             _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
                             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
                             if aiohttp_session is None:
-                                aiohttp_session = _aiohttp.ClientSession(**_sess_kw)
+                                from utils.url_safety import create_ssrf_safe_aiohttp_session
+                                aiohttp_session = create_ssrf_safe_aiohttp_session(**_sess_kw)
                             status, data, headers = await _read_url_image_with_redirect_guard(
                                 aiohttp_session, image_url,
                                 timeout=_aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
@@ -530,7 +536,8 @@ class DiscordMediaMixin:
                 return SendResult(success=False, error=f"Channel {chat_id} not found")
             from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="DISCORD_PROXY"))
-            async with aiohttp.ClientSession(**_sess_kw) as session:
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
+            async with create_ssrf_safe_aiohttp_session(**_sess_kw) as session:
                 status, data, headers = await _read_url_image_with_redirect_guard(
                     session, url, timeout=aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
                 )

@@ -1356,7 +1356,7 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
         # No identity guard on purpose: *proc* is our own retained Popen handle, so the PID cannot
         # be recycled while we hold it. The fail-closed ``pid_is_hermes`` guard is for BARE pids.
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],  # windows-footgun: ok — fallback for a partial install, where the resolver may be missing
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, timeout=2, check=False,
                            creationflags=windows_hide_flags())

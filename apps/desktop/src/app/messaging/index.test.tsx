@@ -925,6 +925,42 @@ it('lists only set-up channels in the redesign and offers the rest under Add cha
   act(() => $shellChoice.set(null))
 })
 
+describe('a messaging plugin that cannot load', () => {
+  // It could not say which credentials it needs, so it arrives `configured: false`.
+  const broken = platform({
+    enabled: true,
+    error_code: 'plugin_load_failed',
+    gateway_running: false,
+    id: 'brokenchat',
+    missing_module: 'an_sdk_that_is_gone',
+    name: 'Broken Chat',
+    state: 'fatal'
+  })
+
+  it('stays among the channels on the agent page', async () => {
+    $shellChoice.set(true)
+    getMessagingPlatforms.mockResolvedValue({ platforms: [broken, platform()] })
+    render(
+      <MemoryRouter>
+        <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile: 'work' }}>
+          <MessagingView />
+        </SettingsOwnerContext.Provider>
+      </MemoryRouter>
+    )
+    expect(await screen.findByRole('button', { name: 'Reconnect: Broken Chat' })).toBeTruthy()
+    expect(screen.getByText('Error')).toBeTruthy()
+  })
+
+  it('shows only the error on the classic page, not setup or the stopped gateway', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [broken] })
+    await renderMessaging()
+    expect(await screen.findByText(/Python package an_sdk_that_is_gone/)).toBeTruthy()
+    expect(screen.getByText('Error')).toBeTruthy()
+    expect(screen.queryByText('Needs setup')).toBeNull()
+    expect(screen.queryByText('Messaging gateway stopped')).toBeNull()
+  })
+})
+
 describe('MessagingView catalog platforms', () => {
   const qqbot = {
     badge: 'official' as const,

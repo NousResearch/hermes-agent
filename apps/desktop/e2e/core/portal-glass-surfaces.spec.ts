@@ -267,7 +267,13 @@ test('docked sidebar corners reveal only sidebar-owned outer corners, including 
       await measureSidebarCorners(page)
     expect(sidebarInteriorAlpha).toBe(255)
     expect(Math.max(sidebarTopCornerAlpha, sidebarBottomCornerAlpha), scope).toBeLessThan(250)
-    expect(trailingTopCornerAlpha, `${scope} trailing mask`).toBe(255)
+
+    // Sidebar scope keeps opaque canvas beside the content column; whole-window Glass has none.
+    if (scope === 'sidebar') {
+      expect(trailingTopCornerAlpha, 'sidebar trailing mask').toBe(255)
+    } else {
+      expect(trailingTopCornerAlpha, 'window trailing corner').toBeLessThan(250)
+    }
   }
 
   // Split-row layout (Terminal deck): sessions owns only top-start, leaving the internal

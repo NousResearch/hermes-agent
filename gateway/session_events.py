@@ -31,6 +31,7 @@ _EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
     'reaction',
     'reasoning.available',
     'reasoning.started',
+    'turn.finishing',
     'moa.reference',
     'moa.progress',
     'moa.phase',
@@ -51,6 +52,14 @@ _TRANSCRIPT_ONLY_EVENT_TYPES = frozenset({
     'message.interim',
     'status.update',
 })
+
+# Frames after which the turn's last wait line (``thinking.delta``) no longer holds; Desktop drops the line on
+# the same ones (``gateway-event/index.ts::endsProviderWait``). A wait's own status precedes its wait frame.
+_WAIT_ENDING_EVENT_TYPES = frozenset({
+    'message.start', 'message.delta', 'message.interim', 'message.complete', 'reasoning.delta', 'reasoning.available',
+    'reasoning.started', 'tool.generating', 'tool.start', 'tool.complete', 'turn.finishing', 'error',
+})
+
 
 def _is_ephemeral_event(event_type: object) -> bool:
     return isinstance(event_type, str) and (
@@ -108,6 +117,10 @@ class SessionEvents:
         payload = payload if isinstance(payload, dict) else {}
         tool_id = str(payload.get('tool_id') or '')
         now = time.time()
+        if event_type == 'thinking.delta':
+            progress['wait'] = str(payload.get('text') or '')
+        elif event_type in _WAIT_ENDING_EVENT_TYPES or (event_type == 'status.update' and payload.get('kind') == 'lifecycle'):
+            progress['wait'] = ''
         if event_type == 'tool.start':
             progress['tools'][tool_id] = str(payload.get('name') or '') or 'tool'
             progress['started'][tool_id] = now
@@ -144,6 +157,14 @@ class SessionEvents:
                 return {}
             tools = list(progress['tools'].values())
             return {'progress_at': progress['at'], **({'tool': tools[-1]} if tools else {})}
+
+    def wait_for(self, generation):
+        """The status line *generation*'s turn shows now (its newest ``thinking.delta`` while nothing has ended
+        it), or None. A viewer that attaches mid-wait gets no earlier frame, and a network wait sends one line
+        for hours."""
+        with self.lock:
+            progress = self._progress
+            return (progress.get('wait') or None) if progress and progress['generation'] == generation else None
 
     def tool_records_for(self, generation):
         """The finished tool calls of *generation*'s execution, oldest first, and how many past the cap were

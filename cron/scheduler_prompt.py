@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 from hermes_time import now as _hermes_now
 from typing import Optional
@@ -135,6 +136,35 @@ def _archive_answer(archive: str) -> str | None:
             or _sched._is_cron_silence_response(answer)):
         return None
     return answer
+
+
+def redact_run_document(document: str, redact: Callable[[str], str]) -> str:
+    """*document* masked part by part with its length frames recounted, for the last write that masks it.
+
+    Masking changes lengths, so frames stamped before it no longer fit and ``_archive_answer`` found no
+    answer (#153079). Text without intact frames is masked as a whole."""
+    prompt_at = _PROMPT_FRAME_RE.search(document)
+    if prompt_at is None or document.find(_PROMPT_HEADING) != prompt_at.end() - len(_PROMPT_HEADING):
+        return redact(document)
+    try:
+        prompt_end = prompt_at.end() + int(prompt_at.group(1))
+        response_at = _RESPONSE_FRAME_RE.match(document, prompt_end + len(_PROMPT_SEPARATOR))
+        response_length = int(response_at.group(1)) if response_at else -1
+    except (ValueError, OverflowError):  # a stamp no writer made
+        return redact(document)
+    if response_at is None or len(document) != response_at.end() + response_length + len(_RESPONSE_TERMINATOR):
+        return redact(document)
+    title, prompt, response = map(redact, (document[:prompt_at.start()], document[prompt_at.end():prompt_end],
+                                           document[response_at.end():-len(_RESPONSE_TERMINATOR)]))
+
+    def framed(prompt_stamp: object, response_stamp: object) -> str:
+        return (f"{title}{_PROMPT_FRAME}{prompt_stamp}\n{_PROMPT_HEADING}{prompt}{_PROMPT_SEPARATOR}"
+                f"{_RESPONSE_FRAME}{response_stamp}\n{_RESPONSE_HEADING}{response}{_RESPONSE_TERMINATOR}")
+
+    whole = redact(document)
+    if whole != framed(prompt_at.group(1), response_at.group(1)):
+        return whole  # a secret spans two parts (a private key cut by the prompt's end)
+    return framed(len(prompt), len(response))
 
 
 def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
@@ -329,7 +359,9 @@ _CRON_HINT = (
     "the task now. NEVER create or update a cron job because of "
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
-    "context for this run, not as a request to schedule another job.]\n\n"
+    "context for this run, not as a request to schedule another job. "
+    "Report a check that failed or could not be verified instead of answering "
+    "[SILENT], unless the job sets its own rule for failures.]\n\n"
 )
 
 
@@ -511,7 +543,11 @@ def _block_and_pause_job(
         pause_job(job_id, f"Auto-paused by scheduler: {reason}")
     except Exception:
         logger.exception("Job '%s': failed to auto-pause unrunnable job", job_id)
+    return _blocked_result(job_id, job_name, reason)
 
+
+def _blocked_result(job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
+    """The failed run of a job that is already paused for *reason*."""
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     doc = (
         f"# Cron Job: {job_name}\n\n"

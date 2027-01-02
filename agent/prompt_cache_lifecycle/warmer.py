@@ -749,13 +749,17 @@ class PromptCacheWarmer:
         sibling process), so the client is not the one armed with: first the turn loop's own pre-request
         step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
         gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
-        like the first send. Only the client changes; the replayed request is the same bytes."""
+        like the first send. Only the client changes; the replayed request is the same bytes.
+
+        Each send borrows that client: a rotation landing while the request is on the wire retires the
+        client it replaces instead of closing the transport under the request, and the send's release
+        closes the retired one (#180014)."""
         refresh = getattr(self.agent, "_refresh_request_credentials", None)
         if callable(refresh):
             refresh()
-        from agent.client_lifecycle import credential_refresh_lock
-        with credential_refresh_lock(self.agent):  # never the new key beside the client a refresh still replaces
-            client, issued = self._follow_credential(run), self._credential_identity()
+        from agent.client_lifecycle import release_client
+
+        client, issued = self._borrowed_client(run)
         try:
             return self._send_with(run, client)
         except Exception as exc:
@@ -763,9 +767,23 @@ class PromptCacheWarmer:
             # to answer: the keep-alive neither renews the credential nor resends.
             if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
                 raise
-        with credential_refresh_lock(self.agent):
+        finally:
+            release_client(self.agent, client)
+        client, _ = self._borrowed_client(run)
+        try:
+            return self._send_with(run, client)
+        finally:
+            release_client(self.agent, client)
+
+    def _borrowed_client(self, run: _Run) -> tuple[Any, tuple[Any, Any, Any]]:
+        """The live client, borrowed before the credential lock is released: a rotation replaces a client
+        this send holds instead of closing it, and the last release closes the retired one (#180014)."""
+        from agent.client_lifecycle import borrow_client, credential_refresh_lock
+
+        with credential_refresh_lock(self.agent):  # never the new key beside the client a refresh still replaces
             client = self._follow_credential(run)
-        return self._send_with(run, client)
+            borrow_client(self.agent, client)
+            return client, self._credential_identity()
 
     def _still_admitted(self, run: _Run) -> bool:
         with self._lock:

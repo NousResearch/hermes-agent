@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
+import { cronCreatedJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
@@ -25,6 +25,7 @@ import {
   toolServiceSubject
 } from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { $portalShell } from '@/store/shell-variant'
 import { $subagentsBySession } from '@/store/subagents'
 
 /**
@@ -254,7 +255,9 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
 
   return runs.map(({ completedAt, run, startedAt }) => {
     const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
-    const durationS = lines === 1 ? turnDurationS : own > 0 ? own : undefined
+    // A run longer than its turn mixes two clocks (a gateway whose clock differs), so it names no length.
+    const fits = own > 0 && own <= (turnDurationS ?? own) + 1
+    const durationS = lines === 1 ? turnDurationS : fits ? own : undefined
 
     return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
   })
@@ -699,7 +702,7 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
-  /** Per message id: the indexes of the in-between notes a line holds. */
+  /** Per message id: the indexes of the in-between notes a line holds, open or closed. */
   notes?: Readonly<Record<string, readonly number[]>>
   /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
@@ -780,14 +783,14 @@ export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
     // The thread's last bubble carries the turn's own footer (its changed files) even when its work folds.
     const hasWork = beforeLastWork || (content.length > 0 && s.thread.messages.at(-1)?.id !== id)
 
-    // A job Hermes saved without a card keeps its bubble: the Undo under it must stay in sight.
+    // A job the reply created keeps its bubble: the link and the Undo under it must stay in sight.
     return (
       onlyWork &&
       hasWork &&
       status?.type !== 'incomplete' &&
       !metadata?.custom?.interrupted &&
       !metadata?.custom?.resolvedError &&
-      cronUndoJobs(content).length === 0
+      !cronCreatedJobs(content).some(job => job.undo || $portalShell.get())
     )
   })
 

@@ -1,4 +1,4 @@
-export { BUNDLED_LOCALES, isBundledLocale, TRANSLATIONS } from './catalog'
+export { BUNDLED_LOCALES, EN_CATALOG, isBundledLocale } from './catalog'
 export {
   getConfigDisplayLanguage,
   type I18nConfigClient,

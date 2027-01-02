@@ -9,7 +9,7 @@ here so ``--preview`` / ``--aggressive`` and the lock-skip wording cannot drift 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Literal, Optional, Protocol, Sequence, assert_never, runtime_checkable
 
 #: Every surface renders the same refusal; hard truncation has no persistence path outside the guarded
 #: ``_compress_context`` rotation, so ``--aggressive`` is refused rather than mis-parsed as a focus topic.
@@ -28,6 +28,10 @@ class _LockSkipLatch(Protocol):
     _compression_skipped_due_to_lock: bool | str | None
 
 
+CompressStatus = Literal["preview", "compressed", "lock_skipped", "nothing_to_do"]
+_Rows = list[dict[str, Any]]
+
+
 @dataclass
 class CompressRequest:
     """Parsed ``/compress`` arguments (``extract_compress_flags`` + ``parse_partial_compress_args``)."""
@@ -40,9 +44,9 @@ class CompressRequest:
 
 @dataclass
 class CompressResult:
-    status: str  # "preview" | "compressed" | "lock_skipped" | "nothing_to_do"
-    before_messages: list[dict[str, Any]]
-    after_messages: list[dict[str, Any]]
+    status: CompressStatus
+    before_messages: _Rows
+    after_messages: _Rows
     before_tokens: int
     after_tokens: int
     request: CompressRequest
@@ -88,6 +92,49 @@ def estimate_request_tokens(agent: Any, messages: Sequence[dict[str, Any]]) -> i
     return estimate_request_tokens_rough(list(messages), system_prompt=system_prompt or "", tools=tool_schemas(agent) or None)
 
 
+def _tail_copies(tail: _Rows) -> _Rows:
+    """The kept tail as the commit may store it. An in-place commit archives every durable row under the lease
+    watermark, the kept tail's included, so it must store the tail again itself. It gets copies because the insert
+    writes row ids onto them. A copy keeps its source's row id only while the source is unchanged since it was loaded
+    (marker present). A rewritten row's id does not bound the archive, but it and any row a merge folded into it were
+    still in the compressor's input: they stay named so the commit archives those originals instead of cloning them."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+
+    rows = []
+    for source in tail:
+        row = _fresh_compaction_message_copy(source)
+        dropped = None if source.get(_DB_PERSISTED_MARKER) else row.pop("_row_id", None)
+        if isinstance(dropped, int) and not isinstance(dropped, bool) and dropped > 0:
+            row["_absorbed_row_ids"] = list(dict.fromkeys([*(row.get("_absorbed_row_ids") or ()), dropped]))
+        rows.append(row)
+    return rows
+
+
+def _take_lock_skip(agent: Any) -> bool | str:
+    """Clear and return the agent's lock-skip signal (the holder, or True when unconfirmed), else False. Type-pinned
+    (is True / str): bare truthiness is fooled by MagicMock auto-attributes on test doubles."""
+    signal = agent._compression_skipped_due_to_lock if isinstance(agent, _LockSkipLatch) else None
+    if signal is not True and not isinstance(signal, str):
+        return False
+    agent._compression_skipped_due_to_lock = None
+    return signal
+
+
+def _split(before: _Rows, request: CompressRequest) -> tuple[_Rows, _Rows]:
+    """``(head to summarize, tail to keep verbatim)``. The head is its own list: an engine may edit its input, and the
+    report compares against ``before``."""
+    from hermes_cli.partial_compress import split_history_for_partial_compress
+
+    head, tail = split_history_for_partial_compress(before, request.keep_last) if request.partial else (before, [])
+    return (head, tail) if tail else (list(before), [])  # a degenerate split keeps nothing → full compression
+
+
+def _has_window(compressor: Any, head: _Rows) -> bool:
+    # The package re-export, which the pre-package flat ``agent.context_engine`` also defines.
+    from agent.context_engine import ContextEngine
+    return not (isinstance(compressor, ContextEngine) and compressor.has_content_to_compress(head) is False)
+
+
 def compress_now(
     agent: Any, history: Sequence[dict[str, Any]], request: CompressRequest, *,
     system_message: Any = None, task_id: str = "default", skip_without_window: bool = False,
@@ -112,89 +159,67 @@ def compress_now(
     ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
     phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
     summary window exists."""
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.host_defaults import compression_report, context_engine_of
     from agent.compaction.ui.display import summarize_manual_compression
-    from hermes_cli.partial_compress import (
-        rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
+    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail, summarize_compress_preview
 
     before = list(history)
     before_tokens = estimate_request_tokens(agent, before)
-    head, tail = list(before), []  # an engine may edit its input list; the report compares against ``before``
-    if request.partial:
-        head, tail = split_history_for_partial_compress(before, request.keep_last)
-        if not tail:  # degenerate split: nothing to keep verbatim → full compression
-            head = list(before)
+
+    def unchanged(status: CompressStatus, **details: Any) -> CompressResult:
+        return CompressResult(status, before, before, before_tokens, before_tokens, request, **details)
+
     if request.preview:
         report = summarize_compress_preview(before, request.partial, request.keep_last, request.focus_topic, before_tokens)
-        return CompressResult("preview", before, before, before_tokens, before_tokens, request, lines=report["lines"])
-
+        return unchanged("preview", lines=report["lines"])
+    head, tail = _split(before, request)
     compressor = context_engine_of(agent)
-    if skip_without_window:
-        # The package re-export, which the pre-package flat ``agent.context_engine`` also defines.
-        from agent.context_engine import ContextEngine
-        if isinstance(compressor, ContextEngine) and compressor.has_content_to_compress(head) is False:
-            return CompressResult("nothing_to_do", before, before, before_tokens, before_tokens, request)
-    # An in-place commit archives every durable row under the lease watermark, the kept tail's included, so
-    # it must store the tail again itself. It gets copies because the insert writes row ids onto them. A copy
-    # keeps its source's row id only while the source is unchanged since it was loaded (marker present): a
-    # resume merge rewrote the row and dropped the marker, and its id no longer bounds what the row holds.
-    tail_rows: list[dict[str, Any]] = []
-    for m in tail:
-        row = _fresh_compaction_message_copy(m)
-        if not m.get(_DB_PERSISTED_MARKER):
-            # A rewritten row's id does not bound the archive, but it and any row a merge
-            # folded into it were still in the compressor's input. Keep them named so the
-            # commit archives those originals instead of cloning them beside the tail.
-            dropped = row.pop("_row_id", None)
-            if isinstance(dropped, int) and not isinstance(dropped, bool) and dropped > 0:
-                absorbed = [*(row.get("_absorbed_row_ids") or ())]
-                if dropped not in absorbed:
-                    absorbed.append(dropped)
-                row["_absorbed_row_ids"] = absorbed
-        tail_rows.append(row)
+    if skip_without_window and not _has_window(compressor, head):
+        return unchanged("nothing_to_do")
+    tail_rows = _tail_copies(tail)
+    # An option left at its default is not passed: not every host's ``_compress_context`` takes all of them.
+    options = {"trigger": trigger or None, "task_id": task_id if task_id != "default" else None,
+               "snapshot_is_current": snapshot_is_current, "verbatim_tail": tail_rows or None}
     agent._last_compression_outcome = None  # set by an attempt that reaches its summary phase
     try:
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
-            defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
-            **({"task_id": task_id} if task_id != "default" else {}),
-            **({"snapshot_is_current": snapshot_is_current} if snapshot_is_current is not None else {}),
-            **({"verbatim_tail": tail_rows} if tail_rows else {}))
+            defer_context_engine_notification=True, **{name: value for name, value in options.items() if value is not None})
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
         raise
-    # Type-pinned (is True / str): bare truthiness is fooled by MagicMock auto-attributes on test doubles.
-    lock_signal = agent._compression_skipped_due_to_lock if isinstance(agent, _LockSkipLatch) else None
-    if lock_signal is True or isinstance(lock_signal, str):
-        agent._compression_skipped_due_to_lock = None
+    if skipped := _take_lock_skip(agent):
         finalize_context_engine_compression_notification(agent, committed=False)
-        return CompressResult("lock_skipped", before, before, before_tokens, before_tokens, request,
-                              lock_holder=lock_signal if isinstance(lock_signal, str) else None)
+        return unchanged("lock_skipped", lock_holder=skipped if isinstance(skipped, str) else None)
     # Stamped copies mean the commit stored the tail and already returned head + tail. A no-op or a
     # rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
-    if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
+    if not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
-    # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.
+    # flags: the owner's report is the result.
     summary = compression_report(agent)
     if summary is None:
         summary = summarize_manual_compression(before, compressed, before_tokens, after_tokens,
-                                               compression_state=compressor,
-                                               outcome=agent._last_compression_outcome)
+                                               compression_state=compressor, outcome=agent._last_compression_outcome)
     return CompressResult("compressed", before, list(compressed), before_tokens, after_tokens, request, summary=summary)
 
 
 def render_compress_result(result: CompressResult, *, prefix: str = "") -> list[str]:
     """Surface-neutral text lines for a result (each surface may add its own icon/prefix)."""
-    if result.status == "preview":
-        return [f"{prefix}{line}" for line in result.lines]
-    if result.status == "lock_skipped":
-        from agent.compaction.ui.display import describe_compression_lock_skip
-        return [f"{prefix}{describe_compression_lock_skip(result.lock_holder or True)}"]
-    if result.status == "nothing_to_do":
-        return [f"{prefix}Nothing to compress yet."]
-    summary = result.summary or {}
-    return [f"{prefix}{line}" for line in (summary.get("headline"), summary.get("token_line"), summary.get("note")) if line]
+    match result.status:
+        case "preview":
+            lines = result.lines
+        case "lock_skipped":
+            from agent.compaction.ui.display import describe_compression_lock_skip
+            lines = [describe_compression_lock_skip(result.lock_holder or True)]
+        case "nothing_to_do":
+            lines = ["Nothing to compress yet."]
+        case "compressed":
+            summary = result.summary or {}
+            lines = [line for line in (summary.get("headline"), summary.get("token_line"), summary.get("note")) if line]
+        case _:
+            assert_never(result.status)
+    return [f"{prefix}{line}" for line in lines]

@@ -154,9 +154,9 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
       if (current()) {
         setOAuthConnected(result.connected)
         if (result.connected && !result.replaced) {
-          notify({ kind: 'warning', message: g.signOutFailed })
+          notify({ kind: 'warning', durationMs: 0, message: g.signOutFailed })
         } else if (result.remoteConfirmed === false) {
-          notify({ kind: 'warning', title: g.signedOutTitle, message: g.signOutUnconfirmed })
+          notify({ kind: 'warning', durationMs: 0, title: g.signedOutTitle, message: g.signOutUnconfirmed })
         } else if (!result.replaced) {
           notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
         }

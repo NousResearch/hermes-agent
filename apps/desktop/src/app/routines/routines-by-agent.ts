@@ -1,16 +1,22 @@
 import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   isCronAuthError
 } from '@/store/cron'
+import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
+import { agentBackendProfile } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { machineOrderKey } from '@/store/portal-agent-order'
 
-import { $routineJobs } from './routine-dismissal'
+import { $routineJobs, markDismissedFailures } from './routine-dismissal'
+import { $machineRoutines, $windowMachine, machineEndpoint, pollMachineRoutines } from './routine-machines'
 import { compareRoutines } from './routine-model'
 
 export interface AgentRoutinesState {
@@ -18,6 +24,8 @@ export interface AgentRoutinesState {
   error: unknown
   failed: boolean
   jobs: CronJob[]
+  /** Another machine that has not answered yet: its agent may have routines. */
+  loading?: boolean
 }
 
 /** Whether a cron list request scope (`<connection>\0<profile|all>`) covers this agent owner. */
@@ -69,6 +77,36 @@ export function routinesByAgent(jobs: readonly CronJob[], scope: string): Map<st
   return byAgent
 }
 
+/** The same for an agent of a machine this window is not on; null for one of the window's own. */
+function useOtherMachineAgent(owner: { connectionId?: null | string; profile?: string }): AgentRoutinesState | null {
+  const own = useStore($windowMachine)
+  const lists = useStore($machineRoutines)
+  const dismissed = useStore($dismissedRoutineRuns)
+  const connectionId = owner.connectionId?.trim() ?? ''
+  const elsewhere = Boolean(connectionId && own) && machineOrderKey(connectionId) !== machineOrderKey(own)
+  const endpoint = useStore($connectionsRegistry) && machineEndpoint(connectionId)
+
+  useEffect(() => {
+    if (elsewhere) {
+      void pollMachineRoutines(connectionId)
+    }
+  }, [connectionId, elsewhere, endpoint])
+
+  if (!elsewhere) {
+    return null
+  }
+
+  // A saved connection pointed at another address: the old machine's list is not this one's.
+  const list = lists[connectionId]?.endpoint === endpoint ? lists[connectionId] : undefined
+  // The machine's list names its agents its own way, which a pinned SSH connection renames here.
+  const profile = agentBackendProfile({ connectionId, profile: owner.profile ?? '' }) ?? owner.profile
+  const marked = markDismissedFailures(list?.jobs ?? [], dismissed, { connectionId, profile: null })
+  const jobs = marked.filter(job => job.profile === profile).sort(compareRoutines)
+  const failed = jobs.length === 0 && Boolean(list?.failure || (profile && list?.unread.includes(profile)))
+
+  return { authFailed: false, error: null, failed, jobs, loading: !list }
+}
+
 /** One agent's routines plus load-failure state for its scope, so a 401 or fetch failure never reads as empty. */
 export function useAgentRoutinesState(owner: { connectionId?: null | string; profile?: string }): AgentRoutinesState {
   const jobs = useStore($routineJobs)
@@ -76,8 +114,14 @@ export function useAgentRoutinesState(owner: { connectionId?: null | string; pro
   const failure = useStore($cronJobsLoadFailure)
   const requestScope = useStore($apiRequestScope)
 
+  const elsewhere = useOtherMachineAgent(owner)
+
   if (!owner.profile) {
     return { authFailed: false, error: null, failed: false, jobs: [] }
+  }
+
+  if (elsewhere) {
+    return elsewhere
   }
 
   // An owner on the ambient source is on the connection the snapshot was read from.

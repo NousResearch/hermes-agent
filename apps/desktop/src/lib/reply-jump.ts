@@ -37,10 +37,11 @@ function targetElement(
 /** Scroll the replied-to message into view and pulse it. False when it is not
  *  currently rendered (a compacted/history-only original). `container` is the
  *  clicked quote header (or its transcript): split panes pass it so the query
- *  never jumps to the same id in a sibling pane. */
+ *  never jumps to the same id in a sibling pane. `block` is where it lands. */
 export function jumpToReplyTarget(
   target: Pick<ReplyTarget, 'messageId' | 'rowId'>,
-  container?: Element | null
+  container?: Element | null,
+  block: ScrollLogicalPosition = 'center'
 ): boolean {
   const element = targetElement(target, container)
 
@@ -60,7 +61,7 @@ export function jumpToReplyTarget(
   const smooth = !prefersReducedMotion()
   scrollForReader(
     element,
-    () => element.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'center' }),
+    () => element.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block }),
     smooth ? 'any' : 'up'
   )
   element.removeAttribute(HIGHLIGHT_ATTR)

@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, assert_never
 
 if TYPE_CHECKING:
     from agent.compaction.policy import CompactionPolicy
@@ -33,6 +33,17 @@ CODEX_APP_SERVER_MODES = ("native", "hermes", "off")
 _DEFAULT_RATIO = 0.5  # the ratio a clamp assumes when the parsed window had no input budget
 
 logger = logging.getLogger(__name__)
+
+
+def _runs_local_compressor(strategy: Strategy) -> bool:
+    """Hermes' own compressor may run: the whole job (``local``) or the safety net (``native_api``)."""
+    match strategy:
+        case "local" | "native_api":
+            return True
+        case "native_codex" | "disabled":
+            return False
+        case _:
+            assert_never(strategy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +66,7 @@ class RouteCompactionPlan:
 
     @property
     def compacts_locally(self) -> bool:
-        """Hermes' own compressor may run: the whole job (``local``) or the safety net (``native_api``)."""
-        return self.strategy in ("local", "native_api")
+        return _runs_local_compressor(self.strategy)
 
     @property
     def threshold_cap_applied(self) -> bool:
@@ -144,11 +154,11 @@ def resolve_route_compaction_plan(
         protect_last_n=max(0, int(policy.protect_last_n)),
         prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and (
             not native or (checkpoint_on_request and strategy == "native_api" and 0 < threshold < window)),
-        fallback_allowed=strategy in ("local", "native_api") and not policy.abort_on_failure,
+        fallback_allowed=_runs_local_compressor(strategy) and not policy.abort_on_failure,
         summary_model=summary_model or None,
         input_window=input_window,
         native_requested=native,
-        threshold_percent=float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0,
+        threshold_percent=_ratio(threshold_percent),
         threshold_cap=threshold_cap if isinstance(threshold_cap, int) and 0 < threshold_cap == threshold else None,
     )
 
@@ -169,7 +179,7 @@ def hypothetical_route_plan(
     from agent.compaction.policy import CompactionPolicy, compute_tail_budget
 
     window = max(0, _count(context_window))
-    ratio = float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0
+    ratio = _ratio(threshold_percent)
     trigger = _count(threshold_tokens, -1) if threshold_tokens is not None else int(window * ratio)
     trigger = max(0, trigger)
     left = window - max(0, _count(output_reservation))
@@ -196,13 +206,15 @@ def confirmed_window_budget(*, context_window: int, input_window: int, threshold
 
 def _count(value: Any, default: int = 0) -> int:
     """A token or row count an engine reports; anything that is not a finite number is *default*."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return default
-    return int(value)
+    return int(value) if _finite(value) else default
 
 
 def _finite(value: Any) -> TypeGuard[float]:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _ratio(value: Any) -> float:
+    return float(value) if _finite(value) and value > 0 else 0.0
 
 
 def summary_floor_tokens(engine: Any) -> int:

@@ -27,7 +27,7 @@ function Harness({
     <div onKeyDown={Harness.outerKeyDown}>
       <ModelPickerFilterBar
         copy={copy}
-        onFilterStateChange={setState}
+        onFilterStateChange={change => setState(current => ({ ...current, ...change }))}
         onSearchChange={() => {}}
         onSearchKeyDown={() => {}}
         pickerOpenId="picker-test"

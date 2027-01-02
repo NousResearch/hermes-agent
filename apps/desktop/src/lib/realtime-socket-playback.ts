@@ -1,4 +1,5 @@
-import { bytesFromBase64, resampleLinear } from './live-pcm'
+import { bytesFromBase64 } from './live-pcm'
+import { fadeGain, openPcmContext, pcm16ToFloat32, PcmPlayer } from './pcm-player'
 
 const OUTPUT_SAMPLE_RATE = 24_000
 
@@ -39,8 +40,7 @@ export class RealtimePlayback {
   private output: GainNode | null = null
   /** Play-context time the voice was silenced for a barge-in the server has not confirmed yet. */
   private silencedAt: null | number = null
-  private playHead = 0
-  private readonly playing = new Set<AudioBufferSourceNode>()
+  private player: null | PcmPlayer = null
   /** Assistant audio items still scheduled, in play order (several when replies queue back to back). */
   private scheduled: ScheduledItem[] = []
   /** Items a barge-in cut: the rest of their audio still streaming in is never played. */
@@ -53,7 +53,7 @@ export class RealtimePlayback {
 
   /** Whether any of the voice's audio is playing (or scheduled to) right now. */
   get active(): boolean {
-    return this.playing.size > 0
+    return this.player?.active ?? false
   }
 
   /** Queue one base64 PCM16 chunk of `itemId` after whatever is already scheduled. */
@@ -62,44 +62,36 @@ export class RealtimePlayback {
       return
     }
 
-    const context = (this.context ??= new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE }))
+    const context = (this.context ??= openPcmContext(OUTPUT_SAMPLE_RATE))
 
     if (!this.output) {
       this.output = context.createGain()
       this.output.connect(context.destination)
     }
-    const bytes = bytesFromBase64(b64)
-    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
-    const floats = new Float32Array(pcm.length)
 
-    for (let i = 0; i < pcm.length; i += 1) {
-      floats[i] = pcm[i] / 32_768
+    this.player ??= new PcmPlayer(context, this.output, () => this.onSpeakingChange(false))
+    const wasPlaying = this.player.active
+
+    if (itemId !== (this.scheduled.at(-1)?.id ?? '')) {
+      this.player.endReply()
     }
 
-    const samples = resampleLinear(floats, OUTPUT_SAMPLE_RATE, context.sampleRate)
-    const buffer = context.createBuffer(1, samples.length, context.sampleRate)
-    buffer.getChannelData(0).set(samples)
-    const source = context.createBufferSource()
-    source.buffer = buffer
-    source.connect(this.output)
-    const startAt = Math.max(context.currentTime + 0.02, this.playHead)
-    this.playHead = startAt + buffer.duration
-    this.schedule(itemId, contentIndex, startAt, buffer.duration, context.currentTime)
-    this.playing.add(source)
+    const played = this.player.play(pcm16ToFloat32(bytesFromBase64(b64)), OUTPUT_SAMPLE_RATE)
 
-    if (this.playing.size === 1) {
+    if (!played) {
+      return
+    }
+
+    this.schedule(itemId, contentIndex, played.at, played.end - played.at, context.currentTime)
+
+    if (!wasPlaying) {
       this.onSpeakingChange(true)
     }
+  }
 
-    source.onended = () => {
-      this.playing.delete(source)
-
-      if (this.playing.size === 0) {
-        this.onSpeakingChange(false)
-      }
-    }
-
-    source.start(startAt)
+  /** The server finished a reply: audio after this belongs to the next one. */
+  endReply(): void {
+    this.player?.endReply()
   }
 
   private schedule(itemId: string, contentIndex: number, at: number, duration: number, now: number): void {
@@ -125,11 +117,11 @@ export class RealtimePlayback {
   /** The user started talking over the voice (the mic's own reading): silence it now, ahead of the
    *  server's VAD. Returns false when nothing was playing. */
   silence(): boolean {
-    if (!this.output || !this.context || this.playing.size === 0 || this.silencedAt !== null) {
+    if (!this.output || !this.context || !this.active || this.silencedAt !== null) {
       return false
     }
 
-    this.output.gain.value = 0
+    fadeGain(this.context, this.output, 0)
     this.silencedAt = this.context.currentTime
 
     return true
@@ -139,8 +131,8 @@ export class RealtimePlayback {
   unsilence(): void {
     this.silencedAt = null
 
-    if (this.output) {
-      this.output.gain.value = 1
+    if (this.output && this.context) {
+      fadeGain(this.context, this.output, 1)
     }
   }
 
@@ -154,7 +146,7 @@ export class RealtimePlayback {
     items.forEach(item => this.cut.add(item.id))
 
     // Silenced early, the tail the user never heard may have finished playing (into silence) since.
-    if (!context || (this.playing.size === 0 && this.silencedAt === null)) {
+    if (!context || (!this.active && this.silencedAt === null)) {
       return []
     }
 
@@ -168,20 +160,8 @@ export class RealtimePlayback {
 
   /** Stop everything queued locally (the user started talking, or the call ended). */
   flush(): void {
-    const wasPlaying = this.playing.size > 0
-
-    for (const source of this.playing) {
-      source.onended = null
-
-      try {
-        source.stop()
-      } catch {
-        // already stopped
-      }
-    }
-
-    this.playing.clear()
-    this.playHead = 0
+    const wasPlaying = this.active
+    this.player?.stop()
     this.scheduled = []
     this.unsilence()
 
@@ -192,7 +172,9 @@ export class RealtimePlayback {
 
   close(): void {
     this.flush()
-    void this.context?.close().catch(() => undefined)
+    this.player?.close()
+    this.player = null
+    this.output = null
     this.context = null
   }
 }

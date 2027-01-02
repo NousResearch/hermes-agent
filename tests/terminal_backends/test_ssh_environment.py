@@ -3,11 +3,13 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from terminal_backends.remote_common import ssh_connect_timeout
 from terminal_backends.ssh import SSHEnvironment
 from terminal_backends import ssh as ssh_env
 
@@ -66,6 +68,16 @@ class TestBuildSSHCommand:
                       # A silent peer drops the master instead of hanging every command.
                       "ServerAliveInterval=15", "ServerAliveCountMax=3"):
             assert flag in cmd
+
+    def test_scp_reads_no_option_from_the_destination(self, monkeypatch):
+        """The single-file upload ends scp's options before its paths, like the ssh commands do."""
+        env = SSHEnvironment(host="h", user="-Eoption-shaped", port=2222)
+        ran: list[list[str]] = []
+        monkeypatch.setattr(ssh_env, "run_capture", lambda cmd, timeout: (
+            ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")))
+        env._scp_upload("/src/f.txt", "/dst/f.txt")
+        [scp] = [cmd for cmd in ran if cmd[0] == "scp"]
+        assert scp[scp.index("--") + 1:] == ["/src/f.txt", "-Eoption-shaped@h:/dst/f.txt"]
 
     def test_controlmaster_gated_off_on_windows(self, monkeypatch):
         """#73927: Windows OpenSSH has no Unix-domain ControlMaster, so the
@@ -483,3 +495,20 @@ class TestRealSSHBackend:
         assert _run(f"wc -c < {shlex.quote(path)}")["output"].strip() == str(len(content.encode()))
         read = json.loads(read_file_tool(path, task_id="ssh_test"))
         assert "beta: ünïcödé ✓" in read["content"], read
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(not shutil.which("ssh"), reason="needs an OpenSSH client")
+def test_connect_timeout_follows_the_users_ssh_config(tmp_path, monkeypatch):
+    """``-o ConnectTimeout`` beats ssh_config, so ours must not replace the user's. Without one every host
+    keeps the caller's default, behind a jump host too: a dead server there must fail as fast."""
+    config, shim = tmp_path / "ssh_config", tmp_path / "bin" / "ssh"
+    config.write_text("Host slow\n  ConnectTimeout 75\n  ProxyJump hop\nHost behind\n  ProxyJump hop\n", encoding="utf-8")
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\nexec {shutil.which("ssh")} -F {config} "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+
+    assert ssh_connect_timeout(["u@slow"], default=10) == ([], 75)
+    assert ssh_connect_timeout(["u@behind"], default=10) == (["-o", "ConnectTimeout=10"], 10)
+    assert ssh_connect_timeout(["u@plain"], default=10) == (["-o", "ConnectTimeout=10"], 10)

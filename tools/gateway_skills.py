@@ -87,9 +87,15 @@ GUIDES = (
     ),
     GatewaySkillEntry(
         name="gateway:hermes-mail",
-        description="Use for the agent's own Hermes Mail, drafts and calendar.",
+        description="Use for Hermes Mail claim, inbox, drafts and calendar.",
         toolkit="hermes_mail",
         gate="hermes-mail",
+    ),
+    GatewaySkillEntry(
+        name="gateway:triggers",
+        description="Use when the user wants to hear about things in their apps.",
+        toolkit="triggers",
+        gate="connector-events",
     ),
 )
 
@@ -133,7 +139,7 @@ def _gateway_origin(config: Optional[ConnectorConfig] = None) -> Optional[str]:
     return origin if origin and is_managed_nous_gateway_url(f"{origin}/v1/skills") else None
 
 
-def _token_flags() -> frozenset[str]:
+def token_flags() -> frozenset[str]:
     """Gates on the cached access token, from config and the auth store only: no network, no OAuth refresh.
     Guests get none, whatever their token carries: at general availability a guest token holds the gate too."""
     state = _read_nous_provider_state()
@@ -153,7 +159,7 @@ def _token_flags() -> frozenset[str]:
 def _admitted(config: Optional[ConnectorConfig] = None) -> tuple[GatewaySkillEntry, ...]:
     if _gateway_origin(config) is None:
         return ()
-    flags = _token_flags()
+    flags = token_flags()
     return tuple(guide for guide in GUIDES if guide.gate in flags)
 
 

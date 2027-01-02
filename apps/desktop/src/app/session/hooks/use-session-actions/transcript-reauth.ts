@@ -2,16 +2,25 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { sessionReadOwnerPin } from '@/api/client'
-import type { ProfileScope } from '@/hermes'
+import type { ProfileScope, SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { signInToGateway } from '@/store/machine-sign-in'
+import { onMachineSignedIn, signInToGateway } from '@/store/machine-sign-in'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState, requestSessionResume } from '@/store/session'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import {
+  type SessionOwnerRoute,
+  sessionOwnerRouteFromScope,
+  type SessionOwnerScope,
+  type SessionProfileRoute
+} from '@/store/session-request-router'
+
+import { transcriptRestScope } from './provisional-transcript'
+import { openResumeGateway, rememberResolvedResumeOwner, resolveResumeOwner } from './resume-owner'
+import { resolveStoredSession } from './utils'
 
 /** The gateway refused this chat's sign-in: the dial's own verdict, or a history read's 401, whose HTTP
  *  status and JSON Electron's IPC transport keeps in the error message. */
@@ -85,6 +94,7 @@ interface HistorySignInRequest {
 
 export interface HistorySignIn {
   connectionId?: string
+  owner?: SessionOwnerRoute
   pending: boolean
   signIn: () => void
   storedSessionId: string
@@ -92,6 +102,22 @@ export interface HistorySignIn {
 
 /** Only the currently selected chat owns this presentation state. */
 export const $historySignIn = atom<HistorySignIn | null>(null)
+
+/** Take the prompt down and load its chat. Whoever gets here first does it, so a sign-in resumes once. */
+function resumeSignedInChat(prompt: HistorySignIn): void {
+  $historySignIn.set(null)
+  requestSessionResume(prompt.storedSessionId, prompt.owner)
+}
+
+// However the machine was signed in to (this prompt, its notice, Settings → Machines, another
+// window) or came back, the prompt does not outlive it.
+onMachineSignedIn(connectionId => {
+  const prompt = $historySignIn.get()
+
+  if (prompt?.connectionId === connectionId) {
+    resumeSignedInChat(prompt)
+  }
+})
 
 /** A selected chat whose history still needs authentication gets one manual recovery action. */
 export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessionId }: HistorySignInRequest): boolean {
@@ -139,7 +165,11 @@ export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessi
         return
       }
 
-      requestSessionResume(storedSessionId, owner)
+      const prompt = $historySignIn.get()
+
+      if (prompt) {
+        resumeSignedInChat(prompt)
+      }
 
       if ($gatewayState.get() !== 'open' && $connection.get()?.baseUrl === target.url) {
         await reconnectGateway({ forceRevalidate: true })
@@ -153,7 +183,85 @@ export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessi
     }
   }
 
-  $historySignIn.set({ connectionId: target.connectionId, pending: false, signIn, storedSessionId })
+  $historySignIn.set({ connectionId: target.connectionId, owner, pending: false, signIn, storedSessionId })
 
   return true
+}
+
+export interface PreparedResumeGateway {
+  offerFallbackSignIn: (fallbackError: unknown, err: unknown) => boolean
+  offerSignIn: (error: unknown) => boolean
+  offerSignInIfEmpty: (error: unknown, historyReadError: unknown, messageCount: number) => boolean
+  resolvedConnectionId: string
+  sessionOwner: SessionOwnerScope
+  sessionProfile: string | undefined
+  sessionRestScope: ProfileScope
+  storedForProfile: SessionInfo | undefined
+}
+
+/**
+ * Probe stored session ownership, resolve its target gateway, and dial it —
+ * latching `$historySignIn` when the dial is refused (#178429). A refused
+ * metadata read decides nothing: the dial may renew the sign-in silently.
+ */
+export async function prepareResumeGateway(params: {
+  ambientConnectionId: string
+  closeEarlyReadPaint: () => void
+  isCurrent: () => boolean
+  ownerRoute: SessionProfileRoute | undefined
+  paintProvisional: (scope: ProfileScope) => void
+  storedSessionId: string
+}): Promise<PreparedResumeGateway | null> {
+  const storedForProfile = await resolveStoredSession(params.storedSessionId, params.ownerRoute)
+  const sessionProfile = storedForProfile?.profile
+
+  if (!params.isCurrent()) {
+    params.closeEarlyReadPaint()
+
+    return null
+  }
+
+  const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(
+    params.ownerRoute,
+    storedForProfile,
+    params.ambientConnectionId
+  )
+
+  rememberResolvedResumeOwner(params.storedSessionId, params.ownerRoute, storedForProfile, sessionOwner)
+
+  const sessionRestScope = transcriptRestScope(params.ownerRoute, storedForProfile, params.ambientConnectionId)
+  params.paintProvisional(sessionRestScope)
+
+  const offerSignIn = (error: unknown) =>
+    offerHistorySignIn({
+      error,
+      isCurrent: params.isCurrent,
+      owner: sessionOwnerRouteFromScope(sessionOwner),
+      scope: sessionRestScope,
+      storedSessionId: params.storedSessionId
+    })
+
+  try {
+    await openResumeGateway(resolvedConnectionId, params.ownerRoute, sessionProfile).finally(
+      params.closeEarlyReadPaint
+    )
+  } catch (dialError) {
+    if (offerSignIn(dialError)) {
+      return null
+    }
+
+    throw dialError
+  }
+
+  return {
+    offerFallbackSignIn: (fallbackError, err) => Boolean(fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))),
+    offerSignIn,
+    offerSignInIfEmpty: (error, historyReadError, messageCount) =>
+      messageCount === 0 && isHistorySessionRejection(historyReadError) && offerSignIn(error),
+    resolvedConnectionId,
+    sessionOwner,
+    sessionProfile,
+    sessionRestScope,
+    storedForProfile
+  }
 }

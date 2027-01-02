@@ -30,7 +30,8 @@ export function useRemoteProbe({ enabled, url, revision, onResult, onReset }: Re
   const invalidateProbe = (): void => {
     targetSeq.current += 1
     setProbe(null)
-    setProbeStatus('idle')
+    // The effect settles the new target; an 'idle' in between would drop the checking row for a frame.
+    setProbeStatus(status => (status === 'idle' ? status : 'probing'))
   }
 
   const acceptProbe = (result: DesktopConnectionProbeResult): void => {

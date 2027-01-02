@@ -156,7 +156,7 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
         base_url = api_mode = ""
     # Heal a stale provider persisted by an older build (renamed/removed custom provider → "Unknown provider"):
     # recover ``custom:<name>`` from the stored base_url, then from the entry serving the model; else drop it.
-    if provider and not _is_routable_provider(provider):
+    if provider and route.origin != "typed" and not _is_routable_provider(provider):
         healed = None
         try:
             from hermes_cli.runtime_provider import canonical_custom_identity
@@ -171,11 +171,15 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             # The route is gone with its endpoint and wire: on the default provider they would send
             # that provider's credentials to the stored URL.
             provider = base_url = api_mode = ""
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(_load_cfg(), model):  # ty: ignore[unresolved-reference] -- bound from server.py
+                model = ""  # stamped by the profile's default alias: no pick
     if model:
         # Same dict-shaped override live /model switches use, so a DB-restored session keeps custom endpoint
         # metadata across resume and rebuilds (/new). Raw api_key is never persisted/restored.
         overrides["model_override"] = {
-            "model": model, "provider": provider or None, "base_url": base_url or None, "api_mode": api_mode or None}
+            "model": model, "provider": provider or None, "base_url": base_url or None, "api_mode": api_mode or None,
+            **({"route_origin": route.origin} if route.origin else {})}
     if provider:
         overrides["provider_override"] = provider
     if isinstance(reasoning_config, dict):
@@ -201,11 +205,12 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
     agent = session_route_view(agent)
     attr = lambda k: str(getattr(agent, k, "") or "").strip()
     model, base_url = attr("model"), attr("base_url")
-    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from hermes_cli.runtime_provider_custom import route_origin, session_provider_identity
     provider = session_provider_identity(attr("provider"), attr("requested_provider"), base_url, model)
     reasoning_config = getattr(agent, "reasoning_config", None)
     live = {
         "model": model, "provider": provider, "base_url": base_url, "api_mode": attr("api_mode"),
+        "route_origin": route_origin(attr("provider"), attr("requested_provider"), base_url),
         # An empty dict is still a real (present) reasoning config.
         "reasoning_config": reasoning_config if isinstance(reasoning_config, dict) else None,
         "service_tier": getattr(agent, "service_tier", None),
@@ -557,7 +562,7 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         resolve_kwargs = {}
         provider_norm = str(requested_provider or "").strip().lower()
         # An empty provider names no route either; once the main slot targets another model it 404s (#132648).
-        if provider_norm == "custom":
+        if provider_norm == "custom" and model_override.get("route_origin") != "typed":
             from hermes_cli.runtime_provider import canonical_custom_identity
             if recovered := canonical_custom_identity(base_url=override_base_url or None, model=model or None):
                 requested_provider = recovered
@@ -579,6 +584,10 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         if provider_override:
             requested_provider = provider_override
         resolve_kwargs = {"requested": requested_provider, "target_model": model or None}
+        from hermes_cli.model_switch_providers import default_alias_request
+        if not (model_override or provider_override or requested_provider or _env_model_seed()) and (
+                alias := default_alias_request(_load_cfg())):  # ty: ignore[unresolved-reference] -- bound from server.py
+            resolve_kwargs, model, requested_provider = alias, alias["target_model"], alias["requested"]
         overrides = {}
     resolution = _resolve_runtime_with_fallback(resolve_kwargs)
     if resolution.used_fallback:
@@ -605,6 +614,9 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         # now is called with the key resolved for it.
         overrides.pop("api_key", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
+    if isinstance(model_override, dict) and resolution.runtime.get("requested_provider") == "custom":
+        from hermes_cli.runtime_provider_custom import configured_custom
+        resolution.runtime["requested_provider"] = configured_custom("custom", model_override.get("route_origin"))
     if any(overrides.values()):
         _rederive_per_model_route(model, resolution.runtime)
     return model, resolution.runtime
@@ -657,6 +669,8 @@ def _make_agent(
     if synthetic is not None:
         return synthetic
     from agent.onboarding_session import onboarding_toolsets
+    from hermes_cli.config import cfg_get
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     from run_agent import AIAgent
     # MCP discovery runs in a daemon thread (a dead server can't freeze the shell); the agent snapshots its tool
     # list once, so briefly wait for in-flight discovery. Dashboard /api/ws uses mcp_startup; TUI stdio uses entry.
@@ -666,7 +680,7 @@ def _make_agent(
     cfg = _load_cfg()
     # Load hooks alongside the same profile config used to construct this agent.
     from agent.shell_hooks import register_from_config
-    register_from_config(cfg)
+    register_from_config(cfg, serves_home=False)
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
@@ -683,6 +697,7 @@ def _make_agent(
             base_url=runtime.get("base_url"), api_key=runtime.get("api_key"), api_mode=runtime.get("api_mode"),
             acp_command=runtime.get("command"), acp_args=runtime.get("args"),
             credential_pool=runtime.get("credential_pool"), quiet_mode=True,
+            credential_source=runtime_credential_source(runtime),
             verbose_logging=False,  # DEBUG agent logging; independent of tool_progress_mode
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
@@ -695,6 +710,7 @@ def _make_agent(
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
             provider_sort=_pr.get("sort"), provider_require_parameters=_pr.get("require_parameters", False),
             provider_data_collection=_pr.get("data_collection"), platform=platform, session_id=session_id or key,
+            openrouter_min_coding_score=cfg_get(cfg, "openrouter", "min_coding_score"),
             cwd=cwd_override,
             # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
@@ -705,10 +721,12 @@ def _make_agent(
             checkpoints_enabled=_resolve_checkpoints_enabled(cfg),
             pass_session_id=is_truthy_value(os.environ.get("HERMES_TUI_PASS_SESSION_ID")),
             skip_context_files=ignore_rules, skip_memory=ignore_rules, fallback_model=_load_fallback_model(),
+            skip_memory_prompt=ignore_rules,
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
     agent.reasoning_started_callback = lambda: _emit("reasoning.started", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
+    agent.turn_finishing_callback = lambda: _emit("turn.finishing", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

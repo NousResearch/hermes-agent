@@ -30,11 +30,8 @@ from agent.compaction.context_compressor import (
     _MAX_PRUNED_SKILL_MARKERS,
     _skill_pruned_marker,
 )
-from agent.compaction.conversation_compression import (
-    _PRUNED_SKILL_RELOAD_NOTICE_HEADER,
-    _pruned_skill_reload_notice,
-    _strip_stale_todo_snapshot,
-)
+from agent.compaction.conversation_compression import _pruned_skill_reload_notice, _strip_stale_todo_snapshot
+from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -73,7 +70,7 @@ def _build_agent_with_db(db, session_id: str, platform: str = "cli"):
 def _msgs(n=20):
     # Large enough that the fake compressor's output is a genuine shrink —
     # the no-growth commit guard refuses compressions that grow the
-    # transcript (see test_compression_rotation_state.py for the same shape).
+    # transcript.
     return [
         {
             "role": "user" if i % 2 == 0 else "assistant",

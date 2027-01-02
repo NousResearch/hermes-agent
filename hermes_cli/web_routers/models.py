@@ -187,12 +187,15 @@ async def get_model_options(
     include_unconfigured: bool = False,
     explicit_only: bool = False,
     picker_usage: bool = False,
+    removed_provider: Optional[str] = None,
 ):
     """Authenticated providers + curated model lists — REST twin of the ``model.options``
     JSON-RPC on tui_gateway, same response shape so ``ModelPickerDialog`` shares the types.
     ``profile`` scopes the picker context so the Models page reads the SAME profile
     /api/model/set writes. ``refresh`` busts the per-provider model-id disk cache
-    (picker's explicit "Refresh Models"); normal opens stay on the 1h cache."""
+    (picker's explicit "Refresh Models"); normal opens stay on the 1h cache.
+    ``removed_provider`` asks one question instead of listing: ``provider_removed`` says whether the
+    profile can no longer resolve that name. An older backend ignores it and answers the list."""
     with http_failure("GET /api/model/options failed", 500, detail="Failed to list model options"):
         skew_msg = _dashboard_code_skew_guard()
         if skew_msg:
@@ -207,6 +210,9 @@ async def get_model_options(
             # block 15s on a models.dev cache miss, and _profile_scope's RLock held across
             # that starves concurrent /api/config and freezes the server.
             with _config_profile_scope(profile):
+                if removed_provider:
+                    from hermes_cli.runtime_provider_custom import provider_removed
+                    return {"providers": [], "provider_removed": provider_removed(removed_provider)}
                 return build_model_options_payload(
                     load_picker_context(), explicit_only=bool(explicit_only), picker_usage=picker_usage is True,
                     include_unconfigured=bool(include_unconfigured), refresh=bool(refresh))

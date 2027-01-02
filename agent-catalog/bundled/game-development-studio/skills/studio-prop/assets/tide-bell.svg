@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="label">
+  <title id="label">Tide bell</title>
+  <g stroke="#071e27" stroke-width="4" stroke-linejoin="round">
+    <circle cx="32" cy="11" r="7" fill="#8fe4cc"/>
+    <circle cx="32" cy="51" r="9" fill="#ff875d"/>
+    <path d="M8 46C21 37 9 14 32 14S43 37 56 46V50H8Z" fill="#ffcc76"/>
+    <path d="M11 44H53"/>
+  </g>
+  <path d="M22 36Q23 21 31 21" stroke="#fff4d9" stroke-linecap="round" stroke-width="4" fill="none"/>
+</svg>

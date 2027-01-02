@@ -241,6 +241,9 @@ async def test_session_control_writes_on_a_messaging_session_name_the_owning_cha
     detail = (error.get('data') or {}).get('detail') or ''
     assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
     assert '/heartbeat.clear' not in detail and '/subgoal.clear' not in detail
+    # What a client words in the user's language: the app's name only, nothing about the chat (#173492).
+    assert set(error['data']) == {'reason', 'field', 'detail', 'platform'}
+    assert error['data']['platform'] == 'telegram' and 'card-chat' not in str(error)
 
 
 @pytest.mark.asyncio
@@ -260,6 +263,7 @@ async def test_matrix_and_api_sessions_use_chat_or_session_wording(owner):
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
     assert detail == '/goal runs in the api session, not from this viewer', reply
     assert 'chat' not in detail
+    assert 'platform' not in reply['error']['data']
 
     webhook = owner.authority.register(SessionSource(
         platform=Platform.WEBHOOK, chat_id='hook-chat', chat_type='dm', user_id='human'))

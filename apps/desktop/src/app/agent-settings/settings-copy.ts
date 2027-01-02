@@ -52,7 +52,7 @@ const copy = {
     sttAutomaticOff: 'Automatic (speech-to-text is off)',
     sttNotInPlan: 'Not in your plan',
     sttNothingReady:
-      'No speech-to-text provider can run for this agent yet. Voice input fails until one is set up: Local Whisper below, or pick another provider.',
+      'No speech-to-text provider can run for this agent yet. Voice input fails until one is set up: Local transcription below, or pick another provider.',
     sttOrApiKey: 'Or use an API key instead:',
     sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
     sttViewPlans: 'View plans',
@@ -97,7 +97,7 @@ const copy = {
     sttAutomaticOff: 'Automatique (reconnaissance vocale désactivée)',
     sttNotInPlan: 'Hors de votre forfait',
     sttNothingReady:
-      'Aucun fournisseur de reconnaissance vocale ne peut fonctionner pour cet agent. La saisie vocale échoue tant qu’aucun n’est configuré : Local Whisper ci-dessous, ou choisissez un autre fournisseur.',
+      'Aucun fournisseur de reconnaissance vocale ne peut fonctionner pour cet agent. La saisie vocale échoue tant qu’aucun n’est configuré : Local transcription ci-dessous, ou choisissez un autre fournisseur.',
     sttOrApiKey: 'Ou utilisez plutôt une clé API :',
     sttNotEntitled:
       'Votre forfait Nous n’inclut pas la reconnaissance vocale. Changez de forfait ou choisissez un autre fournisseur.',
@@ -144,7 +144,7 @@ const copy = {
     sttAutomaticOff: 'Automatisch (Spracherkennung ist aus)',
     sttNotInPlan: 'Nicht in Ihrem Tarif',
     sttNothingReady:
-      'Für diesen Agenten kann noch kein Speech-to-Text-Anbieter laufen. Spracheingabe schlägt fehl, bis einer eingerichtet ist: Local Whisper unten oder ein anderer Anbieter.',
+      'Für diesen Agenten kann noch kein Speech-to-Text-Anbieter laufen. Spracheingabe schlägt fehl, bis einer eingerichtet ist: Local transcription unten oder ein anderer Anbieter.',
     sttOrApiKey: 'Oder stattdessen einen API-Schlüssel verwenden:',
     sttNotEntitled:
       'Ihr Nous-Tarif enthält kein Speech-to-Text. Wechseln Sie den Tarif oder wählen Sie einen anderen Anbieter.',
@@ -190,7 +190,7 @@ const copy = {
     sttAutomaticOff: 'Automático (voz a texto desactivado)',
     sttNotInPlan: 'No incluido en tu plan',
     sttNothingReady:
-      'Ningún proveedor de voz a texto puede funcionar para este agente todavía. La entrada de voz falla hasta que configures uno: Local Whisper abajo, o elige otro proveedor.',
+      'Ningún proveedor de voz a texto puede funcionar para este agente todavía. La entrada de voz falla hasta que configures uno: Local transcription abajo, o elige otro proveedor.',
     sttOrApiKey: 'O usa una clave de API en su lugar:',
     sttNotEntitled: 'Tu plan de Nous no incluye voz a texto. Cambia de plan o elige otro proveedor.',
     sttViewPlans: 'Ver planes',
@@ -236,7 +236,7 @@ const copy = {
     sttAutomaticOff: '自動（音声入力はオフ）',
     sttNotInPlan: 'プランに含まれていません',
     sttNothingReady:
-      'このエージェントで動作する音声認識プロバイダーがまだありません。設定するまで音声入力は失敗します。下の Local Whisper を設定するか、別のプロバイダーを選んでください。',
+      'このエージェントで動作する音声認識プロバイダーがまだありません。設定するまで音声入力は失敗します。下の Local transcription を設定するか、別のプロバイダーを選んでください。',
     sttOrApiKey: 'または API キーを使う:',
     sttNotEntitled:
       'ご利用の Nous プランには音声認識が含まれていません。プランを変更するか、別のプロバイダーを選んでください。',
@@ -281,7 +281,7 @@ const copy = {
     sttAutomaticOff: '自动（语音转文字已关闭）',
     sttNotInPlan: '不在你的套餐内',
     sttNothingReady:
-      '此智能体还没有可运行的语音转文字提供商。设置好之前语音输入会失败：设置下方的 Local Whisper，或选择其他提供商。',
+      '此智能体还没有可运行的语音转文字提供商。设置好之前语音输入会失败：设置下方的 Local transcription，或选择其他提供商。',
     sttOrApiKey: '或改用 API 密钥：',
     sttNotEntitled: '你的 Nous 套餐不包含语音转文字。请更换套餐，或选择其他提供商。',
     sttViewPlans: '查看套餐',
@@ -325,7 +325,7 @@ const copy = {
     sttAutomaticOff: '自動（語音轉文字已關閉）',
     sttNotInPlan: '不在你的方案內',
     sttNothingReady:
-      '此智慧體還沒有可執行的語音轉文字供應商。設定好之前語音輸入會失敗：設定下方的 Local Whisper，或選擇其他供應商。',
+      '此智慧體還沒有可執行的語音轉文字供應商。設定好之前語音輸入會失敗：設定下方的 Local transcription，或選擇其他供應商。',
     sttOrApiKey: '或改用 API 金鑰：',
     sttNotEntitled: '你的 Nous 方案不包含語音轉文字。請更換方案，或選擇其他供應商。',
     sttViewPlans: '查看方案',
@@ -370,7 +370,7 @@ const copy = {
     sttAutomaticOff: 'Автоматически (распознавание речи выключено)',
     sttNotInPlan: 'Не входит в ваш тариф',
     sttNothingReady:
-      'Для этого агента пока не может работать ни один провайдер распознавания речи. Голосовой ввод не работает, пока вы его не настроите: Local Whisper ниже или другой провайдер.',
+      'Для этого агента пока не может работать ни один провайдер распознавания речи. Голосовой ввод не работает, пока вы его не настроите: Local transcription ниже или другой провайдер.',
     sttOrApiKey: 'Или используйте API-ключ:',
     sttNotEntitled: 'Ваш тариф Nous не включает распознавание речи. Смените тариф или выберите другого провайдера.',
     sttViewPlans: 'Посмотреть тарифы',
@@ -414,7 +414,7 @@ const copy = {
     sttAutomaticOff: 'تلقائي (تحويل الكلام إلى نص متوقف)',
     sttNotInPlan: 'غير مشمول في خطتك',
     sttNothingReady:
-      'لا يوجد بعد مزود لتحويل الكلام إلى نص يمكنه العمل لهذا الوكيل. سيفشل الإدخال الصوتي حتى تُعدّ واحدًا: Local Whisper أدناه، أو اختر مزودًا آخر.',
+      'لا يوجد بعد مزود لتحويل الكلام إلى نص يمكنه العمل لهذا الوكيل. سيفشل الإدخال الصوتي حتى تُعدّ واحدًا: Local transcription أدناه، أو اختر مزودًا آخر.',
     sttOrApiKey: 'أو استخدم مفتاح API بدلاً من ذلك:',
     sttNotEntitled: 'خطة Nous الخاصة بك لا تتضمن تحويل الكلام إلى نص. غيّر خطتك أو اختر مزودًا آخر.',
     sttViewPlans: 'عرض الخطط',

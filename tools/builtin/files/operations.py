@@ -11,7 +11,6 @@ import binascii
 import os
 import re
 import sys
-import difflib
 import hashlib
 import json
 import logging
@@ -37,6 +36,7 @@ from tools.builtin.files.models import (
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.masks import shown_diff
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -893,6 +893,7 @@ class ShellFileOperations(FileOperations):
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "
+            f"{_native_io.READ_ONLY_SHELL_CHECK}"
             'cat > "$tmp"; '
             # A dropped connection looks like the end of the content to `cat`: swap only the whole of it.
             f'[ "$(wc -c < "$tmp")" -eq {size} ] '
@@ -912,9 +913,9 @@ class ShellFileOperations(FileOperations):
         return head_result.exit_code == 0 and _has_bom(head_result.stdout)
 
     def _unified_diff(self, old_content: str, new_content: str, filename: str) -> str:
-        return ''.join(difflib.unified_diff(
+        return shown_diff(
             old_content.splitlines(keepends=True), new_content.splitlines(keepends=True),
-            fromfile=f"a/{filename}", tofile=f"b/{filename}"))
+            fromfile=f"a/{filename}", tofile=f"b/{filename}", path=filename)
 
     # --- READ ---------------------------------------------------------------
 
@@ -1897,7 +1898,7 @@ class ShellFileOperations(FileOperations):
                     "performed; do not re-send this patch."))
         err_msg = error or f"Could not find match for old_string in {path}"
         try:
-            err_msg += format_no_match_hint(err_msg, match_count, old_string, content)
+            err_msg += format_no_match_hint(err_msg, match_count, old_string, content, path)
         except Exception:
             pass
         return PatchResult(error=err_msg)
@@ -1948,7 +1949,7 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            content, old_string, new_string, replace_all, path=path, correction_notes=correction_notes,
             keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)

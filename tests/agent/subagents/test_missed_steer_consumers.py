@@ -10,6 +10,8 @@ import pytest
 from agent.completion_notices.rendering import _format_async_delegation
 from agent.subagents import results
 from agent.subagents.background import completion_event
+from agent.subagents.child_run import _ChildRun
+from agent.subagents.progress import format_subagent_complete_failure
 from agent.subagents.redaction import redact_completion_event
 from agent.subagents.registry import steer_subagent
 from tests.tools.test_delegate_output_schema import _StubChild, _StubParent
@@ -92,7 +94,9 @@ def test_every_consumer_renders_the_typed_missed_steer_once(ordering, hooks):
     assert json.loads(entry["summary"]) == json.loads(ANSWER) and NOTE not in entry["summary"]
     assert "missed_steer_beside" not in entry
 
-    # subagent.complete: the note rides after the clipped text, so neither clip cuts it off.
+    # subagent.complete: the note rides after the clipped text, so neither clip cuts it off; the typed field rides
+    # beside it so line renderers (CLI tree echo, gateway notice) need not parse the text.
+    assert complete["missed_steer"] == "use metric units"
     for key, clip in (("preview", 160), ("summary", 500)):
         assert complete[key].startswith(ANSWER[:clip]) and complete[key].count(NOTE) == 1
         assert complete[key].endswith("use metric units]")
@@ -114,6 +118,7 @@ def test_missed_steer_is_redacted_on_every_path(opt_out, hooks, monkeypatch):
         monkeypatch.setattr("agent.redact._redact_enabled", lambda: False)
     entry, complete, parent = _run(f"use key {SECRET}", "finalizer")
 
+    assert complete["missed_steer"] == entry["missed_steer"]
     parent_copies = [entry["missed_steer"], complete["preview"], complete["summary"]]
     parent_copies += [_format_async_delegation(evt) for evt in _notices(entry)]
     for text in parent_copies:
@@ -133,3 +138,15 @@ def test_review_text_names_the_missed_steer_beyond_the_cap():
     text = _extract_review_text({"results": [{"status": "completed", "summary": "x" * 9000,
                                               "missed_steer": "check auth"}]}, cap=400)
     assert len(text) <= 400 and text.count(NOTE) == 1 and text.endswith("check auth]")
+
+
+def test_failure_event_carries_the_typed_missed_steer_and_its_line_keeps_the_error():
+    """``finish_failed`` (every failure path) relays the steer typed beside the note-carrying text, so the
+    CLI tree echo / gateway notice line shows the real error and the note once."""
+    events = []
+    run = SimpleNamespace(child_progress_cb=lambda event, **kw: events.append((event, kw)), attach_worktree=lambda e: e)
+    entry = _ChildRun.finish_failed(run, {"status": "failed", "duration_seconds": 3}, "check auth", preview="boom")
+    (name, complete), = events
+    assert name == "subagent.complete" and entry["missed_steer"] == complete["missed_steer"] == "check auth"
+    line = format_subagent_complete_failure("g", complete["preview"], complete)
+    assert ": boom." in line and line.count(NOTE) == 1 and line.endswith("check auth]")

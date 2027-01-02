@@ -17,13 +17,13 @@ from hermes_cli.memory_provider_migration import (
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _auth_store, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
-    _tree_lists, plugin_present,
+    _auth_store, _host_isolated, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
+    _tree_lists, core_ran_platform, gateway_ran_platform, plugin_present,
 )
-from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
+from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use, feature_notice
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
 from hermes_cli.left_core_migration.locks import _installs_held, startup_lock_wait
-from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
+from hermes_cli.left_core_migration.notices import RoutineNotice, _claim_notices, _queue_notice
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +131,43 @@ _USED_KEY = "_left_core_used"
 def record_core_use(home: Path, config: dict, version: int, *, first_stamp: bool = False) -> bool:
     """Config step *version* hook, before it writes *config* (*home*'s raw config.yaml, still showing the
     core-era setup): mark every row that left core at *version* and that *home* uses. Returns whether
-    *config* changed. The launch home's process env counts, as at agent start. *first_stamp*: *config* is
-    the first stamp of a missing or unstamped file, which proves no core-era use for a :attr:`labs` row."""
-    used = [feature for feature in table.LEFT_CORE if feature.left_at == version and not (first_stamp and feature.labs)
-            and not _marked(config, _USED_KEY, feature) and feature_in_use(feature, home, process_env=True)]
+    *config* changed. The launch home's process env counts, as at agent start; so does a platform the home's
+    gateway ran (:func:`gateway_ran_platform`), whose credentials a `hermes update` shell may not see. Only this
+    step can read that record as core use: until it ran, core shipped the platform and its plugin stood down;
+    later the plugin writes the same entry. *first_stamp*: *config* is
+    the first stamp of a missing or unstamped file, which proves no core-era use for a :attr:`labs` row; only the
+    gateway's record from core's time does (:func:`core_ran_platform`)."""
+    def ran(feature: LeftCoreFeature) -> bool:
+        if first_stamp and feature.labs:
+            return _core_ran(home, feature)
+        return (feature_in_use(feature, home, process_env=True)
+                or bool(feature.platform) and gateway_ran_platform(home, feature.platform))
+
+    used = [feature for feature in table.LEFT_CORE
+            if feature.left_at == version and not _marked(config, _USED_KEY, feature) and ran(feature)]
     for feature in used:
         _mark(config, _USED_KEY, feature)
     return bool(used)
+
+
+def _core_ran(home: Path, feature: LeftCoreFeature) -> bool:
+    return bool(feature.platform) and core_ran_platform(home, feature.plugin, feature.platform, feature.left_at)
+
+
+def _keep_proof(home: Path, feature: LeftCoreFeature) -> None:
+    """Write :func:`_core_ran`'s answer into config.yaml, as *feature*'s config step does for a stamped home. The
+    gateway's record is no lasting proof: a multiplexer drops its profiles' entries at each start."""
+    from hermes_cli.config import user_config_edit, atomic_config_write
+    from hermes_cli.config_backend import config_exists
+    path = home / "config.yaml"
+    try:
+        with user_config_edit(path) as config:
+            _mark(config, _USED_KEY, feature)
+            if not config_exists(path):
+                _stamp_created(home, config)
+            atomic_config_write(path, config)
+    except Exception as exc:  # health: allow BLE001 -- read-only or invalid config.yaml: this pass still has the proof
+        logger.debug("left-core: proof of core use not kept for %s: %s", home, exc)
 
 
 def _predates_split(home: Path, feature: LeftCoreFeature) -> bool:
@@ -145,15 +175,15 @@ def _predates_split(home: Path, feature: LeftCoreFeature) -> bool:
     config step), that step recorded the feature in use, or config.yaml is missing or unstamped. Every
     config.yaml Hermes writes carries a stamp, and the first save that stamps one records the rows in use
     (``config_version_stamp.note_first_stamp``), so only a home from before the split lacks it; core ran
-    the feature there from its .env alone. A :attr:`~LeftCoreFeature.labs` row takes only the stamp as
-    proof: a missing or unstamped config.yaml is also a new home whose setup wrote only .env."""
+    the feature there from its .env alone. For a :attr:`~LeftCoreFeature.labs` row that is no proof (a new home
+    whose setup wrote only .env looks the same); the gateway's record from core's time is (:func:`_core_ran`)."""
     if not feature.left_at:
         return True
     config = _read_config(home)
     if _marked(config, _USED_KEY, feature):
         return True
     if "_config_version" not in config:
-        return not feature.labs
+        return not feature.labs or _core_ran(home, feature)
     try:
         return int(config["_config_version"]) < feature.left_at
     except (TypeError, ValueError):
@@ -307,6 +337,8 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
                 told.add(feature.plugin)
                 _say_post_split(home, feature, say=say, backoff=backoff, process_env=process_env)
             continue
+        if feature.labs and "_config_version" not in config and not _marked(config, _USED_KEY, feature):
+            _keep_proof(home, feature)
         present = _installed_for_good(home, feature.plugin)
         # Core ran the feature despite that entry; the plugin the home has honours it, so the upgrade turns
         # it off. The disable stays.
@@ -331,7 +363,7 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         if present or placed_by_default or _placed_copy_removed(home, feature.plugin):
             # Whoever placed the plugin, what changed for this profile (host isolation, a re-login) is said on
             # this, the pass that marks the row installed; one the disabled line above carried is not repeated.
-            if present and not kept_off and (extra := feature.notice(home, process_env=process_env)):
+            if present and not kept_off and (extra := feature_notice(feature, home, process_env=process_env)):
                 say(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this "
                     f"profile has. {extra}")
             continue
@@ -402,8 +434,8 @@ def _say_post_split(home: Path, feature: LeftCoreFeature, *, say: Callable[[str]
 
 
 def _noticed(message: str, home: Path, feature: LeftCoreFeature, process_env: bool) -> str:
-    """*message* with *feature*'s :attr:`~LeftCoreFeature.notice` for *home* appended."""
-    extra = feature.notice(home, process_env=process_env)
+    """*message* with :func:`feature_notice` for *home* appended."""
+    extra = feature_notice(feature, home, process_env=process_env)
     return f"{message} {extra}" if extra else message
 
 
@@ -533,10 +565,15 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
                          f"({feature.unchanged}), but {kept_off_sentence(feature.plugin, home)}",
                          home, feature, process_env))
             return True
-        say(_noticed(f"  ✓ Installed the '{feature.plugin}' plugin from the catalog for {feature.label}, which this "
+        if feature.platform and _host_isolated(home):  # installed, but not serving: no success line
+            say(_noticed(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which is now "
+                         f"installed ({feature.unchanged}) but off.", home, feature, process_env))
+            return True
+        done = _noticed(f"  ✓ Installed the '{feature.plugin}' plugin from the catalog for {feature.label}, which this "
                      f"profile is set up for ({feature.unchanged})." if default else
                      f"  ✓ {feature.label} moved out of core — installed the '{feature.plugin}' plugin from the "
-                     f"catalog ({feature.unchanged}).", home, feature, process_env))
+                     f"catalog ({feature.unchanged}).", home, feature, process_env)
+        say(RoutineNotice(done) if feature.platform else done)  # another row's line can name a step to take
         return True
     if not result.get("raced"):  # an enable that only lost to other selection writers waits out no backoff
         _note_failure(home, feature.plugin)
@@ -721,9 +758,9 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
     outcomes go to *deliver* (and the log)."""
 
     def report(message: str) -> None:
-        message = message.strip()
-        logger.warning(message)
-        deliver(message)
+        text = message.strip()
+        logger.warning(text)
+        deliver(RoutineNotice(text) if isinstance(message, RoutineNotice) else text)
 
     try:
         features = _pending(home, say=report, process_env=True, backoff=True, seen=tried,

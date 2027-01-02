@@ -48,7 +48,7 @@ def install(tmp_path, monkeypatch):
     for name in ("python-3.14.9+20261021-linux-arm64/bin/python", "agent-browser-0.26.0-linux-x64/f", "chromium-1254/f",
                  f"fetch-{'0' * 64}/a.zip", ".staging-abcd1234/f", ".install.lock",
                  "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f",
-                 "agent-browser-0.26.0/f"):
+                 "agent-browser-0.26.0/f", "ffmpeg-9.0.1-linux-x64/bin/ffmpeg", "ffmpeg-9.0.1+shared-linux-x64/bin/ffmpeg"):
         _write(home / "tools" / name)
     _write(home / "tools" / "facts.json", '{"schema": 1, "packages": {}}')
     for name in ("archive-v0/a", "simple-v27/b", "CACHEDIR.TAG", ".lock", ".seeded"):

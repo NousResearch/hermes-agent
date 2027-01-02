@@ -21,7 +21,7 @@ from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, reviews_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -30,6 +30,8 @@ from agent.served_model import result_model_fields
 _VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic")
 
 _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
+# Exits whose ``final_response`` is always Hermes's own stop notice, never model answer text (#179342).
+_HERMES_NOTICE_EXITS = ("guardrail_halt", "empty_response_exhausted", "local_processing_error(")
 
 # ``result[key] = agent.session_<key>`` for the per-session usage/cost counters.
 _SESSION_TOKEN_KEYS = (
@@ -139,6 +141,7 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
+    current_turn_user_idx=None, active_system_prompt=None,
 ) -> tuple[Any, Any, bool, Any]:
     """Iteration-budget exhaustion. Returns ``(final_response, _turn_exit_reason,
     preserved_verification_fallback, interrupted)``."""
@@ -180,7 +183,11 @@ def _resolve_budget_fallback(
                 # The summary request carries ``messages`` (including any staged steer) directly through
                 # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
                 note_model_dispatch(agent)
-                final_response = agent._handle_max_iterations(messages, api_call_count)
+                # The turn's anchor and prompt: the summary rebuilds the loop's projection of the same rows.
+                final_response = agent._handle_max_iterations(
+                    messages, api_call_count, current_turn_user_idx=current_turn_user_idx,
+                    active_system_prompt=active_system_prompt,
+                )
                 if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
                     note_model_response(agent)
             except InterruptedError:
@@ -257,6 +264,14 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
     if not (flatten_message_text(final_response).strip() if final_response else "") and _streamed:
         return _streamed, True
     return final_response, False
+
+
+def _announce_finishing(agent, final_response, interrupted, failed) -> None:
+    """Tell viewers the answer is settled: no model request follows, only cleanup, saving and hooks. An interrupted
+    turn, or one that ends without an answer, announces nothing."""
+    answer, _ = _recover_final_from_stream(agent, final_response, interrupted, failed)
+    if answer and not interrupted:
+        agent._fire_turn_finishing()
 
 
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
@@ -422,6 +437,15 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
     return final_response
 
 
+def _hermes_notice_fields(unexplained, final_response, turn_exit_reason) -> dict[str, Any]:
+    """``{"answer_kept": False}`` when the reply is Hermes's own stop notice (an always-notice exit,
+    or the explainer replaced an empty reply), so settlement never marks it a partial model answer
+    (``kept_answer_text``, #179342); ``{}`` when the reply may hold model text."""
+    explained_empty = final_response != unexplained and (unexplained or "").strip() in ("", "(empty)")
+    notice = explained_empty or str(turn_exit_reason).startswith(_HERMES_NOTICE_EXITS)
+    return {"answer_kept": False} if notice and final_response else {}
+
+
 def _last_turn_reasoning(messages) -> Optional[Any]:
     """Reasoning from the CURRENT turn only: stop at this turn's user message (#17055),
     but take the most recent non-empty reasoning since many providers emit it on the
@@ -565,14 +589,14 @@ def settle_held_final(agent, result: Any) -> None:
 
 def fence_result_reply(result: Any) -> None:
     """Strip echoed ``<memory-context>`` spans from ``final_response``/``pre_transform_response`` (#81312).
-    A non-streamed reply reaches adapters (email bodies included) only through ``final_response``;
+    A public comment may use ``answer_text`` instead of the final, so fence both;
     ``result["messages"]`` and the stored row keep the raw text (API Runs transcripts, ``get_messages``)."""
     if not isinstance(result, dict):
         return
     from agent.memory_context import fence_recalled_context
     # ``pre_transform_response`` is display text too: replay-gap recovery and post-stream suffix
     # painting deliver it.
-    for key in ("final_response", "pre_transform_response"):
+    for key in ("final_response", "pre_transform_response", "answer_text"):
         raw = result.get(key)
         fenced = fence_recalled_context(raw) if isinstance(raw, str) else raw
         if fenced != raw:
@@ -647,7 +671,7 @@ def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
     _turn_exit_reason, _pending_verification_response=None,
-    _pending_verification_response_previewed=False,
+    _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
 ):
     """Run the post-loop finalization and return the turn ``result`` dict."""
     from agent.conversation_loop import logger
@@ -662,7 +686,7 @@ def finalize_turn(
         _turn_exit_reason=_turn_exit_reason,
         _pending_verification_response=_pending_verification_response,
         _pending_verification_response_previewed=_pending_verification_response_previewed,
-        logger=logger,
+        logger=logger, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt,
     )
 
     _restore_unsubmitted_corrections(agent, messages, interrupted)
@@ -724,6 +748,7 @@ def finalize_turn(
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
+    _announce_finishing(agent, final_response, interrupted, failed)
 
     from hermes_cli.observability.shared_metrics_harness import finish_turn
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
@@ -786,16 +811,20 @@ def finalize_turn(
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
 
     # Response transforms apply only to real, uninterrupted responses.
+    _notice_fields: dict[str, Any] = {}
     if not interrupted:
+        _unexplained = final_response
         final_response = _explain_abnormal_exit(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,
         )
+        _notice_fields = _hermes_notice_fields(_unexplained, final_response, _turn_exit_reason)
 
-    # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
-    # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent)
+    # Before reviews_due: memory joining a skill review must not push back memory's own, fuller review.
     if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
         agent._turns_since_memory = 0
+    # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
+    # the hook's review_signals and the review spawn below agree.
+    _should_review_memory, _should_review_skills = reviews_due(agent, messages, _should_review_memory)
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None
@@ -833,6 +862,7 @@ def finalize_turn(
     if isinstance(final_response, str):
         final_response = _sanitize_surrogates(final_response)
 
+    _compressor_prompt_tokens = getattr(agent.context_compressor, "last_prompt_tokens", 0)
     result = {
         "final_response": final_response,
         "last_reasoning": _last_turn_reasoning(messages),
@@ -857,9 +887,8 @@ def finalize_turn(
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_TOKEN_KEYS},
         # Gateway SessionEntry persists an API reading, never the preflight display seed.
         "last_prompt_tokens": (
-            getattr(agent.context_compressor, "last_real_prompt_tokens", agent.context_compressor.last_prompt_tokens)
-            if getattr(agent.context_compressor, "last_prompt_tokens", 0) > 0
-            else getattr(agent.context_compressor, "last_prompt_tokens", 0)
+            getattr(agent.context_compressor, "last_real_prompt_tokens", _compressor_prompt_tokens)
+            if _compressor_prompt_tokens > 0 else _compressor_prompt_tokens
         ) or 0,
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_COST_KEYS},
         # Requested service tier, for billing audits (`hermes -z --usage-file`).
@@ -870,6 +899,7 @@ def finalize_turn(
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
+    result.update(_notice_fields)
     # Persistence failures already set failed=True; also stamp `error` so the gateway
     # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
     # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.

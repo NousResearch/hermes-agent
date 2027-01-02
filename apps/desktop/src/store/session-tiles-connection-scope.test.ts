@@ -31,10 +31,14 @@ const otherRemote = {
   profile
 } as unknown as HermesConnection
 
+// One test's old copy of the app must not answer another's tab changes.
+vi.hoisted(() => vi.stubGlobal('BroadcastChannel', undefined))
+
 const TILES_KEY = 'hermes.desktop.sessionTiles.v2'
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   // Classic keeps one tab set per backend; the redesign's window set is below.
   window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
   $shellChoice.set(false)
@@ -107,6 +111,8 @@ describe('session tiles across registered backend switches (#120106)', () => {
   })
 
   it('migrates legacy remote-owned tabs out of a profile-only bucket', async () => {
+    // The copy `beforeEach` reset is the previous launch's.
+    window.sessionStorage.clear()
     window.localStorage.setItem(
       TILES_KEY,
       JSON.stringify({
@@ -138,6 +144,7 @@ describe('redesign: the tab strip belongs to the window', () => {
 
   async function launch(stored?: object) {
     window.localStorage.clear()
+    window.sessionStorage.clear()
 
     if (stored) {
       window.localStorage.setItem(TILES_KEY, JSON.stringify(stored))

@@ -24,10 +24,9 @@ import {
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { isWebKitEngine } from '@/lib/platform'
-import { messageHeightEntry, messagePaintWeight, turnHeightWeight } from '@/lib/render-weight'
+import { turnHeightWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 import {
@@ -56,10 +55,17 @@ import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
-import { responseMessageRole, ResponseMessages } from './response-group'
-import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
+import { ResponseMessages } from './response-group'
+import { TranscriptRowKeys } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
+import {
+  memoizedHeightSignature,
+  memoizedIdentitySignature,
+  memoizedStructuralSignature,
+  memoizedWeightSignature
+} from './thread-signatures'
 import { TranscriptOpening } from './transcript-opening'
+import { TranscriptRows } from './transcript-rows'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { SettledTurnAuiGate } from './turn-aui-gate'
 import { useMessagesBelow } from './use-messages-below'
@@ -79,7 +85,7 @@ import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useTurnStartBackfill } from './use-turn-start-backfill'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
-import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
+import { WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -417,26 +423,6 @@ export function liveTailStart(
 /** A group's React key: its first message's row key, as the rows render it. */
 function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
-}
-
-function TranscriptRows({
-  children,
-  ledger,
-  onFoldToggle
-}: {
-  children: ReactNode
-  ledger: TranscriptRowKeys
-  onFoldToggle: (opening: boolean) => void
-}) {
-  const [frames] = useState<ImageFrames>(() => new Map())
-
-  return (
-    <TranscriptRowKeysContext value={ledger}>
-      <FoldToggleContext value={onFoldToggle}>
-        <ImageFramesContext value={frames}>{children}</ImageFramesContext>
-      </FoldToggleContext>
-    </TranscriptRowKeysContext>
-  )
 }
 
 interface TurnRowProps {
@@ -959,23 +945,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // new resetKey per appended part, which reconciled every turn's subtree on
   // every tick (measured: 540 wasted Block renders per explain() sample with
   // two threads streaming).
-  const structuralSignature = useAuiState(s =>
-    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
-  )
-
-  const weightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
-  )
-  const heightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messageHeightEntry(message.content)).join(',')
-  )
+  const structuralSignature = useAuiState(s => memoizedStructuralSignature(s.thread.messages))
+  const weightSignature = useAuiState(s => memoizedWeightSignature(s.thread.messages))
+  const heightSignature = useAuiState(s => memoizedHeightSignature(s.thread.messages))
 
   const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
+  const identitySignature = useAuiState(s => memoizedIdentitySignature(s.thread.messages))
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
@@ -1972,7 +1951,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle} transcript={structuralSignature}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

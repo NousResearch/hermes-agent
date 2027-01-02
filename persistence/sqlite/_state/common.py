@@ -13,6 +13,7 @@ from typing import Any
 
 from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import SKILL_EXCERPT_JOINT, _without_replay_frame, describe_skill_invocation
 
 
@@ -68,12 +69,30 @@ def key_prefix_ranges_casefold(prefix: str, limit: int = 16) -> list[tuple[str, 
     return [key_prefix_range(variant) for variant in bounded]
 
 
+def _sql_casefold(value: Any) -> Any:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return value.casefold() if isinstance(value, str) else value
+
+
+def casefold_sql(expr: str) -> str:
+    """SQL for *expr* folded like ``str.casefold()``; compare it with a casefolded needle. SQLite's
+    LOWER() and LIKE fold ASCII only, so "пост" never found "Пост-запуск". The BLOB cast hands the
+    function raw bytes, so a row holding invalid UTF-8 folds with U+FFFD instead of failing the query."""
+    return f"hermes_casefold(CAST({expr} AS BLOB))"
+
+
+def register_sql_functions(conn: Any) -> None:
+    """SQL functions the store's queries call; registered on every connection the holder opens."""
+    conn.create_function("hermes_casefold", 1, _sql_casefold, deterministic=True)
+
+
 def _shape_preview(raw: Any) -> str:
     """Turn a ``_preview_raw`` column into the short preview callers show."""
     text = _without_replay_frame(str(raw or "")).strip()
     if not text:
         return ""
-    text = text.replace("\n", " ").replace("\r", " ")
+    text = label_without_leading_references(text.replace("\n", " ").replace("\r", " "))
     described = describe_skill_invocation(text)
     text = described if described is not None else text.split(SKILL_EXCERPT_JOINT)[0]
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text

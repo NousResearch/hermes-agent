@@ -116,7 +116,7 @@ def test_undo_tells_the_chat_that_saved_the_job_at_its_next_turn(tmp_path, monke
     from hermes_cli.web_routers import cron as router
     with jobs.use_cron_store(tmp_path):
         job = jobs.create_job(prompt="Call the bank.", schedule="in 3h", name="Call the bank")
-    monkeypatch.setattr(router, "_job_profile", lambda job_id, profile: "default")
+    monkeypatch.setattr(router, "_job_profile", lambda job_id, profile, exact=False: "default")
     monkeypatch.setattr(router, "_cron_profile_home", lambda profile: ("default", tmp_path))
     monkeypatch.setattr(router, "_call_cron_for_profile",
                         lambda profile, name, *a: getattr(jobs, name)(*a) if name == "get_job" else None)

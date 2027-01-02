@@ -374,14 +374,18 @@ def _skills_prompt(agent: Any) -> str:
     categories to names-only — never hidden, every name stays visible."""
     if not any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage']):
         return ""
+    from agent.context_engine.host import _callable_tool_names
     from tools import schemas as tool_schemas
-    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
+    # A tool deferred behind the ``tool_call`` bridge is still available to the session, so a skill that
+    # requires it must stay listed; valid_tool_names holds only the model-facing (post-deferral) tools.
+    available_tools = set(_callable_tool_names(agent))
+    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in available_tools} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
     except Exception:
         _compact_cats = frozenset()
-    return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
+    return _pb.build_skills_system_prompt(available_tools=available_tools, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
                                          include_gateway_guides=gateway_guides_in_reach(agent))
 
@@ -628,6 +632,10 @@ def _memory_parts(agent: Any) -> list[str]:
     """Built-in memory/USER.md blocks plus the external provider block (gated on
     the same check ``inject_memory_provider_tools`` uses, so we never advertise
     tools the toolset config gated off)."""
+    # Isolation is independent of store availability: flush/background agents
+    # still need a working memory tool when skip_memory skips the provider.
+    if getattr(agent, "skip_memory_prompt", False):
+        return []
     parts: list[str] = []
     if agent._memory_store:
         for enabled, kind in ((agent._memory_enabled, "memory"), (agent._user_profile_enabled, "user")):

@@ -41,6 +41,11 @@ $pyPin = $lock.packages.python
 $pyVersion = if ($pyPin) { ($pyPin.version -split '\+')[0] -replace '^(\d+\.\d+).*', '$1' } else { '3.11' }
 
 $store = if ($env:HERMES_RUNTIME_DIR) { $env:HERMES_RUNTIME_DIR } else { Join-Path $HOME '.hermes/tools' }
+# [IO.Directory]::Move / [IO.File]::Move resolve relative paths against the OS
+# process cwd, not PowerShell's location, so make the store absolute before
+# deriving the paths that get renamed (a relative HERMES_RUNTIME_DIR would
+# otherwise stage into one directory and swap in another).
+$store = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($store)
 $entry = Join-Path $store "uv-$($uvPin.version)-$target"
 $uv = Join-Path $entry 'uv.exe'
 
@@ -48,8 +53,23 @@ if (Test-Path $uv) {
     Write-Host ("pinned uv found: " + (& $uv --version)) -ForegroundColor Green
 } else {
     Write-Host "Staging pinned uv $($uvPin.version) ($target) into the pm store..." -ForegroundColor Cyan
-    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hermes-setup-" + [guid]::NewGuid().ToString('n'))
+    # Stage inside the store so every swap below is a rename on one volume.
+    # Move-Item copies a directory file by file when one is held open and can
+    # leave it half moved, so use [IO.Directory]::Move (one all-or-nothing
+    # rename) like scripts/install.ps1 does. Never delete the installed entry
+    # first: move it aside and put it back on failure, keeping the backup when
+    # even that restore fails.
+    New-Item -ItemType Directory -Force -Path $store | Out-Null
+    $tmp = Join-Path $store ('.bootstrap-' + [guid]::NewGuid().ToString('n'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
+    $old = Join-Path $tmp 'old'
+    # $entry is normally the uv store directory; a stray file there moves too.
+    $moveAside = {
+        param($from, $to)
+        if (Test-Path -LiteralPath $from -PathType Container) { [IO.Directory]::Move($from, $to) }
+        else { [IO.File]::Move($from, $to) }
+    }
+    $keepStaging = $false
     try {
         $archive = Join-Path $tmp ([uri]$artifact.url).Segments[-1]
         Invoke-WebRequest -Uri $artifact.url -OutFile $archive
@@ -62,11 +82,17 @@ if (Test-Path $uv) {
         # flatten a single wrapping dir
         $inner = @(Get-ChildItem $tree)
         $src = if ($inner.Count -eq 1 -and $inner[0].PSIsContainer) { $inner[0].FullName } else { $tree }
-        New-Item -ItemType Directory -Force -Path $store | Out-Null
-        if (Test-Path $entry) { Remove-Item -Recurse -Force $entry }
-        Move-Item $src $entry
+        if (Test-Path -LiteralPath $entry) { & $moveAside $entry $old }
+        [IO.Directory]::Move($src, $entry)
     } finally {
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $entry) -and (Test-Path -LiteralPath $old)) {
+            try { & $moveAside $old $entry }
+            catch {
+                $keepStaging = $true
+                Write-Warning "Could not restore $entry; the previous uv is kept at $old"
+            }
+        }
+        if (-not $keepStaging) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
     Write-Host ("uv installed: " + (& $uv --version)) -ForegroundColor Green
 }

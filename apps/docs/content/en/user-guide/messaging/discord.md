@@ -396,6 +396,7 @@ discord:
     roles: false                  # @role pings (default: false)
     users: true                   # @user pings (default: true)
     replied_user: true            # reply-reference pings the author (default: true)
+  allow_all_mentions_in_direct_sends: false  # true: hermes send / send_message / cron REST sends ping every mention
 
 # Session isolation (applies to all gateway platforms, not just Discord)
 group_sessions_per_user: true     # Isolate sessions per user in shared channels
@@ -547,7 +548,8 @@ When enabled, the bot recovers missed channel messages on each `@mention`. With 
 Behavior by surface:
 
 - **Server channels** (with `require_mention: true`): backfill scans the channel since the bot's last response. Useful when other participants posted while the bot wasn't addressed.
-- **Threads**: backfill scans the thread only — Discord's `channel.history()` on a thread returns only that thread's messages, not the parent channel. This is the right scope because threads are usually self-contained conversations.
+- **Threads**: backfill scans the thread only — Discord's `channel.history()` on a thread returns only that thread's messages, not the parent channel. This is the right scope because threads are usually self-contained conversations. On the first scan of a thread opened from a channel message (the bot has not spoken in it yet), the message the thread was opened from is added at the top, marked `(thread starter)`, since it lives in the parent channel.
+- **Forwards and embeds**: a forwarded message is read from its forwarded copy; a message whose only content is an embed (bot alerts, CI notices) is read from the embed's title, description, fields and footer. The same applies to the message you reply to, so replying to a forward or an alert quotes its text. Text that came from a forward or an alert never runs as a command.
 - **DMs**: skipped. Every DM message triggers the bot, so the session transcript is already complete — there's no mention gap to fill.
 - **Free-response channels** and **bot's own auto-created threads**: skipped for the same reason — no mention gating means no gap.
 
@@ -839,7 +841,7 @@ Replace the ID with the actual channel ID (right-click → Copy Channel ID with 
 
 Hermes Agent supports Discord voice messages:
 
-- **Incoming voice messages** are automatically transcribed using the configured STT provider: local `faster-whisper` (no key), Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`).
+- **Incoming voice messages** are automatically transcribed using the configured STT provider: local transcription (the default, no key), Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`).
 - **Text-to-speech**: Use `/voice tts` to have the bot send spoken audio responses alongside text replies.
 - **Discord voice channels**: Hermes can also join a voice channel, listen to users speaking, and talk back in the channel.
 
@@ -1033,6 +1035,23 @@ DISCORD_ALLOW_MENTION_ROLES=false
 DISCORD_ALLOW_MENTION_USERS=true
 DISCORD_ALLOW_MENTION_REPLIED_USER=true
 ```
+
+#### Direct sends: `hermes send`, `send_message` and cron
+
+The same policy applies to messages Hermes posts outside a conversation: `hermes send`, the `send_message` tool, and a cron delivery that does not go through the connected bot (the gateway is not running, or its delivery failed and cron fell back to a direct send). With the defaults, an `@everyone`, `@here` or role mention (`<@&ROLE_ID>`) in such a message is still shown but notifies nobody, and the send reports no error.
+
+A script or scheduled job that pings everyone or a role on purpose needs one of two settings:
+
+- `discord.allow_mentions.everyone` / `discord.allow_mentions.roles`: allows those pings everywhere, including in the bot's replies in chat.
+- `discord.allow_all_mentions_in_direct_sends: true`: direct sends ping every mention in their text, whatever `allow_mentions` says. The bot's replies in chat keep following `allow_mentions`.
+
+```yaml
+# ~/.hermes/config.yaml
+discord:
+  allow_all_mentions_in_direct_sends: true   # default: false
+```
+
+The second setting is the narrower one for alerting scripts. It has no env var, and it also covers `send_message` calls the model makes, so leave it off unless something you run needs it. A cron job that the connected bot delivers follows `allow_mentions` either way; only its direct-send fallback reads this setting.
 
 :::tip
 Leave `everyone` and `roles` at `false` unless you know exactly why you need them. It is very easy for an LLM to produce the string `@everyone` inside a normal-looking response; without this protection, that would notify every member of your server.

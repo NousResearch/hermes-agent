@@ -70,12 +70,12 @@ Voice messages from messaging platforms are auto-transcribed.
 ```yaml
 stt:
   enabled: true
-  provider: local   # local (faster-whisper, free) | groq | openai | mistral | elevenlabs | deepinfra
+  provider: local   # local (free, on this machine) | groq | openai | mistral | elevenlabs | deepinfra
   local:
-    model: base     # tiny, base, small, medium, large-v3, turbo
+    model: tinyasr  # 75 languages, detected per clip; or a Whisper size: tiny, base, small, medium, large-v3, turbo
 ```
 
-Auto-detect priority: local faster-whisper (`python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"`) → Groq (`GROQ_API_KEY`, free tier) → OpenAI (`VOICE_TOOLS_OPENAI_KEY`) → Mistral Voxtral (`MISTRAL_API_KEY`).
+With no provider set, Hermes transcribes locally. A cloud provider runs only when `stt.provider` names it; an API key alone never selects one.
 
 ### TTS (Text → Voice)
 

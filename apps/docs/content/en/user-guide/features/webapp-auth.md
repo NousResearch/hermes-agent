@@ -91,7 +91,7 @@ Running `hermes webapp register` without a target flag also auto-detects the cal
 Sign-in is registered for one address. If your router later gives this machine another one, Nous Portal answers sign-in from other devices with `redirect_uri_mismatch`. `hermes webapp`, `hermes webapp --status`, the gateway log and Desktop's **Web Access** pane then name the old address: run `hermes webapp register --lan` again (or **Stop**, then **Start** in the pane) to register the new one. A DHCP reservation in your router keeps the address from changing. Inside a container Hermes cannot see the address other devices use, so it gives no such warning there.
 
 :::caution[What plain HTTP on another host loses]
-Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features and protect traffic in transit, serve the Webapp over HTTPS using [Tailscale Serve](#example-tailscale-serve), [Cloudflare Tunnel](#example-cloudflare-tunnel), or a TLS reverse proxy (`webapp.public_url`), or reach `127.0.0.1` over an SSH tunnel.
+Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (the terminal's right-click **Paste**, pasting images; **Ctrl+Shift+V** in the terminal still works), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features and protect traffic in transit, serve the Webapp over HTTPS using [Tailscale Serve](#example-tailscale-serve), [Cloudflare Tunnel](#example-cloudflare-tunnel), or a TLS reverse proxy (`webapp.public_url`), or reach `127.0.0.1` over an SSH tunnel.
 :::
 
 ## One owner per Hermes [#one-owner-per-hermes]
@@ -447,6 +447,21 @@ dashboard:
 - **Proxies in another container or host** must be listed explicitly by exact IP or a bounded CIDR for a dedicated proxy network. Hermes rejects `*`, `0.0.0.0/0`, and `::/0`.
 - Only trusted peers may supply `X-Forwarded-Proto` (which controls the `Secure` flag on session and PKCE cookies) and `X-Forwarded-For` (used for password-login rate limits, native sign-in caps, and auth audit log IPs). Without a trusted-proxy entry, clients behind that proxy share the proxy's rate-limit bucket and audit entries log the proxy IP.
 
+### `dashboard.hsts`
+
+HSTS (`Strict-Transport-Security`) tells a browser to use only HTTPS for a host name. Hermes does not send it unless you turn it on:
+
+```yaml
+dashboard:
+  hsts: true
+```
+
+With it on, the Webapp listener and `hermes dashboard` add `Strict-Transport-Security: max-age=86400` (one day) to the pages and API responses they serve for a request that arrived over HTTPS, as reported in `X-Forwarded-Proto` by a loopback or `trusted_proxies` TLS terminator behind the sign-in gate. A plain-HTTP response never carries it. Restart the gateway or the dashboard after changing the setting.
+
+- **It covers the host name, not the port.** A browser that received the header refuses plain `http://` for that name on every port until the day is over. Another service reached as `http://<same name>:3000` stops opening in that browser. Turn it on only when everything under that name is served over HTTPS.
+- **Turning it off does not clear browsers.** They keep the rule until it expires, at most a day after the last visit.
+- **Your TLS terminator may already send it.** nginx, Caddy and Cloudflare have their own HSTS setting, and a value sent there needs nothing from Hermes.
+
 ### Example: Tailscale Serve [#example-tailscale-serve]
 
 Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`. **MagicDNS** is enabled by default on new tailnets; if **Serve** or **HTTPS Certificates** are not yet enabled on your tailnet, `tailscale serve` prints a one-click browser approval link.
@@ -532,6 +547,10 @@ All cookies use `Path=/`. The `Secure` flag is enabled whenever the Webapp is re
 Every login start, success, failure, session-verify failure, and `peer_control` action is written as a JSON line to `$HERMES_HOME/logs/dashboard-auth.log`. Sensitive fields (`access_token`, `refresh_token`, `code`, `code_verifier`, `state`, `Authorization` header) are redacted before writing.
 
 ## Custom providers [#custom-providers]
+
+:::caution[Not covered by the Python SDK yet]
+`hermes_sdk` does not cover `ctx.register_dashboard_auth_provider` yet. The catalog deadline applies to plugins that use it too: starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use the [Python SDK](../../developer-guide/plugins/sdk-guide.md). If your plugin needs this API, [ask for a seam now](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk).
+:::
 
 To plug in a custom OAuth, OIDC, or password identity provider, write a Hermes plugin that registers a `DashboardAuthProvider`:
 

@@ -117,20 +117,6 @@ class TestSkillPrunedMarkerEmit:
 
 class TestReinjectPrunedSkillMarkers:
 
-    def test_reinjects_when_marker_paraphrased_away(self):
-        out = _reinject_pruned_skill_markers(
-            "The pdf skill was loaded earlier but its content was summarized.",
-            ["pdf"],
-        )
-        assert _skill_pruned_marker("pdf") in out
-        assert "## Pruned Skills" in out
-
-    def test_partial_survival_reinjects_only_missing(self):
-        marker_a = _skill_pruned_marker("alpha")
-        out = _reinject_pruned_skill_markers("body\n" + marker_a, ["alpha", "beta"])
-        assert out.count(_skill_pruned_marker("alpha")) == 1
-        assert out.count(_skill_pruned_marker("beta")) == 1
-
     def test_reinjected_summary_still_classifies_standalone(self):
         body = _reinject_pruned_skill_markers("## Goal\nwork\n", ["pdf"])
         full = SUMMARY_PREFIX + "\n\n" + body

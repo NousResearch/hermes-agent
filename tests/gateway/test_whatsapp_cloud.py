@@ -1076,6 +1076,27 @@ class TestSendClarifyButtons:
         assert "Alpha" in body_text and "Bravo" in body_text and "Charlie" in body_text
         assert adapter._clarify_state["abc123"] == "sess-1"
 
+    @pytest.mark.asyncio
+    async def test_prompt_over_the_card_limit_still_shows_every_choice(self):
+        """A card body caps at 1024 chars, and its buttons only say "1", "2", "3"."""
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(
+            return_value=_mock_httpx_response(200, {"messages": [{"id": "wamid.q2"}]})
+        )
+
+        result = await adapter.send_clarify(
+            chat_id="15551234567", question="The plan: " + "x" * 1020, choices=["Alpha", "Bravo", "Charlie"],
+            clarify_id="long1", session_key="sess-1",
+        )
+
+        assert result.success
+        sent = [call.kwargs["json"] for call in adapter._http_client.post.call_args_list]
+        assert sent[-1]["type"] == "interactive"
+        assert len(sent[-1]["interactive"]["body"]["text"]) <= 1024
+        texts = "".join(p["text"]["body"] for p in sent if p["type"] == "text")
+        assert all(choice in texts for choice in ("Alpha", "Bravo", "Charlie"))
+
 
 class TestSendExecApprovalButtons:
     """``send_exec_approval`` outbound — 2-button Approve/Deny gate."""

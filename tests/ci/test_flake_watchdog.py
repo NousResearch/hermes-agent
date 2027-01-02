@@ -10,11 +10,13 @@ import sys
 import urllib.parse
 import zipfile
 from datetime import UTC, date, datetime
+from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
 
 from scripts.ci import flake_watchdog as fw
+from scripts.ci.flake_watchdog import github_api
 from scripts.ci.test_quarantine import QuarantineEntry
 
 REPO = Path(__file__).resolve().parents[2]
@@ -602,6 +604,31 @@ def test_collect_github_observations_download_failure_prevents_auto_close():
     assert "auto-close paused" in fw.render_markdown(report)
 
 
+def test_collect_github_observations_survives_a_run_github_cannot_list():
+    """GitHub refuses a big release run's jobs 100 at a time; a run it refuses anyway costs only that run."""
+    runs = [{"id": n, "status": "completed", "conclusion": "success", "event": "push", "head_branch": "main",
+             "head_sha": f"sha-{n}", "created_at": "2026-12-09T10:00:00Z"} for n in (3201, 3202, 3203)]
+    junit = _zip_files({"junit.xml": '<testsuite><testcase classname="tests.ci.test_demo" name="test_ok"/></testsuite>'})
+
+    def fake_api_get(path: str, token: str, params=None):
+        if path.endswith("/runs"):
+            return {"workflow_runs": runs}
+        if "/3202/" in path:
+            raise RuntimeError("HTTP Error 502: Bad Gateway")
+        if path.endswith("/3201/jobs") and params["per_page"] > 50:
+            raise RuntimeError("HTTP Error 502: Bad Gateway")
+        return {"jobs": [], "artifacts": [
+            {"name": "flake-report-python", "expired": False, "archive_download_url": "https://dl/junit"}]}
+
+    res = fw.collect_github_observations(
+        repo="o/r", token="tok", workflows=("ci.yaml",), now=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+        api_get=fake_api_get, download_zip=lambda url, token: junit,
+    )
+    assert [o.run_id for o in res.observations] == ["3201", "3203"]
+    assert res.failures == 1
+    assert res.complete is False
+
+
 def test_collect_github_observations_artifact_without_a_report_prevents_auto_close():
     """A green JUnit report next to a desktop artifact holding no recognisable report is not a clean run."""
     now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
@@ -632,6 +659,34 @@ def test_collect_github_observations_artifact_without_a_report_prevents_auto_clo
     assert res.complete is False
 
 
+@pytest.mark.parametrize("body, tries", [(TimeoutError("read timed out"), 4), (IncompleteRead(b"{"), 4), (b"<html>", 1)],
+                         ids=["stalls", "cut-off", "not-json"])
+def test_an_answer_that_breaks_off_is_a_failed_request(monkeypatch, body, tries):
+    """The collector skips a run on RuntimeError; anything else ended the whole report."""
+    opened = []
+
+    class Response(io.BytesIO):
+        def read(self, *_args):
+            if isinstance(body, Exception):
+                raise body
+            return body
+
+    monkeypatch.setattr(github_api.urllib.request, "urlopen", lambda req, timeout: opened.append(req) or Response())
+    monkeypatch.setattr(github_api.time, "sleep", lambda _s: None)
+    with pytest.raises(RuntimeError, match="/repos/o/r/actions/runs/1/jobs"):
+        github_api._api_get_json("/repos/o/r/actions/runs/1/jobs", "tok")
+    assert len(opened) == tries
+
+
+def test_a_report_too_big_to_read_is_named_in_the_log(monkeypatch, capsys):
+    """Dropped silently, one slice's tests were missing from every run and nothing said why."""
+    monkeypatch.setattr("scripts.ci.flake_watchdog.parsers._MAX_MEMBER_BYTES", 10)
+    res = fw.parse_artifact_zip_result(_zip_files({"pytest-junit-slice-6.xml": "<testsuite></testsuite>"}), run_id="77")
+    assert res.failures == 1
+    warning = capsys.readouterr().err
+    assert "77" in warning and "pytest-junit-slice-6.xml" in warning
+
+
 def test_parse_artifact_zip_counts_each_unrecognised_report_next_to_a_valid_one():
     """The desktop shard uploads its blocking and quarantine JSON in one artifact: a bad member
     is a failure even when its sibling parses; an empty `suites` list is still a valid report."""
@@ -644,6 +699,23 @@ def test_parse_artifact_zip_counts_each_unrecognised_report_next_to_a_valid_one(
         _zip_files({"desktop-core-e2e-shard-1.json": ok, "desktop-core-e2e-quarantine.json": '{"suites": []}'}),
         run_id="1")
     assert (empty.reports_parsed, empty.failures) == (2, 0)
+
+
+@pytest.mark.parametrize("bad_bytes", [b"{}", b"[]", b'{"suites": null}', b"\xff\xfe"])
+def test_a_local_playwright_json_that_is_not_a_report_is_missing_telemetry(tmp_path, bad_bytes):
+    """A malformed report on disk used to be dropped silently, so its shard's tests vanished
+    without a failure and the collection still looked complete."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "valid.json").write_text(
+        json.dumps(_pw_report([("packaged-smoke.spec.ts", None, "boots", "expected")])), encoding="utf-8"
+    )
+    (reports / "broken.json").write_bytes(bad_bytes)
+
+    res = fw.load_reports_from_paths(reports_dir=reports)
+
+    assert (res.reports_parsed, res.failures) == (1, 1)
+    assert res.complete is False
 
 
 @pytest.mark.parametrize("payload, failures", [

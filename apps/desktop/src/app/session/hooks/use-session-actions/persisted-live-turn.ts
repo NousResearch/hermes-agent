@@ -3,7 +3,9 @@ import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  isLocalSystemNotice,
   isNoticeRow,
+  keepNoticesOfUnchangedTurns,
   keepWaitingToolCallsRunning,
   textPart
 } from '@/lib/chat-messages'
@@ -437,7 +439,10 @@ export function reconcilePersistedLiveTurn(
   const localStart = findLocalTurnStart(previous, turn)
 
   const stored = splitAtUsers(turn.messages)
-  const cached = splitAtUsers(localStart >= 0 ? previous.slice(localStart + 1) : [])
+  const cached = splitAtUsers(
+    // Command and review lines are no part of the reply; they are placed against the finished result.
+    localStart >= 0 ? previous.slice(localStart + 1).filter(message => !isLocalSystemNotice(message)) : []
+  )
   const snapshots = snapshotIntervals(inflight)
   const corrections = inflight.corrections ?? []
 
@@ -529,5 +534,8 @@ export function reconcilePersistedLiveTurn(
     }
   }
 
-  return keepWaitingToolCallsRunning(withoutStoredLiveSteps(result, previous), previous)
+  return keepNoticesOfUnchangedTurns(
+    keepWaitingToolCallsRunning(withoutStoredLiveSteps(result, previous), previous),
+    previous
+  )
 }

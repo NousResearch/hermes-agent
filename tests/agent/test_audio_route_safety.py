@@ -43,7 +43,7 @@ class _Agent(VisionMessagePrepMixin):
 def _route_caps(monkeypatch):
     monkeypatch.setattr("hermes_cli.config.load_config", dict)
 
-    def decide(kind, provider, model, cfg, *, requested_provider="", api_mode=""):
+    def decide(kind, provider, model, cfg, *, requested_provider="", api_mode="", base_url=None):
         return "native" if model == "gpt-6.3-astra" or kind == "video" else "text"
 
     monkeypatch.setattr(media_input, "decide_media_input_mode", decide)

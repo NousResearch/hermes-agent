@@ -80,6 +80,7 @@ vi.mock('@/store/session-focus', async () => {
   )
 
   return {
+    isSameChat: (a: string, b: string) => a === b,
     isApprovalContentPane: (paneId?: string) =>
       paneId === 'workspace' ||
       Boolean(paneId?.startsWith(TILE_PANE_PREFIX) || paneId?.startsWith('plugin-workspace:')),

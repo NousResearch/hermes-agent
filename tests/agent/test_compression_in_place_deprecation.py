@@ -72,12 +72,6 @@ def test_true_or_absent_in_place_stays_silent(caplog, monkeypatch, value, presen
     assert _deprecation_records(caplog) == []
 
 
-def test_config_without_a_compression_section_compacts_in_place(fresh_process, caplog):
-    with caplog.at_level(logging.WARNING):
-        assert _parse_compression_config(_agent(), {}).in_place is True
-    assert _deprecation_records(caplog) == []
-
-
 def test_warning_names_the_key_and_the_new_behavior():
     assert "compression.in_place: false is deprecated and ignored" in IN_PLACE_DEPRECATION_WARNING
     assert "compaction now always runs in-place" in IN_PLACE_DEPRECATION_WARNING

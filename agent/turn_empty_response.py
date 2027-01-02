@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.compaction.turn.preflight_flow import _refund_api_call
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from agent.compaction.context_accounting import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION
@@ -399,8 +399,8 @@ def recover_empty_response(
             agent._empty_content_retries, agent.model, agent.provider,
         )
         agent._buffer_diagnostic_status("⚠️ Model returning empty responses — " "switching to fallback provider...")
-        if agent._try_activate_fallback():
-            agent._empty_content_retries = 0
+        if (_switched := activate_fallback_transition(
+                agent, FallbackResume.OUTER_CONTINUE, api_call_count=api_call_count)) is not None:
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(
                 "Fallback activated after empty responses: now using %s on %s",
@@ -409,9 +409,8 @@ def recover_empty_response(
             # OUTER loop: `continue` re-runs preflight against the fallback's window;
             # `break` would end the turn without calling the fallback.
             _preflight_compression_blocked = False
-            # The fallback hop is a provider switch, not a model turn: refund the empty
-            # call so a mid-turn fallback doesn't eat the iteration budget (#77305).
-            api_call_count = _refund_api_call(agent, api_call_count)
+            # The switch refunded the empty call (#77305): resume on the refunded count.
+            api_call_count = _switched.refunded_api_call_count
             return _verdict("continue")
 
     _turn_exit_reason = "empty_response_exhausted"

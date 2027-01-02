@@ -7,12 +7,12 @@ _muted_surface: ContextVar[str | None] = ContextVar("muted_notification_surface"
 # These are text/media UI events, not approval/clarify/connection requests or outcomes.
 _FREEFORM_EVENTS = frozenset({
     "message.start", "message.delta", "message.interim", "message.complete",
-    "reasoning.delta", "reasoning.started", "thinking.delta", "status.update", "notification.show",
+    "reasoning.delta", "reasoning.started", "turn.finishing", "thinking.delta", "status.update", "notification.show",
     "tool.start", "tool.complete", "tool.generating", "error", "reaction",
 })
 _PRESENTATION_CALLBACKS = (
     "stream_delta_callback", "interim_assistant_callback", "clarify_context_callback", "reasoning_callback",
-    "reasoning_started_callback", "tool_progress_callback",
+    "reasoning_started_callback", "turn_finishing_callback", "tool_progress_callback",
     "tool_start_callback", "tool_complete_callback", "tool_gen_callback", "reaction_callback",
 )
 

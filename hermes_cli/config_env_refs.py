@@ -65,6 +65,14 @@ def _env_ref_lookup(name: str) -> Optional[str]:
 _ENV_REF_RE = re.compile(r"\${([^}]+)}")
 
 
+def env_ref_scan_text(text: str) -> str:
+    """The part of *text* a ``${...}`` ref can occupy: everything through its last ``}``.
+    Nothing past the last ``}`` can match, and ``[^}]+`` scans to the end of the string from every
+    unclosed ``${`` — quadratic on a long damaged value (#180418) — so callers run the regex on
+    this prefix only and keep the rest verbatim."""
+    return text[:text.rfind("}") + 1]
+
+
 def _env_expand_match(m: re.Match) -> str:
     """Expand one ``${VAR}`` (legacy bare name) or ``${env:VAR}`` (Cursor-style SecretRef).
     Other SecretRef sources (``file:``, ``bitwarden:``, ``vault:``...) are NOT resolved here:
@@ -110,7 +118,8 @@ def _env_ref_var_name(ref: str) -> Optional[str]:
 def _expand_env_vars(obj):
     """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
     if isinstance(obj, str):
-        return _ENV_REF_RE.sub(_env_expand_match, obj)
+        head = env_ref_scan_text(obj)
+        return _ENV_REF_RE.sub(_env_expand_match, head) + obj[len(head):]
     if isinstance(obj, dict):
         return {k: _expand_env_vars(v) for k, v in obj.items()}
     if isinstance(obj, list):

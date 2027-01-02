@@ -33,6 +33,9 @@ export interface TimelineRevealRequest {
   rowId?: number
   signal: AbortSignal
   complete: (revealedId: string | false) => void
+  /** Called synchronously by the transcript that took the request. A dispatcher waiting on a
+   *  listener that is not mounted yet uses its absence to retry instead of hanging. */
+  accept?: () => void
 }
 
 export function timelinePreview(text: string, max: number = PREVIEW_MAX): string {

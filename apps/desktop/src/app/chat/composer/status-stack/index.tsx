@@ -17,7 +17,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $billingBlock } from '@/store/billing-block'
+import { $billingBlocks } from '@/store/billing-block'
 import {
   type ComposerStatusItem,
   dismissBackgroundProcess,
@@ -140,7 +140,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
   const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
 
-  const billing = useStore($billingBlock)
+  const billing = useSessionValue($billingBlocks, sessionId)
   const freeTierStatus = useStore($freeTierStatus)
   const freeTierRoute = useStore($freeTierRoute)
   // One claimed owner across every mounted composer, so a split view shows the
@@ -224,7 +224,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // Billing wall sits at the very top of the stack — it's the most important
   // thing above the composer when the account is out of credits. Rendered here
   // (not as a composer-disable) so slash commands stay usable.
-  if (sessionId && billing?.sessionId === sessionId) {
+  if (sessionId && billing) {
     sections.push({ key: 'billing', node: <BillingBanner sessionId={sessionId} /> })
   }
 

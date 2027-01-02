@@ -1,0 +1,18 @@
+name: saettaai
+repo: https://github.com/saettaai/hermes-saettaai
+sha: 3c1c3f422635ae65720f9cded11f36ec20a95e29
+title: "Saetta AI"
+description: "Run Hermes on Saetta Arc, the model of Saetta AI, through an OpenAI-compatible API. It reads text and images and can call tools. Keys come with the paid plans, from US$15 a month, and are for your own work. Disclosure — registers one model provider and nothing else. Hermes sends prompts, conversation history, tool definitions, tool results and your SAETTA_API_KEY to https://saettaai.com/api/v1 (or SAETTA_BASE_URL when you set it) and reads the model list there. Saetta AI says it does not save the text of API requests or replies and keeps counts, such as the number of requests, for 30 days. Requests, auxiliary ones included, count toward the weekly usage of your plan. The plugin reads and writes no files, has no telemetry and never updates itself. Submitted by Saetta AI, the service's owner."
+maintainer: Saetta AI
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/saettaai/hermes-saettaai#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SAETTA_API_KEY

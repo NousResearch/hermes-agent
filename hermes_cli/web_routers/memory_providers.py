@@ -222,7 +222,7 @@ def _serialize_field_value(field: ProviderField, value: Any) -> str:
     """Render a stored native value as the string the generic UI edits (``None`` = key
     absent -> declared default; bools -> "true"/"false"; JSON containers re-encoded)."""
     if value is None:
-        return field.default
+        return _stringify_submitted(field.default)  # a plugin may declare a native, e.g. ``default=False``
     if field.kind == "bool":
         from utils import is_truthy_value
         return "true" if is_truthy_value(value) else "false"
@@ -286,10 +286,10 @@ def _declared_provider_payload(provider: ProviderConfigSchema) -> dict[str, Any]
         native = _read_field(field, sources, env)
         value = _serialize_field_value(field, native)
         if field.kind == "select" and value not in field.allowed_values():
-            value = field.default
+            value = _serialize_field_value(field, None)
         entry["value"] = value
         # Presence, not truthiness — a stored False/0 is still "set".
-        entry["is_set"] = native is not None if own else bool(value)
+        entry["is_set"] = native is not None if own else bool(value if native is not None else field.default)
         fields.append(entry)
     return {"name": provider.name, "label": provider.label, "docs_url": provider.docs_url, "fields": fields}
 

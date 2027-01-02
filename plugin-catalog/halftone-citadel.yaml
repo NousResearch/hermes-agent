@@ -1,0 +1,30 @@
+name: halftone-citadel
+title: Halftone Citadel
+repo: https://github.com/dellanio/hermes-halftone-citadel
+sha: ff5deb81906263397d156d4eb6f3ecbbbf3d81d3
+requires_hermes: ">=0.21.6"
+version: "1.0.0"
+maintainer: dellanio
+tier: community
+category: desktop
+platforms: [linux, macos, windows]
+docs_url: https://github.com/dellanio/hermes-halftone-citadel#readme
+description: >-
+  Full-screen medieval ASCII square-halftone theme for Hermes Desktop with unified Brasa (Dark)
+  and Pergaminho (Light) palettes, dedicated terminal colors, optional 48px animated chat margins,
+  and a procedural canvas Home diorama featuring a gothic citadel, harvest moon, soaring dragon,
+  winding mountain road, flickering braziers, and three heroes (archer, paladin knight, and mage).
+  Disclosure — desktop-only plugin (desktop/plugin.js) using @hermes/plugin-sdk; prepends a
+  non-interactive background canvas layer inside [data-chat-surface] while the theme is active
+  and removes it cleanly on switch or unload. No agent tools, hooks, middleware, env vars,
+  credentials, shell commands, telemetry, or network calls.
+image: https://raw.githubusercontent.com/dellanio/hermes-halftone-citadel/ff5deb81906263397d156d4eb6f3ecbbbf3d81d3/docs/images/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/dellanio/hermes-halftone-citadel/ff5deb81906263397d156d4eb6f3ecbbbf3d81d3/docs/images/home-dark.png
+  - https://raw.githubusercontent.com/dellanio/hermes-halftone-citadel/ff5deb81906263397d156d4eb6f3ecbbbf3d81d3/docs/images/home-light.png
+  - https://raw.githubusercontent.com/dellanio/hermes-halftone-citadel/ff5deb81906263397d156d4eb6f3ecbbbf3d81d3/docs/images/chat-margins-dark.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -385,8 +385,15 @@ def _cache_dirs() -> tuple:
     return get_image_cache_dir(), get_audio_cache_dir(), get_video_cache_dir(), get_document_cache_dir()
 
 
+def _absolute(path: str) -> str:
+    """Under a relative ``HERMES_HOME`` the bridge, which shares our cwd, and our own cache return relative paths, and
+    admission drops those as failed downloads. Links are kept, so ``rehome_inbound_media`` still matches the home's spelling;
+    check the result, not the input: ``link/..`` can name another file afterwards."""
+    return os.path.abspath(path)
+
+
 def _is_allowed_bridge_path(url: str) -> bool:
-    """Absolute bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd."""
+    """Bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd."""
     try:
         resolved = Path(url).resolve()
     except (OSError, ValueError):
@@ -1501,7 +1508,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return next((kind for needle, kind in _MEDIA_NEEDLES if needle in media_type), MessageType.DOCUMENT)
 
     async def _collect_bridge_media(self, data: dict[str, Any], msg_type: MessageType) -> tuple[list, list]:
-        """``mediaUrls`` → ``(cached_urls, media_types)``: remote image/audio cached locally; absolute paths only inside a cache dir."""
+        """``mediaUrls`` → ``(cached_urls, media_types)``: remote image/audio cached locally; file paths only inside a cache dir."""
         accepted: list[tuple] = []  # (url_or_path, mime)
         label, default_mime = _MEDIA_INFO.get(msg_type, (None, ""))
         bridge_mime = str(data.get("mime") or "").strip()
@@ -1510,19 +1517,19 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if url.startswith(("http://", "https://")) and msg_type in {MessageType.PHOTO, MessageType.VOICE, MessageType.AUDIO}:
                 cacher, ext = (cache_image_from_url, ".jpg") if msg_type == MessageType.PHOTO else (cache_audio_from_url, ".ogg")
                 try:
-                    url = await cacher(url, ext=ext)
+                    url = _absolute(await cacher(url, ext=ext))
                     print(f"[{self.name}] Cached user {label}: {url}", flush=True)
                 except Exception as e:
-                    print(f"[{self.name}] Failed to cache {label}: {e}", flush=True)
+                    # The error text can hold the whole download URL, signature included.
+                    print(f"[{self.name}] Failed to cache {label}: {type(e).__name__}", flush=True)
                 accepted.append((url, mime))
-            elif label is not None and os.path.isabs(url):
-                if _is_allowed_bridge_path(url):
-                    accepted.append((url, mime))
-                    print(f"[{self.name}] Using bridge-cached {label}: {url}", flush=True)
-                else:
-                    print(f"[{self.name}] Rejected bridge {label} path outside cache dir: {url}", flush=True)
-            else:
+            elif url.startswith(("http://", "https://")):
                 accepted.append((url, "unknown"))
+            elif _is_allowed_bridge_path(path := _absolute(url)):
+                accepted.append((path, mime if label else "unknown"))
+                print(f"[{self.name}] Using bridge-cached {label or 'media'}: {path}", flush=True)
+            else:
+                print(f"[{self.name}] Rejected bridge {label or 'media'} path outside cache dir: {url}", flush=True)
         return [u for u, _ in accepted], [m for _, m in accepted]
 
     def _inject_document_text(self, cached_urls: list, body: str, own: Optional[int] = None) -> tuple[str, list[bool]]:
@@ -1559,7 +1566,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         quoted_type = str(data.get("quotedMediaType") or "").strip()
         accepted: list[tuple[str, str]] = []
         for path in data.get("quotedMediaUrls") or []:
-            if not (isinstance(path, str) and os.path.isabs(path) and _is_allowed_bridge_path(path)):
+            if not (isinstance(path, str) and _is_allowed_bridge_path(path := _absolute(path))):
                 print(f"[{self.name}] Rejected quoted-media path outside cache dir: {path}", flush=True)
                 continue
             mime = _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")
@@ -1582,7 +1589,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return []
         paths, _types = await self._collect_bridge_media(data, MessageType.VOICE)
         # A bridge-cached path stays referenced by the bridge's quotedMediaCache: never delete it.
-        bridge_owned = frozenset(u for u in data.get("mediaUrls") or () if isinstance(u, str) and os.path.isabs(u))
+        bridge_owned = frozenset(_absolute(u) for u in data.get("mediaUrls") or () if isinstance(u, str))
         return await spoken_mention_clips(
             [p for p in paths if os.path.isabs(p)], self._mention_patterns, adapter=self, keep=bridge_owned,
             source=self.build_source(chat_id=data.get("chatId", ""), chat_name=data.get("chatName"), chat_type="group",

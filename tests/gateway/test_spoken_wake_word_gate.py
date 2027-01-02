@@ -143,9 +143,11 @@ async def test_the_turn_reuses_the_gate_transcript(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("spoken,admitted", [("hermes, what is on today", True), ("lunch?", False)])
-async def test_whatsapp_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path, monkeypatch, spoken, admitted):
+@pytest.mark.parametrize("home", ["absolute", "relative"])
+async def test_whatsapp_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path, monkeypatch, spoken, admitted, home):
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path.parent)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path) if home == "absolute" else tmp_path.name)
     clip = tmp_path / "cache" / "audio" / "aud_1.ogg"
     clip.parent.mkdir(parents=True)
     clip.write_bytes(OGG)
@@ -155,9 +157,9 @@ async def test_whatsapp_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path,
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True, "group_policy": "open"})
     adapter._dm_policy, adapter._group_policy, adapter._allow_from, adapter._group_allow_from = "pairing", "open", set(), set()
     adapter._mention_patterns = adapter._compile_mention_patterns()
-    adapter._collect_bridge_media = AsyncMock(return_value=([str(clip)], ["audio/ogg"]))
+    bridge_path = str(clip if home == "absolute" else clip.relative_to(tmp_path.parent))
     data = {"chatId": "123@g.us", "senderId": "1555@s.whatsapp.net", "isGroup": True, "body": "[ptt received]",
-            "hasMedia": True, "mediaType": "ptt", "mime": "audio/ogg", "mediaUrls": [str(clip)], "messageId": "m1"}
+            "hasMedia": True, "mediaType": "ptt", "mime": "audio/ogg", "mediaUrls": [bridge_path], "messageId": "m1"}
     transcribe, calls = _stt(spoken)
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
         event = await adapter._build_message_event(data)

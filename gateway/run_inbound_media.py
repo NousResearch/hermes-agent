@@ -110,14 +110,15 @@ def rehome_inbound_media(event: MessageEvent) -> None:
     """
     if not event.media_urls:
         return
-    active, launch = Path(get_hermes_home()), Path(get_routing_process_hermes_home())
+    # Absolute on both sides: under a relative HERMES_HOME an adapter may name the file either way.
+    active, launch = Path(os.path.abspath(get_hermes_home())), Path(os.path.abspath(get_routing_process_hermes_home()))
     same = hermes_home_key(active) == hermes_home_key(launch)
     failed = []
     rewritten = list(event.media_urls)
     for i, raw in enumerate(event.media_urls):
         if not raw:
             continue
-        src = Path(raw)
+        src = Path(raw if "://" in raw else os.path.abspath(raw))  # a link is not a file name in our cwd
         dest = None if same else _destination(src, launch, active)
         if not dest:
             _render_attachment(event, raw, raw)

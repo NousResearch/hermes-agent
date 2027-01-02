@@ -75,6 +75,37 @@ def test_routed_turn_rehomes_adapter_cached_attachments_a_b_a(two_homes):
     assert not (b / "cache" / "documents" / "doc_aaaaaaaaaaaa_own.pdf").exists()
 
 
+@pytest.mark.parametrize("spelling", ["absolute", "relative"])
+def test_routed_turn_rehomes_attachments_under_a_relative_launch_home(two_homes, tmp_path, monkeypatch, spelling):
+    a, b = two_homes
+    monkeypatch.chdir(tmp_path)
+    ss.set_multiplex_active(False)
+    monkeypatch.setenv("HERMES_HOME", a.name)
+    ss.set_multiplex_active(True)  # pins the launch home as it is spelled now
+    img = _adapter_cached(a if spelling == "absolute" else Path(a.name), "images", "img_1.jpg")
+    event = MessageEvent(text="", message_type=MessageType.PHOTO, source=None, media_urls=[img], media_types=["image/jpeg"])
+
+    with _profile_runtime_scope(b.relative_to(tmp_path)):
+        rehome_inbound_media(event)
+
+    assert event.media_urls == [str(b / "cache" / "images" / "img_1.jpg")]
+    assert Path(event.media_urls[0]).is_file() and not Path(img).exists()
+
+
+def test_a_link_is_not_read_as_a_file_in_the_working_folder(two_homes, monkeypatch):
+    a, b = two_homes
+    img = _adapter_cached(a, "images", "img_1.jpg")
+    monkeypatch.chdir(a)
+    links = ["https://h/../../cache/images/img_1.jpg", "https://h/gone.jpg"]
+    event = MessageEvent(text="", message_type=MessageType.PHOTO, source=None, media_urls=list(links),
+                         media_types=["image/jpeg"] * 2)
+
+    with _profile_runtime_scope(b):
+        rehome_inbound_media(event)
+
+    assert event.media_urls == links and Path(img).is_file()
+
+
 def test_cache_media_bytes_returns_host_path_and_translates_in_note(two_homes):
     """``media_urls`` holds ONE coordinate system (host paths, like ``cache_image_from_bytes``); the
     sandbox translation happens at render time under the scope that owns the turn."""

@@ -97,6 +97,15 @@ async def test_the_busy_handler_reads_the_routed_profiles_plugins(monkeypatch):
     assert runner.replies == ["side: x"]
 
 
+@pytest.mark.asyncio
+async def test_a_message_a_plugin_skips_never_runs_its_command_mid_turn(sidecar, monkeypatch):
+    """``pre_gateway_dispatch`` decides before the busy handler runs the command, as on the idle path."""
+    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", AsyncMock(return_value=[{"action": "skip"}]))
+    runner = _busy_runner()
+    assert await runner._handle_active_session_busy_message(_event("/side-look x"), "k") is True
+    assert runner.replies == []
+
+
 def _spellings(registered: str) -> set[str]:
     """What a user may type for *registered*: as registered, case-changed, ``_``/``-`` respelt."""
     swapped = registered.translate(str.maketrans("-_", "_-"))

@@ -5,7 +5,8 @@ targets; the store list is HERMES_PROTECTED_SUBPATHS, shared with agent.file_saf
 """
 import re
 
-from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS
+from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS, PROXY_TOKEN_FILE, SIGN_IN_STORES
+from hermes_cli.profiles_export_scrub import GATEWAY_CONNECTION_STORES
 
 # The Hermes home itself and the application-owned stores the file tools refuse to write
 # (HERMES_PROTECTED_SUBPATHS: state.db, sessions/, vault/, ...). Destroying them is recoverable only
@@ -31,3 +32,11 @@ _HERMES_STORE_ROOT = (
 )
 _HERMES_HOME_BARE = rf'{_HERMES_HOME_ROOT}/?\*?{_PATH_WORD_END}'
 _HERMES_STORE_PATH = rf'(?:{_HERMES_STORE_FILE}|{_HERMES_HOME_BARE})'
+# Hermes' own sign-ins and tokens, relative to a home: uploading one is a credential upload like `.env`.
+# A copy (`auth.json.corrupt`) holds the same tokens; `mcp-tokens-report.txt` is an ordinary file.
+_HERMES_CREDENTIAL_STORE = (
+    r'(?:(?:' + '|'.join(
+        re.escape(store) + (r'\b' if store.endswith('.json') or store == PROXY_TOKEN_FILE else r'(?:/|(?![\w.-]))')
+        for store in (*SIGN_IN_STORES, *GATEWAY_CONNECTION_STORES))
+    + rf')|\.{PROXY_TOKEN_FILE}\.[\w.-]+\.tmp\b)'  # the file `hermes proxy start` stages beside the token
+)

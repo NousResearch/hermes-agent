@@ -14,10 +14,15 @@ from .method_ctx import HandlerRegistry, bind_module
 if TYPE_CHECKING:
     # Installed by bind_module against the owning server namespace, not imported at runtime.
     from collections.abc import Callable
+    import logging
 
     _ok: Callable[[Any, dict], dict]
     _err: Callable[..., dict]
     _sess: Callable[[dict, Any], tuple[Any, Any]]
+    _sessions: dict[str, dict]
+    _methods: dict[str, Callable[..., Any]]
+    _create_session: Callable[..., dict]
+    logger: logging.Logger
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -935,6 +940,30 @@ def _claim_submit_turn(
 from gateway.session_surface import SURFACES as _CLIENT_SURFACES
 
 
+def _with_routed_session_id(response: dict, routed_session_id: str | None) -> dict:
+    from tui_gateway.pre_prompt_routing import with_routed_session_id  # health: allow PLC0415 -- bodies run on server.py's globals
+    return with_routed_session_id(response, routed_session_id)
+
+
+def _apply_pre_prompt_submit_hook(
+    rid, params: dict, sid: str, text, display_kind: str | None
+) -> tuple[str, dict, str | None]:
+    """Run ``pre_prompt_submit`` before session lookup/append; return ``(sid, params, routed_sid)``."""
+    from tui_gateway.pre_prompt_routing import (  # health: allow PLC0415 -- bodies run on server.py's globals
+        PrePromptRoutingHost,
+        apply_pre_prompt_submit_hook,
+    )
+    host = PrePromptRoutingHost(
+        sessions=_sessions,
+        methods=_methods,
+        create_session=_create_session,
+        client_surfaces=_CLIENT_SURFACES,
+        truncation_params=_TRUNCATION_PARAMS,
+        logger=logger,
+    )
+    return apply_pre_prompt_submit_hook(rid, params, sid, text, display_kind, host=host)
+
+
 @method("prompt.submit")
 def _(rid, params: dict) -> dict:
     from hermes_cli.input_sanitize import sanitize_user_prompt_text
@@ -954,6 +983,7 @@ def _(rid, params: dict) -> dict:
     } or None
     if (stopped := _typed_stop_phrase_response(rid, text, sid)) is not None:
         return stopped
+    sid, params, routed_session_id = _apply_pre_prompt_submit_hook(rid, params, sid, text, display_kind)
     if params.get("interrupted"):
         # Client-side barge-in: latch so this turn's model message carries the note.
         from speech.synthesis.streaming import mark_speech_interrupted
@@ -981,7 +1011,10 @@ def _(rid, params: dict) -> dict:
     if (limit_message := _ensure_active_session_slot(sid, session)) is not None:
         # Refused HERE — before the busy queue, db row and agent build — so a refusal
         # leaves the session untouched.  The reason travels as machine-readable data.
-        return _slot_refusal(rid, sid, session, text, params, limit_message, internal_hosted_submit)
+        return _with_routed_session_id(
+            _slot_refusal(rid, sid, session, text, params, limit_message, internal_hosted_submit),
+            routed_session_id,
+        )
     # Rewritten every submit: a session alternates app window / HUD / live voice; a stale value misinforms.
     session["client_surface"] = params.get("surface") if params.get("surface") in _CLIENT_SURFACES else ""
     # A live-voice delegation's spoken transcript rides THIS turn's envelope (session_notifications).
@@ -1039,7 +1072,7 @@ def _(rid, params: dict) -> dict:
             display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"),
             hud_turn=hud_turn)
         if busy_response is not None:
-            return busy_response
+            return _with_routed_session_id(busy_response, routed_session_id)
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
     requested_rebind_ids = (
         {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
@@ -1076,7 +1109,7 @@ def _(rid, params: dict) -> dict:
             claim.take_attachments()  # carried by the frame, or dropped with the claim a Stop cancelled before it
             # The truncation already happened inline above (memory + DB).
             isolated_response["result"].update(survivor_fields)
-            return isolated_response
+            return _with_routed_session_id(isolated_response, routed_session_id)
         # An ordinal/id alone is not consent. A client that carries a leftover ordinal into an ORDINARY
         # submit sends a request that is indistinguishable, field by field, from a real rewind — same
         # method, same shape, an in-range target — and the cut it asks for is a destructive
@@ -1105,7 +1138,7 @@ def _(rid, params: dict) -> dict:
             hosted_images),
         daemon=True, name=f"prompt-submit-{sid}")
     _start_submit_turn_thread(rid, sid, session, run_thread)
-    return _ok(rid, {"status": "streaming", **survivor_fields})
+    return _with_routed_session_id(_ok(rid, {"status": "streaming", **survivor_fields}), routed_session_id)
 
 
 @method("clipboard.paste")

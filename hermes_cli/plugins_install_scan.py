@@ -436,15 +436,23 @@ def _check_plugin_structure(plugin_dir: Path) -> list[Finding]:
     for f, rel in _walk(plugin_dir):
         if f.is_symlink():
             file_count += 1
+            # Resolve first: a link that points outside the plugin stays symlink_escape even when
+            # its target does not exist (a dangling "../outside.env" is relative to the plugin dir
+            # during a staged scan and resolves next to it after publish). A loop is still a
+            # finding, not an exception: Path.resolve() raises RuntimeError on a loop under
+            # Python 3.11/3.12 (OSError elsewhere) and returns the loop path on 3.13+.
             try:
                 resolved = f.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 findings.append(_finding("broken_symlink", "medium", "traversal", rel,
                                          "broken symlink", "broken or circular symlink"))
                 continue
             if not resolved.is_relative_to(resolved_root):
                 findings.append(_finding("symlink_escape", "critical", "traversal", rel,
                                          f"symlink -> {resolved}", "symlink points outside the plugin directory"))
+            elif not f.exists():
+                findings.append(_finding("broken_symlink", "medium", "traversal", rel,
+                                         "broken symlink", "broken or circular symlink"))
             continue
         if not f.is_file():
             continue

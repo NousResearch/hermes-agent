@@ -7,6 +7,8 @@ const SEARCH_DEBOUNCE_MS = 200
 
 export interface ServerSessionSearch {
   serverMatches: SessionSearchResult[]
+  newest: boolean
+  setNewest: (value: boolean) => void
   searchPending: boolean
 }
 
@@ -17,6 +19,7 @@ export interface ServerSessionSearch {
  * profile is on screen. "All profiles" asks the primary as before.
  */
 export function useServerSessionSearch(query: string, profileScope: string): ServerSessionSearch {
+  const [newest, setNewest] = useState(false)
   const [serverMatches, setServerMatches] = useState<SessionSearchResult[]>([])
   const [searchPending, setSearchPending] = useState(false)
   const profile = profileScope === ALL_PROFILES ? null : normalizeProfileKey(profileScope)
@@ -34,7 +37,7 @@ export function useServerSessionSearch(query: string, profileScope: string): Ser
     setSearchPending(true)
 
     const id = window.setTimeout(() => {
-      void searchSessions(query, profile)
+      void searchSessions(query, profile, newest)
         .then(res => {
           if (!cancelled) {
             setServerMatches(res.results)
@@ -52,7 +55,7 @@ export function useServerSessionSearch(query: string, profileScope: string): Ser
       cancelled = true
       window.clearTimeout(id)
     }
-  }, [query, profile])
+  }, [query, profile, newest])
 
-  return { searchPending, serverMatches }
+  return { searchPending, serverMatches, newest, setNewest }
 }

@@ -108,3 +108,21 @@ def test_search_keeps_the_live_segment_and_the_subagents_of_an_old_rotated_chat(
     rows = {row["session_id"]: row["lineage_root"] for row in
             asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]}
     assert rows == {sid: sid for sid in ("tue", "tue-2", "worker")}
+
+
+def test_newest_orders_content_before_cutoff_and_keeps_exact_id_first(real_db, db_path_for_profile):
+    for i in range(55):
+        sid = f"old_{i}"
+        seed_session(real_db, sid, "cli")
+        seed_messages(real_db, sid, {"role": "user", "content": "migration " * 6, "timestamp": 100 + i})
+    seed_session(real_db, "recent_hit", "cli")
+    seed_messages(real_db, "recent_hit", {"role": "user", "content": "migration " + "context " * 20,
+                                           "timestamp": 500})
+
+    def top(**opts):
+        return asyncio.run(_rt_sessions.search_sessions(q="migration", limit=1, **opts))["results"][0]["session_id"]
+
+    assert top().startswith("old_")
+    assert top(sort="newest") == "recent_hit"
+    seed_session(real_db, "migration", "cli")
+    assert top(sort="newest") == "migration"

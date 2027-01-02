@@ -58,7 +58,7 @@ function mergeHits(results: PromiseSettledResult<SearchHit[]>[], pending: boolea
 }
 
 /** Only v2 searches the union of agents; classic keeps its existing search contract. */
-export function useSimplifiedSessionSearch(query: string) {
+export function useSimplifiedSessionSearch(query: string, newest = false) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const owner = useSimplifiedOwner()
@@ -149,7 +149,7 @@ export function useSimplifiedSessionSearch(query: string) {
     const searchScope = async (scope: SearchScope): Promise<SearchHit[]> => {
       const response = await hermesApi<SessionSearchResponse>({
         ...capabilityScoped(scope),
-        path: `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}`
+        path: `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}${newest ? '&sort=newest' : ''}`
       })
 
       // Tag the row with the owner its actions must route to. A scope that resolves to the
@@ -196,7 +196,7 @@ export function useSimplifiedSessionSearch(query: string) {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [ambientConnection, query, scopeKey])
+  }, [ambientConnection, query, scopeKey, newest])
 
   // A recents refresh does not replace a search-only hit for an unchanged query.
   function saveUnread(row: SessionInfo, unread: boolean) {

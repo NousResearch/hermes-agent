@@ -260,7 +260,11 @@ export const AgentSessions = memo(function AgentSessions({
   const listedSessions = searching
     ? sessions
     : sessions.filter(row => !list.pinnedIds.has(sessionRowKey(row)))
-  const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder, turnActivity)
+  // With no manual arrangement, keep search rank within the draft, active and archived groups.
+  const orderMatches = (rows: readonly SessionInfo[]) => sortPortalSessions(rows, 'manual', dotStates)
+  const ordered = searching
+    ? orderMatches(listedSessions)
+    : sortPortalSessions(listedSessions, ordering, dotStates, chatOrder, turnActivity)
   const allAgentSessionsById = new Map(
     sessions.filter(row => !row.provisional).map(row => [row.id, row])
   )
@@ -309,8 +313,15 @@ export const AgentSessions = memo(function AgentSessions({
         removedIds: removedIds,
         searching
       })
-      const projectRows = orderProjectChats(view.sessions, turnActivity)
-      const sortedProjectSessions = sortPortalSessions(projectRows, ordering, dotStates, chatOrder, turnActivity)
+      const sortedProjectSessions = searching
+        ? orderMatches(view.sessions)
+        : sortPortalSessions(
+            orderProjectChats(view.sessions, turnActivity),
+            ordering,
+            dotStates,
+            chatOrder,
+            turnActivity
+          )
       sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
       projectCounts.set(project.id, view.count)
       projectHasMore.set(project.id, view.hasMore)

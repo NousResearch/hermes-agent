@@ -458,6 +458,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     all,
     query,
     setQuery,
+    newest,
+    setNewest,
     search,
     rows,
     shared,
@@ -823,7 +825,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
             while search is open (HADESK-78). */}
         {searchBox.open && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+          <PortalSidebarSearchField
+            newest={newest}
+            onChange={setQuery}
+            onNewestChange={setNewest}
+            pending={search.pending}
+            query={query}
+            search={searchBox}
+          />
         )}
         <SimplifiedNewSession
           hidden={searchBox.open}

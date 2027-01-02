@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Callable, Optional
+from typing import Annotated, Callable, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -39,6 +39,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
+from persistence.conversation.search import SearchSort
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from session_rules.activity import session_is_active
@@ -489,8 +490,11 @@ def get_sessions(
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
-    sources: str | None = None, exclude_sources: str | None = None):
+    sources: str | None = None, exclude_sources: str | None = None, sort: Literal["rank", "newest"] = "rank"):
     """Search sessions by ID (first) plus FTS5 message content.
+
+    With sort=newest, order content hits by matching message time before the candidate cutoff.
+    Exact ID priority and the title fallback are unchanged.
 
     Results are deduped by compression lineage, not raw ``session_id``:
     auto-compression rotates a chat onto a fresh id and leaves the old segment
@@ -634,6 +638,7 @@ async def search_sessions(
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(
                 prefix_query, source_filter=include_sources,
+                sort=SearchSort.NEWEST if sort == "newest" else SearchSort.RELEVANCE,
                 exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
                 fields=("session_id", "role", "snippet", "source", "model", "session_started"))
             for m in matches:

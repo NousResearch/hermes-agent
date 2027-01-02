@@ -13,7 +13,8 @@ from hypothesis import strategies as st
 from agent.file_safety import get_read_block_error, is_blocked_device_path
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import tool as file_tools, tracking as file_tools_read_tracking
-from tools.builtin.files.operations import ShellFileOperations, describe_binary_file, identify_binary_bytes
+from tools.builtin.files.binary import describe_binary_file, identify_binary_bytes
+from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import count_conflict_blocks, normalize_read_pagination
 from tools.builtin.files.tool import read_file_tool, write_file_tool
 from tools.builtin.files.tracking import notify_other_tool_call
@@ -339,7 +340,7 @@ def test_utf8_boundary_cut_never_classified_as_binary(tmp_path_factory, prefix_l
     root = tmp_path_factory.mktemp("u8")
     target = root / "utf8.txt"
     content = ("a" * prefix_len) + (glyph * 20) + "\n"
-    target.write_text(content, encoding="utf-8")
+    target.write_bytes(content.encode("utf-8"))
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
     r = ops.read_file(str(target))
@@ -394,7 +395,7 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     big = tmp_path / "big.log"
     big.write_text("a" * 4096, encoding="utf-8")
     small = tmp_path / "small.log"
-    small.write_text("ok\n", encoding="utf-8")
+    small.write_bytes(b"ok\n")
     monkeypatch.setattr(fo_mod, "_RAW_READ_MAX_BYTES", 64)
     r_cap = ops.read_file_raw(str(big))
     assert r_cap.error and "too large" in r_cap.error and not r_cap.content

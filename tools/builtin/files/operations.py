@@ -27,7 +27,7 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
-from tools.builtin.files.binary import has_binary_extension, is_columnar_data
+from tools.builtin.files.binary import describe_binary_file, has_binary_extension, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
@@ -43,66 +43,6 @@ from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
-
-# --- Binary-content identification -------------------------------------------
-
-_MAGIC_SIGNATURES: tuple = (
-    # (prefix bytes, human name) — ordered, first match wins. Longest
-    # prefixes for a shared first byte come first.
-    (b"\x89PNG\r\n\x1a\n", "PNG image data"),
-    (b"\xff\xd8\xff", "JPEG image data"),
-    (b"GIF87a", "GIF image data"),
-    (b"GIF89a", "GIF image data"),
-    (b"RIFF", "RIFF container (WAV/AVI/WebP family)"),
-    (b"%PDF-", "PDF document"),
-    (b"PK\x03\x04", "ZIP archive (also docx/xlsx/jar/apk)"),
-    (b"PK\x05\x06", "ZIP archive (empty)"),
-    (b"\x1f\x8b", "gzip compressed data"),
-    (b"BZh", "bzip2 compressed data"),
-    (b"\xfd7zXZ\x00", "xz compressed data"),
-    (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
-    (b"\x7fELF", "ELF executable"),
-    (b"MZ", "Windows PE executable"),
-    (b"\xcf\xfa\xed\xfe", "Mach-O executable (64-bit)"),
-    (b"\xca\xfe\xba\xbe", "Mach-O universal binary / Java class"),
-    (b"SQLite format 3\x00", "SQLite database"),
-    (b"OggS", "Ogg container"),
-    (b"fLaC", "FLAC audio"),
-    (b"ID3", "MP3 audio (ID3 tag)"),
-    (b"\x00\x00\x00", "ISO media container (MP4/MOV family)"),  # ftyp at +4
-    (b"BM", "BMP image data"),
-    (b"PAR1", "Parquet data"),
-    (b"FEA1", "Feather data"),
-    (b"ARROW1", "Arrow data"),
-    (b"ORC", "ORC data"),
-    (b"II*\x00", "TIFF image data (little-endian)"),
-    (b"MM\x00*", "TIFF image data (big-endian)"),
-)
-
-
-def identify_binary_bytes(sample: bytes) -> str:
-    """Best-effort human name for binary content from its magic bytes; never raises.
-    The ISO-media entry additionally requires ``ftyp`` at offset 4 (three leading
-    NULs alone are too weak a signature)."""
-    for prefix, name in _MAGIC_SIGNATURES:
-        if sample.startswith(prefix):
-            if name.startswith("ISO media") and sample[4:8] != b"ftyp":
-                continue
-            return name
-    return "unknown binary"
-
-
-def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
-    """One-line binary-file refusal naming the TYPE ("PNG image data, 4.1 KB"), so the
-    model gets what-is-this in one read instead of hunting for tools it may lack."""
-    kind = identify_binary_bytes(sample or b"")
-    if file_size >= 1024 * 1024:
-        size = f"{file_size / (1024 * 1024):.1f} MB"
-    elif file_size >= 1024:
-        size = f"{file_size / 1024:.1f} KB"
-    else:
-        size = f"{file_size} bytes"
-    return f"Binary file ({kind}, {size}) — cannot display as text."
 
 
 @dataclass
@@ -312,7 +252,7 @@ class Shell:
         ``/`` once it is gone on a host backend, where the search itself needs no shell and the
         wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
         run the search through the wrapper, which reports the missing directory itself."""
-        if not self.native_read_enabled():
+        if not (self.native_read_enabled() or (_IS_WINDOWS and self.host_fs)):
             return None
         _cwd, usable = self.session_cwd_usable()
         return None if usable else "/"
@@ -358,7 +298,8 @@ class Shell:
         # child never received the input.
         if result.get("stdin_error") and exit_code == 0:
             exit_code = 1
-        return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error)
+        return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error,
+                             hermes_interrupted=bool(result.get("hermes_interrupted")))
 
     def has_command(self, cmd: str, cwd: str | None = None) -> bool:
         """Check if a command exists in the environment (cached); rg goes through
@@ -367,7 +308,7 @@ class Shell:
             return self.resolve_command(cmd) is not None
         if cmd not in self._command_cache:
             result = self.run(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
-            if result.cwd_error:  # the probe never ran: no verdict to cache
+            if result.cwd_error or result.hermes_interrupted:  # no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == "yes"
         return self._command_cache[cmd]
@@ -395,6 +336,8 @@ class Shell:
             return bundled
         lookup_cwd = self.lookup_cwd()
         result = self.run("command -v rg 2>/dev/null", cwd=lookup_cwd)
+        if result.hermes_interrupted:
+            return None
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
@@ -481,6 +424,8 @@ class Shell:
         result = self.run("echo $HOME", cwd=self.lookup_cwd())
         if result.exit_code == 0 and result.stdout.strip():
             home = result.stdout.strip()
+            if _IS_WINDOWS and self.host_fs:
+                home = msys_drive_to_windows(home)
             if path == "~":
                 return home
             if path.startswith("~/"):
@@ -493,10 +438,15 @@ class Shell:
             if username and re.fullmatch(r"[a-zA-Z0-9._-]+", username):
                 expand_result = self.run(f"echo ~{username}", cwd=self.lookup_cwd())
                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
-                    return expand_result.stdout.strip() + path[1 + len(username):]
+                    expanded = expand_result.stdout.strip()
+                    if _IS_WINDOWS and self.host_fs:
+                        expanded = msys_drive_to_windows(expanded)
+                    return expanded + path[1 + len(username):]
         return path
 
-    def fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
+    def fenced_read(
+        self, body: str, *more: str, cwd: str | None = None,
+    ) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
         """Run BODY, then each of MORE, each in its own sentinel-delimited segment; return (those
         segments, BODY's exit status, reply).
 
@@ -515,7 +465,10 @@ class Shell:
         rest = "".join(f"{mark}; {cmd}; " for cmd in more)
         # xtrace off first: a traced ``+ echo <sentinel>`` line is an extra separator, and the
         # traces of the transport commands would land inside the payload segments.
-        result = self.run(f"{{ set +x; }} 2>/dev/null; {mark}; {body}; __hb=$?; {rest}{mark}; echo $__hb")
+        result = self.run(
+            f"{{ set +x; }} 2>/dev/null; {mark}; {body}; __hb=$?; {rest}{mark}; echo $__hb",
+            cwd=cwd,
+        )
         segments = _split_segments(result.stdout or "", sentinel)
         if len(segments) != len(more) + 3:
             return None, None, result

@@ -317,6 +317,7 @@ class TestAtomicSnapshotWrite:
 
 
 
+@pytest.mark.platforms("posix")
 class TestSnapshotFileModes:
     """Snapshot metadata files are private without changing user command umask."""
 
@@ -471,6 +472,19 @@ class TestInitSessionFailure:
 
         assert calls[0]["login"] is False
 
+    def test_hung_login_bash_falls_back_to_nonlogin(self, monkeypatch):
+        """A login shell that uses up the whole startup limit is unusable, not retryable."""
+        env = _TestableEnv()
+        monkeypatch.setattr(env, "_run_bash", lambda cmd, *, login=False, **kwargs: login)
+        monkeypatch.setattr(env, "_wait_for_process", lambda login, **kwargs: (
+            {"output": "", "returncode": 124, "hermes_timed_out": True} if login else {"output": "", "returncode": 0}))
+
+        env.init_session()
+
+        assert env._snapshot_ready is False
+        assert env._prefer_nonlogin is True
+        assert env._init_session_transient_result is None
+
 
 class TestCwdMarker:
 
@@ -534,3 +548,14 @@ class TestSanitizeTaskIdForPath:
         assert len(out_a) <= _SANDBOX_DIR_MAX_LEN
         assert ":" not in out_a
         assert out_a != out_b
+
+
+def test_a_cancelled_login_does_not_reuse_an_old_nonlogin_fallback(monkeypatch):
+    env = _TestableEnv()
+    env._prefer_nonlogin = True
+    monkeypatch.setattr(env, "_run_bash", MagicMock(return_value=object()))
+    interrupted = {"returncode": 130, "hermes_interrupted": True}
+    monkeypatch.setattr(env, "_wait_for_process", MagicMock(return_value=interrupted))
+    env.init_session()
+    assert env._init_session_transient_result == interrupted
+    assert not env._snapshot_ready and not env._prefer_nonlogin

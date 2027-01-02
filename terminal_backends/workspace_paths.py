@@ -154,7 +154,8 @@ def _sentinel_free_abs_cwd(raw: str | None, task_id: str = "default") -> str | N
         if hosted_scope() is None:
             raise
         return None  # a hosted ``~`` the sandbox gives no meaning to anchors nothing
-    return expanded if os.path.isabs(expanded) else None
+    is_abs = posixpath.isabs if _uses_container_paths(task_id) else os.path.isabs
+    return expanded if is_abs(expanded) else None
 
 
 def _configured_terminal_cwd(task_id: str = "default") -> str | None:

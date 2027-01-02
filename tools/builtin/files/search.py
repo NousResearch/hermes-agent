@@ -28,6 +28,7 @@ from terminal_backends.local import (
     _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
+    msys_drive_to_windows,
 )
 from tools import context as tool_interrupt
 from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
@@ -494,6 +495,98 @@ def _rg_name_filter_words(glob: str, quote) -> list[str]:
     return ["--type-add", quote(f"{_RG_NAME_FILTER_TYPE}:{name}"), "-t", _RG_NAME_FILTER_TYPE]
 
 
+_INLINE_FLAG_GROUP_RE = re.compile(r"\(\?([imsuxU-]+)([:)])")
+
+
+def _apply_verbose_flags(flags: str, current: bool) -> bool:
+    """Apply regex inline flags (e.g. ``ix``, ``-x``, ``i-x``) to *current* verbose state."""
+    pos, _, neg = flags.partition("-")
+    if "x" in neg:
+        return False
+    if "x" in pos:
+        return True
+    return current
+
+
+def _multiline_crlf_pattern(pattern: str) -> str:
+    """Allow auto-multiline ``\\n`` patterns to match both LF and CRLF line endings.
+
+    Rewrites unescaped ``\\n`` outside character classes (and literal newlines outside
+    character classes and verbose ``(?x)`` mode/comments) to ``(?:\\r?\\n)`` unless
+    already preceded by ``\\r`` or ``\\r?``.
+    """
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    class_depth = 0
+    verbose_stack: list[bool] = [False]
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if class_depth == 0 and nxt == "n":
+                prev = "".join(out)
+                out.append(r"(?:\r?\n)" if not prev.endswith(("\\r?", "\\r", "\r?", "\r")) else r"\n")
+            else:
+                out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            class_depth += 1
+            out.append(ch)
+            i += 1
+            if i < n and pattern[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and pattern[i] == "]":
+                out.append("]")
+                i += 1
+            continue
+        if ch == "]" and class_depth > 0:
+            class_depth -= 1
+            out.append(ch)
+            i += 1
+            continue
+        if class_depth == 0:
+            if verbose_stack[-1] and ch == "#":
+                nl = pattern.find("\n", i)
+                end = n if nl < 0 else nl + 1
+                out.append(pattern[i:end])
+                i = end
+                continue
+            if ch == "(":
+                m = _INLINE_FLAG_GROUP_RE.match(pattern, i)
+                if m:
+                    flags, delim = m.group(1), m.group(2)
+                    updated = _apply_verbose_flags(flags, verbose_stack[-1])
+                    if delim == ":":
+                        verbose_stack.append(updated)
+                    else:
+                        verbose_stack[-1] = updated
+                    out.append(m.group(0))
+                    i = m.end()
+                    continue
+                verbose_stack.append(verbose_stack[-1])
+                out.append(ch)
+                i += 1
+                continue
+            if ch == ")" and len(verbose_stack) > 1:
+                verbose_stack.pop()
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "\n":
+                if verbose_stack[-1]:
+                    out.append("\n")
+                else:
+                    prev = "".join(out)
+                    out.append(r"(?:\r?\n)" if not prev.endswith(("\\r?", "\\r", "\r?", "\r")) else "\n")
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
     """Return True for rg's hard error when multiline mode is required."""
     return bool(error) and "literal \"\\n\" is not allowed" in error and "--multiline" in error
@@ -580,7 +673,8 @@ def _preview_row(path: str, line_number: int, text: str, is_context: bool = Fals
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
-                         context: int, warning: Optional[str] = None) -> SearchResult:
+                         context: int, warning: Optional[str] = None,
+                         *, strip_files_cr: bool = False) -> SearchResult:
     """Parse rg/grep ``| head`` output into a SearchResult (shared by both engines).
     Exit codes: 0=matches, 1=none, 2=error — but both tools return 2 on PARTIAL
     errors (one unreadable file), so an error is surfaced only when exit==2 AND no
@@ -619,9 +713,13 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         skipped_warning = f"{error_warning} {skipped_warning}" if skipped_warning else error_warning
     if skipped_warning:
         warning = skipped_warning if not warning else f"{skipped_warning} {warning}"
-    # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim it.
+    # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim spaces;
+    # only strip trailing CR on files_only rows when the host is Windows (CRLF engine output).
     rows = payload if output_mode == "files_only" else payload.strip()
-    lines = [ln for ln in rows.split('\n') if ln]
+    if output_mode == "files_only" and not strip_files_cr:
+        lines = [ln for ln in rows.split('\n') if ln]
+    else:
+        lines = [ln.rstrip('\r') for ln in rows.split('\n') if ln.rstrip('\r')]
     # The pipeline fetches one row past the page, so a longer list means more exist.
     if output_mode == "files_only":
         return SearchResult(
@@ -703,6 +801,8 @@ class Searcher:
         path = self.shell.expand_path(path)
         probe = self._path_exists_probe(path)
         exists_probe = probe.stdout
+        if probe.hermes_interrupted:
+            return SearchResult(error="Search interrupted while checking the root.")
         if probe.cwd_error:
             return SearchResult(error=probe.cwd_error)
         if "exists" not in exists_probe and "not_found" not in exists_probe:
@@ -741,6 +841,10 @@ class Searcher:
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
         result = self.shell.run(f"{self._quote_executable(executable)} --version", cwd=self.shell.lookup_cwd(), timeout=10)
+        if result.hermes_interrupted:
+            return "The ripgrep version check was interrupted. Retry the search."
+        if result.cwd_error:
+            return result.cwd_error
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -864,9 +968,31 @@ class Searcher:
         # left the pipeline at 0 unless rg itself already failed.
         return ExecuteResult(stdout=stdout, exit_code=0 if bounded.is_set() else proc.returncode)
 
+    def _is_absolute_root(self, root: str) -> bool:
+        if os.path.isabs(root):
+            return True
+        if _IS_WINDOWS and self.shell.host_fs:
+            # Git Bash also has absolute POSIX paths such as /tmp and /usr/bin.
+            return root.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", root))
+        return False
+
+    def _roots_lookup_cwd(self, roots: list[str]) -> Optional[str]:
+        """Return ``lookup_cwd()`` when every unquoted search root is absolute."""
+        if roots and all(self._is_absolute_root(r) for r in roots):
+            return self.shell.lookup_cwd()
+        return None
+
+    def _absolute_search_cwd(self, words: list[str]) -> Optional[str]:
+        """Use ``lookup_cwd()`` when every search root after ``--`` is absolute."""
+        if "--" not in words:
+            return None
+        roots = shlex.split(" ".join(words[len(words) - words[::-1].index("--"):]))
+        return self._roots_lookup_cwd(roots)
+
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
-                        shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
+                        shell_prefix: str = "", row_mark: str = "",
+                        shell_cwd: Optional[str] = None) -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
         lines: natively on a local POSIX host, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
@@ -875,8 +1001,14 @@ class Searcher:
             result = self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
         else:
             stderr = "" if merge_stderr else " 2>/dev/null"
-            result = self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-                                    timeout=timeout)
+            effective_cwd = (
+                None if "cd " in shell_prefix
+                else (shell_cwd if shell_cwd is not None else self._absolute_search_cwd(words))
+            )
+            result = self.shell.run(
+                f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+                cwd=effective_cwd, timeout=timeout,
+            )
         if "--crlf" in words and result.stdout:  # --crlf also ends rg's own rows (paths, counts, "--") in \r\n
             result.stdout = result.stdout.replace("\r\n", "\n")
         return result
@@ -977,7 +1109,12 @@ class Searcher:
                 # "Path not found" and the model goes looking for a path that was never the fault.
                 return ExecuteResult(exit_code=126, cwd_error=_missing_session_cwd_error(cwd, path))
             return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
-        return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found")
+        probe_cwd = (
+            self.shell.lookup_cwd()
+            if _IS_WINDOWS and self.shell.host_fs and self._is_absolute_root(path)
+            else None
+        )
+        return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found", cwd=probe_cwd)
 
     def _dispatch_search(self, pattern: str, path: str, target: str,
                          file_glob: Optional[str], limit: int, offset: int,
@@ -1022,6 +1159,8 @@ class Searcher:
         for p in parts:
             expanded = self.shell.expand_path(p)
             probe = self._path_exists_probe(expanded)
+            if probe.hermes_interrupted:
+                return SearchResult(error="Search interrupted while checking the root.")
             # With the session directory gone a part that needs it is not "missing": it was never looked up.
             (unresolved if probe.cwd_error else existing if "exists" in probe.stdout else missing).append(expanded)
         if not existing:
@@ -1197,7 +1336,7 @@ class Searcher:
         if not paths:
             return paths
 
-        escaped_root = self.shell.quote(root)
+        escaped_root = self.shell.quote_native(root)
         lookup_cwd = self.shell.lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
@@ -1206,11 +1345,21 @@ class Searcher:
         if probe.exit_code != 0:
             return paths
 
+        if _IS_WINDOWS and self.shell.host_fs:
+            def _win_norm(p: str) -> str:
+                return os.path.normcase(os.path.normpath(msys_drive_to_windows(p)))
+
+            stdin_paths = [msys_drive_to_windows(p).replace("\\", "/") for p in paths]
+        else:
+            stdin_paths = paths
         result = self.shell.run(
-            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -c core.quotepath=false -C {escaped_root} check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
-            stdin_data="\n".join(paths),
+            stdin_data="\n".join(stdin_paths) + "\n",
         )
+        if _IS_WINDOWS and self.shell.host_fs:
+            ignored = {_win_norm(ln.rstrip("\r").strip('"')) for ln in result.stdout.splitlines() if ln.strip()}
+            return [item_path for item_path in paths if _win_norm(item_path) not in ignored]
         ignored = set(result.stdout.splitlines())
         return [item_path for item_path in paths if item_path not in ignored]
 
@@ -1256,7 +1405,7 @@ class Searcher:
         ls-replacement contract.
         """
         lookup_cwd = self.shell.lookup_cwd()
-        if lookup_cwd and not os.path.isabs(path):
+        if lookup_cwd and not self._is_absolute_root(path):
             return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
         # A live session keeps the plain lookup; only a deleted directory needs it run from "/".
         has_find = self.shell.has_command("find", cwd=lookup_cwd) if lookup_cwd else self.shell.has_command("find")
@@ -1340,7 +1489,8 @@ class Searcher:
                 "Broad local file search without ripgrep is disabled because "
                 "find cannot keep this traversal safely bounded. Install "
                 "ripgrep or search a narrower directory."))
-        if not self.shell.has_command("find"):
+        lookup_cwd = self._roots_lookup_cwd(roots)
+        if not self.shell.has_command("find", cwd=lookup_cwd):
             return SearchResult(
                 error="File search requires 'rg' (ripgrep) or 'find'. "
                       "Install ripgrep for best results: "
@@ -1386,7 +1536,7 @@ class Searcher:
         if not _acquire_filename_search_roots(keys):
             return SearchResult(error=_ADMISSION_INTERRUPTED_ERROR)
         try:
-            result = self.shell.run(cmd, timeout=60)
+            result = self.shell.run(cmd, cwd=lookup_cwd, timeout=60)
         finally:
             _release_filename_search_roots(keys)
         stdout, limit_reason = _search_stdout_and_limit(result)
@@ -1452,7 +1602,8 @@ class Searcher:
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
-                                      shell_prefix=f"set -o pipefail; {cd_prefix}")
+                                      shell_prefix=f"set -o pipefail; {cd_prefix}",
+                                      shell_cwd=self._roots_lookup_cwd(roots))
         stdout, limit_reason = _search_stdout_and_limit(result)
         # Files-mode transport mixes stderr into stdout, but file paths may contain
         # spaces — the content-mode shape matcher (_SEARCH_OUTPUT_RE) would drop
@@ -1519,11 +1670,12 @@ class Searcher:
     def _search_content(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int) -> SearchResult:
         """Content search: rg, else grep; attaches zero-match steering hints."""
+        lookup_cwd = self._roots_lookup_cwd([path])
         used_rg = self.shell.has_command('rg')
         if used_rg:
             result = self._search_with_rg(pattern, path, file_glob, limit, offset, output_mode, context,
                                           rg_executable=self.shell.resolve_command("rg") or "rg")
-        elif self.shell.has_command('grep'):
+        elif self.shell.has_command('grep', cwd=lookup_cwd):
             result = self._search_with_grep(pattern, path, file_glob, limit, offset, output_mode, context)
             # Only literals: re-running a regex such as error.*timeout over one very long line can take minutes.
             if context == 0 and re.fullmatch(r"[\w /:=@,-]+", pattern.removeprefix("(?i)")):
@@ -1549,7 +1701,8 @@ class Searcher:
 
     def _run_search_pipeline(self, cmd_parts: list[str], output_mode: str, limit: int,
                              offset: int, context: int, warning: Optional[str] = None,
-                             line_cap: bool = False) -> SearchResult:
+                             line_cap: bool = False,
+                             shell_cwd: Optional[str] = None) -> SearchResult:
         """Run ``cmd_parts | head -n <fetch_limit>`` under pipefail and parse. Extra
         rows report the true total (context mode also emits "--" separators, so
         grab 200 more). pipefail keeps the engine's exit 2 alive across ``| head``
@@ -1569,11 +1722,23 @@ class Searcher:
             # and prints, only after the last row.
             result = self.shell.run(
                 "set -o pipefail; { { " + " ".join(parts) + _mark_rows(row_mark)
-                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1", timeout=60)
+                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1",
+                cwd=shell_cwd if shell_cwd is not None else self._absolute_search_cwd(cmd_parts), timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
-        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        parsed = _parse_search_output(
+            result, output_mode, limit, offset, context, warning=warning,
+            strip_files_cr=_IS_WINDOWS and self.shell.host_fs,
+        )
+        if line_cap and _IS_WINDOWS and self.shell.host_fs:
+            for m in parsed.matches:
+                m.path = msys_drive_to_windows(m.path)
+            if parsed.files:
+                parsed.files = [msys_drive_to_windows(f) for f in parsed.files]
+            if parsed.counts:
+                parsed.counts = {msys_drive_to_windows(k): v for k, v in parsed.counts.items()}
+        return parsed
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,
@@ -1592,6 +1757,7 @@ class Searcher:
             cmd_parts.extend(["--max-columns", "2000", "--max-columns-preview"])
         # A regex \n hard-errors in line-oriented mode; enable -U up front and say so.
         multiline = _pattern_has_regex_newline(pattern)
+        rg_pattern = _multiline_crlf_pattern(pattern) if multiline else pattern
         if multiline:
             cmd_parts.append("--multiline")
         if crlf := _rg_crlf_flag(pattern):
@@ -1606,7 +1772,7 @@ class Searcher:
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
-        cmd_parts.extend(["-e", self.shell.quote(pattern, translate_path=False), "--"])
+        cmd_parts.extend(["-e", self.shell.quote(rg_pattern, translate_path=False), "--"])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
         cmd_parts.append(self.shell.quote_native(path))
         ml_note = (
@@ -1658,7 +1824,7 @@ class Searcher:
                 f"{find} | while IFS=: read -r n c b _; do case \"$c$b\" in ''|*[!0-9]*) continue;; esac; "
                 f"o=$((b + c - 1)); s=$((o > {span} ? o - {span} : 0)); "
                 f"echo \"@$n:$((o - s))\"; tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64; done")
-        segments, _, _ = self.shell.fenced_read(*reads)
+        segments, _, _ = self.shell.fenced_read(*reads, cwd=self._roots_lookup_cwd(list(by_path)))
         for rows, out in zip(by_path.values(), segments or ()):
             for reply in out.split("@")[1:]:  # "@" is outside the base64 alphabet
                 number, _, segment = reply.partition(":")
@@ -1714,7 +1880,10 @@ class Searcher:
             if relative_path not in {"", "."}:
                 search_root += f"/{self.shell.quote(relative_path)}"
         cmd_parts.append(search_root)
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, line_cap=True)
+        return self._run_search_pipeline(
+            cmd_parts, output_mode, limit, offset, context, line_cap=True,
+            shell_cwd=self._roots_lookup_cwd([path]),
+        )
 
     def _search_with_grep_pruned(self, pattern: str, path: str, file_glob: Optional[str],
                                  limit: int, offset: int, output_mode: str, context: int,
@@ -1738,4 +1907,7 @@ class Searcher:
         # ``Permission denied`` lines must reach the parser so an unreadable
         # subtree beside a readable match is reported, not silently dropped.
         find_parts.extend(["-exec", *grep_parts, "{}", "+"])
-        return self._run_search_pipeline(find_parts, output_mode, limit, offset, context, line_cap=True)
+        return self._run_search_pipeline(
+            find_parts, output_mode, limit, offset, context, line_cap=True,
+            shell_cwd=self._roots_lookup_cwd([path]),
+        )

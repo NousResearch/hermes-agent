@@ -552,9 +552,9 @@ def test_buzz_secret_never_reaches_second_profile_via_snapshot(child_env, monkey
     try:
         env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
         snap = Path(env._snapshot_path)
+        assert observe_terminal(env, ["BUZZ_PRIVATE_KEY"]) == {"BUZZ_PRIVATE_KEY": first_value}
         assert snap.exists()
         assert "BUZZ_PRIVATE_KEY" not in snap.read_text(encoding="utf-8")
-        assert observe_terminal(env, ["BUZZ_PRIVATE_KEY"]) == {"BUZZ_PRIVATE_KEY": first_value}
         assert "fake-profile-a" not in snap.read_text(encoding="utf-8")
         monkeypatch.delenv("BUZZ_PRIVATE_KEY")
         _SESSION_PLATFORM.reset(platform)
@@ -1184,7 +1184,7 @@ class TestSanePathIncludesHomebrew:
 
 
 
-    def test_make_run_env_appends_homebrew_on_minimal_path(self, monkeypatch):
+    def test_make_run_env_appends_homebrew_on_minimal_path(self, monkeypatch, tmp_path):
         """When PATH is minimal, _make_run_env appends missing sane entries.
 
         POSIX: the sane-path merge appends the Homebrew dirs.  Windows:
@@ -1196,7 +1196,7 @@ class TestSanePathIncludesHomebrew:
         from terminal_backends import local as local_mod
         from terminal_backends.local import _SANE_PATH, _make_run_env
         monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
-        minimal_env = {"PATH": "/some/custom/bin"}
+        minimal_env = {"PATH": "/some/custom/bin", "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
         with patch.dict(os.environ, minimal_env, clear=True):
             result = _make_run_env({})
         path_entries = result["PATH"].split(os.pathsep)

@@ -1231,7 +1231,7 @@ subscription continues to request one.
 
 ### Output truncation in messaging
 
-Gateway platforms have practical message-length caps. If `/kanban list`, `/kanban show`, or `/kanban tail` produce more than ~3800 characters of output, the response is truncated with a `… (truncated; use \`hermes kanban …\` in your terminal for full output)` footer. The CLI surface has no such cap.
+Gateway platforms have practical message-length caps. If `/kanban list`, `/kanban show`, or `/kanban tail` produce more than ~3800 characters of output, the response is truncated with a ``… (truncated; use `hermes kanban …` in your terminal for full output)`` footer. The CLI surface has no such cap.
 
 ### Autocomplete
 

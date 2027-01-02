@@ -440,7 +440,9 @@ If `hermes update` itself cannot start, the conversion by hand is:
 ```bash
 git -C "$repo" fetch --refetch --filter=blob:none origin
 git -C "$repo" config remote.origin.partialclonefilter blob:none
-``` `hermes update` and `hermes update --check`
+```
+
+`hermes update` and `hermes update --check`
 set `maintenance.commit-graph.enabled`, `gc.writeCommitGraph` and `fetch.writeCommitGraph` to
 `false` in that checkout, because a commit-graph write over commits the graph has not seen yet
 downloads every one of their trees. Leave those settings alone, and leave `gc.auto` at its

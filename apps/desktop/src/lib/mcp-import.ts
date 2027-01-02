@@ -44,7 +44,7 @@ function cleanupName(base: string): string {
 function packageBasename(spec: string): string {
   // uvx-style version pins ("pkg==1.0"), then npm-style ("pkg@latest",
   // "@scope/pkg@1.2.3" — the scope's leading @ is at index 0 and survives).
-  let bare = spec.split('==')[0]
+  let bare = spec.replace(/^(?:jsr|npm):/, '').split('==')[0]
   const at = bare.lastIndexOf('@')
 
   if (at > 0) {
@@ -124,6 +124,43 @@ function tokenize(line: string): null | string[] {
 
 const STDIO_COMMANDS = new Set(['bunx', 'docker', 'node', 'npx', 'uvx'])
 
+// Launchers that also do plenty besides starting a server, so the words after them have to say so: a
+// README's `uv sync` or `python -m venv .venv` line is not one.
+const STDIO_LAUNCHERS: Record<string, RegExp> = {
+  bun: /^(?:x \S|(?:run )?\S+\.[cm]?[jt]s )/,
+  deno: /^run /,
+  pnpm: /^dlx /,
+  py: /^(?:-\S+ )*(?:-m \S|\S+\.py )/,
+  uv: /^(?:--directory \S+ |--project \S+ )*(?:run|tool run) /
+}
+
+STDIO_LAUNCHERS.python = STDIO_LAUNCHERS.python3 = STDIO_LAUNCHERS.py
+
+const SETUP_WORDS = /(?:^|[ /\\])(?:build|ensurepip|install|pip|pytest|ruff|setup\.py|venv) /
+
+// "C:\\Python312\\python.exe" → "python", "npx.cmd" → "npx".
+const programName = (command: string): string =>
+  (command.split(/[/\\]/).pop() ?? command).toLowerCase().replace(/\.(?:cmd|exe)$/, '')
+
+// `cmd /c npx …` is how Windows READMEs start an npx server: the program behind it is the one to read.
+function unwrapCmd(tokens: string[]): string[] {
+  const at = programName(tokens[0]) === 'cmd' ? tokens.findIndex(token => /^\/c$/i.test(token)) : -1
+
+  return at < 0 ? tokens : tokens.slice(at + 1)
+}
+
+// Most certain first: `npx …`, the same program behind `cmd /c` or a full path, a general launcher.
+const READINGS = ['plain', 'wrapped', 'launcher'] as const
+
+type Reading = (typeof READINGS)[number]
+
+function startsServer(tokens: string[]): boolean {
+  const program = tokens.length > 0 ? programName(tokens[0]) : ''
+  const rest = `${tokens.slice(1).join(' ')} `
+
+  return STDIO_COMMANDS.has(program) || (STDIO_LAUNCHERS[program]?.test(rest) === true && !SETUP_WORDS.test(rest))
+}
+
 // docker flags that consume the following token (so the image isn't mistaken
 // for a flag value or vice versa).
 const DOCKER_VALUE_FLAGS = new Set([
@@ -147,7 +184,10 @@ const DOCKER_VALUE_FLAGS = new Set([
   '-w'
 ])
 
-function inferCommandName(command: string, args: string[]): string {
+function inferCommandName(rawCommand: string, rawArgs: string[]): string {
+  const [program = rawCommand, ...args] = unwrapCmd([rawCommand, ...rawArgs])
+  const command = programName(program)
+
   if (command === 'docker') {
     let i = args[0] === 'run' ? 1 : 0
 
@@ -169,18 +209,22 @@ function inferCommandName(command: string, args: string[]): string {
     return 'docker'
   }
 
-  if (command === 'node') {
+  const isPython = STDIO_LAUNCHERS[command] === STDIO_LAUNCHERS.py
+
+  if (command === 'node' || isPython) {
     const script = args.find(arg => !arg.startsWith('-'))
 
-    return script ? cleanupName(script.split(/[/\\]/).pop() ?? script) : 'node'
+    return script ? cleanupName((script.split(/[/\\]/).pop() ?? script).replaceAll('_', '-')) : command
   }
 
-  // npx / bunx / uvx: the first positional is the package spec.
-  for (let i = 0; i < args.length; i++) {
+  // npx / bunx / uvx: the first positional is the package spec. The other launchers name it after their verb.
+  const verb = command in STDIO_LAUNCHERS ? args.findIndex(arg => /^(?:dlx|run|x)$/.test(arg)) : -1
+
+  for (let i = verb + 1; i < args.length; i++) {
     const arg = args[i]
 
     if (arg.startsWith('-')) {
-      if (arg === '--from' || arg === '--package' || arg === '-p') {
+      if (['--from', '--package', '--with', '-p'].includes(arg)) {
         i++
       }
 
@@ -193,10 +237,18 @@ function inferCommandName(command: string, args: string[]): string {
   return command
 }
 
-function fromCommandLine(tokens: string[]): McpImportEntry | null {
+function fromCommandLine(tokens: string[], reading: Reading): McpImportEntry | null {
   const command = tokens[0]
+  const program = unwrapCmd(tokens)
 
-  if (!STDIO_COMMANDS.has(command)) {
+  const known =
+    reading === 'plain'
+      ? STDIO_COMMANDS.has(command)
+      : reading === 'wrapped'
+        ? program.length > 0 && STDIO_COMMANDS.has(programName(program[0]))
+        : startsServer(program)
+
+  if (!known) {
     return null
   }
 
@@ -500,7 +552,7 @@ function fromJson(text: string): McpImportEntry[] | null {
   return out
 }
 
-function parseLine(line: string): McpImportEntry[] | null {
+function parseLine(line: string, reading: Reading): McpImportEntry[] | null {
   if (URL_RE.test(line)) {
     return [{ config: { url: line }, name: nameFromUrl(line) }]
   }
@@ -523,7 +575,7 @@ function parseLine(line: string): McpImportEntry[] | null {
     return entry ? [entry] : null
   }
 
-  const entry = fromCommandLine(tokens)
+  const entry = fromCommandLine(tokens, reading)
 
   return entry ? [entry] : null
 }
@@ -553,22 +605,21 @@ export function parseMcpImport(text: string): McpImportEntry[] | null {
 
   // Command / URL territory: fold shell line continuations, then parse each
   // remaining line independently (a README block can list several commands).
-  const folded = trimmed.replace(/\\\r?\n/g, ' ')
-  const results: McpImportEntry[] = []
+  const lines = trimmed
+    .replace(/\\\r?\n/g, ' ')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
 
-  for (const line of folded.split('\n')) {
-    const clean = line.trim()
+  // The form takes the first entry, and a setup step must not win over the server written below it, so a
+  // less certain reading counts only when no line has a more certain one.
+  for (const reading of READINGS) {
+    const results = lines.flatMap(line => parseLine(line, reading) ?? [])
 
-    if (!clean) {
-      continue
-    }
-
-    const entries = parseLine(clean)
-
-    if (entries) {
-      results.push(...entries)
+    if (results.length > 0) {
+      return results
     }
   }
 
-  return results.length > 0 ? results : null
+  return null
 }

@@ -16,6 +16,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli.kanban_owner_recovery import managed_run_exit_code
 
 
 @pytest.fixture
@@ -60,3 +61,14 @@ def test_managed_exit_75_requeues_rate_limited_not_crashed(conn, bound_claim, ex
     assert outcome == expected
     assert (tid in kbd.detect_crashed_workers._last_rate_limited) is (expected == "rate_limited")
     assert (tid in crashed) is (expected == "crashed")
+
+
+@pytest.mark.parametrize("kind", ["worker_result", "worker_bound"])
+def test_managed_exit_ignores_null_event_payload(conn, kind):
+    tid = kb.create_task(conn, title="managed", assignee="w")
+    task = kb.claim_task(conn, tid, claimer="host:owner")
+    assert task is not None
+    with kb.write_txn(conn):
+        kb._append_event(conn, tid, kind, None, run_id=task.current_run_id)
+
+    assert managed_run_exit_code(conn, tid, 123, task.claim_lock) is None

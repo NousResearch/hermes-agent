@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { providePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from '../catalog'
+import { TEST_CATALOGS } from '../catalogs.test-util'
 import { I18nProvider, useI18n } from '../context'
 import { registerAppLocale, resetAppLocaleRegistry, resolveTranslations } from '../registry'
 import { setRuntimeI18nLocale, translateNow } from '../runtime'
@@ -20,7 +20,7 @@ afterEach(() => {
 
 describe('per-shell wording', () => {
   it('gives a translated locale its own wording and an untranslated key the English redesign', () => {
-    expect(TRANSLATIONS.ja.sidebar.sessions).toBe('セッション')
+    expect(TEST_CATALOGS.ja.sidebar.sessions).toBe('セッション')
     expect(resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
 
     // A pack-only language starts from English, so it reads the English redesign.
@@ -38,7 +38,7 @@ describe('per-shell wording', () => {
   })
 
   it('never says the real-profile switch copies the default browser: the user may have picked another', () => {
-    for (const locale of Object.keys(TRANSLATIONS) as (keyof typeof TRANSLATIONS)[]) {
+    for (const locale of Object.keys(TEST_CATALOGS) as (keyof typeof TEST_CATALOGS)[]) {
       for (const shell of ['classic', 'redesign'] as const) {
         const copy = resolveTranslations(locale, shell).settings.toolsets.browserRealProfile
 

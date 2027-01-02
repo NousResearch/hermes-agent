@@ -4,6 +4,10 @@ import { zhHantThemePicker } from './zh-hant_theme_picker'
 export const zhHantAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: '另一台機器上的 Hermes 版本過舊，無法從這裡完成登入。請更新後再試一次。',
+      signInNoAddress: '執行 Hermes 的機器沒有公開網址，登入頁面無法返回此瀏覽器。請在該機器上設定 webapp.public_url，或從 Hermes Desktop 登入。',
+      signInDeclined: '登入在瀏覽器中遭到拒絕。',
+      signInTimedOut: '登入未在時限內完成。',
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
       updateTitle: '更新 MCP 伺服器',
@@ -49,12 +53,13 @@ export const zhHantAssistant = {
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
-      waitingFirstToken: model => `正在等待 ${model} · 第一個權杖`,
+      waitingForNetwork: host => `正在等待網路：無法連線到 ${host}。恢復後 Hermes 會自動繼續。按「停止」可結束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
       waitingSlowResponse: '耗時較平時更長',
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在檢視工具輸出',
       continuingWithModel: model => `正在使用 ${model} 繼續`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
       thinking: '思考中',
@@ -112,6 +117,11 @@ export const zhHantAssistant = {
         streaming: '回覆完成前連線已中斷。請重試以重新傳送。'
       },
       errorCodes: {
+        compression_deferred: {
+          title: '需要先為此對話產生摘要',
+          body: '對話較長時，Hermes 需要先縮短內容才能回覆。內容不會遺失。請稍後再傳送一次訊息。',
+          bodyNoRetry: '部分工具可能已執行。請先檢查執行結果，再繼續。'
+        },
         auth: {
           title: provider => `${provider} 拒絕了你的 API 金鑰`,
           body: () => '已儲存的金鑰無效或已被撤銷。請更新金鑰，然後重新傳送訊息。'
@@ -269,6 +279,14 @@ export const zhHantAssistant = {
           title: '此聊天的 API 金鑰已變更',
           body: '此聊天開始時使用的 API 金鑰後來已被變更或刪除，因此你的訊息未送出。開啟中的聊天不會自行切換到其他金鑰。請使用「開始新工作階段」以使用目前的金鑰。'
         },
+        local_model_not_found: {
+          title: (_provider, model) => `在這台電腦上找不到 ${model || '該本機模型'}`,
+          body: '它可能已被刪除，或名稱輸入有誤。你的訊息沒有傳送給任何模型。請選擇其他模型。'
+        },
+        local_pick_pending: {
+          title: '尚未完成切換到本機模型',
+          body: '你的訊息沒有傳送給任何模型。請重試以完成切換並依提示確認，或選擇其他模型。'
+        },
         local_runtime_unavailable: {
           title: '無法連線到本機模型伺服器',
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',
@@ -352,6 +370,8 @@ export const zhHantAssistant = {
       sendFailed: '無法傳送核准回應',
       alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
       permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
+      timedOutSystemLine:
+        '審核已逾時 — 指令未執行。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -382,12 +402,29 @@ export const zhHantAssistant = {
         alwaysTitle: '一律允許此網站？',
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
+      spoken: {
+        asksCommand: who => `${who} 要求執行指令`,
+        asksAccess: who => `${who} 要求存取資料夾`,
+        asksNetwork: who => `${who} 要求存取網站`,
+        position: (index, total) => `第 ${index} 個，共 ${total} 個`,
+        needed: card => `需要核准：${card}`,
+        runLasts: run => `「${run}」僅允許這一次。`,
+        allowLasts: (allow, until) => `「${allow}」：${until}。`,
+        approvedOnce: target => `已核准一次：${target}`,
+        allowed: target => `已允許：${target}`,
+        allowedSession: target => `本工作階段已允許：${target}`,
+        alwaysAllowed: target => `一律允許：${target}`,
+        rejected: target => `已拒絕：${target}`,
+        denied: target => `已拒絕：${target}`
+      },
       device: {
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
         askTitle: (agent, machine) => `允許 ${machine} 上的 ${agent} 使用這台電腦嗎？`,
         askBody:
           '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。選擇「不允許」會為該代理關閉此功能；之後可在它的頁面重新開啟。',
+        askBodyUnsaved:
+          '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。你的回答不會儲存：「允許」適用於此聊天，「不允許」僅適用於本次請求。',
         allow: '允許',
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
@@ -395,6 +432,11 @@ export const zhHantAssistant = {
       fileEdit: {
         title: '允許此檔案變更？',
         partial: '此變更過長，無法完整顯示：中間部分已省略。'
+      },
+      spend: {
+        title: '開始產生這部付費影片嗎？',
+        timedOutSystemLine:
+          '核准逾時——影片未開始，也未扣款。如果仍需要，請讓 Hermes 重試。'
       },
       schedule: {
         title: '排定此工作？',
@@ -474,6 +516,16 @@ export const zhHantAssistant = {
       copyPath: '複製路徑',
       failedCalls: (count: number) => `${count} 次工具呼叫失敗`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具呼叫未記錄`,
+      drafting: {
+        browser: '正在準備瀏覽器操作…',
+        command: '正在撰寫命令…',
+        delegate: '正在準備任務…',
+        edit: '正在準備編輯…',
+        lookup: '正在準備查找檔案…',
+        other: '正在準備工具呼叫…',
+        page: '正在準備開啟頁面…',
+        search: '正在準備搜尋…'
+      },
       skillActivity: {
         loading: '正在載入技能',
         loaded: '已載入技能',
@@ -514,6 +566,40 @@ export const zhHantAssistant = {
       loadingFullOutput: '載入中…',
       loadFullOutputFailed: '無法載入完整輸出',
       retryLoadFullOutput: '重試',
+      inputLabel: '輸入',
+      outputLabel: '輸出',
+      noOutput: '無輸出。',
+      copyInput: '複製輸入',
+      inputTruncated: (shown, total) => `…（已顯示 ${shown}/${total} 個字元 — 使用「複製輸入」取得完整值）`,
+      usingIntegration: service => `正在使用 ${service}`,
+      usedIntegration: service => `已使用 ${service}`,
+      usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 項`,
+      nativeTitles: {
+        delegate_task: { done: '已委派任務', pending: '正在委派任務' },
+        desktop_project: { done: '已更新工作區', pending: '正在更新工作區' },
+        kanban_attach: { done: '已將檔案附加至任務', pending: '正在將檔案附加至任務' },
+        kanban_attach_url: { done: '已將連結附加至任務', pending: '正在將連結附加至任務' },
+        kanban_attachments: { done: '已查看任務附件', pending: '正在查看任務附件' },
+        kanban_block: { done: '已封鎖任務', pending: '正在封鎖任務' },
+        kanban_comment: { done: '已留言於任務', pending: '正在留言於任務' },
+        kanban_complete: { done: '已完成任務', pending: '正在完成任務' },
+        kanban_create: { done: '已建立任務', pending: '正在建立任務' },
+        kanban_heartbeat: { done: '已更新任務進度', pending: '正在更新任務進度' },
+        kanban_link: { done: '已關聯任務', pending: '正在關聯任務' },
+        kanban_list: { done: '已查看任務', pending: '正在查看任務' },
+        kanban_request_changes: { done: '已請求變更任務', pending: '正在請求變更任務' },
+        kanban_request_review: { done: '已請求審閱任務', pending: '正在請求審閱任務' },
+        kanban_schedule: { done: '已排程任務', pending: '正在排程任務' },
+        kanban_show: { done: '已開啟任務', pending: '正在開啟任務' },
+        kanban_unblock: { done: '已解除任務封鎖', pending: '正在解除任務封鎖' },
+        manage_connections: { done: '已檢查連線', pending: '正在檢查連線' },
+        session_search: { done: '已搜尋歷史對話', pending: '正在搜尋歷史對話' },
+        skill_manage: { done: '已更新技能', pending: '正在更新技能' },
+        skill_view: { done: '已載入技能', pending: '正在載入技能' },
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已產生語音', pending: '正在產生語音' }
+      },
       actions: {
         read: '已讀取',
         reading: '正在讀取',
@@ -573,7 +659,12 @@ export const zhHantAssistant = {
         cronjob: { done: 'Cron 工作', pending: '正在安排 Cron 工作', pendingAction: '正在安排' },
         edit_file: { done: '已編輯檔案', pending: '正在編輯檔案', pendingAction: '正在編輯' },
         execute_code: { done: '已執行程式碼', pending: '正在撰寫腳本', pendingAction: '正在撰寫腳本' },
-        image_generate: { done: '已生成圖片', pending: '正在生成圖片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成圖片',
+          failed: '未能生成圖片',
+          pending: '正在生成圖片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出檔案', pending: '正在列出檔案', pendingAction: '正在列出' },
         memory: { done: '已儲存至記憶', pending: '正在儲存至記憶', pendingAction: '正在儲存' },
         patch: { done: '已修補檔案', pending: '正在修補檔案', pendingAction: '正在修補' },

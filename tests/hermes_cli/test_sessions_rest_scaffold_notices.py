@@ -65,7 +65,7 @@ def test_rest_projection_hides_untyped_gateway_notices_and_keeps_typed_ones():
 
 
 def test_rest_projection_still_projects_compaction_summaries():
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
     summary = {
         "role": "user",
@@ -141,7 +141,7 @@ def _stamped(content, typed_ask):
 
 def _wrapped_by_compaction(row):
     """*row* as a later compaction stores it: wrapped as the carrier's prior context, stamp kept."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from session_rules.turns import _durable_content
 
     compressor = ContextCompressor.__new__(ContextCompressor)

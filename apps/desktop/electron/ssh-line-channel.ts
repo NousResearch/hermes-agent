@@ -25,7 +25,12 @@ export const MAX_LINE_BYTES = 256 * 1024
 const STDERR_TAIL = 2048
 const STOP_GRACE_MS = 1500
 
-export function createChildLineStream(child: any): RemoteLineStream {
+/** `startMarker`: drop every line up to and including the first one equal to it. */
+export function createChildLineStream(
+  child: any,
+  { redact = text => text, startMarker }: { redact?: (text: string) => string; startMarker?: string } = {}
+): RemoteLineStream {
+  let started = !startMarker
   const lineListeners: Array<(line: string) => void> = []
   const closeListeners: Array<(info: { code: null | number; stderr: string }) => void> = []
   let buffer = ''
@@ -37,7 +42,7 @@ export function createChildLineStream(child: any): RemoteLineStream {
       return
     }
 
-    closed = { code, stderr: stderr.trim() }
+    closed = { code, stderr: redact(stderr.trim()) }
 
     for (const listener of closeListeners) {
       listener(closed)
@@ -53,7 +58,9 @@ export function createChildLineStream(child: any): RemoteLineStream {
       const line = buffer.slice(0, newline).replace(/\r$/, '')
       buffer = buffer.slice(newline + 1)
 
-      if (line) {
+      if (!started) {
+        started = line === startMarker
+      } else if (line) {
         for (const listener of lineListeners) {
           listener(line)
         }
@@ -264,9 +271,9 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
       clearTimeout(helloTimer)
       const reason = stderr.split(/\r?\n/).filter(Boolean).pop()
 
-      const error = channelError(
-        `The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`,
-        'line-channel-closed'
+      const error = Object.assign(
+        channelError(`The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`),
+        { exitCode: code }
       )
 
       helloReject(error)

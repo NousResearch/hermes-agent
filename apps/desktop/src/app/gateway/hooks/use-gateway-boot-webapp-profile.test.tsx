@@ -25,6 +25,9 @@ import { useGatewayBoot } from './use-gateway-boot'
 // primary and selects <name> on top of it, the way a live switch does: every request for <name> carries
 // `profile`. These tests boot the real hook against the real browser bridge.
 
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
+
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
   notifyError: vi.fn()

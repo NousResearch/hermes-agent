@@ -10,7 +10,7 @@ export const deNotices = {
   },
   previewDraft: {
     discardTitle: 'Nicht gespeicherte Änderungen verwerfen?',
-    discardBody: label => `${label} enthält Änderungen, die noch nicht gespeichert sind. Beim Schließen des Tabs gehen sie verloren.`,
+    discardBody: label => `${label} enthält Änderungen, die noch nicht gespeichert sind. Verwerfen lässt sich nicht rückgängig machen.`,
     discardConfirm: 'Änderungen verwerfen'
   },
   butterbar: {

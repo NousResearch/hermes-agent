@@ -14,7 +14,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
@@ -55,6 +55,8 @@ def _parse_metadata_flag(raw: Optional[str]) -> tuple[Optional[dict], int]:
             raise ValueError("must be a JSON object")
     except (ValueError, json.JSONDecodeError) as exc:
         return None, _err(f"kanban: --metadata: {exc}", 2)
+    # Set by the board while it stages files; taken from here it would register any file as its attachment.
+    metadata.pop("_staged_artifacts", None)
     return metadata, 0
 
 
@@ -233,6 +235,42 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
     from agent.delegation_context import kanban_path_is_fenced
 
     return kanban_path_is_fenced(kb.kanban_home()) or kanban_path_is_fenced(kb.kanban_db_path())
+
+
+def _host_path_form(args: argparse.Namespace) -> Optional[str]:
+    """The form of a parsed invocation that names a path on the machine running Hermes, controls
+    the dispatcher or its workers there, or deletes files as maintenance, under its full spelling; None
+    for every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
+    same form."""
+    action = getattr(args, "kanban_action", None)
+    if action == "boards":
+        sub = getattr(args, "boards_action", None)
+        if sub in {"export", "import"}:
+            return f"boards {sub}"
+        if sub == "set-default-workdir" and getattr(args, "path", None):
+            return "boards set-default-workdir <path>"
+        if sub == "delete" or getattr(args, "delete", False):
+            return "boards rm --delete"
+        if getattr(args, "default_workdir", None):
+            return f"boards {sub} --default-workdir"
+        return None
+    # ``dispatch --dry-run`` too: its reclaim phase stops workers and moves cards like a real pass.
+    if action in {"daemon", "attach", "dispatch", "reclaim", "gc"}:
+        return action
+    if action == "reassign" and getattr(args, "reclaim", False):
+        return "reassign --reclaim"
+    if action == "create":
+        if getattr(args, "body_file", None) is not None:
+            return "create --body-file"
+        if (getattr(args, "workspace", None) or "").strip().startswith(("dir:", "worktree:")):
+            return "create --workspace <path>"
+    return None
+
+
+def _handoff_files(args: argparse.Namespace) -> dict[str, Any]:
+    """``deliver_files=False`` under ``run_slash(host_paths=False)``, else no argument at all: a gateway
+    not restarted since an update can hold an older ``kanban_db`` that does not take it."""
+    return {} if getattr(args, "host_paths", True) else {"deliver_files": False}
 
 
 def _joined_words(words) -> Optional[str]:
@@ -742,6 +780,9 @@ def _cmd_claim(args: argparse.Namespace) -> int:
             existing = kb.get_task(conn, args.task_id)
             if existing is None:
                 return _err(f"no such task: {args.task_id}")
+            if existing.status in ("ready", "review") and (holder := kbw.workspace_holder(conn, args.task_id)):
+                return _err(f"cannot claim {args.task_id}: the worker of {holder} is still in the same directory "
+                            f"({existing.workspace_path})")
             return _err(f"cannot claim {args.task_id}: status={existing.status} "
                         f"lock={existing.claim_lock or '(none)'}")
         workspace = kbw.resolve_workspace(task)
@@ -924,7 +965,8 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd())
+                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd(),
+                                        **_handoff_files(args))
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
@@ -968,6 +1010,7 @@ def _cmd_edit(args: argparse.Namespace) -> int:
         ok = kb.edit_task(
             conn, args.task_id, title=title, body=body, priority=priority,
             result=result, summary=summary, metadata=metadata,
+            **_handoff_files(args),
         )
     return _ok_or_err(
         ok,
@@ -1075,7 +1118,7 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
             ok, reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
                 expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
-                caller_cwd=process_cwd())
+                caller_cwd=process_cwd(), **_handoff_files(args))
         except kb.ArtifactPreservationError as artifact_err:
             ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:
@@ -1419,9 +1462,12 @@ Read-only commands are safe while an agent is running.\
 """
 
 
-def run_slash(rest: str) -> str:
+def run_slash(rest: str, *, host_paths: bool = True) -> str:
     """Execute a ``/kanban …`` string (``rest`` = everything after ``/kanban``) and return captured
-    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical."""
+    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical.
+    ``host_paths=False`` refuses the forms that act on this machine (:func:`_host_path_form`) and marks
+    a handoff so the notifier attaches no file it names: the gateway passes it for a chat sender its
+    slash policy does not count as an admin."""
     import io
 
     # Non-posix split (Windows) keeps backslashes as path separators but
@@ -1474,6 +1520,10 @@ def run_slash(rest: str) -> str:
     except argparse.ArgumentError as exc:
         return f"⚠ /kanban usage error\n{_usage_for_error()}\n{exc}"
 
+    if not host_paths and (form := _host_path_form(args)):
+        return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."
+
+    args.host_paths = host_paths
     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
         try:
             kanban_command(args)

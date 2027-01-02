@@ -1,7 +1,11 @@
 """`hermes pm update --pnpm` drops the release-age excludes a refreshed lock no longer holds."""
+import json
+from types import SimpleNamespace
+
 import pytest
 
 import hermes_yaml
+from pm import pnpm_release_age
 from pm.pnpm_release_age import exclude_hint, prune_excludes
 
 LOCK = """lockfileVersion: '9.0'
@@ -70,3 +74,17 @@ def test_hint_lines_paste_as_the_exclude_list_they_name():
     assert '    - young@1.0.0  # ' in hint  # a safe name stays plain
     pasted = [line for line in hint.splitlines() if line.lstrip().startswith('- ')]
     assert hermes_yaml.safe_load('minimumReleaseAgeExclude:\n' + '\n'.join(pasted)) == {'minimumReleaseAgeExclude': picks}
+
+
+def test_the_scratch_copy_has_the_patches_the_workspace_names(tmp_path, monkeypatch):
+    # pnpm stops at a missing patch before it checks ages, and the hint loses the package's name.
+    root, scratch = tmp_path / 'root', tmp_path / 'scratch'
+    (root / 'app' / 'patches').mkdir(parents=True)
+    scratch.mkdir()
+    (root / 'package.json').write_text('{}', encoding='utf-8')
+    (root / 'app' / 'patches' / 'dep.patch').write_text('diff', encoding='utf-8')
+    (root / 'pnpm-workspace.yaml').write_text("patchedDependencies:\n  dep@1.0.0: app/patches/dep.patch\n", encoding='utf-8')
+    listed = SimpleNamespace(returncode=0, stdout=json.dumps([{'path': str(root)}]), stderr='')
+    monkeypatch.setattr(pnpm_release_age, '_run', lambda *a, **kw: listed)
+    pnpm_release_age._stage_inputs('pnpm', root, scratch, {})
+    assert (scratch / 'app' / 'patches' / 'dep.patch').read_text(encoding='utf-8') == 'diff'

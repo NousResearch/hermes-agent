@@ -107,10 +107,10 @@ def test_plugin_rpc_and_session_events_in_either_isolation_mode(tmp_path, monkey
 
 
 SENDER = '''
-import asyncio, sys, threading, types
+import asyncio, os, sys, threading, time, types
 from hermes_cli.plugin_events import emit_plugin_session_event
 
-CTX, UNLOADED = [], threading.Event()  # this load's: set when it unloads
+CTX = []
 # Gates the test opens, shared by every load of this plugin in the host (each load re-imports this module).
 GATES = sys.modules.setdefault("hostrpc_gates", types.ModuleType("hostrpc_gates")).__dict__
 
@@ -126,10 +126,15 @@ async def _own_async(params, *, session_id, **kw):
 def _foreign(params, *, session_id, **kw):
     return emit_plugin_session_event("not-loaded", session_id, "pane.changed", {})
 
+def _wait_for_file(path):  # the only gate the test can open once no load is left to call
+    while not os.path.exists(path):
+        time.sleep(0.01)
+
 def _later(params, *, session_id, **kw):
-    ctx, gate = CTX[0], UNLOADED if params["gate"] == "unload" else _gate(params["gate"])
+    ctx, path = CTX[0], params.get("file")
     async def emit_when_open():
-        await asyncio.get_running_loop().run_in_executor(None, gate.wait)
+        wait = (_wait_for_file, path) if path else (_gate(params["gate"]).wait,)
+        await asyncio.get_running_loop().run_in_executor(None, *wait)
         emit_plugin_session_event(ctx.plugin_id, session_id, "pane.late", {})
     ctx.spawn_task(emit_when_open())
     return True
@@ -140,7 +145,6 @@ def _open(params, *, session_id, **kw):
 
 def register(ctx):
     CTX.append(ctx)
-    ctx.on_unload(UNLOADED.set)
     for name, fn in (("own", _own), ("own_async", _own_async), ("foreign", _foreign), ("later", _later),
                      ("open", _open)):
         ctx.register_rpc(f"pane.{name}", fn)
@@ -215,8 +219,10 @@ def test_hosted_session_event_is_sent_only_as_the_live_plugin_running_it(tmp_pat
         assert call("pane.own") is True  # the new load sends
         assert call("pane.open", {"gate": "reload"}) is True  # the first load's task emits now
         wait_until(lambda: len(refused()) >= 2, what="the first load's task's emit refused")
-        assert call("pane.later", {"gate": "unload"}) is True
+        unloaded = tmp_path / "unloaded"
+        assert call("pane.later", {"file": str(unloaded)}) is True
         manager.unload("hostrpc")
+        unloaded.touch()  # not from on_unload: a load may still send until its unload has finished
         wait_until(lambda: len(refused()) >= 3, what="the unloaded plugin's task's emit refused")
         assert len(refused()) == 3 and "'not-loaded'" in refused()[0]
         assert all("'hostrpc'" in message for message in refused()[1:])

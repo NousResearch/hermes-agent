@@ -211,6 +211,41 @@ async def test_stop_during_environment_preparation_prevents_bootstrap(tmp_path, 
     assert not authority.pending_stops
 
 
+@pytest.mark.parametrize('raw, cause', [('{bad', json.JSONDecodeError), ('[]', None), ('123', None), ('null', None),
+                                        (123, TypeError), ([], TypeError)])
+def test_worker_turn_scope_rejects_a_corrupt_request_object(raw, cause):
+    """A corrupt owner ``request_json`` is a controlled bootstrap failure, not a raw decode/attribute error."""
+    from gateway.session_managed_worker import worker_turn_scope
+    frame = {'route': 'managed-contract', 'scope': {'execution_id': 'x'}, 'policy': {'request_json': raw}}
+    with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$') as raised:
+        with worker_turn_scope(frame):
+            pytest.fail('a corrupt request must not bind a turn')
+    assert (raised.value.__cause__ is not None) is (cause is not None)
+    if cause is not None:
+        assert isinstance(raised.value.__cause__, cause)
+
+
+@pytest.mark.parametrize('request_json', ['{}', '{"turn_v1": null}', None])
+def test_worker_turn_scope_binds_nothing_without_a_turn(request_json):
+    from agent.managed_worker import activity_frame_interval, worker_request
+    from gateway.session_managed_worker import worker_turn_scope
+    frame = {'policy': {'request_json': request_json}}
+    assert worker_request(frame).get('turn_v1') is None
+    assert activity_frame_interval(frame) is None
+    with worker_turn_scope(frame):
+        pass
+
+
+@pytest.mark.parametrize('raw', ['{bad', '[]'])
+def test_worker_frame_readers_reject_a_corrupt_request_object(raw):
+    """The worker's own request reads share the turn scope's controlled failure."""
+    from agent.managed_worker import activity_frame_interval, schedule_outcome_callback
+    frame = {'policy': {'request_json': raw}}
+    for reader in (activity_frame_interval, lambda f: schedule_outcome_callback(f, None)):
+        with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$'):
+            reader(frame)
+
+
 def test_shared_tool_events_bound_large_content_without_losing_error_or_path():
     from gateway.run_turn_progress import _tool_lifecycle_payload
     start = _tool_lifecycle_payload('call', 'write_file', {'path': 'report.txt', 'content': 'x' * 1_000_000})

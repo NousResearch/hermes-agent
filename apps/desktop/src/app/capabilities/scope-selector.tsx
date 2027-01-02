@@ -68,17 +68,36 @@ export function useCapabilityScope({
   const activeProfile = useStore($activeGatewayProfile)
   const { search } = useLocation()
 
-  // An agent link opens this page on that agent, in either shell (the redesign's agent pages link
-  // here for its Connectors; a live flip to classic must not fall back to the active profile).
-  const [scopeOverride, setScopeOverride] = useState<null | string | { connectionId: string; profile: string }>(() => {
+  const urlScope = useMemo(() => {
+    if (fixedProfile) {
+      return null
+    }
+
     const params = new URLSearchParams(search)
-    const profile = fixedProfile ? null : params.get('agentProfile')
+    const profile = params.get('agentProfile')
     const connectionId = params.get('connection')
 
     return profile && connectionId && connectionId !== (activeGatewayConnectionId() ?? 'local')
       ? { connectionId, profile }
       : profile
-  })
+  }, [fixedProfile, search])
+
+  // An agent link opens this page on that agent, in either shell (the redesign's agent pages link
+  // here for its Connectors; a live flip to classic must not fall back to the active profile).
+  const [scopeOverride, setScopeOverride] = useState<null | string | { connectionId: string; profile: string }>(
+    () => urlScope
+  )
+
+  const urlScopeKey = urlScope === null ? '' : profileScopeKey(urlScope)
+  const [prevUrlScopeKey, setPrevUrlScopeKey] = useState(urlScopeKey)
+
+  if (prevUrlScopeKey !== urlScopeKey) {
+    setPrevUrlScopeKey(urlScopeKey)
+
+    if (urlScope) {
+      setScopeOverride(urlScope)
+    }
+  }
 
   // The picked row, as the selector names it.
   const selection: ProfileScope = useMemo(

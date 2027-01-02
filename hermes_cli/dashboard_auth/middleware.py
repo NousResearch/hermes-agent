@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
@@ -103,6 +104,8 @@ _OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
 #: GET routes that run git with revisions taken from the query string: a cookie request to them
 #: that the browser says another page made is refused like a write.
 _OTHER_PAGE_REFUSED_READS = frozenset({"/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse"})
+#: The memory provider reads under this path follow the same rule.
+_OTHER_PAGE_REFUSED_READ_PREFIX = "/api/memory/providers/"
 
 
 def _own_origin_writes(request: Request) -> bool:
@@ -136,15 +139,48 @@ def _unauth_response(request: Request, *, reason: str) -> Response:
     return RedirectResponse(url=login_url, status_code=302)
 
 
+#: Suffixes of the subresources the SPA and the Webapp fetch beside the page (workers, manifests,
+#: bundles, images, fonts). A browser without ``Sec-Fetch-*`` headers looks like a page load
+#: otherwise, and an auto-SSO there cannot follow the cross-site IdP redirect.
+_ASSET_SUFFIXES: tuple[str, ...] = (
+    ".js", ".mjs", ".map", ".css", ".json", ".webmanifest", ".wasm", ".png", ".jpg", ".jpeg",
+    ".gif", ".svg", ".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".otf")
+
+
+def _is_document_navigation(request: Request) -> bool:
+    """True when the browser is loading a page it can follow a redirect on: ``GET`` only (a
+    ``HEAD`` probe arms nothing), a ``document`` ``Sec-Fetch-Dest`` and ``navigate``
+    ``Sec-Fetch-Mode`` when the browser sends Fetch Metadata, an ``Accept`` admitting HTML, and —
+    only when Fetch Metadata did not name a document itself — no static-asset suffix on the path.
+    A service worker's update check, the manifest, or a bundle fetch can start on its own long
+    after the sign-in expired; bouncing those to the IdP fails them and burns the loop guard the
+    page load needs."""
+    if request.method.upper() != "GET":
+        return False
+    dest = request.headers.get("sec-fetch-dest")
+    if dest is not None and dest.strip().lower() != "document":
+        return False
+    mode = request.headers.get("sec-fetch-mode")
+    if mode is not None and mode.strip().lower() != "navigate":
+        return False
+    accept = request.headers.get("accept", "").lower()
+    if accept and not any(a in accept for a in ("text/html", "application/xhtml+xml", "*/*")):
+        return False
+    if dest == "document" and mode == "navigate":
+        return True
+    return not request.url.path.lower().rstrip("/").endswith(_ASSET_SUFFIXES)
+
+
 def _auto_sso_response(request: Request) -> Response | None:
     """302 straight to ``/auth/login`` on an unauthenticated HTML load, or ``None``.
 
-    Only for a document load (not ``/api/*``) when exactly one interactive OAuth-style provider is
-    registered (a password provider must render the form) and the one-shot loop-guard cookie is
-    absent — a present marker means the portal had no session last time: clear it and fall back
-    to ``/login`` rather than ping-pong. Convenience, not a security check.
+    Only for a document navigation (``_is_document_navigation``) outside ``/api/*`` when exactly
+    one interactive OAuth-style provider is registered (a password provider must render the form)
+    and the one-shot loop-guard cookie is absent — a present marker means the portal had no session
+    last time: clear it and fall back to ``/login`` rather than ping-pong. Convenience, not a
+    security check.
     """
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or not _is_document_navigation(request):
         return None
     gateway = webapp_sign_in.cookie_gateway(request)
     if read_sso_attempt_cookie(request, gateway):
@@ -297,7 +333,9 @@ def _cookie_write_refusal(
     if not has_cookies:
         return None
     if request.method in _SAFE_METHODS:
-        if request.url.path in _OTHER_PAGE_REFUSED_READS and _browser_says_other_page(request):
+        path = get_route_path(request.scope)  # what the router matches
+        own_page_read = path in _OTHER_PAGE_REFUSED_READS or path.startswith(_OTHER_PAGE_REFUSED_READ_PREFIX)
+        if own_page_read and _browser_says_other_page(request):
             return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
         return None
     if own_origin and not cookie_origin_is_allowed(request):

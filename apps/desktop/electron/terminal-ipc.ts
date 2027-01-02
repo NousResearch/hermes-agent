@@ -11,6 +11,7 @@ import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { mountFreeEnv } from './relaunch-target'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
 import {
@@ -60,6 +61,10 @@ export function terminalLcCtype(
 
   return platform === 'darwin' ? 'UTF-8' : env.LANG || 'C.UTF-8'
 }
+
+// xterm's answer to the cursor-position query (ESC[6n).
+// eslint-disable-next-line no-control-regex
+const CURSOR_REPORT_RE = /\x1b\[\d+;\d+R/
 
 export function registerTerminalIpc({
   isWindows,
@@ -157,11 +162,11 @@ export function registerTerminalIpc({
     return posixShellSpec(shellPath || '/bin/sh')
   }
 
-  function safeTerminalCwd(cwd) {
+  async function safeTerminalCwd(cwd) {
     const candidate = path.resolve(String(cwd || app.getPath('home')))
 
     try {
-      const stat = fs.statSync(candidate)
+      const stat = await fs.promises.stat(candidate)
 
       return stat.isDirectory() ? candidate : path.dirname(candidate)
     } catch {
@@ -169,8 +174,8 @@ export function registerTerminalIpc({
     }
   }
 
-  function terminalShellEnv() {
-    const env = { ...process.env }
+  function terminalShellEnv(command: string) {
+    const env = { ...mountFreeEnv(process.env, command) }
 
     // Electron is commonly launched through `pnpm run dev`; do not leak the
     // package manager's settings into a user's interactive shell (nvm/proto warn
@@ -255,6 +260,23 @@ export function registerTerminalIpc({
     })
   }
 
+  // ConPTY with an inherited cursor asks the terminal where it is, and closing
+  // it with that query open crashes this process. A tab can close before its
+  // xterm answered, so answer for it.
+  function killPty(sessionInfo) {
+    if (sessionInfo.cursorQueryOpen) {
+      sessionInfo.cursorQueryOpen = false
+
+      try {
+        sessionInfo.pty.write('\x1b[1;1R')
+      } catch {
+        // Already gone.
+      }
+    }
+
+    sessionInfo.pty.kill()
+  }
+
   function disposeTerminalSession(id: string) {
     const sessionInfo = terminalSessions.get(id)
 
@@ -265,7 +287,7 @@ export function registerTerminalIpc({
     terminalSessions.delete(id)
 
     try {
-      sessionInfo.pty.kill()
+      killPty(sessionInfo)
     } catch {
       // Process may already be gone.
     }
@@ -290,7 +312,7 @@ export function registerTerminalIpc({
       // shell stops now.
       if (terminalSessions.has(id)) {
         try {
-          info.pty.kill()
+          killPty(info)
         } catch {
           // Already gone.
         }
@@ -374,7 +396,7 @@ export function registerTerminalIpc({
 
     const id = crypto.randomUUID()
     const { args, command, name } = terminalShellCommand()
-    const cwd = safeTerminalCwd(payload?.cwd)
+    const cwd = await safeTerminalCwd(payload?.cwd)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 
@@ -395,13 +417,23 @@ export function registerTerminalIpc({
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
+    // Without conptyInheritCursor a new ConPTY clears the screen, and with it the
+    // history the tab just restored. node-pty ignores the option elsewhere.
+    const ptyOptions = {
+      cols,
+      conptyInheritCursor: isWindows,
+      env: terminalShellEnv(command),
+      name: 'xterm-256color',
+      rows
+    }
+
     const ptyProcess = sshTarget
       ? nodePty.spawn(
           sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
+          { ...ptyOptions, cwd: app.getPath('home') }
         )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+      : nodePty.spawn(command, args, { ...ptyOptions, cwd })
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {
@@ -418,6 +450,7 @@ export function registerTerminalIpc({
     })
 
     terminalSessions.set(id, {
+      cursorQueryOpen: isWindows,
       outputGate,
       pty: ptyProcess,
       webContentsId: event.sender.id,
@@ -426,7 +459,8 @@ export function registerTerminalIpc({
 
     ptyProcess.onData(data => outputGate.data(data))
     ptyProcess.onExit(({ exitCode, signal }) => {
-      outputGate.exit({ code: exitCode, signal: signal == null ? null : String(signal) })
+      // node-pty reports signal 0 for a normal exit; only a real signal number is a kill.
+      outputGate.exit({ code: exitCode, signal: signal ? String(signal) : null })
 
       // The child is gone but node-pty keeps the /dev/ptmx master fd open
       // until kill() runs; release it here instead of waiting for the tab to
@@ -461,6 +495,10 @@ export function registerTerminalIpc({
 
     if (!sessionInfo) {
       return false
+    }
+
+    if (sessionInfo.cursorQueryOpen && CURSOR_REPORT_RE.test(String(data || ''))) {
+      sessionInfo.cursorQueryOpen = false
     }
 
     try {

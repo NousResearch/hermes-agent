@@ -86,8 +86,8 @@ def test_compute_threshold_and_tail_budget_are_strictly_bounded(effective: int, 
 def test_lazy_package_import_does_not_load_heavy_engines():
     code = (
         "import sys; "
-        "from agent.compaction import CompactionPolicy, GuardDecision, CutWindow, RowKind; "
-        "assert 'agent.context_compressor' not in sys.modules; "
+        "from agent.compaction import CompactionPolicy, GuardDecision, CutPlanFact, RowKind, plan_compaction_cut; "
+        "assert 'agent.compaction.context_compressor' not in sys.modules; "
         "assert 'agent.compaction.conversation_compression' not in sys.modules; "
         "assert CompactionPolicy.from_config(None).context_length == 256000"
     )

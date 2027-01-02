@@ -324,7 +324,7 @@ def test_a_committed_5m_edge_compaction_upgrades_the_next_message_even_right_aft
     nothing warm matches it and the return asks for 1h at once (a skipped one keeps 5m: test_compaction)."""
     import time
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 
     with _endpoint() as (client, _server):
@@ -355,7 +355,7 @@ def test_a_keep_alive_awaiting_its_reply_keeps_the_entry_warm_for_the_tier_and_t
     refresh renewed that prefix."""
     import time
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
     from agent.compaction.stubs import run_proactive_prune
     from persistence.conversation.messages import ConversationRequest

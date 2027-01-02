@@ -38,12 +38,32 @@ export interface ApprovalCopy {
   }
   /** A connector call's effect on its card (`ApprovalRequest.effect`). */
   effect: ApprovalEffectCopy
+  /** Heard, not seen: a card's spoken name and description, and the one live line per arrival / answer. */
+  spoken: {
+    asksCommand: (requester: string) => string
+    asksAccess: (requester: string) => string
+    asksNetwork: (requester: string) => string
+    position: (index: number, total: number) => string
+    needed: (card: string) => string
+    runLasts: (run: string) => string
+    allowLasts: (allow: string, until: string) => string
+    approvedOnce: (target: string) => string
+    allowed: (target: string) => string
+    allowedSession: (target: string) => string
+    alwaysAllowed: (target: string) => string
+    rejected: (target: string) => string
+    denied: (target: string) => string
+  }
   /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
   /** A write to a guarded file (`ApprovalRequest.fileDiff`): the card shows the diff. */
   fileEdit: {
     title: string
     partial: string
+  }
+  spend: {
+    title: string
+    timedOutSystemLine: string
   }
   schedule: {
     title: string
@@ -107,6 +127,8 @@ export interface UserDeviceBadgeCopy {
   /** *agent* is its name, *machine* the saved connection it runs on. */
   askTitle: (agent: string, machine: string) => string
   askBody: string
+  /** Where the answer is not kept (`savesUserDeviceAnswer`), so there is no setting to turn back on. */
+  askBodyUnsaved: string
   allow: string
   deny: string
   askFailed: string

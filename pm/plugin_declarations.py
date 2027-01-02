@@ -59,9 +59,10 @@ def _load_toml(path: Path) -> dict:
 
 def read_native_manifest(path: Path) -> dict:
     import hermes_yaml as yaml
+    from utils.files import read_regular_text
 
     try:
-        data = parsed_manifest(path.read_text(encoding="utf-8-sig"))
+        data = parsed_manifest(read_regular_text(path))
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Could not read plugin manifest {path}: {exc}") from exc
     if data is None:

@@ -136,13 +136,16 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     h.queryClient.clear()
   })
 
-  it('does not roll back a pick whose RPC timed out after the owner already committed it', async () => {
+  it.each([
+    { answer: false, selection: B },
+    { answer: true, selection: { ...B, awaitOutcome: true } }
+  ])('does not roll back a pick whose RPC timed out after the owner already committed it (answers $answer)', async ({ answer, selection }) => {
     const h = mountLiveEnvironment(5)
 
     let pick!: Promise<boolean>
 
     act(() => {
-      pick = h.result.current.controls.selectModel(B)
+      pick = h.result.current.controls.selectModel(selection)
     })
 
     h.emitEvent({
@@ -160,7 +163,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
 
     await act(async () => {
       h.pendingModelReplies[0].reply.reject(new Error('request timed out after 30s: session.mutate'))
-      await expect(pick).resolves.toBe(false)
+      await expect(pick).resolves.toBe(answer)
     })
 
     expect(PRIMARY_SESSION_VIEW.$model.get()).toBe(B.model)

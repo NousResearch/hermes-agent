@@ -8,12 +8,7 @@ from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
-    AttachmentsSection,
-    DatabaseSection,
-    FallbackSection,
-    RuntimeSection,
-    SessionSection,
-)
+    AttachmentsSection, DatabaseSection, FallbackSection, RuntimeSection, SessionSection)
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -48,6 +43,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
+    # allow_cross_profile: false = session_search neither reads other profiles from this one nor this one
+    # from others. It limits that tool only; it does not isolate profiles (terminal/file tools still can).
+    "session_search": {"allow_cross_profile": True},
     # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
     # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
     # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
@@ -108,13 +106,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max seconds a submitted prompt waits for the deferred agent build (MCP discovery, model
         # metadata, skills scan) before failing visibly. The prompt is delivered as soon as the
         # build completes (progress notice past 30s), so this only fires on a hung build. Raise for
-        # many slow/unreachable MCP servers.
-        # See #63078.
+        # many slow/unreachable MCP servers (#63078).
         "build_wait_timeout": 600,
         # Hermes-level retries for API errors (connection drops, timeouts, 5xx) around the whole call; the
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
+        "codex_websocket": True,  # ChatGPT login: one WebSocket per session, new items only; HTTP on failure
         # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx, 529, timeouts)
         # with nothing delivered yet, retry this many more cycles (15/30/60/60/60s, Retry-After up to 120s)
         # with a visible countdown; Esc stops it, auth/format/billing/policy never enter. 0 disables.
@@ -129,10 +127,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # re-billing deterministic empties (unsignaled refusals, zero output tokens) while failing
         # open on ambiguous evidence (missing usage, any tokens, model/provider change).
         "empty_response_guard": {
+            # Also cuts the budget from 3 retries to 1 for a prompt of 50,000 input tokens or more.
             "enabled": True,  # False = legacy fixed 3 retries unconditionally
-            # When one empty attempt's estimated input cost >= this USD, the streak's retry budget
-            # drops from 3 to 1. Unknown pricing / missing usage leaves it untouched.
-            "cost_threshold_usd": 0.25,
         },
         # Fast mode: "" / "normal" (off), "fast" (always), "auto" (first fast_auto_seconds of every
         # turn), "cold" (first turn of a session only).
@@ -417,8 +413,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Chromium binary for local sessions. "" = pm's chromium (`hermes pm install chromium`), the
         # Docker image's build, else a system chromium where pm builds none (Termux).
         "executable_path": "",
-        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway
-        # profile per session.
+        "chromium_sandbox": "auto",  # required = never --no-sandbox: root, Docker and hosts without user namespaces get an error, not a browser
+        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway profile per session.
         "user_data_dir": "",
         "chromium_args": [],  # extra Chromium flags for local sessions, e.g. ["--lang=de"]
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
@@ -507,10 +503,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # up by the between-turns refresh (agent/turn_context.py), so keep it small — a dead server adds
     # this much to first-response latency.
     "mcp_discovery_timeout": 1.5,
-    # Same bound for single-query mode (``hermes -q/-z``). With only ONE turn there is no
-    # between-turns refresh, so a server that misses the window is invisible for the whole session;
-    # the larger bound lets slow cold-start servers (npx, uvx, remote HTTP) land. Reachable servers
-    # still only wait their real handshake time.
+    # Single-query mode (``hermes -q/-z``) has no later turn, so there a tool call waits this long for
+    # its server's first connection, counted from when discovery began. The start does not wait.
     "mcp_single_query_discovery_timeout": 15.0,
     "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
         # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
@@ -640,8 +634,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto: official Codex subscription only. True also opts in on other eligible
         # Responses routes. False keeps Hermes summaries; see agent.compaction.modes.native.
         "codex_responses_native": "auto",
-        # Absolute server compaction trigger (input tokens). None follows the local trigger with a
-        # safety margin; explicit values only clamp downward so the server goes first.
+        # Absolute server compaction trigger (input tokens). None: a net above Hermes' own trigger on the Codex
+        # subscription, just below it elsewhere. Explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
         # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
@@ -844,7 +838,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # truncated stream, pending tool result, iteration/budget limit) instead of the bare
         # "(empty)" sentinel.
         "turn_completion_explainer": True,
-        "show_cost": False,       # $ cost in the status bar
         "battery": False,         # battery read-out first in status bar; no-op w/o battery
         # Focus view (/verbose focus): display-only. Pins tool_progress to "off", reports per-turn
         # hidden-line count, pins a "focus" status segment. focus_saved_tool_progress holds the mode
@@ -891,8 +884,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # CLI-only: cumulative turn output tokens on the live spinner ("· ↓ 1.2k tok").
         "spinner_token_flow": True,
         # Gateway tool-progress grouping where edits are supported: "accumulate" edits one bubble |
-        # "separate" one message per tool (noisier). Needs tool_progress enabled. Per-platform:
-        # display.platforms.<platform>.tool_progress_grouping.
+        # "latest" edits one that names only the current action | "separate" one message per tool (noisier).
+        # Needs tool_progress enabled. Per-platform: display.platforms.<platform>.tool_progress_grouping.
         "tool_progress_grouping": "accumulate",
         # Custom long-running status phrases. Defaults: gateway/assets/status_phrases.yaml.
         # `path`/`paths` = HERMES_HOME-relative YAML files/dirs (or conventional status_phrases.yaml
@@ -965,10 +958,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # IPs / bounded CIDRs of reverse proxies trusted to supply X-Forwarded-Proto/-For. Loopback
         # always trusted; wildcards and /0 rejected (spoofing guard).
         "trusted_proxies": [],
+        "hsts": False,  # opt-in Strict-Transport-Security; a browser applies it to the host NAME on every port
         # WS keepalive (s), NON-loopback binds only (loopback never pings); fail after TWO missed pongs
         # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
-        "ws_ping_interval": 20.0,
-        "ws_ping_timeout": 20.0,
+        "ws_ping_interval": 20.0, "ws_ping_timeout": 20.0,
         "replay_coalesce_deltas": True,  # reconnect replay: one entry per streamed block; False = per token
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.
@@ -1108,9 +1101,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
-        # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
+        # No seeded "provider" (stored = explicit pick; unset = local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
-        # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
+        # overrides it; "en" because Whisper misreads short clips (TinyASR detects anyway); "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
         # Pre-upload ffmpeg silence trim (local whisper uses VAD); failure = raw upload.
@@ -1118,10 +1111,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cloud_trim_threshold_db": -40,  # quieter than this counts as silence
         "cloud_trim_keep_ms": 300,  # how much of each pause survives (natural pacing)
         "local": {
-            "model": "base",  # tiny, base, small, medium, large-v3, turbo
-            "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-            "initial_prompt": "",
-            # Anti-hallucination (faster-whisper decodes junk from silence). vad: Silero filter
+            "model": "tinyasr",  # or a Whisper size: tiny, base, small, medium, large-v3, turbo
+            "language": "",  # blank = detect (Whisper: inherit stt.language); set "en", "es", ... to force
+            "initial_prompt": "",  # names and terms to expect
+            # Whisper only, as is everything below. Anti-hallucination (it decodes junk from silence). vad: Silero filter
             # (false = raw audio, for music/ambient). A segment is dropped only if no_speech_prob
             # ABOVE no_speech_prob_threshold AND avg_logprob BELOW logprob_threshold.
             "vad": True,
@@ -1488,8 +1481,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "channel_prompts": {},
         # Opt-in DM role auth: DISCORD_ALLOWED_ROLES normally authorizes guild messages only (DMs
         # need DISCORD_ALLOWED_USERS). A guild ID here also authorizes DMs from that guild's members
-        # holding the allowed role. Unset / "" / 0 = off.
-        # See #12136.
+        # holding the allowed role. Unset / "" / 0 = off. See #12136.
         "dm_role_auth_guild": "",
         # discord / discord_admin tools: allowed actions (comma string or YAML list; empty = all,
         # subject to bot intents; unknown names dropped with a warning): list_guilds, server_info,
@@ -1502,6 +1494,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max bytes per cached attachment (held in memory while written); 0 = no cap. Env:
         # DISCORD_MAX_ATTACHMENT_BYTES.
         "max_attachment_bytes": 33554432,
+        "allow_all_mentions_in_direct_sends": False,  # true: `hermes send`/send_message/cron REST sends skip allow_mentions
         # Mention allowed users on approval prompts so owners notice them in shared channels. Env:
         # DISCORD_APPROVAL_MENTIONS.
         "approval_mentions": False,
@@ -1590,8 +1583,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
-        # commands touching /etc".
+        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".
         "smart_policy": "",
         # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
@@ -1603,6 +1595,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
         "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
+        "ask_in_local_turns": {"execute_code": False, "browser_exec": False},  # opt-in per tool: a local viewer's own turn gets the whole-script approval too
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
@@ -1661,18 +1654,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # "tone", "style"}}.
     "personalities": {},
     "auth": {  # Login policy (credentials themselves live in auth.json / .env).
-        # Borrow and refresh the Codex CLI (~/.codex/auth.json) and Claude Code (~/.claude/.credentials.json)
-        # logins automatically when Hermes has no usable login of its own. Their refresh tokens are single-use
-        # and rotate, so two programs on one login can log each other out; set false to make Hermes use only
-        # its own logins (`hermes auth add <provider>`). `hermes auth add openai-codex` still offers the import
-        # interactively.
+        # Borrow and refresh the Codex CLI (~/.codex/auth.json) and Claude Code (~/.claude/.credentials.json) logins
+        # automatically when Hermes has no usable login of its own. Their refresh tokens are single-use and rotate, so
+        # two programs on one login can log each other out; set false to make Hermes use only its own logins (`hermes
+        # auth add <provider>`). `hermes auth add openai-codex` still offers the import interactively.
         "adopt_external_logins": True,
-        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex.
-        # "device_code" (default): open a URL, enter a code. "browser": authorization-code + PKCE on
-        # the loopback listener http://localhost:1455/auth/callback (the redirect OpenAI registered
-        # for the Codex client) — for organizations that disable the device-code grant. Falls back
-        # to device code when that port is busy. `hermes auth add openai-codex --browser` opts in
-        # for one login without changing this key.
+        # False in a named profile: use only its own logins, never the default profile's for a provider it has none for.
+        "inherit_default_logins": True,
+        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex. "device_code" (default): open a
+        # URL, enter a code. "browser": authorization-code + PKCE on the loopback listener
+        # http://localhost:1455/auth/callback (the redirect OpenAI registered for the Codex client) — for organizations
+        # that disable the device-code grant. Falls back to device code when that port is busy. `hermes auth add
+        # openai-codex --browser` opts in for one login without changing this key.
         "codex_login_flow": "device_code",
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
@@ -1690,9 +1683,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # DENIES unless transport_fallback is "builtin". Presentation only: plugins cannot detect,
         # suppress, or auto-approve commands outside a correlated human response.
         "approval": {"transport": "builtin", "transport_fallback": "deny"},
-        # Writes to agent-instruction files (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules, project-local
-        # .hermes config) always need human approval, even under yolo. Extra patterns are fnmatch
-        # globs on the basename (e.g. "*.mdc").
+        # Writes to agent-instruction files (AGENTS.md/AGENTS.override.md/CLAUDE.md/SOUL.md/.hermes.md/
+        # HERMES.md/.cursorrules/.cursor/rules/*.mdc, project-local .hermes config) always need human
+        # approval, even under yolo. Extra patterns are fnmatch globs on the basename (e.g. "*.mdc").
         "protected_instruction_files": True,
         "protected_instruction_extra_patterns": [],
         "website_blocklist": {"enabled": False, "domains": [], "shared_files": []},
@@ -2621,10 +2614,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "auto",
         "models_max": 4,  # Router process: how many models may be resident at once.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
-        # Extra ports detection probes for an external llama-server (besides 8080).
+        # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 63,  # Config schema version - bump this when adding new required fields
+    "_config_version": 69,  # Config schema version - bump this when adding new required fields
 }
 
 
@@ -2950,13 +2943,6 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "Allowed iMessage addresses (comma-separated)", None),
     "BLUEBUBBLES_ALLOW_ALL_USERS": _msg("Allow all BlueBubbles users without allowlist",
         "Allow All BlueBubbles Users", password=None),
-    "IRC_SERVER": _msg("IRC server hostname (e.g. irc.libera.chat)", "IRC server", None),
-    "IRC_CHANNEL": _msg("IRC channel to join (e.g. #hermes)", "IRC channel", None),
-    "IRC_NICKNAME": _msg("Bot nickname on IRC (default: hermes-bot)", "IRC nickname", None),
-    "IRC_SERVER_PASSWORD": _msg("IRC server password (if required)", "IRC server password", None,
-        password=True, advanced=True),
-    "IRC_NICKSERV_PASSWORD": _msg("NickServ password for nick identification", "NickServ password",
-        None, password=True, advanced=True),
     "GATEWAY_ALLOW_ALL_USERS": _msg(
         "Allow all users to interact with messaging bots (true/false). Default: false.",
         "Allow all users (true/false)", None, advanced=True),

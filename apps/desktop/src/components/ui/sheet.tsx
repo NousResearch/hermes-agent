@@ -7,6 +7,8 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
+import { useOpenSheet } from '@/components/ui/open-sheets'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -19,8 +21,10 @@ import {
   startSheetExit,
   startSheetReveal
 } from '@/components/ui/sheet-motion'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
 interface SheetOpenContextValue {
   open: boolean
@@ -48,7 +52,7 @@ function Sheet({
 }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
   const isControlled = openProp !== undefined
-  const open = isControlled ? openProp : uncontrolledOpen
+  const open = useOpenAfterAppQuestion(isControlled ? openProp : uncontrolledOpen)
 
   const handleOpenChange = React.useCallback(
     (next: boolean) => {
@@ -65,7 +69,9 @@ function Sheet({
 
   return (
     <SheetOpenContext.Provider value={openContext}>
-      <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      <FieldLabelProvider value={undefined}>
+        <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      </FieldLabelProvider>
     </SheetOpenContext.Provider>
   )
 }
@@ -164,8 +170,20 @@ function SheetCloseButton({ asDialogClose = false, className, onClick, srLabel, 
 type SheetContentProps = React.ComponentProps<typeof SheetPrimitive.Content> & {
   onExitComplete?: () => void
   showCloseButton?: boolean
+  /** `extraWide` (right side only): 640px docked, the whole window at 640px and below. It has no gap or
+   *  padding of its own; lay its header, body and footer out with `SHEET_INSET`. */
+  size?: 'default' | 'extraWide'
   side?: 'top' | 'right' | 'bottom' | 'left'
 }
+
+/** An extra wide sheet's content insets, safe areas included, for its header (`top` + `x`), body (`x`) and
+ *  footer (`x` + `bottom`). `bleed` takes a child of an `x` region back out to the sheet's edges. */
+const SHEET_INSET = {
+  bleed: '-mr-(--sheet-inset-right) -ml-(--sheet-inset-left)',
+  bottom: 'pb-(--sheet-inset-bottom)',
+  top: 'pt-(--sheet-inset-top)',
+  x: 'pr-(--sheet-inset-right) pl-(--sheet-inset-left)'
+} as const
 
 function useComposedContentRef(externalRef: SheetContentProps['ref'], onNode: (node: HTMLDivElement | null) => void) {
   return React.useCallback(
@@ -336,14 +354,19 @@ function RightSheetContent({
   onExitComplete,
   ref,
   showCloseButton = true,
+  size = 'default',
   style,
   ...props
 }: Omit<SheetContentProps, 'side'>) {
   const { t } = useI18n()
+  const extraWide = size === 'extraWide'
+  // Opened from inside a dialog, both layers join that dialog's rung and paint over it by coming later.
+  const nested = React.useContext(DialogPortalContainerContext) !== null
   const { open } = React.useContext(SheetOpenContext)
   const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   const { exiting, motionContext, overlayRef, present } = useRightSheetMotion(open, contentNode, onExitComplete)
   const attachRef = useComposedContentRef(ref, setContentNode)
+  useOpenSheet(open, contentNode)
 
   if (!present) {
     return null
@@ -351,16 +374,24 @@ function RightSheetContent({
 
   return (
     <SheetPortal forceMount>
-      <SheetOverlay animated ref={overlayRef} style={exiting ? { pointerEvents: 'none' } : undefined} />
+      <SheetOverlay
+        animated
+        className={extraWide ? (nested ? 'z-(--z-modal)' : 'z-(--z-modal-backdrop)') : undefined}
+        ref={overlayRef}
+        style={exiting ? { pointerEvents: 'none' } : undefined}
+      />
       <SheetPrimitive.Content
         className={cn(
           // contain: layout makes the sheet the containing block for poppers
           // portaled into it, so Floating UI scales them by the Webapp's root zoom.
           'fixed inset-y-0 right-0 z-50 flex h-full w-3/4 flex-col gap-3 border-l border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md [contain:layout] sm:max-w-sm',
+          // The box itself (width, height, edge) is sheet.css's [data-sheet-size='extraWide'].
+          extraWide && 'z-(--z-modal) w-full gap-0 sm:max-w-none',
           className
         )}
         data-sheet-motion="right"
         data-sheet-side="right"
+        data-sheet-size={extraWide ? size : undefined}
         data-slot="sheet-content"
         forceMount
         // The body stays mounted through the exit; inert keeps a dismissed form from taking Enter or typing.
@@ -394,7 +425,7 @@ function StaticSheetContent({
   showCloseButton = true,
   side = 'right',
   ...props
-}: Omit<SheetContentProps, 'onExitComplete'>) {
+}: Omit<SheetContentProps, 'onExitComplete' | 'size'>) {
   const { t } = useI18n()
   const [contentNode, setContentNode] = React.useState<HTMLElement | null>(null)
   const attachRef = useComposedContentRef(ref, setContentNode)
@@ -461,12 +492,13 @@ function useSheetExitPayload<T extends object>(live: T | null): { payload: T | n
   return { payload: live ?? retained, release }
 }
 
-function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
+function SheetContent({ onExitComplete, onInteractOutside, side = 'right', size, ...rest }: SheetContentProps) {
+  const props = { ...rest, onInteractOutside: keepOpenForToast(onInteractOutside) }
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
 
   if (side === 'right' && !isSidebar) {
-    return <RightSheetContent onExitComplete={onExitComplete} {...props} />
+    return <RightSheetContent onExitComplete={onExitComplete} size={size} {...props} />
   }
 
   return <StaticSheetContent side={side} {...props} />
@@ -505,6 +537,7 @@ function SheetDescription({ className, ...props }: React.ComponentProps<typeof S
 
 export {
   Sheet,
+  SHEET_INSET,
   SheetClose,
   SheetCloseButton,
   SheetContent,

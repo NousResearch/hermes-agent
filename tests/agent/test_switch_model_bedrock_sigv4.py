@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.bedrock_adapter import BedrockOpenAISigV4Auth
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from run_agent import AIAgent
 
 MANTLE = "https://bedrock-mantle.us-east-1.api.aws/openai/v1"

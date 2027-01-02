@@ -4,6 +4,7 @@ import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { draftDetachedFor } from '@/store/portal-project-draft'
 import {
   $pendingPortalProjectForNewChat,
   $portalProjectBackendSupport,
@@ -12,7 +13,7 @@ import {
   type PendingPortalProjectNewChat,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
-import { patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import type { AgentProfileRoute } from '@/store/profile'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
@@ -24,6 +25,8 @@ export interface PreparedPendingProjectCreate {
   sendOwner: AgentSidebarOwner
   requestedProjectId?: string
   droppedByOlderBackend: boolean
+  /** No project was chosen on the draft's composer. */
+  detach?: boolean
 }
 
 export function preparePendingProjectForCreate(
@@ -135,6 +138,7 @@ export async function buildSendSessionCreate(
   requestId: string
 ): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate }> {
   const pendingProject = preparePendingProjectForCreate(capturedRoute, capturedProfile)
+  pendingProject.detach = !pendingProject.pending && draftDetachedFor(pendingProject.sendOwner)
   const base = await desktopSessionCreateParams(cwd, capturedRoute, capturedProfile, legacyProfileIntent)
 
   const params: Record<string, unknown> = {
@@ -160,6 +164,15 @@ export function createGatewaySessionForSend(
 // The project each New chat opened in this run was started for, by stored id.
 const newChatProjects = new Map<string, string>()
 
+/** An unsent chat was filed in another project (null: none), so a "+" goes back to it from there. */
+export function noteNewChatProject(storedSessionId: string, projectId: null | string): void {
+  if (projectId) {
+    newChatProjects.set(storedSessionId, projectId)
+  } else {
+    newChatProjects.delete(storedSessionId)
+  }
+}
+
 /** The project a chat was started for with that project's New chat, if any. */
 export function newChatProject(storedSessionId: string): string | undefined {
   return newChatProjects.get(storedSessionId)
@@ -168,7 +181,12 @@ export function newChatProject(storedSessionId: string): string | undefined {
 export function settlePendingProjectAfterCreate(
   prepared: PreparedPendingProjectCreate | null,
   stored: string
-): void {
+): Promise<unknown> | undefined {
+  // The caller waits for this one before the first message: once a turn runs, the gateway refuses the write.
+  if (prepared?.detach) {
+    return moveSessionToPortalProjectSynced(prepared.sendOwner, stored, null, { detach: true })
+  }
+
   if (!prepared?.pending) {
     return
   }

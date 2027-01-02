@@ -4,6 +4,7 @@ provider profile that claims the endpoint, see :func:`responses_endpoint_quirks`
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -13,8 +14,10 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.message_sanitization import coerce_tool_name, deterministic_call_id
+from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
+from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
@@ -80,6 +83,13 @@ def _canonical_issuer_kind(kind: Any) -> Any:
     if isinstance(kind, str) and kind.startswith("other:"):
         return _classify_responses_issuer(base_url=kind[len("other:"):])
     return kind
+
+
+def _requires_reasoning_text(issuer_kind: Any) -> bool:
+    """DeepSeek's own API answers 400 to a replayed reasoning item without a non-empty ``reasoning_text``, even
+    beside its blob; one space satisfies it (#133792). Host only: a proxy in front of it may refuse the field."""
+    return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and matches_reasoning_echo_family(
+        "deepseek", None, None, issuer_kind[len("other:"):])
 
 
 # Per-process throttle for the cross-issuer skip warning.
@@ -209,7 +219,11 @@ _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
 # (SVG source, BMP, TIFF, ...) 400s the WHOLE request — and, once baked into history, every
-# later turn too — so it is downgraded to a text placeholder at this converging seam (#29711).
+# later turn too — so it is re-encoded to PNG, or downgraded to a text placeholder, at this
+# converging seam (#29711).
+# xAI decodes only JPG/PNG/WebP/ICO: a GIF answers 400 ``invalid_image`` on both wires, and
+# the corrupt-image recovery then strips it, so the model replies as if nothing was attached.
+_XAI_REJECTED_IMAGE_TYPES = frozenset({"image/gif"})
 _INCOMPLETE_STATUSES = {"queued", "in_progress", "incomplete"}
 _RESPONSE_MESSAGE_STATUSES = {"completed", "incomplete", "in_progress"}
 
@@ -245,9 +259,6 @@ _TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
     "clock_call_output": ("id", "call_id", "output", "status"),
 }
 _TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
-# ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating
-# ``deadline: "24h"`` does not renew it, so the turn must end instead of continuing.
-REASONING_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
 
 
 def is_persistent_reasoning_request(api_kwargs: Any) -> bool:
@@ -266,6 +277,56 @@ def downgrade_persistent_reasoning_for_toolless_request(api_kwargs: dict[str, An
     reasoning["effort"] = effort
     api_kwargs["reasoning"] = reasoning
     return True
+
+
+# ChatGPT web-search citation tokens: U+E200 "cite" U+E202 <ids> U+E201 (and an encoded REF form). Only
+# chatgpt.com renders them; everywhere else they show as boxes around "turn0search1", and replayed they teach
+# the model to write more (#168151). Dropped with the whitespace before them unless they start the line. Only a
+# whole token goes: a private-use glyph on its own is the text's own character (an icon font, say).
+_CITATION_TOKEN = r"(?:\ue200cite\ue202?[^\ue200\ue201\r\n]*\ue201|\ue002REF[A-Za-z0-9_+/=-]+\ue003)"
+_CITATION_RE = re.compile(rf"(?<=\S)[ \t]*{_CITATION_TOKEN}|{_CITATION_TOKEN}")
+_CITATION_OPENERS = (("\ue200", "\ue201"), ("\ue002", "\ue003"))
+
+
+def strip_citation_markers(text: str) -> str:
+    """``text`` without ChatGPT's private-use citation tokens (unchanged when it has none)."""
+    if not text or not any(ch in text for ch in "\ue200\ue201\ue202\ue002"):
+        return text
+    return _CITATION_RE.sub("", text)
+
+
+class CitationStreamScrubber:
+    """``strip_citation_markers`` over streamed deltas: holds back trailing whitespace and an unterminated
+    token (bounded, single line) until the next delta shows what it was; ``flush()`` at end of stream."""
+
+    _MAX_TOKEN_CHARS = 256
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._pending, self._prev = "", ""
+
+    def _release(self, chunk: str) -> str:
+        cleaned = strip_citation_markers(self._prev + chunk)
+        out = cleaned[len(self._prev):] if cleaned.startswith(self._prev) else strip_citation_markers(chunk)
+        self._prev = chunk[-1:] or self._prev  # the original character: whitespace after a token goes with the next one
+        return out
+
+    def feed(self, text: str) -> str:
+        buf = self._pending + (text or "")
+        cut = len(buf.rstrip(" \t"))
+        for opener, closer in _CITATION_OPENERS:
+            start = buf.rfind(opener)
+            tail = buf[start:] if start != -1 else ""
+            if tail and closer not in tail and "\n" not in tail and len(tail) <= self._MAX_TOKEN_CHARS:
+                cut = min(cut, len(buf[:start].rstrip(" \t")))
+        self._pending = buf[cut:]
+        return self._release(buf[:cut]) if cut else ""
+
+    def flush(self) -> str:
+        tail, self._pending = self._pending, ""
+        return self._release(tail) if tail else ""
 
 
 def _nonblank(value: Any) -> TypeGuard[str]:
@@ -368,12 +429,32 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "video_ref", part
 
 
-def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
+def _png_data_url(url: str, mime: str) -> Optional[str]:
+    """PNG data URL for an inline image the backend rejects: SVG rasterized, other rasters
+    re-encoded by Pillow (first frame of an animation). None when neither is possible."""
+    from tools.vision_tools_image_prep import rasterize_svg_data_url
+    if mime == "image/svg+xml":
+        return rasterize_svg_data_url(url)
+    header, _, payload = url.partition(",")
+    if ";base64" not in header.lower():
+        return None
+    from agent.image_routing import _transcode_to_png
+    try:
+        png = _transcode_to_png(base64.b64decode(payload))
+    except ValueError:
+        return None
+    return None if png is None else "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+def _input_image_part(
+    part: dict[str, Any], role: str = "user", *, keep_empty_url: bool,
+    rejected_types: frozenset = frozenset(),
+) -> Optional[dict[str, Any]]:
     """Responses image part from a chat/Responses image part (``image_url`` may be a str or
     ``{url, detail}``). Assistant → text placeholder (an assistant ``input_image`` 400s every
-    replay); user → ``input_image``, None for an empty url unless ``keep_empty_url``; an inline
-    SVG is rasterized to PNG when a rasterizer is installed, any other unsupported inline
-    subtype (or an SVG with no rasterizer) → text placeholder."""
+    replay); user → ``input_image``, None for an empty url unless ``keep_empty_url``. An inline
+    subtype the backend rejects (``rejected_types`` adds this backend's own refusals) is
+    re-encoded to PNG; one that cannot be (SVG with no rasterizer, undecodable) → text placeholder."""
     if role == "assistant":
         return {"type": "output_text", "text": _ASSISTANT_IMAGE_PLACEHOLDER}
     url, detail = part.get("image_url"), part.get("detail")
@@ -383,14 +464,10 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
         return None
     url = str(url or "")
     # Lazy import: the prep module only depends on hermes_constants at import time (no cycle).
-    from tools.vision_tools_image_prep import rasterize_svg_data_url, unsupported_inline_image_media_type
-    mime = unsupported_inline_image_media_type(url)
-    if mime == "image/svg+xml":
-        # Rasterize so the model still sees the drawing; the placeholder is the fallback only
-        # when no rasterizer (cairosvg / svglib / rsvg-convert / inkscape) is available.
-        png_url = rasterize_svg_data_url(url)
-        if png_url is not None:
-            url, mime = png_url, None
+    from tools.vision_tools_image_prep import unsupported_inline_image_media_type
+    mime = unsupported_inline_image_media_type(url, rejected_types)
+    if mime is not None and (png_url := _png_data_url(url, mime)) is not None:
+        url, mime = png_url, None
     if mime is not None:
         return {"type": "input_text", "text": f"[image omitted: {mime} is not a supported image format]"}
     image_part: dict[str, Any] = {"type": "input_image", "image_url": url}
@@ -453,7 +530,9 @@ def _video_reference_part(part: dict[str, Any]) -> dict[str, Any]:
     return {"type": "input_video_reference", "execution": "client", "video_id": str(part.get("video_id") or "")}
 
 
-def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> list[dict[str, Any]]:
+def _chat_content_to_responses_parts(
+    content: Any, *, role: str = "user", rejected_image_types: frozenset = frozenset(),
+) -> list[dict[str, Any]]:
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
     ``input_image`` and ``input_audio`` are only legal on user messages. Unsupported video parts
@@ -473,7 +552,9 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
         elif kind == "video_ref":
             if role == "user":  # only the client video_read route emits these (agent.transports.video_read)
                 converted.append(_video_reference_part(payload))
-        elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
+        elif (part := _input_image_part(
+            payload, role, keep_empty_url=False, rejected_types=rejected_image_types,
+        )) is not None:
             converted.append(part)
     return converted
 
@@ -532,13 +613,14 @@ def _resolve_call_id(
     raw_call_id: Any, raw_item_id: Any, fn_name: str, arguments: Any, index: int, *, canonicalize_fc: bool,
 ) -> str:
     """Pick a non-blank call_id: explicit -> embedded in ``call|fc`` id -> (replay only)
-    canonical ``call_<fc suffix>`` -> deterministic hash of name/arguments/index."""
+    canonical ``call_<fc suffix>`` -> ``fallback_call_id`` (the one owner, so every no-argument
+    spelling gets the same id here as at turn intake and persistence)."""
     embedded_call_id, embedded_response_item_id = _split_responses_tool_id(raw_item_id)
     call_id = raw_call_id if _nonblank(raw_call_id) else embedded_call_id
     if not _nonblank(call_id) and canonicalize_fc:
         call_id = _canonical_call_id_from_fc(embedded_response_item_id)
     if not _nonblank(call_id):
-        call_id = deterministic_call_id(fn_name, arguments, index)
+        call_id = fallback_call_id({"function": {"name": fn_name, "arguments": arguments}}, index)
     return call_id.strip()
 
 
@@ -672,6 +754,8 @@ def _replay_reasoning_items(
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
         wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        if ri.get("type") == "reasoning" and _requires_reasoning_text(current_issuer_kind):
+            wire["content"] = [{"type": "reasoning_text", "text": " "}]  # never the readable text: it is not stored
         replayed.append(_ReplayItem.from_stored(ri, wire))
         if item_id:
             seen_item_ids.add(item_id)
@@ -706,7 +790,7 @@ def _replay_message_items(
         if not (isinstance(raw_item, dict) and raw_item.get("type") == "message" and raw_item.get("role") == "assistant"):
             continue
         content = [
-            {"type": "output_text", "text": _str_or_empty(part.get("text", ""))}
+            {"type": "output_text", "text": strip_citation_markers(_str_or_empty(part.get("text", "")))}
             for part in _as_list(raw_item.get("content"))
             if isinstance(part, dict) and str(part.get("type") or "").strip() in _OUTPUT_TEXT_TYPES
         ]
@@ -792,7 +876,7 @@ def _replay_tool_call_items(
         if not _nonblank(fn_name):
             continue
         index = start_index + len(replayed)
-        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
+        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, arguments, index, canonicalize_fc=True)
         if active_variant_ids is not None:
             variant_pairs.append((tool_call_id_variants(tc), call_id))
         if video_calls is not None and fn_name == VIDEO_READ_TOOL:
@@ -814,6 +898,7 @@ def _replay_tool_call_items(
 def _tool_output_items(
     msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
     video_calls: Optional[dict[str, str]] = None, active_variant_ids: Optional[dict[str, str]] = None,
+    rejected_image_types: frozenset = frozenset(),
 ) -> list[dict[str, Any]]:
     """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
     the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
@@ -845,7 +930,8 @@ def _tool_output_items(
     is_parts = isinstance(tool_content, list)
     parts_role = "user" if tool_audio else "tool"
     output_value: Any = (
-        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+        (_chat_content_to_responses_parts(tool_content, role=parts_role, rejected_image_types=rejected_image_types) or "")
+        if is_parts else str(tool_content or "")
     )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
@@ -897,6 +983,9 @@ def _chat_messages_to_responses_input(
     Hermes' local history is never truncated by native compaction, so the full conversation is still on the
     wire.
     """
+    if native_compaction_eligible:  # stored rows sent as they are (manual compaction): the recall their provenance attests
+        from agent.memory_context import mark_stored_recall_spans
+        messages = mark_stored_recall_spans(messages)
     items: list[dict[str, Any]] = []
     # Parallel to ``items``: source chat message per item. Pruning reads a summary
     # carrier's provenance from the source; the converted item may be a lossy shape.
@@ -917,6 +1006,7 @@ def _chat_messages_to_responses_input(
     # (#51512). It accepts only typed parts, so string text goes out as ``input_text``/``output_text``
     # there; other Responses routes keep the string shorthand they have always received.
     typed_text_only = current_issuer_kind == "codex_backend"
+    rejected_image_types = _XAI_REJECTED_IMAGE_TYPES if current_issuer_kind == "xai_responses" else frozenset()
     def emit(new_items: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         items.extend(new_items)
         item_sources.extend([msg] * len(new_items))
@@ -934,6 +1024,7 @@ def _chat_messages_to_responses_input(
             emit(_tool_output_items(
                 msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids,
                 video_calls=video_calls, active_variant_ids=active_variant_ids,
+                rejected_image_types=rejected_image_types,
             ), msg)
             continue
         if role not in {"user", "assistant"}:
@@ -941,12 +1032,16 @@ def _chat_messages_to_responses_input(
         content = msg.get("content", "")
         if client_video_read and role == "user":
             content = replace_video_groups(content)[0]
-        content_parts = _chat_content_to_responses_parts(content, role=role)  # [] unless a list
+        content_parts = _chat_content_to_responses_parts(  # [] unless a list
+            content, role=role, rejected_image_types=rejected_image_types,
+        )
         text_type = _text_type_for(role)
         content_text = (
             "".join(p["text"] for p in content_parts if p["type"] == text_type)
             if isinstance(content, list) else _str_or_empty(content)
         )
+        if role == "assistant":  # history stored before the adapter stripped citation tokens
+            content_text = strip_citation_markers(content_text)
         def wire_content(value: Any) -> Any:
             return [{"type": text_type, "text": value}] if typed_text_only and isinstance(value, str) else value
         if role == "user":
@@ -1016,6 +1111,16 @@ class ResponsesRouteFlags(NamedTuple):
     endpoint: ResponsesEndpointQuirks
 
 
+def responses_wire_route(agent):
+    from agent.compaction.modes.native import native_compaction_context_management
+    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
+    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
+        is_xai_responses=is_xai_responses, endpoint=endpoint)
+    return endpoint, dict(is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
+        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+        context_management=context_management)
+
+
 def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
     """Classify the agent's Responses route from provider + base URL. Host checks are
     exact-host-or-subdomain, never substring (``evil.com/chatgpt.com`` is not ChatGPT)."""
@@ -1070,7 +1175,10 @@ def native_responses_replay_items(
         return None
     try:
         # Stored history keeps enriched request text separate. Mirror request construction
-        # without changing the rows used for anchors or persisted chat display.
+        # without changing the rows used for anchors or persisted chat display. The recall each row owns is read from its
+        # provenance against what it sends (its sidecar) before the sidecars replace the text.
+        from agent.memory_context import mark_stored_recall_spans
+        messages = mark_stored_recall_spans(messages, fresh=True)
         if any("api_content" in msg for msg in messages):
             from agent.turn_context import substitute_api_content
             messages = [dict(msg) for msg in messages]
@@ -1180,6 +1288,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     return {
         "type": "reasoning", "encrypted_content": encrypted,
         "summary": _neutralize_harmony_structure(summary) if ctx.sanitize_harmony_tokens else summary,
+        **({"content": item["content"]} if item.get("content") else {}),
     }
 
 
@@ -1503,7 +1612,7 @@ def _responses_message_parts(item: Any) -> list[dict[str, str]]:
         ptype = _field(part, "type")
         text = _field(part, "refusal") if ptype == "refusal" else (_field(part, "text") if ptype in _OUTPUT_TEXT_TYPES else None)
         if isinstance(text, str):
-            parts.append({"type": "output_text", "text": text})
+            parts.append({"type": "output_text", "text": strip_citation_markers(text)})
     return parts
 
 
@@ -1686,10 +1795,11 @@ def _normalize_codex_response(
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
     ``recover_leaked_tool_call=False`` is for callers with no continuation (aux): tool-call-shaped text is
     then kept as ordinary content and judged by the same phase/completion gates as any other answer."""
-    response_status = _lower_or_none(getattr(response, "status", None))
-    incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
-    response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
-    deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
+    ending = responses_stream_ending(response)
+    response_status = ending.status
+    response_incomplete_content_filter = ending.kind is StreamEndKind.CONTENT_FILTER
+    # Repeating ``deadline: "24h"`` does not renew a passed Persistent cutoff: the turn ends instead.
+    deadline_exceeded = ending.kind is StreamEndKind.DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
@@ -1706,15 +1816,15 @@ def _normalize_codex_response(
         response.output = output = [
             SimpleNamespace(type="message", role="assistant", status="completed", content=content),
         ]
-    if response_status in {"failed", "cancelled"}:
-        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
+    if ending.kind in (StreamEndKind.FAILED, StreamEndKind.CANCELLED):
+        raise RuntimeError(_format_responses_error(getattr(response, "error", None), ending.kind.value))
     scan = _OutputScan(response_status)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts
-    final_text = "\n".join(scan.content_parts).strip()
+    final_text = "\n\n".join(scan.content_parts).strip()
     if not final_text and (scan.saw_final_answer_phase or not scan.saw_commentary_phase):
         out_text = getattr(response, "output_text", "")
-        final_text = out_text.strip() if isinstance(out_text, str) else final_text
+        final_text = strip_citation_markers(out_text).strip() if isinstance(out_text, str) else final_text
     # Tool-call leak recovery: gpt-5.x sometimes emits the intended ``function_call`` as plain Harmony text
     # (``to=functions.foo {json}``) or Codex-CLI shell JSON (``{"cmd": ...}``). Treat as incomplete so the
     # continuation re-elicits a real call; clear the garbage.

@@ -36,6 +36,42 @@ import {
   type ResumeAttemptOptions,
   resumeRetryDelayMs
 } from './use-session-actions/resume-latches'
+import { $historySignIn } from './use-session-actions/transcript-reauth'
+
+function shouldDispatchRouteResume(params: {
+  alreadyActive: boolean
+  creatingSession: boolean
+  explicitlyRequested: boolean
+  freshDraftReady: boolean
+  gatewayBecameOpen: boolean
+  pathnameChanged: boolean
+  routedSessionId: string
+  stuckOnRoutedSession: boolean
+}): boolean {
+  if (params.creatingSession) {
+    return false
+  }
+
+  const pendingSignIn = $historySignIn.get()
+  // The prompt itself ends the automatic retries. A legacy remote has no id to clear it by, so it still retries.
+  const signInLatched =
+    !params.pathnameChanged &&
+    !params.explicitlyRequested &&
+    pendingSignIn?.storedSessionId === params.routedSessionId &&
+    Boolean(pendingSignIn.connectionId)
+
+  if (signInLatched) {
+    return false
+  }
+
+  const shouldResume =
+    params.pathnameChanged ||
+    (params.gatewayBecameOpen && !params.freshDraftReady) ||
+    params.stuckOnRoutedSession ||
+    params.explicitlyRequested
+
+  return (params.gatewayBecameOpen || params.explicitlyRequested || !params.alreadyActive) && shouldResume
+}
 
 interface RouteResumeOptions {
   activeSessionId: string | null
@@ -631,19 +667,18 @@ export function useRouteResume({
       const stuckOnRoutedSession =
         routedSessionId !== selectedStoredSessionIdRef.current && !freshDraftReady && !selectionMovedAheadOfRoute
 
-      // Resume when the route meaningfully changed, the gateway just opened, or
-      // we're stranded on a routed session that never loaded. The first two
-      // guard against a transient /:sid re-resume during "new chat" state clears
-      // before the pathname updates from /:sid -> /.
-      const shouldResume =
-        pathnameChanged || (gatewayBecameOpen && !freshDraftReady) || stuckOnRoutedSession || explicitlyRequested
-
-      // On a reconnect (gatewayBecameOpen) re-resume even when the route looks
-      // `alreadyActive`: the cached runtime id can be stale once the gateway
-      // rebinds/reaps the session on its side, and trusting it strands Desktop on
-      // a dead id ("session not found"). An explicit plugin reselect similarly
-      // bypasses the warm-id skip when the focused transcript disappeared.
-      if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
+      if (
+        shouldDispatchRouteResume({
+          alreadyActive,
+          creatingSession: creatingSessionRef.current,
+          explicitlyRequested,
+          freshDraftReady,
+          gatewayBecameOpen,
+          pathnameChanged,
+          routedSessionId,
+          stuckOnRoutedSession
+        })
+      ) {
         enterResumeVisit({
           boot: bootResumeRef.current,
           handledResumeRequestRef,

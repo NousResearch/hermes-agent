@@ -31,4 +31,25 @@ describe('hoisted cold transcript prefetch', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
     expect(vi.mocked(getLatestSessionMessages).mock.calls[1]).toEqual(['s', scope])
   })
+
+  it.each([
+    ['the dial renewed the sign-in', true],
+    ['the machine is still signed out', false]
+  ])('retries a refused read once after the dial: %s (#178429)', async (_name, renewed) => {
+    const reauth = Object.assign(new Error('Sign in required'), {
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+    const read = vi.mocked(getLatestSessionMessages).mockRejectedValue(reauth)
+    const hoisted = startHoistedTranscriptPrefetch('s', scope, gate)
+    await hoisted?.promise
+
+    if (renewed) {
+      read.mockResolvedValue({ messages: [{ id: 1 }], session_id: 's' } as never)
+    }
+
+    const page = coldTranscriptPrefetch('s', hoisted, scope, { watchWindow: false })
+    await (renewed ? expect(page).resolves.toMatchObject({ session_id: 's' }) : expect(page).rejects.toBe(reauth))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 })

@@ -127,7 +127,7 @@ def _op_file(smt, op, name, target, texts, labels):
         if op["action"] == "create":
             folder = smt._resolve_skill_dir(name, op.get("category"))
         else:
-            folder = Path(smt._find_skill(name, labels)["path"])
+            folder = Path((smt._find_skill(name, labels) or smt._orphan_to_restore(name, "write_file", "SKILL.md"))["path"])
         if target == "SKILL.md":
             if op["action"] == "patch" and not op.get("content"):
                 text = texts.get(folder) or (folder / target).read_text(encoding="utf-8-sig", errors="replace")
@@ -192,7 +192,24 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
                            f"One destructive op (write_file/remove_file/full rewrite) per file per batch; put "
                            f"it first, or fold the change in. Patch chains are fine.")
         touched_files |= keys
-    return names, None
+    unclear = _unclear_name(smt, operations, names)
+    return (None, tool_error(unclear, success=False)) if unclear else (names, None)
+
+
+def _target_finder(smt, operations, names):
+    """``_find_skill``, but a folder this batch gives its SKILL.md back is copied and undone like any other skill."""
+    restores = {name for op, name in zip(operations, names)
+                if op["action"] == "write_file" and op.get("file_path") == "SKILL.md"}
+    return lambda name: smt._find_skill(name) or (
+        smt._orphan_to_restore(name, "write_file", "SKILL.md") if name in restores else None)
+
+
+def _unclear_name(smt, operations, names):
+    """Why a bare name shared by two folders without SKILL.md is refused: once an earlier op restores one of
+    them, it would mean that one."""
+    return next((unclear for op, name in zip(operations, names)
+                 if op["action"] != "create" and not smt._find_skill(name)
+                 and (unclear := smt._find_orphan_skill_dir(name)[1])), None)
 
 
 def _snapshot_skills(names, snap_root, find_skill, create_targets):
@@ -349,7 +366,7 @@ def _rollback(snapshots, results, folders, claims):
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
-_ADVISORY_KEYS = ("lint_warnings", "lint_hint")
+_ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
@@ -393,11 +410,12 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # write, the rollback), never across snapshot copies or edits, so unrelated skills never
     # wait on this batch; a provider change to a target in between is detected at rollback.
     claims = {}
+    find = _target_finder(_smt, operations, names)
     with _smt._skill_mutation_locks(names):
         try:
             with skill_file_lock(provenance.lock_path()):
                 for i, name in enumerate(names):
-                    existing = _smt._find_skill(name)
+                    existing = find(name)
                     target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
                     provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
                     if name not in claims:
@@ -408,12 +426,13 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
         create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
                           for i, op in enumerate(operations) if op.get("action") == "create"}
-        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
+        snapshots, snap_err = _snapshot_skills(names, snap_root, find, create_targets)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        latest = {}  # (skill, file) -> its newest row
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
@@ -447,6 +466,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Advisory payloads (linter findings, org-sharing note) ride on the op result; the
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
+                # Report the file the batch leaves behind, not a break a later op already repaired.
+                target = (names[i], Path(op.get("file_path") or "SKILL.md"))
+                latest.get(target, {}).pop("syntax_error", None)
+                latest[target] = entry
                 results.append(entry)
         finally:
             _batch_history.reset(history_token)

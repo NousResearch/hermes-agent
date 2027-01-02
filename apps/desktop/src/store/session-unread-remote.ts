@@ -26,7 +26,7 @@ import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
-import { ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import { ownerLookupSessionRows, sessionMatchesStoredId, setCronSessions, setMessagingSessions, setSessions } from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
@@ -38,6 +38,52 @@ export const $unreadWriteGuard = atom<Map<string, UnreadWrite>>(new Map())
 export const $listedRows = map<Record<string, readonly SessionInfo[]>>({})
 
 const listedRows = (): SessionInfo[] => Object.values($listedRows.get()).flat()
+
+/** Chats no list shows whose read the gateway still tracks, by the plugin that knows them (a bot's own
+ *  chat, from the Bots roster). Opening one, or a reply landing while it is on screen, records the read
+ *  as for a listed chat; Mark all as read leaves them alone, as it does every chat the sidebar omits. */
+export const $hiddenChatRows = map<Record<string, readonly SessionInfo[]>>({})
+
+const hiddenChatRows = (): SessionInfo[] => Object.values($hiddenChatRows.get()).flat()
+
+/** One hidden chat's backend read state: the id it is opened under, the other ids it is known by,
+ *  its owner, and the gateway's `unread` and `last_read_at` for it. */
+export interface HiddenChatRead {
+  id: string
+  otherIds?: readonly string[]
+  profile: string
+  connectionId?: string
+  unread: boolean
+  lastReadAt: null | number
+  messageCount: number
+}
+
+const hiddenChatRow = (chat: HiddenChatRead): SessionInfo => ({
+  ...(chat.connectionId && { connection_id: chat.connectionId }),
+  _lineage_ids: [...(chat.otherIds ?? [])],
+  ended_at: null,
+  hidden: true,
+  id: chat.id,
+  input_tokens: 0,
+  is_active: false,
+  last_active: 0,
+  last_read_at: chat.lastReadAt,
+  message_count: chat.messageCount,
+  model: null,
+  output_tokens: 0,
+  preview: null,
+  profile: chat.profile,
+  source: null,
+  started_at: 0,
+  title: null,
+  tool_call_count: 0,
+  unread: chat.unread
+})
+
+/** Replace what *source* knows about its hidden chats; an empty list forgets them. */
+export function setHiddenChatReadRows(source: string, chats: readonly HiddenChatRead[]): void {
+  $hiddenChatRows.setKey(source, chats.length ? chats.map(hiddenChatRow) : undefined)
+}
 
 const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || getApiRequestConnection(), row.profile || 'default'])
 
@@ -56,7 +102,13 @@ function rowFor(storedId: string, owned: (row: SessionInfo) => boolean = () => t
   // slice or their unread toggle silently no-ops (#126732).
   const matches = (row: SessionInfo) => row.id === storedId && owned(row)
 
-  return ownerLookupSessionRows().find(matches) ?? listedRows().find(matches)
+  return (
+    // A hidden chat is in no list; its only other copy is the stub an open leaves, older than the
+    // roster page. A tab can name it by any id it had (its registry root, an id from before a reset).
+    hiddenChatRows().find(row => sessionMatchesStoredId(row, storedId) && owned(row)) ??
+    ownerLookupSessionRows().find(matches) ??
+    listedRows().find(matches)
+  )
 }
 
 /** The watermark a write leaves on the row, until a page brings the gateway's own. */
@@ -156,7 +208,7 @@ const neverTracked = (row: SessionInfo) => row.last_read_at === null && !isMessa
 export async function clearUnreadOnOpen(storedId: string, owned?: (row: SessionInfo) => boolean): Promise<void> {
   const row = rowFor(storedId, owned)
 
-  if (row && (guardedUnread(row, $unreadWriteGuard.get().get(storedId)) || neverTracked(row))) {
+  if (row && (guardedUnread(row, $unreadWriteGuard.get().get(row.id)) || neverTracked(row))) {
     await stampRead(row)
   }
 }
@@ -182,7 +234,8 @@ const stampState = (row: SessionInfo) => `${row.last_read_at}:${row.message_coun
 export function keepOpenChatRead(isOpen: (row: SessionInfo) => boolean): void {
   const seen = new Set<string>()
 
-  for (const row of [...ownerLookupSessionRows(), ...listedRows()]) {
+  // A hidden chat's roster row is newer than the stub its open left in the loaded rows.
+  for (const row of [...hiddenChatRows(), ...ownerLookupSessionRows(), ...listedRows()]) {
     const key = stampKey(row)
 
     // A list's own copy can be older than the loaded row.

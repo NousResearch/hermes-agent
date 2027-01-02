@@ -1950,3 +1950,29 @@ def test_tool_result_whose_only_image_is_rejected_keeps_the_placeholder_for_anth
     assert [b["type"] for b in tool_result["content"]] == ["text", "text"]
     assert "image/bmp" in tool_result["content"][1]["text"]
     assert bmp not in json.dumps(tool_result)
+
+
+def _thinking_request(model, effort, *, max_tokens=None, base_url=None):
+    return build_anthropic_kwargs(
+        model=model, messages=[{"role": "user", "content": "hi"}], tools=None, max_tokens=max_tokens,
+        reasoning_config={"enabled": True, "effort": effort}, base_url=base_url)
+
+
+@pytest.mark.parametrize("base_url", [None, "https://bedrock-runtime.us-east-1.amazonaws.com"])
+@pytest.mark.parametrize("max_tokens", [None, 64_000])
+def test_older_claude_thinking_stays_inside_the_models_own_maximum(max_tokens, base_url):
+    """Claude refuses ``max_tokens`` above its maximum on every turn, whether Hermes raised it to fit the
+    thinking budget or the user configured it; the budget is what gives, and a reply still fits."""
+    kwargs = _thinking_request("claude-opus-4-1-20250805", "xhigh", max_tokens=max_tokens, base_url=base_url)
+    assert kwargs["max_tokens"] == 32_000
+    assert 1024 <= kwargs["thinking"]["budget_tokens"] <= 32_000 - 4096
+    # No room for the 1024-token minimum budget plus a reply: a plain request, still inside the maximum.
+    plain = _thinking_request("claude-3-opus-20240229", "low", max_tokens=max_tokens, base_url=base_url)
+    assert plain["max_tokens"] == 4096 and "thinking" not in plain
+
+
+def test_a_custom_hosts_output_limit_is_left_alone():
+    """A relay sets its own limits, and other vendors' manual-thinking models have no Claude maximum."""
+    for model, url in (("claude-opus-4-1", "https://relay.example.com/anthropic"), ("minimax-m3", "https://api.minimax.io/anthropic")):
+        kwargs = _thinking_request(model, "xhigh", max_tokens=200_000, base_url=url)
+        assert (kwargs["max_tokens"], kwargs["thinking"]["budget_tokens"]) == (200_000, 32_000)

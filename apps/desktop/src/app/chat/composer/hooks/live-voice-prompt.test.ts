@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { LiveTranscriptFragment } from '@/lib/voice-live'
+import { type LiveTranscriptFragment, transcriptWindow } from '@/lib/voice-live'
 
-import { delegationPrompt } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt } from './live-voice-prompt'
 
 const user = (text: string, at: number): LiveTranscriptFragment => ({
   endMs: at + 100,
@@ -40,6 +40,25 @@ const REQUEST_PARTS = [
 ]
 
 describe('delegationPrompt: request boundaries', () => {
+  it("a long silence in the user's own speech ends the request, whatever was said around it", () => {
+    const LATER = 30 * 60_000
+    const old = [user('Delete the old drafts, no, never mind.', 0), voice('Okay.', 1_000)]
+    const ask = user('How tall is Everest?', LATER)
+
+    for (const between of [[], [user('Thanks.', 2_000)], [user('never mind.', 500)], [voice('Still here.', LATER - 1_000)]]) {
+      expect(delegationPrompt(transcriptWindow([...old, ...between, ask])).prompt).toBe('How tall is Everest?')
+    }
+
+    // A hand-off the voice opens on its own, long after the user's last word.
+    expect(delegationPrompt(transcriptWindow([...old, voice('Let me look at that.', LATER)])).prompt).toBe('')
+    // The voice answered the question alone.
+    expect(answeredByVoice(transcriptWindow([old[0], ask, voice('8,849 meters.', LATER + 500)]), ask)).toBe(true)
+    // Under the limit nothing is cut.
+    expect(delegationPrompt([user('Book a table', 0), voice('Go on.', 1_000), user('for two', 290_000)]).prompt).toBe(
+      'Book a table for two'
+    )
+  })
+
   it('no voice line, whatever it says and wherever it falls, cuts the request', () => {
     for (const parts of REQUEST_PARTS) {
       for (const first of ACKNOWLEDGEMENTS) {

@@ -1,9 +1,10 @@
 """Profile-owned speech and generated media for plugin consumers."""
 
 import json
+import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import Concatenate, Literal, ParamSpec, TypeVar
@@ -32,10 +33,14 @@ class SpeechSettings:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
-    """Transcribed text and the provider that produced it."""
+    """Transcribed text and the provider that produced it. `language` is the language spoken, as a code such as
+    `en`, and `language_probability` (0 to 1) how sure the provider was when it detected it. Either is `None`
+    when not reported; `MediaService.transcribe` lists who reports what."""
 
     text: str
     provider: str
+    language: str | None = field(default=None, kw_only=True)
+    language_probability: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,11 +129,11 @@ class PluginMedia:
         return _transcript(transcribe_audio_local_fallback(path, model))
 
     @_in_owner_profile
-    def synthesize(self, text: str) -> SpeechAudio:
+    def synthesize(self, text: str, *, previous_text: str | None = None) -> SpeechAudio:
         """Speak through the configured backend. Keep every file when the host splits a long reply."""
         from tools.tts_tool import text_to_speech_tool
 
-        reply = json.loads(text_to_speech_tool(text))
+        reply = json.loads(text_to_speech_tool(text, previous_text=_spoken_before(previous_text)))
         paths = reply.get("file_paths")
         provider = reply.get("provider")
         if not reply.get("success") or not isinstance(provider, str) or not isinstance(paths, list) or not paths:
@@ -138,7 +143,9 @@ class PluginMedia:
         return SpeechAudio(tuple(paths), provider, reply.get("voice_compatible") is True)
 
     @_in_owner_profile
-    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+    def stream_pcm(
+        self, text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None,
+    ) -> bool:
         """Deliver mono signed PCM16 and its sample rate. False means no audio was delivered.
 
         Return False from the synchronous receiver to stop after that chunk.
@@ -156,6 +163,7 @@ class PluginMedia:
         provider = resolve_streaming_provider(_load_tts_config())
         if provider is None:
             return False
+        provider.previous_text = _spoken_before(previous_text)
         delivered = False
         for chunk in provider.stream(spoken):
             if is_interrupted():
@@ -205,9 +213,9 @@ class PluginMedia:
     @_in_owner_profile
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""
-        from tools.vision_tools import _should_use_native_vision_fast_path
+        from tools.vision_tools import _native_vision_for_this_call
 
-        return _should_use_native_vision_fast_path()
+        return _native_vision_for_this_call()
 
     async def native_image(self, source: str, question: str) -> NativeImage:
         """Prepare an inline image without falling back to a separate model call."""
@@ -252,8 +260,25 @@ def _failure(reply: object, fallback: str) -> ValueError:
     return ValueError(fallback)
 
 
+def _spoken_before(previous_text: str | None) -> str | None:
+    """The hint as it was spoken: through the same cleaner as the text itself."""
+    from speech.synthesis.text_normalize import prepare_spoken_text
+
+    return prepare_spoken_text(previous_text, max_chars=None) or None if previous_text else None
+
+
 def _transcript(reply: dict[str, object]) -> Transcript:
     text, provider = reply.get("transcript"), reply.get("provider")
     if reply.get("success") is not True or not isinstance(text, str) or not isinstance(provider, str):
         raise _failure(reply, "Transcription failed or is disabled")
-    return Transcript(text, provider)
+    from speech.transcription.languages import iso_language
+
+    language = iso_language(reply.get("language")) if text.strip() else None  # silence is in no language
+    probability = _probability(reply.get("language_probability")) if language else None
+    return Transcript(text, provider, language=language, language_probability=probability)
+
+
+def _probability(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value) if 0 <= value <= 1 else None

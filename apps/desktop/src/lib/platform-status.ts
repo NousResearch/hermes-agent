@@ -11,6 +11,15 @@ const STATE_TONE: Record<string, StatusTone> = {
   startup_failed: 'bad'
 }
 
+/** Its plugin did not load, so nothing could say which credentials it needs: `configured` is false and
+ *  means nothing here, and neither setup nor a running gateway would help. */
+export const platformLoadFailed = (platform: { enabled?: boolean; error_code?: null | string }) =>
+  platform.enabled !== false && platform.error_code === 'plugin_load_failed'
+
+/** One of the user's channels: set up, or broken before it could say so. */
+export const platformInUse = (platform: { configured: boolean; enabled?: boolean; error_code?: null | string }) =>
+  platform.configured || platformLoadFailed(platform)
+
 interface PlatformStatusInput {
   enabled?: boolean
   state?: null | string

@@ -82,9 +82,10 @@ def _read_lineage_page(
     extra_whole_tool_names: frozenset[str],
     omit_tool_outputs: bool,
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
-    tail_page = None if omit_tool_outputs else read_lineage_tail_page(
+    tail_page = read_lineage_tail_page(
         holder, session_ids, display=display, active_clause=active_clause,
         limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
+        omit_tool_outputs=omit_tool_outputs,
     )
     if tail_page is not None:
         selected, first_ids, sort_positions = tail_page

@@ -32,5 +32,8 @@ export const jaVersionHistory: VersionHistoryTranslations = {
   restored: when => `${when} のバージョンを復元しました。`,
   conflict: '比較を開いた後にファイルが変更されたため、何も復元されませんでした。比較は最新の状態になりました。確認してから、もう一度復元してください。',
   restoreFailed: reason => `ファイルは復元されませんでした。${reason}`,
-  unsaved: 'このファイルにはプレビューで未保存の編集があります。バージョンを復元する前に、保存するかキャンセルしてください。'
+  unsaved: 'このファイルにはプレビューで未保存の編集があります。バージョンを復元する前に、保存するかキャンセルしてください。',
+  saveCopy: 'コピーを保存',
+  copySaved: when => `${when} のバージョンのコピーを保存しました。`,
+  copyFailed: reason => `コピーは保存されませんでした。${reason}`
 }

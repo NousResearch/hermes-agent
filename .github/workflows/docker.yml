@@ -89,6 +89,7 @@ jobs:
       phase: ${{ steps.resolve.outputs.phase }}
       release: ${{ steps.resolve.outputs.release }}
       build: ${{ steps.gate.outputs.build }}
+      apt-refresh: ${{ steps.resolve.outputs.apt-refresh }}
     steps:
       - id: resolve
         env:
@@ -102,6 +103,8 @@ jobs:
                   echo "phase=$PHASE"      >> "$GITHUB_OUTPUT"; echo "release=true"  >> "$GITHUB_OUTPUT" ;;
             *)    echo "::error::Invalid release-phase input: $PHASE"; exit 1 ;;
           esac
+          # The runtime image's apt layers are rebuilt when this changes (weekly).
+          echo "apt-refresh=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         if: steps.resolve.outputs.release != 'true'
@@ -256,6 +259,7 @@ jobs:
             org.opencontainers.image.revision=${{ env.CANDIDATE_COMMIT }}
           build-args: |
             HERMES_BOT_DESKTOP=${{ matrix.variant == 'desktop' && '1' || '0' }}
+            APT_REFRESH=${{ needs.mode.outputs.apt-refresh }}
           # Slim owns the scope; desktop adds the gated apt layer, so it reads
           # and writes nothing — a mode=max scope could exceed the cache cap.
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
@@ -447,6 +451,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: |
             HERMES_BOT_DESKTOP=${{ matrix.variant == 'desktop' && '1' || '0' }}
+            APT_REFRESH=${{ needs.mode.outputs.apt-refresh }}
           labels: |
             org.opencontainers.image.version=${{ env.IMAGE_VERSION }}
             org.opencontainers.image.revision=${{ env.CANDIDATE_COMMIT }}

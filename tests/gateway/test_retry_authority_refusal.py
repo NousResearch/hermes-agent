@@ -187,7 +187,7 @@ async def test_an_admitted_retry_rewrites_in_its_own_admission(served):
 
 
 def _carrier(ask='REAL ASK'):
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
     return {'role': 'user',
             'content': f'{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}\n\n{ask}'}
 

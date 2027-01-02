@@ -1334,6 +1334,37 @@ describe('the roster loop forgets a machine that left', () => {
     stopBotRelay()
   })
 
+  it('backs off a failing profile without repeating successful clears on the same connection', async () => {
+    hostMock.profileRoutes = vi.fn(async () => [route('a'), route('a', { profile: 'ops' })])
+    let offline = true
+    const calls = respondWith(async call => {
+      if (call.method === 'bot_relay.roster.sync' && call.route.profile === 'ops' && offline) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        throw new Error('Gateway is parked')
+      }
+
+      return {}
+    })
+    const clears = () => calls.filter(call => call.method === 'bot_relay.roster.sync').map(call => call.route.profile)
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(60_100)
+    expect(clears()).toEqual(['default', 'ops', 'ops'])
+
+    // Attempts at minutes 0, 1, 3, 7 and 15. The next delay caps at eight ticks.
+    await vi.advanceTimersByTimeAsync(21 * 60_000)
+    expect(clears()).toEqual(['default', 'ops', 'ops', 'ops', 'ops', 'ops'])
+
+    offline = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(clears()).toHaveLength(7)
+    await vi.advanceTimersByTimeAsync(8 * 60_000)
+    expect(clears()).toHaveLength(7)
+
+    stopBotRelay()
+  })
+
   it('clears the roster of a sole connection that replaced the previous sole one', async () => {
     const calls = respondWith(call => {
       if (call.method === 'profiles.list') {

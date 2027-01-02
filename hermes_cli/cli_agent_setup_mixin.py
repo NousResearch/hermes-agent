@@ -3,7 +3,7 @@ per-turn agent config, first-use build, resume preload + recap. ``cli.py`` helpe
 imported lazily inside each method (import cycle)."""
 
 from __future__ import annotations
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import sys
 
@@ -11,6 +11,9 @@ from rich.markup import escape as _escape
 
 from agent.i18n import t
 from utils import base_url_host_matches
+
+if TYPE_CHECKING:
+    from hermes_cli.cli_stream_mixin import CLIStreamMixin
 
 
 def _single_query_clarify_callback(questions: list) -> dict:
@@ -38,7 +41,9 @@ def _current_runtime(cli) -> dict:
         "api_mode": cli.api_mode,
         "command": cli.acp_command,
         "args": list(cli.acp_args or []),
-        "credential_pool": getattr(cli, "_credential_pool", None)}
+        "credential_pool": getattr(cli, "_credential_pool", None),
+        # "explicit" for a key typed on this launch (--api-key): restoring the primary keeps it.
+        "credential_source": getattr(cli, "_credential_source", None)}
 
 
 def _route_signature(model, runtime: dict) -> tuple:
@@ -70,7 +75,7 @@ def _credential_pool_notice(provider: str) -> tuple:
         if not pool.has_credentials() or pool.has_available():
             return False, []
         next_at = pool.next_available_at()
-        entries = pool.entries()
+        entries = pool.candidates()
     except Exception:
         return False, []
     lines = []
@@ -154,14 +159,14 @@ def _user_row_text(message) -> str | None:
     words, without the context the row carries for the model. None for a row only the model reads."""
     from session_rules.turns import (
         STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
-    from session_rules.typed_ask import typed_ask_view
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     # A compaction carrier shows only the ask it carries, never its handoff or frame.
     if (shown := project_compaction_message_for_display(message)) is None:
         return None
     # A mid-turn steer shows the user's words, not the model-facing marker.
     steer = steer_display_text(message) if message.get("display_kind") == STEER_DISPLAY_KIND else None
     return withheld_prompt_text(message) or steer or _user_display_text(
-        (typed_ask_view(shown) or shown).get("content"))
+        (job_prompt_view(shown) or typed_ask_view(shown) or shown).get("content"))
 
 
 def _tool_calls_summary(tool_calls) -> str:
@@ -269,6 +274,14 @@ def _retire_agent(cli) -> None:
     cli.agent = None
 
 
+def _route_key(cli) -> Any:
+    """The key this launch names for its endpoint: the typed (or alias) one, the no-key placeholder on a typed URL
+    no saved key belongs to, else None and the resolver picks."""
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    keyless = cli._explicit_base_url and cli._explicit_base_url == getattr(cli, "_keyless_url", None)
+    return cli._explicit_api_key or (NO_KEY_PLACEHOLDER if keyless else None)
+
+
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
 
@@ -298,10 +311,12 @@ class CLIAgentSetupMixin:
         visible = sanitize_display_text(text).strip()
         if not visible:
             return
-        self._flush_reasoning_preview(force=True)
-        self._stream_delta(None)
-        self._stream_delta(visible)
-        self._stream_delta(None)
+        # Both mixins are composed on HermesCLI; describe the renderer to the type checker.
+        stream = cast("CLIStreamMixin", self)
+        stream._flush_reasoning_preview(force=True)
+        stream._stream_delta(None)
+        stream._stream_delta(visible)
+        stream._stream_delta(None)
 
     def _ensure_runtime_credentials(self, *, allow_fallback: bool = True) -> bool:
         """Re-resolve provider credentials before agent use so key rotation / token
@@ -310,6 +325,7 @@ class CLIAgentSetupMixin:
         from cli import ChatConsole, logger
         from hermes_cli.runtime_provider import (
             deferred_token_mint, format_runtime_provider_error, resolve_runtime_provider)
+        from hermes_cli.runtime_provider_custom import runtime_credential_source
         _primary_exc = None
         runtime = None
         _model_at_entry = self.model
@@ -324,7 +340,7 @@ class CLIAgentSetupMixin:
                 # or `hermes -m mimo-v2.5 --provider opencode-go` resolves an api_mode/base_url the
                 # sent model cannot use (#112600).
                 runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                    requested=self.requested_provider, explicit_api_key=_route_key(self),
                     explicit_base_url=self._explicit_base_url, target_model=self.model or None)
             except Exception as exc:
                 _primary_exc = exc
@@ -376,6 +392,9 @@ class CLIAgentSetupMixin:
         self.provider, self.api_mode, self.acp_command, self.acp_args = resolved_routing
         self._credential_pool = runtime.get("credential_pool")
         self._provider_source = runtime.get("source")
+        # A launch key (--api-key) is this session's own even when a named custom provider or a direct
+        # alias named the rung: restoring the route keeps it over a stored pool entry (#180741).
+        self._credential_source = runtime_credential_source(runtime)
         self.api_key = api_key
         self.base_url = base_url
 
@@ -475,7 +494,7 @@ class CLIAgentSetupMixin:
         try:
             with deferred_token_mint():  # a readiness probe never needs a live token
                 runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                    requested=self.requested_provider, explicit_api_key=_route_key(self),
                     explicit_base_url=self._explicit_base_url)
         except Exception as exc:
             return False, exc
@@ -692,6 +711,7 @@ class CLIAgentSetupMixin:
         Returns True on success."""
         from cli import ChatConsole, _cprint, logger
         from hermes_cli.gateway_agent import GatewayAgent as AIAgent  # the gateway runs the turn
+        from hermes_cli.runtime_provider_custom import runtime_credential_source
         if self.agent is not None:
             return True
 
@@ -747,6 +767,7 @@ class CLIAgentSetupMixin:
                 requested_provider=runtime.get("requested_provider"),
                 api_mode=runtime.get("api_mode"), acp_command=runtime.get("command"),
                 acp_args=runtime.get("args"), credential_pool=runtime.get("credential_pool"),
+                credential_source=runtime.get("credential_source") or runtime_credential_source(runtime),
                 max_iterations=self.max_turns,
                 run_budget_seconds=getattr(self, "run_budget_seconds", None),
                 enabled_toolsets=self.enabled_toolsets, disabled_toolsets=self.disabled_toolsets,
@@ -926,7 +947,7 @@ class CLIAgentSetupMixin:
         restored = [m for m in restored if m.get("role") != "session_meta"]
         self.conversation_history = restored
         self._resume_display_history = [m for m in display_history if m.get("role") != "session_meta"]
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable
         # role=user rows without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])

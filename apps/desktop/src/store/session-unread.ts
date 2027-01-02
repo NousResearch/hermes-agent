@@ -26,7 +26,7 @@ import {
   sessionPinId
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
-import type { SessionOwnerScope } from './session-request-router'
+import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 // Cycle (session-states imports this module): read these only inside functions.
 import { $focusedSessionState, $sessionTiles } from './session-states'
 import { pageHonorsLatestOrder } from './transcript-tail'
@@ -499,7 +499,7 @@ interface BotChatTip {
 // A paginated transcript may never contain the entire session. Even a
 // short one can omit folded rows counted by the multiplexed roster.
 // Compare the painted reply with one fresh row from the owning gateway.
-async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
+async function latestReply({ connectionId, id, profile }: BotChatTip) {
   if (!connectionId) {
     return
   }
@@ -516,9 +516,35 @@ async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
 
   const row = page.messages.at(-1)
   if (row?.role === 'assistant' && (!row.session_id || row.session_id === id)) {
-    return row.row_id ?? row.id
+    // The gateway's own line for a turn that produced nothing is stored as the assistant's.
+    const said = row.display_kind === 'failed_turn' ? '' : (row.display_content ?? row.content ?? '')
+
+    return { id: row.row_id ?? row.id, text: String(said).trim() }
   }
 }
+
+/** Bot Chats, by unread marker, holding a reply the user has not opened: their gateway said the turn is over and
+ *  the last stored message is the reply. A marker alone does not say so: a turn stopped before any output lights
+ *  one too, and so does a prompt still waiting for approval. Goes with the marker. */
+export const $unseenBotReplies = atom<Readonly<Record<string, true>>>({})
+
+export async function noteUnseenBotReply(owner: BotChatTip, chatId: string) {
+  const marker = ownerUnreadId(chatId, owner.profile, owner.connectionId ?? '')
+  const marked = () => $unreadFinishedMarkers.get()[owner.profile]?.includes(marker)
+
+  if (marked() && (await latestReply(owner).catch(() => undefined))?.text && marked()) {
+    $unseenBotReplies.set({ ...$unseenBotReplies.get(), [marker]: true })
+  }
+}
+
+$unreadFinishedMarkers.listen(markers => {
+  const held = Object.keys($unseenBotReplies.get())
+  const kept = held.filter(marker => Object.values(markers).some(ids => ids.includes(marker)))
+
+  if (kept.length !== held.length) {
+    $unseenBotReplies.set(Object.fromEntries(kept.map(marker => [marker, true])))
+  }
+})
 
 // A main-surface refresh arms a resume, it doesn't await it. Either REST
 // or the resume can paint first, even before the status response arrives.
@@ -561,9 +587,9 @@ export function waitForBotChatReply(owner: BotChatTip, count: number, focused: (
     const stopPaint = tile ? $focusedSessionState.listen(check) : $messages.listen(check)
     check()
     if (!done) {
-      void latestReplyId(owner).then(rowId => {
-        if (!done && rowId != null) {
-          latest = rowId
+      void latestReply(owner).then(reply => {
+        if (!done && reply?.id != null) {
+          latest = reply.id
           check()
         }
       })
@@ -1174,11 +1200,15 @@ function rehydrateFromDiskOnce(): void {
   }
 }
 
-/** False only when the focused tab is *id* and names another owner: a same-id chat of theirs. */
-export function isOwnedByFocusedTile(row: SessionInfo, id: string): boolean {
-  const owner = focusedTileOwner(id)
+/** False only when the chat opened as *id* belongs to someone else: a same-id chat of theirs. The focused
+ *  tab names its own owner. Main's is *route*, else its recorded routes: when those disagree, nothing says
+ *  whose chat it is and none is read. With no route at all, any row of that id may be the opened one. */
+export function isOwnedByOpenedChat(row: SessionInfo, id: string, route?: null | SessionOwnerRoute): boolean {
+  const tile = focusedTileOwner(id)
+  const routes = route ? [route] : getSessionOwnerHints(id)
+  const owners = tile ? [tile] : routes.map(owner => normalizeProfileKey(owner.targetProfile || owner.profile))
 
-  return !owner || owner === profileKeyForRow(row)
+  return owners.every(owner => owner === profileKeyForRow(row))
 }
 
 /** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */

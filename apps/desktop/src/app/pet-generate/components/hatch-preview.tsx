@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { PetSprite } from '@/components/pet/pet-sprite'
@@ -11,6 +12,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { Loader2, PawPrint, RefreshCw } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { type PetInfo } from '@/store/pet'
+import { $petGenName } from '@/store/pet-generate'
 
 import { frameCountForRow } from '../lib/frame-count'
 
@@ -41,8 +43,8 @@ export function HatchPreview({ pet, adopting, error, onAdopt, onDiscard }: Hatch
   const { t } = useI18n()
   const copy = t.commandCenter.generatePet
   // Empty so the "Name your pet" placeholder shows; blank adopt keeps the
-  // provisional name from the prompt.
-  const [name, setName] = useState('')
+  // provisional name from the prompt. In the store: closing the dialog keeps it.
+  const name = useStore($petGenName)
   // Play the egg's crack/hatch frames once before swapping in the live pet.
   const [revealed, setRevealed] = useState(false)
   // Right after the egg cracks the pet plays its "yay" jump a couple times, then
@@ -86,7 +88,6 @@ export function HatchPreview({ pet, adopting, error, onAdopt, onDiscard }: Hatch
 
   useEffect(() => {
     setStateIndex(0)
-    setName('')
     setRevealed(false)
     setCelebrating(false)
   }, [pet.slug])
@@ -123,7 +124,7 @@ export function HatchPreview({ pet, adopting, error, onAdopt, onDiscard }: Hatch
       <Input
         autoFocus
         className="w-full"
-        onChange={event => setName(event.target.value)}
+        onChange={event => $petGenName.set(event.target.value)}
         onKeyDown={event => {
           if (isSubmitEnter(event)) {
             event.preventDefault()

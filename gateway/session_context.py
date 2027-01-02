@@ -70,6 +70,10 @@ _SESSION_ASYNC_DELIVERY = ContextVar("HERMES_SESSION_ASYNC_DELIVERY", default=_U
 # or child-process export: a bound id alone cannot authorize detached delivery.
 _SESSION_HISTORY_DELIVERY = ContextVar("HERMES_SESSION_HISTORY_DELIVERY", default=_UNSET)
 
+# The surface committed with the executing admission, written by gateway/session_surface.py. It lives here
+# because building a child's environment reads it, also after an update has replaced the checkout.
+_surface_turn: ContextVar[dict[str, Any] | None] = ContextVar("surface_turn", default=None)
+
 # Cron auto-delivery vars, set per-job in run_job() so concurrent jobs don't clobber.
 _CRON_AUTO_DELIVER_PLATFORM = ContextVar("HERMES_CRON_AUTO_DELIVER_PLATFORM", default=_UNSET)
 _CRON_AUTO_DELIVER_CHAT_ID = ContextVar("HERMES_CRON_AUTO_DELIVER_CHAT_ID", default=_UNSET)
@@ -81,6 +85,13 @@ _VAR_MAP = {var.name: var for var in (
     *_SESSION_VARS, _CRON_AUTO_DELIVER_PLATFORM, _CRON_AUTO_DELIVER_CHAT_ID,
     _CRON_AUTO_DELIVER_THREAD_ID,
 )}
+
+
+def desktop_answers_turn() -> bool:
+    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
+    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
+    committed = _surface_turn.get() or {}
+    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
 
 
 def _runtime_cwd(func: str, *args: Any) -> None:
@@ -147,6 +158,17 @@ def scoped_turn_actor(event: Any, turn: Any) -> Iterator[None]:
     finally:
         for var, token in reversed(tokens):
             var.reset(token)
+
+
+@contextmanager
+def scoped_session_platform(platform: str) -> Iterator[None]:
+    """Bind only the platform a post-turn voice reply goes to; the finished turn's sender, session key and
+    delivery capability stay cleared."""
+    token = _SESSION_PLATFORM.set(platform)
+    try:
+        yield
+    finally:
+        _SESSION_PLATFORM.reset(token)
 
 
 @contextmanager
@@ -251,6 +273,25 @@ def bound_turn_origin() -> str | None:
     return event.turn_origin() if event is not None else None
 
 
+def turn_requester(*, opener: bool = False) -> str | None:
+    """Who asked for the turn this context runs: its live actor. ``""``: nobody known (two people's input, or a wake
+    nobody is known to have asked for, ``MessageEvent._borrowed_sender``). ``None``: no gateway turn bound.
+    *opener*: who sent the message that opened it, whoever joined since."""
+    event = _SESSION_TURN_EVENT.get()
+    if event is None:
+        return None
+    if getattr(event, "_borrowed_sender", False) is True:
+        return ""
+    return _SESSION_ACTOR_ID.get() if opener else bound_session_env("HERMES_SESSION_ACTOR_ID")
+
+
+def borrowed_sender() -> str:
+    """``"1"`` while the user of this context's route is not who asked for its turn: the result of work it starts
+    runs as that user and must not name them as the requester. ``""`` otherwise."""
+    asked = turn_requester()
+    return "1" if asked is not None and str(asked or "") != bound_session_env("HERMES_SESSION_USER_ID") else ""
+
+
 def bound_turn_client() -> dict[str, Any] | None:
     """``MessageEvent.turn_client`` override recorded when a steer/redirect joined this turn."""
     event = _SESSION_TURN_EVENT.get()
@@ -264,6 +305,14 @@ def bound_webhook_delivery_platforms() -> tuple[str, ...] | None:
     event = _SESSION_TURN_EVENT.get()
     reader = getattr(event, "webhook_delivery_platforms", None)
     return reader() if callable(reader) else None
+
+
+def turn_replies_on_github(event: Any = None) -> bool:
+    """True when the turn this context runs (or *event*, once its context is cleared) posts its reply as
+    a PR/issue comment (``deliver: github_comment``): a public page, so only the model's answer may
+    reach it."""
+    targets = event.webhook_delivery_platforms() if event is not None else bound_webhook_delivery_platforms()
+    return "github_comment" in (targets or ())
 
 
 def bound_session_env(name: str) -> str:

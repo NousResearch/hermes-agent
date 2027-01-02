@@ -28,8 +28,10 @@ _ARROW = " -> "
 
 def _swap(entries: list[str], old: Optional[str], new: Optional[str]) -> None:
     """Replace ``old`` with ``new`` in place; without ``old`` append, without ``new`` remove."""
+    from tools.memory_tool_store import _masks
     at = entries.index(old) if old in entries else len(entries)
-    entries[at:at + 1] = [new] if new and new not in entries else []
+    # Two credentials can share a masked form: each keeps its place, so removing one leaves the other.
+    entries[at:at + 1] = [new] if new and (new not in entries or _masks(new)) else []
 
 
 def _notes(message: dict[str, Any]) -> Iterator[str]:
@@ -41,22 +43,25 @@ def _notes(message: dict[str, Any]) -> Iterator[str]:
 
 
 def _apply_note(known: dict[str, list[str]], note: str) -> None:
+    from tools.memory_tool_store import mask_credentials
     decoder = json.JSONDecoder()
     for line in note.split("\n")[1:]:
         head, _, body = line.partition(": ")
         target = next(t for t, label in _LABELS.items() if head.endswith(" " + label))
         value, end = decoder.raw_decode(body)
         if head.startswith(_ALL):
-            known[target][:] = value
-        elif head.startswith(_CHANGED):
-            _swap(known[target], value, json.loads(body[end + len(_ARROW):]))
+            known[target][:] = map(mask_credentials, value)
+            continue
+        value = mask_credentials(value)  # a note from before entries were masked
+        if head.startswith(_CHANGED):
+            _swap(known[target], value, mask_credentials(json.loads(body[end + len(_ARROW):])))
         else:
             _swap(known[target], *((None, value) if head.startswith(_ADDED) else (value, None)))
 
 
 def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> None:
     """Replay one of this conversation's own ``memory`` calls. A refused or staged write names no target."""
-    from tools.memory_tool_store import _disk_text, prompt_safe_entry
+    from tools.memory_tool_store import _disk_text, mask_credentials, prompt_safe_entry
     args, result = json.loads(args) if isinstance(args, str) else args, json.JSONDecoder().raw_decode(result)[0]
     if not result.get("success") or result.get("target") not in known:
         return
@@ -70,16 +75,21 @@ def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> Non
         if op.get("action") in ("add", "replace"):
             new = op.get("content") or op.get("new_text") or ""
         # A batch reports the text before the file trims it and normalizes its line endings.
-        old, new = (None if text is None else _disk_text(text).strip() for text in (old, new))
-        if old == new:
+        # Compared masked, as the prompt and the disk read show it: a note must not repeat a credential.
+        old, new = (None if text is None else mask_credentials(_disk_text(text).strip()) for text in (old, new))
+        duplicate = index in (result.get("unchanged_operations") or []) if operations else result.get("unchanged")
+        if old == new or (op.get("action") == "add" and duplicate and new in entries):
             continue
         _swap(entries, old if old is None or old in entries else prompt_safe_entry(old, result["target"]), new)
+    for copy in map(mask_credentials, result.get("merged_entries") or []):  # now equal on disk, which keeps one
+        if entries.count(copy) > 1:
+            entries.remove(copy)
 
 
 def _known_entries(prompt: str, messages: list[Any]) -> dict[str, list[str]]:
     """What the model has been told each store holds; a store whose prompt block cannot be read is left out."""
-    from tools.memory_tool_store import entries_in_prompt
-    known = {t: entries for t in _LABELS if (entries := entries_in_prompt(prompt, t)) is not None}
+    from tools.memory_tool_store import entries_in_prompt, mask_credentials
+    known = {t: [mask_credentials(e) for e in entries] for t in _LABELS if (entries := entries_in_prompt(prompt, t)) is not None}
     calls: dict[Any, Any] = {}
     for message in messages:
         if not isinstance(message, dict):
@@ -120,12 +130,21 @@ def _render(target: str, known: list[str], current: list[str]) -> str:
     return min("".join(lines), line(_ALL, current), key=len) if lines else ""
 
 
+def dropped_changes_note(prompt: str, dropped: list[Any]) -> str:
+    """What the messages left out of a shortened replay said changed since ``prompt``, as one note; empty if nothing."""
+    before, after = _known_entries(prompt, []), _known_entries(prompt, dropped)
+    lines = "".join(_render(target, before[target], known) for target, known in after.items())
+    return _HEAD + lines if lines else ""
+
+
 def stage_memory_note(agent: Any, prompt: Any, messages: list[Any]) -> None:
     """Set this turn's note, empty when the model already knows what is saved. Forks that share a parent's
-    transcript are not the user's next message, and a codex_app_server thread takes no ``api_content``."""
+    transcript are not the user's next message, and a codex_app_server thread takes no ``api_content``. A chat
+    that keeps the files out of its prompt gets no note either: every saved entry would read as a new one."""
     agent._memory_note, agent._memory_note_superseded = "", False
     store = getattr(agent, "_memory_store", None)
     if (not store or not prompt or not isinstance(prompt, str) or getattr(agent, "_persist_disabled", False)
+            or getattr(agent, "skip_memory_prompt", False)
             or getattr(agent, "api_mode", None) == "codex_app_server"):
         return
     lines = ""

@@ -1,13 +1,17 @@
 import { useStore } from '@nanostores/react'
 import { createContext, type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
+import { activeOptionId, useActiveOption } from '@/lib/active-option'
 import { ChevronDown, Search } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { useLoginOwnerName } from '@/store/connection-names'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { activeGatewayConnectionId } from '@/store/gateway'
-import { $activeGatewayProfile, $profiles, normalizeProfileKey, profileLabel, refreshProfiles } from '@/store/profile'
+import { $profiles, normalizeProfileKey, profileLabel, refreshProfiles } from '@/store/profile'
 import { $connection } from '@/store/session'
 import {
   $settingsScopeEditsNonDefault,
@@ -16,6 +20,7 @@ import {
   setSettingsScope
 } from '@/store/settings-scope'
 import type { ProfileInfo } from '@/types/hermes'
+
 export interface SettingsOwner {
   connectionId?: string
   profile: string
@@ -34,6 +39,20 @@ export const settingsOwnerElsewhere = (owner: SettingsOwner | undefined): boolea
  *  connection and profile; otherwise the profile the page was asked to edit (unset → active). */
 export function useSettingsRequestScope<T extends null | string | undefined>(requested: T): SettingsOwner | T {
   return useSettingsOwner() ?? requested
+}
+
+/** `useSettingsRequestScope` for a page that saves keys, sign-ins or endpoints: the machine is pinned next to the
+ *  agent. An agent name alone follows the window, so a key typed for "Hermes" here would save on the machine the
+ *  window moved to, which has a "Hermes" too. The value changes with either half; key drafts by it. */
+export function useCredentialScope(requested: string | undefined): SettingsOwner | string | undefined {
+  const owner = useSettingsOwner()
+  const { connectionId, profile: ambient } = useStore($apiRequestScope)
+  const profile = requested ?? ambient
+
+  return useMemo(
+    () => owner ?? (connectionId && profile ? { connectionId, profile } : requested),
+    [connectionId, owner, profile, requested]
+  )
 }
 
 /** The profile name a settings request scope edits. */
@@ -119,6 +138,8 @@ function AgentScopeSearchList({
   )
   const activeIndex = filtered.length > 0 ? Math.min(highlighted, filtered.length - 1) : -1
 
+  const { fieldProps, listId } = useActiveOption(true, filtered[activeIndex]?.name)
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!filtered.length) {
       return
@@ -141,6 +162,8 @@ function AgentScopeSearchList({
       <div className="portal-scope-search">
         <Search aria-hidden className="size-3.5 shrink-0 text-(--ui-text-tertiary)" />
         <input
+          {...fieldProps}
+          aria-expanded
           aria-label={placeholder}
           autoFocus
           className="portal-scope-search-input"
@@ -150,11 +173,12 @@ function AgentScopeSearchList({
           }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
+          role="combobox"
           type="text"
           value={query}
         />
       </div>
-      <div aria-label={listboxLabel} className="portal-scope-options" role="listbox">
+      <div aria-label={listboxLabel} className="portal-scope-options" id={listId} role="listbox">
         {filtered.length === 0 ? (
           <p className="portal-scope-empty">No matching agents</p>
         ) : (
@@ -168,6 +192,7 @@ function AgentScopeSearchList({
                 className="portal-scope-option"
                 data-active={isActive ? 'true' : undefined}
                 data-highlighted={index === activeIndex ? 'true' : undefined}
+                id={activeOptionId(listId, profile.name)}
                 key={profile.name}
                 onClick={() => onSelect(profile.name)}
                 onMouseEnter={() => setHighlighted(index)}
@@ -334,7 +359,9 @@ export function SettingsProfileScope({
   className?: string
 }) {
   const owner = useSettingsOwner()
-  const activeConnectionId = useStore($connection)?.connectionId ?? null
+  const shownConnectionId = useStore($connection)?.connectionId ?? null
+  // Saves go where the request scope points, so the page names that machine and no other.
+  const activeConnectionId = useStore($apiRequestScope).connectionId ?? shownConnectionId
   const { t } = useI18n()
   const scope = t.settings.profileScope
   const override = useStore($settingsScopeOverride)
@@ -347,6 +374,8 @@ export function SettingsProfileScope({
   const selectedLabel = profiles.find(profile => normalizeProfileKey(profile.name) === selected)
   const selectedName = selectedLabel ? settingsScopeLabel(selectedLabel) : selected
   const selectedProfileName = selectedLabel?.name ?? selected
+  const severalMachines = useSeveralMachines()
+  const qualifiedName = useLoginOwnerName(activeConnectionId, selected)
 
   // Refresh lazily so a profile created elsewhere shows up; the cached list
   // paints immediately. Best-effort — a failure keeps the cached roster.
@@ -356,8 +385,14 @@ export function SettingsProfileScope({
     }
   }, [owner])
 
-  if (owner || profiles.length < 2) {
+  if (owner) {
     return null
+  }
+
+  if (profiles.length < 2) {
+    return severalMachines ? (
+      <SettingsTargetNote className={className} connectionId={activeConnectionId} profile={selected} />
+    ) : null
   }
 
   return (
@@ -401,8 +436,9 @@ export function SettingsProfileScope({
           $settingsScopeEditsNonDefault): non-default target → loud accented
           note whether or not an override is set (the bot-active misdirect);
           explicit override onto the default → quiet tertiary note; following
-          the active DEFAULT profile → no note. */}
-      {override !== null || editingNonDefault ? (
+          the active DEFAULT profile → no note, unless several machines are
+          saved: each has its own default, so the note names the machine too. */}
+      {override !== null || editingNonDefault || severalMachines ? (
         <p
           className={cn(
             'text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height)',
@@ -411,11 +447,46 @@ export function SettingsProfileScope({
           data-scope-loud={editingNonDefault ? 'true' : undefined}
           role="status"
         >
-          {scope.editsProfile(selectedName)}
+          {scope.editsProfile((severalMachines && qualifiedName) || selectedName)}
         </p>
       ) : null}
     </div>
   )
+}
+
+const useSeveralMachines = () => (useStore($connectionsRegistry)?.connections.length ?? 0) > 1
+
+/** "Changes on this page apply to research (Studio)", for a page that is pinned to one agent and draws no
+ *  selector. Nothing when there is only one agent it could be. */
+export function SettingsTargetNote({
+  className,
+  connectionId,
+  profile
+}: {
+  className?: string
+  connectionId: null | string | undefined
+  profile: string
+}) {
+  const { t } = useI18n()
+  const severalMachines = useSeveralMachines()
+  const profiles = useStore($profiles)
+  const qualifiedName = useLoginOwnerName(connectionId, profile)
+  const listed = profiles.find(candidate => normalizeProfileKey(candidate.name) === normalizeProfileKey(profile))
+  const listedName = profiles.length > 1 ? (listed ? settingsScopeLabel(listed) : profile) : null
+  const name = severalMachines ? qualifiedName : listedName
+
+  return name ? (
+    <p
+      className={cn(
+        'text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)',
+        className
+      )}
+      data-slot="settings-target"
+      role="status"
+    >
+      {t.settings.profileScope.editsProfile(name)}
+    </p>
+  ) : null
 }
 
 /** The "Applies to" row a destructive confirm carries, naming the profile the action lands in with
@@ -430,33 +501,4 @@ export function useScopeConfirmDetails(): { label: string; value: string }[] {
   const profile = owner ? undefined : profiles.find(candidate => normalizeProfileKey(candidate.name) === key)
 
   return [{ label: t.settings.profileScope.appliesTo, value: profile ? settingsScopeLabel(profile) : key }]
-}
-
-/** Read-only note for Providers pages whose requests carry no settings-scope
- *  override and so always edit the app's ACTIVE profile (Local Models — the
- *  managed llama.cpp runtime is machine-scoped). Same string as the selector's
- *  note above; hidden with fewer than two profiles like the selector itself. */
-export function ActiveProfileNote({ className }: { className?: string }) {
-  const { t } = useI18n()
-  const active = useStore($activeGatewayProfile)
-  const profiles = useStore($profiles)
-
-  if (profiles.length < 2) {
-    return null
-  }
-
-  const key = normalizeProfileKey(active)
-  const profile = profiles.find(candidate => normalizeProfileKey(candidate.name) === key)
-
-  return (
-    <p
-      className={cn(
-        'text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)',
-        className
-      )}
-      role="status"
-    >
-      {t.settings.profileScope.editsProfile(profile ? settingsScopeLabel(profile) : key)}
-    </p>
-  )
 }

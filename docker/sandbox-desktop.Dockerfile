@@ -53,8 +53,10 @@ RUN apt-get -o Acquire::Retries=3 update && \
 # uses), so the agent's browser and the dock's Browser icon share one binary and
 # one --user-data-dir: bots/desktop/sandbox_host.py finds it under
 # /opt/playwright. --with-deps pulls the Chromium runtime libraries.
+# playwright@1 floats so the weekly rebuild ships a current Chromium. It runs as root
+# here, so it gets the pnpm workspace's default 14-day cooldown (pnpm-workspace.yaml).
 RUN for i in 1 2 3; do \
-        npx --yes playwright@1 install --with-deps chromium && break || \
+        npx --yes --min-release-age=14 playwright@1 install --with-deps chromium && break || \
         { [ "$i" = 3 ] && exit 1; echo "playwright chromium install failed (attempt $i); retrying in 10s"; sleep 10; }; \
     done && chmod -R a+rX /opt/playwright
 

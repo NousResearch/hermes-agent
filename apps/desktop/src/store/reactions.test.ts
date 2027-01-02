@@ -116,6 +116,40 @@ describe('toggleMessageReaction session binding', () => {
     expect(reactionTestState.gateway.request).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the id of a reply joined from several rows when its reaction lands on a later one', async () => {
+    reactionTestState.selectedStoredSessionId.set('stored-session')
+    reactionTestState.messages.set([{ id: 'message-1', parts: [], role: 'assistant', rowId: 2 }])
+
+    await toggleMessageReaction({ id: 'message-1', parts: [], role: 'assistant', rowId: 7 }, '❤️')
+
+    expect(reactionTestState.messages.get()[0]).toMatchObject({ reactionRowId: 7, rowId: 2 })
+  })
+
+  it.each([
+    ['the first row', 2, 4],
+    ['the last row', 4, 2]
+  ])('keeps the reaction Hermes left on another row of a joined reply, the user one on %s', async (_name, row, other) => {
+    const heart = reaction('❤️', 'user')
+    const thumb = reaction('👍', 'agent')
+    const rows: Record<number, MessageReaction[]> = { [other]: [thumb], [row]: [heart] }
+    const reply = { id: 'message-1', parts: [], role: 'assistant' as const, rowId: 2 }
+    reactionTestState.selectedStoredSessionId.set('stored-session')
+    reactionTestState.messages.set([{ ...reply, reactionRowId: row, reactions: [heart, thumb] }])
+    reactionTestState.gateway.request.mockImplementation(async (_method, { author, emoji, row_id }) => {
+      rows[row_id] = applyReaction(rows[row_id], emoji, author)
+
+      return { reactions: rows[row_id] as never[], row_id }
+    })
+    const shown = () => reactionTestState.messages.get()[0].reactions.map((r: MessageReaction) => r.emoji)
+
+    await toggleMessageReaction({ ...reply, rowId: row }, '😂')
+    expect(shown().sort()).toEqual(['😂', '👍'].sort())
+
+    await toggleMessageReaction({ ...reply, rowId: row }, null)
+    expect(shown()).toEqual(['👍'])
+    expect(rows).toEqual({ [other]: [thumb], [row]: [] })
+  })
+
   it('still rejects a genuinely new draft with no session identity', async () => {
     await toggleMessageReaction({ id: 'message-1', role: 'assistant', parts: [] }, '❤️')
 

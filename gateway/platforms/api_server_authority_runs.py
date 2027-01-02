@@ -103,17 +103,16 @@ def run_projection(adapter, run_id):
     from gateway.platforms.api_server_store import authority_store
     saved = admission_result(authority_store(authority), row['admission_id'])
     result = saved.get('result', {}) if saved else {}
-    if row['status'] == 'terminal':
-        if result.get('interrupted') or row['outcome'] == 'interrupted':
+    if row['status'] == 'terminal' and row['outcome'] != 'steering':
+        if row['outcome'] == 'interrupted':
             status = 'cancelled'
-        elif result.get('failed') or result.get('error'):
-            status = 'failed'
-        elif row['outcome'] == 'completed' and saved:
-            # The run SSE's own mapper: a `partial` or `completed: false` turn (iteration
-            # budget, truncation) settles with outcome `completed` but is a failed run there,
-            # so polling must not report `completed` for the same receipt.
+        elif saved:
+            # The run SSE's own mapper over the one turn-outcome owner, so polling reports what
+            # the stream did for the same receipt (an iteration-budget handoff settles
+            # `completed` but is a failed run). A committed failure is never read back as success.
             from gateway.platforms.api_server_runs import terminal_run_status
-            status = terminal_run_status(result)[0]
+            mapped = terminal_run_status(result)[0]
+            status = 'failed' if row['outcome'] == 'failed' and mapped == 'completed' else mapped
     pending, progress = [], {}
     live = authority.sessions.get(row['target_session_id'])
     if live is not None and row['status'] == 'started':

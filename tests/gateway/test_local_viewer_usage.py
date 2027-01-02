@@ -17,10 +17,13 @@ FIELDS = {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tok
 
 
 def _agent():
-    compressor = SimpleNamespace(last_prompt_tokens=900, context_length=128000, _config_context_length=128000,
-                                 compression_count=1)
+    from agent.compaction.context_compressor import ContextCompressor
+    # A real engine: every usage surface reads it through the typed ``ContextSnapshot``.
+    compressor = ContextCompressor(model='fake-model', config_context_length=128000, quiet_mode=True)
+    compressor.update_from_response({'prompt_tokens': 900, 'completion_tokens': 0})
+    compressor.compression_count = 1
     return SimpleNamespace(
-        model='fake-model', provider='custom', session_id='sid',
+        model='fake-model', provider='custom', session_id='sid', _config_context_length=128000,
         session_input_tokens=100, session_output_tokens=40, session_cache_read_tokens=10,
         session_cache_write_tokens=5, session_prompt_tokens=115, session_completion_tokens=40,
         session_total_tokens=155, session_reasoning_tokens=3, session_api_calls=2,

@@ -19,8 +19,11 @@ import type {
 
 import {
   createSessionMutationClient,
+  isPinOnlySessionMutationPayload,
   type SessionMutationIdentity,
-  type SessionMutationSnapshot
+  type SessionMutationOptions,
+  type SessionMutationSnapshot,
+  STALE_PRECONDITION_RETRIES
 } from '../../../shared/src/session-http-mutations'
 
 import {
@@ -36,8 +39,12 @@ import {
   sessionReadOwnerPin
 } from './client'
 import { requireHistoryReads } from './history-reads'
+import { forgetLocateSupport } from './locate-sessions'
+import { withBooleanFlags } from './session-flags'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
+// The sidebar waits for this read: another machine gets the budget the merged list gives it.
+const OTHER_MACHINE_LIST_TIMEOUT_MS = 10_000
 
 function sessionScoped(scope?: ProfileScope): { connectionId?: string; profile?: string } {
   if (scope === undefined || scope === null) {
@@ -176,10 +183,16 @@ export async function listSessions(
 // consumes the whole recents page and starves real conversations.
 export interface SessionSourceFilter {
   source?: string
+  /** Only these sources. A backend older than the parameter ignores it, so pass `excludeSources` too. */
+  sources?: string[]
   excludeSources?: string[]
+  /** Read this saved machine's own list; a machine that is not connected is not dialed. */
+  connectionId?: string
   /** For the sidebar, which groups chats by machine: a chat two saved connections both reach is a
    *  row of each. Without it the desktop app lists every chat once. */
   perConnection?: boolean
+  /** One-shot, kanban and tool runs too; the server leaves them out of an unfiltered list. */
+  includeInternal?: boolean
 }
 
 export async function listAllProfileSessions(
@@ -191,21 +204,27 @@ export async function listAllProfileSessions(
   filter: SessionSourceFilter = {},
   offset = 0
 ): Promise<PaginatedSessions> {
-  const owner = captureListOwner()
+  const ambientOwner = captureListOwner()
+  const owner = filter.connectionId ?? ambientOwner
   const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
+
+  const sourcesParam = filter.sources?.length ? `&sources=${encodeURIComponent(filter.sources.join(','))}` : ''
 
   const excludeParam = filter.excludeSources?.length
     ? `&exclude_sources=${encodeURIComponent(filter.excludeSources.join(','))}`
     : ''
 
   const perConnectionParam = filter.perConnection ? '&per_connection=1' : ''
+  const internalParam = filter.includeInternal ? '&include_internal=1' : ''
 
   const result = await hermesApi<PaginatedSessions>({
-    ...listProfileScoped(profile),
+    ...(filter.connectionId
+      ? { connectionId: filter.connectionId, passive: true, profile }
+      : listProfileScoped(profile)),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
-      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}${perConnectionParam}`,
-    timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
+      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${sourcesParam}${excludeParam}${perConnectionParam}${internalParam}`,
+    timeoutMs: filter.connectionId ? OTHER_MACHINE_LIST_TIMEOUT_MS : SESSION_LIST_REQUEST_TIMEOUT_MS
   })
 
   return {
@@ -241,6 +260,12 @@ export interface SidebarSessionSlice {
   errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
   uncovered_connections?: string[]
+  /** See `PaginatedSessions.unread_agents`. */
+  unread_agents?: PaginatedSessions['unread_agents']
+  /** Chats per profile. When the answer spans machines, `agent_totals` has each machine's own (`''`:
+   *  the one its untagged rows are from) and this adds up the names they share. */
+  profile_totals?: Record<string, number>
+  agent_totals?: Record<string, Record<string, number>>
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -279,6 +304,8 @@ export interface SidebarSessionsRequest {
   recentsExclude: string[]
   cronLimit: number
   messagingLimit: number
+  /** The platforms to list; an older backend goes by `messagingExclude` alone. */
+  messagingSources?: string[]
   messagingExclude: string[]
 }
 
@@ -297,6 +324,7 @@ const sidebarBatchEndpointMissing = new Set<string>()
 // A Settings apply can re-point a connection id at a different backend, so it
 // forgets every remembered capability and re-probes.
 export function resetSidebarBatchCapability() {
+  forgetLocateSupport()
   sidebarBatchEndpointMissing.clear()
 }
 
@@ -313,6 +341,7 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
     }),
     listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron', perConnection: true }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
+      sources: req.messagingSources,
       excludeSources: req.messagingExclude,
       perConnection: true
     })
@@ -327,19 +356,26 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
   const response: SidebarSessionsResponse = {
     recents: {
       profiles_truncated: profilesTruncatedFrom(recents.sessions, req.recentsLimit),
+      profile_totals: recents.profile_totals,
+      agent_totals: recents.agent_totals,
       sessions: recents.sessions,
       ...(recentsErrors.length ? { errors: recentsErrors } : {}),
-      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {})
+      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {}),
+      ...(recents.unread_agents ? { unread_agents: recents.unread_agents } : {})
     },
     cron: {
       sessions: cron.sessions,
       ...(cronErrors.length ? { errors: cronErrors } : {}),
-      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {})
+      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {}),
+      ...(cron.unread_agents ? { unread_agents: cron.unread_agents } : {})
     },
     messaging: {
+      profile_totals: messaging.profile_totals,
+      agent_totals: messaging.agent_totals,
       sessions: messaging.sessions,
       ...(messagingErrors.length ? { errors: messagingErrors } : {}),
-      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {})
+      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {}),
+      ...(messaging.unread_agents ? { unread_agents: messaging.unread_agents } : {})
     }
   }
 
@@ -389,6 +425,10 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
 
   if (req.messagingExclude.length) {
     params.set('messaging_exclude', req.messagingExclude.join(','))
+  }
+
+  if (req.messagingSources?.length) {
+    params.set('messaging_sources', req.messagingSources.join(','))
   }
 
   let result: SidebarSessionsResponse
@@ -452,7 +492,8 @@ class MissingMutationSnapshotRoute extends Error {}
 export function mutateSessionFenced<T>(
   key: string,
   read: () => Promise<SessionMutationSnapshot>,
-  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>
+  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>,
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   return runSessionMutation(
     key,
@@ -466,7 +507,8 @@ export function mutateSessionFenced<T>(
 
         throw error
       }),
-    send
+    send,
+    options
   ).catch(error => {
     if (!(error instanceof MissingMutationSnapshotRoute)) {
       throw error
@@ -495,7 +537,8 @@ export async function mutateSessionHttp<T>(
   profile?: ProfileScope,
   beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
   revalidate?: () => Promise<void>,
-  after?: Promise<unknown>
+  after?: Promise<unknown>,
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
@@ -539,10 +582,18 @@ export async function mutateSessionHttp<T>(
     await after
   }
 
+  // A bare `{ pinned }` edit is idempotent, so a stale fence is re-read and retried: pin-sync
+  // repaints the row from the answered write, and a conflict left here would silently revert
+  // the toggle on the next page. Everything else (archive carries `pinned: false` too, rename,
+  // unread, delete) keeps the original contract: show the conflict, never re-fence behind the
+  // user's back.
+  const stalePreconditionRetries = isPinOnlySessionMutationPayload(payload) ? STALE_PRECONDITION_RETRIES : 0
+
   return mutateSessionFenced(
     key,
     () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
-    send
+    send,
+    { ...options, stalePreconditionRetries }
   )
 }
 
@@ -555,12 +606,21 @@ export function setSessionArchived(id: string, archived: boolean, profile?: Prof
   )
 }
 
-export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+export function setSessionPinnedRemote(
+  id: string,
+  pinned: boolean,
+  profile?: ProfileScope,
+  options?: SessionMutationOptions
+): Promise<{ ok: boolean }> {
   return mutateSessionHttp(
     id,
     'PATCH',
     { pinned },
-    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile),
+    undefined,
+    undefined,
+    undefined,
+    options
   )
 }
 
@@ -681,17 +741,21 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export async function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
-  return hermesApi<SessionInfo>({
+  const row = await hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
+
+  return withBooleanFlags(row)
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes

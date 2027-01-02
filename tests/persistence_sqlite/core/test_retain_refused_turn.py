@@ -152,7 +152,7 @@ def test_retention_of_a_carrier_keeps_the_refused_label_on_reload(tmp_path):
     projection unwraps the carrier to the live ask, but must KEEP the content_refused tag so a
     reopened chat still renders the greyed refused block instead of an ordinary user bubble."""
     from agent.compaction.ui.display import project_compaction_message_for_display
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER)
 
     store = _open(tmp_path)

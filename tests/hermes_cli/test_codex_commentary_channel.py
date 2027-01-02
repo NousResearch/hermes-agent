@@ -21,7 +21,7 @@ def cli_shell(monkeypatch, tmp_path):
     shell._held_status_lines = []
     shell._reasoning_shown_this_turn = False
     shell._reset_stream_state()
-    shell._scrollback_box_width = lambda: 100
+    shell._scrollback_box_width = lambda width=None: 100
     printed = []
     monkeypatch.setattr(cli_mod, "_cprint", lambda text="", **kwargs: printed.append(str(text)))
     monkeypatch.setitem(cli_mod.CLI_CONFIG, "display", {})
@@ -118,8 +118,8 @@ def test_interim_sanitizes_terminal_control_sequences(cli_shell):
 @pytest.mark.parametrize("streaming_enabled", [False, True])
 def test_init_agent_installs_interim_consumer_even_without_reasoning(cli_shell, monkeypatch, streaming_enabled):
     _, _, cli_mod = cli_shell
-    import hermes_cli.gateway_agent as gateway_agent
-    import agent.credits_tracker as credits_tracker
+    from hermes_cli import gateway_agent
+    from agent import credits_tracker
 
     shell = cli_mod.HermesCLI(compact=True)
     shell.show_reasoning = False
@@ -146,3 +146,70 @@ def test_init_agent_installs_interim_consumer_even_without_reasoning(cli_shell, 
     assert captured["reasoning_callback"] is None
     assert captured["interim_assistant_callback"] == shell._on_interim_assistant
     assert (captured["stream_delta_callback"] is not None) is streaming_enabled
+
+
+@pytest.mark.parametrize("streaming_enabled", [False, True])
+@pytest.mark.parametrize("delivery", ["live", "gap-before-deltas", "gap-after-deltas"])
+def test_gateway_commentary_seal_reaches_the_cli_once_with_distinct_final(
+    cli_shell, monkeypatch, streaming_enabled, delivery,
+):
+    """Drive the real viewer and CLI renderer; only the wire peer is scripted."""
+    from hermes_cli.gateway_agent import GatewayAgent
+    from hermes_cli.gateway_connection import GatewayConnection
+    from tests.hermes_cli.test_gateway_agent import SID, FakeClient, connect_with, frame
+
+    shell, printed, _ = cli_shell
+    shell.streaming_enabled = streaming_enabled
+    shell._last_turn_interrupted = False
+    shell._spinner_text = ""
+    shell._invalidate = lambda *a, **k: None
+    shell._streamed_text_this_turn = ""
+    commentary = "I'll inspect the file."
+    final = "The file is correct."
+    deltas = [frame("message.delta", {"text": "I'll inspect"}),
+              frame("message.delta", {"text": " the file."})]
+    continuation = [frame("message.interim", {"text": commentary, "already_streamed": True}),
+                    frame("message.delta", {"text": None}),
+                    frame("message.delta", {"text": final}),
+                    frame("message.complete", {"text": final, "outcome": "completed"})]
+    gap = frame("session.replay_gap", {}, admission=None)
+    script = (deltas + continuation if delivery == "live" else
+              [gap] if delivery == "gap-before-deltas" else deltas + [gap])
+    client = FakeClient(script, result={"final_response": final, "completed": True})
+    if delivery != "live":
+        original_rpc = client.rpc
+
+        async def rpc(method, **params):
+            if method == "session.resume":
+                for event in continuation:
+                    await client.events.put(event)
+                return {"pending": [{"admission_id": "adm-1", "status": "started"}]}
+            return await original_rpc(method, **params)
+
+        monkeypatch.setattr(client, "rpc", rpc)
+
+    connection = GatewayConnection(connect=connect_with(client))
+    connection.start(5)
+    connection.state(SID)
+    try:
+        shell.agent = GatewayAgent(
+            connection=connection, session_id=SID,
+            stream_delta_callback=shell._stream_delta if streaming_enabled else None,
+            interim_assistant_callback=shell._current_interim_assistant_callback(),
+        )
+        shell.agent.reply_before_card_callback = shell._reply_before_card
+        result = shell.agent.run_conversation("Check the file.")
+        assert not result["failed"] and result["final_response"] == final
+        assert not result["response_previewed"]
+        # Match the real CLI settlement, including the non-streamed final's panel.
+        shell._flush_stream()
+        shell._chat_print_response_panel(
+            SimpleNamespace(result=result, use_streaming_tts=False, box_opened=False), final,
+        )
+    finally:
+        connection.close()
+
+    output = "\n".join(printed)
+    assert output.count(commentary) == 1, output
+    assert output.count(final) == 1, output
+    assert output.index(commentary) < output.index(final)

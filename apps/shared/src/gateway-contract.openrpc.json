@@ -565,6 +565,24 @@
       }
     },
     {
+      "name": "connection.sign_in",
+      "summary": "Re-mint an open MCP row's sign-in link so its redirect reaches the asking client.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectionSignInParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectionSignInResult"
+        }
+      }
+    },
+    {
       "name": "connectors.accounts",
       "summary": "The scoped member's hosted connector accounts, optionally filtered by connector slug.",
       "params": [
@@ -1669,7 +1687,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/SessionParams"
+            "$ref": "#/components/schemas/HandoffStateParams"
           }
         }
       ],
@@ -1677,6 +1695,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/HandoffStateResult"
+        }
+      }
+    },
+    {
+      "name": "hermes_mail.control",
+      "summary": "Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HermesMailControlParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HermesMailControlResult"
+        }
+      }
+    },
+    {
+      "name": "hermes_mail.status",
+      "summary": "Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HermesMailStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HermesMailControlResult"
         }
       }
     },
@@ -5992,7 +6046,8 @@
           "access",
           "network",
           "schedule",
-          "schedule_edit"
+          "schedule_edit",
+          "spend"
         ],
         "title": "ApprovalKind",
         "type": "string"
@@ -6087,7 +6142,7 @@
       },
       "ApprovalRequestParams": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
+        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\n``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -9365,7 +9420,7 @@
       },
       "CanonicalClientIdentity": {
         "additionalProperties": false,
-        "description": "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and\n``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``).",
+        "description": "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``,\n``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``).",
         "properties": {
           "name": {
             "title": "Name",
@@ -9458,6 +9513,18 @@
             ],
             "default": null,
             "title": "Value"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Managed"
           },
           "display": {
             "anyOf": [
@@ -11019,6 +11086,18 @@
             "default": null,
             "title": "Description"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
           "approval_kind": {
             "anyOf": [
               {
@@ -11027,7 +11106,8 @@
                   "access",
                   "network",
                   "schedule",
-                  "schedule_edit"
+                  "schedule_edit",
+                  "spend"
                 ],
                 "type": "string"
               },
@@ -11062,6 +11142,31 @@
             ],
             "default": null,
             "title": "Edit"
+          },
+          "edit_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Edit Changes"
           },
           "jobs": {
             "anyOf": [
@@ -12795,6 +12900,18 @@
             "default": null,
             "title": "Turn Started At"
           },
+          "wait_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wait Notice"
+          },
           "authority_epoch": {
             "title": "Authority Epoch",
             "type": "integer"
@@ -13718,6 +13835,11 @@
             "default": false,
             "title": "Observe Computer",
             "type": "boolean"
+          },
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13961,6 +14083,50 @@
         "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet/groups/sessions/projects.",
         "properties": {},
         "title": "ChangeSignalPayload",
+        "type": "object"
+      },
+      "ClarifyActivityParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ClarifyActivityParams",
+        "type": "object"
+      },
+      "ClarifyActivityResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ClarifyLockStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ClarifyActivityResult",
         "type": "object"
       },
       "ClarifyLockParams": {
@@ -14374,6 +14540,11 @@
             ],
             "default": null,
             "title": "Device"
+          },
+          "control_refusal_generation": {
+            "default": false,
+            "title": "Control Refusal Generation",
+            "type": "boolean"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -14437,6 +14608,11 @@
           "device_bridge_hardware": {
             "default": false,
             "title": "Device Bridge Hardware",
+            "type": "boolean"
+          },
+          "control_refusal_generation": {
+            "default": false,
+            "title": "Control Refusal Generation",
             "type": "boolean"
           }
         },
@@ -14581,6 +14757,18 @@
             "default": null,
             "title": "Desktop Subcommands"
           },
+          "desktop_bare_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Bare Only"
+          },
           "slash_exec": {
             "anyOf": [
               {
@@ -14689,6 +14877,21 @@
             ],
             "default": null,
             "title": "Output"
+          },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
           },
           "target": {
             "anyOf": [
@@ -15017,7 +15220,7 @@
       },
       "CompletePathParams": {
         "additionalProperties": false,
-        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against.",
+        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its\n``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -15066,6 +15269,30 @@
             ],
             "default": null,
             "title": "Session Id"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Draft"
+          },
+          "cwd_explicit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd Explicit"
           }
         },
         "title": "CompletePathParams",
@@ -15310,7 +15537,7 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).\n``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write\nhere would be refused (an administrator pin, or a package-managed install).",
         "properties": {
           "value": {
             "anyOf": [
@@ -15326,6 +15553,18 @@
             ],
             "default": null,
             "title": "Value"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Managed"
           },
           "display": {
             "anyOf": [
@@ -16636,6 +16875,100 @@
         ],
         "title": "ConnectionSettleReason",
         "type": "string"
+      },
+      "ConnectionSignInParams": {
+        "additionalProperties": false,
+        "description": "``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and\nrelays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address\nthe server is open at in the asking browser, as for the Connections page.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "owner": {
+            "discriminator": {
+              "mapping": {
+                "account": "#/components/schemas/AccountOwner",
+                "session": "#/components/schemas/SessionOwner"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionOwner"
+              },
+              {
+                "$ref": "#/components/schemas/AccountOwner"
+              }
+            ],
+            "title": "Owner"
+          },
+          "op_id": {
+            "title": "Op Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "client_redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Client Redirect Uri"
+          }
+        },
+        "required": [
+          "owner",
+          "op_id",
+          "name"
+        ],
+        "title": "ConnectionSignInParams",
+        "type": "object"
+      },
+      "ConnectionSignInResult": {
+        "additionalProperties": false,
+        "properties": {
+          "connect_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connect Url"
+          },
+          "flow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Flow Id"
+          }
+        },
+        "title": "ConnectionSignInResult",
+        "type": "object"
       },
       "ConnectionTargetAction": {
         "enum": [
@@ -21201,6 +21534,12 @@
         "title": "DisplayThumbnailResult",
         "type": "object"
       },
+      "EmptyPayload": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyPayload",
+        "type": "object"
+      },
       "EmptyRequestParams": {
         "additionalProperties": false,
         "properties": {
@@ -22269,6 +22608,18 @@
             ],
             "default": null,
             "title": "Observe Computer"
+          },
+          "automatic_turns": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Turns"
           },
           "skin_etag": {
             "default": "",
@@ -24596,9 +24947,48 @@
         "title": "HandoffRequestResult",
         "type": "object"
       },
+      "HandoffStateParams": {
+        "additionalProperties": false,
+        "description": "``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wait"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "HandoffStateParams",
+        "type": "object"
+      },
       "HandoffStateResult": {
         "additionalProperties": false,
-        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.",
+        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.\n``waiting``: pending until the platform's bot has logged in.",
         "properties": {
           "state": {
             "title": "State",
@@ -24611,6 +25001,18 @@
           "error": {
             "title": "Error",
             "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting"
           }
         },
         "required": [
@@ -24658,6 +25060,145 @@
           "fire_count"
         ],
         "title": "HeartbeatSnapshot",
+        "type": "object"
+      },
+      "HermesMailControlParams": {
+        "additionalProperties": false,
+        "description": "Dispatch a typed Hermes Mail control action on behalf of the signed-in user.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "action": {
+            "additionalProperties": true,
+            "description": "HermesMailAction payload (must include 'kind').",
+            "title": "Action",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "HermesMailControlParams",
+        "type": "object"
+      },
+      "HermesMailControlResult": {
+        "additionalProperties": false,
+        "description": "Response from ``hermes_mail.status`` or ``hermes_mail.control``.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "View"
+          },
+          "links": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Links"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "sync_state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sync State"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Message"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "HermesMailControlResult",
+        "type": "object"
+      },
+      "HermesMailStatusParams": {
+        "additionalProperties": false,
+        "description": "Fetch the current Hermes Mail workspace view for the signed-in user.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "HermesMailStatusParams",
         "type": "object"
       },
       "I18nCatalogParams": {
@@ -25179,6 +25720,18 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "failed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failed"
           }
         },
         "required": [
@@ -25219,6 +25772,7 @@
       },
       "InboxListResult": {
         "additionalProperties": false,
+        "description": "``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A\ngateway that does not say so keeps listing archived runs.",
         "properties": {
           "items": {
             "items": {
@@ -25230,6 +25784,11 @@
           "unread_count": {
             "title": "Unread Count",
             "type": "integer"
+          },
+          "archive": {
+            "default": false,
+            "title": "Archive",
+            "type": "boolean"
           }
         },
         "required": [
@@ -27418,6 +27977,30 @@
             "default": false,
             "title": "Needs Auth",
             "type": "boolean"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url"
+          },
+          "icon_url_dark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url Dark"
           }
         },
         "required": [
@@ -28300,6 +28883,18 @@
             "default": null,
             "title": "Paused"
           },
+          "continued_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Continued Session Id"
+          },
           "unsaved": {
             "anyOf": [
               {
@@ -28312,6 +28907,18 @@
             "default": null,
             "title": "Unsaved"
           },
+          "silent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silent"
+          },
           "runtime_footer": {
             "anyOf": [
               {
@@ -28323,6 +28930,22 @@
             ],
             "default": null,
             "title": "Runtime Footer"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "max_tokens",
+                  "max_turn_requests"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
           }
         },
         "title": "MessageCompletePayload",
@@ -28950,6 +29573,18 @@
             ],
             "default": null,
             "title": "Reasoning Efforts"
+          },
+          "configured_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Configured Effort"
           }
         },
         "required": [
@@ -29336,6 +29971,18 @@
             "default": null,
             "title": "Usage Free Models"
           },
+          "unreachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unreachable"
+          },
           "limit": {
             "anyOf": [
               {
@@ -29357,6 +30004,21 @@
               }
             ],
             "default": null
+          },
+          "selection_warnings": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selection Warnings"
           }
         },
         "required": [
@@ -34635,7 +35297,7 @@
       },
       "PreviewTabRequestParams": {
         "additionalProperties": false,
-        "description": "``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and\n``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``\nchanges nothing: of the windows showing the group chat, the first to answer it gets the real request.",
+        "description": "``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and\n``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``\nchanges nothing: of the windows showing the group chat, the first to answer it gets the real request.\nWith an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``).",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -35244,6 +35906,23 @@
             },
             "title": "Earlier Ids",
             "type": "array"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           }
         },
         "required": [
@@ -36068,6 +36747,21 @@
             "default": null,
             "title": "Enabled Toolsets"
           },
+          "offered_toolsets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Offered Toolsets"
+          },
           "enabled_mcp_servers": {
             "anyOf": [
               {
@@ -36447,6 +37141,11 @@
           "toolsets_pinned": {
             "default": false,
             "title": "Toolsets Pinned",
+            "type": "boolean"
+          },
+          "takes_offered_toolsets": {
+            "default": false,
+            "title": "Takes Offered Toolsets",
             "type": "boolean"
           },
           "mcp_servers": {
@@ -37213,6 +37912,33 @@
             "default": false,
             "title": "Isnoproject",
             "type": "boolean"
+          },
+          "inArchivedProject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inarchivedproject"
+          },
+          "linkedCwds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linkedcwds"
           },
           "folders": {
             "anyOf": [
@@ -40626,6 +41352,43 @@
           "reloaded"
         ],
         "title": "ReloadMcpStatus",
+        "type": "string"
+      },
+      "ReplySegment": {
+        "additionalProperties": false,
+        "description": "One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a\nperson or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReplySegment",
+        "type": "object"
+      },
+      "ReplyStyle": {
+        "description": "How a run of a command's answer is set. ``link``: the text is an address of Hermes' own.",
+        "enum": [
+          "strong",
+          "em",
+          "code",
+          "link"
+        ],
+        "title": "ReplyStyle",
         "type": "string"
       },
       "RepoDiscoveryPolicy": {
@@ -48799,6 +49562,30 @@
             "default": null,
             "title": "Error Code"
           },
+          "other_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider"
+          },
+          "other_provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider Label"
+          },
           "free_tier_route": {
             "anyOf": [
               {
@@ -49842,7 +50629,7 @@
       },
       "SharedMetricsUpdateRunParams": {
         "additionalProperties": false,
-        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
+        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known,\n``failure_class`` a closed reason for a failed run (anything else reads ``unknown``).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -49871,6 +50658,18 @@
             ],
             "default": null,
             "title": "Failed Stage"
+          },
+          "failure_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failure Class"
           },
           "mechanism": {
             "anyOf": [
@@ -49981,7 +50780,7 @@
       },
       "SideAgentCompletePayload": {
         "additionalProperties": false,
-        "description": "``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.",
+        "description": "``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.\n``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it).",
         "properties": {
           "task_id": {
             "title": "Task Id",
@@ -50002,6 +50801,18 @@
             ],
             "default": null,
             "title": "Question"
+          },
+          "silent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silent"
           }
         },
         "required": [
@@ -50336,7 +51147,7 @@
       },
       "SkillsManageResult": {
         "additionalProperties": false,
-        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names); ``search`` \u2192 ``results``;\n``install`` \u2192 ``installed`` + ``name``; ``browse`` \u2192 ``items`` + paging; ``inspect`` \u2192 ``info``.",
+        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names); ``search`` \u2192 ``results``;\n``install`` \u2192 ``installed`` + ``name`` + ``log`` (the scan report and source, as text);\n``browse`` \u2192 ``items`` + paging; ``inspect`` \u2192 ``info``.",
         "properties": {
           "skills": {
             "anyOf": [
@@ -50394,6 +51205,18 @@
             ],
             "default": null,
             "title": "Name"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Log"
           },
           "items": {
             "anyOf": [
@@ -50701,6 +51524,21 @@
             ],
             "default": null,
             "title": "Output"
+          },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
           },
           "warning": {
             "anyOf": [
@@ -51174,6 +52012,24 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compacted",
+                  "deferred",
+                  "skipped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outcome"
           }
         },
         "required": [
@@ -57626,7 +58482,7 @@
       },
       "WorkerAdoption": {
         "additionalProperties": true,
-        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it.",
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means\nit takes the ``compression.count`` receipt. An owner predating any of them omits it.",
         "properties": {
           "execution_id": {
             "title": "Execution Id",
@@ -57673,6 +58529,11 @@
           "turn_clock": {
             "default": false,
             "title": "Turn Clock",
+            "type": "boolean"
+          },
+          "compression_count": {
+            "default": false,
+            "title": "Compression Count",
             "type": "boolean"
           }
         },
@@ -57946,7 +58807,8 @@
           "ORG_REQUIRED",
           "ORG_ACCESS_DENIED",
           "INVALID_POLICY",
-          "ALIAS_TAKEN"
+          "ALIAS_TAKEN",
+          "NO_PUBLIC_ADDRESS"
         ]
       }
     }
@@ -58039,6 +58901,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BotRelayDeliverResult"
+        }
+      }
+    },
+    {
+      "name": "clarify.activity",
+      "summary": "Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClarifyActivityParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClarifyActivityResult"
         }
       }
     },
@@ -60095,6 +60975,18 @@
       ]
     },
     {
+      "name": "plugins.changed",
+      "summary": "An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "preview.close",
       "summary": "Close the preview pane or one tab.",
       "params": [
@@ -60210,6 +61102,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/StreamDeltaPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "reasoning.started",
+      "summary": "The model opened a thinking block; its text may come much later, in one piece, or never.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/EmptyPayload"
           }
         }
       ]
@@ -60546,6 +61450,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ToolStartPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "turn.finishing",
+      "summary": "The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/EmptyPayload"
           }
         }
       ]

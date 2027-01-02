@@ -10,6 +10,7 @@ from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_identity import replace_source
+from gateway.session_ingress_burst import _serial, busy_notices_sent
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
@@ -38,7 +39,7 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 busy_commit = ContextVar('busy_commit', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
-    'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
+    'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'attachment_note',
     'media_urls', 'media_types', 'media_text_inlined', 'media_types_length', 'media_text_inlined_length',
     'media_filenames', 'media_filenames_length',
 })
@@ -456,10 +457,15 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-                # Trusted execution, but the caller's own prompt: its row paints as the caller's words.
-                from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
-                event.metadata = {**(event.metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}
-            with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
+                # Trusted execution, but the caller's own prompt: its row paints as the caller's words,
+                # unless gateway.wake admitted it (display only; it grants nothing).
+                from session_rules.display_kinds import NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION
+                wake = row['payload'].get('api_turn_v1', {}).get('wake')
+                event.metadata = {**(event.metadata or {}),
+                                  PRESENTATION_KEY: NOTICE_PRESENTATION if wake else USER_PRESENTATION}
+            adapter = authority.runner._adapter_for_source(event.source)
+            await busy_notices_sent(adapter, route)
+            with _adapter_turn(adapter, event), \
                     _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
@@ -739,6 +745,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
         delivered = False
         try:
             response = await adapter._message_handler(event)
+            if _serial(adapter) is True:
+                # Answered without a queued turn (a drain or refusal notice): nothing is left to commit, and
+                # the reader must be free to read this send's confirmation (``send_beside_reader``).
+                for settled in (accepted, committed):
+                    settled.done() or settled.set_result(None)
             # The ledgered send releases the marker off the event it sends, and sends by the
             # delivery choice the turn handed back to ``event`` (a spoken hand-off stays voice-only).
             _move_marker(event, delivery_event)

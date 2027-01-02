@@ -45,7 +45,7 @@ def sudo_prompt_scope(turn, agent):
         if live is None:
             logger.warning("sudo prompt for session %s not sent: the session is no longer in memory", session_id)
             return ""
-        return ask_sudo(live.event_stream, session_id, _redact_approval_command(get_sudo_prompt_command()),
+        return ask_sudo(live.event_stream, session_id, _redact_approval_command(get_sudo_prompt_command(), is_command=True),
                         cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
 
     previous = _get_sudo_password_callback()

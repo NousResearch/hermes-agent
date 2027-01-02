@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _MERGED_PRIOR_CONTEXT_HEADER,
@@ -426,6 +426,7 @@ async def test_new_inside_telegram_topic_rewrites_binding_to_new_session(tmp_pat
         user_id="208214988",
     )
     runner.session_store.reset_session.return_value = new_entry
+    runner.session_store.peek_session_id.return_value = "new-topic-session"  # the route /new switched
     runner._agent_cache_lock = None
 
     monkeypatch.setattr(

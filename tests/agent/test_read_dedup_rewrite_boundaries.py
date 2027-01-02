@@ -75,6 +75,8 @@ def _run(agent, history, monkeypatch):
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
+        # Repeated views earn a skill review: its thread outlives the test, waiting hours for a network it never gets.
+        patch.object(agent, "_spawn_background_review"),
         patch("tools.calls.handle_function_call",
               lambda name, args, task_id=None, **_kw: _skill_view_with_bump(args, task_id=task_id)),
     ):

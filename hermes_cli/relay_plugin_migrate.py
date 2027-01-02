@@ -10,6 +10,7 @@ those variables into ``<profile home>/relay-plugins.toml`` (built from the
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -163,7 +164,7 @@ def migrate_profile_relay_env(home: Path, *, validate: bool = True) -> RelayMigr
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
-        key, _, value = stripped.removeprefix("export ").partition("=")
+        key, _, value = re.sub(r"^export\s+", "", stripped).partition("=")
         env[key.strip()] = value.strip().strip("'\"")
     legacy = configured_legacy_relay_env_vars(env)
     if not legacy:

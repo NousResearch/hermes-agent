@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { createClientSessionState } from '@/lib/chat-runtime'
 import type { ComposerAttachment } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $profiles } from '@/store/profile'
+import { $connection, $sessions } from '@/store/session'
+import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
+import { $sessionStates } from '@/store/session-states'
 
-import type { SubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, destinationAfterCreate, type SubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 
 const STORED = { mime_type: 'image/png', path: '/gateway/images/a.png' }
 const JPEG = 'data:image/jpeg;base64,/9j/'
 
 const destination = {
+  assertResolved: async () => ({ connectionId: 'c1', mode: 'remote', profile: 'work', targetProfile: 'work' }),
   connectionMode: 'remote',
   owner: { connectionId: 'c1', mode: 'remote', profile: 'work', targetProfile: 'work' },
   source: {}
@@ -37,7 +44,7 @@ afterEach(() => {
 })
 
 const send = (over: Partial<ComposerAttachment> = {}, clip = false) =>
-  uploadServerOwnedImage({ ...attachment, ...over }, destination, '/local/a.png', 'a.png', 's1', clip)
+  uploadServerOwnedImage({ ...attachment, ...over }, destination, '/local/a.png', 'a.png', 's1', clip, 's1')
 
 test.each([
   [false, '/api/chat/image-upload'],
@@ -50,6 +57,25 @@ test.each([
 
   for (const unused of [api, readFileDataUrl, readFileDataUrlForAttach]) {
     expect(unused).not.toHaveBeenCalled()
+  }
+})
+
+test('a profile published during resume does not move the upload source to another connection', () => {
+  const connection = $connection.get()
+  const sessions = $sessions.get()
+
+  try {
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    const request = vi.fn()
+    const entry = captureSubmissionDestination('resuming', request, undefined, { ambient: true })
+    $sessions.set([{ id: 'resuming', profile: 'work' }] as never)
+    $connection.set({ connectionId: 'homelab', mode: 'remote' } as never)
+
+    expect(destinationAfterCreate(entry, 'resuming', request)).toBe(entry)
+    expect(entry.source.connectionId).toBe('local')
+  } finally {
+    $sessions.set(sessions)
+    $connection.set(connection)
   }
 })
 
@@ -81,4 +107,97 @@ test('a refused upload is reported, not sent again', async () => {
   uploadLocalFile.mockRejectedValue(new Error('413: {"detail":"Image is too large; cap is 25 MB"}'))
   await expect(send()).rejects.toThrow('413')
   expect(api).not.toHaveBeenCalled()
+})
+
+test('an image stages on the owner proven by the bound runtime event', async () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device', tokenStored: false, tokenSource: null },
+      { id: 'ssh-homelab', kind: 'ssh', label: 'Homelab', tokenStored: true, tokenSource: null }
+    ],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+  $sessionStates.set({ 'runtime-a': { ...createClientSessionState(), storedSessionId: 'stored-a' } })
+  recordRuntimeSessionEventScope({ connectionId: 'ssh-homelab', profile: 'work', session_id: 'runtime-a' })
+
+  try {
+    const request = vi.fn()
+    const destination = captureSubmissionDestination('stored-a', request, undefined, { ambient: true })
+    const staged = await uploadServerOwnedImage(
+      { ...attachment },
+      destination,
+      '/local/a.png',
+      'a.png',
+      'runtime-a',
+      false,
+      'runtime-a'
+    )
+
+    expect(staged).toMatchObject({ attachedSessionId: 'runtime-a', mime: STORED.mime_type, path: STORED.path })
+    expect(uploadLocalFile).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-homelab', profile: 'work' }))
+  } finally {
+    deleteRuntimeSessionOwner('runtime-a')
+    $sessionStates.set({})
+    $connectionsRegistry.set(null)
+    $profiles.set([])
+  }
+})
+
+test('a bound runtime belonging to another stored session cannot lend its owner', async () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null },
+      { id: 'ssh-homelab', kind: 'ssh', label: 'Homelab', tokenSet: true, tokenPreview: null }
+    ],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+  $sessionStates.set({ 'runtime-b': { ...createClientSessionState(), storedSessionId: 'stored-b' } })
+  recordRuntimeSessionEventScope({ connectionId: 'ssh-homelab', profile: 'work', session_id: 'runtime-b' })
+  api.mockRejectedValue(new Error('404 session not found'))
+
+  try {
+    await expect(
+      uploadServerOwnedImage({ ...attachment }, captureSubmissionDestination('stored-a', vi.fn(), undefined, { ambient: true }), '/local/a.png', 'a.png', 'runtime-b', false, 'runtime-b')
+    ).rejects.toThrow(/could not be resolved/i)
+  } finally {
+    deleteRuntimeSessionOwner('runtime-b')
+    $sessionStates.set({})
+    $connectionsRegistry.set(null)
+    $profiles.set([])
+  }
+})
+
+test('an SSH chat whose owner stays unresolved refuses instead of posting to local', async () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null },
+      { id: 'ssh-homelab', kind: 'ssh', label: 'Homelab', tokenSet: true, tokenPreview: null }
+    ],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+  // Every owner probe misses: no row on either profile carries this id.
+  api.mockRejectedValue(new Error('404 session not found'))
+
+  try {
+    const sshDestination = captureSubmissionDestination('stored-ssh-orphan', vi.fn(), undefined, { ambient: true })
+
+    await expect(
+      uploadServerOwnedImage({ ...attachment }, sshDestination, '/local/a.png', 'a.png', 's1')
+    ).rejects.toThrow(/could not be resolved/i)
+
+    expect(uploadLocalFile).not.toHaveBeenCalled()
+    expect(api.mock.calls.filter(([request]) => String(request.path).includes('upload'))).toEqual([])
+  } finally {
+    $connectionsRegistry.set(null)
+    $profiles.set([])
+  }
 })

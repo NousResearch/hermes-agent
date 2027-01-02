@@ -544,7 +544,7 @@ def site_packages(venv: Path) -> Path:
 def site_import_paths(site_dir: Path) -> list[str]:
     """*site_dir* plus the paths its ``.pth`` files add, read as ``site.addsitedir`` reads them.
 
-    A Windows payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
+    A Windows or macOS payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
     puts on ``sys.path``, so their metadata is found only there. ``import`` lines never run here.
     """
     paths = [str(site_dir)]
@@ -758,8 +758,10 @@ def activate_dependencies(project_root: Path, *, borrowed: bool = False) -> None
         raise RuntimeError(f"dependency environment has no site-packages: {selected}")
     import site
 
+    outgoing = [entry for entry in sys.path if Path(entry).name in ("site-packages", "dist-packages")]
     sys.path[:] = [entry for entry in sys.path
-                   if Path(entry).name not in ("site-packages", "dist-packages")
+                   if entry not in outgoing
+                   and not (entry.endswith(".hpkg") and str(Path(entry).parent) in outgoing)  # its .pth added these
                    and Path(entry).resolve() != project_root.resolve()]
     # uv editable members are activated by .pth files, not by sys.path alone.
     site.addsitedir(str(selected))

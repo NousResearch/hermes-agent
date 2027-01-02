@@ -137,7 +137,7 @@ skill_view("writing-plans")
 
 While the plugin is enabled, its skills appear in `skills_list` and in the system prompt under their `plugin:skill` name, unless their `platforms`, `environments` or `requires_apps` fields don't match this machine and setup. Conditions under `metadata.hermes`, such as `requires_tools`, hide a skill from the system prompt only. When loaded, the agent sees a banner listing sibling skills from the same plugin.
 
-For how to ship skills in your own plugin, see [Build a Hermes Plugin → Bundle skills](../developer-guide/plugins/index.md#bundle-skills).
+For how to ship skills in your own plugin, declare them with [`plugin.skill(name, path)`](../developer-guide/plugins/sdk/plugin.md#plugin-skill); start with the [Python SDK guide](../developer-guide/plugins/sdk-guide.md). Existing `register(ctx)` plugins: [Bundle skills (legacy)](../developer-guide/plugins/index.md#bundle-skills).
 
 ---
 

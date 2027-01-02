@@ -1,16 +1,18 @@
 import type { ReadableAtom } from 'nanostores'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
+import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { iconSize, Loader2, Square } from '@/lib/icons'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
+import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
+import { useTouchTapClick } from '../touch-text-entry'
 import type { VoiceActivityState } from '../types'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -32,7 +34,7 @@ function formatElapsed(seconds: number) {
 }
 
 /** Live loudness history. Sampling at 120ms (not subscribing at the meter's 60Hz) keeps the
- *  waveform cheap: only these 24 bars re-render, never the composer. Fast attack, slow decay. */
+ *  waveform cheap: only its bars re-render, never the composer. */
 /** Bars that span a lane whose content box (inside its 6px side padding) is `contentWidth` px, so a
  *  wide composer is not left with an empty band on the left (#167878). */
 export function waveBarCount(contentWidth: number) {
@@ -68,9 +70,10 @@ function DictationWaveform({ levelStore }: { levelStore: ReadableAtom<number> })
   useEffect(() => {
     const timer = window.setInterval(() => {
       const level = Math.min(1, Math.max(0, levelStore.get()))
-      const attack = level > smoothed.current ? 0.55 : 0.08
+      // Quick both ways, so each word and pause shows as its own rise and fall.
+      const follow = level > smoothed.current ? 0.7 : 0.5
 
-      smoothed.current += (level - smoothed.current) * attack
+      smoothed.current += (level - smoothed.current) * follow
       setBars(previous => [...previous.slice(1), smoothed.current])
     }, WAVE_STEP_MS)
 
@@ -93,6 +96,108 @@ function DictationWaveform({ levelStore }: { levelStore: ReadableAtom<number> })
         />
       ))}
     </span>
+  )
+}
+
+/** The middle of both rows: the waveform while recording, then "Transcribing". The status region
+ *  outlives the swap, so screen readers hear the label appear. */
+function DictationLane({ activity }: { activity: VoiceActivityState }) {
+  const { t } = useI18n()
+
+  return (
+    <div className="portal-dictation-status" role="status">
+      {activity.status === 'transcribing' ? (
+        <span className="portal-dictation-lane portal-dictation-processing" data-slot="portal-dictation-processing">
+          <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
+          <span className="portal-dictation-processing-label">{t.composer.transcribing}</span>
+        </span>
+      ) : (
+        <DictationWaveform levelStore={activity.levelStore} />
+      )}
+    </div>
+  )
+}
+
+interface PortalDictationBarProps {
+  activity: VoiceActivityState
+  /** The composer cannot send right now (machine unreachable). Stop still turns the mic off. */
+  disabled: boolean
+  onStop: () => void
+  onStopAndSend: () => void
+  /** The running reply's own controls (Stop, Queue, Steer), back as soon as the mic is off: writing the
+   *  words down can take a while, and the reply must stay stoppable. */
+  replyActions: ReactNode
+}
+
+/** The chat composer's control row while dictating, in place of the model, mic and Talk controls:
+ *  the waveform across the bar, ■ stop (the words stay in the draft), ↑ stop and send. */
+export function PortalDictationBar({
+  activity,
+  disabled,
+  onStop,
+  onStopAndSend,
+  replyActions
+}: PortalDictationBarProps) {
+  const { t } = useI18n()
+  const c = t.composer
+  const transcribing = activity.status === 'transcribing'
+  const stopRef = useRef<HTMLButtonElement>(null)
+  const stopTap = useTouchTapClick()
+  const sendTap = useTouchTapClick()
+
+  // The mic button that started this is hidden now. If it had the focus, Stop takes it, so the same
+  // key still turns dictation off.
+  useLayoutEffect(() => {
+    if (document.activeElement?.classList.contains('portal-composer-mic')) {
+      stopRef.current?.focus()
+    }
+  }, [])
+
+  return (
+    <div className="portal-composer-strip portal-dictation-bar" data-slot="portal-dictation-bar">
+      <DictationLane activity={activity} />
+      {/* Beside the two buttons, never in their place: a double click on Stop or Send must not land on it. */}
+      {transcribing && replyActions}
+      <Tip
+        delayDuration={PORTAL_TIP_DELAY}
+        hoverable
+        label={<TipKeybindLabel actionId="composer.dictate" text={c.stopDictation} />}
+        placement="control"
+      >
+        <Button
+          {...stopTap}
+          aria-label={c.stopDictation}
+          className={cn(GHOST_ICON_BTN, 'portal-dictation-stop')}
+          disabled={transcribing}
+          onClick={() => {
+            recordAction('composer.dictate', 'click')
+            onStop()
+          }}
+          ref={stopRef}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          <Square className={cn('fill-current', iconSize.sm)} />
+        </Button>
+      </Tip>
+      <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.stopAndSend} placement="control">
+        <Button
+          {...sendTap}
+          aria-label={c.stopAndSend}
+          className={cn(PRIMARY_ICON_BTN, 'portal-composer-send')}
+          disabled={transcribing || disabled}
+          onClick={() => {
+            recordAction('composer.send', 'click')
+            onStopAndSend()
+          }}
+          type="button"
+          variant="ghost"
+        >
+          <Codicon name="arrow-up" size="1rem" />
+        </Button>
+      </Tip>
+    </div>
   )
 }
 
@@ -154,18 +259,7 @@ export function PortalDictationStrip({ activity, cancel, onStop, onStopAndSend }
           <Codicon name="close" size="0.875rem" />
         </Button>
       </Tip>
-      {transcribing ? (
-        <span
-          aria-live="polite"
-          className="portal-dictation-lane portal-dictation-processing"
-          data-slot="portal-dictation-processing"
-        >
-          <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
-          <span className="portal-dictation-processing-label">{c.transcribing}</span>
-        </span>
-      ) : (
-        <DictationWaveform levelStore={activity.levelStore} />
-      )}
+      <DictationLane activity={activity} />
       <span aria-hidden="true" className="portal-dictation-timer" data-slot="portal-dictation-timer">
         {formatElapsed(activity.elapsedSeconds)}
       </span>

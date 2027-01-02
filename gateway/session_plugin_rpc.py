@@ -66,6 +66,11 @@ def publish_session_event(session_id, event_type, payload) -> bool:
     return live.event_stream.publish(key, payload, event_type=event_type)
 
 
+# The window took the request, then moved to another agent before its handler was done (the desktop's
+# ``JSON_RPC_REQUEST_ABANDONED``). Unanswered; unlike a decline, not for the next window.
+ABANDONED_CODE = 4409
+
+
 def ask_session_client(session_id, params, *, timeout):
     """One ``plugin.request`` to the viewers of the live session ``session_id`` names in the caller's
     profile: their ``PluginRequestResult`` dict, or None when no viewer answered (none attached, every
@@ -96,6 +101,8 @@ def ask_session_client(session_id, params, *, timeout):
                                       cancelled=is_interrupted, timeout=remaining)
         if result is not None:
             return result
+        if error is not None and error.get("code") == ABANDONED_CODE:
+            return None  # it may have acted already: never passed on
         if error is not None and error.get("code") not in _DECLINE_CODES:
             return {"ok": False, "error": str(error.get("message") or "the window refused the request")}
         if error is None:

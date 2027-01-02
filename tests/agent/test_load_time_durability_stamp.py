@@ -20,7 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent.context_compressor import _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY
 from run_agent import AIAgent
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -124,7 +124,7 @@ def test_compaction_copy_strips_stamp_so_child_flush_writes(tmp_path: Path) -> N
     not defeat that: a loaded row that goes through the compaction copy is
     written to the child exactly once.
     """
-    from agent.context_compressor import _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _fresh_compaction_message_copy
 
     db = storage_handle(tmp_path)
     _seed_session(db, "PARENT", turns=2)

@@ -46,7 +46,7 @@ from agent.compaction.modes.prepared import (
 )
 from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession, ContextEngineAdapter
 from agent.compaction.stubs import _skill_pruned_marker
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
 from persistence_assembly import open_persistence, profile_scope
@@ -720,9 +720,9 @@ _LIVE_ONLY_SURFACES = frozenset({"desktop /messages active", "session.history"})
 def _assert_shown_once(chat: Conversation, words: Sequence[str]) -> None:
     """Every user-visible transcript read of the session after a reload (session history and resume through the
     TUI projection, the desktop pages, the CLI resume recap, the timeline) shows each of *words* exactly once."""
-    from tests.agent.test_compaction_inflight_restatement_display import _surface_texts
+    from tests.fixtures.transcript_surfaces import surface_texts
 
-    for surface, texts in _surface_texts(chat.db, chat.sid).items():
+    for surface, texts in surface_texts(chat.db, chat.sid).items():
         shown = [" ".join(text.split()) for text in texts if not text.startswith(_REPLY_LEAD)]
         counts = [sum(text.count(w) for text in shown) for w in words]
         # The active page holds only the live rows, so a compacted message is missing there, never doubled.

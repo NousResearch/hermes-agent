@@ -16,6 +16,10 @@ import { stageImagePath } from '../lib/imageAttachments.js'
 vi.mock('../lib/imageAttachments.js', () => ({ stageClipboardImage: vi.fn(), stageImagePath: vi.fn() }))
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
+// A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
+const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
 const staged = (name: string) => ({ mime: 'image/png', name: `${name}.png`, path: `/cache/${name}.png` })
 const stored = 'question\n\n[Image attached at: /cache/a.png]\n[Image attached at: /cache/b.png]'
 
@@ -147,7 +151,7 @@ describe('restoring the images of an edited prompt', () => {
 
     expect(calls()).toHaveLength(1)
     expect(composer().refs.tokensRef.current).toEqual([])
-    expect(composer().state.input).toBe('question and more')
+    await vi.waitFor(() => expect(composer().state.input).toBe('question and more'), WAIT)
     expect(sys).toHaveBeenCalledWith(expect.stringContaining('2 images'))
   })
 
@@ -168,7 +172,7 @@ describe('restoring the images of an edited prompt', () => {
     await pasted
     await flush()
 
-    expect(composer().state.input).toMatch(/^\[\[ .*12 lines.* \]\]x$/s)
+    await vi.waitFor(() => expect(composer().state.input).toMatch(/^\[\[ .*12 lines.* \]\]x$/s), WAIT)
   })
 
   it('typing on after Enter keeps the restore going: every image lands after the typed text', async () => {
@@ -188,7 +192,10 @@ describe('restoring the images of an edited prompt', () => {
       '/cache/a.png',
       '/cache/b.png'
     ])
-    expect(composer().state.input).toMatch(/^question more.*\[\[ Image 1 \]\].*!.*\[\[ Image 2 \]\]/s)
+    await vi.waitFor(
+      () => expect(composer().state.input).toMatch(/^question more.*\[\[ Image 1 \]\].*!.*\[\[ Image 2 \]\]/s),
+      WAIT
+    )
     expect(sys).not.toHaveBeenCalled()
   })
 })

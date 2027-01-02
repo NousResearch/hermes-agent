@@ -47,6 +47,7 @@ class _LyingStr(str):
 
 def _make_loop_state(**overrides: object):
     from agent.conversation_loop import _LoopState
+    from agent.memory_context import TurnRecall
 
     defaults: dict[str, object] = {
         "user_message": "",
@@ -58,6 +59,7 @@ def _make_loop_state(**overrides: object):
         "_should_review_memory": False,
         "_plugin_user_context": None,
         "_ext_prefetch_cache": None,
+        "_turn_recall": TurnRecall(),  # what TurnContext hands a turn that recalled nothing
         "_spoken_reply_note": None,
         "messages": [],
         "active_system_prompt": "",

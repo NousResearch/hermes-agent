@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
+import { $closedErrors, $closedErrorsUnseen, markAllClosedErrorsSeen } from '@/store/closed-errors'
 import { $editorialListed, $editorialUnseen, markAllEditorialSeen } from '@/store/editorial-notices'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import {
@@ -23,6 +25,8 @@ import { $widthClass } from '../redesign/breakpoints'
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
 import { NEW_CHAT_ROUTE } from '../routes'
 
+import { ClosedErrorCard } from './closed-error-card'
+import { closedErrorCopy } from './closed-error-copy'
 import { useDiscoveryCopy } from './discovery-copy'
 import { EditorialTrayCard, notificationTray, TrayItemClearContext, TrayItemReadContext, TrayTipContext } from './tray-items'
 
@@ -37,12 +41,15 @@ const CLOSE_TRAY_TIP = 'close-tray'
  */
 export function NotificationBell() {
   const copy = useDiscoveryCopy()
+  const { locale } = useI18n()
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const listed = useStore(notificationTray.$listed)
   const unseen = useStore(notificationTray.$unseen)
   const editorial = useStore($editorialListed)
   const editorialUnseen = useStore($editorialUnseen)
+  const closedErrors = useStore($closedErrors)
+  const closedErrorsUnseen = useStore($closedErrorsUnseen)
   const renameReopenable = useStore($renameSplashReopenable)
   const firstTimeReopenable = useStore($firstTimeSplashReopenable)
   const width = useStore($globalNavEffectiveWidth)
@@ -119,9 +126,9 @@ export function NotificationBell() {
     listRef.current?.focus({ preventScroll: true })
   }
 
-  const unread = unseen.size + editorialUnseen.size
+  const unread = unseen.size + editorialUnseen.size + closedErrorsUnseen
   const hasNews = unread > 0
-  const total = listed.length + editorial.length
+  const total = listed.length + editorial.length + closedErrors.length
 
   // The row leaves with its ×, which held focus: the tray takes it, so the keyboard stays inside.
   const clearItem = (id: string) => {
@@ -132,6 +139,7 @@ export function NotificationBell() {
   const markAllRead = () => {
     notificationTray.markAllSeen()
     markAllEditorialSeen()
+    markAllClosedErrorsSeen()
   }
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -237,37 +245,50 @@ export function NotificationBell() {
               ref={listRef}
               tabIndex={-1}
             >
-              {total === 0 ? (
-                <p className="discovery-tray-empty">{copy.tray.empty}</p>
-              ) : (
-                groups.map(({ editorial: editorialCards, native, section }) => (
-                  <section className="discovery-tray-section" data-section={section} key={section}>
-                    <h3 className="discovery-tray-section-title">
-                      {section === 'app-updates' ? copy.tray.appUpdates : copy.tray.fromHermes}
-                    </h3>
-                    <ul className="discovery-tray-items">
-                      {native.map(({ Card, id }) => (
-                        <li key={id}>
-                          <TrayItemClearContext value={() => clearItem(id)}>
-                            <TrayItemReadContext value={() => notificationTray.markItemSeen(id)}>
-                              <Card close={handOff} dismiss={closeTray} unseen={unseen.has(id)} />
-                            </TrayItemReadContext>
-                          </TrayItemClearContext>
-                        </li>
-                      ))}
-                      {editorialCards.map(notice => (
-                        <li key={notice.id}>
-                          <EditorialTrayCard
-                            notice={notice}
-                            onDismiss={() => afterDismiss(Math.max(0, total - 1))}
-                            unseen={editorialUnseen.has(notice.id)}
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ))
+              {total === 0 && <p className="discovery-tray-empty">{copy.tray.empty}</p>}
+              {closedErrors.length > 0 && (
+                <section className="discovery-tray-section" data-section="errors">
+                  <h3 className="discovery-tray-section-title">{closedErrorCopy(locale).title}</h3>
+                  <ul className="discovery-tray-items">
+                    {closedErrors.map(error => (
+                      <li key={error.notification.sameAs}>
+                        <ClosedErrorCard
+                          close={handOff}
+                          error={error}
+                          onDismiss={() => afterDismiss(Math.max(0, total - 1))}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
+              {groups.map(({ editorial: editorialCards, native, section }) => (
+                <section className="discovery-tray-section" data-section={section} key={section}>
+                  <h3 className="discovery-tray-section-title">
+                    {section === 'app-updates' ? copy.tray.appUpdates : copy.tray.fromHermes}
+                  </h3>
+                  <ul className="discovery-tray-items">
+                    {native.map(({ Card, id }) => (
+                      <li key={id}>
+                        <TrayItemClearContext value={() => clearItem(id)}>
+                          <TrayItemReadContext value={() => notificationTray.markItemSeen(id)}>
+                            <Card close={handOff} dismiss={closeTray} unseen={unseen.has(id)} />
+                          </TrayItemReadContext>
+                        </TrayItemClearContext>
+                      </li>
+                    ))}
+                    {editorialCards.map(notice => (
+                      <li key={notice.id}>
+                        <EditorialTrayCard
+                          notice={notice}
+                          onDismiss={() => afterDismiss(Math.max(0, total - 1))}
+                          unseen={editorialUnseen.has(notice.id)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
             </div>
           </div>
           {openIntroduction && (

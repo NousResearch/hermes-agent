@@ -347,6 +347,40 @@ def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):
         narrow.launch(SubagentLaunchRequest(goal="use the plugin", allowed_toolsets=("plugin-tools",)))
 
 
+def test_a_wrong_tool_list_is_refused_before_the_child_is_built(lifecycle, monkeypatch, caplog):
+    """Judged with the child's own role and tool selection: a typo names the real toolset, a list that leaves
+    the child no tool is refused, and a list that works today still launches with the same toolsets."""
+    from tools.registry import registry
+
+    build = Mock(side_effect=lambda **_kw: FakeChild())
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+    monkeypatch.setattr("agent.subagents.config._load_config", dict)
+    here = {"read_file", "delegate_task", "manage_catalog", "mcp__net__get"}  # what is available in this session
+    monkeypatch.setattr(registry, "get_definitions", lambda names, quiet=False: sorted(here & set(names)))
+    monkeypatch.setattr("tools.toolsets.session_platform_tool_drops", lambda platform: frozenset({"manage_catalog"}))
+    monkeypatch.setattr("tools.toolsets._select_tool_names", lambda on, off, quiet_mode=False: {
+        tool for name, tool in (("file", "read_file"), ("image_gen", "image_generate"), ("delegation", "delegate_task"),
+                                ("catalog", "manage_catalog"), ("mcp-net", "mcp__net__get")) if name in on and name not in off})
+
+    def launch(*allowed, session=("file", "image_gen", "delegation", "catalog"), **parent):
+        parent = SimpleNamespace(session_id="p", enabled_toolsets=list(session), **parent)
+        SubagentLifecycleService(lambda: parent).launch(SubagentLaunchRequest(goal="review", allowed_toolsets=allowed))
+
+    for bad, message in ((("fiel",), "did you mean 'file'"), (("web",), "lacks web"), (("image_gen",), "no tool"),
+                         (("catalog",), "no tool")):  # Desktop only, so a subagent never carries it
+        with pytest.raises(SubagentLifecycleError, match=message):
+            launch(*bad)
+    with pytest.raises(SubagentLifecycleError, match="no tool"):
+        launch("file", disabled_toolsets=["file"])
+    build.assert_not_called()
+    launch("file")
+    launch("image_gen", session=("image_gen", "mcp-net"))  # today it runs on the inherited MCP tools
+    assert "only the parent's MCP tools" in caplog.text
+    monkeypatch.setattr("agent.subagents.config._get_max_spawn_depth", lambda: 2)
+    launch("delegation")  # an orchestrator child, whatever role the request names
+    assert [call.kwargs["toolsets"] for call in build.call_args_list] == [["file"], ["image_gen"], ["delegation"]]
+
+
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""
     import dataclasses

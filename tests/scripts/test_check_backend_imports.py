@@ -376,3 +376,20 @@ def test_the_guard_runs_without_the_runtime_dependencies(tmp_path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "hermes_cli/probe.py:2 state-db-sql (sessions)" in result.stdout
+
+
+def test_the_managed_runtime_tree_is_skipped_while_source_is_still_checked(tmp_path):
+    runtime = ".hermes-runtime/python/generation-1/cpython-3.11.15-linux-x86_64-none/lib/python3.11"
+    _write(tmp_path, {
+        f"{runtime}/sqlite3/dump.py": (
+            "def _iterdump(connection):\n"
+            "    yield from connection.executescript('DELETE FROM sqlite_sequence;')\n"
+        ),
+        "hermes_cli/probe.py": _SESSIONS_ON_A_PASSED_CONNECTION,
+    })
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1, result.stdout
+    assert "hermes_cli/probe.py:2 state-db-sql (sessions)" in result.stdout
+    assert ".hermes-runtime" not in result.stdout

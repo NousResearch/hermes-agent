@@ -23,6 +23,7 @@
     "agent-email-address",
     "github-pr-review-agent",
     "webhook-github-pr-review",
+    "ci-code-review",
     "migrate-from-openclaw",
     "aws-bedrock",
     "google-gemini",

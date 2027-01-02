@@ -1,0 +1,139 @@
+name: Hermes review
+description: >-
+  Review a pull request with Hermes Agent in a read-only job and hand a JSON report to a separately
+  trusted publishing job. Never executes the pull request's code.
+author: Nous Research
+
+inputs:
+  provider:
+    description: Inference provider (explicit; no auto-detection), e.g. openrouter, anthropic, custom.
+    required: true
+  model:
+    description: Model id for that provider.
+    required: true
+  api-key:
+    description: Provider API key (pass a secret). Empty on fork pull requests, which then skip cleanly.
+    required: false
+    default: ""
+  key-var:
+    description: Environment variable the provider reads its key from (e.g. OPENROUTER_API_KEY).
+    required: true
+  base-url:
+    description: OpenAI-compatible endpoint, only for provider custom.
+    required: false
+    default: ""
+  timeout-minutes:
+    description: Wall-clock limit for the review. Exceeding it fails the job.
+    required: false
+    default: "10"
+  max-turns:
+    description: Maximum model turns.
+    required: false
+    default: "8"
+  max-diff-bytes:
+    description: The diff is truncated beyond this size (the report says so).
+    required: false
+    default: "200000"
+  instructions:
+    description: Extra review instructions appended to the prompt.
+    required: false
+    default: ""
+  github-token:
+    description: Read-only token used to read the earlier review comment.
+    required: false
+    default: ${{ github.token }}
+  trusted-author:
+    description: Login whose review comment holds the earlier findings (the publishing identity).
+    required: false
+    default: github-actions[bot]
+
+outputs:
+  status:
+    description: ok, skipped, failed or timeout.
+    value: ${{ steps.review.outputs.status }}
+  findings:
+    description: Number of findings in this run.
+    value: ${{ steps.review.outputs.findings }}
+  report:
+    description: Path of report.json (also uploaded as the hermes-review artifact).
+    value: ${{ steps.review.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse non-pull-request events
+      if: github.event_name != 'pull_request'
+      shell: bash
+      run: |
+        echo "::error::Hermes review runs on pull_request only (never pull_request_target): fork code must not see write tokens."
+        exit 1
+
+    - name: Check out the pull request (credentials not persisted)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: .hermes-review-src
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Install Hermes at this action's own revision
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../../..
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        # The supported installer (pinned uv + PM-managed Python), at the commit this action is pinned to.
+        if [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then pin=(--commit "$ACTION_REF"); else pin=(--branch "$ACTION_REF"); fi
+        bash "$ACTION_ROOT/scripts/install.sh" "${pin[@]}" --dir "$RUNNER_TEMP/hermes-agent" \
+          --hermes-home "$RUNNER_TEMP/hermes-home" --non-interactive --skip-browser --skip-computer-use \
+          --no-gateway-service
+        mkdir -p "$RUNNER_TEMP/hermes-review"
+
+    - name: Read the earlier review (read-only)
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TRUSTED_AUTHOR: ${{ inputs.trusted-author }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../review_publish.py" prior --forge github --api-url "$GITHUB_API_URL" \
+          --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER" --trusted-author "$TRUSTED_AUTHOR" \
+          --out "$RUNNER_TEMP/hermes-review/prior.json" \
+          || echo "::warning::could not read the earlier review; earlier findings will be reported unverified"
+
+    - name: Review
+      id: review
+      shell: bash
+      env:
+        HERMES_REVIEW_API_KEY: ${{ inputs.api-key }}
+        INSTRUCTIONS: ${{ inputs.instructions }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        KEY_VAR: ${{ inputs.key-var }}
+        BASE_URL: ${{ inputs.base-url }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        MAX_TURNS: ${{ inputs.max-turns }}
+        MAX_DIFF: ${{ inputs.max-diff-bytes }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        out="$RUNNER_TEMP/hermes-review"
+        printf '%s' "$INSTRUCTIONS" > "$out/instructions.txt"
+        python3 "$GITHUB_ACTION_PATH/../review_run.py" --repo-dir .hermes-review-src --repo "$GITHUB_REPOSITORY" \
+          --number "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA" --provider "$PROVIDER" --model "$MODEL" \
+          --base-url "$BASE_URL" --key-var "$KEY_VAR" --timeout "$((TIMEOUT_MINUTES * 60))" \
+          --max-turns "$MAX_TURNS" --max-diff-bytes "$MAX_DIFF" --prior "$out/prior.json" \
+          --instructions "$out/instructions.txt" --hermes "$RUNNER_TEMP/hermes-agent/.hermes/bin/hermes" \
+          --hermes-home "$RUNNER_TEMP/hermes-home" \
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          --work-dir "$RUNNER_TEMP" --out "$out/report.json"
+
+    - name: Upload the report for the publishing job
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: hermes-review
+        path: ${{ runner.temp }}/hermes-review/report.json
+        retention-days: 7
+        if-no-files-found: ignore

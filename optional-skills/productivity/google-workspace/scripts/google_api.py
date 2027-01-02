@@ -686,7 +686,11 @@ def calendar_delete(args):
 
 
 def drive_search(args):
-    query = args.query if args.raw_query else f"fullText contains '{args.query}'"
+    if args.raw_query:
+        query = args.query
+    else:
+        escaped = args.query.replace("\\", "\\\\").replace("'", "\\'")
+        query = f"fullText contains '{escaped}' and trashed = false"
     if _gws_binary():
         results = _run_gws(
             ["drive", "files", "list"],
@@ -1169,7 +1173,15 @@ def docs_append(args):
             end_index = ei
     insert_index = max(end_index - 1, 1)
 
-    text = args.text if args.text.endswith("\n") else args.text + "\n"
+    # insert_index sits before the body's final newline: prefix a newline so the
+    # text starts a new paragraph instead of merging into the last one, unless
+    # that last paragraph is empty (only its newline).
+    text = args.text.rstrip("\n")
+    if not text:
+        print("ERROR: --text is empty.", file=sys.stderr)
+        sys.exit(1)
+    if content and end_index - content[-1].get("startIndex", 1) > 1:
+        text = "\n" + text
     _docs_insert_text(args.doc_id, text, index=insert_index, tab_id=tab_id)
 
     result = {

@@ -388,3 +388,60 @@ def test_an_unusable_gws_override_falls_back_to_the_python_client(monkeypatch, t
     assert "HERMES_GWS_BIN" in capsys.readouterr().err
     monkeypatch.setenv("HERMES_GWS_BIN", sys.executable)
     assert api._gws_binary() == sys.executable
+
+
+@pytest.mark.parametrize("query,raw,expected", [
+    ("O'Brien\\", False, "fullText contains 'O\\'Brien\\\\' and trashed = false"),
+    ("name = 'x'", True, "name = 'x'"),
+])
+def test_drive_search_keeps_the_text_inside_its_literal(monkeypatch, tmp_path, capsys, query, raw, expected):
+    api = _load("google_api", monkeypatch, tmp_path)
+    captured = {}
+    fake = _FakeDrive("x")
+    fake.list = lambda **kw: captured.update(kw) or types.SimpleNamespace(execute=lambda: {"files": []})
+    monkeypatch.setattr(api, "_gws_binary", lambda: None)
+    monkeypatch.setattr(api, "build_service", lambda *a, **k: fake)
+    api.drive_search(types.SimpleNamespace(query=query, raw_query=raw, max=5))
+    assert captured["q"] == expected
+
+
+@pytest.mark.parametrize("content,expected", [
+    ([{"endIndex": 1}, {"startIndex": 1, "endIndex": 5}], "\nnew"),   # "old\n"
+    ([{"endIndex": 1}, {"startIndex": 1, "endIndex": 2}], "new"),      # empty doc
+    ([{"endIndex": 1}, {"startIndex": 1, "endIndex": 5}, {"startIndex": 5, "endIndex": 6}], "new"),  # "old\n\n"
+])
+def test_docs_append_starts_new_paragraph(monkeypatch, tmp_path, capsys, content, expected):
+    api = _load("google_api", monkeypatch, tmp_path)
+    sent = {}
+    monkeypatch.setattr(api, "_gws_binary", lambda: None)
+    monkeypatch.setattr(api, "_resolve_write_tab", lambda doc, tab: (None, {"content": content}))
+    monkeypatch.setattr(api, "_docs_insert_text", lambda doc_id, text, index, tab_id=None: sent.update(text=text, index=index))
+
+    class _Docs:
+        def documents(self):
+            return self
+
+        def get(self, **kw):
+            return types.SimpleNamespace(execute=dict)
+
+    monkeypatch.setattr(api, "build_service", lambda *a, **k: _Docs())
+    api.docs_append(types.SimpleNamespace(doc_id="D", text="new\n", tab=None))
+    assert sent["text"] == expected
+
+
+def test_docs_append_rejects_empty_text(monkeypatch, tmp_path):
+    api = _load("google_api", monkeypatch, tmp_path)
+    calls = []
+
+    class _Docs:
+        def documents(self):
+            return self
+
+        def get(self, **kw):
+            return types.SimpleNamespace(execute=lambda: {"body": {"content": [{"endIndex": 1}]}})
+
+    monkeypatch.setattr(api, "build_service", lambda *a, **k: _Docs())
+    monkeypatch.setattr(api, "_docs_insert_text", lambda *a, **k: calls.append(a))
+    with pytest.raises(SystemExit) as e:
+        api.docs_append(types.SimpleNamespace(doc_id="D", text="\n\n", tab=None))
+    assert e.value.code == 1 and not calls

@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "bu depoda henüz commit yok. Önce başlangıç noktanızı commit edin"
     bad_command: "skor komutu okunamıyor: {error}"
     no_such_file: "--protect {path}: depoda böyle bir dosya yok"
+    absolute_path: "{path} bu depoda mutlak bir yol, bu yüzden puanlanan sizin kendi dosyalarınız olur, denemenin dosyaları değil. Bunun yerine {relative} yazın"
+    unclear_file: "skor komutu {path} dosyasını adlandırıyor gibi görünüyor, ama hangi dosyayı çalıştırdığını göstermeyen bir biçimde. Yolunu bulunduğunuz klasöre göre yazın ya da --protect {path} ekleyin"
     not_committed: "{path} commit edilmemiş, bu yüzden bir denemenin temiz kopyasında olmaz. Önce commit edin"
     no_start_score: "skor komutu başlangıç noktanız için skor vermiyor, bu yüzden geçilecek bir şey yok: {problem}"
     unreliable_check: "başlangıç noktanızda kontrol güvenilir değil. Aynı dosyalarla iki çalıştırma {score} sonucunu verdi (1 = geçti, 0 = kaldı), bu yüzden hiçbir deneme değerlendirilemez. Önce kontrolün her seferinde aynı sonucu vermesini sağlayın"

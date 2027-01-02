@@ -4403,6 +4403,8 @@ swarm_race:
     no_commit: "this repository has no commit yet. Commit your starting point first"
     bad_command: "the score command cannot be read: {error}"
     no_such_file: "--protect {path}: there is no such file in the repository"
+    absolute_path: "{path} is an absolute path into this repository, so your own files would be scored and not the attempt's. Write {relative} instead"
+    unclear_file: "the score command seems to name {path}, but not in a way that shows which file it runs. Write its path relative to the folder you are in, or add --protect {path}"
     not_committed: "{path} is not committed, so a clean copy of an attempt would not have it. Commit it first"
     no_start_score: "the score command gives no score for your starting point, so there is nothing to beat: {problem}"
     unreliable_check: "the check is not reliable on your starting point. Two runs on the same files gave {score} (1 = passed, 0 = failed), so no attempt could be judged. Make the check give the same answer every time first"

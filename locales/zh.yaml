@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "此仓库还没有任何提交。请先提交你的起始点"
     bad_command: "无法读取评分命令：{error}"
     no_such_file: "--protect {path}：仓库中没有此文件"
+    absolute_path: "{path} 是本仓库中的绝对路径，因此评分的会是你自己的文件，而不是尝试中的文件。请改写为 {relative}"
+    unclear_file: "评分命令似乎提到了 {path}，但没有明确说明它运行的是哪个文件。请写出相对于当前文件夹的路径，或添加 --protect {path}"
     not_committed: "{path} 尚未提交，因此尝试的干净副本中不会有它。请先提交"
     no_start_score: "评分命令没有为你的起始点给出分数，因此无可超越：{problem}"
     unreliable_check: "检查在你的起始点上不可靠。对同一文件运行两次得到的结果是 {score}（1 = 通过，0 = 失败），因此无法判断任何尝试。请先让检查每次都给出相同的结果"

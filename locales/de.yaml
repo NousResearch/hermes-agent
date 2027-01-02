@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "dieses Repository hat noch keinen Commit. Committe zuerst deinen Startpunkt"
     bad_command: "der Wert-Befehl kann nicht gelesen werden: {error}"
     no_such_file: "--protect {path}: diese Datei gibt es im Repository nicht"
+    absolute_path: "{path} ist ein absoluter Pfad in dieses Repository, daher würden deine eigenen Dateien bewertet und nicht die des Versuchs. Schreib stattdessen {relative}"
+    unclear_file: "der Wert-Befehl scheint {path} zu nennen, aber nicht so, dass klar ist, welche Datei er ausführt. Schreib den Pfad relativ zu dem Ordner, in dem du bist, oder füg --protect {path} hinzu"
     not_committed: "{path} ist nicht committet, daher hätte eine saubere Kopie eines Versuchs sie nicht. Committe sie zuerst"
     no_start_score: "der Wert-Befehl liefert für deinen Startpunkt keinen Wert, also gibt es nichts zu übertreffen: {problem}"
     unreliable_check: "die Prüfung ist auf deinem Startpunkt nicht verlässlich. Zwei Läufe auf denselben Dateien ergaben {score} (1 = bestanden, 0 = nicht bestanden), daher konnte kein Versuch bewertet werden. Sorge zuerst dafür, dass die Prüfung jedes Mal dasselbe Ergebnis liefert"

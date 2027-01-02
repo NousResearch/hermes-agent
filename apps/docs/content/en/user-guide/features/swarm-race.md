@@ -33,7 +33,7 @@ The command must do one of these:
 
 The last line may have words or a unit around the number (`score: 41.9 ms`), but only one number. Exit with another code when the result is wrong. A fast function that returns wrong answers then gets no score. Hermes runs the command twice on your starting point before any agent starts, and does not start if it gets no score.
 
-Commit the score script first. Hermes runs it from the folder you started in, in a fresh checkout of each attempt, so files that git ignores are missing there. List the ones it needs (a data file, `node_modules`) in [`.worktreeinclude`](../configuration.mdx).
+Commit the score script first. Hermes runs it from the folder you started in, in a fresh checkout of each attempt, so files that git ignores are missing there. List the ones it needs (a data file, `node_modules`) in [`.worktreeinclude`](../configuration.mdx). Files that git tracks always come from git, even when they are on that list.
 
 :::caution
 The checkout is a clean copy only if `.worktreeinclude` lists no folders. A listed file is copied. A listed **folder is a link to your own folder**, in every attempt and every measurement. What the score command or an agent writes there changes your files, and the next attempt sees it. The race prints these folders when it starts. Let the score command write its output somewhere else, such as a temporary folder.
@@ -43,7 +43,13 @@ The command gets the same environment as the agent's terminal: API keys are held
 
 ## What an attempt may not change
 
-Every file named in the score command is protected. Add more with `--protect PATH`, for example test data. An attempt that changes a protected file is rejected and stays on the scoreboard as rejected.
+Every file of the repository that the score command names is protected, and the race prints the list before it starts. This works for the usual forms: `python3 bench.py; echo done`, `pytest tests/test_speed.py::test_fast`, `python3 -m tools.bench`, `tests/test_*.py`, `cd bench && python3 run.py`. Hermes cannot see what a named script, `make` target or `npm` script calls in turn: name those files with `--protect PATH`, as well as test data.
+
+The race does not start when the command names a repository file by its full path, because that would score your own copy and not the attempt's: write the path relative to the folder you are in. It also does not start when Hermes sees the name of a repository file but cannot tell which one runs.
+
+A folder the command works in (`cd bench`, `pytest tests`) is protected as a whole. To let attempts change it, add `--editable bench`; files the command names in it stay protected.
+
+An attempt that changes a protected file is rejected and stays on the scoreboard as rejected.
 
 If the command names the file you want improved, as in `--score "python3 slow.py"`, add `--editable slow.py`.
 
@@ -69,7 +75,7 @@ A race ends when one of these happens, and it says which:
 - a confirmed result reaches `--target NUMBER`
 - every lane has used its `--rounds` (default 5)
 - `--patience` rounds passed without a better result (default 3)
-- you press Ctrl-C, or end the process. That stops every agent and the running score, and removes their worktrees.
+- you press Ctrl-C, close the terminal (unless it was started with `nohup`), or end the process. That stops every agent and the running score, and removes their worktrees.
 
 Each time the best result so far is kept.
 
@@ -77,7 +83,7 @@ If the process ends with no chance to clean up (`SIGKILL`, a power cut), up to t
 
 ## The result
 
-The best result is the branch `hermes-race/ID`. Hermes does not merge it and does not touch the branch you are on. Every other attempt that changed something keeps its own branch, named on the scoreboard. Delete them when you no longer need them:
+The best result is the branch `hermes-race/ID`. Each attempt is one commit on top of the result it started from, made by Hermes from the files the agent left. Ignored files and untracked entries of `.worktreeinclude` are never in it, so a merge leaves those of yours alone. Hermes does not merge it and does not touch the branch you are on. Every other attempt that changed something keeps its own branch, named on the scoreboard. Delete them when you no longer need them:
 
 ```bash
 git diff main hermes-race/3f2a91      # look

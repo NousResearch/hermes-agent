@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "hierdie bewaarplek het nog geen commit nie. Maak eers 'n commit van jou beginpunt"
     bad_command: "die tellingsopdrag kan nie gelees word nie: {error}"
     no_such_file: "--protect {path}: daar is geen so 'n lêer in die bewaarplek nie"
+    absolute_path: "{path} is 'n absolute pad in hierdie bewaarplek, so jou eie lêers sou getel word en nie die poging s'n nie. Skryf {relative} in plaas daarvan"
+    unclear_file: "die tellingsopdrag lyk of dit {path} noem, maar nie op 'n manier wat wys watter lêer dit laat loop nie. Skryf die pad daarvan relatief tot die gids waarin jy is, of voeg --protect {path} by"
     not_committed: "{path} is nie gekommit nie, so 'n skoon kopie van 'n poging sou dit nie hê nie. Commit dit eers"
     no_start_score: "die tellingsopdrag gee geen telling vir jou beginpunt nie, so daar is niks om te klop nie: {problem}"
     unreliable_check: "die toets is nie betroubaar by jou beginpunt nie. Twee lopies op dieselfde lêers het {score} gegee (1 = geslaag, 0 = misluk), so geen poging kon beoordeel word nie. Maak eers seker dat die toets elke keer dieselfde antwoord gee"

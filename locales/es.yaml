@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "este repositorio aún no tiene ningún commit. Haz primero un commit de tu punto de partida"
     bad_command: "no se puede leer el comando de puntuación: {error}"
     no_such_file: "--protect {path}: no existe ese archivo en el repositorio"
+    absolute_path: "{path} es una ruta absoluta dentro de este repositorio, así que se puntuarían tus propios archivos y no los del intento. Escribe {relative} en su lugar"
+    unclear_file: "el comando de puntuación parece nombrar {path}, pero no de una forma que muestre qué archivo ejecuta. Escribe su ruta relativa a la carpeta en la que estás, o añade --protect {path}"
     not_committed: "{path} no tiene commit, así que una copia limpia de un intento no lo incluiría. Haz primero un commit de ese archivo"
     no_start_score: "el comando de puntuación no da puntuación para tu punto de partida, así que no hay nada que superar: {problem}"
     unreliable_check: "la comprobación no es fiable en tu punto de partida. Dos ejecuciones sobre los mismos archivos dieron {score} (1 = pasa, 0 = falla), así que no se pudo juzgar ningún intento. Primero haz que la comprobación dé siempre la misma respuesta"

@@ -4603,6 +4603,8 @@ swarm_race:
     no_commit: "ce dépôt n'a encore aucun commit. Validez d'abord votre point de départ"
     bad_command: "la commande de score est illisible : {error}"
     no_such_file: "--protect {path} : ce fichier n'existe pas dans le dépôt"
+    absolute_path: "{path} est un chemin absolu dans ce dépôt : ce sont vos propres fichiers qui seraient notés, et non ceux de la tentative. Écrivez {relative} à la place"
+    unclear_file: "la commande de score semble citer {path}, mais pas d'une façon qui montre quel fichier elle exécute. Écrivez son chemin relatif au dossier où vous êtes, ou ajoutez --protect {path}"
     not_committed: "{path} n'est pas validé, donc une copie propre d'une tentative ne l'aurait pas. Validez-le d'abord"
     no_start_score: "la commande de score ne donne aucun score pour votre point de départ, il n'y a donc rien à battre : {problem}"
     unreliable_check: "le contrôle n'est pas fiable sur votre point de départ. Deux exécutions sur les mêmes fichiers ont donné {score} (1 = réussi, 0 = échoué), donc aucune tentative n'a pu être jugée. Commencez par rendre le contrôle stable : il doit toujours donner la même réponse"

@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "這個儲存庫還沒有任何提交。請先提交你的起始點"
     bad_command: "無法讀取計分指令：{error}"
     no_such_file: "--protect {path}：儲存庫中沒有這個檔案"
+    absolute_path: "{path} 是本儲存庫中的絕對路徑，因此會計分的是你自己的檔案，而不是嘗試的檔案。請改寫為 {relative}"
+    unclear_file: "計分指令似乎指向 {path}，但無法看出它實際執行的是哪個檔案。請寫成相對於你目前資料夾的路徑，或加上 --protect {path}"
     not_committed: "{path} 尚未提交，因此嘗試的乾淨副本不會包含它。請先提交"
     no_start_score: "計分指令沒有為你的起始點給出分數，因此沒有可以超越的目標：{problem}"
     unreliable_check: "起始點上的檢查結果不可靠。對同一組檔案執行兩次，結果分別為 {score}（1 ＝ 通過，0 ＝ 失敗），因此無法判斷任何嘗試。請先讓檢查每次都給出相同的結果。"

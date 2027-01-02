@@ -20,6 +20,7 @@ from functools import partial
 from agent.i18n import t
 from agent.swarm import race_board as rb
 from agent.swarm.race_board import Attempt, Board
+from agent.swarm.race_command import named_files
 from agent.swarm.race_score import PASS, Judge, ScoreCut, ScoreFileChanged
 from agent.swarm.race_tree import AttemptTree, Commit, RaceError, Repo
 from agent.swarm.runtime import AgentRun, HermesPaused
@@ -54,7 +55,7 @@ class Race:
                  report: Callable[[str], None] = lambda _line: None) -> None:
         self.spec, self._run_agent, self._stop_agents, self._report = spec, run_agent, stop_agents, report
         self.repo = Repo.open(cwd)
-        inside, outside = self.repo.protected_paths(spec.command, spec.protect, spec.editable)
+        inside, outside = named_files(self.repo, spec.command, spec.protect, spec.editable)
         self.judge = Judge(self.repo, spec.command, spec.direction, spec.score_timeout,
                            protected=inside, outside=outside, target=spec.target)
         race_id = uuid.uuid4().hex[:6]

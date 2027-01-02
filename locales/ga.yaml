@@ -4290,6 +4290,8 @@ swarm_race:
     no_commit: "Níl aon tiomantas ag an stór seo fós. Tiomantaigh do phointe tosaigh ar dtús"
     bad_command: "Ní féidir an t-ordú scórála a léamh: {error}"
     no_such_file: "--protect {path}: níl an comhad sin sa stór"
+    absolute_path: "is cosán iomlán isteach sa stór seo é {path}, mar sin scórálfaí do chuid comhaid féin agus ní comhad na hiarrachta. Scríobh {relative} ina ionad"
+    unclear_file: "Is cosúil go ndeir an t-ordú scórála {path}, ach ní ar bhealach a thaispeánann cén comhad a reáchtálann sé. Scríobh a chosán coibhneasta leis an bhfillteán ina bhfuil tú, nó cuir --protect {path} leis"
     not_committed: "Níl {path} tiomanta, mar sin ní bheadh sé i gcóip ghlan d'iarracht. Tiomantaigh é ar dtús"
     no_start_score: "Ní thugann an t-ordú scórála scór ar do phointe tosaigh, mar sin níl aon rud le sárú: {problem}"
     unreliable_check: "Níl an tseiceáil iontaofa ag do phointe tosaigh. Tugadh {score} ar an dá rith ar na comhaid chéanna (1 = éirigh leis, 0 = theip air), mar sin ní féidir aon iarracht a mheas. Déan an tseiceáil a thabhairt ar an toradh céanna gach uair ar dtús"

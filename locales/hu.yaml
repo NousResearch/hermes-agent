@@ -4307,6 +4307,8 @@ swarm_race:
     no_commit: "ennek a tárolónak még nincs commitja. Előbb commitold a kiindulási pontodat"
     bad_command: "a pontozó parancs nem olvasható: {error}"
     no_such_file: "--protect {path}: nincs ilyen fájl a tárolóban"
+    absolute_path: "{path} abszolút útvonal ebbe a tárolóba, így a saját fájljaidat pontoznánk, nem a próbálkozásét. Helyette írd: {relative}"
+    unclear_file: "a pontozó parancs úgy látszik, a {path} fájlt nevezi meg, de nem úgy, hogy látszana, melyik fájlt futtatja. Írd meg a fájl útvonalát a jelenlegi mappádhoz képest, vagy add hozzá: --protect {path}"
     not_committed: "{path} nincs commitolva, így a próbálkozások tiszta másolatában nem lenne benne. Előbb commitold"
     no_start_score: "a pontozó parancs nem ad pontszámot a kiindulási pontodra, így nincs mit megvereni: {problem}"
     unreliable_check: "az ellenőrzés nem megbízható a kiindulási pontodon. Két futtatás ugyanazokon a fájlokon {score} eredményt adott (1 = sikeres, 0 = sikertelen), így egyik próbálkozást sem lehetett értékelni. Előbb tedd úgy, hogy az ellenőrzés mindig ugyanazt a választ adja"

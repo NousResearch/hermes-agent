@@ -367,7 +367,12 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
 
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_version_env
+from gateway.platforms.whatsapp_common import (
+    WhatsAppBehaviorMixin,
+    apply_web_version_env,
+    record_whatsapp_bridge_dependency_fingerprint,
+    whatsapp_bridge_dependencies_fresh,
+)
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
@@ -583,16 +588,17 @@ def ensure_aiohttp() -> Optional[tuple[str, bool]]:
     Every bridge call imports aiohttp; a sealed env without it used to fail each /health poll silently and loop
     forever on "did not start in 15s" while the bridge was healthy (#126358).
     """
+    from pm.install import lazy_installs_allowed
+
     try:
         _import_aiohttp()
         return None
     except ImportError as exc:
-        if not isinstance(exc, ModuleNotFoundError):
-            return str(exc), False  # present but broken: PM sees it as installed, reinstalling is the user's call
+        if not isinstance(exc, ModuleNotFoundError) or not lazy_installs_allowed():
+            return str(exc), False  # damaged installs and policy refusals require explicit maintenance
     from pm.environments import running_from_selected_environment
     from pm.environments_adopt import restart_needed
     from pm.extras import ensure_import
-    from pm.install import lazy_installs_allowed
     from pm.paths import repo_root
 
     # Read before the sync moves the selection. A foreign interpreter (dev venv, Nix) can never lazy-install; one an
@@ -729,10 +735,21 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 session, f"http://127.0.0.1:{self._bridge_port}", self._bridge_token, aiohttp.ClientTimeout(total=2))
 
     def _ensure_bridge_deps(self, bridge_dir: Path) -> bool:
-        """npm install when node_modules is missing OR package.json hash != stamp file. False = fatal error set."""
+        """Refresh stale manifests only when the native lazy-install policy permits."""
+        import pm
+
+        if not pm.lazy_installs_allowed():
+            if whatsapp_bridge_dependencies_fresh(bridge_dir):
+                return True
+            self._set_fatal_error(
+                "whatsapp_bridge_dependencies_stale",
+                "WhatsApp bridge dependencies are missing or stale. Run `hermes whatsapp`, then restart `hermes gateway`.",
+                retryable=False,
+            )
+            return False
+
         # A cancelled connect leaves its worker running. Profiles share the bridge directory,
         # not plugin globals, so keep the file lock through npm exit and stamp publication.
-        _dep_stamp = bridge_dir / "node_modules" / ".hermes-pkg-hash"
         with ExitStack() as stack:
             open_error = None
             try:
@@ -747,33 +764,34 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                           f"Cannot lock WhatsApp bridge dependencies in {bridge_dir}: {exc}",
                                           retryable=True)
                     return False
-            _pkg_hash = _file_content_hash(bridge_dir / "package.json")
-            with suppress(OSError):
-                if _pkg_hash and _dep_stamp.read_text(encoding="utf-8-sig").strip() == _pkg_hash:
-                    return True
+            if whatsapp_bridge_dependencies_fresh(bridge_dir):
+                return True
             if open_error is not None:
                 self._set_fatal_error("whatsapp_npm_install_failed",
                                       f"Cannot open WhatsApp bridge install lock: {open_error}", retryable=False)
                 return False
-            print(f"[{self.name}] Installing WhatsApp bridge dependencies...")
-            detail = ""
-            try:  # Default 300s accommodates slow systems like an Unraid NAS.
-                import pm
+            return self._install_bridge_deps_locked(bridge_dir)
 
-                _npm_bin, env = pm.npm_command()
-                install_result = subprocess.run([_npm_bin, "install", "--silent"], cwd=str(bridge_dir), timeout=env_int("WHATSAPP_NPM_INSTALL_TIMEOUT", 300),
-                                                env=env, **_RUN_TEXT, check=False)
-                if install_result.returncode == 0:
-                    print(f"[{self.name}] Dependencies installed")
-                    with suppress(OSError):  # Stamp is an optimization; install still succeeded
-                        if _pkg_hash:
-                            _dep_stamp.write_text(_pkg_hash, encoding="utf-8")
-                    return True
-                print(f"[{self.name}] npm install failed: {install_result.stderr}")
-                detail = f" ({install_result.stderr.strip()[-500:]})" if install_result.stderr else ""
-            except Exception as e:
-                print(f"[{self.name}] Failed to install dependencies: {e}")
-                detail = f" ({e})"
+    def _install_bridge_deps_locked(self, bridge_dir: Path) -> bool:
+        """Run npm and stamp the installed manifests while the caller holds the file lock."""
+        import pm
+
+        print(f"[{self.name}] Installing WhatsApp bridge dependencies...")
+        detail = ""
+        try:  # Default 300s accommodates slow systems like an Unraid NAS.
+            _npm_bin, env = pm.npm_command()
+            install_result = subprocess.run([_npm_bin, "install", "--silent"], cwd=str(bridge_dir), timeout=env_int("WHATSAPP_NPM_INSTALL_TIMEOUT", 300),
+                                            env=env, **_RUN_TEXT, check=False)
+            if install_result.returncode == 0:
+                if not record_whatsapp_bridge_dependency_fingerprint(bridge_dir):
+                    raise OSError("could not record WhatsApp bridge dependency fingerprint")
+                print(f"[{self.name}] Dependencies installed")
+                return True
+            print(f"[{self.name}] npm install failed: {install_result.stderr}")
+            detail = f" ({install_result.stderr.strip()[-500:]})" if install_result.stderr else ""
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            print(f"[{self.name}] Failed to install dependencies: {exc}")
+            detail = f" ({exc})"
         self._set_fatal_error("whatsapp_npm_install_failed", f"WhatsApp bridge npm install failed{detail}. "
                               "Run `hermes whatsapp`, then restart `hermes gateway`.", retryable=False)
         return False
@@ -1010,16 +1028,23 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             mint_task.exception()  # consume any worker error; the caller was cancelled
             raise
 
-    async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """Start (or adopt) the Node.js bridge and wait for it to be ready."""
+    async def _ensure_node_runtime(self) -> bool:
+        """Prepare a missing Node runtime only when the native policy allows it."""
         if find_node_executable("node") is None:
             import pm
 
-            try:
-                await asyncio.to_thread(pm.ensure, "node")
-            except pm.InstallError as exc:
-                self._set_fatal_error("whatsapp_node_missing", str(exc), retryable=False)
-                return False
+            if pm.lazy_installs_allowed():
+                try:
+                    await asyncio.to_thread(pm.ensure, "node")
+                except pm.InstallError as exc:
+                    self._set_fatal_error("whatsapp_node_missing", str(exc), retryable=False)
+                    return False
+        return True
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        """Start (or adopt) the Node.js bridge and wait for it to be ready."""
+        if not await self._ensure_node_runtime():
+            return False
         secondary = bool(getattr(self, "_runtime_status_platform_key", ""))
         prior_bridge_is_ours = False
         if secondary:

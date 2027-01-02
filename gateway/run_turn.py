@@ -44,7 +44,7 @@ from gateway.session import (
 from gateway.session_transcript import TranscriptReadError
 from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
-from gateway.turn_context import TurnContext
+from gateway.turn_context import TurnContext, leftover_reply_expected
 from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
@@ -1556,7 +1556,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # topics), so identical turns stay distinct; queued Discord turns persist the authored text, not the routing note.
         next_message_id = next_channel_prompt = next_message_type = next_inbound_id = next_persist_message = None
         next_display_kind = display_kind_for_event(pending_event)
-        next_reply_expected = pending_event.reply_expected if pending_event is not None else None
+        next_reply_expected = pending_event.reply_expected if pending_event is not None else leftover_reply_expected(turn_ctx, result, pending)
         if pending_event is not None:
             next_source = getattr(pending_event, "source", None) or source
             # Resolve the follow-up's session key BEFORE preparing the inbound text: native image
@@ -1589,7 +1589,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # Event-less interrupt/steer follow-ups continue the effective prompt of the turn they follow.
             next_channel_prompt = turn_ctx.channel_prompt
             with self._follow_up_turn_event(next_source, session_key, source, None, pending) as (_hook_adapter, _turn_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                pass  # no text to prepare: the claim is for the turn's processing hooks
+                _turn_event.reply_expected = next_reply_expected  # what a steer into this turn adds to
 
         # Clear the prior turn's streaming-TTS completion marker so the recursive turn isn't suppressed (#60671).
         _clear_adapter = self._delivery_adapter_for(source)
@@ -1659,7 +1659,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 **merged,
                 "queued_terminal_inbound_id": next_inbound_id,
                 "queued_terminal_display_kind": next_display_kind,
-                "queued_terminal_reply_expected": next_reply_expected,
+                "queued_terminal_reply_expected": _turn_event.reply_expected,
                 "queued_terminal_source": next_source, "queued_terminal_reply_private": _private,
                 "queued_terminal_notification_category": (
                     (pending_event.metadata or {}).get("notification_category", "result")

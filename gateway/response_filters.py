@@ -390,6 +390,21 @@ def persisted_user_metadata_for_event(event: Any) -> dict:
     return {**display_metadata_for_event(event), **admission_submission(event)}
 
 
+# A link up to its last ASCII letter, digit or slash: ``看过https://example.com/a吗？`` keeps its question mark.
+_LINK_RE = re.compile(r"https?://[!-~]*[A-Za-z0-9/]", re.IGNORECASE)
+
+
+def may_be_question(text: str) -> bool:
+    """Whether group text carries a question mark of any script, so it may be asking the bot. Greek writes
+    it as ``;``. One inside a link (``?si=…``) asks nothing. Adapters call text chatter (``reply_expected``
+    False) only when this is False."""
+    text = _LINK_RE.sub(" ", text)
+    marks = ("QUESTION", "INTERROBANG")
+    return "?" in text or any(
+        any(mark in unicodedata.name(ch, "") for mark in marks) for ch in text if not ch.isascii()
+    ) or (";" in text and any(unicodedata.name(ch, "").startswith("GREEK") for ch in text))
+
+
 def is_machinery_display_kind(display_kind: Any) -> bool:
     """Only a machinery turn may vanish on a bare silence marker; a human turn gets a visible fallback.
 
@@ -409,7 +424,8 @@ def silence_allowed(
     Marker recognition stays with the caller. Extra health restrictions apply only to the new
     room permission, preserving the established internal/unaddressed semantics.
     """
-    if is_machinery_display_kind(display_kind) or reply_expected is False:
+    # ``True`` on a machinery turn: a person's message joined it (``absorb_reply_expected``).
+    if reply_expected is False or (is_machinery_display_kind(display_kind) and reply_expected is not True):
         return True
     return (allow_silence is True and isinstance(agent_result, dict)
             and not any(agent_result.get(k) for k in ("failed", "partial", "interrupted", "error"))

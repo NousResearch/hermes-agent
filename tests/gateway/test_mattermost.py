@@ -403,6 +403,34 @@ class TestMattermostMentionBehavior:
             assert self.adapter.handle_message.called
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "post", "reply_mode", "expected"), [
+    ("hello", {"channel_type": "D"}, "off", True),
+    ("@hermes-bot hello", {}, "off", True),
+    ("/new", {}, "off", True),
+    ("@alice can you check this?", {}, "off", False),
+    ("the meeting moved to friday", {}, "off", False),
+    ("anyone around?", {}, "off", None),
+    ("@channel anyone around?", {}, "off", None),
+    ("anyone around?", {}, "thread", None),
+    ("明天几点开会？", {}, "off", None),
+    ("the meeting moved to friday", {}, "thread", False),
+    ("thanks!", {"root_id": "root_1"}, "thread", None),
+])
+async def test_reply_expected_follows_who_the_post_addresses(monkeypatch, text, post, reply_mode, expected):
+    """In a channel that needs no mention, a bare silence marker may stand only on a post that was
+    not for the bot (#143420)."""
+    monkeypatch.setenv("MATTERMOST_REQUIRE_MENTION", "false")
+    adapter = _make_adapter()
+    adapter._bot_user_id, adapter._bot_username, adapter._reply_mode = "bot_user_id", "hermes-bot", reply_mode
+    adapter.handle_message = AsyncMock()
+    body = {"id": "post_1", "user_id": "user_123", "channel_id": "chan_456", "message": text,
+            "root_id": post.get("root_id", "")}
+    await adapter._handle_ws_event({"event": "posted", "data": {
+        "post": json.dumps(body), "channel_type": post.get("channel_type", "O"), "sender_name": "@alice"}})
+    assert adapter.handle_message.call_args[0][0].reply_expected is expected
+
+
 # ---------------------------------------------------------------------------
 # File upload (send_image)
 # ---------------------------------------------------------------------------

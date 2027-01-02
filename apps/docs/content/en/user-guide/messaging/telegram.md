@@ -730,8 +730,8 @@ A bot that reads every group message can answer exactly `[SILENT]` (or another [
 |---|---|
 | Mentions the bot, replies to it, matches `mention_patterns`, or is a `/command` | Replaced by a short notice, so a question to the bot never vanishes |
 | Replies to another member, or opens by @mentioning someone else | Stays silent |
-| Any other message without a `?` | Stays silent |
-| Any other message with a `?` (it may be a question for the bot) | Replaced by the notice |
+| Any other message without a question mark | Stays silent |
+| Any other message with a question mark in any script (it may be a question for the bot) | Replaced by the notice |
 
 A message still gets the notice while the bot's own identity is unknown, or when it replies to a message whose author is unknown or that was posted as a chat (a linked channel's post, an anonymous admin). A voice note, video note or audio file without a caption also gets the notice, because its words are not in the message text. A forum topic's root message is not a reply to another member.
 

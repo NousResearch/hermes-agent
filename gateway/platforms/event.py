@@ -355,9 +355,16 @@ class MessageEvent:
             event = getattr(event, "_rewritten_from", None)
 
     def absorb_reply_expected(self, other: "MessageEvent") -> None:
-        """One turn now answers *other* too: an addressed message wins, then an unknown one."""
-        if self.reply_expected is not True and other.reply_expected is not False:
-            self.reply_expected = other.reply_expected
+        """One turn now answers *other* too: an addressed message wins, then an unknown one. A person's
+        message joining a Hermes wake (which may end in silence) counts as addressed even where its
+        adapter does not say so (a DM), or the wake's silence would swallow it (#149679)."""
+        from gateway.bot_peer_notices import automatic_notices_allowed
+        from gateway.response_filters import display_kind_for_event, is_machinery_display_kind
+        if self.reply_expected is True or other.reply_expected is False:
+            return
+        joins_wake = (is_machinery_display_kind(display_kind_for_event(self)) and automatic_notices_allowed(other.source)
+                      and not is_machinery_display_kind(display_kind_for_event(other)))
+        self.reply_expected = True if joins_wake else other.reply_expected
 
     def _burst_sender(self) -> Optional[tuple[str, ...]]:
         source = self.source  # duck-typed sources (relay, tests) may omit fields: getattr throughout

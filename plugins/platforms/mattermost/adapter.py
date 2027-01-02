@@ -55,6 +55,9 @@ _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE)
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
 _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
+# A leading "@user" token: the post opens by addressing that user (see _mattermost_reply_expected).
+_LEADING_MENTION_RE = re.compile(r"^\s*@([A-Za-z0-9_.-]+)")
+
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
     """Return a post payload that prevents Mattermost from firing mentions."""
@@ -586,6 +589,23 @@ class MattermostAdapter(BasePlatformAdapter):
                 message_text = re.sub(re.escape(pattern), "", message_text, flags=re.IGNORECASE).strip()
         return message_text
 
+    def _mattermost_reply_expected(self, *, is_dm: bool, is_command: bool, raw_text: str, root_id: str) -> Optional[bool]:
+        """``MessageEvent.reply_expected`` for an admitted post. An unaddressed channel post got here only
+        because the channel needs no mention: a new statement may end in silence, a question may be for the bot,
+        as in a Telegram group. A thread follow-up stays None: it is usually meant for the bot, so the visible
+        fallback is kept (#110952)."""
+        text = raw_text or ""
+        self_names = {str(v).lower() for v in (self._bot_username, self._bot_user_id) if v}
+        if is_dm or is_command or any(f"@{name}" in text.lower() for name in self_names):
+            return True
+        # @channel/@here/@all address the room, not a person (mirrors Slack's <!here> rule).
+        match = _LEADING_MENTION_RE.match(text)
+        if match and match.group(1).lower() not in self_names | {"channel", "here", "all"}:
+            return False
+        if root_id:
+            return None
+        return False if text.strip() and not self.may_be_question(text) else None
+
     async def _download_attachments(self, file_ids: list[str]) -> tuple[list[str], list[str]]:
         """Download attachments now (URLs need auth headers downstream tools lack) → (paths, mime types)."""
         import aiohttp
@@ -646,6 +666,7 @@ class MattermostAdapter(BasePlatformAdapter):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
         message_text = post.get("message", "")
+        raw_text = message_text  # mention routing needs the pre-strip text (reply_expected)
         if not is_dm:  # DMs need no gating; channels are mention-gated.
             message_text = self._apply_channel_gating(channel_id, message_text)
             if message_text is None:
@@ -689,7 +710,10 @@ class MattermostAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,
             media_urls=media_urls, media_types=media_types,
-            channel_prompt=resolve_channel_prompt(self.config.extra, channel_id, None)))
+            channel_prompt=resolve_channel_prompt(self.config.extra, channel_id, None),
+            reply_expected=self._mattermost_reply_expected(
+                is_dm=is_dm, is_command=msg_type == MessageType.COMMAND, raw_text=raw_text,
+                root_id=post.get("root_id") or "")))
 
 
 # --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---

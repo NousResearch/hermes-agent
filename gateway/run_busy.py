@@ -1094,8 +1094,8 @@ class GatewayBusySessionMixin:
             running.absorb_turn_input(event)
         if turn.event is not None and turn.event is not event:
             turn.event.absorb_reply_expected(event)
-            if turn.ctx is not None:
-                turn.ctx.reply_expected = turn.event.reply_expected
+        if turn.ctx is not None:
+            turn.ctx.absorb_steer(event, running)
         return turn
 
     async def _interrupt_running_agent_for_busy_event(self, event: MessageEvent, adapter, running_agent) -> None:

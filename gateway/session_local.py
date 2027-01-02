@@ -524,10 +524,14 @@ def _finish_staging(authority, actor, params, sid, request_id, private_secrets, 
     from gateway.session import SessionEntry
     from gateway.session_lifecycle import _now
     from gateway.session_policy import bind_launch_key
+    from agent.session_client_env import CLIENT_ENV_SECRETS_KEY
+    secret_client_env = private_secrets.pop(CLIENT_ENV_SECRETS_KEY, None)
     client_request = {k: params[k] for k in ('client_env',) if k in params}
     policy = bind_launch_key(authority, sid, policy, params.get("api_key"), config_secrets=private_secrets,
                              owner_key=client_key is None,  # an overlapping exact retry takes the held one
                              client_request=client_request)
+    from gateway.session_policy import bind_client_env_secrets
+    policy = bind_client_env_secrets(authority, sid, policy, secret_client_env)
     from gateway.session_local_recovery import local_source
     source = local_source(authority, sid, actor.subject)
     route = authority.runner.session_store._generate_session_key(source)

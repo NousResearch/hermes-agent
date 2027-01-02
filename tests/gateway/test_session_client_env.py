@@ -793,3 +793,24 @@ def test_building_a_client_env_stays_off_the_tool_stack():
     out = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
     assert out.stdout.strip() == "[]"
+
+
+@pytest.mark.asyncio
+async def test_env_passthrough_secret_client_env_stays_out_of_the_stored_policy(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from agent.session_client_env import tool_env
+    home = _home(tmp_path, _CONFIG + 'terminal: {env_passthrough: [MY_API_TOKEN]}\n')
+    owner, connection = await _owner(home, monkeypatch)
+    try:
+        _, policy = _create(owner, connection.actor, home, 'secret-env',
+                             client_env={'MY_API_TOKEN': 'secret-value', 'UNLISTED': 'x'})
+        assert policy.client_env() == {}
+        assert policy.client_env_secret_ref
+        stored = owner.persistence.bindings.receipt('secret-env').policy
+        assert 'secret-value' not in json.dumps(stored)
+        assert 'secret-value' not in json.dumps(asdict(policy))
+        with policy.client_env_scope():
+            assert tool_env() == {'MY_API_TOKEN': 'secret-value'}
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)

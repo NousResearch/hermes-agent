@@ -263,3 +263,16 @@ def _overlapping_terminal_turns(owner, policies):
         thread.join(timeout=120)
     assert not errors, errors
     return outputs
+
+
+def test_env_passthrough_credential_names_travel_but_provider_and_control_do_not():
+    """terminal.env_passthrough is the operator's explicit allowlist: a credential-shaped name
+    listed there travels from the local client; provider credentials and HERMES_* do not."""
+    from agent.session_client_env import accept_client_env, collect_client_env
+    config = {'terminal': {'env_passthrough': ['DEPLOY_WEBHOOK', 'OPENAI_API_KEY', 'HERMES_KANBAN_DB',
+                                                'NODE_AUTH_TOKEN']}}
+    sent = {'DEPLOY_WEBHOOK': 'https://h', 'OPENAI_API_KEY': 'sk-provider', 'HERMES_KANBAN_DB': '/b.db',
+            'NODE_AUTH_TOKEN': 'prefix', 'UNLISTED': 'x'}
+    kept = {'DEPLOY_WEBHOOK': 'https://h'}
+    assert collect_client_env(sent, config) == kept
+    assert accept_client_env(sent, config) == kept

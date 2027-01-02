@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Iterable
 from agent import secret_scope
+from agent.session_client_env import explicit_bound_value
 from hermes_cli.config import cfg_get
 from hermes_cli.profile_env import is_global_env
 
@@ -157,6 +158,11 @@ def resolve_passthrough_value(name: str, fallback: str | None = None) -> str | N
     a missing key returns ``None``, never the process-global env, and an unscoped read
     raises the fail-closed ``UnscopedSecretError``. Outside multiplexing an installed
     scope keeps overlay semantics and an unscoped caller keeps its fallback."""
+    # A value this session's client sent explicitly under terminal.env_passthrough is
+    # the session's own binding; it outranks a profile secret of the same name.
+    found, bound_value = explicit_bound_value(name)
+    if found:
+        return bound_value
     # Global terminal/runtime settings are not profile secrets; ``fallback`` is
     # already the caller's effective value (incl. an explicit per-call override).
     if is_global_env(name) and fallback is not None:

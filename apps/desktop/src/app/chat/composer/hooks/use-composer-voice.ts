@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
@@ -57,9 +57,11 @@ import { answerVoicePrompt, pendingVoicePrompt, readCardAnswer, type VoicePrompt
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
+import type { QueueEditState } from '../composer-utils'
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
-import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
+import { markActiveComposer, onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
+import { landDictation, useShownLanding, useTakeChat } from '../land-dictation'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
@@ -96,6 +98,8 @@ interface UseComposerVoiceArgs {
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
   onTranscriptAndSend?: (text: string) => void
+  /** The queued message being edited in this composer, if any. */
+  queueEditRef?: RefObject<null | QueueEditState>
   sessionId: string | null | undefined
   /** The composer's durable scope (activeQueueSessionKey): a change is a chat switch. */
   sessionKey: string | null
@@ -132,6 +136,7 @@ export function useComposerVoice({
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
+  queueEditRef,
   sessionId,
   sessionKey,
   sessionHandoff = false,
@@ -205,13 +210,18 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
+  const chat = useTakeChat(sessionKey, sessionHandoff)
+  const landing = useShownLanding({ chat, insertText, onTranscriptAndSend, queueEditRef })
   const [voiceToken] = useState(mintVoiceToken)
   const {
     cancel: discardTake,
     dictate,
     finishDictation,
+    haltDictation,
     hasDictation,
+    leave: leaveDictation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceStatus
   } = useVoiceRecorder({
@@ -220,13 +230,15 @@ export function useComposerVoice({
     // this pending mic generation through the same listener as a call.
     onDictationChange: active => {
       if (active) {
+        landing.onTakeStart()
         claimVoice(voiceToken, false)
       } else {
         releaseVoice(voiceToken)
       }
     },
-    onTranscript: insertText,
-    onTranscriptAndSend,
+    onLateTranscript: (text, take, preview) => landDictation(chat.key, text, take, preview),
+    onTranscript: landing.onTranscript,
+    onTranscriptAndSend: landing.onTranscriptAndSend,
     onTranscribeAudio
   })
 
@@ -790,15 +802,24 @@ export function useComposerVoice({
     [target, toggleVoiceConversation]
   )
 
+  // A press puts the user in this chat: Escape is this chat's, and the words may take the keyboard.
+  const dictateHere = () => {
+    markActiveComposer(target)
+    dictate()
+  }
+
+  const dictateHereRef = useRef(dictateHere)
+  dictateHereRef.current = dictateHere
+
   // The bindable `composer.dictate` action shares the mic button's callback,
   // including its recording/transcribing state machine. A disabled composer
   // can stop an active recording, but cannot start one.
   useEffect(
     () =>
       onComposerDictationRequest(
-        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictate()
+        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictateHereRef.current()
       ),
-    [dictate, disabled, target, voiceStatus]
+    [disabled, target, voiceStatus]
   )
 
   useEffect(() => {
@@ -932,12 +953,13 @@ export function useComposerVoice({
 
   // ChatBar stays mounted across chat switches (HADESK-620), so the microphone
   // and hands-free conversation no longer unmount with the chat they started
-  // in: Chat A's speech would insert or submit into Chat B. Tear both down when
-  // the composer's durable scope changes. The announced fresh-draft → created-
-  // session handoff is the same chat, so it does not count as a switch.
+  // in: Chat A's speech would insert or submit into Chat B. Let go of both when
+  // the composer's durable scope changes; dictated words go to Chat A's draft.
+  // The announced fresh-draft → created-session handoff is the same chat, so it
+  // does not count as a switch.
   const previousSessionKeyRef = useRef(sessionKey)
-  const cancelDictationRef = useRef(cancelDictation)
-  cancelDictationRef.current = cancelDictation
+  const leaveDictationRef = useRef(leaveDictation)
+  leaveDictationRef.current = leaveDictation
   const conversationEndRef = useRef(conversation.end)
   conversationEndRef.current = conversation.end
   const voiceActiveRef = useRef(voiceConversationActive)
@@ -955,7 +977,8 @@ export function useComposerVoice({
       return
     }
 
-    cancelDictationRef.current()
+    handoffRef.current = null
+    leaveDictationRef.current((text, take, preview) => landDictation(previous, text, take, preview))
 
     if (voiceActiveRef.current) {
       setVoiceConversationActive(false)
@@ -998,15 +1021,24 @@ export function useComposerVoice({
 
   return {
     cancelDictation,
-    // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run.
-    cancelVoicePending: liveConversation.cancelPending,
+    // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run, and a
+    // dictation ends too (its words stay in the draft, unsent): Stop never leaves a microphone open.
+    cancelVoicePending: () => {
+      liveConversation.cancelPending()
+      void haltDictation()
+    },
     conversation,
-    dictate,
+    dictate: dictateHere,
     endConversation,
     handleToggleAutoSpeak,
     startConversation,
-    stopDictation: dictate,
-    stopAndSend,
+    stopDictation: dictateHere,
+    stopAndSend: () => {
+      // As for `dictateHere`.
+      markActiveComposer(target)
+      stopAndSend()
+    },
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus

@@ -111,7 +111,8 @@ def _actor(authority, actor):
 
 
 def _create(authority, actor, params):
-    from cron.jobs import get_job
+    from cron.executions import get_execution
+    from cron.jobs import get_job, is_job_runnable
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_policy import build_policy, bind_launch_key
@@ -139,6 +140,12 @@ def _create(authority, actor, params):
     job = get_job(jid)
     if job is None or job.get('no_agent'):
         raise AuthorityRefusal('not_found')
+    if not is_job_runnable(job):
+        # Paused after the claim. Only a scheduled fire carries its slot in the ledger: a manual run,
+        # which the user asked for, still goes ahead.
+        fire = get_execution(execution_id)
+        if fire is not None and fire['scheduled_instant']:
+            raise AuthorityRefusal('job_paused')
     config = _load_gateway_config()
     private = {}
     launch = {'source': 'cli', 'request_id': request_id, 'toolsets': []}
@@ -336,8 +343,10 @@ def _local_cron_policy(authority, source):
 
 def refuses_input(authority, ref, row, policy=None):
     """Whether *row* is input a scheduled job's session refuses read-only: anything but that session's
-    own frozen fire. With no *policy* given, the session's current one decides; a session that is not
-    (or no longer, once an Inbox item is continued) a scheduled job's refuses nothing here."""
+    own frozen fire. ``execute`` then forks a person's row into an ordinary chat
+    (``session_cron_fork``) and settles only the rest with the card. With no *policy* given, the
+    session's current one decides; a session that is not (or no longer, once an Inbox item is
+    continued) a scheduled job's refuses nothing here."""
     source = getattr(authority.sessions.get(ref.session_id), 'source', None)
     if policy is None:
         policy = _local_cron_policy(authority, source)
@@ -355,14 +364,11 @@ async def execute(authority, ref, row, policy):
     from gateway.run import _profile_runtime_scope
     data = json.loads(policy.request_json)
     if refuses_input(authority, ref, row, policy):
-        # A cron session only runs its own frozen fire; anything else typed into it fails with a
-        # descriptor the viewer can render (and offer a new chat for), never a generic failure.
-        from agent.i18n import t
-        text = t('gateway.errors.cron_session_read_only')
-        authority.pending_results[row['admission_id']] = {'result': {
-            'final_response': '', 'messages': [], 'failed': True, 'completed': False,
-            'error': text, 'error_surface': dict(CRON_SESSION_READ_ONLY_SURFACE)},
-            'usage': {}}
+        # A cron session only runs its own frozen fire. A person's reply continues in a new chat; anything
+        # else fails with a descriptor the viewer can render, never a generic failure.
+        from gateway.session_cron_fork import continue_elsewhere
+        text, result = await continue_elsewhere(authority, ref, row, data)
+        authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return text
     cancellations = _cancellations(authority)
     cancel = cancellations.setdefault(row['admission_id'], threading.Event())

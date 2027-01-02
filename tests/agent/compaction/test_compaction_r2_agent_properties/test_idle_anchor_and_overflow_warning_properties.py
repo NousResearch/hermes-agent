@@ -5,8 +5,8 @@
 # Replaces, with zero-mock properties:
 #   * tests/agent/test_context_compressor_temporal_anchoring.py (deleted; patched ``hermes_time.now`` and
 #     ``call_llm``);
-#   * the four tests of tests/agent/test_idle_compaction_lock_and_guards.py (the file is trimmed to the
-#     ``_prep_idle_agent`` / ``_run_prologue`` helpers that tests/agent/test_idle_compaction_reference.py imports);
+#   * the four tests of tests/agent/test_idle_compaction_lock_and_guards.py (deleted; its ``_prep_idle_agent`` /
+#     ``_run_prologue`` helpers now live in tests/agent/test_idle_compaction_reference.py, their only user);
 #   * tests/agent/test_turn_context_overflow_warning.py (deleted; drove ``build_turn_context`` with ``_FakeAgent``
 #     and pinned the estimate and the preflight gate with ``patch``);
 #   * tests/agent/test_turn_input_saved_before_compaction.py (deleted; patched the store's ``append_batch`` /

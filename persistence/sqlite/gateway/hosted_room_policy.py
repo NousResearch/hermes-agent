@@ -396,15 +396,15 @@ def _ensure_cursor_and_transcript(conn: sqlite3.Connection, room_id: str) -> int
     return cursor
 
 
-# The message and terminal events published for ``task_id``; refuses one whose payload names another task.
+# The assignment, message and terminal events published for ``task_id``; refuses one whose payload names another task.
 def _published_task_events(conn: sqlite3.Connection, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
     rows = conn.execute(
         """SELECT * FROM hosted_room_events
-           WHERE room_id=? AND event_id IN (?, ?) ORDER BY seq""",
-        (room_id, f"dmessage:{digest}", f"dterminal:{digest}"),
+           WHERE room_id=? AND event_id IN (?, ?, ?) ORDER BY seq""",
+        (room_id, f"dassign:{digest}", f"dmessage:{digest}", f"dterminal:{digest}"),
     ).fetchall()
     events = [_event_from_room_row(row) for row in rows]
     if any(event["payload"].get("task_id") != task_id for event in events):
@@ -569,7 +569,7 @@ class SQLiteHostedRoomPolicyRepository:
             # deferred task remains retryable. Its frozen prompt lives in the task.
             by_seq = {event["seq"]: event for event in (*events, *published)}
             by_seq[source_event_seq] = source
-            return [by_seq[seq] for seq in sorted(by_seq)]
+            return _with_historical_rosters(conn, room_id, [by_seq[seq] for seq in sorted(by_seq)])
         with translated():
             capacity = self._prepare(placement, max_active_events)
             return tuple(self._files._hosted_read(placement, _read))

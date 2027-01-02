@@ -54,7 +54,7 @@ afterEach(async () => {
   $composerPopout.set({ poppedOut: false, position: { bottom: 24, right: 24 } })
 })
 
-it('shares one visible composer while preserving each editor and draft across hover, focus and docking', () => {
+it('shares one visible composer while preserving each editor and draft across clicks, focus and docking', () => {
   render(
     <>
       <Surface id="a" />
@@ -75,6 +75,8 @@ it('shares one visible composer while preserving each editor and draft across ho
   expect(hostA.style.display).toBe('contents')
   expect(hostB.style.display).toBe('none')
   fireEvent.pointerMove(screen.getByTestId('pane-b'), { clientX: 500, clientY: 100 })
+  expect(hostA.style.display).toBe('contents')
+  fireEvent.pointerDown(screen.getByTestId('pane-b'))
   expect(hostA.style.display).toBe('none')
   expect(hostB.style.display).toBe('contents')
   fireEvent.pointerOver(b)
@@ -83,7 +85,7 @@ it('shares one visible composer while preserving each editor and draft across ho
   act(() => {
     releaseCapture = pinFloatingComposerCapture('b')
   })
-  fireEvent.pointerMove(screen.getByTestId('pane-a'), { clientX: 100, clientY: 100 })
+  fireEvent.pointerDown(screen.getByTestId('pane-a'))
   expect(hostB.style.display).toBe('contents')
   expect(getActiveComposer('focus')).toBe('b')
   act(() => releaseCapture())
@@ -101,7 +103,7 @@ it('shares one visible composer while preserving each editor and draft across ho
   expect(hostB.closest('[data-chat-surface]')).toBe(screen.getByTestId('pane-b'))
 })
 
-it.each([false, true])('keeps pointer-selected ownership through delayed events (floating=%s)', floating => {
+it.each([false, true])('keeps click-selected ownership through delayed events (floating=%s)', floating => {
   render(
     <>
       <Surface id="a" />
@@ -111,7 +113,8 @@ it.each([false, true])('keeps pointer-selected ownership through delayed events 
   act(() => setComposerPoppedOut(floating))
   const paneB = screen.getByTestId('pane-b')
   fireEvent.pointerOver(paneB, { clientX: 500, clientY: 100 })
-  fireEvent.pointerMove(paneB, { clientX: 500, clientY: 100 })
+  fireEvent.pointerDown(paneB, { clientX: 500, clientY: 100 })
+  fireEvent.pointerUp(paneB, { clientX: 500, clientY: 100 })
   expect(getActiveComposer('focus')).toBe('b')
 
   fireEvent.pointerOver(screen.getByTestId('pane-a'), { clientX: 500, clientY: 100 })

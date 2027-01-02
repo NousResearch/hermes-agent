@@ -400,13 +400,19 @@ export function useTerminalSession({
       isPersistent: session.isPersistent,
       probeCwd: cwdTracker.probe,
       reviveBuffer: initialReviveBuffer,
-      serialize
+      serialize,
+      unusedRows: history.unusedRows
     })
 
     cleanup.push(snapshots.cancel)
 
     const markActivity = () => {
       hasSessionActivityRef.current = true
+
+      // A key pressed before the shell is there reaches nothing.
+      if (sessionIdRef.current) {
+        history.settle()
+      }
     }
 
     cleanup.push(

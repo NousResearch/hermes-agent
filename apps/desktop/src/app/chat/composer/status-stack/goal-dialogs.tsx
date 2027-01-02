@@ -32,7 +32,6 @@ import {
   setGoalEditDraft
 } from '@/store/goal-editor-drafts'
 import { useMachineLinkOpen } from '@/store/machine-status'
-import { gatewayFailureText } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessions, idsShareLineage, resolveComposerSessionKey } from '@/store/session'
 import {
@@ -44,7 +43,7 @@ import {
 } from '@/store/session-control'
 import type { SessionInfo } from '@/types/hermes'
 
-import { useSessionValue } from './session-control-utils'
+import { controlFailureMessage, useSessionValue } from './session-control-utils'
 
 type Ctrl = ReturnType<typeof useI18n>['t']['statusStack']['control']
 
@@ -526,7 +525,7 @@ function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>) {
     try {
       await onSave(text)
     } catch (err) {
-      setError(gatewayFailureText(err) ?? ctrl.actionFailed(err instanceof Error ? err.message : String(err)))
+      setError(controlFailureMessage(ctrl, err))
     } finally {
       setSaving(false)
     }

@@ -205,6 +205,8 @@ def _fold_completion(event, waiting, identity):
     waiting_source = (waiting['payload'].get('native_text_v1') or {}).get('source') or {}
     if descriptor.get('borrowed_sender') or (requester and str(waiting_source.get('user_id') or requester) != requester):
         event.metadata['borrowed_sender'] = '1'  # one turn for two people's results: it names neither
+    if not descriptor.get('work_succeeded'):
+        event.metadata.pop('completion_succeeded', None)  # one failure in the batch: its answer is shown
     if 'display_text' in event.metadata:
         event.metadata['display_text'] = process_completion_display_text([{}] * len(identities))
 
@@ -442,7 +444,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
+    'completion_wakes_parent', 'completion_resumes_parent', 'completion_succeeded', 'requester_user_id', 'plugin_card', 'presentation',
     'private_to', 'borrowed_sender'})
 
 
@@ -725,6 +727,12 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
+    if 'completion_succeeded' in event.metadata:
+        # Every result this turn reports succeeded, so a tagged answer may stay silent
+        # (``reply_delivery.local_silence_verdict``). Only ``True`` is stored: absent is unknown.
+        if event.metadata['completion_succeeded'] is not True:
+            raise AuthorityRefusal('invalid_params')
+        descriptor['work_succeeded'] = True
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])
@@ -768,6 +776,8 @@ def restore_local_automation(authority, ref, row):
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
+    if descriptor.get('work_succeeded') is True:
+        event.metadata['completion_succeeded'] = True
     if descriptor.get('turn_author') is not None:
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):

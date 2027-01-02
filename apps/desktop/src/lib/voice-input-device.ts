@@ -89,8 +89,12 @@ const deviceUnusable = (error: unknown) => error instanceof DOMException && UNUS
  * The one way every voice capture (dictation, Voice Chat, the live engines and their uncancelled
  * twin) opens the microphone: the device `voice.input_device` names, else the system default. A
  * named device that is not there or does not open falls back to the default and says so.
+ *
+ * `standard` is the real device behind the system default, for a call that already captures: asking for
+ * "the default" again can hand back the capture that is still open, on the old device.
  */
-export async function openVoiceMicrophone(audio: MediaTrackConstraints): Promise<MediaStream> {
+export async function openVoiceMicrophone(wanted: MediaTrackConstraints, standard?: string): Promise<MediaStream> {
+  const audio = standard ? { ...wanted, deviceId: { exact: standard } } : wanted
   const hint = $voiceInputDevice.get()
   const media = navigator.mediaDevices
 

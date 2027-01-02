@@ -247,7 +247,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
     expect(screen.getByText('Incoming goal')).toBeTruthy()
     expect(screen.queryByText('Obsolete legacy goal')).toBeNull()
-    expect(screen.queryByRole('button', { name: /loop actions/i })).toBeNull()
+    expect(screen.queryByRole('group', { name: /loop actions/i })).toBeNull()
     expectGoalActionsDisabled(true)
     fireEvent.contextMenu(screen.getByRole('button', { name: /Goal active/ }))
     const previewMenuItems = await screen.findAllByRole('menuitem')
@@ -534,36 +534,45 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.queryByText('Legacy Goal Title')).toBeNull()
   })
 
-  // 11. loop pause/resume/stop calls exact action
-  it('calls loop.pause when pause loop is clicked', async () => {
-    mockRunSessionControlAction.mockResolvedValue({
-      type: 'exec',
-      output: 'Paused loop',
-      notice: null,
-      message: null,
-      display: null
-    })
-
+  // 11. loop and heartbeat actions are one click away in the bar, by state
+  it.each([
+    ['loop', 'active', ['Pause loop', 'Stop loop'], 'loop.pause'],
+    ['loop', 'paused', ['Resume loop', 'Stop loop'], 'loop.resume'],
+    ['loop', 'done', ['Dismiss loop'], 'loop.stop'],
+    ['heartbeat', 'active', ['Pause heartbeat', 'Clear heartbeat'], 'heartbeat.pause'],
+    ['heartbeat', 'paused', ['Resume heartbeat', 'Clear heartbeat'], 'heartbeat.resume']
+  ] as const)('runs a %s (%s) action straight from its bar', async (kind, status, labels, action) => {
+    mockRunSessionControlAction.mockResolvedValue({ type: 'exec', output: '', notice: null, message: null, display: null })
     $sessionControlBySession.set({
       [SID]: mockEntry({
         snapshot: sampleSnapshot({
           goal: null,
-          loop: sampleLoop({ status: 'active' })
+          ...(kind === 'loop'
+            ? { loop: sampleLoop({ status }) }
+            : { heartbeat: sampleHeartbeat({ status: status as SessionControlHeartbeat['status'] }) })
         })
       })
     })
 
     renderStack()
 
-    const loopMenuTrigger = screen.getByRole('button', { name: /loop actions/i })
-    fireEvent.click(loopMenuTrigger)
+    const buttons = within(screen.getByRole('group', { name: new RegExp(`${kind} actions`, 'i') })).getAllByRole('button')
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(labels)
+    fireEvent.click(buttons[0])
 
-    const pauseItem = await screen.findByRole('menuitem', { name: /pause loop/i })
-    fireEvent.click(pauseItem)
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, action, undefined))
+  })
 
-    await waitFor(() => {
-      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'loop.pause', undefined)
-    })
+  it('asks before stopping a loop from its bar', async () => {
+    $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null, loop: sampleLoop() }) }) })
+    renderStack()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop loop' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop loop' }))
+
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'loop.stop', undefined))
   })
 
   // 12. heartbeat interval/next/fire count and controls
@@ -634,7 +643,9 @@ describe('ComposerStatusStack session-control UI', () => {
   // 13. action rejection produces alert/live feedback
   it('raises no alert about a late control read while the turn runs, and one if it is still failing after', () => {
     const error = requestTimedOutText(30, 'session.control.read')
-    $sessionControlBySession.set({ [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null } })
+    $sessionControlBySession.set({
+      [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null }
+    })
     $busy.set(true)
     renderStack()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -1294,11 +1305,20 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
     // Every read fails: the cached entry still shows the goal, and Save must not trust it.
     mockReadFresh.mockRejectedValue(new Error('timeout'))
-    render(stackAt('rt-1'))
-    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
-    await waitFor(() => expect(mockReadFresh.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
-    expect(saveButton().disabled).toBe(true)
+    vi.useFakeTimers()
+
+    try {
+      render(stackAt('rt-1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+      await act(async () => vi.advanceTimersByTimeAsync(0))
+      expect(mockReadFresh).toHaveBeenCalledTimes(1)
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+      expect(mockReadFresh).toHaveBeenCalledTimes(2)
+      expect(saveButton().disabled).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
 
     // A new snapshot applied by the store's own refresh triggers a fresh read; only its answer counts.
     mockReadFresh.mockImplementation(async (id: string) => $sessionControlBySession.get()[id]!.snapshot!)
@@ -1337,10 +1357,10 @@ describe('ComposerStatusStack session-control UI', () => {
     // Another pane took the dialog over and the user kept typing before the reply landed.
     const [key, drafts] = Object.entries($goalDialogDrafts.get())[0]!
     act(() => $goalDialogDrafts.set({ [key]: { edit: { ...drafts.edit!, text: 'Newer wording' } } }))
-    await act(async () => {
-      finish({ type: 'exec' })
-      await new Promise(resolve => setTimeout(resolve, 50))
-    })
+    expect(saveButton().disabled).toBe(true)
+    act(() => finish({ type: 'exec' }))
+    // Save comes back once the finished save has settled the draft.
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
     expect($goalDialogDrafts.get()[key]?.edit?.text).toBe('Newer wording')
   })
 

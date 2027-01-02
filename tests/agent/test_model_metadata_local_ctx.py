@@ -1,9 +1,13 @@
 """Tests for _query_local_context_length and the local server fallback in
 get_model_context_length.
 
-All tests use synthetic inputs — no filesystem or live server required.
+All tests use synthetic inputs; nothing touches a real provider. The credential-scope regression
+serves its synthetic answers from a loopback socket, because the leak only shows over real HTTP.
 """
 
+import http.server
+import json
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -617,7 +621,7 @@ class TestGetModelContextLengthLocalFallback:
             result = get_model_context_length(model, base, provider="custom")
 
         assert result == 32768
-        mock_invalidate.assert_called_once_with(model, base)
+        mock_invalidate.assert_called_once_with(model, base, api_key="")
         mock_save.assert_not_called()
 
 
@@ -689,6 +693,39 @@ class TestLocalContextProbeTTLCache:
 
         assert detect.call_count == 2
 
+    def test_a_second_credential_still_probes_while_keyless_stays_shared(self, monkeypatch):
+        """The memo is per (model, URL) *and* credential: one credential's answer must never be
+        served to another, while keyless probes keep sharing one entry as before."""
+        import agent.model_metadata as mm
+
+        probed = []
+
+        def fake_uncached(model, base_url, api_key=""):
+            probed.append(api_key)
+            return 262_144
+
+        monkeypatch.setattr(mm, "_query_local_context_length_uncached", fake_uncached)
+        url = "http://localhost:11434/v1"
+        assert mm._query_local_context_length("m", url) == 262_144
+        assert mm._query_local_context_length("m", url) == 262_144
+        assert mm._query_local_context_length("m", url, api_key="first-credential") == 262_144
+        assert mm._query_local_context_length("m", url, api_key="second-credential") == 262_144
+
+        assert probed == ["", "first-credential", "second-credential"]
+
+    def test_the_ollama_api_show_probe_is_scoped_by_credential_too(self, monkeypatch):
+        """The sibling ``/api/show`` memo has the same hole: one credential's GGUF answer must not
+        be reused for another on the same endpoint."""
+        import agent.model_metadata as mm
+
+        probed = []
+        monkeypatch.setattr(mm, "_query_ollama_api_show_uncached",
+                            lambda model, base_url, api_key="": probed.append(api_key) or 262_144)
+        url = "http://localhost:11434/v1"
+        assert mm._query_ollama_api_show("m", url, api_key="first-credential") == 262_144
+        assert mm._query_ollama_api_show("m", url, api_key="second-credential") == 262_144
+
+        assert probed == ["first-credential", "second-credential"]
 
     def test_none_result_not_cached(self):
         """A failed probe (None) must NOT be memoized — a retry within the TTL
@@ -818,7 +855,7 @@ class TestReconcileSelfHealsPoisonedCache:
         assert result == 1048576
         mock_invalidate.assert_called_once()
         mock_save.assert_called_once_with(
-            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576
+            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576, api_key=""
         )
 
 
@@ -868,3 +905,161 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
             assert mm.detect_local_server_type(base_url) is None
         # Probe-count is an implementation detail; the contract is none vs some.
         assert bool(calls) == bool(expect_requests)
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: two credentials, one loopback gateway (#181569)
+# ---------------------------------------------------------------------------
+
+CONTEXT_GATEWAY_MODEL = "synthetic-local-30b"
+_CONTEXT_GATEWAY_WINDOWS = {"ctx-large": 262_144, "ctx-small": 65_536, "ctx-a": 131_072, "ctx-b": 65_536, "ctx-c": 32_768}
+# Routes a test has broken: every request they authenticate is refused, so their probe cannot answer.
+_CONTEXT_GATEWAY_FAILING: set[str] = set()
+
+
+@pytest.fixture()
+def context_gateway():
+    """Loopback provider whose `/v1/models` list omits the window and whose model-detail endpoint
+    answers it per route — the bearer credential, or the `X-Route` header a profile configures —
+    the shape that leaked one credential's window to another."""
+    requests: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _json(self, status, body):
+            payload = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            credential = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            route = self.headers.get("X-Route", "") or credential
+            window = _CONTEXT_GATEWAY_WINDOWS.get(route)
+            requests.append((self.path, route))
+            if route in _CONTEXT_GATEWAY_FAILING:
+                return self._json(503, {"error": "overloaded"})
+            if window is None:
+                return self._json(401, {"error": "unauthorized"})
+            if self.path == "/version":  # detects as vLLM, which is what unlocks the detail probe
+                return self._json(200, {"version": "synthetic-vllm-compatible"})
+            if self.path == "/v1/models":
+                return self._json(200, {"object": "list", "data": [{"id": CONTEXT_GATEWAY_MODEL, "object": "model"}]})
+            if self.path == f"/v1/models/{CONTEXT_GATEWAY_MODEL}":
+                return self._json(200, {"id": CONTEXT_GATEWAY_MODEL, "object": "model", "max_model_len": window})
+            return self._json(404, {"error": "not found"})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _CONTEXT_GATEWAY_FAILING.clear()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        _CONTEXT_GATEWAY_FAILING.clear()
+        server.shutdown()
+        server.server_close()
+
+
+class TestContextWindowIsPerCredential:
+    @pytest.mark.parametrize("first_credential,second_credential",
+                             [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_second_credential_probes_and_resolves_its_own_window(
+            self, context_gateway, first_credential, second_credential):
+        """Both call orders: the second credential must get the window its own key is served,
+        which means the probe reaches the server instead of answering from the first one's memo."""
+        from agent.model_metadata import get_model_context_length
+
+        base_url, requests = context_gateway
+        first = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=first_credential,
+                                         provider="custom", custom_providers=[])
+        assert first == _CONTEXT_GATEWAY_WINDOWS[first_credential]
+
+        requests.clear()
+        second = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=second_credential,
+                                          provider="custom", custom_providers=[])
+
+        assert second == _CONTEXT_GATEWAY_WINDOWS[second_credential]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_credential) in requests
+
+
+def _save_profile(base_url: str, route: str, api_key: str = "", headers: dict | None = None) -> None:
+    """Point the active profile at the gateway, routed by its configured credential or headers."""
+    from hermes_cli.config import save_config
+
+    model_cfg: dict[str, object] = {"provider": "custom", "base_url": base_url, "api_key": api_key, "default": CONTEXT_GATEWAY_MODEL}
+    if headers:
+        model_cfg["default_headers"] = headers
+    save_config({"model": model_cfg})
+
+
+def _resolve_keyless(base_url: str) -> int:
+    """Resolve as a caller that drops the key: the profile's own credential/headers must decide."""
+    from agent.model_metadata import get_model_context_length
+
+    return get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key="", provider="custom", custom_providers=[])
+
+
+class TestConfiguredProfileScopesTheProbeMemo:
+    """A caller with no explicit key is authenticated by its profile, so the probe memo must follow
+    that profile's configured credential and headers — not the bare URL (#181569)."""
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_api_key_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, api_key=first_route)
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, api_key=second_route)
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_headers_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, headers={"X-Route": first_route})
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, headers={"X-Route": second_route})
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+
+class TestDiskCacheRowIsPerCredential:
+    """Step 1 reconciles the persisted row against the live probe, so scoping only the in-process
+    memo still let one credential's resolution overwrite the other's saved window (and evict the
+    other's fresh probe on the way), re-probing a value already known (#181569)."""
+
+    @pytest.mark.parametrize("small_route", ["ctx-b", "ctx-c"])  # a saved row, and a sub-minimum one
+    def test_alternating_credentials_probe_once_each_and_keep_their_own_rows(self, context_gateway, small_route):
+        import agent.model_metadata as mm
+
+        base_url, requests = context_gateway
+        detail_path = f"/v1/models/{CONTEXT_GATEWAY_MODEL}"
+
+        def resolve(route: str) -> int:
+            return mm.get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=route,
+                                               provider="custom", custom_providers=[])
+
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        # Alternating again must answer both from their own rows + probes: no re-ask, no clobber.
+        assert resolve("ctx-a") == 131_072
+        assert resolve(small_route) == _CONTEXT_GATEWAY_WINDOWS[small_route]
+        assert [path for path, _route in requests].count(detail_path) == 2
+
+        assert mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key="ctx-a") == 131_072
+        saved_other = mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key=small_route)
+        assert saved_other == (_CONTEXT_GATEWAY_WINDOWS[small_route] if small_route == "ctx-b" else None)
+
+        # A's own row is its fallback when its server stops answering the probe (TTL expired).
+        mm._LOCAL_CTX_PROBE_CACHE.clear()
+        _CONTEXT_GATEWAY_FAILING.add("ctx-a")
+        assert resolve("ctx-a") == 131_072

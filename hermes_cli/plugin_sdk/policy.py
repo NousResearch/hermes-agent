@@ -154,6 +154,12 @@ class HostPolicy:
     def legacy_data_dir(self) -> str:
         return self._in_owner_home(lambda: str(self._require_ctx().state.data_dir))
 
+    def shared_data_dir(self) -> str:
+        from .shared_data import shared_data_dir
+
+        ctx = self._require_ctx()
+        return self._in_owner_home(lambda: str(shared_data_dir(ctx.manifest, ctx.state.sdk_data_dir.name)))
+
     def curated_memory(self, target: str) -> str:
         from hermes_sdk.services import CuratedMemory
         from tools.context import host_feature_enabled

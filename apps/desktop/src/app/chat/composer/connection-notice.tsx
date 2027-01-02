@@ -24,7 +24,8 @@ export function ComposerConnectionNotice({
   machine,
   message,
   onRetry,
-  reconnecting = false
+  reconnecting = false,
+  startsGateway = false
 }: {
   historySignIn?: ChatSignIn
   machine: null | string
@@ -34,6 +35,8 @@ export function ComposerConnectionNotice({
   onRetry?: (() => void) | undefined
   /** A re-attach in progress on a reachable machine: calm, not an error. */
   reconnecting?: boolean
+  /** *onRetry* starts the machine's stopped gateway. */
+  startsGateway?: boolean
 }) {
   const { t } = useI18n()
   const updating = useStore($windowMachineUpdating)
@@ -73,7 +76,11 @@ export function ComposerConnectionNotice({
           type="button"
           variant="outline"
         >
-          {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
+          {historySignIn
+            ? t.boot.errors.signInAgain
+            : startsGateway
+              ? t.boot.errors.startStoppedGateway
+              : t.desktop.resumeRetry}
         </Button>
       )}
     </div>

@@ -981,7 +981,10 @@ def reconstruct_task_plan(
     # A peer seat's pinned capability digest moves when its bot's tools change (a re-seat over a saved
     # machine) while a turn minted under the old one is still in flight. Its machine and profile cannot
     # change, so the turn keeps the digest it was minted with.
-    repinned = member is not None and (member.target or {}).get("kind") == "peer"
+    # A local seat's digest moves when its profile is renamed. A seat id never passes to another agent, so the
+    # turn keeps its digest when the seat was already in the roster its message was written under.
+    repinned = member is not None and ((member.target or {}).get("kind") == "peer" or any(
+        seat.get("member_id") == member.member_id for seat in discussion.raw.get("_historical_members") or ()))
     if member is None or not repinned and _member_digest(member) != match.group("member"):
         raise DiscussionReconstructionError("task target member does not match turn_id")
     if not isinstance(prompt := payload.get("prompt"), str) or not prompt.strip():
@@ -1039,14 +1042,15 @@ Effects = tuple[dict[str, Any], list[EventPlan]]
 
 
 def _settled_effects(
-    result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, message_event_id: str, **_: Any) -> Effects:
+    result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom, message_event_id: str, actor: dict[str, Any],
+    **_: Any) -> Effects:
     text = _truncate_utf8_text(
         _terminal_text(result, field="text", fallback=""), max_bytes=MAX_MEMBER_TEXT_BYTES,
         suffix=_TRUNCATED_REPLY_NOTICE)
     if is_pass_text(text):
         return {"message_event_id": None, "passed": True}, []
     return {"message_event_id": message_event_id, "passed": False}, [EventPlan(
-        event_id=message_event_id, kind="message.member", actor=_member_actor(task.member),
+        event_id=message_event_id, kind="message.member", actor=actor,
         payload={**_turn_coordinates(task), "text": text}, authority_gateway_id=room.gateway_id,
         authority_epoch=room.authority_epoch)]
 
@@ -1154,13 +1158,19 @@ def plan_publication(
     digest = task.identity.task_id.removeprefix("dtask:")
     terminal_event_id = (
         f"ddeferred:{digest}:g{execution_generation}" if effective_status == "deferred" else f"dterminal:{digest}")
+    # A publication cut short is replayed as it began: its member's profile may have been renamed since.
+    stored = {event.event_id: event for event in validated}
+    actor, reply = _member_actor(task.member), stored.get(f"dmessage:{digest}")
+    if reply is not None and {**reply.actor, "profile": actor["profile"]} == actor:
+        actor = dict(reply.actor)
     routing = lead_routing.is_routing_task(task)
     # A routing answer is never published as a reply: it becomes the room.assignment ahead of the receipt.
     extra, effects = _TERMINAL_EFFECTS[effective_status](
         "(pass)" if routing and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
-        newer_same_thread=newer_same_thread, execution_generation=execution_generation)
+        actor=actor, newer_same_thread=newer_same_thread, execution_generation=execution_generation)
     if routing:
-        effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects
+        effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status,
+                                                 recorded=stored.get(f"dassign:{digest}")) + effects
     terminal_kind = f"turn.{effective_status}"
     effects.append(EventPlan(
         event_id=terminal_event_id, kind=terminal_kind, actor={"kind": "gateway", "id": room.gateway_id},

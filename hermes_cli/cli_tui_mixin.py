@@ -81,6 +81,27 @@ def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
 
 
+def clarify_panel_overflows(questions) -> bool:
+    """True when the clarify panel may have to cut these questions to fit the terminal.
+
+    Errs toward True: a narrower wrap than the panel's, checkboxes on every choice, and room under each
+    question for its locked answer. An extra copy in scrollback is harmless, a lost first line is not."""
+    from cli import _wrap_panel_text
+    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8) - 6)
+
+    def rows(text) -> int:
+        return len(_wrap_panel_text(text, width, subsequent_indent="      "))
+
+    total = expanded = 0
+    for q in questions:
+        choices = [rows(f"  ❯ [ ] 1. {c}") for c in q.get("choices") or []]
+        other = max(rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_answer')}"),
+                    rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_below')}"), rows(f"  {t('cli.tui.clarify_guidance')}"))
+        total += rows(f"▸ {q['question']}") + (max(choices, default=1) if len(questions) > 1 else 0)
+        expanded = max(expanded, sum(choices) + other)
+    return total + expanded > _term_rows() - _PANEL_RESERVED_BELOW - 3
+
+
 def _approval_panel_rows() -> int:
     """Rows the approval panel may take; the callback reads the same budget to decide on scrollback."""
     return max(0, _term_rows() - _PANEL_RESERVED_BELOW)
@@ -818,10 +839,12 @@ class CLITuiMixin:
         with self._voice_lock:
             self._voice_continuous = True
 
+        call = self._voice_call()  # ty: ignore[missing-attribute]
+
         # play_beep(sd.wait), AudioRecorder.start(lock) and config I/O must never block the loop.
         def _start_recording():
             try:
-                self._voice_start_recording()
+                self._voice_start_recording(call)
                 if hasattr(self, '_app') and self._app:
                     self._app.invalidate()
             except Exception as e:

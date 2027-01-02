@@ -454,6 +454,8 @@ export interface MessagingPlatformInfo {
   /** Served secondary under a multiplexed gateway: the /p/<profile>/ URL on the shared listener
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
+  /** With `error_code: 'plugin_load_failed'`: the Python package the plugin did not find, when that is the cause. */
+  missing_module?: null | string
   name: string
   /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
   relay_fronted?: boolean
@@ -654,6 +656,8 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
+  /** By covered connection: the agents it was asked for and could not read. Read it through `agentReads`. */
+  unread_agents?: Record<string, string[]>
   /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
   agent_totals?: Record<string, Record<string, number>>
 }
@@ -781,6 +785,8 @@ export interface SessionInfo {
   last_read_at?: null | number
   preview: null | string
   source: null | string
+  /** Where the chat was started (`desktop`, `cli`, `telegram`, …); {@link source} names the app it is routed to now. */
+  created_source?: null | string
   started_at: number
   title: null | string
   /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
@@ -809,6 +815,9 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only marker for a search hit in an agent's own Bot Chat. No list shows that chat; a search may,
+   *  and its row only opens it, as the agent's card does. */
+  bot_chat?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -1202,6 +1211,12 @@ export interface ProfileInfo {
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
+  distribution_name?: null | string
+  distribution_source?: null | string
+  /** Short profile description from profile.yaml when present. */
+  description?: string
+  /** True when the profile stores a server-side avatar asset. */
+  has_avatar?: boolean
   has_env: boolean
   is_default: boolean
   model: null | string
@@ -1209,6 +1224,8 @@ export interface ProfileInfo {
   path: string
   provider: null | string
   skill_count: number
+  /** Compact plugin UI metadata (such as Bot Mode sections, pins, and appearance). */
+  ui_meta?: Record<string, unknown>
 }
 
 export interface ProfileSetupCommand {
@@ -1282,6 +1299,8 @@ export interface ProfilesResponse {
   profiles: ProfileInfo[]
   /** Absent on older backends. */
   unfinished_deletes?: UnfinishedProfileDelete[]
+  /** This gateway answers `POST /api/profiles/sessions/locate`. Absent on older backends. */
+  locate_sessions?: boolean
 }
 
 export interface SkillInfo extends Partial<CatalogManagedInstallation> {
@@ -1295,6 +1314,11 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+  /** The skill's folder on its machine. Absent on older backends. */
+  path?: string
+  /** The name a hub install is recorded under (its folder), which update and removal act on; null for any
+   *  other skill. Absent on older backends. */
+  hub_name?: string | null
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */
@@ -1504,6 +1528,7 @@ export interface SessionSearchResult {
   session_started: number | null
   snippet: string
   source: string | null
+  created_source?: string | null
   /** Real session title from the sessions table; the backend enriches every
    *  search hit with it (web_routers/sessions.py add_lineage_result), absent
    *  for untitled sessions. The sidebar maps it onto the synthesized row so
@@ -1606,17 +1631,7 @@ export interface LocalModelsStatus {
   models_dir: string
 }
 
-export interface LocalHardware {
-  uma: boolean
-  vram_total_bytes: number
-  vram_usable_bytes: number
-  ram_total_bytes: number
-  ram_available_bytes: number
-  vram_label: string
-  gpu_name: string | null
-  gpu_util_percent: number | null
-  vram_used_bytes: number | null
-}
+export type { LocalGpu, LocalHardware } from './local-hardware'
 
 export interface LocalCatalogModel {
   id: string

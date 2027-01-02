@@ -18,6 +18,7 @@ import {
   DEVELOPER_TOOL_PANEL_WIDTH,
   hideDeveloperToolPanel,
   inDeveloperToolPanel,
+  keepsOwnSpot,
   portalPreviewHostPane,
   prepareDeveloperToolPanel,
   sideOpenedByPage
@@ -26,6 +27,7 @@ import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { forgetPlaces } from '@/components/pane-shell/tree/parked-places'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -61,6 +63,7 @@ import {
   closeRightRailTab,
   discardDraftAndCloseTab,
   isPreviewSelectionHeld,
+  isPreviewTabOpen,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
@@ -376,6 +379,8 @@ export function watchPreviewTiles(): void {
   watchPutAwayPreviews()
   watchCoveredChatRequests()
   watchPreviewTileMirror()
+  // Closed for good, here or while its chat was away: opened again, it starts at the default dock.
+  $previewTabs.listen(() => forgetPlaces(id => isPreviewTabOpen(id.slice(PREVIEW_TILE_PREFIX.length + 1))))
   window.hermesDesktop?.onBrowserPopoutClosed?.(dockPoppedBrowserTab)
 
   // The reveal analog of session tiles (session-states calls revealTreePane on
@@ -431,6 +436,13 @@ export function watchPreviewTiles(): void {
     // and gather the preview into it (root-row column, never a second split or
     // a tab inside the chat's own column), then front the page.
     if (!$narrowViewport.get()) {
+      // A tab the user dragged out of the panel opens where it stands, sidebar shown or not.
+      if ($portalShell.get() && keepsOwnSpot($layoutTree.get(), paneId)) {
+        revealTreePane(paneId)
+
+        return
+      }
+
       // A preview opened while it was stacked over a conversation (a session
       // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
       // remember the chat that owned the open and hand its group back below.
@@ -564,6 +576,11 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Browser's pane leaves the docked tree for good.
   source: $dockedVisiblePreviewTabs,
   retain: retainHiddenPreview,
+  // Another chat came to the front, or the page went into its own window: the tab is still open.
+  keepsPlace: tabId =>
+    $portalShell.get() &&
+    isPreviewTabOpen(tabId) &&
+    keepsOwnSpot($layoutTree.get(), previewPaneId(tabId)),
   offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   held: previewPageHeld,

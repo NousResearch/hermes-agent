@@ -84,7 +84,10 @@ meaningful:
    `window.hermesDesktop` bridge calls and on the app's markup selected any
    other way (`[data-slot]`, `[data-tree-*]` in CSS text or `closest()`); a
    plugin that needs a capability the SDK lacks asks for an SDK hook instead
-   of patching around it.
+   of patching around it. It also refuses an entry the app could never load:
+   JavaScript that does not parse (`desktop syntax`, with the line and the
+   reason), or an import of any other module, a file beside the entry included
+   (`desktop imports`).
 9. **No runtime overrides of Hermes core.** A listed plugin extends Hermes only
    through public surfaces: the Python SDK (`hermes_sdk`); for plugins still on
    `register(ctx)`, hooks, middleware, provider profiles and the other

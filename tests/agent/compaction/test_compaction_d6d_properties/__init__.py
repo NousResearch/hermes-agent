@@ -8,8 +8,8 @@ call ``_call_summary_llm``), private real SQLite stores opened per example insid
 the Relay ATOF file sink, a real ``post_compaction`` plugin, the agent's ``status_callback``). No ``unittest.mock``
 or ``patch``. Each module's docstring lists its properties and every remaining stand-in with the reason for it.
 
-* ``test_lineage_replay_columns_trajectory``: compression lineage guard, holder replay on a live compression
-  lease, compact-row columns, trajectory compressor async client.
+* ``test_lineage_replay_columns``: compression lineage guard, holder replay on a live compression lease,
+  compact-row columns.
 * ``test_routing_config_preflight``: fallback rebinding, authoritative auxiliary compression route, preflight
   attempt cap, uncompressed overflow warning, over-window fail-closed, growth never replaces the chat.
 * ``test_commit_fence_and_stall``: commit fence + durable lease, host timeout wait, admission saturation,

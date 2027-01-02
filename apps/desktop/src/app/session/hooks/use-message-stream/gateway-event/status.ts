@@ -41,7 +41,9 @@ import type { GatewayEventContext, GatewayEventDeps } from './types'
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   return {
-    ...(event.connectionId && event.profile ? { agent: { connectionId: event.connectionId, profile: event.profile } } : {}),
+    ...(event.connectionId && event.profile
+      ? { agent: { connectionId: event.connectionId, profile: event.profile } }
+      : {}),
     backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId: explicitSid || null
   }
@@ -192,9 +194,9 @@ function noticeRowId(messages: ChatMessage[], id: string, text: string): null | 
 function appendNoticeOnce(
   deps: GatewayEventDeps,
   sessionId: string,
-  row: { at: number; entrance?: boolean; id: string; text: string }
+  row: { at: number; entrance?: boolean; id: string; processNotice?: true; text: string }
 ): void {
-  const { at, text } = row
+  const { at, processNotice, text } = row
   const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
 
   if (!id) {
@@ -206,7 +208,41 @@ function appendNoticeOnce(
   deps.updateSessionState(sessionId, state =>
     noticeRowId(state.messages, row.id, text) === null
       ? state
-      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+      : {
+          ...state,
+          messages: [
+            ...state.messages,
+            { id, processNotice, role: 'system', parts: [textPart(text, at)], timestamp: at }
+          ]
+        }
+  )
+}
+
+/** prompt.background RPC (the TUI's /background path) reports the finished background turn here; the event
+ *  carries the originating session id, so the result lands in the conversation that started the task: a
+ *  persistent transcript line (not a toast), mirroring the TUI's `[bg <task_id>]` system line. Without it the
+ *  completion was indistinguishable from a lost task (#97635). A result the task tagged silent
+ *  leaves one quiet line, drawn like a finished process: the text stays in the task's own session. */
+function appendBackgroundResult(
+  { deps, event, occurredAt, payload }: GatewayEventContext,
+  sessionId: null | string
+): void {
+  const text = coerceGatewayText(payload?.text).trim()
+
+  if (!text || !sessionId) {
+    return
+  }
+
+  const taskId = String(payload?.task_id ?? '').trim()
+  const id = noticeId('background-complete', event, taskId)
+  const done = translateNow('notifications.native.backgroundDoneTitle')
+
+  appendNoticeOnce(
+    deps,
+    sessionId,
+    payload?.silent
+      ? { at: occurredAt, id, processNotice: true, text: taskId ? `${done}: ${taskId}` : done }
+      : { at: occurredAt, id, text: taggedNotice('bg', taskId, text) }
   )
 }
 
@@ -416,20 +452,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'background.complete') {
-    // prompt.background RPC (the TUI's /background path) reports the finished
-    // background turn here; the event carries the originating session id, so
-    // the result lands in the conversation that started the task. Persistent
-    // transcript line (not a toast), mirroring the TUI's `[bg <task_id>]`
-    // system line — without it the completion was indistinguishable from a
-    // lost task (#97635).
-    const text = coerceGatewayText(payload?.text).trim()
-
-    if (text && sessionId) {
-      const taskId = String(payload?.task_id ?? '').trim()
-
-      const id = noticeId('background-complete', event, taskId)
-      appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: taggedNotice('bg', taskId, text) })
-    }
+    appendBackgroundResult(ctx, sessionId)
 
     return true
   }

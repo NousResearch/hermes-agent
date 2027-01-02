@@ -18,7 +18,7 @@ import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, NoReturn, Optional
 
 from hermes_cli.plugin_catalog import (
     CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
@@ -1087,11 +1087,16 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk)
+    print_validation_report(validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk), as_json)
+
+
+def print_validation_report(report, as_json: bool) -> NoReturn:
+    """Print a plugin's or an agent package's admission report, then exit 0/1."""
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)
     from rich.markup import escape
+    from hermes_cli.plugins_cmd import _console
     console = _console()
     console.print()
     # Details, warnings and notes quote plugin and catalog-entry text (a reviewed finding's reason):
@@ -1101,6 +1106,10 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                       + (f" [dim]— {escape(detail)}[/dim]" if detail else ""))
     for warning in report.warnings:
         console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
+    if report.files:
+        from hermes_cli.agent_files import inventory
+        for line in inventory(report.files, report.addresses):
+            console.print(escape(line), soft_wrap=True, highlight=False)
     if report.isolation:
         from hermes_cli.plugin_isolation_audit import IsolationReport
         iso = IsolationReport(report.isolation["verdict"], report.isolation["reasons"], report.isolation["notes"])

@@ -29,6 +29,7 @@ vi.mock('@/store/session-focus', async () => {
   )
 
   return {
+    isSameChat: (a: string, b: string) => a === b,
     $frontContentPane: atom<null>(null),
     $lastApprovalContentPane: atom<null>(null),
     $focusedSessionIsTile,

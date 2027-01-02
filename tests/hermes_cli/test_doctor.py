@@ -882,7 +882,7 @@ def _doctor_env_for_browser(monkeypatch, tmp_path):
 def test_run_doctor_reports_installed_chromium(monkeypatch, tmp_path):
     _doctor_env_for_browser(monkeypatch, tmp_path)
 
-    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: "/pm/chromium/chrome")
+    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: __file__)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -890,7 +890,7 @@ def test_run_doctor_reports_installed_chromium(monkeypatch, tmp_path):
     out = buf.getvalue()
 
     assert "Chromium" in out
-    assert "/pm/chromium/chrome" in out
+    assert __file__ in out
     assert "Chromium not installed" not in out
 
 

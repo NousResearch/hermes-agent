@@ -127,13 +127,13 @@ hermes-agent/
 │
 ├── plugins/platforms/        # Bundled platform plugins: telegram, discord, slack,
 │                             #   whatsapp, matrix, mattermost, email,
-│                             #   irc, line, teams, google_chat, a2a,
+│                             #   line, teams, google_chat, a2a,
 │                             #   buzz, ntfy, photon, whatsapp_cloud,
 │                             #   signal, bluebubbles
 │                             #   (Catalog plugins, installed separately:
 │                             #    official: feishu, weixin, homeassistant, and
 │                             #    qqbot (installed by default);
-│                             #    Hermes Labs: sms, simplex, yuanbao, dingtalk, wecom, raft)
+│                             #    Hermes Labs: sms, irc, simplex, yuanbao, dingtalk, wecom, raft)
 │
 ├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
 ├── cron/                     # Scheduler (jobs.py, scheduler.py)

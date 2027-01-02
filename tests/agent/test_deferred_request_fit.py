@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.compaction.persistence.locks import DeferredSession, deferred_session
+from agent.compaction.turn import deferral
 from agent.turn_api_request import deferred_request_fits
 from run_agent import AIAgent
 from tests.agent.test_413_compression import _mock_response, _new_test_agent
@@ -189,7 +190,6 @@ def test_stop_ends_the_wait_for_the_holder(monkeypatch):
 def test_a_wait_on_the_last_allowed_call_still_gets_the_answer(monkeypatch, deferred_at, grace):
     """The turn waits without an answer, so the call it was allowed is still there when the holder is done."""
     monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 3)
-    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     agent = _new_test_agent()
     agent.max_iterations, agent._budget_grace_call = (0, True) if grace else (1, False)
     agent.max_tokens = 100_000 if deferred_at == "before-send" else 200
@@ -228,3 +228,32 @@ def test_a_wait_on_the_last_allowed_call_still_gets_the_answer(monkeypatch, defe
     assert result["final_response"] == "the answer" and result["completed"], result
     assert result["api_calls"] == 1 and agent._budget_grace_call is False
     assert agent.iteration_budget.used == (0 if grace else 1)
+
+
+def test_a_rival_that_outlasts_the_overflow_wait_is_waited_out_once(monkeypatch):
+    """The overflow pass's wait ran out on the holder: the turn ends deferred instead of waiting it out again."""
+    monkeypatch.setattr(deferral, "_MAX_WAITS", 3)
+    waits = []
+    monkeypatch.setattr(deferral, "wait_out_running_compaction", lambda agent: waits.append(1) and False)
+    agent = _new_test_agent()
+    agent.max_tokens = 200
+    agent.context_compressor.context_length, agent.context_compressor.threshold_tokens = 100_000, 85_000
+
+    def compress(messages, _system, **_):
+        agent._compression_skipped_due_to_lock = "holder-1"
+        return messages, "You are helpful."
+
+    overflow = Exception("prompt is too long: 120000 tokens > 100000 maximum")
+    overflow.status_code = 400
+    agent.client.chat.completions.create.side_effect = [overflow]
+    agent.session_id = "test-deferred"
+    token = deferred_session.set(DeferredSession("test-deferred", "holder-1", lambda: True))
+    history = [{"role": role, "content": "earlier"} for role in ("user", "assistant") * 2]
+    try:
+        with (patch.object(agent, "_compress_context", side_effect=compress), patch.object(agent, "_persist_session"),
+              patch.object(agent, "_save_trajectory"), patch.object(agent, "_cleanup_task_resources")):
+            result = agent.run_conversation("hello", conversation_history=history)
+    finally:
+        deferred_session.reset(token)
+    assert result["compression_deferred"] and not result["failed"], result
+    assert waits == [1], "the turn waited for the same holder again after its wait ran out"

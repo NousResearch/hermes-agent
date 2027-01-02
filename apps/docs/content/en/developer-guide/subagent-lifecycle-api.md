@@ -76,6 +76,19 @@ timeouts are explicitly rejected until Hermes can
 support them without weakening isolation. Use `allowed_toolsets` to narrow a
 child; Hermes's existing unsafe-tool block remains enforced.
 
+A wrong `allowed_toolsets` list raises `SubagentLifecycleError` before any child
+is built, so it costs no model call:
+
+- an unknown name, with the closest real one
+  (`Unknown toolsets: fiel (did you mean 'file'?)`);
+- a toolset the parent session does not have enabled, by name;
+- a list whose toolsets are all disabled or unavailable in this session, when the
+  child would start with no tool at all.
+
+Under the default `delegation.inherit_mcp_toolsets: true` the child also gets the
+parent's MCP toolsets, as a narrowed `delegate_task` child does. If those are the
+only tools it gets, it still starts and Hermes logs a warning.
+
 ## Routing
 
 Children follow the `delegation` config (`provider`, `model`, `base_url`,

@@ -160,6 +160,7 @@ DEFAULT_EXCLUDES = [
     # hundreds of MB of cache that are never project state.
     "chrome_cdp_profile/",
     "agent-browser-chrome-*/",
+    "claude-directsdk-*/",  # model-provider scratch dirs, deleted mid-run
 ]
 
 # Git subprocess timeout (seconds).
@@ -1842,7 +1843,7 @@ class CheckpointManager:
         return cap > 0 and _size_exceeds(str(path), cap)
 
     def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+        self, store: Path, working_dir: str, index_file: Path, *, _retry: bool = True,
     ) -> tuple[bool, str, list[str]]:
         """Stage the worktree without opening files already over the size cap.
 
@@ -1862,20 +1863,22 @@ class CheckpointManager:
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
                     oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+                add_args = ["add", "-A", f"--pathspec-from-file={oversize_pathspec}",
+                            "--pathspec-file-nul"]
         try:
+            # LC_ALL=C keeps the vanished-path wording matched below in English.
             ok, _, err = _run_git(
-                add_args, store, working_dir,
-                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
-            )
-            return ok, err, tracked_oversize
+                add_args, store, working_dir, extra_env={"LC_ALL": "C"},
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file)
         finally:
+            # Removed per attempt so a retry never reuses a stale pathspec file.
             if oversize_pathspec is not None:
                 _unlink_quiet(oversize_pathspec)
+        # A path deleted under the scan is gone for good, so stage once more.
+        if not ok and _retry and ("No such file" in err or "Not a directory" in err):
+            return self._stage_with_oversize_preflight(
+                store, working_dir, index_file, _retry=False)
+        return ok, err, tracked_oversize
 
     def _oversize_paths_for_staging(
         self, store: Path, working_dir: str, index_file: Path,

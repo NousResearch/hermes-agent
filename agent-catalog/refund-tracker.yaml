@@ -1,0 +1,8 @@
+name: refund-tracker
+title: Refund Tracker
+description: "Track a return or refund, its deadlines and the next follow-up. Adapted by Nous Research."
+maintainer: Dgardenhire
+tier: community
+category: everyday
+bundled: true
+version: "1.0.1"

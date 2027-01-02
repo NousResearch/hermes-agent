@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Hermes from '@/hermes'
+import { $customModels, withCustomModels } from '@/store/custom-models'
+import { $visibleModels } from '@/store/model-visibility'
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
@@ -82,6 +84,120 @@ describe('FallbackModelsField', () => {
     expect(screen.getByText('Add fallback')).toBeTruthy()
     expect(screen.queryByText(/\[object Object\]/)).toBeNull()
     await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+  })
+
+  it('shows a saved provider the catalog lacks, and a model change keeps its endpoint and key', async () => {
+    // An inline `custom` endpoint kept out of the pickers is still a working fallback.
+    const inline = {
+      provider: 'custom',
+      model: 'backup-1',
+      base_url: 'https://backup.example/v1',
+      key_env: 'BACKUP_API_KEY',
+      api_mode: 'chat_completions'
+    }
+
+    const onChange = renderField([inline, CHAIN[1]])
+    // The second row's name comes from the catalog, so it has loaded.
+    await screen.findByText('OpenAI Codex')
+
+    expect(screen.getByRole('combobox', { name: 'Fallback 1 Provider' }).textContent).toBe('custom')
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Fallback 1 Model' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'backup-2' } })
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...inline, model: 'backup-2' }, CHAIN[1]])
+  })
+
+  it('offers the catalog models of a provider saved under its alias', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }]
+    })
+
+    renderField([{ provider: 'office', model: 'office-1' }])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+
+    expect(await screen.findByRole('option', { name: 'office-2' })).toBeTruthy()
+  })
+
+  it('keeps the selected ID for a shared picker whose catalog row has a conflicting display name', async () => {
+    const { ModelSelect } = await import('./model-select')
+    const proxy = { slug: 'proxy', name: 'nous', models: ['proxy-1'] }
+    $customModels.set([])
+    render(
+      <ModelSelect
+        aria-label="Model"
+        models={proxy.models}
+        onValueChange={vi.fn()}
+        provider={proxy}
+        providerSlug="nous"
+        value="hermes-local"
+      />
+    )
+    fireEvent.click(screen.getByLabelText('Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Model' }))
+    expect($customModels.get()).toEqual([{ provider: 'nous', model: 'hermes-local' }])
+  })
+
+  it('remembers a custom model typed under an alias on the catalog row it resolves to', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
+    getGlobalModelOptions.mockResolvedValue({ providers: [office] })
+    $customModels.set([])
+
+    renderField([{ provider: 'office', model: 'office-1' }])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input, { target: { value: 'office-new' } })
+    fireEvent.blur(input)
+
+    expect(withCustomModels([office], $customModels.get())[0]?.models).toContain('office-new')
+    expect($visibleModels.get()?.has('custom:office::office-new')).toBe(true)
+  })
+
+  it('keeps a custom model being typed under an alias open when the catalog arrives', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
+    let loadCatalog = () => {}
+    getGlobalModelOptions.mockReturnValue(
+      new Promise(resolve => (loadCatalog = () => resolve({ providers: [office] })))
+    )
+
+    const onChange = renderField([{ provider: 'office', model: 'office-1' }])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'off' } })
+
+    loadCatalog()
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    expect(screen.getByRole('textbox', { name: 'Fallback 1 Model' })).toBeTruthy()
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'office', model: 'off' }])
+  })
+
+  it('does not emit a row whose custom model is only spaces, and reports it incomplete', async () => {
+    const onChange = vi.fn()
+    const onIncompleteChange = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <FallbackModelsField onChange={onChange} onIncompleteChange={onIncompleteChange} value={CHAIN} />
+      </QueryClientProvider>
+    )
+    await screen.findByText('OpenAI Codex')
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: '  ' } })
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1]])
+    expect(onIncompleteChange.mock.calls.at(-1)?.[0]).toBe(true)
   })
 
   it('removing a row emits the remaining entries with their routing keys intact', async () => {
@@ -171,7 +287,7 @@ describe('FallbackModelsField', () => {
       [2, 'Nous', 'hermes-4']
     ] as const) {
       fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
-      fireEvent.click(await screen.findByRole('option', { name: providerName }))
+      fireEvent.click(await screen.findByRole('option', { name: providerName, selected: false }))
       fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
       fireEvent.click(await screen.findByRole('option', { name: modelName }))
     }
@@ -396,5 +512,163 @@ describe('FallbackModelsField', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Move fallback 1 down' }))
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual(CHAIN)
+  })
+
+  it('disambiguates providers sharing a display name by base_url and offers no models when ambiguous', async () => {
+    const officeA = {
+      name: 'Office',
+      slug: 'custom:office-a',
+      api_url: 'https://office-a.example/v1',
+      models: ['office-a-1']
+    }
+    const officeB = {
+      name: 'Office',
+      slug: 'custom:office-b',
+      api_url: 'https://office-b.example/v1/',
+      models: ['office-b-1', 'office-b-2']
+    }
+    getGlobalModelOptions.mockResolvedValue({ providers: [officeA, officeB] })
+    $customModels.set([])
+
+    const onChange = renderField([
+      {
+        provider: 'Office',
+        model: 'office-b-1',
+        base_url: 'https://office-b.example/v1',
+        api_key: 'sk-***1234',
+        _fallback_key_id: 'tok-b'
+      },
+      { provider: 'Office', model: 'mystery-1' }
+    ])
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    // Row 1 resolves via base_url to office-b, never office-a.
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    expect(await screen.findByRole('option', { name: 'office-b-2' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'office-a-1' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'Custom model…' }))
+    const input1 = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input1, { target: { value: 'office-b-custom' } })
+    fireEvent.blur(input1)
+
+    expect(withCustomModels([officeA, officeB], $customModels.get())[0]?.models).not.toContain('office-b-custom')
+    expect(withCustomModels([officeA, officeB], $customModels.get())[1]?.models).toContain('office-b-custom')
+
+    // Row 2 has no base_url, so the duplicate display name is ambiguous: offer no catalog models.
+    fireEvent.click(screen.getByLabelText('Fallback 2 Model'))
+    expect(await screen.findByRole('option', { name: 'mystery-1' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'office-a-1' })).toBeNull()
+    expect(screen.queryByRole('option', { name: 'office-b-1' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'Custom model…' }))
+    const input2 = screen.getByRole('textbox', { name: 'Fallback 2 Model' })
+    fireEvent.change(input2, { target: { value: 'ambig-custom' } })
+    fireEvent.blur(input2)
+
+    expect(withCustomModels([officeA, officeB], $customModels.get())[0]?.models).not.toContain('ambig-custom')
+    expect(withCustomModels([officeA, officeB], $customModels.get())[1]?.models).not.toContain('ambig-custom')
+
+    // Switching row 1 to the OTHER Office provider is a genuine switch and clears endpoint state.
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    const officeOptions = await screen.findAllByRole('option', { name: 'Office' })
+    // Option 0 is the preserved display item 'Office', option 1 is office-a, option 2 is office-b.
+    fireEvent.click(officeOptions[1])
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'office-a-1' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0][0]).toEqual({ provider: 'custom:office-a', model: 'office-a-1' })
+  })
+
+  it('prefers case-insensitive slug over a custom provider display name and remembers models under the slug', async () => {
+    const proxy = { name: 'NOUS', slug: 'proxy', models: ['proxy-1'] }
+    const nous = { name: 'Nous', slug: 'nous', models: ['hermes-4', 'hermes-5'] }
+    getGlobalModelOptions.mockResolvedValue({ providers: [proxy, nous] })
+    $customModels.set([])
+
+    renderField([{ provider: 'NOUS', model: 'hermes-4' }])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Nous'))
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    expect(await screen.findByRole('option', { name: 'hermes-5' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'proxy-1' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('option', { name: 'Custom model…' }))
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input, { target: { value: 'hermes-custom' } })
+    fireEvent.blur(input)
+
+    expect(withCustomModels([proxy, nous], $customModels.get())[0]?.models).not.toContain('hermes-custom')
+    expect(withCustomModels([proxy, nous], $customModels.get())[1]?.models).toContain('hermes-custom')
+    expect($visibleModels.get()?.has('nous::hermes-custom')).toBe(true)
+    expect($visibleModels.get()?.has('proxy::hermes-custom')).toBe(false)
+  })
+
+  it('keeps custom entry open after reselecting the catalog provider of a keyed alias', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['old'] }
+    getGlobalModelOptions.mockResolvedValue({ providers: [office] })
+    const saved = { provider: 'office', model: 'old', _fallback_key_id: 'row-1' }
+    const onChange = renderField([saved])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Office', selected: false }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input, { target: { value: 'n' } })
+    expect(screen.getByRole('textbox', { name: 'Fallback 1 Model' })).toBe(input)
+    fireEvent.change(input, { target: { value: 'new' } })
+    fireEvent.blur(input)
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...saved, model: 'new' }])
+  })
+
+  it('preserves stored provider spelling on keyed same-provider reselection and clears it on a genuine switch', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          name: 'My Box',
+          slug: 'custom:my-box',
+          aliases: ['my-box'],
+          api_url: 'https://box.example/v1',
+          models: ['box-1', 'box-2']
+        },
+        { name: 'Anthropic', slug: 'anthropic', models: ['claude-test-fixture'] }
+      ]
+    })
+
+    const withUrl = {
+      provider: 'My Box',
+      model: 'box-1',
+      base_url: 'https://box.example/v1',
+      api_key: 'sk-***1234',
+      _fallback_key_id: 'tok-1'
+    }
+    const withoutUrl = {
+      provider: 'my box',
+      model: 'box-1',
+      api_key: 'sk-***5678',
+      _fallback_key_id: 'tok-2'
+    }
+    const onChange = renderField([withUrl, withoutUrl])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('My Box'))
+
+    for (const row of [1, 2]) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: 'My Box', selected: false }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: 'box-2' }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { ...withUrl, model: 'box-2' },
+      { ...withoutUrl, model: 'box-2' }
+    ])
+
+    // Genuine switch clears endpoint overrides, key preview, and row token.
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0][0]).toEqual({ provider: 'anthropic', model: 'claude-test-fixture' })
   })
 })

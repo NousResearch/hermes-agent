@@ -97,6 +97,10 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         runner.config.platforms[Platform.TELEGRAM] = SimpleNamespace(enabled=True)
         assert "messaging" in run_idle_exit.busy_reason(runner, window=0.2)
         runner.config.platforms.clear()
+        runner._app_triggers_wanted = True
+        assert "app trigger" in run_idle_exit.busy_reason(runner, window=0.2)
+        assert run_idle_exit.busy_reason(runner, window=0.2, count_clients=False) is None, "events wait out a restart"
+        runner._app_triggers_wanted = False
         from cron.jobs import create_job, use_cron_store
         with use_cron_store(home):
             create_job("ping", "every 1h", name="j")

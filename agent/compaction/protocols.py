@@ -334,6 +334,8 @@ class AttemptOwner(Protocol):
     _compression_working_attempt_generation: Optional[int]
     _compression_cancelled_check: Any
     _compression_cancelled_check_owner: Optional[int]
+    # (generation, error, failure_kind) of the strike counted for a timed-out attempt's stall; see _stall_record.py.
+    _compression_stall_timeout_record: Optional[tuple[int, str, str]]
     _persistence: Any
     _session_db: Any
     _session_id: str

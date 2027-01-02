@@ -1,6 +1,7 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import type { ReplySegment, ReplyStyle } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useRef, useState } from 'react'
+import { type FC, Fragment, type ReactNode, use, useCallback, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -12,6 +13,8 @@ import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-repo
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { FoldToggleContext } from '@/components/assistant-ui/thread/work-fold-anchor'
+import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -20,7 +23,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
 import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
-import { LinkifiedText } from '@/lib/external-link'
+import { ExternalLink, LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { $cronRunReadOnlyVerdicts, $readOnlyStoredTranscripts, isReadOnlyRuntimeId } from '@/store/read-only-transcript'
@@ -28,7 +31,10 @@ import { isWatchWindow } from '@/store/windows'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
 const STEER_NOTE_RE = /^steer:(?<text>[\s\S]+)$/
-const REVIEW_NOTE_RE = /^review:(?<label>[^:\n]+):?\s*(?<detail>[\s\S]*)$/
+// The label ends at a colon — the backend's English summary uses an ASCII one,
+// but a localized summary may use its script's own (zh "自我改进回顾：…"). Accept
+// both, or the whole line reads as the label.
+const REVIEW_NOTE_RE = /^review:(?<label>[^:\n：]+)[：:]?\s*(?<detail>[\s\S]*)$/
 // A usage-window plan gauge exactly as the backend renders it: `[` + 10 cells of
 // `|` then spaces + `]`. Only a window plan's /usage output carries one.
 const USAGE_WINDOW_GAUGE_RE = /\[(?=[| ]{10}\])\|* *\]/
@@ -86,7 +92,9 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
           // it, so it renders at its natural height. A capped inner scroller here
           // trapped long job output in a box the reader could not expand
           // (HADESK-575); collapsing the row is the way back.
-          <LogView className="mt-2" data-slot="aui_background-report">{report}</LogView>
+          <LogView className="mt-2" data-slot="aui_background-report">
+            {report}
+          </LogView>
         ) : (
           <div className="mt-2 min-w-0 max-w-full wrap-anywhere" data-slot="aui_background-report">
             <MarkdownTextContent isRunning={false} text={report} />
@@ -163,9 +171,7 @@ const FailedTurnRetryNotice: FC<{
     isWatchWindow() ||
     threadDisabled ||
     isReadOnlyRuntimeId(runtimeId) ||
-    Boolean(
-      storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true)
-    )
+    Boolean(storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true))
 
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
@@ -220,25 +226,99 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+const SEGMENT_CLASS: Record<Exclude<ReplyStyle, 'link'>, string> = {
+  code: 'font-mono text-[0.9em]',
+  em: 'italic',
+  strong: 'font-semibold'
+}
+
+/** A command's answer. Styled runs come from the gateway, which knows Hermes' own words from the user's;
+ *  the text itself is never read for formatting or for links: a chat title may hold an address. */
+const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; text: string }> = ({
+  className,
+  segments,
+  text
+}) => {
+  if (!segments) {
+    return <LinkifiedText className={className} explicitOnly pretty={false} text={text} />
+  }
+
+  return (
+    <span className={className}>
+      {segments.map(({ style, text: run }, index) => {
+        if (style === 'link' && /^https?:\/\//.test(run)) {
+          return (
+            <ExternalLink href={run} key={index}>
+              {run}
+            </ExternalLink>
+          )
+        }
+
+        if (!style || style === 'link') {
+          return <Fragment key={index}>{run}</Fragment>
+        }
+
+        const Tag = style
+
+        return (
+          <Tag className={SEGMENT_CLASS[style]} key={index}>
+            {run}
+          </Tag>
+        )
+      })}
+    </span>
+  )
+}
+
+/** A command's multi-line answer. It is open while it is the newest thing the user did, and folds to
+ *  the same short preview as a long code block once they send their next message. */
+const LongSlashOutput: FC<{ children: ReactNode }> = ({ children }) => {
+  const movedOn = useAuiState(s => {
+    const index = s.thread.messages.findIndex(message => message.id === s.message.id)
+
+    return index >= 0 && s.thread.messages.slice(index + 1).some(message => message.role === 'user')
+  })
+
+  // Opened at the end of the chat it is read from its first line, so the view holds as for a "Worked for" line.
+  const onFoldToggle = use(FoldToggleContext)
+  const [opened, setOpened] = useState(false)
+
+  const onToggle = (opening: boolean) => {
+    onFoldToggle(opening)
+    setOpened(opening)
+  }
+
+  return (
+    <div data-opened={opened ? '' : undefined} data-slot="aui_command-output">
+      <ExpandableBlock defaultExpanded={!movedOn} fadesContent onToggle={onToggle}>
+        {children}
+      </ExpandableBlock>
+    </div>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const resultKind = useAuiState(s => s.message.metadata.custom?.asyncResultKind)
-  const processResult = resultKind === 'process'
+  const processNotice = useAuiState(s => Boolean(s.message.metadata.custom?.processNotice))
+  const processResult = resultKind === 'process' || processNotice
   const pluginCard = useClaimedPluginCard()
   const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
     | ScheduledReportContent
     | undefined
 
-  const contentRefused = useAuiState(
-    s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
-  )
+  const slashSegments = useAuiState(s => s.message.metadata.custom?.slashSegments) as ReplySegment[] | undefined
+
+  const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
 
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
-    return <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    return (
+      <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    )
   }
 
   if (!text) {
@@ -321,16 +401,21 @@ const SystemMessageBody: FC = () => {
       >
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
-          <LinkifiedText
-            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
-            explicitOnly
-            pretty={false}
-            text={output}
-          />
+          <LongSlashOutput>
+            <SlashOutput
+              className={cn(
+                'mt-0.5 block whitespace-pre-wrap',
+                tabular &&
+                  'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
+              )}
+              segments={slashSegments}
+              text={output}
+            />
+          </LongSlashOutput>
         ) : (
           <>
             <span className="mx-1.5 text-muted-foreground/35">·</span>
-            <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={output} />
+            <SlashOutput className="whitespace-pre-wrap" segments={slashSegments} text={output} />
           </>
         )}{' '}
         <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
@@ -355,15 +440,12 @@ const SystemMessageBody: FC = () => {
   )
 }
 
-
 /** System rows plus the failed-turn notice's inline retry. Split from the body
  *  so the notice's one extra branch stays out of that row dispatcher. */
 export const SystemMessage: FC<{
   onRetryFailedTurn?: (parentId: string | null) => Promise<void> | void
 }> = ({ onRetryFailedTurn }) => {
-  const failedTurnRetry = useAuiState(
-    s => s.message.metadata.custom?.failedTurnRetry as FailedTurnRetry | undefined
-  )
+  const failedTurnRetry = useAuiState(s => s.message.metadata.custom?.failedTurnRetry as FailedTurnRetry | undefined)
 
   return failedTurnRetry ? (
     <FailedTurnRetryNotice onRetryFailedTurn={onRetryFailedTurn} payload={failedTurnRetry} />

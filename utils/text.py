@@ -5,17 +5,37 @@ ECMA-48: CSI, OSC (BEL/ST), DCS/SOS/PM/APC, nF, Fp/Fe/Fs and 8-bit C1 controls."
 import re
 import sys
 
+# A new control-string introducer starts a fresh match after truncated output. A doubled ESC is one
+# escaped byte (tmux passthrough wraps a sequence in `ESC P tmux; ... ESC \` and doubles each inner
+# ESC), so it is consumed whole and never read as an introducer. One reading per ESC keeps it linear.
+_STRING_BODY = r"(?:\x1b\x1b|(?!\x1b[\x1b\]PX^_]|[\x90\x98\x9d\x9e\x9f]).)*?"
+# An OSC ends on its own line: programs leave titles unterminated, and reading on to the next
+# terminator deleted every output line in between. Only clipboard (52) and inline-image (1337)
+# payloads span lines: wrapped base64, or our own truncation notice inside a large one.
+_OSC_BODY = rf"(?:(?:52|1337);{_STRING_BODY}|(?:(?!\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\r\n])*?)"
+# SOS character strings allow other command introducers in their payload.
+_SOS_BODY = r"(?:(?!\x1bX|\x98).)*?"
+
+_OSC = rf"(?:\x1b\]|\x9d){_OSC_BODY}(?:\x07|\x1b\\|\x9c)"
+# Control strings alone, for a caller that must keep colours (the classic CLI's Rich output). GNU screen
+# wraps a sequence in `ESC P ... ESC \` without doubling its ESC, hence the OSC inside the first one.
+CONTROL_STRING_RE = re.compile(
+    rf"\x1bP{_OSC}(?:\x1b\\)?|{_OSC}|(?:\x1b[P^_]|[\x90\x9e\x9f]){_STRING_BODY}(?:\x1b\\|\x9c)", re.DOTALL)
+
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b"
     r"(?:"
         r"\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]"     # CSI sequence
-        r"|\][\s\S]*?(?:\x07|\x1b\\)"                  # OSC (BEL or ST terminator)
-        r"|[PX^_][\s\S]*?(?:\x1b\\)"                   # DCS/SOS/PM/APC strings
+        rf"|\]{_OSC_BODY}(?:\x07|\x1b\\|\x9c)"             # OSC (BEL or either ST encoding)
+        rf"|[P^_]{_STRING_BODY}(?:\x1b\\|\x9c)"               # DCS/PM/APC
+        rf"|X{_SOS_BODY}(?:\x1b\\|\x9c)"                       # SOS
         r"|[\x20-\x2f]+[\x30-\x7e]"                    # nF escape sequences
         r"|[\x30-\x7e]"                                 # Fp/Fe/Fs single-byte
     r")"
     r"|\x9b[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]"       # 8-bit CSI
-    r"|\x9d[\s\S]*?(?:\x07|\x9c)"                       # 8-bit OSC
+    rf"|\x9d{_OSC_BODY}(?:\x07|\x1b\\|\x9c)"                # 8-bit OSC
+    rf"|[\x90\x9e\x9f]{_STRING_BODY}(?:\x1b\\|\x9c)"           # 8-bit DCS/PM/APC
+    rf"|\x98{_SOS_BODY}(?:\x1b\\|\x9c)"                        # 8-bit SOS
     r"|[\x80-\x9f]",                                    # Other 8-bit C1 controls
     re.DOTALL,
 )

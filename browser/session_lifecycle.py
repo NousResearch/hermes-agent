@@ -124,6 +124,34 @@ def update_session_activity(cache_key: str) -> None:
 
 
 @contextlib.contextmanager
+def pin_session_activity(cache_key: str):
+    """Hold ``cache_key`` (and every session record it owns: ``<task>@<home>`` / ``<task>::local`` /
+    ``<task>::rp``) out of the idle reaper while a prompt blocks on the user (ref-counted, so nested pins
+    release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when the
+    prompt finished, never from when it began."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        bs._pinned_activity_tasks[cache_key] = bs._pinned_activity_tasks.get(cache_key, 0) + 1
+    try:
+        yield
+    finally:
+        with bs._cleanup_lock:
+            # Refresh BEFORE the pin lifts, in the same critical section: a sweep between the refresh and
+            # the unpin would see a just-finished prompt as stale and reap it. Only keys already tracked are
+            # refreshed: a sessionless route (``bu-named-kept``, a Desktop preview prompt) never registered
+            # activity, and planting a record here would make the janitor treat it as a live session.
+            now = time.time()
+            for tracked_key in list(bs._session_last_activity):
+                if tracked_key == cache_key or bs.owner_task_id(tracked_key) == cache_key:
+                    bs._session_last_activity[tracked_key] = now
+            remaining = bs._pinned_activity_tasks.get(cache_key, 0) - 1
+            if remaining > 0:
+                bs._pinned_activity_tasks[cache_key] = remaining
+            else:
+                bs._pinned_activity_tasks.pop(cache_key, None)
+
+
+@contextlib.contextmanager
 def _session_owner_scope(cache_key: Optional[str], *, home: Optional[str] = None):
     """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded), or
     ``home``'s when ``cache_key`` is None (a daemon's own profile); the janitor is process-global, so each
@@ -572,8 +600,42 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
             keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
     for key in keys:
         cleanup_single_session(key)
-    if not keys:
+    # browser_vault/browser_cdp/browser_dialog attach a supervisor straight to the configured CDP
+    # endpoint without a session record: stop it by task id too, or it outlives the turn.
+    _session_cdp.stop_cdp_supervisor(task)
+    # The session may have lived under an owned key (<task>@<home> / <task>::local): the bare task id's
+    # activity/home tracking is not the key's, so cleanup_single_session never drops it.
+    if task not in keys:
         _forget_session_tracking(task)
+
+
+def defer_browser_cleanup(task_id: str, *, headed: bool) -> bool:
+    """Whether this turn must leave ``task_id``'s browser to the idle reaper instead of stopping it now.
+
+    A standalone supervisor attached from ``browser.cdp_url`` has no session record, and it carries the
+    tab browser_exec drove plus any dialog queued: stopping it after every turn would lose that state on
+    the next one. It is deferred while ``headed`` or while it holds either, and the janitor reaps it on
+    idle (``cleanup_inactive_sessions`` → ``cleanup_single_session`` stops the supervisor). A plain
+    standalone supervisor with nothing to lose, or a task with a session record, keeps the old immediate
+    cleanup (unless headed)."""
+    task = task_id or "default"
+    bs = _bs()
+    with bs._cleanup_lock:
+        # The record may sit under an owned key: <task>@<home> (served profile) or <task>::local.
+        if any(key == task or bs.owner_task_id(key) == task for key in bs._active_sessions):
+            return headed
+    supervisor = SUPERVISOR_REGISTRY.get(task)
+    if supervisor is None:
+        # A saved selection has no socket to reap. Restarting the idle clock on a text-only
+        # turn would make the next sweep discard the tab before the browser is used again.
+        return headed or SUPERVISOR_REGISTRY.has_idle_tab(task)
+    if not (headed or _supervisor_driven_target(task, {}, allow_owner_lookup=False)
+            or getattr(supervisor, "has_driven_page", False)
+            or supervisor.snapshot().pending_dialogs):
+        return False
+    update_session_activity(task)
+    start_cleanup_thread()
+    return True
 
 
 def cleanup_profile_browsers(home_key: str) -> None:
@@ -651,6 +713,7 @@ def emergency_cleanup_all_sessions() -> None:
         bs._session_last_activity.clear()
         bs._session_owner_homes.clear()
         bs._cleanup_failures.clear()
+        bs._pinned_activity_tasks.clear()
     with _tab_state_lock:
         _shared_tab_activity.clear()
         _session_targets.clear()
@@ -706,7 +769,16 @@ def _cleanup_one_inactive(cache_key: str, elapsed: int) -> None:
     logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, elapsed)
     try:
         with _session_owner_scope(cache_key):
-            cleanup_single_session(cache_key)
+            # Only a task on a configured CDP override (``/browser connect``, ``BROWSER_CDP_URL``,
+            # ``browser.cdp_url``: the user's OWN browser) may keep its driven tab across an idle close
+            # (``retire_idle_tab``): the next fill/browser_exec reattaches to the same tab instead of the
+            # first page of a shared browser. A managed browser (``bu-named-<name>``, ``<task>@<home>``, a
+            # ``::local`` sidecar) has no override and its endpoint dies with it: remembering it would leak
+            # a dead tab into ``_idle_tabs`` and steal browser_vault's preview default for good.
+            if (bs.session_for_task(cache_key)
+                    or not _session_cdp.get_cdp_override_raw()
+                    or not SUPERVISOR_REGISTRY.retire_idle_tab(cache_key)):
+                cleanup_single_session(cache_key)
         _forget_session_tracking(cache_key)
     except Exception as e:  # health: allow BLE001 -- counted; force-reaped after MAX_INACTIVITY_CLEANUP_FAILURES
         with bs._cleanup_lock:
@@ -729,8 +801,11 @@ def cleanup_inactive_sessions() -> None:
     bs = _bs()
     now = time.time()
     with bs._cleanup_lock:
+        pinned = bs._pinned_activity_tasks
+        # A pinned task also protects the records it owns: the prompt waits on the task, not on one key.
         idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
-                if now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
+                if key not in pinned and bs.owner_task_id(key) not in pinned
+                and now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
     for key, elapsed in idle:
         with _session_owner_scope(key):
             if _human_holds_shared_browser(key):

@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { Tip } from '@/components/ui/tooltip'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
@@ -173,6 +174,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
             event.preventDefault()
             returnFocus.current?.focus()
           }}
+          onInteractOutside={keepOpenForToast()}
           onKeyDown={event => stepKeys(event, props)}
           onOpenAutoFocus={event => {
             // The window itself takes focus, not its first button, so arrows step at once.

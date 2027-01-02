@@ -21,23 +21,16 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, assert_never
 
 from agent.compaction.guard import (
-    GuardDecision,
-    GuardSnapshot,
-    Trigger,
-    TriggerClass,
-    evaluate_local,
-    trigger_class,
+    GuardDecision, GuardSnapshot, Trigger, TriggerClass, evaluate_local, trigger_class,
 )
 from agent.compaction.policy import CompactionPolicy, compute_tail_budget
 from agent.compaction.route_plan import confirmed_window_budget
 # Re-exported API; in-tree callers import agent.compaction._engine_bindings directly (its docstring says why).
 from agent.compaction._engine_bindings import (
-    close_context_engine_session_db,
-    context_engine_persistence,
-    context_engine_session_db,
+    close_context_engine_session_db, context_engine_persistence, context_engine_session_db,
     finalize_context_engine_compression_notification,
 )
 
@@ -64,6 +57,9 @@ class CompactionOutcome(StrEnum):
     NOTHING = "nothing"  # the engine returned rows of the same size; nothing to reclaim
 
 
+_SHRANK = frozenset({CompactionOutcome.COMPACTED, CompactionOutcome.FALLBACK})
+
+
 @dataclass(frozen=True, slots=True)
 class CompactionReport:
     """Frozen result of one ``run``. ``messages`` is what the caller should keep: the engine's rows
@@ -79,7 +75,7 @@ class CompactionReport:
 
     @property
     def changed(self) -> bool:
-        return self.outcome in (CompactionOutcome.COMPACTED, CompactionOutcome.FALLBACK)
+        return self.outcome in _SHRANK
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,13 +93,7 @@ class EngineAdapter(Protocol):
     def count_tokens(self, messages: Sequence[Mapping[str, Any]]) -> int: ...
 
     def compact(
-        self,
-        messages: Messages,
-        *,
-        current_tokens: int,
-        focus: str | None,
-        force: bool,
-        bypass_cooldown: bool,
+        self, messages: Messages, *, current_tokens: int, focus: str | None, force: bool, bypass_cooldown: bool,
     ) -> EngineResult: ...
 
 
@@ -123,10 +113,7 @@ class ContextEngineAdapter:
     __slots__ = ("_count", "engine")
 
     def __init__(
-        self,
-        engine: ContextEngine,
-        *,
-        count_tokens: Callable[[Sequence[Mapping[str, Any]]], int] | None = None,
+        self, engine: ContextEngine, *, count_tokens: Callable[[Sequence[Mapping[str, Any]]], int] | None = None,
     ) -> None:
         self.engine = engine
         self._count = count_tokens or _rough_tokens
@@ -135,13 +122,7 @@ class ContextEngineAdapter:
         return self._count(messages)
 
     def compact(
-        self,
-        messages: Messages,
-        *,
-        current_tokens: int,
-        focus: str | None,
-        force: bool,
-        bypass_cooldown: bool,
+        self, messages: Messages, *, current_tokens: int, focus: str | None, force: bool, bypass_cooldown: bool,
     ) -> EngineResult:
         from agent.compaction.context_compressor import ContextCompressor
 
@@ -176,6 +157,33 @@ def _clamp_policy(policy: CompactionPolicy, stated: int) -> CompactionPolicy:
         threshold=threshold,
         tail_budget=compute_tail_budget(stated, threshold),
     )
+
+
+def _outcome(result: EngineResult, before_tokens: int, after_tokens: int) -> CompactionOutcome:
+    if result.aborted:
+        return CompactionOutcome.ABORTED
+    if after_tokens > before_tokens:
+        return CompactionOutcome.GREW
+    if after_tokens == before_tokens:
+        return CompactionOutcome.NOTHING
+    return CompactionOutcome.FALLBACK if result.fallback_used else CompactionOutcome.COMPACTED
+
+
+def _latches_after(outcome: CompactionOutcome, latches: GuardSnapshot, now_monotonic: float) -> GuardSnapshot:
+    """The latches once a pass ended with *outcome*."""
+    benched_until = now_monotonic + SUMMARY_FAILURE_COOLDOWN_SECONDS
+    clean = GuardSnapshot(anti_thrash_recovery_seconds=latches.anti_thrash_recovery_seconds)
+    match outcome:
+        case CompactionOutcome.COMPACTED:
+            return clean
+        case CompactionOutcome.FALLBACK:  # the window was reclaimed, so no strike, but bench the summary model
+            return replace(clean, summary_failure_cooldown_until=benched_until)
+        case CompactionOutcome.ABORTED:
+            return replace(latches, summary_failure_cooldown_until=benched_until)
+        case CompactionOutcome.GREW | CompactionOutcome.NOTHING:
+            return replace(latches, ineffective_count=latches.ineffective_count + 1)
+        case _:
+            assert_never(outcome)
 
 
 _TOO_FEW_MESSAGES = GuardDecision(allow=False, reason="too_few_messages")
@@ -296,14 +304,8 @@ class CompactionSession:
     # -- the pass ----------------------------------------------------------------------------
 
     def run(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        *,
-        trigger: Trigger,
-        engine: EngineAdapter,
-        now_monotonic: float,
-        now_wall: float,
-        focus: str | None = None,
+        self, messages: Sequence[Mapping[str, Any]], *, trigger: Trigger, engine: EngineAdapter,
+        now_monotonic: float, now_wall: float, focus: str | None = None,
     ) -> CompactionReport:
         """Run one admitted pass through *engine* and fold its outcome into the latches.
 
@@ -313,76 +315,28 @@ class CompactionSession:
         """
         del now_wall
         rows: Messages = [dict(m) for m in messages]
-        before_rows = len(rows)
-        before_tokens = engine.count_tokens(rows)
+        before_tokens = after_tokens = engine.count_tokens(rows)
+        kept, error = rows, None
         tclass = trigger_class(trigger)
         try:
             result = engine.compact(
-                list(rows),
-                current_tokens=before_tokens,
-                focus=focus,
-                force=tclass is TriggerClass.MANUAL,
-                bypass_cooldown=tclass is TriggerClass.OVERFLOW,
+                list(rows), current_tokens=before_tokens, focus=focus,
+                force=tclass is TriggerClass.MANUAL, bypass_cooldown=tclass is TriggerClass.OVERFLOW,
             )
         except Exception as exc:  # a plugin engine may raise anything; the rows stay as they were
             logger.warning("compaction engine raised on %s; rows left unchanged", trigger, exc_info=True)
-            return self._finish(
-                CompactionOutcome.ABORTED, rows, before_tokens, before_tokens, now_monotonic,
-                error=f"{type(exc).__name__}: {exc}",
-            )
-        after_tokens = engine.count_tokens(result.messages)
-        if result.aborted:
-            outcome = CompactionOutcome.ABORTED
-        elif after_tokens > before_tokens:
-            outcome = CompactionOutcome.GREW
-        elif after_tokens == before_tokens:
-            outcome = CompactionOutcome.NOTHING
-        elif result.fallback_used:
-            outcome = CompactionOutcome.FALLBACK
+            outcome, error = CompactionOutcome.ABORTED, f"{type(exc).__name__}: {exc}"
         else:
-            outcome = CompactionOutcome.COMPACTED
-        kept = result.messages if outcome in (CompactionOutcome.COMPACTED, CompactionOutcome.FALLBACK) else rows
-        return self._finish(
-            outcome, kept, before_tokens, after_tokens if kept is not rows else before_tokens, now_monotonic,
-            before_rows=before_rows,
-        )
-
-    def _finish(
-        self,
-        outcome: CompactionOutcome,
-        kept: Messages,
-        before_tokens: int,
-        after_tokens: int,
-        now_monotonic: float,
-        *,
-        before_rows: int | None = None,
-        error: str | None = None,
-    ) -> CompactionReport:
-        snap = self.guard_snapshot
-        if outcome is CompactionOutcome.COMPACTED:
-            snap = GuardSnapshot(anti_thrash_recovery_seconds=snap.anti_thrash_recovery_seconds)
-        elif outcome is CompactionOutcome.FALLBACK:
-            # The window was reclaimed, so no strike, but the summary model failed: bench it.
-            snap = GuardSnapshot(
-                summary_failure_cooldown_until=now_monotonic + SUMMARY_FAILURE_COOLDOWN_SECONDS,
-                anti_thrash_recovery_seconds=snap.anti_thrash_recovery_seconds,
-            )
-        elif outcome is CompactionOutcome.ABORTED:
-            snap = replace(snap, summary_failure_cooldown_until=now_monotonic + SUMMARY_FAILURE_COOLDOWN_SECONDS)
-        else:
-            snap = replace(snap, ineffective_count=snap.ineffective_count + 1)
-        self.guard_snapshot = snap
-        if outcome in (CompactionOutcome.COMPACTED, CompactionOutcome.FALLBACK):
-            self.compaction_count += 1
-            self.last_prompt_tokens = after_tokens
+            result_tokens = engine.count_tokens(result.messages)
+            outcome = _outcome(result, before_tokens, result_tokens)
+            if outcome in _SHRANK:
+                kept, after_tokens = result.messages, result_tokens
+                self.compaction_count += 1
+                self.last_prompt_tokens = result_tokens
+        self.guard_snapshot = _latches_after(outcome, self.guard_snapshot, now_monotonic)
         return CompactionReport(
-            outcome=outcome,
-            before_tokens=before_tokens,
-            after_tokens=after_tokens,
-            before_rows=len(kept) if before_rows is None else before_rows,
-            after_rows=len(kept),
-            error=error,
-            messages=kept,
+            outcome=outcome, before_tokens=before_tokens, after_tokens=after_tokens, before_rows=len(rows),
+            after_rows=len(kept), error=error, messages=kept,
         )
 
     # -- boundary ----------------------------------------------------------------------------

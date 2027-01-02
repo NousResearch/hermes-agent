@@ -237,8 +237,9 @@ function ComposerAboveStrip({
           historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.retry}
+          onRetry={connection.startGateway ?? (connection.gatewaySilent ? undefined : connection.retry)}
           reconnecting={connection.reconnecting}
+          startsGateway={Boolean(connection.startGateway)}
         />
       )}
       <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
@@ -428,7 +429,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   queueEdit: boolean
   replySessionKey: null | string | undefined
   sessionLoading: boolean
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
+  takeBackSend: () => boolean
 }): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
@@ -450,10 +451,13 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
   // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
   // the queue too.
-  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
     event.preventDefault()
     triggerHaptic('cancel')
     void Promise.resolve(state.haltRun())
+  } else if (state.takeBackSend()) {
+    event.preventDefault()
+    triggerHaptic('cancel')
   }
 }
 
@@ -652,6 +656,7 @@ export const ChatBar = memo(function ChatBar({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,
@@ -860,6 +865,7 @@ export const ChatBar = memo(function ChatBar({
     refreshTrigger,
     replaceTriggerWithChip,
     slashFreeTextArgStage,
+    completionList,
     trigger,
     triggerActive,
     triggerActiveExplicit,
@@ -1440,7 +1446,7 @@ export const ChatBar = memo(function ChatBar({
         queueEdit: Boolean(queueEdit),
         replySessionKey,
         sessionLoading,
-        voiceStatus
+        takeBackSend
       })
     }
   }
@@ -1456,6 +1462,7 @@ export const ChatBar = memo(function ChatBar({
     handleToggleAutoSpeak,
     startConversation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus
@@ -1465,8 +1472,8 @@ export const ChatBar = memo(function ChatBar({
     requestGateway: requestBusyConfig,
     clearDraft,
     disabled: composerControlsDisabled,
-    focusInput,
-    insertText,
+    focusInput: () => landLate(focusInput),
+    insertText: text => landLate(() => insertText(text)),
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSteer,
@@ -1477,20 +1484,19 @@ export const ChatBar = memo(function ChatBar({
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
     // silent take sends only what the person already typed — never `submitDraft()` on an empty
     // draft, which mid-run cancels the turn and idle drains the queue.
-    onTranscriptAndSend: text => {
-      const spoken = text.trim()
+    onTranscriptAndSend: text =>
+      landLate(() => {
+        const spoken = text.trim()
 
-      if (spoken) {
-        insertText(spoken)
-        submitDraft()
+        if (spoken) {
+          insertText(spoken)
+        }
 
-        return
-      }
-
-      if (hasComposerPayload) {
-        submitDraft()
-      }
-    },
+        if (spoken || hasComposerPayload) {
+          submitDraft()
+        }
+      }),
+    queueEditRef,
     sessionId,
     sessionKey: activeQueueSessionKey,
     // Snapshot during render: the draft engine's layout effect consumes the
@@ -1501,16 +1507,16 @@ export const ChatBar = memo(function ChatBar({
   })
   cancelVoicePendingRef.current = cancelVoicePending
 
-  // Global Esc-to-cancel when the chat (not the composer input) has focus. A recording
-  // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
+  // Global Esc-to-cancel when the chat (not the composer input) has focus: the
+  // Stop-button halt (parks the queue, ends a dictation).
   useComposerEscCancel({
     awaitingInput,
     busy: activeSwitchBusy(busy, sessionLoading),
-    dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     onCancelReply: () => clearReplyTarget(replySessionKey),
     pendingReply,
-    target: scope.target
+    target: scope.target,
+    takeBackSend
   })
 
   // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
@@ -1615,8 +1621,10 @@ export const ChatBar = memo(function ChatBar({
   const input = (
     <div className={cn('relative', inputWidthClass)}>
       <div
+        {...completionList.fieldProps}
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={surfaceMode.label}
+        aria-multiline
         aria-placeholder={surfaceMode.label}
         {...composerTextEntryProps(touchPointer)}
         {...tapFocus}
@@ -1812,6 +1820,7 @@ export const ChatBar = memo(function ChatBar({
                 activeIndex={triggerActive}
                 items={triggerItems}
                 kind={trigger.kind}
+                listId={completionList.listId}
                 loading={triggerLoading}
                 onHover={hoverTriggerActive}
                 onPick={replaceTriggerWithChip}

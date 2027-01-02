@@ -582,6 +582,7 @@ def test_a_normalized_twin_of_the_reply_counts_as_present(twin, words, pad):
 @given(tool_size=st.integers(0, 6000), pad=st.integers(0, 3000), final_kept=st.booleans())
 @example(tool_size=4000, pad=400, final_kept=False)  # only the closing answer fits
 @example(tool_size=4000, pad=400, final_kept=True)  # the oversized prefix must not undo the shrink
+@example(tool_size=0, pad=229, final_kept=False)  # the persisted marker's own token tips it over
 @example(tool_size=1000, pad=1253, final_kept=False)  # the engine saved less than the closing answer costs
 def test_restoring_the_reply_never_undoes_the_shrink(tool_size, pad, final_kept):
     """A multi-row reply ([text + call][result][closing text]) is restored only as far as compaction still
@@ -602,7 +603,7 @@ def test_restoring_the_reply_never_undoes_the_shrink(tool_size, pad, final_kept)
         assert estimate_messages_tokens_rough(compressed) <= rough_in
     if "Part 1 analysis." in texts:
         assert [m.get("role") for m in compressed][1:4] == ["assistant", "tool", "assistant"]
-    fits_alone = rough_out + estimate_messages_tokens_rough([final]) <= rough_in
+    fits_alone = rough_out + estimate_messages_tokens_rough([{**final, "_db_persisted": True}]) <= rough_in  # as placed
     if final_kept or fits_alone or rough_out >= rough_in:
         assert texts.count("Part 2 conclusion.") == 1, (texts, rough_in, rough_out)
     else:

@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "Ritheann orduithe ! ar óstríomhaire an 
 userMessages.rpc.shellBackendRefusedUnnamed: "Ritheann orduithe ! ar óstríomhaire an gateway, ach níl inneall teirminéil an tseisiúin seo áitiúil, mar sin níor ritheadh an t-ordú. Iarr ar an ngníomhaire é a rith ina ionad."
 userMessages.rpc.slashCrashed: "Níor chríochnaigh /{0}: thuairteáil cúntóir na n-orduithe. Bain triail eile as; clóscríobh /logs don rian."
 userMessages.rpc.slashTimedOut: "Níor chríochnaigh /{0}: chuaigh cúntóir na n-orduithe thar am. Bain triail eile as; má leanann sé ag tarlú, clóscríobh /logs agus tuairiscigh na línte deiridh."
+userMessages.rpc.snapshotRestoreBlocked: "Tá cosc ar {0} sa TUI toisc go n-athraíonn sé an chumraíocht/an staid ar an diosca agus socruithe i dtaisce ag an ngníomhaire beo. Rith sa CLI clasaiceach é, ansin atosaigh an TUI."
 userMessages.rpc.unreachable: "Níl Hermes inrochtana. Mura dtagann sé ar ais, scoir agus rith `hermes doctor`."
 userMessages.rpc.versionSkew: "Níl comhéadan an teirminéil agus cúlchóras Hermes i gcomhréir le chéile (leaganacha éagsúla). Rith /update, nó scoir agus rith `hermes update`, ansin tosaigh an TUI arís."
 userMessages.skills.noneInstalled: "Níl aon scil suiteáilte fós. Clóscríobh /skills browse chun an chatalóg a fheiceáil, nó /skills install <ainm>."

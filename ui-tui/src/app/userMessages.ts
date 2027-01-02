@@ -257,11 +257,32 @@ export const describeSlashExecError = (command: string, err: unknown): string =>
   return describeRpcError(err)
 }
 
-// slash.exec answers 4018 with exactly these texts when it does NOT own the
-// command (tui_gateway/methods_tools.py). Every other 4018 came from a
+// slash.exec answers 4018 with this text when it does NOT own the command
+// (tui_gateway/methods_tools.py). Every other 4018 came from a
 // command.dispatch handler slash.exec already forwarded to (/retry, /undo,
 // /compress, /queue, bundles): re-dispatching would run a mutating command twice.
-const NOT_MINE_REFUSAL_RE = /^skill command: use command\.dispatch for \/|use command\.dispatch for \/snapshot restore/
+const NOT_MINE_REFUSAL_RE = /^skill command: use command\.dispatch for \//
+
+// Older gateways refused a snapshot restore with "use command.dispatch for <command>"; current ones
+// answer slash.exec with the guidance. Never follow that advice: command.dispatch runs a user's
+// `quick_commands.backup` first, and a quick command's own failure can carry the same text.
+const RESTORE_REFUSAL = 'snapshot restore mutates live config/state; use command.dispatch for '
+
+const RESTORE_COMMANDS = [
+  { command: '/backup snapshot restore', typed: /^backup\s+snapshot\s+(?:restore|rewind)(?:\s|$)/i },
+  { command: '/snapshot restore', typed: /^snap(?:shot)?\s+(?:restore|rewind)(?:\s|$)/i }
+]
+
+/** The guidance for a typed snapshot restore an older gateway refused, else null. */
+export const blockedRestoreNotice = (name: string, arg: string, err: unknown): null | string => {
+  const { code, message } = rpcShape(err)
+
+  const blocked =
+    code === RPC_NOT_DISPATCHABLE &&
+    RESTORE_COMMANDS.find(r => message === RESTORE_REFUSAL + r.command && r.typed.test(`${name} ${arg}`))
+
+  return blocked ? t('userMessages.rpc.snapshotRestoreBlocked', blocked.command) : null
+}
 
 /** The gateway's refusal of files on a command that takes none (it ran nothing). */
 export const refusesAttachments = (err: unknown): boolean => /does not take attachments/i.test(rpcData(err).detail)
@@ -279,8 +300,8 @@ export const shouldFallbackToDispatch = (err: unknown): boolean => {
   }
 
   // Legacy/attached backends without a code: keep the historical behaviour
-  // unless the text is unmistakably a helper failure.
-  return !/slash worker|timed out|not connected|not running/.test(message ?? '')
+  // unless the text is unmistakably a helper failure or a restore refusal.
+  return !/slash worker|timed out|not connected|not running|snapshot restore mutates live/.test(message ?? '')
 }
 
 // ── Turn failures (message.complete status=error) ─────────────────────────

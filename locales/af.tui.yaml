@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "!-opdragte loop op die gateway-gasheer, m
 userMessages.rpc.shellBackendRefusedUnnamed: "!-opdragte loop op die gateway-gasheer, maar hierdie sessie se terminaal-backend is nie plaaslik nie, so die opdrag is nie uitgevoer nie. Vra eerder die agent om dit uit te voer."
 userMessages.rpc.slashCrashed: "/{0} is nie voltooi nie: die opdraghelper het omgeval. Probeer weer; tik /logs vir die spoor."
 userMessages.rpc.slashTimedOut: "/{0} is nie voltooi nie: die opdraghelper het uitgetel. Probeer weer; as dit aanhou gebeur, tik /logs en rapporteer die laaste reëls."
+userMessages.rpc.snapshotRestoreBlocked: "{0} is in die TUI geblokkeer omdat dit konfigurasie/toestand op skyf verander terwyl die lewendige agent instellings in die kas het. Voer dit in die klassieke CLI uit en herbegin dan die TUI."
 userMessages.rpc.unreachable: "Hermes is nie bereikbaar nie. As dit nie terugkom nie, maak toe en voer `hermes doctor` uit."
 userMessages.rpc.versionSkew: "Die terminaal-UI en die Hermes-agterkant is nie gesinchroniseer nie (verskillende weergawes). Voer /update uit, of verlaat en voer `hermes update` uit, en begin dan die TUI weer."
 userMessages.skills.noneInstalled: "Nog geen vaardighede geïnstalleer nie. Tik /skills browse om die katalogus te sien, of /skills install <naam>."

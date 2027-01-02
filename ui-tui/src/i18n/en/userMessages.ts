@@ -69,7 +69,10 @@ export const userMessagesEn = {
         `/${command} did not finish: the command helper timed out. Try again; if it keeps happening, type /logs and report the last lines.`,
       /** `{0}` = slash command name without the slash. */
       slashCrashed: (command: string) =>
-        `/${command} did not finish: the command helper crashed. Try again; type /logs for the trace.`
+        `/${command} did not finish: the command helper crashed. Try again; type /logs for the trace.`,
+      /** `{0}` = the restore command with its slash, e.g. `/backup snapshot restore`. */
+      snapshotRestoreBlocked: (command: string) =>
+        `${command} is blocked in the TUI because it changes config/state on disk while the live agent has cached settings. Run it in the classic CLI, then restart the TUI.`
     },
 
     turn: {

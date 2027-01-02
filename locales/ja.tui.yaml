@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "! コマンドはゲートウェイのホ
 userMessages.rpc.shellBackendRefusedUnnamed: "! コマンドはゲートウェイのホストで実行されますが、このセッションのターミナルバックエンドはローカルではないため、コマンドは実行されませんでした。代わりにエージェントに実行を依頼してください。"
 userMessages.rpc.slashCrashed: "/{0} が完了しませんでした: コマンドヘルパーがクラッシュしました。再度お試しください。トレースは /logs で確認できます。"
 userMessages.rpc.slashTimedOut: "/{0} が完了しませんでした: コマンドヘルパーがタイムアウトしました。再度お試しください。繰り返す場合は /logs と入力し、末尾の行を報告してください。"
+userMessages.rpc.snapshotRestoreBlocked: "{0} は TUI ではブロックされています。稼働中のエージェントが設定をキャッシュしている間に、ディスク上の設定/状態を変更するためです。クラシック CLI で実行してから、TUI を再起動してください。"
 userMessages.rpc.unreachable: "Hermes に接続できません。復旧しない場合は終了して `hermes doctor` を実行してください。"
 userMessages.rpc.versionSkew: "ターミナル UI と Hermes バックエンドのバージョンが一致していません。/update を実行するか、終了して `hermes update` を実行してから TUI を再起動してください。"
 userMessages.skills.noneInstalled: "スキルはまだインストールされていません。/skills browse でカタログを表示するか、/skills install <name> を実行してください。"

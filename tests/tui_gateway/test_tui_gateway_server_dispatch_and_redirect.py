@@ -1172,10 +1172,7 @@ def test_snapshot_restore_is_blocked_from_tui_worker():
     finally:
         server._sessions.pop("sid", None)
 
-    assert worker_resp["error"]["code"] == 4018
-    assert (
-        "snapshot restore mutates live config/state" in worker_resp["error"]["message"]
-    )
+    assert worker_resp["result"] == dispatch_resp["result"]
     assert dispatch_resp["result"]["type"] == "exec"
     assert (
         "/backup snapshot restore is blocked in the TUI" in dispatch_resp["result"]["output"]

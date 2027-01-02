@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "تعمل أوامر ! على مضيف ا�
 userMessages.rpc.shellBackendRefusedUnnamed: "تعمل أوامر ! على مضيف البوابة، لكن واجهة الطرفية لهذه الجلسة ليست محلية، لذلك لم يُنفَّذ الأمر. اطلب من الوكيل تنفيذه بدلاً من ذلك."
 userMessages.rpc.slashCrashed: "لم يكتمل /{0}: تعطّل مساعد الأوامر. حاول مرة أخرى؛ اكتب /logs لعرض التتبّع."
 userMessages.rpc.slashTimedOut: "لم يكتمل /{0}: انتهت مهلة مساعد الأوامر. حاول مرة أخرى؛ وإن تكرّر الأمر، اكتب /logs وأبلغ عن الأسطر الأخيرة."
+userMessages.rpc.snapshotRestoreBlocked: "{0} محظور في واجهة TUI لأنه يغيّر الإعدادات/الحالة على القرص بينما يحتفظ الوكيل النشط بإعدادات مخزّنة مؤقتًا. شغّله في CLI الكلاسيكي، ثم أعد تشغيل TUI."
 userMessages.rpc.unreachable: "تعذّر الوصول إلى Hermes. إن لم يعد، أغلق البرنامج وشغّل `hermes doctor`."
 userMessages.rpc.versionSkew: "واجهة الطرفية والخادم الخلفي لـ Hermes غير متوافقين (إصداران مختلفان). شغّل /update، أو اخرج وشغّل `hermes update`، ثم ابدأ واجهة الطرفية من جديد."
 userMessages.skills.noneInstalled: "لم تُثبَّت أي مهارات بعد. اكتب /skills browse لاستعراض الفهرس، أو /skills install <name>."

@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "! 命令在网关主机上运行，但此
 userMessages.rpc.shellBackendRefusedUnnamed: "! 命令在网关主机上运行，但此会话的终端后端不是本地的，因此未执行该命令。请改为让代理运行。"
 userMessages.rpc.slashCrashed: "/{0} 未能完成：命令助手崩溃。请重试；输入 /logs 查看堆栈跟踪。"
 userMessages.rpc.slashTimedOut: "/{0} 未能完成：命令助手超时。请重试；如果反复出现，请输入 /logs 并报告最后几行。"
+userMessages.rpc.snapshotRestoreBlocked: "{0} 在 TUI 中已被阻止，因为它会更改磁盘上的配置/状态，而运行中的代理仍使用缓存的设置。请在经典 CLI 中运行，然后重启 TUI。"
 userMessages.rpc.unreachable: "无法连接到 Hermes。如果它没有恢复，请退出并运行 `hermes doctor`。"
 userMessages.rpc.versionSkew: "终端 UI 与 Hermes 后端不同步（版本不一致）。请运行 /update，或退出后运行 `hermes update`，然后重新启动 TUI。"
 userMessages.skills.noneInstalled: "尚未安装任何技能。输入 /skills browse 浏览目录，或 /skills install <name>。"

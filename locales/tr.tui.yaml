@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "! komutları gateway ana makinesinde çal
 userMessages.rpc.shellBackendRefusedUnnamed: "! komutları gateway ana makinesinde çalışır, ancak bu oturumun terminal arka ucu yerel olmadığından komut çalıştırılmadı. Bunun yerine ajandan çalıştırmasını isteyin."
 userMessages.rpc.slashCrashed: "/{0} tamamlanamadı: komut yardımcısı çöktü. Yeniden deneyin; iz kaydı için /logs yazın."
 userMessages.rpc.slashTimedOut: "/{0} tamamlanamadı: komut yardımcısı zaman aşımına uğradı. Yeniden deneyin; tekrarlanırsa /logs yazıp son satırları bildirin."
+userMessages.rpc.snapshotRestoreBlocked: "{0} TUI'de engellendi; çünkü canlı ajan önbelleğe alınmış ayarları kullanırken diskteki yapılandırmayı/durumu değiştirir. Klasik CLI'de çalıştırın, ardından TUI'yi yeniden başlatın."
 userMessages.rpc.unreachable: "Hermes'e ulaşılamıyor. Geri gelmezse çıkın ve `hermes doctor` komutunu çalıştırın."
 userMessages.rpc.versionSkew: "Terminal arayüzü ile Hermes arka ucu uyumsuz (farklı sürümler). /update çalıştırın ya da çıkıp `hermes update` çalıştırın, ardından TUI'yi yeniden başlatın."
 userMessages.skills.noneInstalled: "Henüz skill yüklü değil. Kataloğu görmek için /skills browse yazın ya da /skills install <name> kullanın."

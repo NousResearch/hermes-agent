@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "Команди ! виконуються �
 userMessages.rpc.shellBackendRefusedUnnamed: "Команди ! виконуються на хості шлюзу, але термінальний бекенд цієї сесії не локальний, тому команду не виконано. Попросіть агента виконати її."
 userMessages.rpc.slashCrashed: "/{0} не завершилася: помічник команд аварійно завершив роботу. Спробуйте ще раз; введіть /logs, щоб побачити трасування."
 userMessages.rpc.slashTimedOut: "/{0} не завершилася: час очікування помічника команд минув. Спробуйте ще раз; якщо повторюється, введіть /logs і повідомте про останні рядки."
+userMessages.rpc.snapshotRestoreBlocked: "{0} заблоковано в TUI, бо ця команда змінює конфігурацію/стан на диску, поки активний агент має кешовані налаштування. Виконайте її в класичному CLI, а потім перезапустіть TUI."
 userMessages.rpc.unreachable: "Hermes недоступний. Якщо він не повернеться, вийдіть і запустіть `hermes doctor`."
 userMessages.rpc.versionSkew: "Термінальний інтерфейс і бекенд Hermes не синхронізовані (різні версії). Виконайте /update або вийдіть і виконайте `hermes update`, а потім запустіть TUI знову."
 userMessages.skills.noneInstalled: "Навичок ще не встановлено. Введіть /skills browse, щоб переглянути каталог, або /skills install <name>."

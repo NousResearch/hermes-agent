@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "!-Befehle laufen auf dem Gateway-Host, ab
 userMessages.rpc.shellBackendRefusedUnnamed: "!-Befehle laufen auf dem Gateway-Host, aber das Terminal-Backend dieser Sitzung ist nicht lokal, daher wurde der Befehl nicht ausgeführt. Bitten Sie stattdessen den Agenten, ihn auszuführen."
 userMessages.rpc.slashCrashed: "/{0} wurde nicht abgeschlossen: Der Befehls-Helfer ist abgestürzt. Versuchen Sie es erneut; /logs zeigt den Trace."
 userMessages.rpc.slashTimedOut: "/{0} wurde nicht abgeschlossen: Zeitüberschreitung beim Befehls-Helfer. Versuchen Sie es erneut; falls es wiederholt passiert, geben Sie /logs ein und melden Sie die letzten Zeilen."
+userMessages.rpc.snapshotRestoreBlocked: "{0} ist in der TUI gesperrt, weil es Konfiguration/Zustand auf der Festplatte ändert, während der laufende Agent Einstellungen zwischengespeichert hat. Führen Sie es in der klassischen CLI aus und starten Sie dann die TUI neu."
 userMessages.rpc.unreachable: "Hermes ist nicht erreichbar. Falls es nicht zurückkommt, beenden Sie und führen Sie `hermes doctor` aus."
 userMessages.rpc.versionSkew: "Terminal-UI und Hermes-Backend passen nicht zusammen (unterschiedliche Versionen). Führen Sie /update aus, oder beenden Sie, führen Sie `hermes update` aus und starten Sie die TUI erneut."
 userMessages.skills.noneInstalled: "Noch keine Skills installiert. Geben Sie /skills browse ein, um den Katalog zu sehen, oder /skills install <name>."

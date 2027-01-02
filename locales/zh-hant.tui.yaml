@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "! 指令在閘道主機上執行，但此
 userMessages.rpc.shellBackendRefusedUnnamed: "! 指令在閘道主機上執行，但此工作階段的終端後端不是本機，因此未執行該指令。請改請代理執行。"
 userMessages.rpc.slashCrashed: "/{0} 未能完成：指令輔助程式當機。請再試一次；輸入 /logs 檢視堆疊追蹤。"
 userMessages.rpc.slashTimedOut: "/{0} 未能完成：指令輔助程式逾時。請再試一次；如果反覆發生，請輸入 /logs 並回報最後幾行。"
+userMessages.rpc.snapshotRestoreBlocked: "{0} 在 TUI 中已被封鎖，因為它會變更磁碟上的設定/狀態，而執行中的代理仍使用快取的設定。請在經典 CLI 中執行，然後重新啟動 TUI。"
 userMessages.rpc.unreachable: "無法連線到 Hermes。如果它沒有恢復，請結束並執行 `hermes doctor`。"
 userMessages.rpc.versionSkew: "終端機 UI 與 Hermes 後端不同步（版本不一致）。請執行 /update，或離開後執行 `hermes update`，然後重新啟動 TUI。"
 userMessages.skills.noneInstalled: "尚未安裝任何技能。輸入 /skills browse 瀏覽目錄，或 /skills install <name>。"

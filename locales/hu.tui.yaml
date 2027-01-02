@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "A !-parancsok a gateway gépén futnak, d
 userMessages.rpc.shellBackendRefusedUnnamed: "A !-parancsok a gateway gépén futnak, de ennek a munkamenetnek a terminál-backendje nem helyi, ezért a parancs nem futott le. Kérd meg inkább az ügynököt, hogy futtassa."
 userMessages.rpc.slashCrashed: "A /{0} nem fejeződött be: a parancssegítő összeomlott. Próbáld újra; a nyomkövetéshez írd be: /logs."
 userMessages.rpc.slashTimedOut: "A /{0} nem fejeződött be: a parancssegítő túllépte az időkeretet. Próbáld újra; ha ismétlődik, írd be a /logs parancsot, és jelentsd az utolsó sorokat."
+userMessages.rpc.snapshotRestoreBlocked: "A(z) {0} le van tiltva a TUI-ban, mert módosítja a lemezen lévő konfigurációt/állapotot, miközben az élő ágens gyorsítótárazott beállításokat használ. Futtasd a klasszikus CLI-ben, majd indítsd újra a TUI-t."
 userMessages.rpc.unreachable: "A Hermes nem érhető el. Ha nem tér vissza, lépj ki, és futtasd a `hermes doctor` parancsot."
 userMessages.rpc.versionSkew: "A terminálos felület és a Hermes backend nincs szinkronban (eltérő verziók). Futtasd az /update parancsot, vagy lépj ki, futtasd a `hermes update` parancsot, majd indítsd újra a TUI-t."
 userMessages.skills.noneInstalled: "Még nincs telepített skill. A katalógushoz írd be: /skills browse, vagy telepíts egyet: /skills install <name>."

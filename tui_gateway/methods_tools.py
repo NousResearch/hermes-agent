@@ -1079,8 +1079,9 @@ def _(rid, params: dict) -> dict:
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})
-    if base in _WORKER_BLOCKED_COMMANDS and _is_snapshot_restore(arg):
-        return _err(rid, 4018, "snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore")
+    # Answered here, never as a "use command.dispatch" refusal: that retry would run quick_commands.backup.
+    if base in _WORKER_BLOCKED_COMMANDS and (blocked := _cmd_snapshot(rid, params, session, base, arg)):
+        return blocked
     # Pending-input built-ins route straight to command.dispatch (some clients fail the
     # error-then-retry fallback); bundles go the same way under their resolved key.
     with _session_home_scope(session):  # a secondary-only bundle must route too (#110695)

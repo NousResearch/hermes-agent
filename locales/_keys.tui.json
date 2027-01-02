@@ -1417,6 +1417,7 @@
   "userMessages.rpc.shellBackendRefusedUnnamed",
   "userMessages.rpc.slashCrashed",
   "userMessages.rpc.slashTimedOut",
+  "userMessages.rpc.snapshotRestoreBlocked",
   "userMessages.rpc.unreachable",
   "userMessages.rpc.versionSkew",
   "userMessages.skills.noneInstalled",

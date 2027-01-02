@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "Os comandos ! são executados no host do 
 userMessages.rpc.shellBackendRefusedUnnamed: "Os comandos ! são executados no host do gateway, mas o backend de terminal desta sessão não é local, então o comando não foi executado. Peça ao agente para executá-lo."
 userMessages.rpc.slashCrashed: "/{0} não foi concluído: o auxiliar de comandos travou. Tente novamente; digite /logs para ver o rastreamento."
 userMessages.rpc.slashTimedOut: "/{0} não foi concluído: o auxiliar de comandos excedeu o tempo limite. Tente novamente; se continuar acontecendo, digite /logs e informe as últimas linhas."
+userMessages.rpc.snapshotRestoreBlocked: "{0} está bloqueado na TUI porque altera a configuração/o estado em disco enquanto o agente ativo tem configurações em cache. Execute-o na CLI clássica e depois reinicie a TUI."
 userMessages.rpc.unreachable: "O Hermes não está acessível. Se não voltar, saia e execute `hermes doctor`."
 userMessages.rpc.versionSkew: "A interface do terminal e o backend do Hermes estão fora de sincronia (versões diferentes). Execute /update, ou saia e execute `hermes update`, depois inicie a TUI novamente."
 userMessages.skills.noneInstalled: "Nenhuma skill instalada ainda. Digite /skills browse para ver o catálogo, ou /skills install <nome>."

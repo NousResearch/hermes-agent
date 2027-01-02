@@ -1441,6 +1441,7 @@ userMessages.rpc.shellBackendRefused: "! 명령은 게이트웨이 호스트에�
 userMessages.rpc.shellBackendRefusedUnnamed: "! 명령은 게이트웨이 호스트에서 실행되지만 이 세션의 터미널 백엔드가 로컬이 아니므로 명령을 실행하지 않았습니다. 대신 에이전트에게 실행을 요청하세요."
 userMessages.rpc.slashCrashed: "/{0} 이(가) 완료되지 않았어요: 명령 도우미가 크래시했어요. 다시 시도하고, 트레이스는 /logs 로 확인하세요."
 userMessages.rpc.slashTimedOut: "/{0} 이(가) 완료되지 않았어요: 명령 도우미가 시간 초과됐어요. 다시 시도하고, 계속되면 /logs 를 입력해 마지막 줄들을 보고해 주세요."
+userMessages.rpc.snapshotRestoreBlocked: "{0} 은(는) TUI에서 차단돼요. 실행 중인 에이전트가 설정을 캐시한 상태에서 디스크의 설정/상태를 바꾸기 때문이에요. 클래식 CLI에서 실행한 다음 TUI를 다시 시작하세요."
 userMessages.rpc.unreachable: "Hermes에 연결할 수 없어요. 돌아오지 않으면 종료하고 `hermes doctor` 를 실행해 주세요."
 userMessages.rpc.versionSkew: "터미널 UI와 Hermes 백엔드의 버전이 서로 달라요. /update 를 실행하거나, 종료 후 `hermes update` 를 실행한 뒤 TUI를 다시 시작하세요."
 userMessages.skills.noneInstalled: "설치된 스킬이 아직 없어요. /skills browse 로 카탈로그를 보거나 /skills install <이름> 을 입력하세요."

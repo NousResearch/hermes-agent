@@ -13,6 +13,7 @@ import { isRetiredSlashCommand, retiredSlashNotice, slashExpansions, tuiOffersSl
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
+  blockedRestoreNotice,
   describeSlashExecError,
   isUnsupportedCommand,
   refusesAttachments,
@@ -287,6 +288,12 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         // did not exist.
         if (isUnsupportedCommand(execErr)) {
           return sys(describeSlashExecError(parsed.name, execErr))
+        }
+
+        const restoreNotice = blockedRestoreNotice(parsed.name, parsed.arg, execErr)
+
+        if (restoreNotice) {
+          return sys(restoreNotice)
         }
 
         if (!shouldFallbackToDispatch(execErr)) {

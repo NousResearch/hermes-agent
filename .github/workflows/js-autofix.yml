@@ -28,7 +28,8 @@ name: auto-fix lint issues & formatting
 #      Checks out, downloads the patch artifact, applies it, pushes to the
 #      bot/js-autofix branch, creates/updates a PR, and enables auto-merge.
 #      This job never runs pnpm, never installs anything, never executes any
-#      repo code. The only input it trusts is the patch artifact.
+#      repo code. The patch artifact comes from a job that ran repo code, so
+#      this job checks it again, against the same rules, before the commit.
 #      Skipped entirely when generate-patch reports no fixes (has-fixes != true).
 #      The PR auto-merges (squash) once CI passes. If CI fails or main moves,
 #      the PR is auto-closed and the branch deleted — the next run re-applies
@@ -49,6 +50,39 @@ on:
 
 permissions:
   contents: read # default; apply-patch job overrides to write
+
+# What a patch may touch. generate-patch builds the patch with these rules and
+# apply-patch checks it with them.
+env:
+  # Every JS/TS/JSON file that the dep-version-gate ruleset or CODEOWNERS guards
+  # (package manifests, oxlint configs, workflow and CI files), plus files and
+  # whole directories that `pnpm run fix` never writes to and that hold what
+  # release, signing and publishing jobs run or publish. A patch that contains a
+  # file with a required review makes the bot PR wait for it, and auto-merge then
+  # stops. The check step in js-tests.yml still reports their lint errors.
+  # Both jobs add (glob) magic, which makes "**/" also match files at the repo
+  # root; plain pathspec wildcards do not.
+  GUARDED_GLOBS: |-
+    **/package.json
+    **/*package-lock.json
+    **/oxlint.config.*
+    **/oxlint-plugins/**
+    **/.oxfmtrc.json
+    .github/**
+    apps/bootstrap-installer/src-tauri/**
+    apps/bootstrap-installer/vite.config.ts
+    apps/desktop/electron-builder.config.cjs
+    apps/desktop/product-identity.cjs
+    apps/desktop/scripts/**
+    apps/desktop/update-feed.cjs
+    apps/docs/**
+    hermes_cli/data/**
+    pm/**
+    scripts/**
+    tests/fixtures/prompt_surface/**
+    tests/install/e2e-assets/**
+    website/**
+  SOURCE_FILE_RE: '\.(js|cjs|mjs|ts|tsx|json)$'
 
 concurrency:
   group: ts-autofix-${{ github.ref }}
@@ -86,21 +120,8 @@ jobs:
       - name: Produce patch
         id: produce-patch
         run: |
-          # Exclude every file that the dep-version-gate ruleset guards
-          # (package manifests, eslint configs, workflow files). A patch
-          # that contains one of these files makes the bot PR wait for a
-          # team review, and auto-merge then stops. The check step in
-          # typecheck.yml still reports their lint errors.
-          # The (glob) magic makes "**/" also match files at the repo
-          # root, which plain pathspec wildcards do not.
-          EXCLUDES=(
-            ':(exclude,glob)**/package.json'
-            ':(exclude,glob)**/package-lock.json'
-            ':(exclude,glob)**/oxlint.config.*'
-            ':(exclude,glob)**/oxlint-plugins/**'
-            ':(exclude,glob)**/.oxfmtrc.json'
-            ':(exclude,glob).github/**'
-          )
+          mapfile -t GUARDED <<< "$GUARDED_GLOBS"
+          EXCLUDES=("${GUARDED[@]/#/:(exclude,glob)}")
           if git diff --quiet -- . "${EXCLUDES[@]}"; then
             echo "No fixes needed."
             echo "has-fixes=false" >> "$GITHUB_OUTPUT"
@@ -114,7 +135,7 @@ jobs:
             # Reject patches that touch anything outside JS/TS/JSON sources.
             # `pnpm run fix` should only ever modify those; anything else means
             # oxlint/oxfmt or a plugin went rogue and we refuse to ship it.
-            BAD=$(git diff --name-only -- . "${EXCLUDES[@]}" | grep -vE '\.(js|cjs|mjs|ts|tsx|json)$' || true)
+            BAD=$(git diff --name-only -- . "${EXCLUDES[@]}" | grep -vE "$SOURCE_FILE_RE" || true)
             if [ -n "$BAD" ]; then
               echo "::error::Refusing to upload patch — touches disallowed files:"
               echo "$BAD"
@@ -201,16 +222,32 @@ jobs:
             exit 0
           fi
 
-          # Apply the patch produced by the unprivileged job.
-          git apply --check "$RUNNER_TEMP/js-fix.patch" || {
+          # Apply the patch produced by the unprivileged job, to the index only:
+          # no file of it lands in the checkout this privileged job runs from.
+          git apply --cached "$RUNNER_TEMP/js-fix.patch" || {
             echo "::error::Patch does not apply cleanly. Branch may have moved."
             exit 1
           }
-          git apply "$RUNNER_TEMP/js-fix.patch"
+
+          # generate-patch ran repo code, so its own filter proves nothing here.
+          # `pnpm run fix` only edits the content of tracked source files. Refuse
+          # guarded files, other file types, new, deleted and renamed files, mode
+          # changes, symlinks and submodules. git quotes a path that holds a quote
+          # or a control character; such a path does not match and is refused.
+          # -a: without it grep hides a line that is not valid UTF-8.
+          TAB=$'\t'
+          mapfile -t GUARDED <<< "$GUARDED_GLOBS"
+          CHANGES=$(git -c core.quotePath=false diff --cached --raw --no-renames --no-abbrev)
+          BAD=$(grep -avE "^:(100644 100644|100755 100755) [0-9a-f]+ [0-9a-f]+ M${TAB}[^\"].*$SOURCE_FILE_RE" <<< "$CHANGES" || true)
+          GUARDED_CHANGES=$(git diff --cached --name-only --no-renames -- "${GUARDED[@]/#/:(glob)}")
+          if [ -n "$BAD$GUARDED_CHANGES" ]; then
+            echo "::error::Refusing the patch: it does more than edit source files:"
+            printf '%s\n' "$BAD" "$GUARDED_CHANGES"
+            exit 1
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
           git commit -m "fmt(js): \`pnpm run fix\` on merge"
 
           # Push to the dedicated bot branch. Force-push is safe here:

@@ -1412,6 +1412,38 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
                              ("task_id", "ok", "reason", "fanout", "child_ids", "new_title"), _decompose_ok_line)
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    """Diagnose (and with --fix, repair) a frozen kanban queue."""
+    from hermes_cli import kanban_doctor
+
+    return kanban_doctor.doctor_command(args)
+
+
+def _cmd_pause_lease(args: argparse.Namespace) -> int:
+    """Hold new kanban spawns with a time-limited lease (never edits config)."""
+    from hermes_cli import kanban_pause
+
+    ttl_minutes = float(getattr(args, "ttl_minutes", 15.0) or 15.0)
+    lease = kanban_pause.acquire_lease(reason=getattr(args, "reason", None) or "",
+                                       ttl_seconds=ttl_minutes * 60.0)
+    until = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(lease["until"]))
+    print(f"⏸  kanban spawns held by lease until {until} "
+          f"({int(lease['ttl_seconds'])}s; reason: {lease['reason'] or 'none'})")
+    print("   In-flight workers keep running. Release early: hermes kanban resume")
+    return 0
+
+
+def _cmd_resume_lease(args: argparse.Namespace) -> int:
+    """Release the kanban pause lease; spawns resume on the next tick."""
+    from hermes_cli import kanban_pause
+
+    if kanban_pause.release_lease():
+        print("▶  kanban pause lease released; spawns resume on the next dispatcher tick.")
+    else:
+        print("No kanban pause lease was held.")
+    return 0
+
+
 _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
@@ -1432,6 +1464,7 @@ _HANDLERS = {
     "notify-list": _cmd_notify_list, "notify-unsubscribe": _cmd_notify_unsubscribe,
     "context": _cmd_context, "specify": _cmd_specify, "decompose": _cmd_decompose,
     "gc": _cmd_gc,
+    "doctor": _cmd_doctor, "pause": _cmd_pause_lease, "resume": _cmd_resume_lease,
 }
 
 

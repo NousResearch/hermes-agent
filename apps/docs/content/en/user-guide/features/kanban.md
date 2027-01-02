@@ -1454,6 +1454,48 @@ Duplicate delivery across gateways is prevented by the atomic per-event claim
 in the board DB. No relays, credential sharing, or extra dispatchers are
 needed — each agent's gateway simply delivers through its own adapters.
 
+## When the queue stops moving (frozen queue)
+
+Symptoms: cards sit in `ready` and no workers start.
+
+- The gateway log (`logs/gateway.log`) repeats `kanban dispatcher stuck: ready queue non-empty for N consecutive ticks but 0 workers spawned`.
+- After `kanban.stuck_alert_ticks` consecutive stuck ticks (default 10) the gateway sends one short notice to the home channel of each served profile (`<platform>.home_channel`) saying the queue is stuck, why, and what to run. It sends once per incident, not every tick.
+- `kanban.max_spawn: 0` with a non-empty ready queue and no pause lease is healed automatically once per incident: the dispatcher restores the last positive `kanban.max_spawn` it saw (or a modest default if it never saw one) and logs `kanban dispatcher self-heal: ...`.
+
+Diagnose with:
+
+```
+hermes kanban doctor          # read-only: spawn cap, pause lease, dispatcher tick, per-board counts
+hermes kanban doctor --fix    # clears an expired pause lease; restores a frozen max_spawn
+```
+
+The report shows `kanban.max_spawn`, the pause lease (active/expired/none), whether the global
+`hermes pause` sentinel is engaged, the dispatcher's last tick and stuck flag, per-board
+`running / ready / todo / triage / review / blocked` counts, and any triage card older than 24 h
+(nothing promotes triage cards automatically — they are listed, never moved).
+
+To hold new spawns on purpose, use a lease instead of editing config:
+
+```
+hermes kanban pause --ttl-minutes 15 --reason "gateway restart"
+hermes kanban resume
+```
+
+The lease (`<kanban_home>/kanban/dispatcher_pause.json`) has an owner, a reason and an expiry.
+While it is active no workers are spawned and auto-decompose is held; in-flight workers keep
+running and reclaim/stale handling still ticks. An expired or corrupt lease is ignored and
+deleted by the dispatcher, so a script that crashes after pausing cannot freeze the queue.
+
+Manual last resort (same effect as the self-heal, when a stale `0` is kept in `config.yaml`):
+
+```
+hermes config set kanban.max_spawn 8
+```
+
+Verify: the log shows `kanban dispatcher: max_spawn 0 -> 8 (config changed; applies without a
+restart)` followed by a `kanban dispatcher [<board>]: spawned=N` line, and `hermes kanban doctor`
+no longer reports STUCK.
+
 ## Runs — one row per attempt
 
 Canonical workers execute through the assigned agent's gateway owner. The local

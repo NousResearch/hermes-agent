@@ -37,6 +37,63 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
+# Consecutive stuck ticks before the one-shot chat alert to the owner's home channel.
+_STUCK_ALERT_TICKS = 10
+
+
+def _stuck_alert_ticks(kanban_cfg: dict) -> int:
+    """``kanban.stuck_alert_ticks`` (default 10), never below the health window."""
+    raw = kanban_cfg.get("stuck_alert_ticks", _STUCK_ALERT_TICKS)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _STUCK_ALERT_TICKS
+    return max(value, _HEALTH_WINDOW)
+
+
+def _kanban_stuck_message(*, bad_ticks: int, interval: float, max_spawn: Any,
+                          held: str = "", healed: str = "") -> str:
+    """One concise notice for the owner: what is stuck, why, what to do about it."""
+    minutes = max(1, int(round(bad_ticks * max(interval, 1.0) / 60.0)))
+    if healed:
+        why = f"kanban.max_spawn was 0 and was restored automatically ({healed})."
+    elif held:
+        why = f"{held}."
+    elif max_spawn == 0:
+        why = "kanban.max_spawn is 0 (spawns disabled)."
+    else:
+        why = "no worker was spawned (check the assignee profiles: venv, PATH, credentials)."
+    return (
+        "Kanban queue stuck: ready work waited "
+        f"{bad_ticks} dispatcher ticks (~{minutes} min) with no worker started.\n"
+        f"Why: {why}\n"
+        "Check: run `hermes kanban doctor` (add `--fix` to clear a frozen spawn cap or expired pause)."
+    )
+
+
+def _heal_frozen_max_spawn(dispatcher: Any, bad_ticks: int) -> Optional[str]:
+    """Restore a frozen ``kanban.max_spawn: 0`` to the last good value (once per incident).
+
+    Returns the log line when a restore was written, None when there was
+    nothing to restore or the config write failed. The next tick's
+    ``refresh_caps`` picks the restored value up, so spawns resume without a
+    restart. Only a real ``0`` is touched: a lease pause is never "healed".
+    """
+    settings = dispatcher.settings
+    if dispatcher.paused_by_lease or settings.max_spawn != 0:
+        return None
+    try:
+        from hermes_cli import kanban_pause as _pause
+        restored = _pause.recover_max_spawn(dispatcher.last_good_max_spawn)
+    except Exception as exc:
+        logger.warning("kanban dispatcher self-heal: could not restore kanban.max_spawn (%s)", exc)
+        return None
+    logger.warning(
+        "kanban dispatcher self-heal: ready queue stuck for %d ticks with kanban.max_spawn=0; "
+        "restored %s (revert: hermes config set kanban.max_spawn 0)",
+        bad_ticks, restored,
+    )
+    return restored
 
 
 class GatewayKanbanWatchersMixin:
@@ -54,6 +111,35 @@ class GatewayKanbanWatchersMixin:
     async def _sleep_between_ticks(self, interval: float) -> None:
         """Sleep *interval* (floored to 1s); stop() ends it at once."""
         await interruptible_sleep(self, max(interval, 1.0))
+
+    async def _kanban_alert_stuck(self, message: str) -> None:
+        """Send one stuck-queue notice to every served profile's home channel.
+
+        The destination follows the gateway's normal home-channel config
+        (``<platform>.home_channel``), so no per-install recipient is baked in.
+        Delivery is best effort; a failure is logged, never raised.
+        """
+        try:
+            targets = list(self._served_home_channel_transports())
+        except Exception:
+            targets = []
+        if not targets:
+            logger.warning(
+                "kanban dispatcher stuck: no home channel is configured, so no chat alert was sent: %s",
+                message.replace("\n", " | "),
+            )
+            return
+        sent = 0
+        for _profile, platform, _cfg, home, transport in targets:
+            try:
+                if await self._send_home_channel_message(
+                        platform, home, transport, message,
+                        "Kanban stuck-queue alert failed for %s:%s: %s"):
+                    sent += 1
+            except Exception:
+                logger.exception("kanban dispatcher stuck: alert delivery failed on %s", platform)
+        logger.info("kanban dispatcher stuck: alert sent to %d of %d home channel(s)",
+                    sent, len(targets))
 
     async def _kanban_notifier_watcher(self, interval: float = 5.0) -> None:
         """Poll ``kanban_notify_subs`` and deliver terminal events to users.
@@ -281,8 +367,23 @@ class GatewayKanbanWatchersMixin:
         last_warn_at = 0
         results: Optional[list] = None
         dispatcher = _KanbanDispatcher(_kb, settings)
+        alert_ticks = _stuck_alert_ticks(kanban_cfg)
+        # One alert and one self-heal per stuck incident; re-armed once work moves.
+        stuck_alerted = False
+        stuck_healed = False
+        stuck_healed_note = ""
 
-        logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
+        try:
+            from hermes_cli import kanban_pause as _pause
+        except Exception:  # pragma: no cover - ships with the CLI
+            _pause = None
+
+        def _status(fields: dict) -> None:
+            if _pause is not None:
+                _pause.write_status(**fields)
+
+        logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs, stuck_alert_ticks=%d)",
+                    interval, alert_ticks)
         while self._running:
             try:
                 # Reap zombies before per-board work so a board DB failure
@@ -295,6 +396,8 @@ class GatewayKanbanWatchersMixin:
                 logger.exception("kanban dispatcher: zombie reaper failed")
 
             try:
+                ready_pending = False
+                any_spawned = False
                 # Emergency stop (`hermes pause`): no auto-decompose or
                 # dispatch while paused; running workers finish naturally.
                 if not _kanban_dispatch_allowed():
@@ -307,24 +410,63 @@ class GatewayKanbanWatchersMixin:
                     # kanban.max_in_progress must apply without a restart, which
                     # is what strands in-flight workers.
                     await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
-                    # See #49638.
-                    if _ad_enabled:
+                    # The pause lease is read every tick: an active lease holds
+                    # spawns without touching config; an expired one is dropped here.
+                    await _to_thread_process_service(dispatcher.refresh_pause_lease)
+                    # See #49638. No automatic triage breakdown while held.
+                    if _ad_enabled and not dispatcher.paused_by_lease:
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    if dispatcher.paused_by_lease:
+                        # Held on purpose for a bounded time: not a stuck queue.
+                        bad_ticks = 0
+                    else:
+                        bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                if any_spawned or not ready_pending:
+                    stuck_alerted = False
+                    stuck_healed = False
+                    stuck_healed_note = ""
                 now = int(time.time())
-                if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
+                if bad_ticks >= _HEALTH_WINDOW:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))
-                    logger.warning(
-                        "kanban dispatcher stuck: ready queue non-empty for "
-                        "%d consecutive ticks but 0 workers spawned.%s Check "
-                        "profile health (venv, PATH, credentials) and "
-                        "`hermes kanban list --status ready`.",
-                        bad_ticks, f" Last tick held back: {held}." if held else "",
-                    )
-                    last_warn_at = now
+                    healed = ""
+                    if not stuck_healed and not dispatcher.paused_by_lease \
+                            and dispatcher.settings.max_spawn == 0:
+                        healed = await _to_thread_process_service(
+                            _heal_frozen_max_spawn, dispatcher, bad_ticks)
+                        if healed:
+                            stuck_healed = True
+                            stuck_healed_note = healed
+                    if not stuck_alerted and bad_ticks >= alert_ticks:
+                        stuck_alerted = True
+                        await self._kanban_alert_stuck(_kanban_stuck_message(
+                            bad_ticks=bad_ticks, interval=interval,
+                            max_spawn=dispatcher.settings.max_spawn, held=held,
+                            healed=healed or stuck_healed_note))
+                    if now - last_warn_at >= 300:
+                        logger.warning(
+                            "kanban dispatcher stuck: ready queue non-empty for "
+                            "%d consecutive ticks but 0 workers spawned.%s%s Check "
+                            "profile health (venv, PATH, credentials) and "
+                            "`hermes kanban doctor`.",
+                            bad_ticks, f" Last tick held back: {held}." if held else "",
+                            f" Self-heal: {healed}." if healed else "",
+                        )
+                        last_warn_at = now
+                await _to_thread_process_service(_status, {
+                    "dispatcher_pid": os.getpid(),
+                    "max_spawn": dispatcher.settings.max_spawn,
+                    "last_good_max_spawn": dispatcher.last_good_max_spawn,
+                    "paused_by_lease": dispatcher.paused_by_lease,
+                    "pause_until": dispatcher._pause_until,
+                    "bad_ticks": bad_ticks,
+                    "stuck": bool(bad_ticks >= _HEALTH_WINDOW),
+                    "ready_pending": ready_pending,
+                    "spawned": any_spawned,
+                    "interval_seconds": interval,
+                })
             except asyncio.CancelledError:
                 logger.debug("kanban dispatcher: cancelled")
                 self._release_kanban_dispatcher_lock()

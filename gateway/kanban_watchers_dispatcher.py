@@ -202,6 +202,64 @@ class _KanbanDispatcher:
         self.settings = settings
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
         self._cap_read_warned = False
+        # Last positive kanban.max_spawn this dispatcher saw: the value the
+        # stuck-queue watchdog restores when the setting is found at 0.
+        self.last_good_max_spawn: Optional[int] = self._positive_cap(settings.max_spawn)
+        self._pause_until: Optional[float] = None
+        self._pause_expired_logged = False
+        self.pause_reason = ""
+        self.pause_by = ""
+
+    @staticmethod
+    def _positive_cap(value: Any) -> Optional[int]:
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        return None
+
+    @property
+    def paused_by_lease(self) -> bool:
+        """True while a pause lease is held (spawns are held back, config untouched)."""
+        return self._pause_until is not None
+
+    def refresh_pause_lease(self) -> dict:
+        """Read the dispatcher pause lease: clear an expired one, log changes once.
+
+        The lease (``hermes kanban pause``) is the supported way to hold spawns
+        for a restart window or maintenance. It lives in its own file with an
+        expiry, so a caller that crashes never leaves the queue frozen; an
+        expired or corrupt lease is removed here and spawns resume.
+        """
+        try:
+            from hermes_cli import kanban_pause as _pause
+        except Exception:  # pragma: no cover - the module ships with the CLI
+            return {"present": False, "active": False, "expired": False}
+        state = _pause.lease_state()
+        if state.get("present") and not state.get("active"):
+            _pause.release_lease()
+            if self._pause_until is not None or not self._pause_expired_logged:
+                logger.info(
+                    "kanban dispatcher: pause lease expired (%s; held by %s; reason: %s) — resuming spawns",
+                    "corrupt" if state.get("corrupt") else "ttl elapsed",
+                    state.get("by") or "unknown", state.get("reason") or "none",
+                )
+            self._pause_expired_logged = True
+            state = _pause.lease_state()
+        until = state.get("until") if state.get("active") else None
+        if until != self._pause_until:
+            if until is not None:
+                self._pause_expired_logged = False
+                self.pause_reason = state.get("reason") or ""
+                self.pause_by = state.get("by") or ""
+                logger.info(
+                    "kanban dispatcher: paused by lease until %s (held by %s; reason: %s)",
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(until))),
+                    self.pause_by or "unknown", self.pause_reason or "none",
+                )
+            self._pause_until = until
+            if until is None:
+                self.pause_reason = ""
+                self.pause_by = ""
+        return state
 
     def refresh_caps(self, load_config) -> None:
         """Re-read the concurrency caps so a config edit applies on the next tick.
@@ -230,6 +288,9 @@ class _KanbanDispatcher:
                 logger.info("kanban dispatcher: %s %s -> %s (config changed; applies without a restart)",
                             key, old, value)
                 setattr(self.settings, key, value)
+        max_spawn_now = live.get("max_spawn")
+        if isinstance(max_spawn_now, int) and not isinstance(max_spawn_now, bool) and max_spawn_now > 0:
+            self.last_good_max_spawn = max_spawn_now
 
     def _board_slugs(self) -> list:
         return _board_slugs(self.kb)
@@ -281,6 +342,10 @@ class _KanbanDispatcher:
         if not self._quarantine_lifted(slug, fingerprint):
             return None
         kwargs = {k: v for k, v in asdict(self.settings).items() if k != "interval"}
+        if self.paused_by_lease:
+            # A pause lease holds spawns without touching config. dispatch_once
+            # with max_spawn=0 still runs reclaim/stale work, as a 0 cap always did.
+            kwargs["max_spawn"] = 0
         try:
             # No explicit init_db(): connect() runs the migration once per
             # process (see the matching note in the notifier collector).

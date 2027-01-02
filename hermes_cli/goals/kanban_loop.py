@@ -8,12 +8,14 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from hermes_cli.goals.manager import BLOCKED_VERDICTS, DEFAULT_MAX_TURNS, _truncate, judge_goal
+from hermes_cli.goals.manager import (
+    BLOCKED_VERDICTS, DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES, DEFAULT_MAX_TURNS, _truncate, judge_goal,
+)
 
 # Fed to a kanban goal-mode worker that hasn't completed/blocked its task yet: short, and points it
 # back at the lifecycle contract (it already has the full task body).
 KANBAN_GOAL_CONTINUATION_TEMPLATE = (
-    "[Continuing toward this kanban task — judge says it is not done yet]\n"
+    "[Continuing toward this kanban task — {judge}]\n"
     "Reason: {reason}\n\n"
     "Take the next concrete step toward completing the task. When the work "
     "is genuinely finished, call kanban_complete with a summary. If it is a "
@@ -46,6 +48,19 @@ _KANBAN_TERMINAL_STATUSES = {
 }
 
 
+def goal_judge_available() -> bool:
+    """A judge, or a fallback the user listed for it, could answer the card hand-off gates. Without one they
+    let the card through: ``judge_goal`` fails open to ``"continue"``, which reads as "not done yet" and
+    would wedge every goal_mode worker."""
+    try:
+        from agent.auxiliary_client import get_text_auxiliary_client
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+        client, model = get_text_auxiliary_client("goal_judge")
+        return (client is not None and bool(model)) or bool(_get_auxiliary_task_config("goal_judge").get("fallback_chain"))
+    except Exception:  # health: allow BLE001 -- a judge that cannot even be looked up is no judge
+        return False
+
+
 def run_kanban_goal_loop(
     *,
     task_id: str,
@@ -63,7 +78,8 @@ def run_kanban_goal_loop(
     Each iteration: stop if the worker already terminated the task (``kanban_complete`` /
     ``kanban_block`` / review hand-off); otherwise judge the latest response against ``goal_text``
     (the card's title + body) and feed a continuation or finalize nudge. A WAIT verdict is treated
-    as CONTINUE (workers finish via kanban tools, not by parking).
+    as CONTINUE (workers finish via kanban tools, not by parking). While the judge cannot be reached
+    the worker carries on unjudged, and the card is blocked where /goal would pause.
 
     ``judge_scope()`` is entered around each judgment: callers pass ``judge_on_agent_route`` over the
     worker agent, so every verdict uses the route as of the latest turn (#170166).
@@ -92,6 +108,7 @@ def run_kanban_goal_loop(
     last_response = first_response or ""
     turns_used = 1   # the first turn already consumed one unit of budget
     nudged_to_finalize = False
+    unjudged = 0  # turns in a row the judge could not be reached
 
     while True:
         try:
@@ -118,9 +135,12 @@ def run_kanban_goal_loop(
         finally:
             if affinity_token is not None:
                 reset_affinity_scope(affinity_token)
-        if _transport_failed:
-            _log(f"kanban goal loop: judge transport failed on turn {turns_used}; stopping")
-            return _result("stopped", "judge transport failure")
+        unjudged = unjudged + 1 if _transport_failed else 0
+        if unjudged >= DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES:
+            _log(f"kanban goal loop: judge unreachable {unjudged} turns in a row on task {task_id}; blocking")
+            _block(f"Goal judge unreachable {unjudged} turns in a row "
+                   f"(check auxiliary.goal_judge provider/key in config.yaml): {reason}")
+            return _result("blocked_unjudged", f"judge transport failure: {reason}")
         if verdict == "wait":
             verdict = "continue"
         _log(f"kanban goal loop: turn {turns_used}/{max_turns} verdict={verdict} reason={_truncate(reason, 120)}")
@@ -144,7 +164,8 @@ def run_kanban_goal_loop(
             prompt = KANBAN_GOAL_FINALIZE_TEMPLATE.format(reason=_truncate(reason, 400))
             nudged_to_finalize = True
         else:
-            prompt = KANBAN_GOAL_CONTINUATION_TEMPLATE.format(reason=_truncate(reason, 400))
+            judge = "the judge could not be reached to check it" if unjudged else "judge says it is not done yet"
+            prompt = KANBAN_GOAL_CONTINUATION_TEMPLATE.format(judge=judge, reason=_truncate(reason, 400))
 
         # Budget check BEFORE spending another turn.
         if turns_used >= max_turns:
@@ -176,4 +197,5 @@ def run_kanban_goal_loop(
         turns_used += 1
 
 
-__all__ = ["KANBAN_GOAL_CONTINUATION_TEMPLATE", "KANBAN_GOAL_FINALIZE_TEMPLATE", "run_kanban_goal_loop"]
+__all__ = ["KANBAN_GOAL_CONTINUATION_TEMPLATE", "KANBAN_GOAL_FINALIZE_TEMPLATE", "goal_judge_available",
+           "run_kanban_goal_loop"]

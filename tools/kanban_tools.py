@@ -19,6 +19,7 @@ from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
 from hermes_cli.goals import judge_goal
+from hermes_cli.goals.kanban_loop import goal_judge_available as _goal_judge_available
 from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
 from utils.url_safety import create_ssrf_safe_client, is_safe_url
@@ -474,18 +475,6 @@ def _task_summary_dict(kb, conn, task) -> dict[str, Any]:
 # --- Goal-mode judge gate ---
 
 _GOAL_MODE_BLOCK_ALLOWED_KINDS = frozenset({"dependency", "needs_input"})
-
-
-def _goal_judge_available() -> bool:
-    """``judge_goal`` fails open (no auxiliary model -> ``"continue"``), which is
-    indistinguishable from "not done yet" and would wedge every goal_mode
-    worker; so the gate is enforced only when a judge is actually reachable."""
-    try:
-        from agent.auxiliary_client import get_text_auxiliary_client
-        client, model = get_text_auxiliary_client("goal_judge")
-    except Exception:
-        return False
-    return client is not None and bool(model)
 
 
 # Per-tool guidance for a judge rejection: verdict -> message. ``{reason}``/``{tid}`` are filled in.

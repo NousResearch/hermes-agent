@@ -883,16 +883,11 @@ def _goal_mode_handoff_rejection(task: Optional[kb.Task], evidence: str):
     """
     if task is None or not task.goal_mode:
         return ("done", None)
-    try:
-        from agent.auxiliary_client import get_text_auxiliary_client
-
-        client, model = get_text_auxiliary_client("goal_judge")
-    except Exception:
-        client, model = None, None
-    if client is None or not model:
-        return ("done", None)
-
     from hermes_cli.goals import judge_goal
+    from hermes_cli.goals.kanban_loop import goal_judge_available
+
+    if not goal_judge_available():
+        return ("done", None)
 
     verdict, reason, transport_failed = "done", "", False
     try:

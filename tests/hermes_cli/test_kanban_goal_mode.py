@@ -127,27 +127,27 @@ def test_loop_stops_when_worker_already_completed(monkeypatch):
     assert turns == []  # no extra turns
 
 
-def test_loop_stops_on_judge_transport_failure(monkeypatch):
-    """Regression #91264: judge transport failure must stop the loop instead of
-    being coerced to continue via WAIT."""
+def test_loop_is_bounded_on_judge_transport_failure(monkeypatch):
+    """Regression #91264: a judge outage must not spend the turn budget as if the judge had said "not done"."""
     def _failing_judge(*args, **kwargs):
         # 5-tuple: verdict, reason, parse_failed, wait, transport_failed
         return "wait", "judge transport unreachable", False, None, True
 
     monkeypatch.setattr(kanban_goal_loop, "judge_goal", _failing_judge)
-    turns = []
+    turns, blocked = [], []
 
     res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: turns.append(p) or "x",
         task_status_fn=lambda: "running",
-        block_fn=lambda r: pytest.fail("should not block"),
+        block_fn=blocked.append,
+        max_turns=20,
         first_response="first attempt",
     )
-    assert res["outcome"] == "stopped"
-    assert "judge transport failure" in res["reason"]
-    assert turns == []
+    assert res["outcome"] == "blocked_unjudged"
+    assert "judge transport unreachable" in blocked[0]
+    assert len(turns) == 4 and not any("judge says" in prompt for prompt in turns)
 
 
 def test_loop_stops_on_worker_failed_flag(monkeypatch):

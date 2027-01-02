@@ -130,7 +130,11 @@ def _run_kanban_goal_loop_chat(cli: HermesCLI, first_response: str) -> None:
         logger.info("%s", msg)
         print(msg, flush=True)
 
-    _run_kanban_goal_loop_q(cli, first_response, run_turn=lambda p: cli.chat(p) or "", log=_log)
+    def _turn(prompt: str) -> dict:
+        response = cli.chat(prompt)
+        return {**(cli._last_turn_result or {}), "response": response}  # a failed turn ends the loop
+
+    _run_kanban_goal_loop_q(cli, first_response, run_turn=_turn, log=_log)
 
 
 def _sync_cli_session_id_from_agent(cli) -> None:

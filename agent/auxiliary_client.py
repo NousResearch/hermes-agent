@@ -5947,7 +5947,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.auxiliary_task_config import _get_auxiliary_task_config, names_its_judge, names_judge_model
 
 
 class CompressionFastLane(NamedTuple):
@@ -7101,8 +7101,8 @@ def _resolve_call_client(
         if client is None:
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth / credential-pool auth).
-            _explicit = (resolved_provider or "").strip().lower()
-            if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
+            _explicit, named_judge = (resolved_provider or "").strip().lower(), names_its_judge(task, resolved_provider, resolved_model)
+            if _explicit and _explicit not in ({"auto"} if named_judge else {"auto", "openrouter", "custom"}):
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
                 if fb_client is None:
@@ -7117,7 +7117,7 @@ def _resolve_call_client(
                 effective_provider = resolved_provider
             # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
             # model=None so each provider uses its own default.
-            if client is None and not resolved_base_url:
+            if client is None and not resolved_base_url and not named_judge:
                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",
                             task or "call", resolved_provider)
                 client, final_model = _get_cached_client(
@@ -7409,7 +7409,8 @@ def _ladder_nous_rungs(
     accept = functools.partial(aux_errors.ladder_accepts, rung_spent=bool(repairs))
     # A long-lived process can pin a Portal model since dropped from the catalog (every call
     # 404s); force a fresh Portal fetch and retry once.
-    if first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous:
+    if (first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous
+            and not names_judge_model(task, route.resolved_model)):
         healed_model = _refresh_nous_recommended_model(
             vision=(task == "vision"), stale_model=kwargs.get("model"))
         if healed_model and healed_model != kwargs.get("model"):
@@ -7545,17 +7546,16 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     """Last rung: other providers (per-task chain; then auto: main fallback chain + discovery
     chain, explicit: main-agent-model net). Returns the response or None.
     Every fallback label except auth bypasses the explicit-provider gate: the provider cannot serve
-    this request regardless of user intent. An auth error from an explicit provider may only use the
-    task's own configured fallback_chain; it never implies an unconfigured provider hop."""
+    this request regardless of user intent. An auth error from an explicit provider, and a goal judge the user
+    named, may only use the task's own configured fallback_chain, never an unconfigured hop."""
     task, tag, resolved_provider, first_err = route.task, route.tag, route.resolved_provider, failure.error
     is_auto = resolved_provider in {"auto", "", None}
     reason = aux_errors.fallback_label(failure, rung_spent=rung_spent)
     is_capacity_error = reason not in (None, aux_errors.AUTH_ERROR)
     task_chain = _get_auxiliary_task_config(task).get("fallback_chain") if task else None
     has_task_fallback_chain = isinstance(task_chain, list) and bool(task_chain)
-    explicit_auth_with_task_chain = (
-        reason == aux_errors.AUTH_ERROR and not is_auto and has_task_fallback_chain
-    )
+    explicit_auth_with_task_chain = reason == aux_errors.AUTH_ERROR and not is_auto and has_task_fallback_chain
+    task_chain_only = explicit_auth_with_task_chain or names_its_judge(task, resolved_provider, route.resolved_model)
     if reason is None or not (is_auto or is_capacity_error or explicit_auth_with_task_chain):
         return None
     failed_credential = client_credential(_failure_sender(route, failure))
@@ -7592,7 +7592,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
         failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
         failed_credential=failed_credential)
-    if fb_client is None and is_auto:
+    if fb_client is None and is_auto and not task_chain_only:
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
@@ -7601,7 +7601,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             fb_client, fb_model, fb_label = _try_payment_fallback(
                 resolved_provider, task, reason=reason, failed_base_url=route.base_info,
                 failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
-    elif fb_client is None and not explicit_auth_with_task_chain:
+    elif fb_client is None and not task_chain_only:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
@@ -7627,7 +7627,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             break
         fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
             task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes, failed_credential=failed_credential)
+            task_chain_only=task_chain_only, skip_lanes=tried_lanes, failed_credential=failed_credential)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",

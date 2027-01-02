@@ -312,15 +312,18 @@ See [Package management](apps/docs/content/en/reference/package-management.md) f
 
 ## Project Structure
 
+This map lists the main entry points, not every file. The filesystem is canonical.
+
 ```
 hermes-agent/
-├── run_agent.py              # AIAgent facade (~1.5k LOC) — the turn loop lives in agent/conversation_loop.py + agent/turn_*.py
+├── run_agent.py              # AIAgent facade — the turn loop lives in agent/conversation_loop.py + agent/turn_*.py
 ├── cli.py                    # HermesCLI class — interactive CLI orchestrator (~4.6k LOC + hermes_cli/cli_*_mixin.py)
 ├── persistence/              # Storage contracts; persistence/sqlite/ is the SQLite backend (FTS5 search, session titles)
 ├── persistence_assembly.py   # open_persistence(): the one entry point to a profile's store
 ├── batch_runner.py           # Parallel batch processing for trajectory generation
 │
 ├── agent/                    # Agent internals (extracted modules)
+│   ├── turn_facade.py            # AIAgent.run_conversation()/chat() entry points
 │   ├── conversation_loop.py      # run_conversation() — the agent turn loop (phases in turn_*.py)
 │   ├── tool_executor.py          # Tool dispatch (inline agent-level tools, delegate, registry)
 │   ├── session_persistence.py    # Session/trajectory saving
@@ -360,18 +363,22 @@ hermes-agent/
 │   ├── browser_use_cli.py        # browser_exec (Python over CDP); sessions in browser/session*.py, launcher in browser/launcher.py
 │   ├── session_search_tool.py    # Search past conversations with FTS5 + anchored windows
 │   ├── cronjob_tools.py          # Scheduled task management
-│   ├── skill_tools.py            # Skill search, load, manage
-│   └── environments/             # Terminal execution backends
-│       ├── base.py                   # BaseEnvironment ABC
-│       ├── local.py, docker.py, ssh.py, modal.py, daytona.py
+│   └── skill_tools.py            # Skill search, load, manage
+│
+├── terminal_backends/        # Terminal execution backends
+│   ├── environment.py            # BaseEnvironment ABC
+│   ├── backends.py               # Backend builders and dispatch
+│   └── local.py, docker.py, ssh.py, modal.py, daytona.py
 │
 ├── gateway/                  # Messaging gateway
 │   ├── run.py                    # GatewayRunner facade (~5.5k LOC); phases in run_*.py (startup, inbound, turn, busy, ...)
 │   ├── slash_commands_*.py       # Gateway slash command handler mixins
 │   ├── config.py                 # Platform configuration resolution
 │   ├── session.py                # Session store, context prompts, explicit resets (+ session_*.py siblings)
-│   └── platforms/                # Platform adapters
-│       ├── telegram.py, discord_adapter.py, slack.py, whatsapp.py
+│   └── platforms/                # Shared base and HTTP ingress (base.py, api_server.py, webhook_ingress.py)
+│
+├── plugins/platforms/        # Bundled chat adapters
+│   └── telegram/, discord/, slack/, whatsapp/, signal/
 │
 ├── scripts/                  # Installer and bridge scripts
 │   ├── install.sh                # Linux/macOS installer
@@ -386,6 +393,10 @@ hermes-agent/
 ├── cli-config.yaml.example   # Example configuration (copied to ~/.hermes/config.yaml)
 └── AGENTS.md                 # Development guide for AI coding assistants
 ```
+
+MCP serving and the Singularity terminal backend are now official plugins listed in
+[plugin-catalog/mcp-serve.yaml](plugin-catalog/mcp-serve.yaml) and
+[plugin-catalog/singularity.yaml](plugin-catalog/singularity.yaml).
 
 ### User configuration (stored in `~/.hermes/`)
 
@@ -408,7 +419,7 @@ hermes-agent/
 ### Core Loop
 
 ```
-User message → AIAgent._run_agent_loop()
+User message → AIAgent.run_conversation() (agent/turn_facade.py → agent/conversation_loop.py)
   ├── Build system prompt (prompt_builder.py)
   ├── Build API kwargs (model, messages, tools, reasoning config)
   ├── Call LLM (OpenAI-compatible API)

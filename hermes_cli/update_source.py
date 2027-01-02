@@ -40,14 +40,14 @@ def normalize_repo_url(value: object) -> Optional[str]:
     if not text:
         return None
     if text.startswith("-") or any(ch.isspace() for ch in text):
-        raise ValueError(f"{CONFIG_KEY} is not a valid repository URL: {text!r}")
+        raise ValueError(f"{CONFIG_KEY} is not a valid repository URL")
     match = _SHORTHAND.fullmatch(text)
     if match and match[1] not in {".", ".."} and match[2] not in {".", ".."}:
         return f"https://github.com/{match[1]}/{match[2]}.git"
     if _HTTPS.fullmatch(text) or _SSH.fullmatch(text) or _SCP.fullmatch(text):
         return text
     raise ValueError(
-        f"{CONFIG_KEY} must be owner/repo, an https:// URL, an ssh:// URL or git@host:path; got {text!r}")
+        f"{CONFIG_KEY} must be owner/repo, an https:// URL, an ssh:// URL or git@host:path")
 
 
 def github_repository(url: Optional[str]) -> Optional[str]:
@@ -105,7 +105,8 @@ def _updates_section(config: Optional[dict] = None, home: Optional[Path] = None)
 
 def source_label(origin: Optional[str], target: Optional[str]) -> str:
     """``owner/repo@branch`` for update notices; other hosts keep their URL, never its credentials."""
-    name = github_repository(origin) or re.sub(r"(?<=://)[^/@]*@", "", (origin or "").strip())
+    clean = re.split(r"[?#]", (origin or "").strip(), maxsplit=1)[0]
+    name = github_repository(clean) or re.sub(r"(?<=://)[^/]*@", "", clean)
     return f"{name}@{target}" if name and target else name or target or ""
 
 
@@ -158,13 +159,13 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     if result.returncode != 0:
         from hermes_cli.update_cmd_common import _record_stop
 
-        print(f"✗ Could not point origin at {CONFIG_KEY} ({source_label(url, None)}): {(result.stderr or '').strip()}")
+        print(f"✗ Could not point origin at {CONFIG_KEY} ({source_label(url, None)}); git exited {result.returncode}")
         print("  No update was applied.")
         _record_stop("fetch_failed")
         raise SystemExit(1)
     print(f"→ Update source changed by {CONFIG_KEY}:")
-    print(f"    was: {current_url or '(no origin)'}")
-    print(f"    now: {url}")
+    print(f"    was: {source_label(current_url, None) or '(no origin)'}")
+    print(f"    now: {source_label(url, None)}")
     return url
 
 
@@ -180,7 +181,7 @@ def resolve_update_origin(git_cmd: list[str], root: Path, *, has_git: bool, run,
         return False
     print("⚠ Updating from fork:" if configured is None
           else "→ Updating from the configured source (updates.repo_url):")
-    print(f"  {origin_url}")
+    print(f"  {source_label(origin_url, None)}")
     print()
     return configured is None
 

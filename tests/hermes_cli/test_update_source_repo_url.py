@@ -90,6 +90,16 @@ def test_apply_sets_origin_when_it_differs(repo):
     assert _git(repo, "remote", "get-url", "origin").stdout.strip() == url
 
 
+def test_origin_change_never_prints_embedded_credentials(repo, capsys):
+    old = "https://user:private-token@git.example.org/team/old.git"
+    _git(repo, "remote", "add", "origin", old)
+    apply_configured_origin(["git"], repo, run=_runner(repo), config={"updates": {"repo_url": "new/repo"}})
+    assert "private-token" not in capsys.readouterr().out
+    update_source._WARNED.clear()
+    assert configured_repo_url({"updates": {"repo_url": old}}) is None
+    assert "private-token" not in capsys.readouterr().out
+
+
 def test_apply_adds_origin_when_missing(repo):
     url = apply_configured_origin(["git"], repo, run=_runner(repo),
                                   config={"updates": {"repo_url": "https://example.com/x/y.git"}})

@@ -24,6 +24,9 @@ def bounded_args(args):
 
 def bounded_result(result, is_error):
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=True, default=str)
+    if len(text) > MAX_TOOL_EVENT_CHARS and isinstance(result, dict) and result.get('_multimodal') is True:
+        # The size is the model's inline pixels. Without them the text, and the path of the saved picture, fit.
+        text = json.dumps({key: value for key, value in result.items() if key != 'content'}, ensure_ascii=True, default=str)
     if len(text) <= MAX_TOOL_EVENT_CHARS:
         return text
     # ACP reads errors from the result as well as the event flag; keep valid JSON after truncation.

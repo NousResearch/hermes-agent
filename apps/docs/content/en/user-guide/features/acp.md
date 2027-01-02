@@ -81,6 +81,15 @@ URI: file:///home/me/project/app.py#L2:3
   longer matches the saved file, or when the buffer is not saved on disk.
 - A prompt made only of a selection, with no typed text, still runs.
 
+## Pictures in tool cards
+
+A generated image, a picture returned by an MCP tool, and a computer-use capture
+appear in the tool card. Reopening the chat shows them again, except computer-use
+captures the model looked at itself: those are stored as text. An image that exists
+only as a web address is added as a link. Only files in Hermes' own media cache
+are read. Images over 5 MB, and files on another machine when the gateway is
+remote, stay as text. A reopened chat shows at most 20 MB of pictures, newest first.
+
 ## Editor-provided MCP servers
 
 On gateways advertising `acp-session-mcp-v1`, editor `mcpServers` belong to the

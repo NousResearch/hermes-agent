@@ -3,7 +3,9 @@ permission bubbles closed. Mixed into ``GatewayACPAgent``, whose state
 (``_conn``, ``_streamed``, ``_segments``, ``_tool_args``, ``_message_ids``, ``_cut``) it reads and updates."""
 from __future__ import annotations
 
+import asyncio
 import logging
+from typing import Any
 
 import acp
 
@@ -17,9 +19,11 @@ def _text(payload):
 
 
 class GatewayReplyMixin:
+    _conn: Any
+
     async def _project_tool(self, kind, sid, editor_id, aid, payload):
         """``tool.start`` / ``tool.complete`` as ACP tool-call updates (#134889 ACP-15)."""
-        from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
+        from acp_adapter.tools import add_result_images, build_tool_complete, build_tool_start, coerce_tool_args
         # In-process turns publish ``tool_name``; managed workers publish ``name``.
         tool_name = payload.get("tool_name") or payload.get("name") or "tool"
         call_id = payload["tool_call_id"]
@@ -39,9 +43,11 @@ class GatewayReplyMixin:
         if self._conn:
             # ``is_error`` is the executor's verdict: a cancelled or failed tool may return plain text the
             # result heuristic reads as success.
-            await self._conn.session_update(session_id=editor_id, update=build_tool_complete(
+            update = build_tool_complete(
                 call_id, name, result=result if isinstance(result, str) else None, function_args=args,
-                is_error=payload.get("is_error") is True, inline_diff=payload.get("inline_diff")))
+                is_error=payload.get("is_error") is True, inline_diff=payload.get("inline_diff"))
+            await asyncio.to_thread(add_result_images, update, name, result)
+            await self._conn.session_update(session_id=editor_id, update=update)
 
     async def _finish_reply(self, sid, editor_id, aid, payload):
         """Show the settled reply's unseen remainder, then end the turn: its reply's id closes, and a tool

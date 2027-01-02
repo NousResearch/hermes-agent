@@ -208,13 +208,23 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
     return _needs_ocr_warning(path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
 
+def _chrome_pdf_read_as_written(data: bytes) -> Optional[bytes]:
+    """A PDF from Chrome (or another Skia program) with its fonts marked so anydoc trusts their character tables;
+    None for any other PDF. anydoc 0.2.5 suspects such a table of being shifted and, in the first characters of a
+    page, takes whichever reading looks more like words: 2026 becomes 2A26 and 1,668.29 becomes PCcceISf. It never
+    does that to a CIDFontType0 font. Skia's tables are right, and that name is as long as the real one, so every
+    offset in the file still holds."""
+    return data.replace(b"/CIDFontType2", b"/CIDFontType0") if b"/Producer (Skia/PDF" in data else None
+
+
 def _extract_anydoc(path: str) -> str:
     mod = _anydoc()
     if mod is None:
         raise ExtractionError(_anydoc_missing_error(path))
     try:
         _check_size(os.path.getsize(path), MAX_ANYDOC_BYTES)
-        text = mod.to_markdown(path)
+        fixed = _chrome_pdf_read_as_written(Path(path).read_bytes()) if Path(path).suffix.lower() == ".pdf" else None
+        text = mod.to_markdown(path) if fixed is None else mod.to_markdown_bytes(fixed)
     except ExtractionError:
         raise
     except OSError as exc:
@@ -234,7 +244,7 @@ def _extract_anydoc_bytes(data: bytes, path: str) -> str:
         raise ExtractionError(_anydoc_missing_error(path))
     _check_size(len(data), MAX_ANYDOC_BYTES)
     try:
-        text = mod.to_markdown_bytes(data)
+        text = mod.to_markdown_bytes(_chrome_pdf_read_as_written(data) or data)
     except Exception as exc:
         raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
     return _finalize_anydoc_text(text, path, lambda: _pdf_coverage_note_from_bytes(data, path))

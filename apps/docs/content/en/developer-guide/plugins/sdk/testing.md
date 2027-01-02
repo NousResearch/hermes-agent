@@ -46,7 +46,7 @@ In-memory `LlmService` recording calls and returning stubbed replies.
 `from hermes_sdk.testing import FakeLlm`
 
 ```python
-FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, default_reply: str = '')
+FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, tool_calls: Callable[..., Completion] | None = None, default_reply: str = '')
 ```
 
 See [`Completion`](./services.md#completion).
@@ -98,6 +98,16 @@ FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema:
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
+
+### FakeLlm.complete_with_tools [#fake-llm-complete-with-tools]
+
+Record the call and return the stubbed tool completion. Raises `RuntimeError` without one.
+
+```python
+FakeLlm.complete_with_tools(messages: Sequence[Mapping[str, object]], *, tools: Sequence[Mapping[str, object]], expected_provider: str | None = None, expected_model: str | None = None, max_tokens: int | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+```
+
+See [`Completion`](./services.md#completion).
 
 ## FakeOAuth [#fake-oauth]
 

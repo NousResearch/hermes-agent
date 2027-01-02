@@ -586,11 +586,13 @@ class FakeLlm(_Guarded):
         responder: Callable[..., str] | None = None,
         *,
         structured: Callable[..., Completion] | None = None,
+        tool_calls: Callable[..., Completion] | None = None,
         default_reply: str = "",
     ) -> None:
         super().__init__()
         self._responder = responder
         self._structured = structured
+        self._tool_calls = tool_calls
         self._default_reply = default_reply
         self.calls: list[dict[str, object]] = []
         """Every model call, oldest first."""
@@ -679,6 +681,29 @@ class FakeLlm(_Guarded):
             instructions, inputs, schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
             temperature=temperature, timeout=timeout,
         )
+
+    def complete_with_tools(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: Sequence[Mapping[str, object]],
+        expected_provider: str | None = None,
+        expected_model: str | None = None,
+        max_tokens: int | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
+        """Record the call and return the stubbed tool completion. Raises `RuntimeError` without one."""
+        self._check()
+        record = deepcopy({"messages": list(messages), "tools": list(tools), **self._supplied(
+            expected_provider=expected_provider, expected_model=expected_model,
+            max_tokens=max_tokens, purpose=purpose, temperature=temperature, timeout=timeout,
+        )})
+        self.calls.append(record)
+        if self._tool_calls is None:
+            raise RuntimeError("Supply a tool_calls completion responder")
+        return deepcopy(self._tool_calls(**record))
 
 
 class FakeOAuth(_Guarded):

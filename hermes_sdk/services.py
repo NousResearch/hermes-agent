@@ -96,6 +96,7 @@ __all__ = [
     "SpeechSettings",
     "StateService",
     "TaskChoice",
+    "ToolCallRequest",
     "ToolsService",
     "Transcript",
     "TranscriptView",
@@ -365,6 +366,15 @@ Image = tuple[str, bytes]
 
 
 @dataclass(frozen=True, slots=True)
+class ToolCallRequest:
+    """A function call proposed by the model. Arguments are untrusted JSON text."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True, slots=True)
 class Completion:
     """One structured answer. `data` is the parsed JSON value when the answer is one, else None.
 
@@ -378,6 +388,7 @@ class Completion:
     input_tokens: int = 0
     output_tokens: int = 0
     cost: UsageCost | None = None
+    tool_calls: tuple[ToolCallRequest, ...] = ()
 
 
 class LlmService(Protocol):
@@ -400,6 +411,27 @@ class LlmService(Protocol):
         timeout: float | None = None,
     ) -> str:
         """Send the messages and return the reply text."""
+        ...
+
+    def complete_with_tools(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: Sequence[Mapping[str, object]],
+        expected_provider: str | None = None,
+        expected_model: str | None = None,
+        max_tokens: int | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
+        """Offer function tools to the model the active turn is using.
+
+        Raises `RuntimeError` outside a turn and never falls back to another provider.
+        `expected_provider` and `expected_model` pin work that spans turns: the call is
+        refused before sending when the chat has since switched. The returned
+        `tool_calls` are proposals; the plugin validates and runs them itself.
+        """
         ...
 
     async def acomplete(

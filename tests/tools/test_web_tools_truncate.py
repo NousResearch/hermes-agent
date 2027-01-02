@@ -3,7 +3,6 @@
 Covers convert_base64_images_to_links, _truncate_with_footer, _store_full_text,
 _get_extract_char_limit, and the end-to-end web_extract_tool truncation behavior.
 """
-import asyncio
 import json
 import os
 import time
@@ -84,12 +83,16 @@ class TestCharLimitConfig:
 
 
 class TestEndToEnd:
-    def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("suffix", ["", "!"], ids=["at-cap", "over-cap"])
+    def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch, suffix):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
         monkeypatch.setattr(wt._debug, "enabled", True)
         monkeypatch.setattr(wt._debug, "_calls", [])
         monkeypatch.setattr(wt._debug, "save", lambda: None)
         big = "\n".join(f"para {i} " + "y" * 80 for i in range(3000))
+        cap = len(big)
+        monkeypatch.setattr(web_tools_truncate, "MAX_STORED_TEXT_CHARS", cap)
+        big += suffix
 
         class FakeProvider:
             name = "fake"
@@ -106,14 +109,24 @@ class TestEndToEnd:
              patch("tools.web_tools._get_extract_backend", return_value="fake"), \
              patch("tools.web_tools.async_is_safe_url", new=_AsyncTrue()), \
              patch("agent.web_search_registry.get_provider", return_value=FakeProvider()):
-            result = json.loads(asyncio.new_event_loop().run_until_complete(
-                wt.web_extract_tool(["https://example.com/big"], char_limit=5000)
+            result = json.loads(wt.registry.dispatch(
+                "web_extract", {"urls": ["https://example.com/big"], "char_limit": 5000},
             ))
 
         assert "results" in result
         content = result["results"][0]["content"]
         assert "[TRUNCATED]" in content
-        assert "Full text saved to:" in content
+        path_line = next(line for line in content.splitlines() if "text saved to: " in line)
+        stored = Path(path_line.split(": ", 1)[1]).read_text(encoding="utf-8")
+        assert "read_file" in content
+        if suffix:
+            assert "stored copy truncated" in stored[cap:]
+            assert "Full text saved" not in content
+            assert "complete page" not in content
+            assert f"first {cap:,}" in content
+        else:
+            assert stored == big
+            assert "Full text saved to:" in content
         # No LLM was involved: para 0 (head) and the last para (tail) are verbatim.
         assert "para 0 " in content
         assert "para 2999 " in content

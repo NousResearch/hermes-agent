@@ -230,6 +230,27 @@ def test_whatever_ends_the_turn_ends_the_wait_and_nothing_is_sent(waiting_chat, 
     assert not thread.is_alive() and not asked
 
 
+def test_closing_a_session_ends_its_held_back_request_and_its_subagent_waiting_for_a_slot(waiting_chat):
+    from agent.subagents import background
+    from tui_gateway import server
+
+    agent, thread, asked = waiting_chat(3)
+    ran = []
+
+    def dispatch(name, runner, **kw):
+        return background.dispatch_async_delegation_batch(
+            goals=[name], context=None, toolsets=None, role="leaf", model="m", session_key=name, delegation_id=name,
+            runner=runner, max_async_children=1, **kw)
+    dispatch("holder", lambda: thread.join(60) or {"results": []})  # its slot frees when the closed turn ends
+    dispatch("waiting", lambda: ran.append(1) or {"results": []}, origin_ui_session_id="tab", may_wait=True)
+    assert background.is_waiting("waiting")
+
+    server._teardown_popped_session({"_sid": "tab", "agent": agent, "_run_thread": thread, "history_lock": threading.Lock(),
+                                     "session_key": "tab", "history": []})
+    wait_until(lambda: not thread.is_alive() and background.active_count() == 0, timeout=20)
+    assert not asked and not ran
+
+
 def test_an_agent_with_a_fallback_never_waits():
     _limit_for(_agent(), 60)
     with pacing.request_turn(_agent(_has_pending_fallback=lambda: True), TurnRetryState()) as turn:

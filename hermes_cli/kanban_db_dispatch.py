@@ -1738,7 +1738,7 @@ def count_running_tasks(conn: sqlite3.Connection) -> int:
         return 0
 
 
-def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
+def count_running_tasks_other_boards(board: Optional[str] = None, count=None) -> int:
     """Total ``running`` tasks across every board EXCEPT ``board``.
 
     Caps bound the HOST, but each board's tick only sees its own DB; without
@@ -1766,7 +1766,7 @@ def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
                 continue
             other = _kbc.connect(board=slug)
             try:
-                total += count_running_tasks(other)
+                total += (count or count_running_tasks)(other)
             finally:
                 with contextlib.suppress(Exception):
                     other.close()
@@ -2056,9 +2056,8 @@ def _tick_spawn_budget(
         if spawn_budget is None or spawn_budget > remaining:
             spawn_budget = remaining
 
-    # Memory-pressure guard: a static cap can't see the host's actual state.
-    # critical -> spawn nothing this tick; elevated -> at most one new worker; then only
-    # what free memory holds (``kanban_db_headroom``). Deferred tasks wait; "unknown" is no limit.
+    # Memory-pressure guard: a static cap can't see the host's actual state. critical -> spawn nothing
+    # this tick; elevated -> at most one new worker. Deferred tasks wait; "unknown" is no limit.
     pressure = _memory_pressure_level()
     if pressure == "critical":
         result.memory_pressure = pressure
@@ -2075,7 +2074,7 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
-    return limit_to_memory_room(conn, result, spawn_budget, board)
+    return True, spawn_budget
 
 
 def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
@@ -2195,6 +2194,7 @@ def _dispatch_once_locked(
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
     default_assignee = _resolve_default_assignee(default_assignee)
+    spawn_budget = limit_to_memory_room(conn, result, spawn_budget, ready_rows, review_rows, default_assignee, lane_kwargs)
     spawned = 0
     # One startable review goes first, and so does any whose directory a ready card is after: a
     # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.

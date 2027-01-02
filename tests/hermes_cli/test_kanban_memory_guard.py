@@ -326,6 +326,57 @@ def test_dispatch_restarts_crashed_workers_only_into_free_memory(
         assert [kb.get_task(conn, tid).consecutive_failures for tid in tasks] == [1, 1]
 
 
+def test_claim_without_a_worker_does_not_stop_the_last_resort_start(
+    kanban_home, all_assignees_spawnable, small_vm,
+):
+    """A card claimed by hand is running but uses no memory here: waiting for it frees nothing."""
+    vm = small_vm(idle_free_mb=400)
+    assert vm.room() == 0
+
+    with kbc.connect() as conn:
+        held, ready = (kb.create_task(conn, title=title, assignee="alice") for title in ("held", "ready"))
+        assert kb.claim_task(conn, held) is not None  # no worker process behind it
+        assert kb.get_task(conn, held).status == "running"
+
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=4)
+        assert [spawned[0] for spawned in res.spawned] == [ready]
+
+        # That worker is alive on this host, so the next card does wait for it.
+        vm.idle_free_kib = (kbd.MEMORY_GUARD_MB_PER_WORKER + 400) * 1024  # 400 MB free beside the worker
+        assert kbd._memory_pressure_level(vm.sample()) == "ok"
+        waiting = kb.create_task(conn, title="next", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=4)
+        assert not res.spawned
+        assert res.memory_pressure == "low_headroom"
+        assert kb.get_task(conn, waiting).status == "ready"
+
+
+@pytest.mark.parametrize("idle_free_mb", [700, 400])
+def test_low_headroom_is_not_reported_for_a_card_memory_is_not_holding(
+    kanban_home, all_assignees_spawnable, small_vm, idle_free_mb,
+):
+    """An unassigned card could not start with any amount of memory, so memory is not the reason."""
+    vm = small_vm(idle_free_mb=idle_free_mb)
+
+    with kbc.connect() as conn:
+        runnable = kb.create_task(conn, title="runnable", assignee="alice")
+        unassigned = kb.create_task(conn, title="nobody")
+        assert kb.get_task(conn, unassigned).status == "ready"
+
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert [spawned[0] for spawned in res.spawned] == [runnable]
+        assert res.memory_pressure is None
+
+        # A second card that could start is held by memory, and that is reported.
+        vm.idle_free_kib = (kbd.MEMORY_GUARD_MB_PER_WORKER + 400) * 1024  # 400 MB free beside the worker
+        assert kbd._memory_pressure_level(vm.sample()) == "ok"
+        held = kb.create_task(conn, title="held", assignee="alice")
+        res = kbd.dispatch_once(conn, spawn_fn=vm.spawn, max_in_progress=3)
+        assert not res.spawned
+        assert res.memory_pressure == "low_headroom"
+        assert kb.get_task(conn, held).status == "ready"
+
+
 def test_dispatch_with_room_for_two_starts_both_in_one_tick(
     kanban_home, all_assignees_spawnable, small_vm,
 ):

@@ -33,7 +33,7 @@ from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
 from hermes_constants import PARTIAL_STREAM_STUB_ID
-from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
+from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY, CODEX_USAGE_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -166,38 +166,7 @@ def _queue_token_counts(
         logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
-def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bool = True) -> dict[str, Any]:
-    """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
-    + cache-write input; a turn with no usage still counts as one API call.
-    ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
-    the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
-    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
-    ``adjudicate=False`` (a compact-only turn, an estimate-only report, or a stopped, failed or
-    deadline-accepted turn without a real reading) accounts the call but
-    neither feeds the compressor, anchors, nor consumes the pending post-compaction verdict: nothing measured
-    the compacted thread."""
-    from agent.prompt_cache_lifecycle import session_totals_lock
-    from agent.turn_usage import (
-        add_session_usage, cache_clock_column, feed_compressor_usage, unlatch_compressor_on_usage_less_response,
-        usage_cost_or_unknown,
-    )
-
-    usage = getattr(turn, "token_usage_last", None)
-    compressor = getattr(agent, "context_compressor", None)
-
-    def billing(**extra):
-        return dict(model=agent.model, billing_provider=agent.provider, billing_base_url=agent.base_url, api_call_count=1, **extra)
-    if not isinstance(usage, dict) or not usage:
-        with session_totals_lock(agent):
-            agent.session_api_calls += 1
-            commit_session_id = agent.session_id if agent._session_db else None
-        unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
-        _queue_token_counts(
-            agent, "Codex app-server api-call persistence failed (session=%s): %s",
-            counts=lambda: billing(billing_mode="subscription_included"),
-            session_id=commit_session_id,
-        )
-        return {}
+def _codex_usage_counts(usage: dict):
     from agent.usage_pricing import CanonicalUsage
     # ``inputTokens`` is INCLUSIVE of ``cachedInputTokens`` (same contract as the Responses API, see
     # normalize_usage's codex_responses branch); CanonicalUsage.prompt_tokens re-adds cache_read on top of
@@ -218,10 +187,58 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
                     ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")}
     usage_dict = {"prompt_tokens": prompt_tokens, "completion_tokens": canonical_usage.output_tokens,
                   "total_tokens": total_tokens, **token_counts}
+    return canonical_usage, usage_dict
+
+
+def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bool = True) -> dict[str, Any]:
+    """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
+    + cache-write input; a turn with no usage still counts as one API call.
+    ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
+    the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
+    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
+    ``adjudicate=False`` (a compact-only turn, an estimate-only report, or a stopped, failed or
+    deadline-accepted turn without a real reading) accounts the call but
+    neither feeds the compressor, anchors, nor consumes the pending post-compaction verdict: nothing measured
+    the compacted thread."""
+    from agent.prompt_cache_lifecycle import session_totals_lock
+    from agent.turn_usage import (
+        add_session_usage, cache_clock_column, feed_compressor_usage, unlatch_compressor_on_usage_less_response,
+        usage_cost_or_unknown,
+    )
+
+    usage = getattr(turn, "token_usage_turn", None)
+    if usage is None:
+        usage = getattr(turn, "token_usage_last", None)
+    compressor = getattr(agent, "context_compressor", None)
+
+    def billing(**extra):
+        return dict(model=agent.model, billing_provider=agent.provider, billing_base_url=agent.base_url, api_call_count=1, **extra)
+    if not isinstance(usage, dict) or not usage:
+        with session_totals_lock(agent):
+            agent.session_api_calls += 1
+            commit_session_id = agent.session_id if agent._session_db else None
+        # A repeated snapshot is no new response. Count the call but leave the verdict pending.
+        if getattr(turn, "token_usage_turn", None) != {}:
+            unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
+        _queue_token_counts(
+            agent, "Codex app-server api-call persistence failed (session=%s): %s",
+            counts=lambda: billing(billing_mode="subscription_included"),
+            session_id=commit_session_id,
+        )
+        return {}
+    canonical_usage, usage_dict = _codex_usage_counts(usage)
+    live = getattr(turn, "token_usage_last", None)
+    # The compressor and transcript anchor describe a single request, even
+    # when several model requests contributed to the session totals.
+    context = _codex_usage_counts(live)[1] if live and live is not usage else usage_dict
+    prompt_tokens = context["prompt_tokens"]
+    total_tokens = usage_dict["total_tokens"]
+    token_counts = {key: usage_dict[key] for key in
+                    ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")}
     if compressor is not None:
         try:
             if adjudicate:
-                feed_compressor_usage(compressor, usage_dict)
+                feed_compressor_usage(compressor, context)
             context_window = getattr(turn, "model_context_window", None)
             if isinstance(context_window, int) and context_window > 0:
                 compressor.context_length = context_window
@@ -233,7 +250,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
     if adjudicate and isinstance(messages, list):
         from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 
-        anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages,
+        anchor = capture_usage_anchor(prompt_tokens, context["completion_tokens"], messages,
                                       previous=getattr(agent, "_usage_anchor", None))
         if anchor is not None:
             set_usage_anchor(agent, anchor)
@@ -246,7 +263,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
         agent.session_api_calls += 1
         add_session_usage(
             agent, canonical_usage,
-            prompt_tokens=prompt_tokens,
+            prompt_tokens=usage_dict["prompt_tokens"],
             completion_tokens=canonical_usage.output_tokens,
             total_tokens=total_tokens,
         )
@@ -271,7 +288,8 @@ def _measured_thread(turn) -> bool:
     """A real reading of the thread: positive ``inputTokens``. After codex compacts a thread its usage report is
     a post-compaction estimate with ``inputTokens=0``; that is accounted, never treated as a measurement."""
     usage = getattr(turn, "token_usage_last", None)
-    return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
+    return (getattr(turn, "token_usage_turn", None) != {} and isinstance(usage, dict)
+            and (usage.get("inputTokens") or 0) > 0)
 
 
 @runtime_checkable
@@ -626,18 +644,31 @@ def _codex_developer_instructions(agent) -> str:
 _CODEX_THREAD_RESUME_NOTICE = "Codex thread could not be resumed; starting a new one."
 
 
-def _stored_codex_thread_id(agent) -> str | None:
+def _codex_session_value(agent, key: str):
     db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
     if db is None or not session_id:
         return None
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     getter = store.sessions.get_model_config_value if store is not None else db.get_session_model_config_value
-    thread_id = getter(session_id, CODEX_THREAD_ID_MODEL_CONFIG_KEY)
+    return getter(session_id, key)
+
+
+def _stored_codex_thread_id(agent) -> str | None:
+    thread_id = _codex_session_value(agent, CODEX_THREAD_ID_MODEL_CONFIG_KEY)
     return thread_id if isinstance(thread_id, str) and thread_id else None
 
 
-def _store_codex_thread_id(agent, thread_id: str | None) -> None:
+def _resume_checkpoint(agent, thread_id: str | None) -> dict | None:
+    if not thread_id:
+        return None
+    saved = _codex_session_value(agent, CODEX_USAGE_MODEL_CONFIG_KEY)
+    if isinstance(saved, dict) and saved.get("thread_id") == thread_id and isinstance(saved.get("total"), dict):
+        return saved["total"]
+    return None
+
+
+def _store_codex_thread_id(agent, thread_id: str | None, checkpoint: dict | None = None) -> None:
     """Merge (``None`` clears) the binding into the session row; a failed write only logs — the turn is done."""
     db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
     if db is None or not session_id:
@@ -645,8 +676,10 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     patcher = store.sessions.patch_model_config if store is not None else db.patch_session_model_config
+    # Publish both in one patch. A stale total must never suppress a different thread's first sample.
+    saved = {"thread_id": thread_id, "total": checkpoint} if thread_id and checkpoint else None
     _call_guarded(patcher, "codex thread id could not be stored on the session row",
-                  args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id}))
+                  args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id, CODEX_USAGE_MODEL_CONFIG_KEY: saved}))
 
 
 def _start_codex_thread(agent, messages: list[dict[str, Any]] | None = None) -> str:
@@ -798,6 +831,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed,
+        usage_checkpoint=_resume_checkpoint(agent, resume_thread_id),
     )
 
 
@@ -953,7 +987,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         # The binding is published only once the transcript it belongs to is durable, and never for a
         # retired thread (the next agent would only resume into the same wedge).
         if _persist_projected_messages(agent, turn, messages) and not retire:
-            _store_codex_thread_id(agent, turn.thread_id)
+            _store_codex_thread_id(agent, turn.thread_id, getattr(turn, "usage_checkpoint", None))
         usage_result = _finish_codex_turn(
             agent, turn, messages, original_user_message=original_user_message,
             should_review_memory=should_review_memory, final_response=reply["final_response"],

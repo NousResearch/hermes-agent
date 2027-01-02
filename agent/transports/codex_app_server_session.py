@@ -64,6 +64,9 @@ class TurnResult:
     context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
+    # None means the provider only supplied last. An empty dict means a replay.
+    token_usage_turn: Optional[dict[str, int]] = None
+    usage_checkpoint: Optional[dict] = None
     # The reply was accepted at the deadline without turn/completed: codex reports a turn's usage before
     # turn/completed, so a missing reading is unknown, not absent (never the #2153 usage-less signal).
     completion_unconfirmed: bool = False
@@ -226,7 +229,7 @@ class CodexAppServerSession:
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
         developer_instructions: Optional[str] = None, resume_thread_id: Optional[str] = None,
-        history_seed: Optional[str] = None,
+        history_seed: Optional[str] = None, usage_checkpoint: Optional[dict] = None,
     ) -> None:
         self._cwd = cwd or os.getcwd()
         self._codex_bin = codex_bin
@@ -259,6 +262,7 @@ class CodexAppServerSession:
 
         self._client: Optional[CodexAppServerClient] = None
         self._thread_id: Optional[str] = None
+        self._usage_checkpoint = usage_checkpoint if resume_thread_id else None
         self._interrupt_event = threading.Event()
         self._active_turn_id: Optional[str] = None
         self._active_turn_lock = threading.Lock()
@@ -301,6 +305,7 @@ class CodexAppServerSession:
             self._service_tier_sent = _TIER_UNKNOWN
             logger.info("codex app-server thread resumed: id=%s cwd=%s", thread_id[:8], self._cwd)
         else:
+            self._usage_checkpoint = None
             if self.history_seed:
                 params["developerInstructions"] = "\n\n".join(
                     part for part in (params.get("developerInstructions"), self.history_seed) if part)
@@ -477,6 +482,7 @@ class CodexAppServerSession:
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
         _apply_accounting_notification(result, note)
+        self._usage_checkpoint = result.usage_checkpoint
         if note.get("method") == "error" and _names_context_overflow((note.get("params") or {}).get("error")):
             # Typed overflow in an `error` notification (also when drained before an approval request).
             result.context_window_exceeded = True
@@ -514,7 +520,7 @@ class CodexAppServerSession:
         reason for minutes without emitting a single event while the app-server still answers RPCs
         (#112928). Only subprocess death or ``turn_timeout`` retires the session.
         """
-        result = TurnResult()
+        result = TurnResult(usage_checkpoint=self._usage_checkpoint)
         if self._start_for(result):
             # Do not clear first: a hard stop arriving during ensure_started() must
             # be honored before launching a Codex turn.
@@ -678,7 +684,7 @@ class CodexAppServerSession:
         ``thread/compact/start`` returns immediately with no turn id; progress streams
         as normal turn/item notifications, so wait for the matching ``turn/completed``.
         """
-        result = TurnResult()
+        result = TurnResult(usage_checkpoint=self._usage_checkpoint)
         if not self._start_for(result):
             return result
         self._interrupt_event.clear()
@@ -878,6 +884,7 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
             last, window = token_usage.get("last"), token_usage.get("modelContextWindow")
             if isinstance(last, dict):
                 result.token_usage_last = dict(last)
+                _accumulate_sample(result, last, token_usage.get("total"))
             if isinstance(window, int) and window > 0:
                 result.model_context_window = window
         return
@@ -886,6 +893,22 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
         result.compacted = True
         result.thread_id = params.get("threadId") or result.thread_id
         result.turn_id = params.get("turnId") or result.turn_id
+
+
+def _accumulate_sample(result: TurnResult, last: dict, total: Any) -> None:
+    # A resumed thread may already have a large total, or reset it. Use it only
+    # to recognize consecutive replays, never as this turn's token count.
+    if not isinstance(total, dict) or not total or not last:
+        return
+    if result.token_usage_turn is None:
+        result.token_usage_turn = {}
+    if total != result.usage_checkpoint:
+        for key in ("inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens",
+                    "reasoningOutputTokens", "totalTokens"):
+            value = last.get(key)
+            if type(value) is int and value >= 0:
+                result.token_usage_turn[key] = result.token_usage_turn.get(key, 0) + value
+    result.usage_checkpoint = dict(total)
 
 
 # Hermes approval choice -> codex decision (app-server-protocol v2). "deny" and

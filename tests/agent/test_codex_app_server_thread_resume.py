@@ -9,6 +9,8 @@ back fails closed: fresh thread, binding dropped, one status-rail notice.
 
 from pathlib import Path
 
+import pytest
+
 from agent.transports import codex_app_server_session as session_mod
 from agent.transports.codex_app_server import CodexAppServerError
 from agent.transports.codex_app_server_session import CodexAppServerSession, TurnResult
@@ -117,5 +119,46 @@ def test_the_binding_is_stored_and_read_through_the_writer_handle(tmp_path):
             assert _stored_codex_thread_id(agent) == "thread-9"
             _store_codex_thread_id(agent, None)
             assert _stored_codex_thread_id(agent) is None
+    finally:
+        db.close()
+
+
+@pytest.mark.platforms("linux", "macos")  # FakeCodex uses a POSIX shell launcher.
+def test_resumed_usage_bills_only_new_samples_and_preserves_pending_verdict(monkeypatch, tmp_path):
+    from tests.fakes.providers.codex_app_server import FakeCodex
+
+    def sample(tokens):
+        return {"kind": "usage", "input": tokens - 10}
+
+    replay = {"kind": "usage", "replay": True}
+    answer = {"kind": "message", "text": "Done"}
+    # #130353: resume re-emits 95,129 (last 32,329), then advances to 128,983 and 166,030.
+    fake = FakeCodex(tmp_path, [
+        {"steps": [sample(62800), sample(32329), answer]},
+        {"steps": [replay, sample(33854), sample(37047), answer]},
+        {"steps": [sample(37047), sample(37047), answer]},
+        {"steps": [replay], "status": "interrupted"},
+    ])
+    monkeypatch.setattr("hermes_cli.codex_runtime_switch.get_configured_codex_binary", lambda config: str(fake.bin))
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        for expected in (95129, 70901, 74094, 0):
+            agent = _agent(db)
+            try:
+                before = agent.session_prompt_tokens + agent.session_completion_tokens
+                calls = agent.session_api_calls
+                if not expected:
+                    agent.context_compressor.awaiting_real_usage_after_compression = True
+                result = agent.run_conversation("Continue")
+                assert agent.session_api_calls == calls + 1
+                assert agent.session_prompt_tokens + agent.session_completion_tokens - before == expected
+                if expected:
+                    assert result["completed"]
+                else:
+                    assert result["partial"] and not result["completed"]
+                    assert result["turn_exit_reason"] == "codex_turn_interrupted"
+                    assert agent.context_compressor.awaiting_real_usage_after_compression
+            finally:
+                agent.close()
     finally:
         db.close()

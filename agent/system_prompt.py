@@ -26,6 +26,7 @@ from agent.model_guidance.follow_through import (
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
+    CRON_PROACTIVE_GUIDANCE_NO_CARDS,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
     drain_truncation_warnings,
@@ -343,14 +344,15 @@ def _cron_guidance(agent: Any) -> Optional[str]:
     """Proactive-scheduling line when ``cron.proactive`` is on, the session can create jobs (directly or
     through the tool_call bridge) and a card could be answered here (``schedule_card_skip_reason``: not
     cron runs, ``-q`` one-shots, kanban workers, side agents or unattended platforms). A standing
-    "Always allow new jobs" grant picks the variant that says such jobs save without a card. Built once
-    per session (prompt cache), so it reads only the session's fixed facts. The bridged case reads the
-    toolset selection and the tool's own check, never the built definitions: building them runs dynamic
-    schema hooks that load plugins, which a safe-mode worker must never read."""
+    "Always allow new jobs" grant picks the variant that says such jobs save without a card, and a rule that
+    allows new jobs (``allowed_by_rule``) the one that mentions no card. Built once per session (prompt
+    cache), so it reads only the session's fixed facts. The bridged case reads the toolset selection and
+    the tool's own check, never the built definitions: building them runs dynamic schema hooks that load
+    plugins, which a safe-mode worker must never read."""
     from agent.oneshot_footprint import agent_is_oneshot
     from approval.gate import is_approved
     from approval.schedule_card import schedule_card_skip_reason
-    from tools.cronjob_consent import CREATE_KEY, proactive_enabled
+    from tools.cronjob_consent import CREATE_KEY, allowed_by_rule, proactive_enabled
     # A side agent (a /background task) runs outside the turn wiring that binds an approval notifier.
     if agent_is_oneshot(agent) or getattr(agent, "side_agent", False) or not proactive_enabled() \
             or schedule_card_skip_reason(platform=getattr(agent, "platform", None)):
@@ -366,6 +368,8 @@ def _cron_guidance(agent: Any) -> Optional[str]:
         entry = _registry.registry.get_entry("cronjob_manage") if "cronjob_manage" in selected else None
         if entry is None or (entry.check_fn is not None and not _registry._check_fn_cached(entry.check_fn)):
             return None
+    if allowed_by_rule({"action": "create"}):
+        return CRON_PROACTIVE_GUIDANCE_NO_CARDS
     return CRON_PROACTIVE_GUIDANCE_GRANTED if is_approved("", CREATE_KEY) else CRON_PROACTIVE_GUIDANCE
 
 

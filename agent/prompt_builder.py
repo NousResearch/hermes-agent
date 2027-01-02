@@ -322,7 +322,8 @@ SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skil
 # cronjob_manage is deferred behind tool_search by default, so its schema is unseen until a model describes it;
 # without this line frontier models only OFFERED to schedule. The exclusion sentence is AtlasOmnia's measured
 # rewrite (#158289: unwanted creates 13.0% -> 2.8%); the last sentence states the consent tiers
-# (tools/cronjob_consent.py) truthfully, in one variant per standing "Always allow new jobs" grant.
+# (tools/cronjob_consent.py) truthfully, in one variant per standing "Always allow new jobs" grant. Where an
+# approvals.tools rule allows new jobs, none gets a card, so the line names none.
 _CRON_PROACTIVE_BASE = (
     "Be proactive with cronjob_manage: when the user mentions something time-bound or worth watching for "
     "themselves (a trip, appointment, deadline, habit, a reply they owe, a price or page to re-check), create a "
@@ -340,6 +341,8 @@ CRON_PROACTIVE_GUIDANCE_GRANTED = _CRON_PROACTIVE_BASE + (
     "The user allowed new jobs, so one that only messages them saves without a card; a job that sends, posts "
     "or writes anywhere but their own chat still gets its own card."
 )
+
+CRON_PROACTIVE_GUIDANCE_NO_CARDS = _CRON_PROACTIVE_BASE.rstrip()
 
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"

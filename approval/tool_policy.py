@@ -240,6 +240,17 @@ def _evaluate_or_unavailable(tool_name: str, args: Any) -> tuple[str | None, lis
         raise ToolPolicyUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
 
+def explicitly_allowed(tool_name: str, args: Any) -> bool:
+    """Whether the user allowed this call by the tool's own name, so a consent prompt the tool raises itself
+    need not ask again. A glob (``"*": allow``) never counts: it was not written with that prompt in mind.
+    Neither does a policy that cannot be read."""
+    try:
+        verb, deciding, _ = _evaluate_or_unavailable(tool_name, args)
+    except ToolPolicyUnavailable:
+        return False
+    return verb == "allow" and any(rule.tool == tool_name.lower() for rule in deciding)
+
+
 def explain_tool_call(tool_name: str, args: Any) -> dict:
     """Dry-run preview of the decision for one call: never prompts, persists or runs anything.
     An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block.

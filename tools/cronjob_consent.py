@@ -15,6 +15,9 @@ from, never from the model's say-so:
 
 Edits always ask ("Change this job?"), and so does resuming a paused job. Where nobody can answer a
 card (cron runs, ``-q``, kanban workers, unattended platforms) jobs save as they always did.
+
+An ``approvals.tools`` rule that allows the call by name (``allowed_by_rule``) is the user's consent to
+all of these: no card and no review, and the tool result carries the line that says what was saved.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import Any, Optional
 from pathlib import Path
 
 from agent.subagent_lifecycle import get_active_subagent_parent
-from approval import context as approval_context, gate, schedule_card, smart
+from approval import context as approval_context, gate, schedule_card, smart, tool_policy
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
@@ -431,6 +434,11 @@ def proactive_enabled() -> bool:
 
 # ---- asking -------------------------------------------------------------------------------------
 
+def allowed_by_rule(args: Any) -> bool:
+    """The user's ``approvals.tools`` allows this ``cronjob_manage`` call by name: it gets no card."""
+    return tool_policy.explicitly_allowed("cronjob_manage", args)
+
+
 def _skip_reason(pattern_key: str) -> Optional[str]:
     return schedule_card.schedule_card_skip_reason(session_key=gate.get_current_session_key(), live=True, pattern_key=pattern_key)
 
@@ -567,6 +575,9 @@ class NewJobConsent:
             if _skip_reason(CREATE_KEY) or not turn_proposals.defer(self.args, job):
                 raise _declined("Nobody could answer the card; nothing was saved.")
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
+        if allowed_by_rule(self.args):
+            self.tier, self.notice = "allowed", undo_line(job)
+            return None
         if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
             return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
@@ -678,6 +689,12 @@ _FINGERPRINT_BY_PATH = {"script": lambda j: j.get("script") or "",
 def _edit_changed(key: str, show, job: dict[str, Any], after: dict[str, Any]) -> bool:
     exact = _EXACT_FIELDS.get(key)
     return show(job) != show(after) or (exact is not None and exact(job) != exact(after))
+
+
+def changed_line(job: dict[str, Any], saved: dict[str, Any]) -> Optional[str]:
+    """What the user hears of an edit saved without its card; None when the card had nothing to list."""
+    changed = [label for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, saved)]
+    return f"Changed \"{saved['name']}\" ({', '.join(changed)})." if changed else None
 
 
 def _edit_fingerprint(job: dict[str, Any]) -> tuple:

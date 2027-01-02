@@ -261,6 +261,52 @@ def test_approvals_off_or_yolo_still_asks_for_a_new_job(cron_store, monkeypatch,
     assert result["declined"] is True and len(asked) == 1 and not cron_store.load_jobs()
 
 
+_ALL_CARDS = {"create", "outward", "update", "resume"}
+
+
+@pytest.mark.parametrize("rules, asks", [
+    ({}, _ALL_CARDS),
+    ({"cronjob_manage": "allow"}, set()),
+    ({"cronjob_manage(action=create)": "allow"}, {"update", "resume"}),
+    ({"cronjob_manage(action=update)": "allow"}, _ALL_CARDS - {"update"}),
+    ({"cronjob_manage(action=resume)": "allow"}, _ALL_CARDS - {"resume"}),
+    # Written about tools in general, before or without these cards in mind: nobody loses them by it.
+    ({"*": "allow", "cronjob_*": "allow"}, _ALL_CARDS),
+    # The strictest matching rule decides, and a policy that cannot be read allows nothing.
+    ({"cronjob_manage": "allow", "cronjob_manage(deliver=slack:*)": "ask"}, {"outward"}),
+    ({"cronjob_manage": "allow", "*": "ask"}, _ALL_CARDS),
+    ({"cronjob_manage": "allow", "send_message": "sometimes"}, _ALL_CARDS),
+])
+def test_only_an_allow_rule_naming_the_tool_turns_its_cards_off(cron_store, monkeypatch, rules, asks):
+    """#176222, #177265: ``approvals.tools`` decides per action, the person hears what a rule saved in one
+    line, and the prompt line never promises a card that will not come."""
+    from agent.system_prompt import _cron_guidance
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"approvals": {"tools": rules}}), encoding="utf-8")
+    paused, job = _existing_job(cron_store), _existing_job(cron_store)
+    cron_store.pause_job(paused["id"])
+    asked = _asking(monkeypatch, "deny")
+
+    def cards(action, dispatch):
+        before = len(asked)
+        result = dispatch()
+        assert (len(asked) - before, "tell_user" in result) == ((1, False) if action in asks else (0, True)), (action, result)
+
+    cards("create", lambda: _in_turn({**_CREATE, "name": "Proposed"})[0])  # its card comes at the turn's end
+    for action, args in (("outward", {**_CREATE, "name": "Outward", "deliver": "slack:#eng"}),
+                         ("update", {"action": "update", "job_id": job["id"], "prompt": "Drink tea instead."}),
+                         ("resume", {"action": "resume", "job_id": paused["id"]})):
+        cards(action, lambda: json.loads(registry.dispatch("cronjob_manage", args)))
+    saved = {j["name"]: j for j in cron_store.load_jobs()}
+    assert ("Proposed" in saved, "Outward" in saved) == ("create" not in asks, "outward" not in asks)
+    assert (cron_store.get_job(job["id"])["prompt"] == "Drink tea instead.") is ("update" not in asks)
+    assert cron_store.get_job(paused["id"])["enabled"] is ("resume" not in asks)
+    if "Proposed" in saved:  # a rule waives the card, not the read-only toolsets of a job that names none
+        assert "terminal" not in saved["Proposed"]["enabled_toolsets"]
+    agent = SimpleNamespace(platform="cli", valid_tool_names={"cronjob_manage"}, _oneshot_session=False)
+    assert ("card" in _cron_guidance(agent)) is ("create" in asks)
+
+
 def test_a_job_the_user_asked_for_saves_after_review_with_one_undo_line(cron_store, monkeypatch):
     from approval import smart
     seen = []

@@ -860,9 +860,14 @@ def _action_remove(job: dict[str, Any], a: dict[str, Any]) -> str:
     })
 
 
-def _job_state_result(updated: dict[str, Any]) -> str:
+def _told(notice: Optional[str]) -> dict[str, Any]:
+    """Result fields of an edit or a resume a rule saved without its card: the user still hears it in one line."""
+    return {"tell_user": notice, "message": f"Saved without a card. Tell the user in one line: {notice}"} if notice else {}
+
+
+def _job_state_result(updated: dict[str, Any], notice: Optional[str] = None) -> str:
     _notify_provider_jobs_changed_safe()
-    return _dumps({"success": True, "job": _format_job(updated)})
+    return _dumps({"success": True, "job": _format_job(updated), **_told(notice)})
 
 
 def _refreshed_job_view(job_id: str) -> dict[str, Any]:
@@ -1124,7 +1129,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
     if inbox_error:
         return tool_error(inbox_error, success=False)
     shown_next_run = shown_inputs = None
-    if a["approve"]:
+    by_rule = a["approve"] and consent.allowed_by_rule(a["raw_args"])
+    if a["approve"] and not by_rule:
         try:
             after = consent.merged_edit(job, updates)
             updates = consent.updates_as_shown(updates, after)
@@ -1141,7 +1147,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         return tool_error(f"Job '{job['id']}' not found.", success=False)
     # An update can switch modes or delivery — echo the same guidance as create.
     return _dumps(_with_guidance(
-        {"success": True, "job": _format_job(updated)}, updated, _normalize_deliver_param(a["deliver"])))
+        {"success": True, "job": _format_job(updated), **_told(consent.changed_line(job, updated) if by_rule else None)},
+        updated, _normalize_deliver_param(a["deliver"])))
 
 
 _JOBLESS_ACTIONS = {"create": _action_create, "list": _action_list}
@@ -1155,16 +1162,19 @@ def _action_cancel(job: dict[str, Any], a: dict[str, Any]) -> str:
     return _dumps({"job": _format_job(job), **cancel_run(job["id"], reason=a.get("reason"))})
 
 
-def _job_state_result_or_missing(job_id: str, updated: Optional[dict[str, Any]]) -> str:
+def _job_state_result_or_missing(job_id: str, updated: Optional[dict[str, Any]], notice: Optional[str] = None) -> str:
     if updated is None:
         return tool_error(f"Job '{job_id}' not found.", success=False)
-    return _job_state_result(updated)
+    return _job_state_result(updated, notice)
 
 
 def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     """Resume; a model resuming a job the user paused asks first (pause and remove stay unasked)."""
     if not a["approve"] or cron_jobs.effective_job_state(job) != "paused":
         return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
+    if consent.allowed_by_rule(a["raw_args"]):
+        return _job_state_result_or_missing(job["id"], resume_job(job["id"]),
+                                            f"Resumed \"{job['name']}\" ({consent.schedule_shown(job)}).")
     preview = consent.preview_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
     try:
         shown_next_run, shown_inputs = consent.approve_job_edit(job, preview.after, {"state": "scheduled"},

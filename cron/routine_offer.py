@@ -211,6 +211,7 @@ def _qualifies(agent: Any, result: Any) -> bool:
             and not _moved_on(agent, result)
             and routine_offer_enabled() and _cron_guidance(agent) is not None
             and not consent._skip_reason(consent.CREATE_KEY) and not consent.approval_context.is_unwatched_local_turn()
+            and not consent.allowed_by_rule({"action": "create"})  # no cards: none to offer it on
             # One slot there: the question would hold the next message (agent/prompt_suggestion.py).
             and not _on_local_server(agent))
 

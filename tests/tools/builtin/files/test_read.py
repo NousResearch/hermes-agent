@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import unicodedata
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,8 @@ from hypothesis import strategies as st
 from agent.file_safety import get_read_block_error, is_blocked_device_path
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import tool as file_tools, tracking as file_tools_read_tracking
-from tools.builtin.files.operations import ShellFileOperations, describe_binary_file, identify_binary_bytes
+from tools.builtin.files.operations import (
+    ExecuteResult, ShellFileOperations, describe_binary_file, identify_binary_bytes)
 from tools.builtin.files.models import count_conflict_blocks, normalize_read_pagination
 from tools.builtin.files.tool import read_file_tool, write_file_tool
 from tools.builtin.files.tracking import notify_other_tool_call
@@ -667,6 +669,278 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
     os.mkfifo(fifo)
     res = _j(read_file_tool(str(fifo), task_id="tfifo"))
     assert res.get("success") is False and "block" in res.get("note", "").lower()
+
+
+# --- A probe answer the backend lost is not an answer of zero ---------------------------------
+
+_READ_PROBE_MARK = "__HERMES_RF_"
+
+
+class _LossyShell:
+    """Backend whose replies are scripted per probe: the six-segment compound reply, then the
+    one-question-per-call probes. ``None`` in ``compound`` drops the whole reply."""
+
+    cwd = "/work"
+
+    def __init__(self, compound, size="", page="", lines="", tail="1", cut_nl="1"):
+        self.compound, self.size, self.page, self.lines, self.tail = compound, size, page, lines, tail
+        self.cut_nl = cut_nl
+        self.commands = []
+
+    def execute(self, command, **_kwargs):
+        self.commands.append(command)
+        if _READ_PROBE_MARK in command:
+            if self.compound is None:
+                return {"output": "", "returncode": 1}
+            separator = re.search(_READ_PROBE_MARK + r"[0-9a-f]+__", command).group() + "\n"
+            return {"output": separator.join(self.compound), "returncode": 0}
+        if "head -c 1000" in command:
+            return {"output": "YWxwaGE=\n" if "base64" in command else "alpha\n", "returncode": 0}
+        if "printf x | cut -b1-1" in command:
+            return {"output": self.cut_nl + "\n", "returncode": 0}
+        page_reply = _page_command_reply(command, self.page)
+        if page_reply is not None:
+            return page_reply
+        if command.startswith("tail -c 1"):
+            return {"output": self.tail + "\n", "returncode": 0}
+        if command.startswith("wc -l"):
+            return {"output": self.lines, "returncode": 0}
+        return {"output": self.size, "returncode": 0}
+
+
+def _page_command_reply(command, page, returncode=0):
+    """Unfenced ``sed -n`` reply, or a fenced one when the sequential page is read through ``_fenced_read``."""
+    if "sed -n" not in command:
+        return None
+    if "__HERMES_RB_" in command:
+        mark = re.search(r"__HERMES_RB_[0-9a-f]+__", command).group()
+        return {"output": f"{mark}\n{page}{mark}\n{returncode}\n", "returncode": 0}
+    return {"output": page, "returncode": returncode}
+
+
+_SAMPLE = "YWxwaGE=\n"
+
+
+def _lossy_read(shell, **page):
+    return ShellFileOperations(shell, cwd="/work").read_file("/work/notes.txt", **page)
+
+
+@pytest.mark.parametrize("compound", [
+    ["", _SAMPLE, "alpha\nbeta\n", "2\n", "1\n", "0 0\n"],
+    ["11\n", _SAMPLE, "alpha\nbeta\n", "", "1\n", "0 0\n"],
+    ["fork: Resource temporarily unavailable\n", _SAMPLE, "", "", "1\n", "0 0\n"],
+    ["11\n", _SAMPLE, "", "2\n", "1\n", "0 0\n"],
+    ["11\n", _SAMPLE, "alpha\n", "2\n", "1\n", "0 0\n"],
+    ["11\n", _SAMPLE, "alpha\nbe", "2\n", "1\n", "0 0\n"],
+    ["11\n", _SAMPLE, "alpha\nbeta\n", "2\n", "", "0 0\n"],
+], ids=["size", "line-count", "size-page-and-count", "page", "second-line", "torn-second-line", "last-byte"])
+def test_a_probe_answer_lost_once_is_asked_again(compound):
+    shell = _LossyShell(compound, size="11\n", page="alpha\nbeta\n", lines="2\n")
+    result = _lossy_read(shell)
+    assert result.error is None and result.content == "1|alpha\n2|beta"
+    assert (result.file_size, result.total_lines) == (11, 2)
+
+
+def test_a_size_lost_twice_still_returns_the_content_without_a_made_up_size():
+    shell = _LossyShell(["", _SAMPLE, "alpha\n", "1\n", "1\n", "0 0\n"], page="alpha\n", lines="1\n")
+    result = _lossy_read(shell)
+    assert result.error is None and result.content == "1|alpha"
+    assert result.file_size is None and "file_size" not in result.to_dict()
+
+
+@pytest.mark.parametrize("answers", [
+    {"size": "", "page": "", "lines": ""},
+    {"size": "", "page": "", "lines": "0\n"},
+    {"size": "11\n", "page": "", "lines": "2\n"},
+    {"size": "11\n", "page": "alpha\nbeta\n", "lines": ""},
+    {"size": "11\n", "page": "alpha\n", "lines": "2\n"},
+    {"size": "10\n", "page": "alpha\n", "lines": "1\n", "tail": "0"},
+    {"size": "10\n", "page": "alpha\n", "lines": "1\n", "tail": ""},
+], ids=["everything", "size-and-page", "page", "line-count", "second-line", "unterminated-second-line",
+        "second-line-and-last-byte"])
+def test_an_incomplete_reply_is_an_error_and_never_an_empty_file(answers):
+    result = _lossy_read(_LossyShell(None, **answers))
+    assert result.error and "does not mean the file is empty" in result.error
+    assert result.hint is None and result.content == "" and not result.not_found
+
+
+@pytest.mark.parametrize("size, lines, torn, whole, expected", [
+    ("10\n", "1\n", "alpha\nbe", "alpha\nbeta\n", "1|alpha\n2|beta"),
+    ("5\n", "0\n", "alp", "alpha\n", "1|alpha"),
+], ids=["second-line", "only-line"])
+def test_a_torn_unterminated_last_line_is_read_again_and_never_returned(size, lines, torn, whole, expected):
+    compound = [size, _SAMPLE, torn, lines, "0\n", "0 0\n"]
+    result = _lossy_read(_LossyShell(compound, size=size, page=whole, lines=lines, tail="0"))
+    assert result.error is None and result.content == expected
+    result = _lossy_read(_LossyShell(compound, size=size, page=torn, lines=lines, tail="0"))
+    assert result.error and "does not mean the file is empty" in result.error and result.content == ""
+
+
+def test_the_error_text_of_a_failed_second_read_is_never_file_content():
+    shell = _LossyShell(None, size="6\n", lines="1\n")
+    execute, pages = shell.execute, iter([{"output": "", "returncode": 0},
+                                          {"output": "cut: read error\n", "returncode": 1}])
+    def failed_page(command, **kwargs):
+        if "sed -n" not in command:
+            return execute(command, **kwargs)
+        reply = next(pages)
+        return _page_command_reply(command, reply["output"], reply["returncode"])
+
+    shell.execute = failed_page
+    result = _lossy_read(shell)
+    assert result.error and "cut: read error" in result.error and result.content == ""
+
+
+def test_an_empty_file_with_a_lost_size_is_uncertain_and_never_gains_a_line():
+    result = _lossy_read(_LossyShell(["", "", "", "0\n", "0\n", "0 0\n"], page="", lines="0\n", tail="0"), offset=2)
+    assert result.error and "does not mean the file is empty" in result.error
+    assert result.hint is None
+
+
+@pytest.mark.parametrize("page, size, lines, tail, expected", [
+    ("\n\n", "2\n", "2\n", "1", "1|\n2|"),
+    ("alpha\n", "5\n", "0\n", "0", "1|alpha"),
+    ("alpha\nbeta\n", "10\n", "1\n", "0", "1|alpha\n2|beta"),
+], ids=["blank-lines", "one-unterminated-line", "unterminated-last-line"])
+def test_a_complete_page_takes_one_round_trip(page, size, lines, tail, expected):
+    shell = _LossyShell([size, _SAMPLE, page, lines, tail + "\n", "0 0\n"])
+    result = _lossy_read(shell)
+    assert result.error is None and result.content == expected and len(shell.commands) == 1
+
+
+def test_a_page_that_stops_at_the_limit_is_complete():
+    shell = _LossyShell(["11\n", _SAMPLE, "alpha\n", "2\n", "1\n", "0 0\n"])
+    result = _lossy_read(shell, limit=1)
+    assert result.error is None and result.truncated and "offset=2" in result.hint and len(shell.commands) == 1
+
+
+def test_a_file_that_grows_between_the_page_and_the_count_is_read_again():
+    shell = _LossyShell(["4\n", _SAMPLE, "one\n", "2\n", "1\n", "0 0\n"], size="8\n", lines="2\n")
+    execute, pages = shell.execute, iter(["one\n", "one\ntwo\n"])
+
+    def growing(command, **kwargs):
+        if "sed -n" in command:
+            shell.page = next(pages)
+        return execute(command, **kwargs)
+
+    shell.execute = growing
+    result = _lossy_read(shell)
+    assert result.error is None and result.content == "1|one\n2|two"
+
+
+@pytest.mark.parametrize("compound", [["0\n", "", "", "0\n", "0\n", "0 0\n"], None], ids=["compound", "sequential"])
+def test_an_empty_file_is_still_reported_as_empty(compound):
+    result = _lossy_read(_LossyShell(compound, size="0\n", page="", lines="0\n", tail="0"))
+    assert result.error is None and result.content == "" and "File is empty" in result.hint
+
+
+def test_an_offset_past_one_unterminated_line_is_past_the_end_not_a_lost_page():
+    shell = _LossyShell(None, size="5\n", page="", lines="0\n", tail="0")
+    result = _lossy_read(shell, offset=9)
+    assert result.error is None and "beyond the end" in result.hint and "1 lines" in result.hint
+
+
+def test_a_binary_file_with_a_lost_size_does_not_claim_zero_bytes():
+    assert "size unknown" in describe_binary_file(b"\x89PNG\r\n\x1a\n", None)
+
+
+# --- Review 2026-12-29: BSD cut, UTF-16 with a lost size, ssh noise in front of the page ---
+
+_SSH_NOISE = "mux_client_request_session: session request failed: Session open refused by peer\n"
+
+
+@pytest.mark.parametrize("compound, page, size, lines, kwargs, expected, total", [
+    (["3\n", _SAMPLE, "a\nb", "1\n", "0\n", "0 0 0\n"], "a\nb", "3\n", "1\n", {}, "1|a\n2|b", 2),
+    (["4\n", _SAMPLE, "solo", "0\n", "0\n", "0 0 0\n"], "solo", "4\n", "0\n", {}, "1|solo", 1),
+    (["13\n", _SAMPLE, "three", "2\n", "0\n", "0 0 0\n"], "three", "13\n", "2\n",
+     {"offset": 3}, "3|three", 3),
+], ids=["a-b", "solo", "offset-3"])
+def test_a_bsd_cut_page_without_a_final_newline_is_complete(
+        compound, page, size, lines, kwargs, expected, total):
+    """BSD ``cut`` does not newline-terminate an unterminated last line; that page is complete."""
+    result = _lossy_read(_LossyShell(compound, size=size, page=page, lines=lines, tail="0", cut_nl="0"), **kwargs)
+    assert result.error is None and result.content == expected and result.total_lines == total
+    sequential = _lossy_read(_LossyShell(None, size=size, page=page, lines=lines, tail="0", cut_nl="0"), **kwargs)
+    assert sequential.error is None and sequential.content == expected
+
+
+@pytest.mark.parametrize("page, size, lines, expected", [
+    ("a\nb", "3\n", "1\n", "1|a\n2|b"),
+    ("solo", "4\n", "0\n", "1|solo"),
+    ("\n", "1\n", "1\n", "1|"),
+    ("last", "4\n", "0\n", "1|last"),
+], ids=["no_trailing_newline", "single_no_newline", "only_newline", "eof_midline"])
+def test_bsd_cut_parity_pages_match_the_gnu_read(page, size, lines, expected):
+    """The macOS cases in test_file_ops_single_roundtrip.py and the native/shell parity
+    read of an unterminated last line, fed a BSD-style ``cut`` reply."""
+    tail = "1" if page.endswith("\n") else "0"
+    status = "0 0 1\n" if tail == "1" else "0 0 0\n"
+    result = _lossy_read(_LossyShell([size, _SAMPLE, page, lines, tail + "\n", status],
+                                     size=size, page=page, lines=lines, tail=tail, cut_nl="0" if tail == "0" else "1"))
+    assert result.error is None and result.content == expected
+
+
+def test_utf16_with_a_size_lost_twice_is_still_transcoded(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    path = tmp_path / "notes.txt"
+    path.write_bytes("Hello\n世界\n".encode("utf-16-le"))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    real = ops._exec
+
+    def lost_size(command, *args, **kwargs):
+        if _READ_PROBE_MARK in command or "wc -c" in command:
+            return ExecuteResult(stdout="not-a-size\n", exit_code=0)
+        return real(command, *args, **kwargs)
+
+    with patch.object(ops, "_exec", side_effect=lost_size):
+        result = ops.read_file(str(path))
+    assert result.error is None and result.content == "1|Hello\n2|世界"
+
+
+def test_ssh_noise_in_front_of_the_reply_and_the_page_is_not_file_content(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"alpha\nbeta\n")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    real = ops.shell.env.execute
+
+    def noisy(command, cwd="", **kwargs):
+        result = real(command, cwd=cwd, **kwargs)
+        output = result.get("output", "")
+        if _READ_PROBE_MARK in command or "sed -n" in command:
+            output = _SSH_NOISE + output
+        return {**result, "output": output}
+
+    ops.shell.env.execute = noisy
+    try:
+        result = ops.read_file(str(path))
+    finally:
+        ops.shell.env.execute = real
+    assert result.error is None
+    assert result.content == "1|alpha\n2|beta" and result.total_lines == 2
+    assert "mux_client_request_session" not in result.content
+
+
+def test_raw_read_with_an_unusable_size_reports_unknown_not_zero_bytes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    blob = tmp_path / "blob.bin"
+    blob.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    image = tmp_path / "pic.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    with patch.object(ops, "_probe_regular_file", lambda path: (0, "bad_size")):
+        raw_bin = ops.read_file_raw(str(blob))
+        raw_img = ops.read_file_raw(str(image))
+    assert raw_bin.file_size is None and "0 bytes" not in (raw_bin.error or "")
+    assert "size unknown" in (raw_bin.error or "")
+    assert raw_img.file_size is None
+
+
+def test_an_empty_file_whose_page_is_only_fence_noise_is_still_empty():
+    noise = "\x1b]0;title\x07__HERMES_FENCE_abc123__\x07"
+    result = _lossy_read(_LossyShell(["0\n", "", noise, "0\n", "0\n", "0 0\n"],
+                                     size="0\n", page=noise, lines="0\n", tail="0"))
+    assert result.error is None and result.content == "" and "File is empty" in (result.hint or "")
 
 
 @pytest.mark.platforms("posix")

@@ -612,7 +612,8 @@ def public_pre_transform(agent, pre_transform: Optional[Any]) -> Optional[Any]:
 
 
 def _mirror_turn_to_memory(
-    agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills, vetoed,
+    agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills,
+    vetoed, kanban_card,
 ) -> None:
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
     ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
@@ -621,6 +622,7 @@ def _mirror_turn_to_memory(
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages,
+        **({"kanban_card": kanban_card} if kanban_card is not None else {}),
     )
     # Background memory/skill review runs AFTER delivery so it never competes with the
     # user's task. Suppressed by skip_background_review (e.g. cron): the fork costs
@@ -672,6 +674,7 @@ def finalize_turn(
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
     _turn_exit_reason, _pending_verification_response=None,
     _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
+    kanban_card=None,
 ):
     """Run the post-loop finalization and return the turn ``result`` dict."""
     from agent.conversation_loop import logger
@@ -948,7 +951,7 @@ def finalize_turn(
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
-        review_skills=_should_review_skills, vetoed=vetoed,
+        review_skills=_should_review_skills, vetoed=vetoed, kanban_card=kanban_card,
     )
     from agent.title_generator import settle_title_from_answer
     settle_title_from_answer(

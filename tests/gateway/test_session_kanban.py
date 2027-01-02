@@ -77,7 +77,25 @@ def test_real_dispatcher_lifecycle(tmp_path, mode):
     assert receipt['tools'] and receipt['task_context'] and receipt['skill_context'] and receipt['hook_effect']
     assert receipt['admissions'] == 1 and receipt['retry_same_session']
     assert receipt['goal_continuation'] and receipt['stable_prefix']
-    print(json.dumps(receipt))
+    # #169295: the opening card turn carries structured input through to external memory.
+    memory_log = (tmp_path / 'state' / 'card-memory.jsonl').read_text(encoding='utf-8')
+    opening, *continuations = [json.loads(line) for line in memory_log.splitlines()]
+    card = opening['kanban_card']
+    assert card is not None, 'the memory provider received only the flattened dispatcher prompt'
+    assert card['title'] == 'KANBAN_TASK_SENTINEL'
+    assert card['body'] == 'Acceptance: finish owned card'
+    assert len(card['comments']) == 1
+    assert card['comments'][0]['author'] == 'operator'
+    assert card['comments'][0]['body'].startswith('Operator note: the reference sheet is in the amber folder.')
+    assert 'sk-proj-abc123def456ghi789jkl012' not in memory_log
+    assert 'KANBAN_SKILL_SENTINEL' in opening['user'] and 'work kanban task ' in opening['user']
+    assert opening['author']['id'] == 'kanban:dispatcher' and opening['author']['is_bot'] is True
+    marked = [row for row in opening['messages'] if 'kanban_card' in row]
+    assert len(marked) == 1 and marked[0]['role'] == 'user'
+    assert marked[0]['kanban_card'] == card
+    for continuation in continuations:
+        assert continuation['kanban_card'] is None
+        assert all('kanban_card' not in row for row in continuation['messages'])
 
 
 def test_late_launcher_cannot_stamp_replacement_claim(tmp_path, monkeypatch):

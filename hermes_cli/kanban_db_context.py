@@ -242,8 +242,8 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
         lines.append("")
 
 
-def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
-    """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
+def _render_sections(conn: sqlite3.Connection, task: Task, *, compact: bool) -> tuple[str, bool]:
+    """The context and whether its fields are capped: over the tool-result limit, or *compact* asked for."""
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
@@ -259,4 +259,28 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
         return "\n".join(lines).rstrip() + "\n"
 
     whole = "" if compact else render(capped=False)
-    return whole if whole and len(whole) <= DEFAULT_RESULT_SIZE_CHARS else render(capped=True)
+    if whole and len(whole) <= DEFAULT_RESULT_SIZE_CHARS:
+        return whole, False
+    return render(capped=True), True
+
+
+def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
+    """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
+    return _render_sections(conn, task, compact=compact)[0]
+
+
+def render_worker_context_with_card(conn: sqlite3.Connection, task: Task) -> tuple[str, dict[str, Any]]:
+    """The context plus the card fields it shows, before Markdown and runtime context are added.
+
+    Read both inside one transaction so they come from the same board snapshot.
+    """
+    context, capped = _render_sections(conn, task, compact=False)
+    return context, {
+        "task_id": task.id,
+        "title": task.title,
+        "body": _ctx_cap(task.body, task.id, capped, _CTX_MAX_BODY_BYTES),
+        "comments": [
+            {"id": c.id, "author": c.author, "body": _ctx_cap(c.body, task.id, capped, _CTX_MAX_COMMENT_BYTES)}
+            for c in _kb.list_comments(conn, task.id)[-_CTX_MAX_COMMENTS:]
+        ],
+    }

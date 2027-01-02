@@ -253,6 +253,22 @@ def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[
     return list(_redact_for_provider(provider_visible_messages(messages)))
 
 
+def _mark_card_row(messages: Optional[list[Any]], card: Optional[dict[str, Any]],
+                   index: Optional[int]) -> Optional[list[Any]]:
+    """A copy of ``messages`` with the opening dispatcher row carrying ``card``."""
+    if card is None or messages is None or index is None:
+        return messages
+    marked = list(messages)
+    marked[index] = {**marked[index], "kanban_card": card}
+    return marked
+
+
+def _declares_kanban_card(provider: Any) -> bool:
+    """Explicit opt-in only: ``**kwargs`` alone never changes a provider's transcript projection."""
+    parameter = (_signature_params(provider.sync_turn) or {}).get("kanban_card")
+    return parameter is not None and parameter.kind in (parameter.KEYWORD_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+
+
 class _StuckCallGate:
     """Process-wide admission for one kind of external provider call, keyed by (Hermes home, provider).
 
@@ -561,7 +577,8 @@ class MemoryManager:
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "",
                  messages: Optional[list[dict[str, Any]]] = None,
-                 turn_author: Optional[dict[str, Any]] = None) -> None:
+                 turn_author: Optional[dict[str, Any]] = None,
+                 kanban_card: Optional[dict[str, Any]] = None, kanban_user_idx: Optional[int] = None) -> None:
         """Sync a completed turn to all providers on the background worker.
 
         Never inline: a provider's ``sync_turn`` may block for minutes, which kept ``run_conversation``
@@ -582,21 +599,26 @@ class MemoryManager:
         queued_at = time.monotonic()
         scrubbed = self._submit_redaction(partial(
             _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages),
-            secrets=_registered_secrets(), memo=self._scrub_memo))
+            _copy_containers(kanban_card), secrets=_registered_secrets(), memo=self._scrub_memo))
 
         def _deliver() -> None:
             try:
-                user, assistant, redacted_messages = scrubbed.result()
+                user, assistant, redacted_messages, redacted_card = scrubbed.result()
             except Exception as e:  # fails closed: an unscrubbed turn never reaches a provider
                 logger.warning("Memory sync skipped, the turn could not be scrubbed: %s", e, exc_info=True)
                 return
             optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
+            card_messages = _mark_card_row(redacted_messages, redacted_card, kanban_user_idx)
 
             def _sync(provider: MemoryProvider) -> None:
                 kwargs: dict[str, Any] = {"session_id": session_id}
                 for keyword, value in optional_kwargs.items():
                     if value is not None and self._provider_sync_accepts(provider, keyword):
                         kwargs[keyword] = value
+                if redacted_card is not None and _declares_kanban_card(provider):
+                    kwargs["kanban_card"] = redacted_card
+                    if "messages" in kwargs:
+                        kwargs["messages"] = card_messages
                 self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
 
             self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)

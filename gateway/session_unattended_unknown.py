@@ -105,7 +105,7 @@ def _end_cron_run_session(store, session_id: str, outcome: str | None) -> None:
         logger.warning('Interrupted cron run session %s was not closed', session_id, exc_info=True)
 
 
-def settle_recovered_unattended(store, epoch) -> int:
+def settle_recovered_unattended(store, epoch, *, session_store=None) -> int:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before
     any FIFO is scheduled: settle every unattended one and warn about each person's lost turn that
     stays a barrier. A chat message settles later, in its drain, once its adapter is connected to
@@ -145,6 +145,9 @@ def settle_recovered_unattended(store, epoch) -> int:
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
                     row['admission_id'], row['target_session_id'])
+    if session_store is not None:
+        from gateway.session_automation import reconcile_exhaustion_handoffs
+        reconcile_exhaustion_handoffs(session_store, store, epoch)
     return settled
 
 

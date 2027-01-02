@@ -970,6 +970,107 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
     return entry
 
 
+_EXHAUSTION_HANDOFF_PREFIX = 'gateway.exhaustion_handoff.v1:'
+
+
+def _logical_owner(store, session_id: str) -> str:
+    if not session_id:
+        return session_id
+    lineage = store.lineage.lineage(session_id)
+    return lineage[0] if lineage else session_id
+
+
+def _handoff_meta_key(old_session_id: str) -> str:
+    return _EXHAUSTION_HANDOFF_PREFIX + old_session_id
+
+
+def reconcile_exhaustion_handoffs(session_store, store, epoch: int) -> int:
+    """Startup recovery for compression-exhaustion resets interrupted between route rotation
+    (``sessions.json``) and ``admissions.rehome_queued`` (SQLite).
+
+    Runs during ``initialize_session_authority`` after ``admissions.recover`` and before any
+    adapter connects or FIFO drains, so queued messaging inputs move to the fresh session with
+    their original admission IDs, request IDs, FIFO order and durable queue holds intact.
+    Returns the total number of queued admissions moved."""
+    state_meta = getattr(store, 'state_meta', None)
+    if state_meta is None:
+        return 0
+    entries = state_meta.list_prefix(_EXHAUSTION_HANDOFF_PREFIX)
+    if not entries:
+        return 0
+    from gateway.session_authority import admission_row
+    from gateway.session_ingress_media import release_admission_media
+    from gateway.session_unattended_unknown import _notice
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    total_moved = 0
+    held_ids: set[str] | None = None
+    for item in entries:
+        if not item.value:
+            continue
+        try:
+            intent = json.loads(item.value)
+            session_key = str(intent['session_key'])
+            old_session_id = str(intent['old_session_id'])
+            platform = str(intent.get('platform') or '')
+            trigger_ids = {str(aid) for aid in intent.get('trigger_ids') or () if aid}
+        except (TypeError, ValueError, KeyError):
+            logger.warning('Clearing unreadable exhaustion handoff marker %s', item.key)
+            state_meta.set(item.key, '')
+            continue
+        route_entry = session_store.lookup_by_session_key(session_key)
+        if route_entry is None:
+            state_meta.set(item.key, '')
+            continue
+        old_owner = _logical_owner(store, old_session_id)
+        new_owner = _logical_owner(store, route_entry.session_id)
+        if new_owner == old_owner:
+            # Crashed before ``reset_session`` persisted the route switch; queue stays on old_owner.
+            state_meta.set(item.key, '')
+            continue
+        rows = store.admissions.list(session_id=old_owner)
+        unknown_rows = [row for row in rows if row.status == 'unknown']
+        if unknown_rows:
+            if held_ids is None:
+                held_ids = {h['admission_id'] for h in store.worker_executions.detached_holds(epoch=epoch)}
+            if any(row.admission_id not in trigger_ids or row.admission_id in held_ids for row in unknown_rows):
+                logger.warning('Exhaustion handoff %s -> %s deferred: unrelated or held unknown turn on %s',
+                               old_owner, new_owner, old_owner)
+                continue
+            groups: dict[tuple, list] = {}
+            for row in unknown_rows:
+                groups.setdefault((row.owner_epoch, row.generation), []).append(row)
+            settled_all = True
+            for group in groups.values():
+                head = group[0]
+                notice = _notice([admission_row(r) for r in group])
+                try:
+                    store.admissions.resolve_unknown(
+                        epoch=epoch, admission_id=head.admission_id,
+                        generation=head.generation, notice=notice,
+                    )
+                except AuthorityRefusal as exc:
+                    logger.warning('Exhaustion handoff trigger %s left unknown: %s', head.admission_id, exc.reason)
+                    settled_all = False
+                    break
+                for row in group:
+                    release_admission_media(store, row.admission_id)
+            if not settled_all:
+                continue
+        if store.sessions.get(new_owner) is None:
+            source_name = platform or (route_entry.platform.value if route_entry.platform else 'unknown')
+            store.sessions.create(NewSession(session_id=SessionId(new_owner), source=source_name))
+        moved = store.admissions.rehome_queued(
+            epoch=epoch, old_session_id=old_owner, new_session_id=new_owner, principal_prefix='messaging:',
+        )
+        state_meta.set(item.key, '')
+        total_moved += len(moved)
+        if moved:
+            logger.info('Recovered interrupted exhaustion handoff %s -> %s: moved %d queued admission(s)',
+                        old_owner, new_owner, len(moved))
+    return total_moved
+
+
 async def reset_and_rehome_messages(runner, session_key, old_session_id):
     """The compression-exhaustion auto-reset: rotate the route to a fresh session and move the old
     owner's still-queued native ``messaging:*`` rows onto it, same order and request ids. Left
@@ -978,9 +1079,10 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     the exhausted turn itself is started, so it is never moved.
 
     The rotation (sessions.json) and the move (one SQLite transaction) run in one worker step
-    ordered with native admissions, not atomically across the two stores: a redelivery that
-    resolves the route to the fresh session commits after the move and dedupes onto the moved row,
-    and one that reserved the old route before the rotation is retargeted at commit
+    ordered with native admissions, bracketed by a durable handoff intent in ``state_meta`` so a
+    crash between the two stores is reconciled on startup before routes open or queues drain: a
+    redelivery that resolves the route to the fresh session commits after the move and dedupes onto
+    the moved row, and one that reserved the old route before the rotation is retargeted at commit
     (``_admit_native_write``). Returns ``(entry, release)``. Until the caller runs ``release()``
     (once, after its conversation cleanup and topic binding sync, also on failure) the fresh
     session's ``claim_gate`` is held, so no scheduler (a redelivery, a moved route wake, this
@@ -1007,20 +1109,42 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     moving = {}  # admission id -> request id of the old FIFO, for the view's hold (``fence``)
 
     def rotate_and_move():
-        moving.update((row.admission_id, row.request_id) for row in store.admissions.list(session_id=source_id))
+        rows = store.admissions.list(session_id=source_id)
+        moving.update((row.admission_id, row.request_id) for row in rows)
+        state_meta = getattr(store, 'state_meta', None)
+        handoff_key = _handoff_meta_key(old.session_id)
+        recorded_intent = False
+        if state_meta is not None and any(
+                row.status == 'queued' and row.principal_id.startswith('messaging:') for row in rows):
+            platform_val = getattr(chat_source, 'platform', None)
+            intent = {
+                'session_key': session_key,
+                'old_session_id': old.session_id,
+                'platform': platform_val.value if platform_val is not None else '',
+                'trigger_ids': [row.admission_id for row in rows if row.status == 'started'],
+            }
+            state_meta.set(handoff_key, json.dumps(intent, separators=(',', ':')))
+            recorded_intent = True
         entry = runner.session_store.reset_session(session_key)
         if entry is None:
+            if recorded_intent and state_meta is not None:
+                state_meta.set(handoff_key, '')
             return None, None, []
         new = SessionRef(authority.profile_id, authority.logical_owner(entry.session_id))
         if new == old:
+            if recorded_intent and state_meta is not None:
+                state_meta.set(handoff_key, '')
             return entry, None, []
         if store.sessions.get(new.session_id) is None:
             store.sessions.create(NewSession(session_id=new.session_id, source=chat_source.platform.value))
         # An admission that reserved the old route before this rotation commits after it.
         authority.rotated_owners[old.session_id] = session_key
-        return entry, new, store.admissions.rehome_queued(
+        moved = store.admissions.rehome_queued(
             epoch=authority.epoch, old_session_id=old.session_id,
             new_session_id=new.session_id, principal_prefix='messaging:')
+        if recorded_intent and state_meta is not None:
+            state_meta.set(handoff_key, '')
+        return entry, new, moved
 
     async def fence(result):
         # In the write's own task step, before any later ordered admission schedules the fresh FIFO.

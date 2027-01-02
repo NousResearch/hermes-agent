@@ -435,11 +435,12 @@ export function patchMainComposerAttachmentOccurrence(
  * key, so a rename repaints one label rather than the strip.
  *
  * Seeded from the persisted texts: a draft left open across a restart comes
- * back already named.
+ * back already named. Every draft with text has a key; a bare slash command's
+ * title is '', so readers wanting a name fall back and the Draft tag still shows.
  */
 export const $draftTitles = atom<Record<string, string>>(
   Object.fromEntries(
-    [...draftsBySession].map(([key, draft]) => [key, deriveDraftTitle(draft.text)]).filter(([, title]) => title)
+    [...draftsBySession].filter(([, { text }]) => text.trim()).map(([key, { text }]) => [key, deriveDraftTitle(text)])
   )
 )
 
@@ -450,19 +451,20 @@ export const draftTitleIn = (titles: Record<string, string>, scope: string | nul
 
 export const draftTitleFor = (scope: string | null | undefined): string => draftTitleIn($draftTitles.get(), scope)
 
-function publishDraftTitle(key: string, title: string): void {
+function publishDraftTitle(key: string, text: string): void {
   const current = $draftTitles.get()
+  const title = text.trim() ? deriveDraftTitle(text) : undefined
 
-  if ((current[key] ?? '') === title) {
+  if (current[key] === title) {
     return
   }
 
   const next = { ...current }
 
-  if (title) {
-    next[key] = title
-  } else {
+  if (title === undefined) {
     delete next[key]
+  } else {
+    next[key] = title
   }
 
   $draftTitles.set(next)
@@ -498,7 +500,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
     draftsBySession.delete(key)
   }
 
-  publishDraftTitle(key, deriveDraftTitle(entry.text ?? ''))
+  publishDraftTitle(key, entry.text ?? '')
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
@@ -572,7 +574,7 @@ interface ComposerDraftSyncDetail {
   scope?: string | null
 }
 
-/** A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
+/** Target '*' reaches every mounted composer. A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
 export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main', scope?: string | null): boolean {
   if (typeof window === 'undefined') {
     return true
@@ -623,7 +625,7 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
     syncPersistedDrafts({ key, text: saved })
   }
 
-  publishDraftTitle(key, deriveDraftTitle(text))
+  publishDraftTitle(key, text)
 }
 
 export function takeSessionDraft(scope: string | null | undefined): SessionDraft {
@@ -646,6 +648,27 @@ export const clearSessionDraft = (scope: string | null | undefined) => stashSess
  */
 export function stashedDraftScopes(): string[] {
   return [...draftsBySession.keys()].filter(key => !isFreshDraftScope(key))
+}
+
+export interface SavedChatDraft {
+  /** The stored chat id the draft belongs to. */
+  sessionId: string
+  text: string
+  /** When it was last saved (ms); 0 for one carried over from the unstamped v3 list. */
+  at: number
+}
+
+/** Every stored chat holding unsent text, newest save first. A fresh new-chat draft is left
+ *  out: it has no chat to open, and the sidebar already lists it as its own row. */
+export function savedChatDrafts(): SavedChatDraft[] {
+  return stashedDraftScopes()
+    .map(sessionId => ({
+      at: persistedDrafts.get(sessionId)?.at ?? 0,
+      sessionId,
+      text: draftsBySession.get(sessionId)?.text ?? ''
+    }))
+    .filter(draft => draft.text.trim())
+    .sort((a, b) => b.at - a.at)
 }
 
 /**

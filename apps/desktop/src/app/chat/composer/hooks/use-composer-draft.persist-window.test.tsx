@@ -1,12 +1,20 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { clearSessionDraft, mainComposerScope, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  clearSessionDraft,
+  mainComposerScope,
+  requestComposerDraftSync,
+  stashSessionDraft,
+  takeSessionDraft
+} from '@/store/composer'
 import { DRAFT_STASH_STORAGE_KEY } from '@/store/composer-draft-stash'
+import { browseBackward, resetBrowseState } from '@/store/composer-input-history'
 
 import { TYPING_STORE_IDLE_MS } from '../composer-store-writer'
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { RICH_INPUT_SLOT } from '../rich-editor'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import { useComposerDraft } from './use-composer-draft'
 
@@ -81,6 +89,8 @@ describe('useComposerDraft — the draft stash window starts at the keystroke', 
 
   afterEach(() => {
     cleanup()
+    queueEditRef.current = null
+    resetBrowseState(SCOPE)
     vi.useRealTimers()
     mainComposerScope.clear()
     clearSessionDraft(SCOPE)
@@ -186,5 +196,48 @@ describe('useComposerDraft — the draft stash window starts at the keystroke', 
     // No window ever saw the image-only draft, so none of them could have sent it.
     rerender(<Harness scope={SCOPE} />)
     expect(mainComposerScope.$attachments.get().map(a => a.occurrenceId)).toEqual(['occ-img'])
+  })
+
+  it("saves the user's own draft, never the queued row on screen, and returns to it after a reload request", () => {
+    stashSessionDraft(SCOPE, 'my own draft', [])
+    const { getByTestId } = render(<Harness />)
+    act(() => {
+      queueEditRef.current = { attachments: [], draft: 'my own draft, edited', entryId: 'q1', sessionKey: SCOPE }
+      draft.loadIntoComposer('queued prompt', [])
+      requestComposerDraftSync('flush')
+    })
+    expect(takeSessionDraft(SCOPE).text).toBe('my own draft, edited')
+
+    // The HUD rewrote the draft meanwhile: the row stays on screen, and the edit ends on the new draft.
+    act(() => {
+      stashSessionDraft(SCOPE, 'typed in the HUD', [])
+      requestComposerDraftSync('reload')
+    })
+    expect(getByTestId('editor').textContent).toBe('queued prompt')
+    expect(queueEditRef.current?.draft).toBe('typed in the HUD')
+  })
+
+  it('does not save a sent message recalled from history as a draft', () => {
+    render(<Harness />)
+    act(() => {
+      draft.loadIntoComposer(browseBackward(SCOPE, '', ['already sent'])!, [])
+      requestComposerDraftSync('flush')
+    })
+    expect(takeSessionDraft(SCOPE).text).toBe('')
+  })
+
+  it('saves text just typed in a tab when every composer is asked to', () => {
+    const { getByTestId } = render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, target: `tile:${SCOPE}` }}>
+        <Harness />
+      </ComposerScopeProvider>
+    )
+    getByTestId('editor').textContent = 'typed in a tab'
+
+    requestComposerDraftSync('flush')
+    expect(takeSessionDraft(SCOPE).text).toBe('')
+
+    act(() => void requestComposerDraftSync('flush', '*'))
+    expect(takeSessionDraft(SCOPE).text).toBe('typed in a tab')
   })
 })

@@ -10,6 +10,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
+import { clearSessionDraft, stashSessionDraft } from '@/store/composer'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -96,6 +97,19 @@ afterEach(() => {
   $sessionTiles.set([])
   $sessionColorOverrides.set({})
   $apiRequestScope.set({ connectionId: null, profile: null })
+})
+
+it('tags a chat left holding any unsent text, a bare slash command included, until the text is gone', () => {
+  const session = makeCwdSession('/www/app', { connection_id: 'local', id: 'drafted', profile: 'default', title: 'Chat' })
+  $sessions.set([session])
+  mount([session])
+
+  for (const text of ['hello', '/model', '/goal\nfix the thing']) {
+    act(() => stashSessionDraft('drafted', text, []))
+    expect(screen.queryByText('Draft'), text).not.toBeNull()
+    act(() => clearSessionDraft('drafted'))
+    expect(screen.queryByText('Draft'), text).toBeNull()
+  }
 })
 
 describe('the settled row mark', () => {

@@ -1058,11 +1058,20 @@ export function useComposerDraft({
   // from the stash so whatever the HUD typed (or sent, clearing it) is what the
   // app window shows. The per-session swap effect above can't cover either one:
   // the session scope doesn't change, so it never re-consults the stash.
+  // Both move only the user's own draft: while a queued row is on screen that is
+  // the draft the edit set aside, and a message recalled from history is none.
   const syncDraft = (mode: ComposerDraftSyncMode) => {
+    const queueEdit = queueEditRef.current
+    const editing = queueEdit?.sessionKey === draftScopeRef.current ? queueEdit : null
+
     if (mode === 'flush') {
+      if (isBrowsingHistory(sessionIdRef.current)) {
+        return
+      }
+
       window.clearTimeout(draftPersistTimerRef.current)
       pendingDraftPersistRef.current = null
-      stashOwnEdits(draftScopeRef.current, syncDraftFromEditor())
+      stashOwnEdits(draftScopeRef.current, editing?.draft ?? syncDraftFromEditor(), editing?.attachments)
 
       return
     }
@@ -1071,7 +1080,12 @@ export function useComposerDraft({
     const stashed = takeSessionDraft(draftScopeRef.current)
     savedDraftRef.current = savedDraft(stashed.text, stashed.attachments)
     draftRetryRef.current = loadedDraftRetry(readDraftRetry(draftScopeRef.current), stashed.text, stashed.attachments)
-    loadIntoComposer(stashed.text, stashed.attachments)
+
+    if (editing) {
+      Object.assign(editing, { attachments: stashed.attachments, draft: stashed.text })
+    } else {
+      loadIntoComposer(stashed.text, stashed.attachments)
+    }
   }
 
   const syncDraftRef = useRef(syncDraft)
@@ -1080,7 +1094,7 @@ export function useComposerDraft({
   useEffect(
     () =>
       onComposerDraftSyncRequest(({ mode, scope, target: requested }) => {
-        if (requested !== target || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
+        if ((requested !== target && requested !== '*') || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
           return true
         }
 

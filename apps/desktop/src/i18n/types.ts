@@ -2332,6 +2332,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     searchPlaceholder: string
     goTo: string
     goToSession: string
+    unsentDrafts: string
+    unsentDraftsPlaceholder: string
     branches: string
     projects: string
     openFolder: string
@@ -3218,6 +3220,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       ageDay: string
       ageHour: string
       ageMin: string
+      draft: string
     }
     dateDivider: {
       today: string

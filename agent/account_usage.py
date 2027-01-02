@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import math
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -16,6 +19,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
 from hermes_cli.runtime_provider import resolve_runtime_provider
+from hermes_constants import hermes_home_key
 from hermes_time import safe_strftime
 
 if TYPE_CHECKING:
@@ -700,10 +704,75 @@ def redeem_codex_reset_credit(
     return _codex_reset_outcome(body, available, token)
 
 
+# A 403 can be temporary. Remember only the credential fingerprint, never the HTTP
+# exception (its request holds the Authorization header). Inference is unaffected.
+# Each entry holds the sequence number of the request whose outcome set it: manual and
+# background reads overlap, and a late response must not undo a newer one's outcome.
+_USAGE_FORBIDDEN_S = 3600
+_forbidden_until: dict[tuple[str, str], tuple[int, float]] = {}
+_forbidden_requests = itertools.count()
+_forbidden_inflight: set[int] = set()
+_forbidden_lock = threading.Lock()
+
+
+def _usage_forbidden_deadline(response: httpx.Response, now: float) -> float:
+    # Only an explicit scope refusal lasts for the life of this token in this process.
+    # A proxy's HTML error or an unfamiliar payload must still recover automatically.
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        body = None
+    match body:
+        case {"error": {"details": {"error_code": "oauth_scope_insufficient"}}}:
+            return math.inf
+    return now + _USAGE_FORBIDDEN_S
+
+
+def _anthropic_usage_paused_until(home: str, identity: str) -> float:
+    """Monotonic deadline shared by the HTTP guard and the inventory's dated reading."""
+    with _forbidden_lock:
+        return _forbidden_until.get((home, identity), (-1, 0.0))[1]
+
+
+def _settle_usage_request(key: tuple[str, str], seq: int, deadline: Optional[float]) -> None:
+    """Apply request *seq*'s outcome unless a newer request already settled *key*.
+
+    ``deadline`` is None for an outcome that leaves the block as it is (a 401, 429 or transport
+    error), 0 for a success, which clears it, or the end of a new block after a 403."""
+    now = time.monotonic()
+    with _forbidden_lock:
+        _forbidden_inflight.discard(seq)
+        settled, until = _forbidden_until.get(key, (-1, 0.0))
+        if deadline is not None and seq > settled:
+            # A generic 403 never shortens a scope refusal; only a success clears one.
+            _forbidden_until[key] = (seq, max(deadline, until) if deadline else 0.0)
+        # Forget an expired entry only once no older request can still land on it.
+        oldest = min(_forbidden_inflight, default=math.inf)
+        for stale in [k for k, (s, end) in _forbidden_until.items() if end <= now and s < oldest]:
+            del _forbidden_until[stale]
+
+
 def _get_anthropic_usage_payload(token: str) -> dict:
+    from agent.account_usage_cache import _token_identity
+
+    key = (hermes_home_key(), _token_identity("anthropic", token))
+    with _forbidden_lock:
+        seq = next(_forbidden_requests)
+        _forbidden_inflight.add(seq)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
                "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
-    return _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    deadline: Optional[float] = None
+    try:
+        payload = _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+        deadline = 0.0
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            # Count the pause from the refusal, not from when the request was sent.
+            deadline = _usage_forbidden_deadline(exc.response, time.monotonic())
+        raise
+    finally:
+        _settle_usage_request(key, seq, deadline)
+    return payload
 
 
 def _load_anthropic_pool():
@@ -760,6 +829,9 @@ class _UsageAttempt:
         from agent.account_usage_cache import _token_identity
 
         self.identity = _token_identity("anthropic", token)
+        # Background reads skip a forbidden token; interactive /usage must always be able to retry.
+        if self.automatic and _anthropic_usage_paused_until(hermes_home_key(), self.identity) > time.monotonic():
+            raise UsageCredentialUnavailable()
         return _get_anthropic_usage_payload(token)
 
 

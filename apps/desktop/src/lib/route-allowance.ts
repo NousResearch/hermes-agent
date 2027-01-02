@@ -99,10 +99,16 @@ export function staleAllowanceNote(
   nowMs: number,
   locale: string
 ): string {
-  const retry = relativeTime(Math.max(reading.retryAtMs ?? nowMs, nowMs), nowMs, locale)
+  const lastRead = copy.lastRead(relativeTime(reading.asOfMs, nowMs, locale))
+
+  if (reading.retryAtMs === null) {
+    return lastRead
+  }
+
+  const retry = relativeTime(Math.max(reading.retryAtMs, nowMs), nowMs, locale)
   const why = reading.reason === 'throttled' ? copy.throttled : copy.failed
 
-  return `${copy.lastRead(relativeTime(reading.asOfMs, nowMs, locale))} ${why(retry)}`
+  return `${lastRead} ${why(retry)}`
 }
 
 /** How often a shown past reading re-reads the clock so its age and next-try text stay current. */

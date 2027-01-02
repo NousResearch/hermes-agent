@@ -146,7 +146,10 @@ describe('ContextUsagePanel', () => {
     }
   })
 
-  it('shows a throttled reading with its age and next try, not as a live or exhausted plan', () => {
+  it.each([
+    ['throttled', 9, 'Last read 5 min. ago, not live. Usage reads are rate limited (next try in 9 min.)'],
+    ['failed', null, 'Last read 5 min. ago, not live.']
+  ] as const)('shows a %s refresh with its age and only a scheduled next try', (reason, minutes, expected) => {
     const now = Date.now()
 
     const catalog = {
@@ -159,8 +162,8 @@ describe('ContextUsagePanel', () => {
             last_known: {
               as_of: new Date(now - 5 * 60_000).toISOString(),
               expires_at: new Date(now + 5 * 3_600_000).toISOString(),
-              reason: 'throttled',
-              retry_at: new Date(now + 9 * 60_000).toISOString(),
+              reason,
+              retry_at: minutes === null ? null : new Date(now + minutes * 60_000).toISOString(),
               windows: [{ label: 'Session', resets_at: new Date(now + 3 * 3_600_000).toISOString(), used_percent: 20 }]
             },
             windows: []
@@ -176,9 +179,7 @@ describe('ContextUsagePanel', () => {
     const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
     expect(section).toContain('20% used')
     // One sentence per fact, never a doubled point after the abbreviated relative time.
-    expect(container.querySelector('[data-slot="context-allowance-stale"]')?.textContent).toBe(
-      'Last read 5 min. ago, not live. Usage reads are rate limited (next try in 9 min.)'
-    )
+    expect(container.querySelector('[data-slot="context-allowance-stale"]')?.textContent).toBe(expected)
     expect(section).not.toContain('..')
   })
 

@@ -25,6 +25,7 @@ from persistence.authority.coordination import (
     flood_not_before,
     is_flood_error,
     is_peer_wait,
+    is_pending_receipt,
 )
 
 __all__ = ["ObligationLedger"]
@@ -98,6 +99,14 @@ class ObligationLedger:
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "attempting")
 
+    def consume_obligation_receipt(self, *, obligation_id: str, owner: OwnerStamp, attempts: int, receipt: str) -> bool:
+        row = self._obligations().get(obligation_id)
+        if (owner.started_at is None or row is None or not _stamped(row, owner) or row["state"] != "attempting"
+                or row["attempts"] != attempts or row["last_error"] != receipt):
+            return False
+        row.update(last_error=None, updated_at=time.time())
+        return True
+
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "delivered")
 
@@ -170,7 +179,8 @@ class ObligationLedger:
                 continue
             last_error = row["last_error"]
             claimed.append(_claimed_row(row, row["adapter_profile"], needs_marker=True, runtime=True, flood=is_flood_error(last_error), last_error=last_error))
-            row.update(state="attempting", attempts=row["attempts"] + 1, updated_at=now, last_error=None)
+            row.update(state="attempting", attempts=row["attempts"] + 1, updated_at=now,
+                       last_error=last_error if is_pending_receipt(platform, last_error) else None)
         return tuple(claimed)
 
     # ── reads ────────────────────────────────────────────────────────────

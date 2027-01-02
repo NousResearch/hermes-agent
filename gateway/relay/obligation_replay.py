@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from gateway.config import Platform
+from persistence.authority.coordination import is_pending_receipt
 
 logger = logging.getLogger("gateway.run")
 
@@ -101,15 +102,17 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
         adapter = relay_obligation_adapter(runner, platform, row.get("profile"))
     if relay_adapter is not None and adapter is not relay_adapter:
         adapter = None
+    # A relay cannot substitute a new submission for a native receipt lookup.
+    receipt = is_pending_receipt(row["platform"], row.get("last_error"))
     relay_unready = (
         getattr(adapter, "platform", None) is Platform.RELAY
         and platform is not Platform.RELAY
-        and not relay_platform_ready(adapter, platform)
+        and (receipt or not relay_platform_ready(adapter, platform))
     )
     # A claim (runtime or boot) whose adapter vanished before dispatch was never sent: release it
     # without spending an attempt so the reconnect sweep, which only takes 'failed' rows, delivers it
     # instead of it waiting 'attempting' for the next restart.
-    # Only a flood or peer-wait row keeps its error (the platform's wait must be honoured); any other row
+    # A flood, peer-wait or receipt row keeps its error; any other row
     # becomes reconnect-only, or the redelivery timer would claim and release it until the
     # adapter is back.
     if adapter is None or relay_unready:
@@ -122,7 +125,7 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
         await runner._release_runtime_claim_quiet(
             row["obligation_id"],
             "failed to release undispatched runtime obligation %s",
-            error=last_error if is_flood_error(last_error) or is_peer_wait(last_error) else reconnect_error,
+            error=last_error if receipt or is_flood_error(last_error) or is_peer_wait(last_error) else reconnect_error,
         )
         return None
     return adapter

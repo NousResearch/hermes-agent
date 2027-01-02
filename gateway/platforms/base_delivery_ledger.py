@@ -12,7 +12,7 @@ import weakref
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
-from persistence.authority.coordination import is_peer_wait
+from persistence.authority.coordination import is_peer_wait, is_pending_receipt
 
 logger = logging.getLogger("gateway.platforms.base")
 
@@ -51,6 +51,36 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
 
     return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
                                 is_ephemeral_response=is_ephemeral_response)
+
+
+class ReceiptClaimLost(Exception):
+    """Another attempt owns settlement. Neither send nor mark the row failed."""
+
+
+async def send_claimed_reply(adapter: Any, row: dict, content: str, metadata: Optional[dict]) -> Any:
+    """A transport can settle a receipt or request one guarded resend. Only ordinary rows fall through."""
+    from gateway.delivery_ledger import consume_receipt
+
+    previous = row.get("last_error") or ""
+
+    async def resend(chat_id: str) -> Any:
+        # Cancelled runtime sweeps refund unsent claims from this dict. They must
+        # never restore an old receipt after the replacement may have landed.
+        if not await asyncio.to_thread(consume_receipt, row["obligation_id"], row["attempts"], previous):
+            raise ReceiptClaimLost
+        row["last_error"] = None
+        return await adapter.send(chat_id, row["content"])
+
+    reconcile = getattr(type(adapter), "reconcile_delivery", None)
+    if row.get("needs_marker") and reconcile is not None:
+        result = await reconcile(adapter, row["chat_id"], previous, resend)
+        if result is not None:
+            return result
+    if is_pending_receipt(row.get("platform", ""), previous):
+        # A missing or declining reconciler cannot authorize a blind send.
+        from gateway.platforms.base import SendResult
+        return SendResult(success=False, error=previous)
+    return await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
 
 
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:

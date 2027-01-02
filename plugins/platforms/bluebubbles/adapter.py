@@ -33,6 +33,8 @@ from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_c
 from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
 from utils import TRUTHY_STRINGS
 
+from . import receipts
+
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
 # gateway.platforms.media_cache. Both maps are CLOSED: unlisted mimes fall back to .jpg / .mp3.
 _BLUEBUBBLES_IMAGE_EXT_OVERRIDES = {
@@ -192,6 +194,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         self._runner = None
         self._private_api_enabled: Optional[bool] = None
         self._helper_connected: bool = False
+        self.confirm_delivery = str(extra.get("confirm_delivery", "")).strip().lower() in TRUTHY_STRINGS
         self._guid_cache: OrderedDict[str, str] = OrderedDict()
 
     # --- API helpers ---
@@ -476,10 +479,16 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     # --- Text sending ---
 
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        return isinstance(result.raw_response, dict) and result.raw_response.get("no_resend") is True
+
     @staticmethod
     def truncate_message(content: str, max_length: int = MAX_TEXT_LENGTH) -> list[str]:
         # Base splitter minus "(1/3)" pagination suffixes — iMessage bubbles flow naturally.
         return [_PAGINATION_SUFFIX_RE.sub("", c) for c in BasePlatformAdapter.truncate_message(content, max_length)]
+
+    async def reconcile_delivery(self, chat_id: str, last_error: str, resend: receipts.Resend) -> Optional[SendResult]:
+        return await receipts.reconcile(self, chat_id, last_error, resend)
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -491,8 +500,11 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         chunks = [c for para in paragraphs for c in (
             [para] if len(para) <= self.MAX_MESSAGE_LENGTH else self.truncate_message(para, self.MAX_MESSAGE_LENGTH))]
         last = SendResult(success=True)
-        for chunk in chunks:
+        for index, chunk in enumerate(chunks):
             guid = await self._resolve_chat_guid(chat_id)
+            if self.confirm_delivery and not (guid and guid.startswith("iMessage;")):
+                return SendResult(success=False, error="Delivery confirmation requires an existing iMessage chat",
+                                  raw_response={"no_resend": True, "permanent": True})
             if not guid:
                 if self._private_api_enabled and ("@" in chat_id or _ADDRESS_RE.match(chat_id)):  # address → new chat
                     return await self._create_chat_for_handle(chat_id, chunk)
@@ -500,6 +512,15 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             payload: dict[str, Any] = {"chatGuid": guid, "tempGuid": _temp_guid(), "message": chunk}
             if reply_to and self._private_api_enabled and self._helper_connected:
                 payload.update(method="private-api", selectedMessageGuid=reply_to, partIndex=0)
+            if self.confirm_delivery:
+                last = await receipts.submit(self, payload)
+                if not last.success:
+                    # A receipt for one bubble cannot settle the whole ledger row.
+                    if len(chunks) > 1:
+                        last.raw_response["permanent"] = True
+                        last.raw_response["partial_overflow"] = index > 0
+                    return last
+                continue
             if not (last := await self._post_message("/api/v1/message/text", payload)).success:
                 return last
         return last

@@ -38,6 +38,29 @@ BLUEBUBBLES_SERVER_URL=http://192.168.1.10:1234
 BLUEBUBBLES_PASSWORD=your-server-password
 ```
 
+#### Optional: Confirm delivery of iMessage text replies
+
+By default, Hermes accepts a successful BlueBubbles response without waiting for a delivery receipt.
+To wait for the message's own delivery flag or delivery timestamp, enable:
+
+```yaml
+platforms:
+  bluebubbles:
+    extra:
+      confirm_delivery: true
+```
+
+Use this only for existing iMessage chats with a server that exposes message GUIDs and receipts.
+It does not create chats, send to SMS, or confirm attachment delivery. A text bubble can take
+up to 12 extra seconds. Delivery does not imply that someone read the message.
+
+For a single pending bubble, the gateway's delivery ledger can check the same outbound GUID
+in the same chat again, even after a restart. Only a fresh lookup showing error 22 and an
+explicitly undelivered message allows another submission. The gateway keeps the GUID during
+receipt checks and retires it before sending a replacement. A crash with no saved GUID, an
+ambiguous send, or a partially delivered split reply can leave text unsent. Check Messages
+before manually retrying. No second message database is created.
+
 #### Optional: Require mentions in group chats
 
 By default, Hermes responds to every authorized BlueBubbles/iMessage DM or group message. To make group chats opt-in, enable mention gating:

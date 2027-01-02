@@ -428,6 +428,102 @@ class TestGatewayRedeliverySweep:
             assert "a past report" in pointer
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", [
+        "delivered", "missing", "wrong-chat", "crash", "error-22", "contradiction", "missing-flag", "newer-delivery",
+        "restart-after-timed-claim",
+    ])
+    async def test_bluebubbles_recovery_checks_the_original_message_before_replay(self, monkeypatch, outcome):
+        import httpx
+
+        from gateway.config import Platform, PlatformConfig
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+
+        chat = "iMessage;-;sender@example.test"
+        config = PlatformConfig(enabled=True, extra={"confirm_delivery": True})
+        original = BlueBubblesAdapter(config)
+        _record(platform="bluebubbles", chat_id=chat)
+        dl.mark_attempting("ob-1")
+        if outcome != "crash":
+            ack = {"guid": "original"}
+            if outcome == "newer-delivery":
+                ack.update(error=22, isDelivered=False)
+            monkeypatch.setattr(original, "_api_post", AsyncMock(return_value={"data": ack}))
+            monkeypatch.setattr(original, "_api_get", AsyncMock(side_effect=httpx.ReadTimeout("lost response")))
+            result = await original.send(chat, "the final answer")
+            assert not result.success
+            dl.mark_refused("ob-1", result, result.error)
+        if outcome == "restart-after-timed-claim":
+            # Lose the in-memory claim before the first receipt lookup.
+            assert len(dl.sweep_failed_for_runtime("bluebubbles", now=time.time() + 300)) == 1
+        _orphan("ob-1")
+
+        restarted = BlueBubblesAdapter(config)
+        runner = self._runner()
+        runner.adapters = {Platform.BLUEBUBBLES: restarted}
+        receipt = {"guid": "original", "isFromMe": True, "isDelivered": outcome != "error-22",
+                   "error": 22 if outcome in {"error-22", "contradiction", "missing-flag"} else 0,
+                   "chats": [{"guid": "iMessage;-;other" if outcome == "wrong-chat" else chat}]}
+        if outcome == "missing-flag":
+            del receipt["isDelivered"]
+        get = AsyncMock(return_value={"data": None if outcome == "missing" else receipt})
+        post = AsyncMock(return_value={"data": {"guid": "new", "isDelivered": True}})
+        monkeypatch.setattr(restarted, "_api_get", get)
+        monkeypatch.setattr(restarted, "_api_post", post)
+
+        await runner._redeliver_pending_obligations()
+        if outcome == "error-22":
+            post.assert_awaited_once()
+            assert post.await_args.args[1]["message"] == "the final answer"
+        else:
+            post.assert_not_awaited()
+        if outcome != "crash":
+            get.assert_awaited_once_with("/api/v1/message/original?with=chat")
+        assert (_row("ob-1")["state"] == "delivered") == (outcome in {
+            "delivered", "error-22", "newer-delivery", "restart-after-timed-claim",
+        })
+        _orphan("ob-1")
+        await runner._redeliver_pending_obligations()
+        assert post.await_count == int(outcome == "error-22")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("runtime", [False, True])
+    async def test_bluebubbles_crash_during_replacement_cannot_reuse_original_receipt(self, monkeypatch, runtime):
+        import asyncio
+
+        from gateway.config import Platform, PlatformConfig
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+
+        chat = "iMessage;-;sender@example.test"
+        adapter = BlueBubblesAdapter(PlatformConfig(enabled=True, extra={"confirm_delivery": True}))
+        runner = self._runner()
+        runner.adapters = {Platform.BLUEBUBBLES: adapter}
+        _record(platform="bluebubbles", chat_id=chat)
+        dl.mark_attempting("ob-1")
+        failed = {"guid": "original", "isFromMe": True, "isDelivered": False, "error": 22,
+                  "chats": [{"guid": chat}]}
+        monkeypatch.setattr(adapter, "_api_post", AsyncMock(return_value={"data": failed}))
+        result = await adapter.send(chat, "the final answer")
+        dl.mark_refused("ob-1", result, result.error)
+
+        get = AsyncMock(return_value={"data": failed})
+        post = AsyncMock(side_effect=[asyncio.CancelledError, {"data": {"guid": "duplicate", "isDelivered": True}}])
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", post)
+        with pytest.raises(asyncio.CancelledError):
+            if runtime:
+                await runner._redeliver_failed_obligations_for_platform(
+                    Platform.BLUEBUBBLES,
+                    claim_rows=lambda: dl.sweep_failed_for_runtime("bluebubbles", now=time.time() + 300))
+            else:
+                _orphan("ob-1")
+                await runner._redeliver_pending_obligations()
+        _orphan("ob-1")
+        await runner._redeliver_pending_obligations()
+        post.assert_awaited_once()
+        get.assert_awaited_once()
+        assert _row("ob-1")["state"] == "abandoned"
+
+    @pytest.mark.asyncio
     async def test_pending_redelivers_plain_and_clears_resume(self):
         _record()  # pending
         _orphan("ob-1")
@@ -565,6 +661,10 @@ class TestGatewayRedeliverySweep:
         _record(routing_metadata={"scope_id": "workspace", "user_id": "sender"})
         dl.mark_failed("ob-1", "send_path_degraded")
         _orphan("ob-1")
+        # A native receipt is not a second message for the relay to submit.
+        _record("lookup", routing_metadata={"scope_id": "workspace", "user_id": "sender"})
+        dl.mark_failed("lookup", "Slack receipt pending: original")
+        _orphan("lookup")
         _record("secondary", adapter_profile="reviewer")
         _orphan("secondary")
         descriptor = make_desc(platform="discord")
@@ -585,6 +685,8 @@ class TestGatewayRedeliverySweep:
         assert await runner._redeliver_pending_obligations() == 1
         assert _row("ob-1")["state"] == "delivered"
         assert _row("secondary")["attempts"] == 0
+        assert _row("lookup")["last_error"] == "Slack receipt pending: original"
+        assert _row("lookup")["attempts"] == 0
         assert transport.sent_platforms == ["slack"]
         metadata = transport.sent[0]["metadata"]
         assert metadata["thread_id"] == "171.001"

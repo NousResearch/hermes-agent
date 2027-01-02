@@ -83,6 +83,65 @@ describe('VaultSettings in the redesign while the gateway is closed', () => {
   })
 })
 
+describe('VaultSettings search in the redesign', () => {
+  const items = (count: number) => [
+    LOGIN_ITEM,
+    { ...LOGIN_ITEM, id: 'card', kind: 'payment', label: 'Travel card', origin: 'https://shop.example.com' },
+    ...Array.from({ length: count - 2 }, (_, index) => ({
+      ...LOGIN_ITEM,
+      id: `more-${index}`,
+      label: `Site ${index}`,
+      origin: `https://site-${index}.example`
+    }))
+  ]
+
+  const search = () => screen.queryByRole('textbox', { name: 'Search by name, username or site' })
+
+  it('narrows a long list by text and kind, and recovers from no match', async () => {
+    $shellChoice.set(true)
+    requestGateway.mockResolvedValue({ items: items(6), sources: [] })
+    renderVault()
+
+    await screen.findByText('6 saved')
+    fireEvent.change(search()!, { target: { value: 'github' } })
+    expect(screen.getByText('1 of 6')).toBeTruthy()
+    expect(screen.getByText('GitHub work')).toBeTruthy()
+    expect(screen.queryByText('Travel card')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Payment card' }))
+    expect(screen.getByText('No matching items')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('6 saved')).toBeTruthy()
+    expect(screen.getByText('Travel card')).toBeTruthy()
+  })
+
+  it('shows every item after a switch to the classic layout, which has no filter controls', async () => {
+    $shellChoice.set(true)
+    requestGateway.mockResolvedValue({ items: items(6), sources: [] })
+    renderVault()
+
+    await screen.findByText('6 saved')
+    fireEvent.change(search()!, { target: { value: 'github' } })
+    expect(screen.queryByText('Travel card')).toBeNull()
+
+    act(() => $shellChoice.set(false))
+
+    expect(search()).toBeNull()
+    expect(screen.getByText('6 saved')).toBeTruthy()
+    expect(screen.getByText('Travel card')).toBeTruthy()
+  })
+
+  it('leaves a short list without a search box', async () => {
+    $shellChoice.set(true)
+    requestGateway.mockResolvedValue({ items: items(5), sources: [] })
+    renderVault()
+
+    await screen.findByText('5 saved')
+    expect(search()).toBeNull()
+  })
+})
+
 describe('VaultSettings', () => {
   // Two connections both serving `default` (this device + a remote gateway): a bare profile
   // name would resolve onto the PRIMARY socket and the panel would show the other machine's

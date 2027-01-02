@@ -1004,6 +1004,12 @@ export const frOverrides = {
       blurb:
         "Demandez à l'agent de se connecter à un site : il vous demandera l'identifiant la première fois, puis pourra le réutiliser. Les mots de passe sont chiffrés sur cet ordinateur et remplis directement dans la page ; le modèle ne les voit jamais.",
       count: n => `${n} enregistré${n === 1 ? '' : 's'}`,
+      matchCount: (shown, total) => `${shown} sur ${total}`,
+      searchPlaceholder: 'Rechercher par nom, identifiant ou site',
+      filterAll: 'Tous',
+      noMatches: 'Aucun élément correspondant',
+      noMatchesDesc: 'Essayez une autre recherche ou effacez les filtres.',
+      clearFilters: 'Effacer les filtres',
       loadFailed: 'Impossible de charger les éléments du coffre',
       empty: 'Aucun élément enregistré',
       emptyDesc:

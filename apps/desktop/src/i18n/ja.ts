@@ -551,6 +551,12 @@ export const jaOverrides = {
       blurb:
         '「GitHub にログインして」と言えば、エージェントが代わりにサインインします。初めてサインインページに出会ったときにその場でログイン情報を尋ね、以降は自動で処理します。パスワードはこのマシン上で暗号化され、ページに直接入力されます。モデルは一切見ません。',
       count: n => `${n} 件保存済み`,
+      matchCount: (shown, total) => `${total} 件中 ${shown} 件`,
+      searchPlaceholder: '名前、ユーザー名、サイトで検索',
+      filterAll: 'すべて',
+      noMatches: '一致する項目がありません',
+      noMatchesDesc: '別の検索を試すか、フィルターをクリアしてください。',
+      clearFilters: 'フィルターをクリア',
       loadFailed: 'ボールト項目を読み込めませんでした',
       empty: 'まだ何も保存されていません',
       emptyDesc:

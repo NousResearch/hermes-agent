@@ -535,6 +535,8 @@ The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegat
 
 The classic CLI, TUI, and Desktop automatically show live subagents above the composer (Desktop's Simple interface mode hides the section). You can keep writing while watching the live count, task names, elapsed time, and latest activity. The terminal dock limits visible rows according to screen height and shows how many additional workers are hidden; Desktop lists every live worker in a scrolling section.
 
+Each subagent also shows what it runs on: the dock and TUI rows read `claude-haiku-5-5 · low`, while the Ctrl+T monitor and classic `/agents` add the provider (`claude-haiku-5-5 · anthropic · low`). An unset level reads `default` in the classic CLI. On a narrow terminal the model label is clipped or left out before the task name is. Completion blocks name the route of tasks a delegation strategy routed.
+
 | Surface | Expand and inspect | Control a selected worker |
 |---|---|---|
 | Classic CLI | **Ctrl+T** (or **F6**) opens the full-screen live roster; arrows select, **Enter** opens the transcript tail, **PgUp/PgDn** scroll | **s** opens a separate steering input; **x**, then **y** requests stop |

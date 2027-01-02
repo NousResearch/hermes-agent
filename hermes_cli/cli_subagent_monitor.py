@@ -29,6 +29,28 @@ def _clip(value, width):
     return result + ('…' if width else '')
 
 
+def model_tag(row, *, compact=False):
+    """What a subagent row runs on: ``claude-haiku-4-5 · anthropic · low`` (``compact`` drops the provider and any
+    ``vendor/`` prefix: ``claude-haiku-4-5 · low``). An unset reasoning level reads ``default``; '' when the row
+    carries no model at all (an older gateway)."""
+    from agent.subagents.route_label import describe_child_model
+    model = row.get('model')
+    if not isinstance(model, str) or not model.strip():
+        return ''
+    if compact:
+        return describe_child_model(model.strip().rsplit('/', 1)[-1], None, row.get('reasoning_effort'))
+    return describe_child_model(model, row.get('provider'), row.get('reasoning_effort'))
+
+
+def fit_tag(tag, used, columns):
+    """``tag`` in the cells left beside a line that already takes ``used`` with its task name whole: clipped, or
+    '' when too little is left to read. The route label always gives way before the task name does."""
+    room = columns - used - 3  # ' · '
+    if get_cwidth(tag) <= room:
+        return tag
+    return _clip(tag, room) if tag and room >= 12 else ''
+
+
 class SubagentMonitor:
     def __init__(self, cli):
         self.cli = cli
@@ -242,6 +264,9 @@ class SubagentMonitor:
             lines.append(_clip(' ' + t('cli.subagents.subagents_heading', count=len(self.entries)), columns))
             for row in self.entries[:agent_count]:
                 activity = f"{row['elapsed']}s · " + self._agent_activity(row)
+                used = get_cwidth(f" ● {row.get('goal')} · {activity}")
+                if tag := fit_tag(model_tag(row, compact=True), used, columns):
+                    activity = f"{tag} · {activity}"
                 # Reserve activity even on narrow terminals; task names use the remainder.
                 goal_width = max(3, columns - get_cwidth(activity) - 5)
                 lines.append(_clip(f" ● {_clip(row.get('goal'), goal_width)} · {activity}", columns))
@@ -330,6 +355,8 @@ def build_monitor_application(monitor, **kwargs):
                 prefix = f"{row['elapsed']}s · {row.get('status') or t('cli.subagents.starting')} · "
                 activity = ' · ' + t('cli.subagents.last_tool', tool=row['last_tool']) if row.get('last_tool') else ''
                 subject = row.get('goal') or row['subagent_id']
+                if tag := fit_tag(model_tag(row), 2 + get_cwidth(prefix + subject + activity), size.columns):
+                    prefix += f"{tag} · "
             goal_width = max(0, size.columns - 2 - get_cwidth(prefix + activity))
             text = f"{'❯' if selected else ' '} " + _clip(prefix + _clip(subject, goal_width) + activity, max(0, size.columns - 2))
             # Pad selection in terminal cells, not codepoints (task names may be wide).
@@ -361,7 +388,12 @@ def build_monitor_application(monitor, **kwargs):
         row = monitor.selected
         title = f"{monitor._title()} · {monitor._counts(session=False)}"
         if monitor.detail and row:
-            title += f" · {monitor._key(row)} · {row.get('goal') or row.get('command') or ''}"
+            subject = row.get('goal') or row.get('command') or ''
+            title += f" · {monitor._key(row)}"
+            used = get_cwidth(f"{title} · {subject}")
+            if row.get('kind') != 'process' and (tag := fit_tag(model_tag(row), used, app.output.get_size().columns)):
+                title += f" · {tag}"
+            title += f" · {subject}"
         return [('class:subagent-dock.heading', _clip(title, app.output.get_size().columns))]
 
     def footer():

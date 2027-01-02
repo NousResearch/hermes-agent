@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.owner_identity import profile_home
+from agent.subagents.route_label import live_route
 from hermes_constants import hermes_home_key
 from tools.registry import tool_error
 
@@ -300,10 +301,11 @@ def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
     return None if record.get("status") == "queued" or not isinstance(started, (int, float)) else float(started)
 
 def list_active_subagents() -> list[dict[str, Any]]:
-    """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
-    started_at, tool_count, status, ...}); safe from any thread."""
+    """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model, provider,
+    reasoning_effort, started_at, tool_count, status, ...}); safe from any thread."""
     with _active_subagents_lock:
-        return [{**{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS}, "started_at": snapshot_started_at(r)}
+        return [{**{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS}, **live_route(r.get("agent")),
+                 "started_at": snapshot_started_at(r)}
                 for r in _active_subagents.values()]
 
 def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
@@ -379,6 +381,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "parent_id": r.get("parent_id"),
             "goal": r.get("goal"),
             "model": r.get("model"),
+            **live_route(r.get("agent")),
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),

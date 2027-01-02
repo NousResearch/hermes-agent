@@ -8,7 +8,7 @@ import { type ProcessRow, useProcessRows } from '../app/processRoster.js'
 import { $uiState } from '../app/uiStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
-import { type AgentRows, buildAgentRows, dockRowLimit } from '../lib/agentRows.js'
+import { type AgentRows, buildAgentRows, dockRowLimit, fitRoute } from '../lib/agentRows.js'
 import { processGlyph } from '../lib/processGlyph.js'
 import { statusGlyph } from '../lib/subagentGlyph.js'
 import { fmtDuration } from '../lib/subagentTree.js'
@@ -122,16 +122,25 @@ export function AgentsPanelView({
         </Text>
       ) : null}
       {!collapsed &&
-        rows.map(row => (
+        rows.map(row => {
+          const budget = Math.max(8, cols - 18)
+          const route = fitRoute(row.route, row.goal, budget)
+
+          return (
           <Box flexDirection="column" key={row.key}>
             <Text wrap="truncate-end">
               <Text color={statusGlyph(row.status, t).color}>{statusGlyph(row.status, t).glyph} </Text>
-              <Text color={t.color.text}>{compactPreview(row.goal, Math.max(8, cols - 18))}</Text>
-              <Text color={t.color.muted}> {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}</Text>
+              <Text color={t.color.text}>
+                {compactPreview(row.goal, budget - (route ? stringWidth(route) + 3 : 0))}
+              </Text>
+              <Text color={t.color.muted}>
+                {route ? ` · ${route}` : ''} {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}
+              </Text>
             </Text>
             <Text color={t.color.muted} wrap="truncate-end">{`  ↳ ${compactPreview(row.detail, cols - 4)}`}</Text>
           </Box>
-        ))}
+          )
+        })}
       {!collapsed && processes.total ? (
         <Text bold color={t.color.accent} wrap="truncate-end">
           {`▾ ${T.processes} · ${processSummary(processes)}${processes.hidden ? T.moreHidden(processes.hidden) : ''}${

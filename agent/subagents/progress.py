@@ -7,9 +7,11 @@ import enum
 import os
 import posixpath
 import threading
+import weakref
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.route_label import describe_child_model, live_route
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of, without_missed_steer_note
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -358,6 +360,8 @@ class _ChildProgressRelay:
         )
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
+        # The built child (``stamp_route``), weakly: what it runs on is shown on its start line and relayed.
+        self._child: Optional[weakref.ref] = None
         self.tool_count = 0  # per-subagent running counter
 
     def _prefix(self) -> str:
@@ -369,9 +373,29 @@ class _ChildProgressRelay:
             parent_agent=self.session_ref.get("_parent_scope"),
         )
 
+    def stamp_route(self, child: Any) -> None:
+        """Record the built child's actual model, provider and reasoning level (a per-task override or the
+        delegation config may differ from the parent's)."""
+        model = getattr(child, "model", None)
+        if isinstance(model, str) and model:
+            self.model = model
+        self._child = weakref.ref(child)  # provider and effort are read live: fallback and persistent levels move them
+
+    def route_label(self) -> str:
+        """``claude-haiku-4-5 · anthropic · low`` for the CLI tree, '' before the child is stamped."""
+        if not self.model:
+            return ""
+        route = self._live_route()
+        return describe_child_model(self.model, route.get("provider"), route.get("reasoning_effort"))
+
+    def _live_route(self) -> dict[str, Optional[str]]:
+        child = self._child() if self._child is not None else None
+        return {} if child is None else live_route(child)
+
     def _identity_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {"task_index": self.task_index, "task_count": self.task_count, "goal": self.goal_label}
         kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model") if getattr(self, k) is not None})
+        kw.update({k: v for k, v in self._live_route().items() if v is not None})
         if self.toolsets is not None:
             kw["toolsets"] = list(self.toolsets)
         # child_session_id / delegation_id are filled into the shared ref once
@@ -406,7 +430,8 @@ class _ChildProgressRelay:
 
     def _on_start(self, tool_name, preview, args, kwargs):
         if self.goal_label:
-            self._tree_line(f"🔀 {_short(self.goal_label, 55)}")
+            label = self.route_label()
+            self._tree_line(f"🔀 {_short(self.goal_label, 55)}" + (f"  [{label}]" if label else ""))
         self._relay("subagent.start", preview=preview or self.goal_label or "", **kwargs)
 
     def _on_complete(self, tool_name, preview, args, kwargs):

@@ -185,6 +185,12 @@ const clear = (t: Timer): null => {
   return null
 }
 
+/** What the subagent runs on; an event that omits a field keeps the value an earlier event reported. */
+const subagentRoute = (p: SubagentEventPayload, base: SubagentProgress) => ({
+  provider: p.provider ?? base.provider,
+  reasoningEffort: p.reasoning_effort ?? base.reasoningEffort
+})
+
 class TurnController {
   bufRef = ''
   // Whether this turn/segment's visible text has painted yet (the first visible delta skips the batch timer).
@@ -1252,6 +1258,7 @@ class TurnController {
         inputTokens: p.input_tokens ?? base.inputTokens,
         model: p.model ?? base.model,
         outputTail,
+        ...subagentRoute(p, base),
         outputTokens: p.output_tokens ?? base.outputTokens,
         parentId: p.parent_id ?? base.parentId,
         reasoningTokens: p.reasoning_tokens ?? base.reasoningTokens,

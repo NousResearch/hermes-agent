@@ -44,6 +44,9 @@ export interface SubagentProgress {
   outputTail?: SubagentOutputEntry[]
   outputTokens?: number
   parentId: null | string
+  /** The child's provider and reasoning level (absent on older gateways / provider default). */
+  provider?: string
+  reasoningEffort?: string
   reasoningTokens?: number
   startedAt?: number
   status: SubagentStatus

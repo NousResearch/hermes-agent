@@ -58,6 +58,39 @@ def test_dispatch_tick_reads_launch_profile_secrets_under_multiplex(monkeypatch,
     assert ss.current_secret_scope() is None
 
 
+def test_dispatch_tick_scopes_current_board_for_hooks(monkeypatch, tmp_path):
+    """Hook payloads fired during a tick carry the board being dispatched.
+
+    Regression: tick_once_for_board opened the per-board DB explicitly but left
+    the current-board context pointing at whatever board was global, so
+    claim-time observers (kanban-model-tracking) resolved another board's DB and
+    found no matching task_runs row.
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kwd, "_board_slugs", lambda _kb: ["default", "other"])
+    kb.init_db()
+    from hermes_cli import kanban_db_boards as kbb
+    kbb.create_board("other")
+    kb.set_current_board("default")
+
+    manager = get_plugin_manager()
+    saved = {name: list(callbacks) for name, callbacks in manager._hooks.items()}
+    seen: dict[str, str | None] = {}
+
+    def _capture(**kwargs):
+        seen["board"] = kwargs.get("board")
+
+    manager._hooks.setdefault("on_kanban_dispatch_tick", []).append(_capture)
+    dispatcher = kwd._KanbanDispatcher(kb, _settings())
+    try:
+        dispatcher.tick_once_for_board("other")
+    finally:
+        manager._hooks = saved
+
+    assert seen.get("board") == "other", f"hook payload board was {seen.get('board')!r}"
+
+
 def test_tick_started_single_profile_survives_multiplex_activating_mid_dispatch(monkeypatch, tmp_path):
     """A second profile switches the gateway to fail-closed while a tick that began single-profile
     is still dispatching: the hook's read resolves the launch profile's key, never raises."""

@@ -290,7 +290,7 @@ class _KanbanDispatcher:
             from hermes_cli import kanban_db as _kb
             # Same scope the auto-decompose tick installs: the hook fired by
             # dispatch_once runs off-turn, where get_secret fails closed (#151126).
-            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution(), _kb.scoped_current_board(slug):
                 conn = _kbc().connect(board=slug)
                 return _kbd().dispatch_once(conn, board=slug, **kwargs)
         except Exception as exc:

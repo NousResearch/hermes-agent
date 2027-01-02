@@ -329,9 +329,11 @@ def _inject_session_context_env(env: dict) -> None:
     if desktop_answers_turn() and not is_delegated_child_context():
         env["HERMES_SESSION_REPLY_SURFACE"] = "desktop"
     # A `chat -q` turn the gateway runs: nobody waits to approve, which a swarm started here has to know.
-    from gateway.session_finite import finite_turn_required  # health: allow PLC0415 -- same lazy seam as session_context above
+    # Looked up, not imported: no such turn exists before the module is loaded, and an update builds this env after
+    # it moved the checkout away.
+    finite = sys.modules.get("gateway.session_finite")
     env.pop("HERMES_SESSION_SINGLE_QUERY", None)
-    if finite_turn_required() is True:
+    if finite is not None and finite.finite_turn_required() is True:
         env["HERMES_SESSION_SINGLE_QUERY"] = "1"
     from hermes_cli.plugins_session_env import resolve_session_env
     if plugin_env := resolve_session_env(env.get("HERMES_SESSION_ID", "")):

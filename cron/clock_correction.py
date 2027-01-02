@@ -33,6 +33,16 @@ SET_AT_KEY = "next_run_set_at"
 _suspects: dict[tuple[str, str], tuple[str, float]] = {}
 
 
+def forget_stores(stores: set[str]) -> None:
+    """Time away from the ticker cannot count towards clock confirmation."""
+    from cron.jobs import _jobs_file_lock
+
+    with _jobs_file_lock:
+        for key in list(_suspects):
+            if key[0] in stores:
+                del _suspects[key]
+
+
 def _seconds_ahead(value: Any, now: datetime) -> Optional[float]:
     """How far the stamp *value* lies after *now*. None for a naive stamp: a change of the system
     timezone alone would move it."""
@@ -74,11 +84,9 @@ def keep_proof(job: dict[str, Any], now: datetime) -> None:
         job[SET_AT_KEY] = stamp
 
 
-def _confirmed(job: dict[str, Any], stamp: Optional[str]) -> bool:
+def _confirmed(store: str, job: dict[str, Any], stamp: Optional[str]) -> bool:
     """Whether the same future *stamp* has been seen for ``CONFIRM_SECONDS``; None forgets it."""
-    from cron.jobs import _current_cron_store
-
-    key = (str(_current_cron_store().cron_dir), str(job.get("id")))
+    key = (store, str(job.get("id")))
     if stamp is None:
         _suspects.pop(key, None)
         return False
@@ -102,7 +110,7 @@ def reanchor(job: dict[str, Any], scan: Any, next_run: Optional[str]) -> Optiona
     # never moved itself: the recomputed run below is always later than one that is due.
     due = ahead is not None and ahead <= 0
     stamp = _future_stamp(job, extra_fire.restore_target(job) if due else next_run, now)
-    if (not _confirmed(job, stamp) or _job_running_in_this_process(str(job["id"]))
+    if (not _confirmed(scan.store_key, job, stamp) or _job_running_in_this_process(str(job["id"]))
             or _claim_is_live(job.get("fire_claim"), now, FIRE_CLAIM_TTL_SECONDS)):
         return next_run
     fresh = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))

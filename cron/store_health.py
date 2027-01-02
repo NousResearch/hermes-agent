@@ -162,6 +162,11 @@ def outage_covers(cron_dir: Path, due_at: float, grace: float) -> bool:
                for r in (_degraded.get(_key(cron_dir)), _recovered.get(_key(cron_dir))))
 
 
+def active_store_key() -> str:
+    """Same identity as store_key, including when a profile shares its cron directory."""
+    return _key(None)
+
+
 def store_key(home) -> str:
     """Record key of a profile home's cron store (a symlinked cron/ resolves elsewhere)."""
     return _key(Path(home) / "cron")

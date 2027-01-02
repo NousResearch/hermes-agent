@@ -154,6 +154,52 @@ def test_other_jobs_are_never_repaired(clock):
     assert [_next(job) for job in (yearly, once, paused)] == kept
 
 
+def test_clock_wait_follows_last_ticked_owner_of_store(clock, monkeypatch, tmp_path):
+    from cron import scheduler_ownership as ownership
+
+    monkeypatch.setattr(ownership, "_ticked_homes", {})
+    monkeypatch.setattr(ownership, "_ticked_stores", {})
+    home, sibling = tmp_path / "home", tmp_path / "sibling"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    clock.set(AHEAD)
+    job = jobs.create_job(prompt="x", schedule="every 10m")
+    sibling.mkdir()
+    (sibling / "cron").symlink_to(home / "cron", target_is_directory=True)
+    ownership.register_ticked_homes([home, sibling])
+    clock.set(NOW)
+    monkeypatch.setenv("HERMES_HOME", str(sibling))
+    _scan()
+    assert len(clock_correction._suspects) == 1
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (sibling / "cron").unlink()
+    ownership.register_ticked_homes([home])
+    clock.real += clock_correction.CONFIRM_SECONDS
+    _scan()
+    assert _next(job).startswith("2026")  # remaining owner kept the wait
+    ownership.register_ticked_homes([])
+    assert not clock_correction._suspects
+
+
+def test_departed_store_must_wait_again_on_return(clock, monkeypatch, tmp_path):
+    from cron import scheduler_ownership as ownership
+
+    monkeypatch.setattr(ownership, "_ticked_homes", {})
+    monkeypatch.setattr(ownership, "_ticked_stores", {})
+    ownership.register_ticked_homes([tmp_path])
+    clock.set(AHEAD)
+    job = jobs.create_job(prompt="x", schedule="every 10m")
+    clock.set(NOW)
+    _scan()
+    ownership.register_ticked_homes([])
+    assert not clock_correction._suspects
+    clock.real += clock_correction.CONFIRM_SECONDS
+    ownership.register_ticked_homes([tmp_path])
+    _scan()
+    assert _next(job).startswith("2037")  # time away is not confirmation
+    assert not clock.tick(15)
+    assert _next(job).startswith("2026")
+
+
 def test_profile_stores_wait_separately(clock, monkeypatch, tmp_path):
     clock.set(AHEAD)
     parked = {}

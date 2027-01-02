@@ -54,16 +54,19 @@ def register_ticked_homes(homes) -> None:
         departed = set(_ticked_homes) - set(resolved)
         # A store another still-ticked profile reaches (cron/ symlinked to one place) keeps its state.
         departed_homes = [_ticked_homes[k] for k in departed]
-        departed_stores = {_ticked_stores[k] for k in departed if k in _ticked_stores} - set(stores.values())
+        departed_stores = set(_ticked_stores.values()) - set(stores.values())
         _ticked_homes.clear()
         _ticked_homes.update(resolved)
         _ticked_stores.clear()
         _ticked_stores.update(stores)
+    if departed_stores:
+        from cron import clock_correction
+        clock_correction.forget_stores(departed_stores)
+        forget_stores(departed_stores)
     if departed:
         # Late import: cron.scheduler imports this module.
         from cron.scheduler import discard_parallel_pools
         discard_parallel_pools(departed)
-        forget_stores(departed_stores)
         # Its jobs loaded its plugins here, and those may hold the locks its own gateway waits for (#148333).
         for home in departed_homes:
             retire(home)

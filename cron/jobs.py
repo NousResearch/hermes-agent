@@ -2912,6 +2912,7 @@ class _DueScan:
 
     raw_jobs: list[dict[str, Any]]
     now: datetime
+    store_key: str = field(default_factory=store_health.active_store_key)
     needs_save: bool = False
     removed: set[str] = field(default_factory=set)
     # Miss/catch-up metrics, emitted once the save that persists the scan's repairs lands: an

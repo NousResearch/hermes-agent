@@ -38,6 +38,7 @@ import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
+import { createPresencePulse } from './presence_pulse.js';
 import {
   addMentions,
   buildPollPayload,
@@ -469,6 +470,7 @@ const selectWAVersion = createVersionSelector({
   fallback: DEFAULT_CONNECTION_CONFIG.version,
 });
 const closeBackoff = createCloseBackoff();
+const presencePulse = createPresencePulse({ file: path.join(SESSION_DIR, 'presence-pulse.json') });
 // What the current socket presented, for close messages and /health.
 let waVersion = { version: null, source: 'not connected yet' };
 let versionRefusals = 0;
@@ -552,6 +554,7 @@ async function startSocket() {
     if (connection === 'close') {
       const reason = new Boom(lastDisconnect?.error)?.output?.statusCode;
       connectionState = 'disconnected';
+      presencePulse.stop();
 
       if (reason === DisconnectReason.loggedOut) {
         emitPairEvent({ event: 'error', error: 'logged_out', reason });
@@ -607,6 +610,8 @@ async function startSocket() {
         }
         // Give Baileys a moment to flush creds, then exit cleanly
         setTimeout(() => process.exit(0), 2000);
+      } else {
+        presencePulse.start(sock);
       }
     }
   });

@@ -309,6 +309,7 @@ The Baileys bridge saves its session under `~/.hermes/platforms/whatsapp/session
 - The session data includes encryption keys and device credentials
 - **Do not share or commit this session directory** — it grants full access to the WhatsApp account
 - Hermes keeps the directory owner-only (`0700`) and has the bridge write its key files and `bridge.log` (which carries the QR pairing payloads) as `0600`. Managed (NixOS/systemd) installs and containers keep the modes their service umask or mount sets, so restrict those yourself
+- **Shown as used once a day** — WhatsApp logs out linked devices it considers unused (about 30 days). Once a day, while connected, the bridge shows itself online for about 5 seconds, like an opened WhatsApp Web tab. Contacts who can see your online status may see it in those seconds, and the phone may not notify you of a message that arrives in them
 
 ---
 

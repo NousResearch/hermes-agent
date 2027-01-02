@@ -984,7 +984,7 @@ class HandoffAndInflightMixin:
         summary_idx, summary_body = summary_hits[-1]
         summary_row = messages[summary_idx]
         if not self._previous_summary:
-            self._previous_summary = "\n\n".join(body for _, body in summary_hits if body) or self._previous_summary
+            self._previous_summary = next((body for _, body in reversed(summary_hits) if body), self._previous_summary)
         # Zero-user provenance (#64650) rides on the newest handoff hit.
         provenance = summary_row.get(COMPRESSED_SUMMARY_HAS_USER_TURN_KEY)
         if real_user_present:

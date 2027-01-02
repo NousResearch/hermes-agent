@@ -73,3 +73,128 @@ def test_tool_call_id_variants_returns_set_of_strings(tool_id: str):
     variants = HandoffAndInflightMixin._tool_call_id_variants({"id": tool_id})
     assert isinstance(variants, set)
     assert tool_id in variants
+
+
+class _RecordingCompressor(ContextCompressor):
+    """Real compressor whose summary-model seam records prompts without network."""
+
+    def __init__(self, *args, reply: str = "## Goal\nCarry forward current rule.", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reply = reply
+        self.prompts: list[list[dict]] = []
+
+    def _call_summary_llm(self, messages, prompt_started_at, data_use=frozenset()):
+        self.prompts.append(list(messages))
+        return self.reply
+
+
+def _handoff_row(compressor: ContextCompressor, body: str) -> dict:
+    from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY
+
+    return {
+        "role": "assistant",
+        "content": compressor._with_summary_prefix(body),
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+
+
+def test_scan_window_handoffs_cold_restore_uses_only_latest_checkpoint():
+    compressor = ContextCompressor(
+        model="qwen4-swift", provider="custom", config_context_length=65_536, quiet_mode=True
+    )
+    transcript = [
+        {"role": "system", "content": "System prompt"},
+        _handoff_row(compressor, "## Constraints & Preferences\nSUPERSEDED-MARKER"),
+        _handoff_row(compressor, "## Constraints & Preferences\nCURRENT-MARKER"),
+        {"role": "user", "content": "What is the current rule?"},
+    ]
+
+    scan = compressor._scan_window_handoffs(transcript, 1, 3, transcript[1:3])
+
+    assert scan.summary_indices == {1, 2}
+    assert compressor._previous_summary == "## Constraints & Preferences\nCURRENT-MARKER"
+
+
+def test_scan_window_handoffs_cold_restore_falls_back_to_latest_nonempty_checkpoint():
+    compressor = ContextCompressor(
+        model="test/model", provider="custom", config_context_length=65_536, quiet_mode=True
+    )
+    transcript = [
+        {"role": "system", "content": "System prompt"},
+        _handoff_row(compressor, "## Constraints & Preferences\nEARLIEST-MARKER"),
+        _handoff_row(compressor, "## Constraints & Preferences\nPRIOR-NONEMPTY-MARKER"),
+        _handoff_row(compressor, ""),
+        {"role": "user", "content": "Continue"},
+    ]
+
+    scan = compressor._scan_window_handoffs(transcript, 1, 4, transcript[1:4])
+
+    assert scan.summary_indices == {1, 2, 3}
+    assert compressor._previous_summary == "## Constraints & Preferences\nPRIOR-NONEMPTY-MARKER"
+
+
+def test_scan_window_handoffs_all_empty_checkpoints_keep_previous_summary_none():
+    compressor = ContextCompressor(
+        model="test/model", provider="custom", config_context_length=65_536, quiet_mode=True
+    )
+    transcript = [
+        {"role": "system", "content": "System prompt"},
+        _handoff_row(compressor, ""),
+        _handoff_row(compressor, ""),
+        {"role": "user", "content": "Continue"},
+    ]
+
+    scan = compressor._scan_window_handoffs(transcript, 1, 3, transcript[1:3])
+
+    assert scan.summary_indices == {1, 2}
+    assert compressor._previous_summary is None
+
+
+def test_scan_window_handoffs_warm_cache_does_not_overwrite_previous_summary():
+    compressor = ContextCompressor(
+        model="test/model", provider="custom", config_context_length=65_536, quiet_mode=True
+    )
+    compressor._previous_summary = "## Constraints & Preferences\nWARM-CACHED-MARKER"
+    transcript = [
+        {"role": "system", "content": "System prompt"},
+        _handoff_row(compressor, "## Constraints & Preferences\nSUPERSEDED-MARKER"),
+        _handoff_row(compressor, "## Constraints & Preferences\nCURRENT-MARKER"),
+        {"role": "user", "content": "Continue"},
+    ]
+
+    compressor._scan_window_handoffs(transcript, 1, 3, transcript[1:3])
+
+    assert compressor._previous_summary == "## Constraints & Preferences\nWARM-CACHED-MARKER"
+
+
+def test_compress_after_cold_restart_omits_superseded_checkpoint_from_summary_prompt():
+    compressor = _RecordingCompressor(
+        model="test/model",
+        provider="custom",
+        config_context_length=8_000,
+        protect_first_n=1,
+        protect_last_n=2,
+        quiet_mode=True,
+        reply="## Constraints & Preferences\nPOST-RESTART-SUMMARY",
+    )
+    compressor._tail_token_budget = 120
+    filler = "context detail " * 30
+    transcript = [
+        {"role": "system", "content": "System prompt"},
+        _handoff_row(compressor, "## Constraints & Preferences\nSUPERSEDED-MARKER"),
+        _handoff_row(compressor, "## Constraints & Preferences\nCURRENT-MARKER"),
+        {"role": "user", "content": f"Middle user request {filler}"},
+        {"role": "assistant", "content": f"Middle assistant reply {filler}"},
+        {"role": "user", "content": f"Later user request {filler}"},
+        {"role": "assistant", "content": f"Later assistant reply {filler}"},
+        {"role": "user", "content": "What is the current rule?"},
+    ]
+
+    compressed = compressor.compress(transcript, force=True)
+
+    assert len(compressor.prompts) == 1
+    prompt_text = "\n".join(str(m.get("content") or "") for m in compressor.prompts[0])
+    assert "CURRENT-MARKER" in prompt_text
+    assert "SUPERSEDED-MARKER" not in prompt_text
+    assert "POST-RESTART-SUMMARY" in (compressor._previous_summary or "")
+    assert "SUPERSEDED-MARKER" not in "\n".join(str(m.get("content") or "") for m in compressed)

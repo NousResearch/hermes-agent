@@ -4,6 +4,7 @@ import asyncio
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import rpc, websocket
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.test_session_busy_controls import owner, settled
 from tests.gateway.test_session_tui_ops import _agent_write, _checkpoint, _git_rpc
 
@@ -205,3 +206,64 @@ def test_retired_names_and_platform_verbs_answer_a_local_session(tmp_path):
                 assert paused['message'] == 'unsupported_command', paused
                 assert '/platforms pause' in paused['data'].get('detail', ''), paused
         asyncio.run(probe())
+
+
+@pytest.mark.asyncio
+async def test_rollback_refuses_corrupt_terminal_policy_with_authority_refusal(tmp_path, monkeypatch):
+    """A corrupt or non-object ``policy.terminal_json`` must refuse cleanly as
+    ``AuthorityRefusal('storage_unavailable', field='terminal_json', ...)`` across rollback RPCs
+    instead of leaking ``JSONDecodeError`` (#181734)."""
+    from types import SimpleNamespace
+
+    from gateway import session_policy
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_tui_ops import rollback
+    from persistence.core.errors import AuthorityRefusal
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    state = {'terminal_json': '{"TERMINAL_ENV": "local"}'}
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: SimpleNamespace(
+        cwd=str(work), terminal_json=state['terminal_json'], config=lambda *a, **kw: {}))
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(tmp_path / 'home'),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir),
+                                     epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        ref = SessionRef(profile_id=authority.profile_id, session_id='s')
+
+        # Control: valid local terminal_json succeeds.
+        assert await rollback(connection, ref, {'session_id': 's'}, kind='list') == {
+            'enabled': False, 'checkpoints': []}
+
+        # Malformed JSON and non-object JSON both raise structured AuthorityRefusal.
+        for bad, expected_detail in (
+            ('{bad', 'the stored policy object is not valid JSON'),
+            (None, 'the stored policy object is not valid JSON'),
+            ('[]', 'the stored policy object is not a JSON object'),
+        ):
+            state['terminal_json'] = bad
+            for kind, extra in (('list', {}), ('session_diff', {}), ('diff', {'hash': '1'}),
+                                ('restore', {'hash': '1', 'file_path': 'a.txt'})):
+                with pytest.raises(AuthorityRefusal) as caught:
+                    await rollback(connection, ref, {'session_id': 's', **extra}, kind=kind)
+                assert caught.value.reason == 'storage_unavailable'
+                assert caught.value.field == 'terminal_json'
+                assert caught.value.detail == expected_detail
+
+        # Wire dispatch also turns the refusal into a structured error frame rather than crashing.
+        state['terminal_json'] = '{bad'
+        reply = await connection.dispatch({'id': 1, 'method': 'rollback.list', 'params': {'session_id': 's'}})
+        assert reply['error']['data'] == {
+            'reason': 'storage_unavailable',
+            'field': 'terminal_json',
+            'detail': 'the stored policy object is not valid JSON',
+        }, reply

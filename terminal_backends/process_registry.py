@@ -39,6 +39,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
+from terminal_backends.process_output_buffer import RollingOutputBuffer, append_rolling_chunk
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_owner import conversation_home, started_in_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
@@ -140,7 +141,7 @@ class ProcessSession:
     exit_code: Optional[int] = None             # None while running
     completion_reason: str = "exited"           # exited|killed|lost
     termination_source: str = ""                # process.kill|kill_all|backend_lost|env_closed
-    output_buffer: str = ""                     # Rolling tail (last max_output_chars)
+    output_buffer: str = RollingOutputBuffer()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]  # Rolling tail (last max_output_chars)
     output_dropped: str = field(default="", repr=False)  # what stood right before it: see ``raw_output_tail``
     max_output_chars: int = MAX_OUTPUT_CHARS
     detached: bool = False                      # Recovered from checkpoint (no pipe)
@@ -221,12 +222,7 @@ class ProcessSession:
 
     def _append_locked(self, text: str, *, final: bool = False) -> None:
         text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
-        self.output_buffer += text
-        self.total_output_chars += len(text)
-        if len(self.output_buffer) > self.max_output_chars:
-            cut = len(self.output_buffer) - self.max_output_chars
-            self.output_dropped = (self.output_dropped + self.output_buffer[:cut])[-CONTEXT_CHARS - LONG_RUN_CHARS:]
-            self.output_buffer = self.output_buffer[cut:]
+        append_rolling_chunk(self, text, CONTEXT_CHARS + LONG_RUN_CHARS)
 
     def mark_exited(self, exit_code, reason: str = "exited", source: str = "") -> bool:
         """Record an exit unless one is already recorded: the first observer's result (a raced kill,

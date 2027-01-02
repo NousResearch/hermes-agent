@@ -165,6 +165,16 @@ class TestUpdateJobWorkdir:
 
 
 
+class TestResolveJobWorkdirMalformed:
+    """Hand-edited jobs.json: a non-string workdir must warn-skip, not crash."""
+
+    def test_non_string_workdir_is_ignored(self, tmp_cron_dir):
+        from cron.scheduler import _resolve_job_workdir
+
+        for bad in (12345, {"a": 1}, ["x"]):
+            assert _resolve_job_workdir({"workdir": bad}, "job1") is None
+
+
 # ---------------------------------------------------------------------------
 # scheduler.tick(): workdir jobs use the parallel execution lane
 # ---------------------------------------------------------------------------

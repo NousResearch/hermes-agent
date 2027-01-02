@@ -2414,6 +2414,20 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
     return _with_job(job_id, apply, False)
 
 
+def _stored_failure_streak(job: dict[str, Any]) -> int:
+    """Stored consecutive-failure count, or 0 when the value is not a usable integer.
+
+    ``jobs.json`` is hand-editable: a non-numeric value raises TypeError/ValueError,
+    and JSON ``Infinity``/``-Infinity`` parses to a non-finite float whose ``int()``
+    raises OverflowError (NaN raises ValueError). A corrupt counter must never crash
+    the bookkeeping write or the failure nudge; treat it as a fresh streak.
+    """
+    try:
+        return max(int(job.get("failure_streak") or 0), 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _record_run_outcome(
     job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
     status: Optional[str], now: str, *, silent: bool = False,
@@ -2444,7 +2458,7 @@ def _record_run_outcome(
     elif not cancelled:
         # Consecutive agent-failure streak; delivery failures do NOT count
         # (scheduler._failure_streak_nudge).
-        job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
+        job["failure_streak"] = _stored_failure_streak(job) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
         # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
         # sampling jobs.json sees a permanently green job. last_failure survives success (latest

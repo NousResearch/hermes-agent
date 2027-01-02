@@ -46,3 +46,22 @@ class TestFailureStreakNudge:
         job = {"id": "old", "schedule": {"kind": "interval"}}  # pre-field job
         with patch("cron.scheduler.load_config", return_value={}):
             assert _failure_streak_nudge(job) == ""
+
+    def test_nonnumeric_stored_streak_is_treated_as_fresh(self):
+        """A hand-edited jobs.json failure_streak must not kill failure delivery."""
+        from cron.scheduler import _failure_streak_nudge
+        bad_values = ("abc", {"x": 1}, [1, 2], float("inf"), float("-inf"), float("nan"))
+        with patch("cron.scheduler.load_config", return_value={}):
+            for bad in bad_values:
+                job = self._job(0)
+                job["failure_streak"] = bad
+                assert _failure_streak_nudge(job) == ""
+
+    def test_non_dict_schedule_is_silent(self):
+        """A hand-edited jobs.json with a scalar schedule must not crash the
+        nudge (manual-run paths bypass the due-scan schedule normalization)."""
+        from cron.scheduler import _failure_streak_nudge
+        job = self._job(10)
+        job["schedule"] = "every 1h"
+        with patch("cron.scheduler.load_config", return_value={}):
+            assert _failure_streak_nudge(job) == ""

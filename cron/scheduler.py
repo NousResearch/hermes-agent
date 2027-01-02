@@ -148,7 +148,8 @@ def _failure_streak_nudge(job: dict) -> str:
     """Review nudge when a recurring job keeps failing, else "". The failure message is delivered
     BEFORE mark_job_run records this run, hence stored ``failure_streak`` + 1. Threshold:
     ``cron.failure_nudge_threshold`` (default 3, 0 disables)."""
-    schedule_kind = (job.get("schedule") or {}).get("kind")
+    schedule = job.get("schedule")
+    schedule_kind = schedule.get("kind") if isinstance(schedule, dict) else None
     if schedule_kind not in {"cron", "interval"}:
         return ""
     try:
@@ -162,7 +163,7 @@ def _failure_streak_nudge(job: dict) -> str:
         threshold = 3
     if threshold <= 0:
         return ""
-    streak = int(job.get("failure_streak") or 0) + 1  # +1 = this run
+    streak = _stored_failure_streak(job) + 1  # +1 = this run
     if streak < threshold:
         return ""
     job_ref = job.get("name") or job.get("id") or "this job"
@@ -539,7 +540,7 @@ def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | No
 
 
 from cron.jobs import (
-    _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
+    _ensure_cron_dir, _stored_failure_streak, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
@@ -1456,7 +1457,12 @@ def _run_cron_cleanup_with_timeout(
 
 def _resolve_job_workdir(job: dict, job_id: str) -> Optional[str]:
     """Configured job workdir, or None when unset / no longer a directory (logged)."""
-    workdir = (job.get("workdir") or "").strip() or None
+    raw_workdir = job.get("workdir")
+    if raw_workdir is not None and not isinstance(raw_workdir, str):
+        # Hand-edited jobs.json: a non-string workdir is meaningless, not fatal.
+        logger.warning("Job '%s': ignoring non-string workdir %r", job_id, raw_workdir)
+        raw_workdir = None
+    workdir = (raw_workdir or "").strip() or None
     if workdir and not Path(workdir).is_dir():
         logger.warning(
             "Job '%s': configured workdir %r no longer exists — running without it",

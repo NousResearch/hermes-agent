@@ -73,6 +73,7 @@ import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
+import { PluginShare } from './plugin-share'
 import {
   removableAgentPlugin,
   rescanAll,
@@ -523,6 +524,11 @@ function PackageRow({
             )}
           </span>
           <PackageSettingsButton pkg={pkg} scope={scope} />
+          {/* Fixed slot for the share hand-off (an install link, or the
+            publish flow for a hand-copied folder); bundled plugins have none. */}
+          <span className="flex size-7 shrink-0 items-center justify-center">
+            <PluginShare agent={agent} desktop={desktop} pluginName={pkg.name} />
+          </span>
         </div>
 
         <PluginFolderAccess name={pkg.name} plugin={desktop} />

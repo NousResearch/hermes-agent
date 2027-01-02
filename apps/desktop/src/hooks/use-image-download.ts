@@ -10,6 +10,13 @@ function isMissingIpcHandler(error: unknown): boolean {
   return message.includes("No handler registered for 'hermes:saveImageFromUrl'")
 }
 
+/** The main process can only resolve data:, file: and http(s) URLs. Anything
+ *  else (a renderer-only blob: from a pasted or generated image) has to be
+ *  read here, or the bridge rejects it with ERR_INVALID_PROTOCOL. */
+function canSaveThroughIpc(src: string): boolean {
+  return /^(data:|file:|https?:)/i.test(src)
+}
+
 async function startBrowserDownload(src: string) {
   const response = await fetch(src)
 
@@ -36,7 +43,7 @@ export function useImageDownload(src?: string) {
     setSaving(true)
 
     try {
-      if (window.hermesDesktop?.saveImageFromUrl) {
+      if (window.hermesDesktop?.saveImageFromUrl && canSaveThroughIpc(src)) {
         if (await window.hermesDesktop.saveImageFromUrl(src)) {
           notify({ kind: 'success', title: copy.imageSaved, message: imageFilename(src) })
         }

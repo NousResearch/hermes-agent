@@ -199,6 +199,19 @@ it('unpacks everything once for agents that ask together, and brings back a prog
   expect(await tools({}).unpackBundled()).toBe(false)
 })
 
+it('unpacks only Git for a plugin, and leaves the toolkit the user removed alone', async () => {
+  const git = pin(GIT)
+  const light = tools({ git, toolkit: pin(TOOLKIT) })
+  await light.act('install')
+  await light.act('remove')
+  expect(await light.unpackBundled('git')).toBe(true)
+  expect(readdirSync(root)).toEqual(['git-2.0.0'])
+  expect(light.packedToolkit()).toBe(false)
+  // macOS and Linux builds carry no Git.
+  expect(await tools().unpackBundled('git')).toBe(false)
+  expect(readdirSync(root)).toEqual(['git-2.0.0'])
+})
+
 it('counts its Git as packed until it is announced, however slow the cleanup after it', async () => {
   const light = tools({ git: pin(GIT) })
   const cleaning = Promise.withResolvers<void>()

@@ -219,7 +219,8 @@ export class LightTools {
     const stage = path.join(this.host.root, '.partial')
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
-    this.removed = false
+    // Git alone, for a plugin, does not bring back a toolkit the user removed.
+    this.removed &&= Boolean(this.host.pins.toolkit) && !names.includes('toolkit')
     this.active = names
     try {
       for (const name of names) {
@@ -290,16 +291,17 @@ export class LightTools {
       : null
   }
 
-  /** Something needs a tool this build carries. True once every such tool is in place. */
-  async unpackBundled(): Promise<boolean> {
+  /** Something needs the tools this build carries, or *only* one of them. True once they are in place. */
+  async unpackBundled(only?: LightToolName): Promise<boolean> {
+    const needed = (name: LightToolName) => !only || name === only
     // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
     const joined = this.active ?? []
     await this.pending?.done
-    const names = this.wanted().filter(name => !joined.includes(name))
+    const names = this.wanted().filter(name => needed(name) && !joined.includes(name))
     if (names.length) {
       await (this.pending?.done ?? this.run(signal => this.install(names, signal)))
     }
-    return Object.keys(this.host.pins).length > 0 && !this.wanted().length
+    return (Object.keys(this.host.pins) as LightToolName[]).some(needed) && !this.wanted().some(needed)
   }
 
   async act(action: LightToolsAction): Promise<LightToolsState> {

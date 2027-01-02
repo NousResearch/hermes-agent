@@ -275,10 +275,9 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   }
 
   let unpackChecked = false
-  const unpackGit = async () => {
+  const unpackTools = async () => {
     unpackChecked = true
-
-    return (await tools?.unpackBundled()) ?? false
+    await tools?.unpackBundled()
   }
 
   ipcMain.handle('hermes:user-device:state', () => {
@@ -286,7 +285,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
 
     // Access left on: once per run, so removing the tools is not undone behind the user's back.
     if (!unpackChecked && Object.values(authority.agents).includes('on')) {
-      void unpackGit()
+      void unpackTools()
     }
 
     return state()
@@ -313,7 +312,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       rememberLog(`[user-device] execution on this computer for one agent: ${mode}`)
 
       if (mode === 'on') {
-        void unpackGit()
+        void unpackTools()
       }
     }
 
@@ -383,12 +382,12 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     if (packed) {
       return waited || (packed.gaveUp && !consented)
         ? { code: DEVICE_CANNOT_RUN, message: GIT_BASH_NEEDED, ok: false }
-        : unpackGit().then(() => authorize(params, rawAgent, allowed, true))
+        : unpackTools().then(() => authorize(params, rawAgent, allowed, true))
     }
 
     // The first agent allowed waits for its tools. If that fails, commands still run with what this computer has.
     if (granting && !waited && tools?.packedToolkit()) {
-      return unpackGit().then(() => authorize(params, rawAgent, allowed, true))
+      return unpackTools().then(() => authorize(params, rawAgent, allowed, true))
     }
 
     return authority.authorize(params, agent, consented)
@@ -442,7 +441,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       }
       authority.cancelAll()
     },
-    unpackGit
+    unpackGit: async () => (await tools?.unpackBundled('git')) ?? false
   }
 }
 

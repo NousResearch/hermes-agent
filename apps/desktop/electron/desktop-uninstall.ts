@@ -27,6 +27,7 @@
 
 import path from 'node:path'
 
+import type { NativeRemoval } from './desktop-uninstall-types'
 import type { InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
 
@@ -45,7 +46,8 @@ export interface UninstallSummaryDetails {
 
 export interface DesktopUninstallSummary extends UninstallSummaryDetails {
   code_removal_allowed: boolean
-  /** Set only when the OS or package manager owns removal; the renderer shows it verbatim. */
+  native_removal?: NativeRemoval
+  /** Plain text fallback for renderers without localized native removal steps. */
   native_removal_instructions: string | null
 }
 
@@ -88,12 +90,13 @@ export function registerDesktopUninstallIpc({
     // The local artifact owns this decision, not the Python summary. When
     // removal belongs to the OS, the main process also supplies the canonical
     // instructions so the renderer never guesses platform or install kind.
+    const guide = codeRemovalAllowed ? null : nativeRemovalGuide(kind, summary.platform, removableAppPath())
+
     return {
       ...summary,
       code_removal_allowed: codeRemovalAllowed,
-      native_removal_instructions: codeRemovalAllowed
-        ? null
-        : nativeRemovalInstructions(kind, summary.platform, removableAppPath())
+      ...(guide && { native_removal: guide.step }),
+      native_removal_instructions: guide?.fallback ?? null
     }
   })
   ipcMain.handle('hermes:uninstall:openAppsSettings', async (): Promise<void> => {
@@ -194,24 +197,31 @@ function allowedUninstallModes(kind: InstallKind): string[] {
  * result (the .app bundle on macOS, the AppImage path on Linux), used only to
  * name the exact bundle or file.
  */
-function nativeRemovalInstructions(kind, platform, appPath: string | null = null) {
+function nativeRemovalGuide(
+  kind: InstallKind,
+  platform: string,
+  appPath: string | null
+): { step: NativeRemoval; fallback: string } {
   if (kind === 'nix') {
-    return (
-      'This Hermes desktop app was installed by Nix. Uninstall it the same way you installed it: ' +
-      'remove hermes-agent from your flake or profile, then rebuild.'
-    )
+    return {
+      step: { kind: 'nix' },
+      fallback:
+        'This Hermes desktop app was installed by Nix. Uninstall it the same way you installed it: ' +
+        'remove hermes-agent from your flake or profile, then rebuild.'
+    }
   }
 
   if (kind === 'external') {
     // Deleting a package manager's files by hand leaves the package registered with missing files.
-    return (
-      'Another package manager installed this Hermes desktop app. ' +
-      'Uninstall it with that package manager, the same way you installed it.'
-    )
+    return {
+      step: { kind: 'external' },
+      fallback:
+        'Another package manager installed this Hermes desktop app. ' +
+        'Uninstall it with that package manager, the same way you installed it.'
+    }
   }
-
   if (platform === 'win32') {
-    return 'To uninstall, go to Windows Settings → Apps → Installed apps.'
+    return { step: { kind: 'windows' }, fallback: 'To uninstall, go to Windows Settings → Apps → Installed apps.' }
   }
 
   if (platform === 'darwin') {
@@ -219,18 +229,28 @@ function nativeRemovalInstructions(kind, platform, appPath: string | null = null
     const bundle = appPath ? path.posix.basename(String(appPath)) : 'the Hermes app'
     const folder = appPath ? path.posix.dirname(String(appPath)) : 'Applications'
 
-    return `Quit the app and drag ${bundle} from ${folder} to the Trash.`
+    return {
+      step: appPath ? { kind: 'mac', bundle, folder } : { kind: 'macDefault' },
+      fallback: `Quit the app and drag ${bundle} from ${folder} to the Trash.`
+    }
   }
 
   if (appPath && /\.appimage$/i.test(String(appPath))) {
-    return `Delete the AppImage file at ${appPath}.`
+    return { step: { kind: 'appImage', path: appPath }, fallback: `Delete the AppImage file at ${appPath}.` }
   }
 
   if (appPath) {
-    return `Delete the app directory at ${appPath}.`
+    return { step: { kind: 'directory', path: appPath }, fallback: `Delete the app directory at ${appPath}.` }
   }
 
-  return 'Delete the Hermes AppImage (or app directory) from wherever you saved it.'
+  return {
+    step: { kind: 'linuxDefault' },
+    fallback: 'Delete the Hermes AppImage (or app directory) from wherever you saved it.'
+  }
+}
+
+function nativeRemovalInstructions(kind: InstallKind, platform: string, appPath: string | null = null) {
+  return nativeRemovalGuide(kind, platform, appPath).fallback
 }
 
 /**

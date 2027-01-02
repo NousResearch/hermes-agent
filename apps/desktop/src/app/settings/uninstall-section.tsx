@@ -20,6 +20,27 @@ interface ModeOption {
   needsAgent: boolean
 }
 
+function removalSteps(
+  summary: DesktopUninstallSummary,
+  copy: ReturnType<typeof useI18n>['t']['settings']['nativeRemoval']
+) {
+  const step = summary.native_removal
+
+  if (!step || !Object.hasOwn(copy, step.kind)) {
+    return summary.native_removal_instructions
+  }
+
+  switch (step.kind) {
+    case 'mac':
+      return copy.mac(step.bundle, step.folder)
+    case 'appImage':
+    case 'directory':
+      return copy[step.kind](step.path)
+    default:
+      return copy[step.kind]
+  }
+}
+
 export function UninstallSection(): ReactElement | null {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const redesign = usePortalShell()
@@ -109,7 +130,7 @@ export function UninstallSection(): ReactElement | null {
             )}
           >
             <p className="text-xs text-muted-foreground">{u.managedBody}</p>
-            <p className="text-sm font-medium">{summary.native_removal_instructions}</p>
+            <p className="text-sm font-medium">{removalSteps(summary, t.settings.nativeRemoval)}</p>
             <p className="text-xs text-muted-foreground">{u.dataKept(summary.hermes_home)}</p>
             {summary.platform === 'win32' && (
               <div className="mt-1">

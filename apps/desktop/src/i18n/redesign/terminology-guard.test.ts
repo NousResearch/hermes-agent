@@ -109,6 +109,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'skills.plugins.serverStates.no_interactive_session',
     'interfaceMode.sessionNote'
   ),
+  ...keep('Nix package profile', 'settings.nativeRemoval.nix'),
   // The browser profile and the memory "user profile" (USER.md) are not agents.
   ...keep(
     'browser or user profile',

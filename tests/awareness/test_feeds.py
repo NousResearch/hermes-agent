@@ -12,9 +12,8 @@ from tools.connectors.read import ConnectorReadError
 
 def _reader(answer):
     """A ``Reader`` over *answer(tool, arguments)*."""
-    read = feeds.Reader("app", None, lambda: False)
-    return type("Scripted", (), {"__call__": lambda self, tool, **args: feeds._payload({"data": answer(tool, args)}),
-                                 "data_use": read.data_use})()
+    return type("Scripted", (feeds.Reader,), {
+        "__call__": lambda self, tool, **args: feeds._payload({"data": answer(tool, args)})})("app", None, lambda: False)
 
 
 def _kept(page):
@@ -145,6 +144,25 @@ def test_a_cancelled_occurrence_names_its_meeting_and_the_users_own_is_dropped()
     assert [(row["subject"], row["from"], row["change"], row["starts"]) for row in told] == [
         ("Budget review", "dana@acme.example", "cancelled", begins)] * 2
     assert len(asked) == 3  # one lookup per series
+
+
+def test_a_cancelled_meeting_is_not_dropped_because_its_series_could_not_be_read_just_then():
+    begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    down = [True]
+
+    def answer(tool, _args):
+        if tool == "GOOGLECALENDAR_EVENTS_GET":
+            if down:
+                raise ConnectorReadError("PROVIDER_ERROR", "503 The service is currently unavailable.")
+            return {"id": "dana", "summary": "Budget review", "organizer": {"email": "dana@acme.example"}}
+        return {"items": [{"id": "dana_1", "status": "cancelled", "recurringEventId": "dana",
+                           "originalStartTime": {"dateTime": begins}}]}
+
+    cursor = json.dumps({"floor": begins, "since": begins})
+    with pytest.raises(ConnectorReadError):  # the cursor stays, so the next check reads it again
+        feeds.googlecalendar(_reader(answer), cursor, 0.0)
+    down.clear()
+    assert [item.summary["subject"] for item in feeds.googlecalendar(_reader(answer), cursor, 0.0).items] == ["Budget review"]
 
 
 def test_a_new_room_or_link_is_a_change():

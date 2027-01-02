@@ -33,6 +33,7 @@ class Item:
     summary: dict[str, str]
     skip: str = ""  # why the code filter dropped it; kept as an id only, so it is not read twice
     at: Optional[float] = None
+    unread: bool = False  # Hermes gave up on it: goes into the summary unsorted
 
 
 @dataclass
@@ -62,10 +63,11 @@ def _payload(data: Any) -> dict[str, Any]:
 
 
 class Reader:
-    """Calls one account's read tools until *stop* says the check is over."""
+    """Calls one account's read tools until *stop* says the check is over. *give_up*: the account has failed for long,
+    so one item that still cannot be read is passed over, or nothing after it is ever read."""
 
-    def __init__(self, source: str, connection_id: Optional[str], stop: Callable[[], bool]) -> None:
-        self.source, self.connection_id, self.stop = source, connection_id, stop
+    def __init__(self, source: str, connection_id: Optional[str], stop: Callable[[], bool], give_up: bool = False) -> None:
+        self.source, self.connection_id, self.stop, self.give_up = source, connection_id, stop, give_up
         self.data_use: set[str] = set()
 
     def __call__(self, tool: str, **arguments: Any) -> dict[str, Any]:
@@ -75,6 +77,12 @@ class Reader:
                                 timeout=_READ_TIMEOUT, account=self.connection_id)
         self.data_use.update(result.get("data_use") or ())
         return _payload(result["data"])
+
+    def passes_over(self, exc: ConnectorReadError) -> bool:
+        """Whether the item that failed with *exc* is given up; only one in each read, as the next may just be down."""
+        given_up = self.give_up and not exc.sign_in and not self.stop()
+        self.give_up = self.give_up and not given_up
+        return given_up
 
 
 def _list(value: Any) -> list[dict[str, Any]]:
@@ -174,6 +182,9 @@ def _read_mail(read: Reader, message_id: str, listed: Mapping[str, Any]) -> Item
     except ConnectorReadError as exc:
         if _GONE.search(str(exc)):
             return Item(message_id, {}, skip="deleted")
+        if read.passes_over(exc):
+            return Item(message_id, {"subject": "(a mail Hermes could not read)",
+                                     "text": "Reading it failed again and again for at least an hour."}, unread=True)
         raise
 
 
@@ -283,8 +294,8 @@ def _with_series(read: Reader, event: dict[str, Any], known: dict[str, dict[str,
         try:
             known[series_id] = read("GOOGLECALENDAR_EVENTS_GET", calendar_id="primary", event_id=series_id)
         except ConnectorReadError as exc:
-            if exc.code == "TIMEOUT":
-                raise
+            if exc.code != "TOOL_NOT_FOUND" and not _GONE.search(str(exc)) and not read.passes_over(exc):
+                raise  # without its series the cancellation would be dropped: read it again next time
             known[series_id] = {}
     return {**{key: known[series_id].get(key) for key in ("summary", "organizer", "creator", "location")}, **event}
 

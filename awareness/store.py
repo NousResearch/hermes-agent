@@ -70,7 +70,7 @@ def commit_check(account: str, page: Any, day: str) -> None:
         conn.executemany(
             "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
-            [(account, item.id, page.app, "done" if item.skip else "new", item.skip,
+            [(account, item.id, page.app, "done" if item.skip else "digest" if item.unread else "new", item.skip,
               "{}" if item.skip else json.dumps(item.summary, ensure_ascii=False), json.dumps(sorted(page.data_use)),
               item.at or now, now) for item in page.items])
         conn.execute(

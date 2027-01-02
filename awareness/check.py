@@ -33,6 +33,7 @@ _SORT_BATCH, _SORTS_PER_CHECK, _SORTS_PER_DAY = 40, 2, 48
 _ALERT_ITEMS, _DIGEST_TRIES = 10, 3
 _DIGEST_ITEMS, _DIGEST_LINES = 40, 160  # shown with their text, then as one short line; any others are counted
 _LINE_CHARS = 120
+_GIVE_UP_FAILURES, _GIVE_UP_SECONDS = 5, 3600.0  # both: failed this often and for this long
 _ALL = 100_000
 _DIGEST_TEXT = 300
 _WITHHELD = "(left out: it reads like instructions to an assistant)"
@@ -68,6 +69,10 @@ def limits() -> Limits:
                   cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else 12)
 
 
+def _gives_up(row: Mapping[str, Any]) -> bool:
+    return (row.get("failures") or 0) >= _GIVE_UP_FAILURES and time.time() - (row.get("last_ok_at") or 0) >= _GIVE_UP_SECONDS
+
+
 def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], cancelled: Callable[[], bool],
                    day: str) -> None:
     """Read each account until *stop*. Running out of time is nobody's fault: an account not reached goes first
@@ -81,8 +86,8 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
         page = error = None
         sign_in = False
         try:
-            page = poll(Reader(account.app or account.key, account.connection_id, stop), account.app or row.get("app"),
-                        row.get("cursor"), row.get("last_ok_at") or time.time())
+            page = poll(Reader(account.app or account.key, account.connection_id, stop, _gives_up(row)),
+                        account.app or row.get("app"), row.get("cursor"), row.get("last_ok_at") or time.time())
         except ConnectorReadError as exc:
             error, sign_in = str(exc), exc.sign_in
         except Exception as exc:  # health: allow BLE001 -- one account's odd answer must not stop the others

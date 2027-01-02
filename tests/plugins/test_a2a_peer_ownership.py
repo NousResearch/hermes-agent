@@ -47,6 +47,104 @@ def _serve(adapter, scenario):
     return asyncio.run(run())
 
 
+def _subscribe(base, headers, task_id):
+    body = {"jsonrpc": "2.0", "id": "1", "method": "SubscribeToTask", "params": {"id": task_id}}
+    req = urllib.request.Request(base + "/", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **headers})
+    return urllib.request.urlopen(req, timeout=10)
+
+
+def test_unfinished_quota_counts_interrupted_tasks_and_releases_on_cancel(monkeypatch):
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "[INPUT_REQUIRED] more?")
+    monkeypatch.setattr(adapter.tasks, "_MAX_OWNER_UNFINISHED", 1, raising=False)
+
+    def send(headers, ctx):
+        return _rpc(base, headers, "SendMessage", _send_body("hi", ctx=ctx)["params"])
+
+    def scenario():
+        bob = send(_BOB, "bob-wait")["result"]["task"]
+        assert bob["status"]["state"] == protocol.STATE_INPUT_REQUIRED
+        assert send(_BOB, "not-claimed")["error"]["code"] == protocol.ERR_RATE_LIMITED
+        assert protocol.context_owner("not-claimed") is None
+        assert _rpc(base, _BOB, "ListTasks", {})["result"]["totalSize"] == 1
+        alice = send(_ALICE, "not-claimed")["result"]["task"]
+        assert _rpc(base, _BOB, "GetTask", {"id": alice["id"]})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert _rpc(base, _BOB, "CancelTask", {"id": bob["id"]})["result"]["status"]["state"] == protocol.STATE_CANCELED
+        assert "result" in send(_BOB, "bob-next")
+
+    _serve(adapter, scenario)
+
+
+def test_subscribe_quotas_hold_until_stream_closes(monkeypatch):
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: None)
+
+    async def hold(event):
+        pass  # Leave the public task unfinished until the test cancels it.
+
+    monkeypatch.setattr(adapter, "_dispatch_local", hold)
+    monkeypatch.setattr(adapter.tasks, "_MAX_OWNER_SUBSCRIPTIONS", 1, raising=False)
+    monkeypatch.setattr(adapter.tasks, "_MAX_SUBSCRIPTIONS", 2, raising=False)
+
+    def send(headers):
+        params = _send_body("hi", extra_params={"configuration": {"returnImmediately": True}})["params"]
+        task = _rpc(base, headers, "SendMessage", params)["result"]["task"]
+        assert task["status"]["state"] == protocol.STATE_WORKING, task
+        return task["id"]
+
+    def refused(headers, tid, code):
+        with _subscribe(base, headers, tid) as response:
+            assert response.headers.get_content_type() == "application/json"
+            assert json.load(response)["error"]["code"] == code
+
+    def scenario():
+        bob, other_bob = send(_BOB), send(_BOB)
+        with _subscribe(base, _BOB, bob) as stream:
+            assert stream.headers.get_content_type() == "text/event-stream"
+            refused(_BOB, other_bob, protocol.ERR_RATE_LIMITED)
+            alice = send(_ALICE)
+            monkeypatch.setattr(adapter.tasks, "_MAX_SUBSCRIPTIONS", 1)
+            refused(_ALICE, alice, protocol.ERR_RATE_LIMITED)
+            refused(_ALICE, bob, protocol.ERR_TASK_NOT_FOUND)
+            monkeypatch.setattr(adapter.tasks, "_MAX_SUBSCRIPTIONS", 2)
+            with _subscribe(base, _ALICE, alice) as alice_stream:
+                assert alice_stream.headers.get_content_type() == "text/event-stream"
+
+                canceled = _rpc(base, _BOB, "CancelTask", {"id": bob})["result"]
+                assert canceled["status"]["state"] == protocol.STATE_CANCELED
+                assert protocol.STATE_CANCELED.encode() in stream.read()
+                with _subscribe(base, _BOB, other_bob) as reopened:
+                    assert reopened.headers.get_content_type() == "text/event-stream"
+                    _rpc(base, _BOB, "CancelTask", {"id": other_bob})
+                    assert protocol.STATE_CANCELED.encode() in reopened.read()
+                _rpc(base, _ALICE, "CancelTask", {"id": alice})
+                assert protocol.STATE_CANCELED.encode() in alice_stream.read()
+
+    _serve(adapter, scenario)
+
+
+def test_terminal_quota_prefers_evicting_from_the_most_represented_owner(monkeypatch):
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    monkeypatch.setattr(adapter.tasks, "_MAX_OWNER_TERMINAL", 3, raising=False)
+    monkeypatch.setattr(adapter.tasks, "_MAX_TERMINAL", 3)
+
+    def scenario():
+        def send(headers):
+            return _rpc(base, headers, "SendMessage", _send_body("hi")["params"])["result"]["task"]["id"]
+
+        alice = send(_ALICE)
+        bob = [send(_BOB) for _ in range(4)]
+        assert _rpc(base, _ALICE, "GetTask", {"id": alice})["result"]["status"]["state"] == protocol.STATE_COMPLETED
+        assert {t["id"] for t in _rpc(base, _BOB, "ListTasks", {})["result"]["tasks"]} == set(bob[-2:])
+        monkeypatch.setattr(adapter.tasks, "_MAX_TERMINAL", 10)
+        more = [send(_BOB) for _ in range(2)]
+        assert {t["id"] for t in _rpc(base, _BOB, "ListTasks", {})["result"]["tasks"]} == {bob[-1], *more}
+
+    _serve(adapter, scenario)
+
+
 def test_named_peers_cannot_reach_each_others_tasks_or_contexts(monkeypatch):
     """With per-peer tokens, a task and its context belong to the peer that created them: another
     peer gets TaskNotFound on every task method, an empty ListTasks, and a rejected send into the

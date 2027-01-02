@@ -164,6 +164,20 @@ def invalid_config_key_reason(key: Any) -> Optional[str]:
     return None
 
 
+def checked_list_index(items: list, segment: str, dotted_key: str) -> int:
+    """The index *segment* names in *items*; ``ValueError`` with user copy when it names no entry."""
+    try:
+        index = int(segment)
+        items[index]
+    except (ValueError, IndexError) as exc:
+        problem = (f"the list has {len(items)} item(s), counted from 0, so there is no item {segment}"
+                   if isinstance(exc, IndexError) else
+                   f"{segment!r} should be the number of a list item, counted from 0")
+        raise ValueError(f"Cannot set {dotted_key!r}: {problem}. config.yaml was not changed. "
+                         "To add an item, run `hermes config edit`.") from None
+    return index
+
+
 def _validate_patch_keys(
     sets: dict[str, Any], unsets: tuple[str, ...],
 ) -> None:

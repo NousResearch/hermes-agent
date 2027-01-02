@@ -348,6 +348,28 @@ class TestListNavigation:
         assert allowlist[0] == {"name": "alice", "role": "admin"}
         assert allowlist[1] == {"name": "bob", "role": "admin"}
 
+    @pytest.mark.parametrize("key,problem", [
+        ("custom_providers.notanint.api_key", "'notanint' should be the number of a list item"),
+        ("custom_providers.api_key", "'api_key' should be the number of a list item"),
+        ("custom_providers.99.api_key", "the list has 1 item(s), counted from 0, so there is no item 99"),
+        ("custom_providers.99", "the list has 1 item(s), counted from 0, so there is no item 99"),
+        ("toolsets.0.name", "'name' is inside a plain value"),
+    ])
+    def test_a_path_that_names_no_entry_fails_cleanly(self, _isolated_hermes_home, capsys, key, problem):
+        """It exits 1 with one line naming the key and the problem, no traceback, and leaves the file alone."""
+        original = "custom_providers:\n- name: provider-a\ntoolsets: [web]\n"
+        self._write_config(_isolated_hermes_home, original)
+
+        with pytest.raises(SystemExit) as exc_info:
+            set_config_value(key, "val")
+        assert exc_info.value.code == 1
+
+        err = capsys.readouterr().err
+        assert err.startswith(f"✗ Cannot set {key!r}: ") and problem in err
+        assert _read_config(_isolated_hermes_home) == original
+        # A literal api_key was already saved to .env, so the message speaks for config.yaml only.
+        assert "Nothing was written" not in err
+
 
 # ---------------------------------------------------------------------------
 # Unpinned-cron notice on a global model change (#59031, #44585)

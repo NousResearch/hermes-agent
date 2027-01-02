@@ -334,6 +334,12 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes -name '*.md' -execdir sed -i s/a/b/ config.yaml \\;",
     # A profile directory stands in for whichever profile the search descends into.
     "find ~/.hermes/profiles -execdir sed -i 's/a/b/' config.yaml \\;",
+    # -execdir's directory follows the depth: the entry beside the start path, or one inside it.
+    "find ~/.hermes -maxdepth 0 -maxdepth 1 -name config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
+    "find ~/.hermes -execdir sed -i s/a/b/ .hermes/config.yaml \\;",
+    "find ~/.hermes/profiles/work -execdir sed -i s/a/b/ ../config.yaml \\;",
+    # A quoted group is still a group of the expression.
+    "find ~/.hermes '(' -type f \\) -exec sed -i 's/a/b/' {} +",
     # An action only ends at `{} +`, and a quoted operator is still that operator.
     "find ~/.hermes -exec echo + {} \\; -exec sed -i s/a/b/ {} +",
     "find ~/.hermes '-exec' true \\; -exec sed -i 's/a/b/' {} +",
@@ -380,6 +386,11 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "diff <(find ~/.hermes -maxdepth 1) <(find /tmp -exec sed -i s/a/b/ {} +)",
     # `-maxdepth 0` visits the start path itself, where `-execdir` runs beside it.
     "find ~/.hermes -maxdepth 0 -execdir sed -i s/a/b/ config.yaml \\;",
+    # `-mindepth 1` drops the start path, so only the start directory itself is a working directory.
+    "find ~/.hermes/profiles -mindepth 1 -maxdepth 1 -type d -execdir sed -i s/a/b/ config.yaml \\;",
+    # A `)` of a substitution around the command ends it, wherever the group was written.
+    "diff <(find ~/.hermes \\( -type f ')') <(find /tmp -exec sed -i s/a/b/ {} +)",
+    "diff <(find ~/.hermes -exec echo \\( \\;) <(find /tmp -exec sed -i s/a/b/ {} +)",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

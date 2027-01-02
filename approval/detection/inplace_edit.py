@@ -457,11 +457,13 @@ def _find_words(text: str, start: int) -> list[str]:
             break  # a comment runs to the end of its line: it is not one of find's words
         if char in "()":
             # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
-            # grouping of an expression has to survive as a word of its own. A `)` no group here
-            # opened belongs to a substitution around this command (`diff <(find …) <(find …)`).
+            # grouping of an expression has to survive as a word of its own. Only the expression's own
+            # groups count — a `(`/`)` of an action's command is that command's argument — and a `)`
+            # no group here opened belongs to a substitution around this command (`diff <(find …)`).
             if char == ")" and parens == 0 and not in_action:
                 break
-            parens = max(0, parens + (1 if char == "(" else -1))
+            if not in_action:
+                parens = max(0, parens + (1 if char == "(" else -1))
             words.append(char)
             pos += 1
             continue
@@ -478,6 +480,8 @@ def _find_words(text: str, start: int) -> list[str]:
             continue
         token = unquoted(word)
         words.append(token)
+        if not in_action and token in ("(", ")"):  # a quoted group is still a group of the expression
+            parens = max(0, parens + (1 if token == "(" else -1))
         if token in ("-exec", "-execdir"):
             in_action = True
         elif in_action and (token == ";" or (token == "+" and words[-2:-1] == ["{}"])):
@@ -510,17 +514,29 @@ def _xargs_command(args: list[str]) -> int:
     return index
 
 
-def _find_is_shallow(args: list[str]) -> bool:
-    """Whether `find` is given `-maxdepth 0`, which visits only the start path itself."""
+def _find_depths(args: list[str]) -> tuple[int | None, int]:
+    """The ``-maxdepth`` / ``-mindepth`` a `find` expression asks for; the last of each wins.
+
+    Both bound (and `-mindepth 1` drops the start path itself from the entries), and an unreadable
+    depth is unbounded, as `find` treats it."""
+    maxdepth: int | None = None
+    mindepth = 0
     in_action = False
     for index, argument in enumerate(args):
         if argument in ("-exec", "-execdir"):
             in_action = True
         elif in_action and (argument == ";" or (argument == "+" and args[index - 1:index] == ["{}"])):
             in_action = False
-        elif not in_action and argument == "-maxdepth" and args[index + 1:index + 2] == ["0"]:
-            return True
-    return False
+        elif not in_action and argument in ("-maxdepth", "-mindepth") and index + 1 < len(args):
+            try:
+                value: int | None = max(0, int(args[index + 1]))
+            except ValueError:
+                value = None
+            if argument == "-maxdepth":
+                maxdepth = value
+            else:
+                mindepth = 0 if value is None else value
+    return maxdepth, mindepth
 
 
 def _launcher_candidates(
@@ -537,18 +553,18 @@ def _launcher_candidates(
     if name == "xargs":  # xargs [options] [command [args...]]
         return [(args[_xargs_command(args):], None, (cwd,))]
     paths = _find_paths(args, cwd)  # find [paths] [expression] -exec|-execdir [args...] {} ;|+
-    shallow = _find_is_shallow(args)
+    maxdepth, mindepth = _find_depths(args)
     reached: list[str] = []
     for path in (candidate for candidate in paths if _is_protected_dir(candidate) or _is_protected(candidate)):
-        if shallow:
-            # `-maxdepth 0` visits the start path only, so `-execdir` runs beside it, not inside it.
+        if mindepth == 0:
+            # The start path is itself an entry (`-mindepth 1` drops it), and `-execdir` runs beside it.
             reached.append(posixpath.dirname(path))
-        elif _is_protected(path):  # a file named directly: its own directory is where -execdir runs
-            reached.append(posixpath.dirname(path))
-        else:
-            reached.append(path)
-            if path.endswith("/profiles"):
-                reached.append(f"{path}/_")  # a profile directory stands in for any of them
+        if _is_protected(path):
+            continue  # a file named directly: only the directory beside it can hold a relative operand
+        if maxdepth is None or maxdepth >= 1:
+            reached.append(path)  # depth-1 entries live directly in the start directory
+            if path == f"{_HERMES_HOME}/profiles" and (maxdepth is None or maxdepth >= 2):
+                reached.append(f"{path}/_")  # a deeper entry lives inside one profile directory
     directories = (cwd, *dict.fromkeys(reached))
     return [(action, _find_target(expression, paths), directories if is_execdir else (cwd,))
             for expression, action, is_execdir in _find_actions(args)]

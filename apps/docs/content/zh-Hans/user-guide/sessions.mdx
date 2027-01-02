@@ -160,7 +160,7 @@ Session ID 格式为 `YYYYMMDD_HHMMSS_<hex>`——CLI/TUI session 使用 6 位�
 2. CLI 将 session 标记为待处理并**阻塞轮询 gateway**。如果 agent 正在处理轮次，则拒绝操作——请等待当前响应完成后再执行。
 3. Gateway 监视器认领切换请求，并向目标适配器请求新线程：
    - **Telegram** — 开启新的论坛话题（如果在聊天中启用了 Bot API 9.4+ Topics 模式则为私信话题，或论坛超级群组话题）。
-   - **Discord** — 在主文字频道下创建 1440 分钟自动归档的线程。
+   - **Discord** — 在主文字频道下创建线程，自动归档时间沿用该频道的默认设置。
    - **Slack** — 发布一条种子消息并使用其 `ts` 作为线程锚点。
    - **Matrix** — 发布一条种子消息并使用其事件 id 作为线程根（`m.thread` 关系）。
    - **WhatsApp / Signal / SMS** — 无原生线程，回退到直接使用主频道。

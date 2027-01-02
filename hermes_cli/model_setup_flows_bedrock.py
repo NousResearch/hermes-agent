@@ -13,12 +13,16 @@ from hermes_cli.model_setup_flows_common import (
 
 # AWS cross-region inference profile prefixes. A geo-prefixed profile only routes
 # from endpoints in its own geography (us.* from eu-central-2 is rejected by AWS
-# regardless of credentials); global.* routes from everywhere.
-BEDROCK_GEO_PREFIXES = ("us.", "eu.", "ap.", "apac.", "jp.", "ca.", "sa.", "me.", "af.")
+# regardless of credentials); global.* routes from every commercial Region.
+BEDROCK_GEO_PREFIXES = ("us-gov.", "us.", "eu.", "ap.", "apac.", "jp.", "au.", "in.", "ca.", "sa.", "me.", "af.")
 
-# region-name prefixes -> inference-profile geo prefix
-_REGION_GEO = (("us.", ("us-", "us_gov")), ("eu.", ("eu-",)), ("ap.", ("ap-",)), ("ca.", ("ca-",)),
-               ("sa.", ("sa-",)), ("me.", ("me-",)), ("af.", ("af-",)))
+# region-name prefixes -> inference-profile geo prefix (GovCloud ahead of the commercial us- arm)
+_REGION_GEO = (("us-gov.", ("us-gov-",)), ("us.", ("us-",)), ("eu.", ("eu-",)), ("ap.", ("ap-",)),
+               ("ca.", ("ca-",)), ("sa.", ("sa-",)), ("me.", ("me-",)), ("af.", ("af-",)))
+
+# Profile spellings a geography's endpoints list besides its own (ListInferenceProfiles):
+# Asia-Pacific Regions carry apac./jp./au./in., and ca-central-1 lists the us.* profiles.
+_GEO_ALSO_ROUTES = {"ap.": ("apac.", "jp.", "au.", "in."), "ca.": ("us.",)}
 
 
 def bedrock_region_geo_prefix(region_name: str) -> str:
@@ -29,19 +33,16 @@ def bedrock_region_geo_prefix(region_name: str) -> str:
 
 def bedrock_model_routable_from_region(model_id: str, region_name: str) -> bool:
     """True when *model_id* can be invoked from *region_name*'s endpoint: bare foundation-model ids
-    and ``global.*`` profiles route from anywhere, geo-prefixed profiles only from their own
-    geography. Unknown regions hide nothing."""
+    route from anywhere, ``global.*`` profiles from every commercial Region (not GovCloud), and
+    geo-prefixed profiles only from their own geography. Unknown regions hide nothing."""
     mid = (model_id or "").lower()
-    matched_geo = next((p for p in BEDROCK_GEO_PREFIXES if mid.startswith(p)), None)
-    if matched_geo is None or mid.startswith("global."):
-        return True
     geo = bedrock_region_geo_prefix(region_name)
-    if not geo:
+    if mid.startswith("global."):
+        return geo != "us-gov."
+    matched_geo = next((p for p in BEDROCK_GEO_PREFIXES if mid.startswith(p)), None)
+    if matched_geo is None or not geo:
         return True
-    if geo == "ap.":
-        # Asia-Pacific regions can carry ap./apac./jp. profile spellings.
-        return matched_geo in ("ap.", "apac.", "jp.")
-    return matched_geo == geo
+    return matched_geo == geo or matched_geo in _GEO_ALSO_ROUTES.get(geo, ())
 
 
 def _model_flow_bedrock_api_key(config, region, current_model=""):
@@ -99,8 +100,8 @@ def _model_flow_bedrock_api_key(config, region, current_model=""):
         print(f"  Endpoint: {mantle_base_url}")
 
 
-_BEDROCK_EXCLUDE_PREFIXES = ("stability.", "cohere.embed", "twelvelabs.", "us.stability.", "us.cohere.embed",
-                             "us.twelvelabs.", "global.cohere.embed", "global.twelvelabs.")
+# Non-chat families, matched after the profile prefix is removed so every geo spelling is covered.
+_BEDROCK_EXCLUDE_PREFIXES = ("stability.", "cohere.embed", "twelvelabs.")
 
 _BEDROCK_EXCLUDE_SUBSTRINGS = ("safeguard", "voxtral", "palmyra-vision")
 
@@ -123,7 +124,7 @@ def _bedrock_text_model_ids(live_models: list, region: str) -> list[str]:
 
     filtered = [
         m for m in live_models
-        if not any(m["id"].startswith(p) for p in _BEDROCK_EXCLUDE_PREFIXES)
+        if not _base_id(m["id"]).startswith(_BEDROCK_EXCLUDE_PREFIXES)
         and not any(s in m["id"].lower() for s in _BEDROCK_EXCLUDE_SUBSTRINGS)
         and bedrock_model_routable_from_region(m["id"], region)]
     # Deduplicate: prefer inference profiles (geo-prefixed or global.*) over bare foundation model IDs.

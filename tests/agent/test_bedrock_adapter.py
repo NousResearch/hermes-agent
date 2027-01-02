@@ -1346,6 +1346,14 @@ class TestIsAnthropicBedrockModel:
         assert is_anthropic_bedrock_model("au.anthropic.claude-haiku-4-5-20251001-v1:0") is True
         assert is_anthropic_bedrock_model("au.anthropic.claude-sonnet-4-6") is True
 
+    def test_in_and_us_gov_inference_profiles(self):
+        # ap-south-1 lists in.anthropic.claude-* profiles; GovCloud profile ids carry us-gov.
+        from agent.bedrock_adapter import is_anthropic_bedrock_model
+        assert is_anthropic_bedrock_model("in.anthropic.claude-sonnet-5") is True
+        assert is_anthropic_bedrock_model("in.anthropic.claude-haiku-4-5-20251001-v1:0") is True
+        assert is_anthropic_bedrock_model("us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0") is True
+        assert is_anthropic_bedrock_model("in.openai.gpt-5.6-terra") is False
+
 
 class TestEmptyTextBlockFix:
     """Test that empty/whitespace-only text blocks are replaced with a

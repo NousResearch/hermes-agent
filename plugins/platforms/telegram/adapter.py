@@ -192,6 +192,7 @@ _MEDIA_KIND_KEYS = {
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
+from plugins.platforms.telegram.telegram_batching import lead_burst, merge_batched_event, resolve_routing, split_burst_at_album
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
@@ -5984,10 +5985,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
             # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
             tasks.pop(key, None)
-            prior = committed.get((where, key))
-            committed[(where, key)] = current_task
-            if prior is not None and not prior.done():
-                await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
+            event = await lead_burst(self, event, committed, (where, key))  # in order, then the whole burst
+            if event is None:  # folded into the burst its sender leads (a comment plus forwards), or reset
+                return
             if self._should_drop_delayed_delivery():
                 self._hold_inbound_event(event, where=f"{where}-flush")
                 event = None
@@ -6049,7 +6049,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _merge_into_pending(self, pending: dict, key: str, event: MessageEvent) -> str:
         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
-        from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
         resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
         return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
                                    route_key=lambda ev: ev.source and self._event_session_key(ev),
@@ -6061,6 +6060,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if self._should_drop_delayed_delivery():
             self._hold_inbound_event(event, where="photo-enqueue")
             return
+        split_burst_at_album(self, batch_key, event)
         batch_key = self._merge_into_pending(self._pending_photo_batches, batch_key, event)
         self._accept_update()
         prior_task = self._pending_photo_batch_tasks.get(batch_key)

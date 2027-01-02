@@ -172,6 +172,12 @@ class PerChatUpdateProcessor(SimpleUpdateProcessor):
         # on which client-created DM topic a thread-less opener belongs to (telegram_topic_routing).
         self._adopt = adopt
 
+    def lane_busy(self, chat_id, thread_id) -> bool:
+        """True while an update is running or waiting its turn in this topic's lane, or in the chat's
+        thread-less lane (whose messages topic recovery may still route into it). Other topics never count."""
+        lanes = {(str(chat_id), None), (str(chat_id), None if thread_id is None else str(thread_id))}
+        return any((str(key[0]), key[1]) in lanes and not tail.done() for key, tail in self._tails.items())
+
     def _lane_keys(self, chat, message) -> tuple:
         """FIFO lanes this update waits on and holds. A thread-less private-chat message adopted into a
         just-created topic holds the chat lane (behind the creation service message) AND that topic's

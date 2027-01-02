@@ -17,6 +17,7 @@ from typing import Any
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import authorization_ready
 from agent.context_references import inert_references
+from plugins.platforms.telegram.telegram_batching import drop_session_bursts
 
 
 def venue_lines(venue) -> list[str]:
@@ -95,7 +96,8 @@ def _drop_matching(adapter: Any, pending: dict, tasks: dict, session_key: str) -
 
 
 def discard_session_media_buffers(adapter: Any, session_key: str) -> int:
-    """Drop ``session_key``'s buffered photo bursts and albums so they cannot surface as a turn after a
-    reset boundary. Returns the count dropped."""
+    """Drop ``session_key``'s buffered photo bursts and albums, and the inbound bursts held for it, so they
+    cannot surface as a turn after a reset boundary. Returns the count dropped."""
     return (_drop_matching(adapter, adapter._pending_photo_batches, adapter._pending_photo_batch_tasks, session_key)
-            + _drop_matching(adapter, adapter._media_group_events, adapter._media_group_tasks, session_key))
+            + _drop_matching(adapter, adapter._media_group_events, adapter._media_group_tasks, session_key)
+            + drop_session_bursts(adapter, session_key))

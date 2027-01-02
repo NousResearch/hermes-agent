@@ -347,6 +347,12 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     provider, base_url = _idle_route(config, model, row)
     custom = get_compatible_custom_providers(config)
     pinned = _configured_context_length(config, model, provider, base_url, custom)
+    if pinned is None:
+        # The modern config sources the legacy-entry view never reads: the ``providers:`` entry's own
+        # window for this route/slug, then an explicit ``model_overrides`` pin (display-side; the
+        # engine's resolution is untouched).
+        pinned = (_modern_entry_context_length(config, model, provider, base_url)
+                  or _model_overrides_context_length(config, model, provider, base_url)) or None
     local = _managed_local(provider, config)
     with offline(config):
         # A local server that is not up has no address yet. Without one the resolver would take the model's name
@@ -358,8 +364,115 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
         return int(window or 0)
     # Each start gives the local server a new address, and the saved one already passed for this server's.
     now = base_url if local else _configured_url(config, provider, launch_url)
+    if (not now and _legacy_custom(provider)
+            and not (isinstance(_m := config.get('model'), dict) and _m.get('base_url'))):
+        # A legacy binding that names no endpoint of its own (the shape an app settings-save leaves
+        # behind): the route the next turn actually calls is the only address there is. A config that
+        # does name an endpoint — directly or under a base-URL env override — still outranks the row,
+        # so a moved or env-outranked server never inherits its window.
+        now = base_url
     native = '' if _named_entry_url(provider, config) else provider
-    return _saved_window(row, model, now, provider=native) or (0 if guessed else int(window or 0))
+    saved = _saved_window(row, model, now, provider=native)
+    if saved:
+        return saved
+    if guessed or (unconfirmed and _custom_endpoint_route(provider, base_url, config, custom)):
+        # A built-in catalog name-match on a self-hosted route is a guess the endpoint never
+        # confirmed: nothing may paint it confident, only dark or an authoritative source (#169395).
+        return 0
+    return int(window or 0)
+
+
+def _legacy_custom(provider: str) -> bool:
+    """Whether *provider* is the bare legacy binding (``custom``) or a legacy name-scoped one (``custom:<slug>``)."""
+    name = provider.strip().lower()
+    return name == 'custom' or name.startswith('custom:')
+
+
+def _config_provider_entries(config: dict) -> list[tuple[str, dict]]:
+    """``(slug, raw entry)`` for every enabled ``providers:`` map entry and legacy ``custom_providers:``
+    row, before normalisation — which keeps only ``context_length`` and drops the modern ``context_window``.
+    No credential read."""
+    from hermes_cli.config_providers import is_provider_enabled
+    entries: list[tuple[str, dict]] = []
+    providers = config.get('providers')
+    if isinstance(providers, dict):
+        entries += [(str(key), entry) for key, entry in providers.items() if isinstance(entry, dict)]
+    legacy = config.get('custom_providers')
+    if isinstance(legacy, list):
+        entries += [(str(entry.get('name') or ''), entry) for entry in legacy if isinstance(entry, dict)]
+    return [(slug, entry) for slug, entry in entries if is_provider_enabled(entry)]
+
+
+def _entry_context_window(entry: dict, model: str) -> int:
+    """A raw provider entry's window for *model*: its ``models.<id>`` window (the webapp model settings
+    writes ``context_window`` there), else the entry-level window; 0 when it declares neither."""
+    models = entry.get('models')
+    models = models if isinstance(models, dict) else {}
+    model_cfg = models.get(model)
+    if not isinstance(model_cfg, dict):
+        model_cfg = next((v for k, v in models.items()
+                          if isinstance(k, str) and isinstance(v, dict) and k.lower() == model.lower()), None)
+    for source in (model_cfg, entry):
+        for key in ('context_window', 'context_length'):
+            value = source.get(key) if isinstance(source, dict) else None
+            if type(value) is int and value > 0:
+                return value
+    return 0
+
+
+def _modern_entry_context_length(config: dict, model: str, provider: str, base_url: str) -> int:
+    """The ``providers:``-map window for this route: the entry the provider slug names (a legacy
+    ``custom:<slug>`` binding included), else the entry whose ``base_url`` is the route. The
+    legacy-shape normalizer drops ``context_window``, so neither the pinned lookup nor the offline
+    resolver ever saw a modern pin; reading it here serves the badge only."""
+    if not model:
+        return 0
+    from hermes_cli.route_identity import normalize_route_base_url
+    slug = provider.strip().lower().removeprefix('custom:')
+    want = normalize_route_base_url(base_url) if base_url else ''
+    by_slug = by_route = 0
+    for key, entry in _config_provider_entries(config):
+        if not by_slug and slug and key.strip().lower() == slug:
+            by_slug = _entry_context_window(entry, model)
+        if not by_route and want and normalize_route_base_url(entry.get('base_url')) == want:
+            by_route = _entry_context_window(entry, model)
+    return by_slug or by_route
+
+
+def _model_overrides_context_length(config: dict, model: str, provider: str, base_url: str) -> int:
+    """An EXPLICIT ``model_overrides`` window for this route (the supported self-unblock pin, #84482).
+    A legacy binding names no entry of its own, so an override keyed by the route's own ``providers:``
+    slug counts as much as one keyed by the provider spelling itself."""
+    from agent.models_dev import _explicit_model_override, _override_int
+    from hermes_cli.route_identity import normalize_route_base_url
+    names = [provider]
+    want = normalize_route_base_url(base_url) if base_url else ''
+    if want:
+        route_slug = next((key.strip().lower() for key, entry in _config_provider_entries(config)
+                           if normalize_route_base_url(entry.get('base_url')) == want
+                           and key.strip().lower() not in ('', 'custom')), '')
+        if route_slug:
+            names.append(route_slug)
+    for name in names:
+        override = _explicit_model_override(name, model, config=config)
+        window = _override_int(override, 'context_window') if override is not None else None
+        if window:
+            return window
+    return 0
+
+
+def _custom_endpoint_route(provider: str, base_url: str, config: dict, custom: list) -> bool:
+    """Whether the next turn calls a self-hosted endpoint: a legacy binding, a configured named entry,
+    or an address one of the configured entries declares. There the endpoint's own ``/models`` decides
+    the window, so a built-in catalog name-match is a guess that may never paint confident."""
+    if _legacy_custom(provider) or _named_entry_url(provider, config):
+        return True
+    from hermes_cli.route_identity import normalize_route_base_url
+    want = normalize_route_base_url(base_url)
+    if not want:
+        return False
+    return any(normalize_route_base_url(entry.get('base_url')) == want
+               for entry in custom if isinstance(entry, dict))
 
 
 def _saved_window(row, model: str, configured_url: str, *, provider: str = '') -> int:

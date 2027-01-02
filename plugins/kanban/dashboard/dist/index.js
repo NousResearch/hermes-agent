@@ -642,6 +642,7 @@
     const [config, setConfig] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [dispatchNotice, setDispatchNotice] = useState(null);
 
     const [tenantFilter, setTenantFilter] = useState("");
     const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -685,6 +686,8 @@
     }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
     // --- fetch full board ---------------------------------------------------
+    // Fetch errors are independent of the dispatch notice emitted by an action.
+    // The card's own live event can trigger another fetch after create returns.
     const loadBoard = useCallback(() => {
       const qs = new URLSearchParams();
       if (tenantFilter) qs.set("tenant", tenantFilter);
@@ -701,6 +704,11 @@
         })
         .finally(function () { setLoading(false); });
     }, [tenantFilter, includeArchived, board]);
+
+    const refreshBoard = useCallback(function () {
+      setDispatchNotice(null);
+      return loadBoard();
+    }, [loadBoard]);
 
     // --- load list of boards for the switcher ------------------------------
     const loadBoardList = useCallback(function () {
@@ -1012,9 +1020,9 @@
         // running") via the existing error banner channel. Not fatal —
         // the task was created successfully — but the user should know
         // their ready task will sit idle until the gateway is up.
-        if (res && res.warning) {
-          setError(tx(t, "taskCreatedWarning", "Task created, but: ") + res.warning);
-        }
+        setDispatchNotice(res && res.warning ? {
+          board, text: tx(t, "taskCreatedWarning", "Task created, but: ") + res.warning,
+        } : null);
         loadBoard();
         loadBoardList();  // refresh counts in the switcher
         return res;
@@ -1166,6 +1174,7 @@
       // event cursor so the WS reopens aligned to the new board's
       // latest_event_id on the next loadBoard.
       setBoardData(null);
+      setDispatchNotice(null);
       cursorRef.current = 0;
       setLoading(true);
       setBoard(nextSlug);
@@ -1276,6 +1285,7 @@
     if (!filteredBoard) return null;
 
     const renderMd = !config || config.render_markdown !== false;
+    const feedback = error || (dispatchNotice && dispatchNotice.board === board && dispatchNotice.text);
 
     return h(ErrorBoundary, null,
       h("div", { className: "hermes-kanban flex flex-col gap-4" },
@@ -1320,10 +1330,14 @@
           search, setSearch,
           onNudgeDispatch: function () {
             SDK.fetchJSON(withBoard(`${API}/dispatch?max=8`, board), { method: "POST" })
-              .then(loadBoard)
+              .then(function (res) {
+                // Triage tasks need the gateway's auto-decomposer; say so when it is absent.
+                setDispatchNotice(res && res.warning ? { board, text: res.warning } : null);
+                loadBoard();
+              })
               .catch(function (e) { setError(String(e.message || e)); });
           },
-          onRefresh: loadBoard,
+          onRefresh: refreshBoard,
         }),
        selectedIds.size > 0 ? h(BulkActionBar, {
          count: selectedIds.size,
@@ -1333,7 +1347,7 @@
          onSelectAllVisible: selectAllVisible,
          onDelete: deleteSelected,
        }) : null,
-        error ? h("div", { className: "text-xs text-destructive px-2" }, error) : null,
+        feedback ? h("div", { className: "text-xs text-destructive px-2" }, feedback) : null,
         h(KanbanDialogs, {
           dialogProps: kanbanDialogs.dialogProps,
           dialogState: kanbanDialogs.dialogState,

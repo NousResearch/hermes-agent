@@ -1042,7 +1042,7 @@ def _resolve_active_context_length() -> int:
         if not model_id:
             return 0
         # health: allow PLC0415 -- at module top it adds 166 modules (0.26 s) to every importer of tools.deferral
-        from agent.model_metadata import get_cached_context_length, get_model_context_length
+        from agent.model_metadata import get_cached_context_length, get_model_context_length, model_metadata_http
         # Honor explicit `model.context_length` in config.yaml — short-circuits the OpenRouter /models probe
         # at get_model_context_length step 0, so non-OpenRouter providers don't pay the ~2-3s OpenRouter
         # fetch at every CLI startup. See issue #46620.
@@ -1071,8 +1071,9 @@ def _resolve_active_context_length() -> int:
                     return cached_ctx
             except Exception:
                 pass
-        return int(get_model_context_length(model_id, base_url=base_url, api_key=api_key,
-                                            config_context_length=config_ctx, provider=provider) or 0)
+        with model_metadata_http.throwaway():  # the window only picks a tier here
+            return int(get_model_context_length(model_id, base_url=base_url, api_key=api_key,
+                                                config_context_length=config_ctx, provider=provider) or 0)
     except Exception as e:
         logger.debug("Could not resolve active context length: %s", e)
         return 0

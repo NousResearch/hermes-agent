@@ -48,6 +48,25 @@ def offline_skip(answer=None):
         return gated
     return mark
 
+
+_THROWAWAY: contextvars.ContextVar[bool] = contextvars.ContextVar("model_metadata_throwaway", default=False)
+
+
+@contextmanager
+def throwaway():
+    """For a reader that drops the window after one use: a question that just went unanswered is not asked
+    again. A lookup whose answer a chat keeps must stay outside, or it would keep the default for good."""
+    token = _THROWAWAY.set(True)
+    try:
+        yield
+    finally:
+        _THROWAWAY.reset(token)
+
+
+def is_throwaway() -> bool:
+    return _THROWAWAY.get()
+
+
 # Wall-clock cap on one probe (headers + whole body), on top of the per-op httpx timeouts.
 TOTAL_DEADLINE_S = 15.0
 
@@ -70,13 +89,23 @@ def resolve_verify(base_url: str = ""):
     )
 
 
-@contextmanager
-def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
-    import httpx
+def _bounded_probe(fetch, url: str):
+    # Context discovery runs during session creation. A socket timeout bounds each read,
+    # so a trickling response can still delay the first turn indefinitely. The caller
+    # owns the client and closes its pool on expiry, including under the abandoned worker.
     from agent.deadline import DeadlineExpired, run_bounded_sync
     from hermes_cli.urllib_security import url_origin
 
-    origin = url_origin(url)
+    label = f"model metadata {url_origin(url)}"
+    bounded = run_bounded_sync(fetch, TOTAL_DEADLINE_S, label=label)
+    if bounded.timed_out:
+        raise DeadlineExpired(label, TOTAL_DEADLINE_S)
+    return bounded.value
+
+
+@contextmanager
+def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
+    import httpx
     private_headers = {name.lower() for name in headers or {} if name.lower() not in {"accept", "user-agent"}}
     private_headers.update({"authorization", "cookie", "proxy-authorization"})
 
@@ -107,17 +136,21 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
                 response.read()
             return response
 
-        # Probes run inside requests (session.create resolves the context window through them), and
-        # httpx timeouts bound each socket op, not the exchange: a body trickling in under the read
-        # timeout, or a hung DNS lookup, would hold the caller for as long as it lasts. Leaving the
-        # client block on expiry closes the pool under the abandoned worker.
-        bounded = run_bounded_sync(fetch, TOTAL_DEADLINE_S, label=f"model metadata {origin}")
-        if bounded.timed_out:
-            raise DeadlineExpired(f"model metadata {origin}", TOTAL_DEADLINE_S)
+        response = _bounded_probe(fetch, url)
         try:
-            yield bounded.value
+            yield response
         finally:
-            bounded.value.close()
+            response.close()
+
+
+def post_json(url: str, body: dict, *, headers, timeout, verify):
+    """Ollama metadata probe. Do not follow redirects or download a rejected probe's body."""
+    import httpx
+
+    with httpx.Client(timeout=timeout, headers=headers, verify=verify,
+                      event_hooks={"response": [httpx.Response.raise_for_status]}) as client:
+        return _bounded_probe(lambda: client.post(url, json=body), url)
+
 
 def get(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     with stream(url, headers=headers, params=params, timeout=timeout, verify=verify) as response:

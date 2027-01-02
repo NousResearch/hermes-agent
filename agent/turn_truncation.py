@@ -811,12 +811,14 @@ def handle_content_policy_refusal(
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
-    _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
-    # The report so far, with the parts an output limit split off. A structured refusal is the provider's
+    _raw_text = getattr(_refusal_result, "content", None) or ""
+    _refusal_text = _raw_text.strip()
+    # The report so far, with the parts an output limit split off, joined untrimmed: the space or line break
+    # between two parts may be the first character of the later one. A structured refusal is the provider's
     # explanation, promoted to ``content`` by the transport: no part of the report.
     _provider_data = getattr(_refusal_result, "provider_data", None) or {}
     _explained = _provider_data.get("refusal")
-    _last_part = "" if isinstance(_explained, str) and _explained.strip() == _refusal_text else _refusal_text
+    _last_part = "" if isinstance(_explained, str) and _explained.strip() == _refusal_text else _raw_text
     _answer_so_far = agent._strip_think_blocks(
         _join_truncated_parts([*truncated_response_parts, (_last_part, False)])).strip()
     if not _refusal_text:

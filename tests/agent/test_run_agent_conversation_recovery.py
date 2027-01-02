@@ -1266,12 +1266,12 @@ class TestRetryExhaustion:
         assert len(request_ids) == 1
         assert logical_completions == [(request_ids.pop(), "success")]
 
-    @pytest.mark.parametrize("last_part", ["3. Researchers described", None], ids=["cut mid-text", "nothing more"])
+    @pytest.mark.parametrize("last_part", ["\n3. Researchers described", None], ids=["cut mid-text", "nothing more"])
     def test_refused_text_includes_the_parts_an_output_limit_split_off(self, agent, last_part):
         """A long answer cut by the output limit, then stopped by the filter, keeps its earlier part."""
         self._setup_agent(agent)
         agent.client.chat.completions.create.side_effect = [
-            _mock_response(content="1. Vendor A. 2. Vendor B. ", finish_reason="length"),
+            _mock_response(content="1. Vendor A.\n2. Vendor B.", finish_reason="length"),
             _mock_response(content=last_part, finish_reason="content_filter"),
         ]
         with (
@@ -1281,7 +1281,7 @@ class TestRetryExhaustion:
         ):
             result = agent.run_conversation("write the digest")
         assert result["failure_reason"] == "content_policy_blocked"
-        assert result["refused_text"] == f"1. Vendor A. 2. Vendor B. {last_part or ''}".strip()
+        assert result["refused_text"] == f"1. Vendor A.\n2. Vendor B.{last_part or ''}"
 
     def test_content_filter_refusal_surfaced_not_retried(self, agent):
         """A model refusal must be surfaced immediately, NOT laundered into

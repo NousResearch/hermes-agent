@@ -332,7 +332,8 @@ describe('when a closed "Worked for" line leaves the view short of the end', () 
       const { container } = render(<Chat messages={[...worked('early'), ...worked('last')]} sessionKey="two lines" />)
       await settleScroll(10)
       const viewport = container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-      const line = (at: number) => container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] button')[at]!
+      const line = (at: number) =>
+        container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] button')[at]!
 
       act(() => line(0).click())
       await settleScroll(10)

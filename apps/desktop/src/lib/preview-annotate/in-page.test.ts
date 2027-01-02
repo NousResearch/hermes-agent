@@ -459,7 +459,7 @@ describe('annotateInPage overlay', () => {
     api.teardown()
   })
 
-  it("opens a saved comment from its mark, and gives its element to no other comment", async () => {
+  it('opens a saved comment from its mark, and gives its element to no other comment', async () => {
     const [first, last] = ['first', 'last'].map(id => {
       const el = document.createElement('p')
       el.id = id
@@ -506,7 +506,9 @@ describe('annotateInPage overlay', () => {
       [1, 2].map(number => ({ kind: 'element', number, rect: { height: 1, width: 1, x: 1, y: 1 }, selector: '#both' }))
     )
 
-    const marks = document.querySelector('hermes-annotate')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-annotate-pin]')
+    const marks = document
+      .querySelector('hermes-annotate')!
+      .shadowRoot!.querySelectorAll<HTMLElement>('[data-annotate-pin]')
     expect([...marks].map(mark => mark.style.display)).toEqual(['block', 'block'])
     word.remove()
     api.teardown()
@@ -550,7 +552,16 @@ describe('annotate on every kind of page', () => {
   const boxed = (el: Element, x: number, y: number, width = 80, height = 20) => {
     const at = { x, y }
     el.getBoundingClientRect = () =>
-      ({ bottom: at.y + height, height, left: at.x, right: at.x + width, top: at.y, width, x: at.x, y: at.y }) as DOMRect
+      ({
+        bottom: at.y + height,
+        height,
+        left: at.x,
+        right: at.x + width,
+        top: at.y,
+        width,
+        x: at.x,
+        y: at.y
+      }) as DOMRect
 
     return at
   }
@@ -616,7 +627,10 @@ describe('annotate on every kind of page', () => {
     const inFrame = await press(api, [110, 210])
     api.teardown()
 
-    expect(inCard).toMatchObject({ identity: { inside: 'body>x-card', selector: 'b.buy', text: 'Buy' }, rect: { x: 10, y: 30 } })
+    expect(inCard).toMatchObject({
+      identity: { inside: 'body>x-card', selector: 'b.buy', text: 'Buy' },
+      rect: { x: 10, y: 30 }
+    })
     expect(inFrame).toMatchObject({ identity: { inside: 'body>iframe', text: 'Sell' }, rect: { x: 105, y: 207 } })
   })
 
@@ -629,7 +643,12 @@ describe('annotate on every kind of page', () => {
     const first = start()
     const picked = await press(first)
     const identity = picked.type === 'pick-element' ? picked.identity : undefined
-    const pin = { kind: 'element' as const, number: 1, rect: { height: 20, width: 80, x: 0, y: 200 }, selector: identity?.selector }
+    const pin = {
+      kind: 'element' as const,
+      number: 1,
+      rect: { height: 20, width: 80, x: 0, y: 200 },
+      selector: identity?.selector
+    }
 
     first.showPins([pin])
     first.teardown()
@@ -654,7 +673,10 @@ describe('annotate on every kind of page', () => {
       return shadow.querySelector('b')!
     })
 
-    over(window.document, texts[1].getRootNode() instanceof ShadowRoot ? (texts[1].getRootNode() as ShadowRoot).host : texts[1])
+    over(
+      window.document,
+      texts[1].getRootNode() instanceof ShadowRoot ? (texts[1].getRootNode() as ShadowRoot).host : texts[1]
+    )
     const api = start()
     const picked = await press(api)
     const identity = picked.type === 'pick-element' ? picked.identity : undefined
@@ -713,9 +735,42 @@ describe('annotate on every kind of page', () => {
   }
 
   it.each([
-    ['two areas on the background', [[10, 20], [60, 50]], [[310, 210], [350, 240]], ['20px', '210px']],
-    ['an area, then a button', [[10, 20], [60, 50]], [[300, 200], [300, 200]], ['20px', '200px']],
-    ['a button, then an area', [[300, 200], [300, 200]], [[10, 20], [60, 50]], ['200px', '20px']]
+    [
+      'two areas on the background',
+      [
+        [10, 20],
+        [60, 50]
+      ],
+      [
+        [310, 210],
+        [350, 240]
+      ],
+      ['20px', '210px']
+    ],
+    [
+      'an area, then a button',
+      [
+        [10, 20],
+        [60, 50]
+      ],
+      [
+        [300, 200],
+        [300, 200]
+      ],
+      ['20px', '200px']
+    ],
+    [
+      'a button, then an area',
+      [
+        [300, 200],
+        [300, 200]
+      ],
+      [
+        [10, 20],
+        [60, 50]
+      ],
+      ['200px', '20px']
+    ]
   ])('keeps each mark in its place when the next is saved: %s', async (_name, first, second, places) => {
     window.document.body.innerHTML = '<button>Buy</button>'
     const button = window.document.querySelector('button')!
@@ -833,32 +888,37 @@ describe('annotate on every kind of page', () => {
     api.teardown()
   })
 
-  it.each([false, true])('follows an area in a scrolled box after another page and back (drawn anew: %s)', async anew => {
-    window.document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
-    boxed(window.document.querySelector('div')!, 0, 0, 300, 400)
-    let text = window.document.querySelector('p')!
-    let at = boxed(text, 0, 100, 200, 60)
-    over(window.document, text)
-    const api = start()
-    const pin = pick(await press(api, [10, 110], [60, 140]), 1)
-    // Saved with the page already elsewhere.
-    api.showPins([], false, true)
-    expect(window.document.querySelector('hermes-annotate')!.shadowRoot!.querySelector('[data-annotate-pin]')).toBeNull()
+  it.each([false, true])(
+    'follows an area in a scrolled box after another page and back (drawn anew: %s)',
+    async anew => {
+      window.document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
+      boxed(window.document.querySelector('div')!, 0, 0, 300, 400)
+      let text = window.document.querySelector('p')!
+      let at = boxed(text, 0, 100, 200, 60)
+      over(window.document, text)
+      const api = start()
+      const pin = pick(await press(api, [10, 110], [60, 140]), 1)
+      // Saved with the page already elsewhere.
+      api.showPins([], false, true)
+      expect(
+        window.document.querySelector('hermes-annotate')!.shadowRoot!.querySelector('[data-annotate-pin]')
+      ).toBeNull()
 
-    if (anew) {
-      const copy = text.cloneNode(true) as HTMLParagraphElement
-      at = boxed(copy, 0, 100, 200, 60)
-      text.replaceWith(copy)
-      text = copy
+      if (anew) {
+        const copy = text.cloneNode(true) as HTMLParagraphElement
+        at = boxed(copy, 0, 100, 200, 60)
+        text.replaceWith(copy)
+        text = copy
+      }
+
+      api.showPins([pin])
+      at.y = 40
+      api.relocate()
+      expect(mark(1)).toBe('50px')
+      api.showPins([])
+      api.teardown()
     }
-
-    api.showPins([pin])
-    at.y = 40
-    api.relocate()
-    expect(mark(1)).toBe('50px')
-    api.showPins([])
-    api.teardown()
-  })
+  )
 
   it('looks for the elements of several missing marks in one walk, and not on every frame', async () => {
     window.document.body.innerHTML = '<b>1</b><b>2</b><b>3</b>'
@@ -975,13 +1035,17 @@ describe('annotate secret fields', () => {
   }
 
   it('redacts a data-secret native control', async () => {
-    const wrap = wrapped('<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>')
+    const wrap = wrapped(
+      '<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })
 
   it('redacts what is picked inside something marked secret', async () => {
-    const wrap = wrapped('<div data-secret><b title="Made-Up-Secret-1">Made-Up-Secret-2</b></div><x-key data-secret></x-key>')
+    const wrap = wrapped(
+      '<div data-secret><b title="Made-Up-Secret-1">Made-Up-Secret-2</b></div><x-key data-secret></x-key>'
+    )
     const shadow = wrap.lastElementChild!.attachShadow({ mode: 'open' })
     shadow.innerHTML = '<i>Made-Up-Secret-3</i>'
 
@@ -991,7 +1055,9 @@ describe('annotate secret fields', () => {
   })
 
   it('drops the options of a secret select', async () => {
-    const wrap = wrapped('<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>')
+    const wrap = wrapped(
+      '<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })
@@ -1023,10 +1089,22 @@ describe('annotate secret fields', () => {
   it.each([
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<b id="target" title="@">@</b><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target">Mad<i>e-Up-Secret</i>-123</p><input id="pw" type="password" aria-describedby="target" />'],
-    ['a child of a hint', '<p id="hint"><a id="target">@</a></p><input id="pw" type="password" aria-describedby="hint" />'],
-    ['a wrapper around a hint', '<div id="target"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'],
+    [
+      'an aria-labelledby source',
+      '<b id="target" title="@">@</b><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target">Mad<i>e-Up-Secret</i>-123</p><input id="pw" type="password" aria-describedby="target" />'
+    ],
+    [
+      'a child of a hint',
+      '<p id="hint"><a id="target">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
+    ],
+    [
+      'a wrapper around a hint',
+      '<div id="target"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'
+    ],
     ['output[for]', '<input id="pw" type="password" /><output id="target" for="no pw">@</output>'],
     ['a legend', '<fieldset><legend><b id="target">@</b></legend><input id="pw" type="password" /></fieldset>']
   ])('redacts a copy of a password field in %s', async (_kind, html) => {

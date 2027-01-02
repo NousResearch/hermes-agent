@@ -326,7 +326,11 @@ describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
     it.each([
       ['an untagged chat of the unnamed remote', unnamed, undefined],
       ['a chat of the same remote, saved by address', unnamed, 'env-box'],
-      ['a chat of the named primary', { baseUrl: 'http://studio:9119', connectionId: 'homelab', mode: 'remote' }, 'homelab'],
+      [
+        'a chat of the named primary',
+        { baseUrl: 'http://studio:9119', connectionId: 'homelab', mode: 'remote' },
+        'homelab'
+      ],
       ["the Webapp's local id", { baseUrl: 'http://served:9119', connectionId: 'local', mode: 'remote' }, 'local'],
       ['a connection that is not known yet', null, 'homelab']
     ])('%s still changes its pet', async (_name, connection, owner) => {

@@ -157,7 +157,14 @@ describe('AppImage strategy', () => {
   it('marks the download before it starts and the install after teardown', async () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
-    expect(events.slice(events.indexOf('step:fetch'))).toEqual(['step:fetch', 'download', 'step:prepare', 'stop', 'step:install', 'install'])
+    expect(events.slice(events.indexOf('step:fetch'))).toEqual([
+      'step:fetch',
+      'download',
+      'step:prepare',
+      'stop',
+      'step:install',
+      'install'
+    ])
   })
 
   it('checks without downloading, then downloads before stopping the backends and installs once', async () => {

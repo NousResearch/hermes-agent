@@ -97,7 +97,9 @@ describe('BootFailureOverlay', () => {
   it.each([true, false])('Light recovery never suggests a local fallback (envOverride=%s)', async envOverride => {
     const restore = stubDesktop({ ...remoteToken, envOverride }, { remoteOnlyBackend: true })
     try {
-      await act(async () => { render(<BootFailureOverlay />) })
+      await act(async () => {
+        render(<BootFailureOverlay />)
+      })
       expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
       expect(screen.queryByText(/local gateway|repair install|local machine/i)).toBeNull()
       expect(Boolean(screen.queryByRole('button', { name: en.install.connectExistingTitle }))).toBe(!envOverride)
@@ -243,18 +245,18 @@ describe('BootFailureOverlay', () => {
   it.each([true, false])('leads with the way back when saved work is unreadable (bundled=%s)', async bundled => {
     const openExternal = vi.fn()
 
-    const restore = stubDesktop(
-      { mode: 'local' },
-      { getBootstrapState: async () => ({ bundled }), openExternal }
-    )
+    const restore = stubDesktop({ mode: 'local' }, { getBootstrapState: async () => ({ bundled }), openExternal })
 
     $desktopBoot.set({
       ...$desktopBoot.get(),
-      error: 'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/.hermes/state.db.'
+      error:
+        'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/.hermes/state.db.'
     })
 
     try {
-      await act(async () => { render(<BootFailureOverlay />) })
+      await act(async () => {
+        render(<BootFailureOverlay />)
+      })
       expect(screen.getByText(en.boot.causes.savedState)).toBeTruthy()
       expect(screen.getByText(en.boot.failure.savedStateHint)).toBeTruthy()
       // Reinstalling this version cannot read the newer saved work either.

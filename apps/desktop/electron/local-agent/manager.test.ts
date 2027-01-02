@@ -539,7 +539,9 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
       await expect(result).rejects.toThrow(/damaged|incompatible/i)
       expect((await agent.act('state')).status).toBe('damaged')
     }
-    expect(checkCompatible).toHaveBeenCalledWith(expect.objectContaining({ root: path.join(builds[1], 'agent-payload') }))
+    expect(checkCompatible).toHaveBeenCalledWith(
+      expect.objectContaining({ root: path.join(builds[1], 'agent-payload') })
+    )
     expect(host.holdBorrowed).not.toHaveBeenCalled()
   })
 

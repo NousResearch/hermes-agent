@@ -111,7 +111,9 @@ test.skipIf(process.platform === 'win32')(
       assert.deepEqual(discovery, { found: null, timedOut: launcher })
       // The boot rung refuses to read this as "not installed"; --ignore-existing still may.
       assert.throws(() => createInstalledRuntimeGate({}, () => {}).refuseUnconfirmed(discovery.timedOut), /Retry/)
-      createInstalledRuntimeGate({ HERMES_DESKTOP_IGNORE_EXISTING: '1' }, () => {}).refuseUnconfirmed(discovery.timedOut)
+      createInstalledRuntimeGate({ HERMES_DESKTOP_IGNORE_EXISTING: '1' }, () => {}).refuseUnconfirmed(
+        discovery.timedOut
+      )
 
       publishLauncher(path.dirname(launcher), path.join(base, 'elsewhere'))
       assert.deepEqual(discoverUserLauncherInstall(false, hermesHome), { found: null, timedOut: null })
@@ -149,12 +151,16 @@ test.skipIf(process.platform === 'win32')(
       vi.stubEnv('HERMES_PROBE_TIMEOUT_MS', '200')
 
       await assert.rejects(
-        resolvePublishedLauncherInstall(createInstalledRuntimeGate({}, () => {}), ['serve'], {
-          activeRoot: path.join(hermesHome, 'hermes-agent'),
-          hermesHome,
-          isWindows: false,
-          log: () => {}
-        }),
+        resolvePublishedLauncherInstall(
+          createInstalledRuntimeGate({}, () => {}),
+          ['serve'],
+          {
+            activeRoot: path.join(hermesHome, 'hermes-agent'),
+            hermesHome,
+            isWindows: false,
+            log: () => {}
+          }
+        ),
         /did not answer in time/
       )
     } finally {
@@ -185,12 +191,16 @@ test.skipIf(process.platform !== 'linux')(
       fs.symlinkSync(publishLauncher(path.join(payload, 'bin'), bundled), path.join(home, '.local', 'bin', 'hermes'))
       vi.stubEnv('HOME', home)
       const find = (rung: Pick<typeof light, 'createInstalledRuntimeGate' | 'resolvePublishedLauncherInstall'>) =>
-        rung.resolvePublishedLauncherInstall(rung.createInstalledRuntimeGate({}, () => {}), [], {
-          activeRoot: path.join(hermesHome, 'hermes-agent'),
-          hermesHome,
-          isWindows: false,
-          log: () => {}
-        })
+        rung.resolvePublishedLauncherInstall(
+          rung.createInstalledRuntimeGate({}, () => {}),
+          [],
+          {
+            activeRoot: path.join(hermesHome, 'hermes-agent'),
+            hermesHome,
+            isWindows: false,
+            log: () => {}
+          }
+        )
 
       assert.equal((await find({ createInstalledRuntimeGate, resolvePublishedLauncherInstall }))?.root, bundled)
       assert.equal(await find(light), null)

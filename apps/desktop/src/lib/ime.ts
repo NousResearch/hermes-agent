@@ -94,7 +94,11 @@ export function installImeShortcutReplay(target: Window = window): () => void {
 
   const onKeyDown = (event: KeyboardEvent) => {
     held =
-      event.isComposing && event.metaKey && !event.repeat && event.key.trim().length === 1 && event.key.toLowerCase() !== 'z'
+      event.isComposing &&
+      event.metaKey &&
+      !event.repeat &&
+      event.key.trim().length === 1 &&
+      event.key.toLowerCase() !== 'z'
         ? event
         : null
   }

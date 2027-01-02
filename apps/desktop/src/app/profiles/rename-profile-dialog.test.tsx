@@ -325,8 +325,17 @@ it.each([
   ],
   ['500: {"detail":"a running gateway still owns this profile"}', 'a running gateway still owns this profile']
 ])('a refused rename says why in plain words and moves nothing', async (refusal, shown) => {
-  vi.mocked(renameProfile).mockRejectedValueOnce(new Error(`Error invoking remote method 'hermes:api': Error: ${refusal}`))
-  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={{ connectionId: 'local', profile: 'selena' }} />)
+  vi.mocked(renameProfile).mockRejectedValueOnce(
+    new Error(`Error invoking remote method 'hermes:api': Error: ${refusal}`)
+  )
+  render(
+    <RenameProfileDialog
+      currentName="selena"
+      onClose={vi.fn()}
+      open
+      owner={{ connectionId: 'local', profile: 'selena' }}
+    />
+  )
 
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'iris' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))

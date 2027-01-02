@@ -54,8 +54,7 @@ export function useTouchSendTap(onTouchSubmit?: () => void) {
     // A press always starts a new gesture; any previous tap's click has
     // already been delivered by now.
     submittedAt.current = 0
-    start.current =
-      event.pointerType === 'touch' ? { at: event.timeStamp, x: event.clientX, y: event.clientY } : null
+    start.current = event.pointerType === 'touch' ? { at: event.timeStamp, x: event.clientX, y: event.clientY } : null
   }, [])
 
   const onPointerUp = useCallback(

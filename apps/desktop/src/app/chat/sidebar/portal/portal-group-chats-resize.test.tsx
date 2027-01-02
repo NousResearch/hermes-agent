@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
 import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import type * as BotsI18n from '@/plugins/hermes-bots/i18n'
-import { $portalGroupChatsSectionHeight, $portalGroupChatsSectionOpen, $portalPinnedSectionHeight } from '@/store/agent-sidebar-preferences'
+import {
+  $portalGroupChatsSectionHeight,
+  $portalGroupChatsSectionOpen,
+  $portalPinnedSectionHeight
+} from '@/store/agent-sidebar-preferences'
 
 import { PortalGroupChats, useGroupChatMatches } from './portal-group-chats'
 import { SectionResizeHandle } from './section-resize'
@@ -24,7 +28,7 @@ const rooms = ['alpha', 'beta'].map((connectionId, index) => ({
 }))
 
 vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => ({
-  ...await original<typeof GroupRegistry>(),
+  ...(await original<typeof GroupRegistry>()),
   useGatewayGroupRoomRead: () => ({ rooms, unreadProfiles: null }),
   useGatewayGroupRooms: vi.fn(() => rooms),
   useOtherMachineRooms: () => []

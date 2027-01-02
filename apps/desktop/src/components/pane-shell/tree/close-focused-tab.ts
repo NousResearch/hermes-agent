@@ -21,9 +21,7 @@ import { $routeCollapsedPanes } from './store-route-collapse'
 import { isTreeZoneVisible } from './tab-zone-target'
 
 const paneData = (paneId: string): { placement?: string; uncloseable?: boolean } | undefined =>
-  contributionById(registry.getArea('panes'), paneId)?.data as
-    | { placement?: string; uncloseable?: boolean }
-    | undefined
+  contributionById(registry.getArea('panes'), paneId)?.data as { placement?: string; uncloseable?: boolean } | undefined
 
 function displayedForClose(group: { active?: string; panes: readonly string[] }) {
   const registered = registry.getArea('panes')

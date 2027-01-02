@@ -554,7 +554,12 @@ describe('storedRowForTurn (#177124)', () => {
     ...extra
   })
 
-  const stored = (row_id: number, text: string, extra: object = {}) => ({ role: 'user' as const, row_id, text, ...extra })
+  const stored = (row_id: number, text: string, extra: object = {}) => ({
+    role: 'user' as const,
+    row_id,
+    text,
+    ...extra
+  })
   const sentAs = (id: string, ...batch: string[]) => ({
     display_metadata: { submission_id: id, ...(batch.length ? { submission_ids: [id, ...batch] } : {}) }
   })
@@ -633,7 +638,10 @@ describe('a chat that changes while the stored row is looked up', () => {
   it('drops nothing the user did not agree to: an added or replaced later turn refuses', async () => {
     const unseen = row('user-new', 'user', 'unseen', { submissionId: 'new' })
 
-    for (const after of [[...chat, unseen], [chat[0], chat[1], unseen]]) {
+    for (const after of [
+      [...chat, unseen],
+      [chat[0], chat[1], unseen]
+    ]) {
       expect(await restoreDuring(after)).toBeNull()
       expect(await editDuring(after)).toBe('editFailed')
     }
@@ -649,7 +657,10 @@ describe('a chat that changes while the stored row is looked up', () => {
 
     const restored = await restoreDuring(after)
     expect(restored).toMatchObject({ messages: after, plan: { sourceIndex: 1, truncateRowId: 21 } })
-    expect(restored?.plan.restoredMessage).toMatchObject({ rowId: undefined, submissionId: restored?.plan.submissionId })
+    expect(restored?.plan.restoredMessage).toMatchObject({
+      rowId: undefined,
+      submissionId: restored?.plan.submissionId
+    })
 
     const plan = await editDuring(after)
     expect(plan).toMatchObject({ messages: after, plan: { sourceIndex: 1, text: 'fixed', truncateRowId: 21 } })
@@ -712,17 +723,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
   it('leaves a bound durable rowId untouched (no extra history call) and drops the client ordinal', async () => {
     const calls: Call[] = []
 
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      1,
-      undefined,
-      false,
-      undefined,
-      13,
-      [11, 12, 13]
-    )
+    await runRewindSubmit(makeGateway(calls), 'sid', 'fixed prompt', 1, undefined, false, undefined, 13, [11, 12, 13])
 
     expect(calls.some(call => call.method === 'session.history')).toBe(false)
 
@@ -745,7 +746,8 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       'durable-platform-msg-1',
       false,
       undefined,
-      undefined)
+      undefined
+    )
 
     const submit = calls.find(call => call.method === 'prompt.submit')
 
@@ -757,15 +759,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
   it('still confirms an empty truncate when the dropped ordinal was 0', async () => {
     const calls: Call[] = []
 
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      0,
-      'durable-platform-msg-1',
-      false,
-      undefined,
-      13)
+    await runRewindSubmit(makeGateway(calls), 'sid', 'fixed prompt', 0, 'durable-platform-msg-1', false, undefined, 13)
 
     const submit = calls.find(call => call.method === 'prompt.submit')
 
@@ -786,18 +780,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       )
       .mockResolvedValueOnce({ status: 'streaming' })
 
-    await runRewindSubmit(
-      request as never,
-      'sid',
-      'fixed prompt',
-      1,
-      undefined,
-      false,
-      undefined,
-      13,
-      undefined,
-      true
-    )
+    await runRewindSubmit(request as never, 'sid', 'fixed prompt', 1, undefined, false, undefined, 13, undefined, true)
 
     expect(request).toHaveBeenCalledTimes(2)
     expect(request.mock.calls[0][1]).toMatchObject({
@@ -821,18 +804,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     const request = vi.fn().mockRejectedValue(failure)
 
     await expect(
-      runRewindSubmit(
-        request as never,
-        'sid',
-        'fixed prompt',
-        1,
-        undefined,
-        false,
-        undefined,
-        13,
-        undefined,
-        true
-      )
+      runRewindSubmit(request as never, 'sid', 'fixed prompt', 1, undefined, false, undefined, 13, undefined, true)
     ).rejects.toBe(failure)
     expect(request).toHaveBeenCalledTimes(1)
   })
@@ -872,18 +844,7 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       .mockRejectedValueOnce(new JsonRpcGatewayError('session busy', { code: 4009 }))
       .mockResolvedValue({ status: 'streaming' })
 
-    await runRewindSubmit(
-      request as never,
-      'sid',
-      'fixed prompt',
-      1,
-      undefined,
-      false,
-      undefined,
-      13,
-      undefined,
-      true
-    )
+    await runRewindSubmit(request as never, 'sid', 'fixed prompt', 1, undefined, false, undefined, 13, undefined, true)
 
     // Field rejected, then busy without it, then accepted: no second rejected round trip.
     const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit').map(([, params]) => params)
@@ -932,10 +893,18 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     const old = [row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }), row('a1', 'assistant', 'old reply')]
     const rerun = applyReloadOptimistic(seeded({ messages: old }), planReload(old, null)!)
 
-    expect(rerun.messages[0]).toMatchObject({ parts: [{ text: 'first' }], role: 'user', timestamp: rerun.turnStartedAt! / 1000 })
+    expect(rerun.messages[0]).toMatchObject({
+      parts: [{ text: 'first' }],
+      role: 'user',
+      timestamp: rerun.turnStartedAt! / 1000
+    })
     expect(old[0].timestamp).toBe(100)
 
-    const live = { ...rerun, messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })], streamId: 'a2' }
+    const live = {
+      ...rerun,
+      messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })],
+      streamId: 'a2'
+    }
     const length = (state: typeof live) => stoppedTurnState(state).messages.at(-1)!.durationS
 
     expect(length({ ...live, turnStartedAt: Date.now() - 5_000 })).toBe(5)
@@ -944,10 +913,23 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
   })
 
   it('the reply a refresh replaces keeps the length its row shows (#178248)', () => {
-    const call = { args: {}, completedAt: 150, result: 'ok', timestamp: 105, toolCallId: 'c1', toolName: 'terminal', type: 'tool-call' }
+    const call = {
+      args: {},
+      completedAt: 150,
+      result: 'ok',
+      timestamp: 105,
+      toolCallId: 'c1',
+      toolName: 'terminal',
+      type: 'tool-call'
+    }
     const stored = [
       row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }),
-      row('a1', 'assistant', '', { completedAt: 160, parts: [call as never, textPart('old reply')], rowId: 12, timestamp: 150 })
+      row('a1', 'assistant', '', {
+        completedAt: 160,
+        parts: [call as never, textPart('old reply')],
+        rowId: 12,
+        timestamp: 150
+      })
     ]
 
     const shown = (messages: ChatMessage[]) =>
@@ -1183,8 +1165,7 @@ describe('failed-turn notice retry payload', () => {
       'a1'
     )!
 
-  const submitCall = (request: Mock) =>
-    request.mock.calls.find(([method]) => method === 'prompt.submit')
+  const submitCall = (request: Mock) => request.mock.calls.find(([method]) => method === 'prompt.submit')
 
   it('stages a legacy image in the pending queue and keeps it out of attachments', async () => {
     const plan = failedTurnPlan()

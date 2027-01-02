@@ -93,7 +93,8 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
-  const byRecency = (a: GatewayGroupRoom, b: GatewayGroupRoom) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
+  const byRecency = (a: GatewayGroupRoom, b: GatewayGroupRoom) =>
+    b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
   const rooms = [...earlier, ...current].sort(byRecency)
 
   useEffect(() => $seenGroupRooms.set(rooms))
@@ -161,9 +162,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
           {variant === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
         </Button>
       </Tip>
-      {creating && (
-        <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
-      )}
+      {creating && <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />}
     </>
   )
 }
@@ -219,11 +218,7 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div className="portal-session-item" data-actions="">
-          <RowButton
-            aria-current={active ? 'page' : undefined}
-            className="portal-session-row"
-            onClick={onOpen}
-          >
+          <RowButton aria-current={active ? 'page' : undefined} className="portal-session-row" onClick={onOpen}>
             <Codicon className="portal-group-icon" name="organization" />
             <span className="portal-session-title">{group}</span>
             <span className="portal-session-meta" data-slot="group-chat-meta">

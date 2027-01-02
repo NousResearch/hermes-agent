@@ -38,13 +38,25 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
-const { closeSecondaryGateways, configureGatewayRegistry, reconnectSecondaryGateways, requestGatewayForAgent, retainGatewayForRelay, setPrimaryGateway, setPrimaryGatewayConnectionId } =
-  await import('./gateway')
+const {
+  closeSecondaryGateways,
+  configureGatewayRegistry,
+  reconnectSecondaryGateways,
+  requestGatewayForAgent,
+  retainGatewayForRelay,
+  setPrimaryGateway,
+  setPrimaryGatewayConnectionId
+} = await import('./gateway')
 const { $connectionsRegistry } = await import('./connection-registry-state')
 const { resetSshHomeRefusals } = await import('./gateway-ssh-home')
 
 const AGENTS = ['ada', 'bea', 'cyd', 'dov']
-const dial = vi.fn(async ({ profile }: { profile: string }) => ({ mode: 'remote', profile, token: 't', wsUrl: `ws://tower.invalid/${profile}` }))
+const dial = vi.fn(async ({ profile }: { profile: string }) => ({
+  mode: 'remote',
+  profile,
+  token: 't',
+  wsUrl: `ws://tower.invalid/${profile}`
+}))
 const attached = () => [...new Set(dial.mock.calls.map(([target]) => target.profile))].sort()
 
 beforeEach(() => {

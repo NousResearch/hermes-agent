@@ -52,7 +52,10 @@ export function agentStoreRoot(env: NodeJS.ProcessEnv, home: string, hermesHome:
     return path.join(data, 'hermes', 'light-agent')
   }
 
-  const owner = createHash('sha256').update(`${path.resolve(hermesHome)}\0${userData}`).digest('hex').slice(0, 12)
+  const owner = createHash('sha256')
+    .update(`${path.resolve(hermesHome)}\0${userData}`)
+    .digest('hex')
+    .slice(0, 12)
 
   // hermes_cli/bundled_app.py knows the store by these last two names.
   return path.join(data, 'hermes', 'isolated', owner, 'hermes', 'light-agent')

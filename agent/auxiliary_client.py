@@ -3832,12 +3832,14 @@ def _quarantine_fallback_candidate(
     """The candidate cannot serve this walk (``reason`` = its ``aux_errors.fallback_label``,
     None = dead token): mark it unhealthy so the ordered re-walk skips it and the caller moves on to
     the next entry. Transient classes get a short hold, payment/quota and dead tokens the long one;
-    a model the route lacks or refuses marks only that ``model``, its siblings stay eligible."""
+    a model the route lacks or refuses marks only that ``model``, its siblings stay eligible. So does a
+    passing failure of the main model asked for a fast one: other tasks still need the user's provider."""
+    model_only = reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) or (
+        reason not in (None, "payment error") and fb_label.startswith("main-agent(") and _task_prefers_fast_model(task))
     _mark_provider_unhealthy(
         fb_provider or fb_label, ttl=fallback_candidate_quarantine_ttl(reason),
         base_url=base_url, reason=reason or "stale fallback credential",
-        model=model if reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) else None,
-        credential=credential)
+        model=model if model_only else None, credential=credential)
     why = f"is out of capacity ({reason})" if reason else "has a stale/unrefreshable credential"
     logger.warning("Auxiliary %s%s: fallback candidate %s %s (%s) — skipping to next fallback",
                    task or "call", tag, fb_label, why, fb_err)
@@ -7597,6 +7599,9 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
             failed_credential=failed_credential)
+        if fb_client is None:
+            from agent.auxiliary_fallback_recovery import main_model_after_fast
+            fb_client, fb_model, fb_label = main_model_after_fast(task, _chain_failed_model, route.main_runtime)
         if fb_client is None:
             fb_client, fb_model, fb_label = _try_payment_fallback(
                 resolved_provider, task, reason=reason, failed_base_url=route.base_info,

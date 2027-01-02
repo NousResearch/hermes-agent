@@ -16,6 +16,25 @@ from agent.backend_identity import client_credential
 logger = logging.getLogger("agent.auxiliary_client")
 
 
+def main_model_after_fast(
+    task: Optional[str], failed_model: Optional[str], main_runtime: Optional[dict[str, Any]],
+) -> tuple[Optional[Any], Optional[str], str]:
+    """The session's own model, when the request went to the provider's fast model instead
+    (``prefer_fast_model``) and that failed. ``auto`` normally IS the main model, so no other rung asks it.
+    ``failed_model`` is None for an account-wide failure, which would hit the main model too."""
+    from agent.auxiliary_client import (
+        _main_route_target, _normalize_main_runtime, _task_prefers_fast_model, _try_main_provider_route)
+    if not failed_model or not _task_prefers_fast_model(task):
+        return None, None, ""
+    target = _main_route_target(_normalize_main_runtime(main_runtime), None)
+    found = _try_main_provider_route(*target)
+    if found is None or failed_model in (target[1], found[1]):  # configured and sent names can differ
+        return None, None, ""
+    client, model, provider = found
+    logger.info("Auxiliary %s: fast model %s failed, asking the main model %s", task, failed_model, model)
+    return client, model, f"main-agent({provider})"
+
+
 def reapply_repairs(kwargs: dict[str, Any], repairs: tuple) -> dict[str, Any]:
     """A rebuilt request with the parameter rungs' strips the failed one already carried (a strip returns None
     when its field is already gone)."""

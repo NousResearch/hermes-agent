@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.nvidia_keys import NVIDIA_KEY_PATTERN
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
@@ -210,6 +211,7 @@ _PREFIX_PATTERNS = [
     r"mem0_[A-Za-z0-9]{10,}",           # Mem0 Platform API key
     r"brv_[A-Za-z0-9]{10,}",            # ByteRover API key
     r"xai-[A-Za-z0-9]{30,}",            # xAI (Grok) API key
+    NVIDIA_KEY_PATTERN,                 # NVIDIA NIM API key (64)
     r"ntn_[A-Za-z0-9]{10,}",            # Notion internal integration token
     r"fw-[A-Za-z0-9]{30,}",             # Fireworks AI API key
     r"fw_[A-Za-z0-9]{30,}",             # Fireworks AI API key

@@ -17,9 +17,9 @@ def ctx():
 def test_keys_assignments_and_plugin_patterns_leave_no_secret_characters(ctx, monkeypatch):
     monkeypatch.setattr(redact, "_redact_enabled", lambda: True)
     bare = "q8Zt2LmN4vX7pR1wK9sD3fH6"  # no known prefix: only the assignment shape gives it away
-    token = "nvapi-" + "Zz9" * 14
+    token = "acmek-" + "Zz9" * 14
     link_secret = "REL" + "x7Kq2Wm9Pz4Tn8Vb"  # opaque: only the credential-named query param gives it away
-    ctx.register_redaction_patterns([r"nvapi-[A-Za-z0-9_-]{20,}"])
+    ctx.register_redaction_patterns([r"acmek-[A-Za-z0-9_-]{20,}"])
     try:
         out = ctx.redact_text(f"use {KEY} and {GH}\nAPI_KEY={bare}\nt {token}\nplain prose stays\n"
                               f"link https://example.com/resume?token={link_secret}&view=public")

@@ -20,7 +20,8 @@ import { ModelPickerDialog } from '@/components/model-picker'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
 import type { BrowserHostGlobals } from '@/lib/platform'
-import { $localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
+import { $localModelsEnabled, localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
+import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -69,7 +70,7 @@ const DOWNLOAD_JOB: LocalRuntimeJob = {
   error: null
 }
 
-type Host = 'browser' | 'browser-bootstrap' | 'desktop-on' | 'desktop-off' | 'desktop-off-stale-global'
+type Host = 'browser' | 'browser-bootstrap' | 'browser-local' | 'desktop-on' | 'desktop-off' | 'desktop-off-stale-global'
 
 const browserWindow = (): Window & BrowserHostGlobals => window as Window & BrowserHostGlobals
 
@@ -77,6 +78,8 @@ const browserWindow = (): Window & BrowserHostGlobals => window as Window & Brow
 //  - browser: the web bridge (no `localModelsEnabled` key) + its host marker; the atom
 //    is false because the Electron preload flag is absent.
 //  - browser-bootstrap: Webapp bootstrap global present before the bridge installs.
+//  - browser-local: the installed bridge + host marker, with the atom set through the
+//    real `localModelsEnabled()` on '?local=1' — the Webapp opt-in shape (#146401).
 //  - desktop-*: the Electron preload publishes an explicit boolean and no marker.
 function setHost(host: Host): void {
   const win = browserWindow()
@@ -86,7 +89,7 @@ function setHost(host: Host): void {
   delete window.document.documentElement.dataset.hermesDesktopHost
   Reflect.deleteProperty(window, 'hermesDesktop')
 
-  if (host === 'browser') {
+  if (host === 'browser' || host === 'browser-local') {
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {} })
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
   } else if (host === 'browser-bootstrap') {
@@ -101,7 +104,9 @@ function setHost(host: Host): void {
     }
   }
 
-  $localModelsEnabled.set(host === 'desktop-on')
+  $localModelsEnabled.set(
+    host === 'desktop-on' || (host === 'browser-local' && localModelsEnabled(window.hermesDesktop, '?local=1'))
+  )
 }
 
 let client: QueryClient
@@ -205,6 +210,9 @@ describe('Webapp (no Electron preload flag): configured Local models are selecta
   })
 
   it('keeps local-runtime management, downloads, setup offer, and statusbar off in the browser', async () => {
+    // Boundary, no opt-in (#146401): the browser bridge is installed but the
+    // URL carries no `?local=1`, so every management surface stays off. The
+    // mirror case below pins the opt-in side of the same boundary.
     client.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [DOWNLOAD_JOB])
 
     renderPicker()
@@ -225,6 +233,22 @@ describe('Webapp (no Electron preload flag): configured Local models are selecta
     expect(hermes.getLocalModelsJobs).not.toHaveBeenCalled()
     expect(hermes.getLocalCatalog).not.toHaveBeenCalled()
     expect(hermes.getLocalHardware).not.toHaveBeenCalled()
+  })
+
+  it('opts the statusbar in when the Webapp URL carries ?local=1, bridge installed', async () => {
+    // The same installed bridge shape as the test above, but the atom is
+    // computed through the real localModelsEnabled() on '?local=1' — the
+    // statusbar shows, carries its toggle, and starts polling hardware.
+    setHost('browser-local')
+    $statusbarHiddenIds.set([])
+
+    const { result, unmount } = renderHook(() => useSystemResourcesStatusbarItem())
+
+    await waitFor(() => expect(result.current.hidden).toBe(false))
+    expect(result.current.toggleLabel).toBeTruthy()
+    expect(hermes.getLocalHardware).toHaveBeenCalled()
+
+    unmount()
   })
 
   it('recomputes visible Local rows when localModelsSelectable() flips across a re-render', async () => {

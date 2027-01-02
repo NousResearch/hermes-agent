@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import refused_for_good
 from gateway.platforms.base import BasePlatformAdapter
 
 
@@ -407,6 +408,94 @@ class TestBlueBubblesWebhookRegistration:
 # defeats _is_timeout_error, causing the plain-text fallback to re-send an
 # already-delivered message (duplicate delivery).
 # ---------------------------------------------------------------------------
+
+class TestBlueBubblesSendRetry:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [b"<html>proxy response</html>", b"", b'{"data":'])
+    async def test_unreadable_ack_never_posts_a_fallback(self, monkeypatch, body):
+        adapter = _make_adapter(monkeypatch)
+        posted = []
+
+        def server(request):
+            posted.append(json.loads(request.content)["message"])
+            if len(posted) == 1:
+                return httpx.Response(200, content=body)
+            return httpx.Response(200, json={"data": {"guid": "duplicate"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry("iMessage;-;chat", "hello")
+        assert posted == ["hello"]
+        assert not result.success and result.error
+        assert refused_for_good(result)  # the ledger must not post another copy later
+
+    @pytest.mark.asyncio
+    async def test_proxy_setup_failure_retries_the_original_text(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        attempts = []
+
+        def proxy(request):
+            attempts.append(json.loads(request.content)["message"])
+            if len(attempts) == 1:
+                raise httpx.ProxyError("502 Bad Gateway", request=request)
+            return httpx.Response(200, json={"data": {"guid": "sent"}})
+
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(proxy)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry("iMessage;-;chat", "hello", base_delay=0)
+        assert result.success and attempts == ["hello", "hello"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("errors", [
+        [httpx.ReadTimeout("response stalled")],
+        [httpx.WriteError("broken pipe")],
+        [httpx.HTTPStatusError("upstream error", request=httpx.Request("POST", "http://localhost"),
+                               response=httpx.Response(502))],
+        [httpx.RemoteProtocolError("")],
+        [httpx.ConnectTimeout(""), httpx.ReadTimeout("")],
+    ])
+    async def test_uncertain_submission_never_resends(self, monkeypatch, errors):
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(side_effect=[*errors, {"data": {"guid": "unwanted"}}])
+        monkeypatch.setattr(adapter, "_api_post", post)
+
+        result = await adapter._send_with_retry("iMessage;-;chat", "hello", base_delay=0)
+
+        assert not result.success and result.error
+        assert post.await_count == len(errors)
+        assert refused_for_good(result)
+
+    @pytest.mark.asyncio
+    async def test_connect_failure_retries_original_without_formatting_banner(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(side_effect=[httpx.ConnectError("refused"), {"data": {"guid": "sent"}}])
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry("iMessage;-;chat", "hello", base_delay=0)
+        assert result.success
+        assert [call.args[1]["message"] for call in post.await_args_list] == ["hello", "hello"]
+
+    @pytest.mark.asyncio
+    async def test_later_connect_failure_does_not_repeat_accepted_bubble(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(side_effect=[{"data": {"guid": "first"}}, httpx.ConnectError("refused")])
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry("iMessage;-;chat", "first\n\nsecond", base_delay=0)
+        assert not result.success
+        assert [call.args[1]["message"] for call in post.await_args_list] == ["first", "second"]
+
+    @pytest.mark.asyncio
+    async def test_upload_distinguishes_connect_failure_from_broken_write(self, monkeypatch, tmp_path):
+        adapter = _make_adapter(monkeypatch)
+        path = tmp_path / "test.txt"
+        path.write_text("hello")
+        adapter.client = AsyncMock()
+        adapter.client.post.side_effect = [httpx.ConnectError("refused"), httpx.WriteTimeout("")]
+        first = await adapter.send_document("iMessage;-;chat", str(path))
+        second = await adapter.send_document("iMessage;-;chat", str(path))
+        assert not first.success and first.retryable
+        assert not second.success and not second.retryable and second.error
+
 
 class TestBlueBubblesTimeoutErrorNormalization:
     """When an httpx timeout has an empty string representation, the adapter

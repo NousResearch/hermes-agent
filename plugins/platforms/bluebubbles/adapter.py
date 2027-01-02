@@ -231,6 +231,18 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     async def _api_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._api_json("post", path, json=payload)
 
+    def _send_failure(self, exc: Exception) -> SendResult:
+        error = _safe_error(exc, self.server_url)
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)):
+            return SendResult(success=False, error=error, retryable=True)
+        if isinstance(exc, (httpx.TransportError, httpx.DecodingError, ValueError)) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+        ):
+            # Even a 2xx can lose the acknowledgement during decoding. Stop both the inline
+            # fallback and the ledger's later redelivery: the server may have the message.
+            return SendResult(success=False, error=error, raw_response={"no_resend": True, "permanent": True})
+        return SendResult(success=False, error=error)
+
     async def _post_message(self, path: str, payload: dict[str, Any]) -> SendResult:
         """POST a message payload and wrap the outcome as a SendResult."""
         try:
@@ -239,7 +251,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             msg_id = str(data.get("guid") or data.get("messageGuid") or "ok")
             return SendResult(success=True, message_id=msg_id, raw_response=res)
         except Exception as exc:
-            return SendResult(success=False, error=_safe_error(exc, self.server_url))
+            return self._send_failure(exc)
 
     async def _private_api_chat_call(self, chat_id: str, action: str, method: str) -> bool:
         """Fire a private-API chat action (typing/read); True only if the call was made."""
@@ -476,6 +488,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     # --- Text sending ---
 
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        return isinstance(result.raw_response, dict) and result.raw_response.get("no_resend") is True
+
     @staticmethod
     def truncate_message(content: str, max_length: int = MAX_TEXT_LENGTH) -> list[str]:
         # Base splitter minus "(1/3)" pagination suffixes — iMessage bubbles flow naturally.
@@ -491,7 +506,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         chunks = [c for para in paragraphs for c in (
             [para] if len(para) <= self.MAX_MESSAGE_LENGTH else self.truncate_message(para, self.MAX_MESSAGE_LENGTH))]
         last = SendResult(success=True)
-        for chunk in chunks:
+        for index, chunk in enumerate(chunks):
             guid = await self._resolve_chat_guid(chat_id)
             if not guid:
                 if self._private_api_enabled and ("@" in chat_id or _ADDRESS_RE.match(chat_id)):  # address → new chat
@@ -501,6 +516,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             if reply_to and self._private_api_enabled and self._helper_connected:
                 payload.update(method="private-api", selectedMessageGuid=reply_to, partIndex=0)
             if not (last := await self._post_message("/api/v1/message/text", payload)).success:
+                if index:
+                    last.raw_response = {**(last.raw_response or {}), "partial_overflow": True}
                 return last
         return last
 
@@ -536,7 +553,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                                   raw_response=result)
             return SendResult(success=False, error=result.get("message", "Attachment upload failed"))
         except Exception as e:  # httpx reads HTTPS_PROXY itself: the text may echo it
-            return SendResult(success=False, error=_safe_error(e, self.server_url))
+            return self._send_failure(e)
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:

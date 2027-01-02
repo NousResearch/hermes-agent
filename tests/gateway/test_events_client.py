@@ -310,6 +310,20 @@ def test_a_home_of_its_own_under_the_real_one_has_its_own_inbox(tmp_path, monkey
     assert inbox_path() == real / root / "event_inbox.db"
 
 
+def test_what_was_handed_over_leaves_no_text_in_the_files(tmp_path):
+    def text_left():
+        return [name for name in ("event_inbox.db", "event_inbox.db-wal")
+                if (tmp_path / name).exists() and b"Quarterly numbers" in (tmp_path / name).read_bytes()]
+
+    inbox = EventInbox(tmp_path / "event_inbox.db")  # stays open, as in a running gateway
+    for seq, text in ((1, "Quarterly numbers"), (2, "Quarterly numbers " * 2000)):
+        inbox.save("agent_1", INCARNATION, seq, [event(seq, event={"subject": text})])
+    assert text_left()
+    inbox.taken("default", ["dlv_1"])
+    inbox.end_agent("agent_1")
+    assert text_left() == []
+
+
 def test_the_gateway_starts_it_with_the_other_watchers_of_a_machine_that_has_an_owner():
     started = []
     GatewayRunner._start_owner_watchers(SimpleNamespace(

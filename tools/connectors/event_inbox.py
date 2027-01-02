@@ -93,6 +93,15 @@ class EventInbox:
                     self._db.execute("ROLLBACK")
                 raise
 
+    @contextlib.contextmanager
+    def _erase(self) -> Iterator[sqlite3.Connection]:
+        """A write that deletes content. It then is in neither the file (``secure_delete``) nor the write-ahead log,
+        which a gateway otherwise keeps open, and leaves behind, with what people wrote in it."""
+        with self._write() as db:
+            yield db
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+
     def cursor(self, agent_id: str) -> tuple[str | None, int]:
         with self._lock:
             row = self._db.execute("SELECT incarnation, saved_through FROM event_cursor WHERE agent_id = ?",
@@ -160,7 +169,7 @@ class EventInbox:
 
     def taken(self, profile: str, ids: Iterable[str]) -> None:
         """These are done with: delete the content and keep the IDs, so that none is handed over again."""
-        with self._write() as db:
+        with self._erase() as db:
             db.executemany("UPDATE event_inbox SET taken_at = ?, body = NULL WHERE id = ? AND profile = ?",
                            [(time.time(), item_id, profile) for item_id in ids])
 
@@ -171,7 +180,7 @@ class EventInbox:
                            [(time.time(), _MAX_RETRY_SECONDS, item_id, profile) for item_id in ids])
 
     def drop_old(self) -> None:
-        with self._write() as db:
+        with self._erase() as db:
             old = (time.time() - KEEP_SECONDS,)
             untaken = db.execute("SELECT profile, count(*) FROM event_inbox WHERE received_at < ? AND taken_at IS NULL"
                                  " GROUP BY profile", old).fetchall()
@@ -181,7 +190,7 @@ class EventInbox:
 
     def end_agent(self, agent_id: str) -> None:
         """The agent lost its access: forget what waits for it."""
-        with self._write() as db:
+        with self._erase() as db:
             db.execute("DELETE FROM event_inbox WHERE agent_id = ? AND taken_at IS NULL", (agent_id,))
 
     def rename_profile(self, old: str, new: str) -> None:
@@ -194,7 +203,7 @@ class EventInbox:
                        (new, len(old_prefix), old_prefix, new_prefix, len(old_prefix) + 1, old))
 
     def delete_profile(self, profile: str) -> None:
-        with self._write() as db:
+        with self._erase() as db:
             db.execute("DELETE FROM event_inbox WHERE profile = ?", (profile,))
             db.execute("DELETE FROM event_chat WHERE profile = ?", (profile,))
 
@@ -219,6 +228,7 @@ class EventInbox:
 
 def _create(db: sqlite3.Connection) -> None:
     db.isolation_level = None
+    db.execute("PRAGMA secure_delete=ON")
     db.executescript(_SCHEMA)
 
 

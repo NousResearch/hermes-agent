@@ -1970,7 +1970,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended
-    await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
+    await asyncio.to_thread(settle_recovered_unattended, persistence, epoch, session_store=runner.session_store)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts

@@ -180,7 +180,9 @@ services:
 docker compose up -d
 ```
 
-**4. Enable the JSON API format:**
+**4. Optional — enable the JSON API format:**
+
+Hermes asks SearXNG for `format=json` first and falls back to parsing the rendered result page (`format=html`) when the instance refuses JSON, so this step is not required for search to work. Enabling JSON is still worth it: results then come from the structured API and are ordered by SearXNG's relevance score instead of page order.
 
 SearXNG ships with JSON output disabled by default. Copy the generated config and enable it:
 
@@ -232,7 +234,7 @@ curl -s "http://localhost:8888/search?q=test&format=json" | python3 -c \
   "import sys,json; d=json.load(sys.stdin); print(f'{len(d[\"results\"])} results')"
 ```
 
-You should see something like `10 results`. If you get a `403 Forbidden`, JSON format is still disabled — recheck step 4.
+You should see something like `10 results`. If you get a `403 Forbidden`, JSON format is still disabled — recheck step 4. Hermes falls back to `format=html` in that case, so search works either way; only the score ordering is lost.
 
 **7. Configure Hermes:**
 
@@ -254,7 +256,7 @@ Or set via `hermes tools` → Web Search & Extract → SearXNG.
 
 #### Option B — Use a public instance
 
-Public SearXNG instances are listed at [searx.space](https://searx.space/). Filter by instances that have **JSON format enabled** (shown in the table).
+Public SearXNG instances are listed at [searx.space](https://searx.space/). Filter by instances that have **JSON format enabled** (shown in the table) for score-ordered results; an instance without JSON still works through the HTML fallback.
 
 ```bash
 # ~/.hermes/.env
@@ -262,7 +264,7 @@ SEARXNG_URL=https://searx.example.com
 ```
 
 :::caution[Public instances]
-Public instances have rate limits, variable uptime, and may disable JSON format at any time. For production use, self-hosting is strongly recommended.
+Public instances have rate limits, variable uptime, and may disable JSON format at any time — Hermes then falls back to parsing the HTML result page. For production use, self-hosting is strongly recommended.
 :::
 
 ---
@@ -487,8 +489,9 @@ This prints the active backend and its status:
 
 ### `web_search` returns `{"success": false}`
 
-- Check `SEARXNG_URL` is reachable: `curl -s "http://localhost:8888/search?q=test&format=json"`
-- If you get HTTP 403, JSON format is disabled — add `json` to the `formats` list in `settings.yml` and restart
+- Check `SEARXNG_URL` is reachable: `curl -s "http://localhost:8888/search?q=test&format=html"`
+- HTTP 403 on `format=json` is expected on an instance without JSON enabled — Hermes falls back to `format=html` for that. Add `json` to the `formats` list in `settings.yml` and restart only if you want score-ordered results
+- If `format=html` also returns 403, the instance is refusing the request (bot filtering or the limiter) — check `server.limiter` in `settings.yml`
 - If you get a connection error, the container may not be running: `docker ps | grep searxng`
 
 ### `web_extract` says "search-only backend"

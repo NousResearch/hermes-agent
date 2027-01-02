@@ -40,7 +40,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
@@ -630,20 +630,24 @@ def _backend_reads_host_files() -> bool:
     return _archive_backend() == "local"
 
 
+def _local_archive_prefix(home: Path) -> str:
+    """A named profile's local tools may expand ~ under a different HOME than the writer."""
+    if hermes_constants.profile_layout_name(home) is not None:
+        return home.absolute().as_posix()
+    return PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+
+
 def _archive_stub_path(host_path: str) -> str | None:
-    """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
+    """Where the model's ``read_file`` finds the archive at *host_path*: the profile-aware path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
-    from pathlib import Path, PurePath
-
-    from hermes_constants import display_hermes_home, get_hermes_home
-
     if _archive_backend() != "local":
         from terminal_backends.credential_files import to_agent_visible_cache_path
 
         return to_agent_visible_cache_path(host_path)
-    rel = Path(host_path).relative_to(get_hermes_home())
-    return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
+    home = hermes_constants.get_hermes_home()
+    rel = Path(host_path).relative_to(home)
+    return f"{_local_archive_prefix(home)}/{rel.as_posix()}"
 
 
 # A saved result whose name ends in the digest of its content (a retry suffix may follow).
@@ -689,7 +693,7 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 
     Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>_<digest>.<json|txt>`` (``.json``
     when the body parses as JSON), read back and compared byte-for-byte like a spill. Returns
-    ``(host path, stub path)``; the stub path is the ``~/``-relative display path, always ``/``-separated so
+    ``(host path, stub path)``; the stub path is the local archive path, always ``/``-separated so
     the reference scan finds ``cache/pruned/<name>``; on a sandboxed backend it is the path the sandbox reads
     (:func:`_archive_stub_path`). None when the backend cannot open the archive or the write failed: the
     caller then must keep that result unpruned.
@@ -714,7 +718,7 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     if (written := _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True)) is None:
         return None
     if backend == "local" and written == host_path:  # saved under this home: its name is already relative to it
-        return host_path, f"{PurePath(hermes_constants.display_hermes_home(home)).as_posix()}/{PRUNED_SUBDIR}/{filename}"
+        return host_path, f"{_local_archive_prefix(home)}/{PRUNED_SUBDIR}/{filename}"
     stub = _archive_stub_path(host_path)
     return (host_path, stub) if stub else None
 
@@ -761,25 +765,26 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     (a look-alike elsewhere, a missing file, a relative path, a sandboxed backend) takes the usual path."""
     if tool_name != "read_file":
         return None
-    from pathlib import Path, PurePath
 
     from agent.compaction.context_compressor import _json_dict
-    from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")
     if not isinstance(path, str) or not path or not _backend_reads_host_files():
         return None
+    from terminal_backends.workspace_paths import _expand_tilde  # health: allow PLC0415 -- environment_output imports tools.results
+
     try:
-        candidate = Path(os.path.expanduser(path))
+        candidate = Path(_expand_tilde(path))
         if not candidate.is_absolute():
             return None
         candidate = candidate.resolve()
-        if (candidate.parent != (get_hermes_home() / PRUNED_SUBDIR).resolve() or not candidate.is_file()
+        home = hermes_constants.get_hermes_home()
+        if (candidate.parent != (home / PRUNED_SUBDIR).resolve() or not candidate.is_file()
                 or not _ARCHIVE_NAME_RE.fullmatch(candidate.name)):
             return None
     except (OSError, ValueError, RuntimeError):  # unreadable path, embedded NUL, symlink loop
         return None
-    return f"{PurePath(display_hermes_home()).as_posix()}/{PRUNED_SUBDIR}/{candidate.name}"
+    return f"{_local_archive_prefix(home)}/{PRUNED_SUBDIR}/{candidate.name}"
 
 
 def archive_pruned_originals(
@@ -931,7 +936,7 @@ def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -
         return ""
     home = hermes_constants.get_hermes_home()
     if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
-        prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        prefix = _local_archive_prefix(home)
         paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
     else:
         paths = _sandbox_archive_paths(home, missing)

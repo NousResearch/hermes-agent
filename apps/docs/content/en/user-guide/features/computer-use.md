@@ -515,6 +515,11 @@ Hermes applies multi-layer guardrails:
   (`approvals.cron_mode`), single-query, unattended platforms, or any
   headless run — the action is refused rather than auto-approved;
   `--yolo` / `/yolo` still bypass.
+- When the prompt shows a control's number, it also shows the control's
+  role from the last capture, and the label of a button, checkbox, menu
+  item, tab or link, for example `click element #14 "Place order" (button)`.
+  Text fields show only their role, because their label can be what someone
+  typed. If a new capture lands while you decide, the action is refused.
 - For clicks and drags, the prompt names a right or middle button and any
   held keys, for example `drag 3 → 5 with the right button holding 'ctrl'`.
   If the connected driver cannot do that gesture, it is refused rather than

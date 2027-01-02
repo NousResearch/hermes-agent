@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -371,6 +372,13 @@ class ToolCallGuardrailController:
         self._identical_streak_first_call_id: str = ""
         self._identical_streak_result_len: int = 0
         self._identical_streak_body_dropped = False  # context reduction removed the result a stub would name
+        # Byte-exact streak, tracked beside the normalized one: the reference stub may only
+        # replace a result that is byte-identical to an earlier one, so stub eligibility,
+        # the stub's referent (first_call_id / result_len above) and the integrity check in
+        # release_dropped_result all key on exact identity, not the normalized hash.
+        self._exact_streak_sig: ToolCallSignature | None = None
+        self._exact_streak_hash: str = ""
+        self._exact_streak_count: int = 0
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -547,18 +555,26 @@ class ToolCallGuardrailController:
         is_plain_str = isinstance(result, str)
         signature = ToolCallSignature.from_call(tool_name, _coerce_args(args))
         result_hash = _result_hash(result, tool_name) if is_plain_str else ""
+        exact_hash = _exact_result_hash(result, tool_name) if is_plain_str else ""
 
         if is_plain_str and (signature, result_hash) == (self._identical_streak_sig, self._identical_streak_result_hash):
             self._identical_streak_count += 1
         else:
-            self._identical_streak_body_dropped = False
-            self._identical_streak_result_len = len(result) if is_plain_str else 0
             # New streak; non-string (multimodal) results never form one.
             self._identical_streak_sig = signature if is_plain_str else None
             self._identical_streak_result_hash = result_hash
             self._identical_streak_count = 1 if is_plain_str else 0
-            self._identical_streak_first_call_id = tool_call_id or ""
         count = self._identical_streak_count
+
+        if is_plain_str and (signature, exact_hash) == (self._exact_streak_sig, self._exact_streak_hash):
+            self._exact_streak_count += 1
+        else:
+            self._identical_streak_body_dropped = False
+            self._identical_streak_result_len = len(result) if is_plain_str else 0
+            self._exact_streak_sig = signature if is_plain_str else None
+            self._exact_streak_hash = exact_hash
+            self._exact_streak_count = 1 if is_plain_str else 0
+            self._identical_streak_first_call_id = tool_call_id or ""
 
         notice = kind = None
         steer = None
@@ -593,10 +609,11 @@ class ToolCallGuardrailController:
             kind = "identical_success_streak"
 
         stub = None
-        if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
+        if is_plain_str and self._exact_streak_count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
             if self._identical_streak_body_dropped:  # deliver this one whole; later repeats refer to it
                 self._identical_streak_body_dropped = False
                 self._identical_streak_first_call_id = tool_call_id or ""
+                self._identical_streak_result_len = len(result)
             else:
                 stub = self._build_result_reference_stub(tool_name, args)
         if steer is not None:
@@ -645,14 +662,14 @@ class ToolCallGuardrailController:
         advisory streak of back-to-back identical calls are kept."""
         self._no_progress.clear()
         first_id = self._identical_streak_first_call_id
-        sig, size = self._identical_streak_sig, self._identical_streak_result_len
+        sig, size = self._exact_streak_sig, self._identical_streak_result_len
         if sig is None or size < IDENTICAL_RESULT_STUB_MIN_CHARS or first_id in self._persisted_result_paths:
             return
         # The guard may append guidance to the original result. Compare the body, not just its size.
         self._identical_streak_body_dropped = not any(
             m.get("role") == "tool" and m.get("tool_call_id") == first_id
             and isinstance(m.get("content"), str) and len(m["content"]) >= size
-            and _result_hash(m["content"][:size], sig.tool_name) == self._identical_streak_result_hash
+            and _exact_result_hash(m["content"][:size], sig.tool_name) == self._exact_streak_hash
             for m in messages or () if first_id and isinstance(m, dict)
         )
 
@@ -783,6 +800,77 @@ def _without_execute_code_metadata(parsed: Any) -> Any:
     return cleaned
 
 
+# Fetched content carries its own wall-clock stamps: a records page that answers "0 RECORDS"
+# still prints "This page was created on 1/1/2027 4:59:55 PM", advancing on every fetch. Hashed
+# as-is, each result looks new, so the identical-call streak and the cycle detector never form
+# (a model re-ran one zero-result records search 25 times unflagged, the browser_exec analogue
+# of the execute_code case above). Only clear date/time shapes are normalized, wherever they
+# appear inside a result, for every tool: ISO 8601, US-style M/D/YYYY, month-name dates (both
+# orders, optional time, so RFC 2822 / HTTP Date stamps are covered), and times carrying a
+# meridiem. The shapes are fenced: month/day ranges and 19xx/20xx years are enforced, joins
+# use spaces/tabs only (never newlines), and a match may not start or end inside a longer
+# number or word, so counters ("Tests: 0/5/100"), ratios, paths, ids and ordinary words
+# ("Market") are left alone. Bare HH:MM:SS (a duration or media position is real output),
+# epoch numbers, version-like strings, and comma fractional seconds
+# (indistinguishable from CSV columns) are deliberately not normalized.
+_MONTH_NAME = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?"
+    r"|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_DAY_NUM = r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_NUM = r"(?:0?[1-9]|1[0-2])"
+_YEAR_NUM = r"(?:19|20)\d{2}"
+_TIME_24 = r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?![:.]\d)"
+_MERIDIEM = r"(?:[AaPp]\.[Mm]\.|[AaPp][Mm])"
+_TIME_ANY = _TIME_24 + r"(?:[ \t]*" + _MERIDIEM + r"(?!_*[A-Za-z0-9]))?"
+_VOLATILE_DATETIME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<![A-Za-z0-9]_)(?<![A-Za-z0-9]__)(?<![A-Za-z0-9]___)" + _YEAR_NUM + "-" + _MONTH_NUM + "-" + _DAY_NUM
+    + r"(?:(?:[Tt]|[ \t]+)" + _TIME_ANY + r"(?:[ \t]*(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?" + r"(?![A-Za-z0-9])(?!_+[A-Za-z0-9])"
+    + r"|" + r"(?<![A-Za-z0-9/])(?<![A-Za-z0-9]_)(?<![A-Za-z0-9]__)(?<![A-Za-z0-9]___)" + _MONTH_NUM + "/" + _DAY_NUM + "/" + _YEAR_NUM
+    + r"(?:(?:,[ \t]+|[ \t]+)" + _TIME_ANY + r")?" + r"(?![A-Za-z0-9/])(?!_+[A-Za-z0-9])"
+    + r"|" + r"(?<![A-Za-z0-9])(?<![A-Za-z0-9]_)(?<![A-Za-z0-9]__)(?<![A-Za-z0-9]___)" + _MONTH_NAME + r"[ \t]+" + _DAY_NUM + r",?[ \t]+" + _YEAR_NUM
+    + r"(?:(?:,[ \t]+|[ \t]+)" + _TIME_ANY + r")?" + r"(?![A-Za-z0-9])(?!_+[A-Za-z0-9])"
+    + r"|" + r"(?<![A-Za-z0-9.-])(?<![A-Za-z0-9]_)(?<![A-Za-z0-9]__)(?<![A-Za-z0-9]___)" + _DAY_NUM + r"[ \t]+" + _MONTH_NAME + r",?[ \t]+" + _YEAR_NUM
+    + r"(?:(?:,[ \t]+|[ \t]+)" + _TIME_ANY + r")?" + r"(?![A-Za-z0-9])(?!_+[A-Za-z0-9])"
+    + r"|" + r"(?<![A-Za-z0-9:])(?<![A-Za-z0-9]_)(?<![A-Za-z0-9]__)(?<![A-Za-z0-9]___)" + _TIME_24 + r"[ \t]*" + _MERIDIEM + r"(?!_*[A-Za-z0-9])",
+    re.IGNORECASE | re.ASCII,
+)
+_VOLATILE_DATETIME_PLACEHOLDER = "<volatile-datetime>"
+
+
+def _normalize_volatile_text(text: str) -> str:
+    """Replace clear date/time stamps inside result text with a fixed placeholder, so two
+    results that differ only in when they were produced hash identically."""
+    return _VOLATILE_DATETIME_RE.sub(_VOLATILE_DATETIME_PLACEHOLDER, text)
+
+
+def _normalize_volatile(value: Any) -> Any:
+    """Deep-copy *value* with date/time stamps inside every string value replaced
+    by the placeholder. Iterative, so deeply nested results cannot hit the recursion limit
+    the way a recursive walk (and only that walk) would."""
+    stack: list[tuple[Any, Any, Any]] = [(value, None, None)]
+    result_holder: list[Any] = [None]
+    while stack:
+        item, parent, key = stack.pop()
+        if isinstance(item, dict):
+            new: Any = {}
+            for k, v in item.items():
+                stack.append((v, new, k))
+        elif isinstance(item, list):
+            new = [None] * len(item)
+            for i, v in enumerate(item):
+                stack.append((v, new, i))
+        elif isinstance(item, str):
+            new = _normalize_volatile_text(item)
+        else:
+            new = item
+        if parent is None:
+            result_holder[0] = new
+        else:
+            parent[key] = new
+    return result_holder[0]
+
+
 # Keys whose values a repeated state-changing call legitimately refreshes (the new resource's id,
 # link or timestamp); everything else in its result must match for the call to count as a replay.
 _IDENTIFIER_KEYS = frozenset({"id", "ids", "uuid", "guid", "url", "uri", "href", "link", "etag", "timestamp", "created", "updated"})
@@ -812,9 +900,25 @@ def _replay_result_hash(result: Any) -> str:
 
 
 def _result_hash(result: str | None, tool_name: str = "") -> str:
+    """Loop-detection fingerprint: like `_exact_result_hash`, except clear date/time shapes
+    inside the result are normalized first, so a page that only re-stamps itself still
+    counts as the same result. Used by the streak, cycle and no-progress detectors."""
     parsed = safe_json_loads(result or "")
     if parsed is None:
-        return _sha256(result or "")
+        return _sha256(_normalize_volatile_text(result if isinstance(result, str) else str(result or "")))
+    if tool_name == "execute_code":
+        parsed = _without_execute_code_metadata(parsed)
+    return _sha256(_canonical_json(_normalize_volatile(parsed)))
+
+
+def _exact_result_hash(result: str | None, tool_name: str = "") -> str:
+    """Byte-identity fingerprint (the pre-normalization `_result_hash`): NO volatile
+    normalization. The reference stub replaces a result with "byte-identical ... it has
+    not changed", so stub eligibility and the stub-integrity check in
+    `release_dropped_result` key on this hash, never on the normalized one."""
+    parsed = safe_json_loads(result or "")
+    if parsed is None:
+        return _sha256(result if isinstance(result, str) else str(result or ""))
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
     return _sha256(_canonical_json(parsed))

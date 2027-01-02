@@ -30,21 +30,21 @@ function WaitingText({ row }: { row: WaitingRow }) {
 
   return (
     <>
-        <p
-          className={cn(
-            'text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
-            row.kind === 'approval' && 'font-mono text-xs',
-            !whole && 'line-clamp-6'
-          )}
-        >
-          {row.text}
-        </p>
-        {row.detail && (
-          <p className={cn('text-xs wrap-anywhere whitespace-pre-wrap text-(--ui-text-secondary)', !whole && 'line-clamp-3')}>
-            {row.detail}
-          </p>
+      <p
+        className={cn(
+          'text-[0.8125rem] font-medium wrap-anywhere whitespace-pre-wrap text-foreground',
+          row.kind === 'approval' && 'font-mono text-xs',
+          !whole && 'line-clamp-6'
         )}
-        {row.see_chat && <p className="text-xs text-(--ui-text-secondary)">{t.inbox.waiting.seeChat}</p>}
+      >
+        {row.text}
+      </p>
+      {row.detail && (
+        <p className={cn('text-xs wrap-anywhere whitespace-pre-wrap text-(--ui-text-secondary)', !whole && 'line-clamp-3')}>
+          {row.detail}
+        </p>
+      )}
+      {row.see_chat && <p className="text-xs text-(--ui-text-secondary)">{t.inbox.waiting.seeChat}</p>}
     </>
   )
 }

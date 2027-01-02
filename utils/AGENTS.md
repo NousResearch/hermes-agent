@@ -19,7 +19,7 @@ and it is never the fix for an import cycle.
 | `path_containment.py` | whether one path lies inside another, lexically or resolved |
 | `path_safety.py` | a path checked before use: resolves inside a root, holds a literal `..`, holds control characters or line separators |
 | `text.py` | characters that must not reach a terminal or a model: ANSI escapes, control characters, Unicode TAG and bidi controls; `strip_tool_metadata_text` predates test 3 and keeps its name |
-| `line_diff.py` | unified diff of two lists of lines, quick on huge edits too |
+| `line_diff.py` | unified diff of two lists of lines, quick on huge edits too; its rows as text, with `diff -u`'s marker below a last line that has no newline |
 | `json_schema.py` | the `jsonschema` validator class for a schema, with exact decimal `multipleOf` |
 
 ## Before adding anything: three tests, all must pass

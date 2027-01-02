@@ -15,7 +15,7 @@ from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 from utils import safe_json_loads
-from utils.line_diff import unified_diff
+from utils.line_diff import diff_text, unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
@@ -763,7 +763,7 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         if before == after or (after is None and path.exists()):
             continue  # unreadable after-state: not a deletion
         display_path = _display_diff_path(path)
-        diff = "".join(unified_diff(
+        diff = diff_text(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),
             f"a/{display_path}", f"b/{display_path}",
         ))

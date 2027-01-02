@@ -56,3 +56,34 @@ def test_huge_replace_all_and_delete_keep_an_inspectable_diff(tmp_path):
 
     deleted = ops.patch_v4a(f"*** Begin Patch\n*** Delete File: {target}\n*** End Patch")
     assert deleted.success and deleted.diff.count("\n-") == 20_000
+
+
+MARKER = "\\ No newline at end of file\n"
+
+
+def _text(old: str, new: str) -> str:
+    rows = line_diff.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True), "a/f", "b/f")
+    return line_diff.diff_text(rows)
+
+
+@pytest.mark.parametrize("max_work", [line_diff._MAX_WORK, -1])
+@pytest.mark.parametrize(("old", "new", "body"), [
+    ("old", "new", f"@@ -1 +1 @@\n-old\n{MARKER}+new\n{MARKER}"),
+    ("old", "old\n", f"@@ -1 +1 @@\n-old\n{MARKER}+old\n"),
+    ("a\nend", "b\nend", f"@@ -1,2 +1,2 @@\n-a\n+b\n end\n{MARKER}"),
+    ("", "new", f"@@ -0,0 +1 @@\n+new\n{MARKER}"),
+    ("old\n", "new\n", "@@ -1 +1 @@\n-old\n+new\n"),
+])
+def test_only_a_last_line_without_newline_is_marked(monkeypatch, max_work, old, new, body):
+    """The old and the new last line were joined into one, ``-old+new`` (#175923)."""
+    monkeypatch.setattr(line_diff, "_MAX_WORK", max_work)
+    assert _text(old, new) == f"--- a/f\n+++ b/f\n{body}"
+
+
+@pytest.mark.parametrize("separator", ["\f", "\u2028", "\r"])
+def test_other_line_separators_inside_a_file_are_not_marked(separator):
+    assert MARKER not in _text(f"a{separator}b\n", f"a{separator}c\n")
+
+
+def test_equal_texts_have_no_diff():
+    assert _text("same", "same") == ""

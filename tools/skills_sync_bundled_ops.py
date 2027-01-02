@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from tools.skills_sync_optional import _ignore_runtime_cache, _skill_file_list, _ss
+from utils.line_diff import diff_text
 
 
 def _bundled_state():
@@ -189,7 +190,7 @@ def diff_bundled_skill(name: str) -> dict:
             if user_bytes != stock_bytes:
                 diffs.append({"path": rel, "status": "binary", "diff": "<binary file differs>"})
         elif user_text != stock_text:
-            text = "".join(difflib.unified_diff(
+            text = diff_text(difflib.unified_diff(
                 stock_text.splitlines(keepends=True), user_text.splitlines(keepends=True),
                 fromfile=f"stock/{rel}", tofile=f"yours/{rel}"))
             diffs.append({"path": rel, "status": "modified", "diff": text})

@@ -48,6 +48,7 @@ import {
   refreshActiveProfile
 } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
+import { $reconnectReconcileTick, type ParkedReconnect } from '@/store/reconnect-scope'
 import {
   $activeSessionId,
   $busy,
@@ -77,7 +78,6 @@ import {
   confirmReconnectSettlesExcept,
   matchesParkedReconnect,
   noteSessionEvent,
-  type ParkedReconnect,
   parkedReconnects,
   SESSION_WATCHDOG_TIMEOUT_MS,
   setLiveTurnBackend,
@@ -1780,6 +1780,10 @@ export function useBackgroundSync({
       }
     })
 
+    // A reconcile clears busy claims, and a read already out is too old to apply. Open tabs
+    // resume themselves; a quiet running chat with no tab has only this read to restore it.
+    const unsubscribeReconcile = $reconnectReconcileTick.listen(() => void refreshLiveStatuses())
+
     const dispose = visiblePoll(
       changeEventsAvailable ? LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS : LIVE_SESSION_STATUS_POLL_INTERVAL_MS,
       () => void refreshLiveStatuses()
@@ -1796,6 +1800,7 @@ export function useBackgroundSync({
       }
 
       unsubscribe()
+      unsubscribeReconcile()
       dispose()
     }
     // Keep the in-flight guard alive across change ticks; a slow response must

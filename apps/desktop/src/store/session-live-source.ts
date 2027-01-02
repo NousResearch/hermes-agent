@@ -1,12 +1,12 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
+import type { ParkedReconnect } from './reconnect-scope'
 import { $sessions, lineageAliases } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
 import { liveSnapshotScope } from './session-runtime-owners'
 import {
   $sessionStates,
   knownOwnerForSession,
-  type ParkedReconnect,
   parkedReconnects,
   runtimeSessionOwner,
   sessionEventScopeFor

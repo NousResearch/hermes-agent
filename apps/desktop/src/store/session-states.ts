@@ -86,7 +86,8 @@ import {
 } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
-import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import type { ParkedOwner, ParkedReconnect } from './reconnect-scope'
+import { $reconnectReconcileTick, matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
@@ -801,10 +802,6 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   }
 }
 
-/** A PRIMARY reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
-export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
-type ParkedOwner = (parked: ParkedReconnect) => boolean
-
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
 let deferringReconcileUnread = false
@@ -1050,6 +1047,8 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
   if (retiredFocusedTurn) {
     setTurnStartedAt(null)
   }
+
+  $reconnectReconcileTick.set($reconnectReconcileTick.get() + 1)
 }
 
 // Derived per-session status sets — pure projections of `$sessionStates` (which

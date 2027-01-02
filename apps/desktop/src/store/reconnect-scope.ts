@@ -1,4 +1,13 @@
 import { backendScopePrefix } from '@hermes/shared'
+import { atom } from 'nanostores'
+
+/** Counts reconnect reconciles. A reconcile clears busy claims on turns that may still be
+ *  running, and while one stays quiet only a fresh `session.active_list` read can say so. */
+export const $reconnectReconcileTick = atom(0)
+
+/** A PRIMARY reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
+export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
+export type ParkedOwner = (parked: ParkedReconnect) => boolean
 
 export type ReconcileBusyReconnectScope =
   | string

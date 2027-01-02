@@ -24,11 +24,13 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone, UTC
 from email.mime.text import MIMEText
+from email.utils import formataddr, getaddresses
 from pathlib import Path
 
 # Ensure sibling modules (_hermes_home) are importable when run standalone.
@@ -354,6 +356,33 @@ def gmail_search(args: argparse.Namespace) -> None:
 
 
 
+def _reply_recipients(msg: dict) -> str:
+    """Who `gmail reply` writes to. `gmail get` shows it, so it can be confirmed before sending."""
+    headers = _headers_dict(msg)
+    # A reply to our own sent message continues to its recipients.
+    if "SENT" in msg.get("labelIds", []):
+        return headers.get("to", "")
+    return headers.get("reply-to") or headers.get("from", "")
+
+
+def _address_header(value: str) -> str:
+    """*value* for an address header. MIMEText encodes a non-ASCII one whole, address included,
+    which Gmail rejects: encode the display names, and the domains as IDNA."""
+    if value.isascii():
+        return value
+    encoded = []
+    try:
+        for name, address in getaddresses([value]):
+            local, _, domain = address.rpartition("@")
+            if not local or not domain:
+                raise ValueError("expected Name <user@example.com>")
+            encoded.append(formataddr((name, f"{local}@{domain.encode('idna').decode()}")))
+    except ValueError as e:  # UnicodeError included: a non-ASCII mailbox name cannot be sent
+        print(f"ERROR: cannot use address {value!r}: {e}", file=sys.stderr)
+        sys.exit(1)
+    return ", ".join(encoded)
+
+
 def gmail_get(args):
     if _gws_binary():
         msg = _run_gws(
@@ -369,6 +398,7 @@ def gmail_get(args):
             "subject": headers.get("subject", ""),
             "date": headers.get("date", ""),
             "labels": msg.get("labelIds", []),
+            "replyRecipients": _reply_recipients(msg),
             "body": _extract_message_body(msg),
         }
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -388,6 +418,7 @@ def gmail_get(args):
         "subject": headers.get("subject", ""),
         "date": headers.get("date", ""),
         "labels": msg.get("labelIds", []),
+        "replyRecipients": _reply_recipients(msg),
         "body": _extract_message_body(msg),
     }
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -397,12 +428,12 @@ def gmail_get(args):
 def gmail_send(args):
     if _gws_binary():
         message = MIMEText(args.body, "html" if args.html else "plain")
-        message["To"] = args.to
+        message["To"] = _address_header(args.to)
         message["Subject"] = args.subject
         if args.cc:
-            message["Cc"] = args.cc
+            message["Cc"] = _address_header(args.cc)
         if args.from_header:
-            message["From"] = args.from_header
+            message["From"] = _address_header(args.from_header)
 
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
         body = {"raw": raw}
@@ -419,12 +450,12 @@ def gmail_send(args):
 
     service = build_service("gmail", "v1")
     message = MIMEText(args.body, "html" if args.html else "plain")
-    message["To"] = args.to
+    message["To"] = _address_header(args.to)
     message["Subject"] = args.subject
     if args.cc:
-        message["Cc"] = args.cc
+        message["Cc"] = _address_header(args.cc)
     if args.from_header:
-        message["From"] = args.from_header
+        message["From"] = _address_header(args.from_header)
 
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
     body = {"raw": raw}
@@ -437,6 +468,35 @@ def gmail_send(args):
 
 
 
+REPLY_METADATA_HEADERS = ["From", "To", "Reply-To", "Subject", "Message-ID", "References"]
+
+
+def _build_reply_message(original: dict, args) -> MIMEText:
+    """Build an RFC 5322 reply to ``original`` (Gmail metadata response)."""
+    headers = _headers_dict(original)
+
+    subject = headers.get("subject", "")
+    if not re.match(r"\s*re\s*:", subject, re.IGNORECASE):
+        subject = f"Re: {subject}"
+
+    to = _address_header(_reply_recipients(original))
+    if not to:
+        print("ERROR: original message has no usable recipient (From/Reply-To/To).", file=sys.stderr)
+        sys.exit(1)
+
+    message = MIMEText(args.body)
+    message["To"] = to
+    message["Subject"] = subject
+    if args.from_header:
+        message["From"] = _address_header(args.from_header)
+    if headers.get("message-id"):
+        message["In-Reply-To"] = headers["message-id"]
+        message["References"] = " ".join(
+            x for x in (headers.get("references", ""), headers["message-id"]) if x
+        )
+    return message
+
+
 def gmail_reply(args):
     if _gws_binary():
         original = _run_gws(
@@ -445,23 +505,10 @@ def gmail_reply(args):
                 "userId": "me",
                 "id": args.message_id,
                 "format": "metadata",
-                "metadataHeaders": ["From", "Subject", "Message-ID"],
+                "metadataHeaders": REPLY_METADATA_HEADERS,
             },
         )
-        headers = _headers_dict(original)
-
-        subject = headers.get("subject", "")
-        if not subject.startswith("Re:"):
-            subject = f"Re: {subject}"
-
-        message = MIMEText(args.body)
-        message["To"] = headers.get("from", "")
-        message["Subject"] = subject
-        if args.from_header:
-            message["From"] = args.from_header
-        if headers.get("message-id"):
-            message["In-Reply-To"] = headers["message-id"]
-            message["References"] = headers["message-id"]
+        message = _build_reply_message(original, args)
 
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
         result = _run_gws(
@@ -469,34 +516,21 @@ def gmail_reply(args):
             params={"userId": "me"},
             body={"raw": raw, "threadId": original["threadId"]},
         )
-        print(json.dumps({"status": "sent", "id": result["id"], "threadId": result.get("threadId", "")}, indent=2))
+        print(json.dumps({"status": "sent", "id": result["id"], "threadId": result.get("threadId", ""), "to": _reply_recipients(original)}, indent=2, ensure_ascii=False))
         return
 
     service = build_service("gmail", "v1")
     original = service.users().messages().get(
         userId="me", id=args.message_id, format="metadata",
-        metadataHeaders=["From", "Subject", "Message-ID"],
+        metadataHeaders=REPLY_METADATA_HEADERS,
     ).execute()
-    headers = _headers_dict(original)
-
-    subject = headers.get("subject", "")
-    if not subject.startswith("Re:"):
-        subject = f"Re: {subject}"
-
-    message = MIMEText(args.body)
-    message["To"] = headers.get("from", "")
-    message["Subject"] = subject
-    if args.from_header:
-        message["From"] = args.from_header
-    if headers.get("message-id"):
-        message["In-Reply-To"] = headers["message-id"]
-        message["References"] = headers["message-id"]
+    message = _build_reply_message(original, args)
 
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
     body = {"raw": raw, "threadId": original["threadId"]}
 
     result = service.users().messages().send(userId="me", body=body).execute()
-    print(json.dumps({"status": "sent", "id": result["id"], "threadId": result.get("threadId", "")}, indent=2))
+    print(json.dumps({"status": "sent", "id": result["id"], "threadId": result.get("threadId", ""), "to": _reply_recipients(original)}, indent=2, ensure_ascii=False))
 
 
 

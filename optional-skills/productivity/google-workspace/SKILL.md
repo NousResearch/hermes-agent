@@ -197,7 +197,9 @@ $GAPI gmail send --to user@example.com --subject "Hello" --body "Message text"
 $GAPI gmail send --to user@example.com --subject "Report" --body "<h1>Q4</h1><p>Details...</p>" --html
 $GAPI gmail send --to user@example.com --subject "Hello" --from '"Research Agent" <user@example.com>' --body "Message text"
 
-# Reply (automatically threads and sets In-Reply-To)
+# Reply (automatically threads and sets In-Reply-To). It goes to the
+# `replyRecipients` that `gmail get` shows: Reply-To, else From, or the
+# recipients of a message you sent yourself. Confirm those, not `from`.
 $GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
 $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "Thanks"
 
@@ -305,8 +307,8 @@ $GAPI docs append DOC_ID --tab TAB_ID --text "..."   # --tab required when the D
 All commands return JSON. Parse with `jq` or read directly. Key fields:
 
 - **Gmail search**: `[{id, threadId, from, to, subject, date, snippet, labels}]`
-- **Gmail get**: `{id, threadId, from, to, subject, date, labels, body}`
-- **Gmail send/reply**: `{status: "sent", id, threadId}`
+- **Gmail get**: `{id, threadId, from, to, subject, date, labels, replyRecipients, body}`
+- **Gmail send/reply**: `{status: "sent", id, threadId}`; reply adds `to`
 - **Calendar list**: `[{id, summary, start, end, location, description, htmlLink}]`
 - **Calendar create**: `{status: "created", id, summary, htmlLink}`
 - **Drive search**: `[{id, name, mimeType, modifiedTime, webViewLink}]`

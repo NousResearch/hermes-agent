@@ -282,6 +282,13 @@ _DEGENERATE_FINAL_NUDGE = (
     "WAS your complete answer, send it again exactly as before.]"
 )
 
+# Re-prompt after a short progress/status placeholder ended a turn that had done real tool work (#42503).
+_POST_TOOL_PLACEHOLDER_NUDGE = (
+    "[System: Your previous message returned a short progress/status placeholder instead of the "
+    "actual result. If the task is unfinished, complete it and provide your full response now. "
+    "If that reply WAS your complete answer, send it again.]"
+)
+
 # Re-prompt for finish_reason="tool_calls" with empty tool_calls (an interrupt mid-retry can persist it).
 _DROPPED_TOOLCALL_NUDGE_CONTENT = (
     "Your previous turn indicated a tool call but none was included. Do not narrate a plan or "
@@ -600,7 +607,8 @@ def is_runtime_user_text(content: Any) -> bool:
     return text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
-        _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
+        _DEGENERATE_FINAL_NUDGE, _POST_TOOL_PLACEHOLDER_NUDGE,
+        _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
         _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,

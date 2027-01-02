@@ -192,6 +192,7 @@ def finish_text_response(
     stop gates accept it."""
     from agent.conversation_loop import (
         _CODEX_ACK_CONTINUATION_NUDGE, _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT,
+        _POST_TOOL_PLACEHOLDER_NUDGE,
     )
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> FinalResponseVerdict:
@@ -256,8 +257,8 @@ def finish_text_response(
     # delivery channel (gateway status message / CLI print). NEVER appended to messages/api_messages:
     # conversation context and the cached prompt prefix stay byte-identical.
     from agent.agent_runtime_helpers import (
-        intent_ack_continuation_mode, looks_like_degenerate_final, promoted_reasoning_announces_action,
-        tool_results_this_turn, trailing_continue_intent,
+        intent_ack_continuation_mode, is_post_tool_placeholder, looks_like_degenerate_final,
+        promoted_reasoning_announces_action, tool_results_this_turn, trailing_continue_intent,
     )
 
     _ack_mode = intent_ack_continuation_mode(agent)
@@ -288,11 +289,23 @@ def finish_text_response(
         and _tool_rows > 0
         and looks_like_degenerate_final(_stall_text, user_message=user_message)
     )
-    # Precedence: an announced next action outranks the fragment shape; the codex ack is last.
+    # Post-tool placeholder guard (#42503): after real tool work in THIS user turn, some models
+    # return a short progress/status string ("writing...", "working on it", "好的，我来处理")
+    # instead of the actual result. Shares the bounded per-turn continuation counter; the nudge
+    # user row closes the tool-results window so a second placeholder ends the turn cleanly.
+    _post_tool_placeholder = (
+        bool(getattr(agent, "_stall_guards", True))
+        and codex_ack_continuations < 2
+        and _tool_rows > 0
+        and is_post_tool_placeholder(_stall_text)
+    )
+    # Precedence: an announced next action outranks fragments/placeholders; the codex ack is last.
     if _stall_continue_intent:
         _continuation_kind = "stall"
     elif _degenerate_final:
         _continuation_kind = "degenerate"
+    elif _post_tool_placeholder:
+        _continuation_kind = "placeholder"
     elif (
         _ack_mode != "off"
         and agent.valid_tool_names
@@ -318,6 +331,12 @@ def finish_text_response(
                 "re-prompting (%d/2)", len(_stall_text), _stall_text[:40], _tool_rows,
                 codex_ack_continuations + 1,
             )
+        elif _continuation_kind == "placeholder":
+            logger.info(
+                "Post-tool placeholder (%r) ended the turn after %d tool result(s) — "
+                "nudging model to continue (%d/2)",
+                _stall_text.strip()[:80], _tool_rows, codex_ack_continuations + 1,
+            )
         codex_ack_continuations += 1
         interim_msg = agent._build_assistant_message(assistant_message, "incomplete")
         if _promoted:
@@ -330,6 +349,7 @@ def finish_text_response(
             "role": "user",
             "content": (
                 _DEGENERATE_FINAL_NUDGE if _continuation_kind == "degenerate"
+                else _POST_TOOL_PLACEHOLDER_NUDGE if _continuation_kind == "placeholder"
                 else _CODEX_ACK_CONTINUATION_NUDGE
             ),
         })

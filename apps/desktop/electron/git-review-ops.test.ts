@@ -102,6 +102,29 @@ function makeRepo() {
   return dir
 }
 
+function makeRepoOn(branch: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-trunk-'))
+
+  tempDirs.push(dir)
+  execFileSync('git', ['init', '-q', '-b', branch], { cwd: dir })
+  execFileSync('git', ['config', 'user.email', 'hermes-test@example.com'], { cwd: dir })
+  execFileSync('git', ['config', 'user.name', 'Hermes Test'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'tracked\n')
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'initial'], { cwd: dir })
+
+  return dir
+}
+
+test('repoStatus: the default branch is the trunk the repo has, never a missing main', async () => {
+  const develop = await repoStatus(makeRepoOn('develop'), 'git')
+  const master = await repoStatus(makeRepoOn('master'), 'git')
+
+  assert.equal(develop?.branch, 'develop')
+  assert.equal(develop?.defaultBranch, null, 'a repo on develop has no main or master trunk to branch off')
+  assert.equal(master?.defaultBranch, 'master', 'a master-trunk repo must not offer main')
+})
+
 test('resolveRenamePath: plain path is unchanged', () => {
   assert.equal(resolveRenamePath('src/a.ts'), 'src/a.ts')
 })

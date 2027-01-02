@@ -202,6 +202,78 @@ class TestFormatMessageCodeBlocks:
         _assert_balanced_mdv2_code_entities(result)
         assert mdv2_error(result) is None
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "``` python\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "``` python\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\nNext-1. (item)\n```bash\ny = 2\n```',
+                '```python title="app.py"\nx = 1\n```\nNext\\-1\\. \\(item\\)\n```bash\ny = 2\n```',
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\n**Important** [docs](https://example.com) - Next-1. item\n```\n# not a header\n*not italic*\n```',
+                '```python title="app.py"\nx = 1\n```\n*Important* [docs](https://example.com) \\- Next\\-1\\. item\n```\n# not a header\n*not italic*\n```',
+            ),
+            (
+                "```bash -euo pipefail\nx = 1\n```\nNext-1. item\n```bash -x\ny = 2\n```",
+                "```bash -euo pipefail\nx = 1\n```\nNext\\-1\\. item\n```bash -x\ny = 2\n```",
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\nParagraph-1.\nStray:\n```',
+                '```python title="app.py"\nx = 1\n```\nParagraph\\-1\\.\nStray:\n\\`\\`\\`',
+            ),
+            (
+                "Here is code: ```python extra\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "Here is code: ```python extra\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                "Here is code: ```python extra\nx = 1\n```\nParagraph-1.\nStray:\n```",
+                "Here is code: ```python extra\nx = 1\n```\nParagraph\\-1\\.\nStray:\n\\`\\`\\`",
+            ),
+            (
+                "Look at ```python extra\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "Look at ```python extra\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                '⚙️ pattern a|```|b\n```python title="app.py"\nx = 1\n```',
+                '⚙️ pattern a\\|\\`\\`\\`\\|b\n```python title="app.py"\nx = 1\n```',
+            ),
+            (
+                "⚙️ pattern a|```|b\n``` python\nx = 1\n```",
+                "⚙️ pattern a\\|\\`\\`\\`\\|b\n``` python\nx = 1\n```",
+            ),
+            (
+                "⚙️ a|```|b\n```\nx\n```\nNext-1.\n```\ny\n```",
+                "⚙️ a\\|\\`\\`\\`\\|b\n```\nx\n```\nNext\\-1\\.\n```\ny\n```",
+            ),
+        ],
+        ids=[
+            "own_line_leading_space_multi_block",
+            "own_line_attr_info_multi_block",
+            "own_line_attr_info_rich_prose_and_second_block",
+            "own_line_shell_args_multi_block",
+            "own_line_attr_info_before_stray_fence",
+            "lead_in_non_tag_compat_multi_block",
+            "lead_in_non_tag_compat_before_stray_fence",
+            "lead_in_no_colon_non_tag_multi_block",
+            "quoted_before_own_line_attr_block",
+            "quoted_before_own_line_leading_space_block",
+            "quoted_before_two_standalone_blocks",
+        ],
+    )
+    def test_non_tag_info_strings_preserve_multi_block_and_reject_quoted_runs(
+        self, adapter, text, expected
+    ):
+        r"""CommonMark own-line non-tag info strings and lead-in compat blocks stay intact across
+        multi-block messages, while mid-line quoted ``` runs still cannot steal their closers."""
+        result = adapter.format_message(text)
+        assert result == expected
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
     def test_inline_triple_backticks_not_treated_as_fence(self, adapter):
         r"""Inline ``` spans must not be swallowed by the fenced-block regex.
 

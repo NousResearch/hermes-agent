@@ -682,8 +682,25 @@ def _stash_bare_urls(text: str, stash) -> str:
     return ''.join(out) + text[pos:]
 
 
-_FENCE_TAG_TAIL_RE = re.compile(r'^[A-Za-z0-9_+.#/:=,-]*[ \t]*\r?\Z')
+# Clean tag-shaped info string after lead-in prose (e.g. ``python``, ``c++``, ``text/plain``,
+# ``rust,ignore``); starts with an ASCII alphanumeric char so prose punctuation like ``We saw ```.``
+# or ``⚙️ grep ```-E`` stays in Tier 2.
+_FENCE_LEADIN_TAG_RE = re.compile(r'^(?:[A-Za-z0-9][A-Za-z0-9_+.#/:=,-]*)?[ \t]*\r?\Z')
 _FENCE_CLOSE_TAIL_RE = re.compile(r'^[ \t]*\r?\Z')
+
+
+def _is_leadin_opener(prefix: str, after: str) -> bool:
+    """True when a mid-line ``` looks like a lead-in fence opener rather than a quoted run.
+
+    Requires whitespace or a colon immediately before ``` (ruling out glued quotes/pipes such as
+    ``a|```|b`` or ``pattern=``` ``), and either an empty/tag-shaped tail or — after a colon
+    lead-in (``Here is code: ```python extra``) — an ASCII alphanumeric-led info string.
+    """
+    if prefix[-1] not in " \t:：":
+        return False
+    if _FENCE_LEADIN_TAG_RE.match(after):
+        return True
+    return prefix.rstrip(" \t").endswith((":", "：")) and bool(after) and after[0].isascii() and after[0].isalnum()
 
 
 def _classify_fence_lines(
@@ -692,9 +709,11 @@ def _classify_fence_lines(
     """Scan *text* line by line for candidate ``` openers (with priority tier) and closing fences.
 
     Opener tiers (lower wins when competing for the same closing fence):
-    - ``0``: own-line fence with empty or tag-shaped info string (``python``, ``text/plain``)
-    - ``1``: lead-in prose followed by ``` and an empty or tag-shaped tail
-    - ``2``: backwards-compatible catch-all (any other backtick-free tail)
+    - ``0``: own-line fence with any backtick-free info string (CommonMark §4.5, e.g. `` ``` ``,
+      `` ``` python``, `` ```python title="app.py"``)
+    - ``1``: lead-in prose followed by ``` with an empty/tag-shaped tail (or colon lead-in with an
+      identifier-led info string)
+    - ``2``: backwards-compatible catch-all / mid-line quoted runs
     """
     lines: list[tuple[int, int]] = []
     opener: list[tuple[int, int] | None] = []
@@ -712,13 +731,16 @@ def _classify_fence_lines(
             opener.append(None)
             close_end.append(-1)
             continue
-        own_line = not text[ls:fence_pos].strip(" \t")
+        prefix = text[ls:fence_pos]
         after = text[fence_pos + 3:le]
+        own_line = not prefix.strip(" \t")
         close_end.append(fence_pos + 3 if own_line and _FENCE_CLOSE_TAIL_RE.match(after) else -1)
         if idx == last_idx:
             opener.append(None)
-        elif _FENCE_TAG_TAIL_RE.match(after):
-            opener.append((0 if own_line else 1, fence_pos))
+        elif own_line:
+            opener.append((0, fence_pos))
+        elif _is_leadin_opener(prefix, after):
+            opener.append((1, fence_pos))
         else:
             opener.append((2, fence_pos))
     return lines, opener, close_end
@@ -738,16 +760,22 @@ def _stash_fenced_code(text: str, stash) -> str:
     next_closer = [-1] * n
     next_tier0 = [n] * n
     next_strong = [n] * n
-    closer_seen, tier0_seen, strong_seen = -1, n, n
+    bare_run = [0] * n
+    closer_seen, tier0_seen, strong_seen, bare_seen = -1, n, n, 0
     for i in range(n - 1, -1, -1):
         next_closer[i], next_tier0[i], next_strong[i] = closer_seen, tier0_seen, strong_seen
-        if close_end[i] >= 0:
+        is_closer = close_end[i] >= 0
+        if is_closer:
             closer_seen = i
+            bare_seen += 1
+        bare_run[i] = bare_seen
         op = opener[i]
         if op is not None and op[0] <= 1:
             strong_seen = i
             if op[0] == 0:
                 tier0_seen = i
+            if not is_closer:
+                bare_seen = 0
 
     out: list[str] = []
     pos, i = 0, 0
@@ -758,7 +786,10 @@ def _stash_fenced_code(text: str, stash) -> str:
             i += 1
             continue
         tier, fence_pos = op
-        if (tier == 1 and next_tier0[i] < c) or (tier == 2 and (next_strong[i] < c or next_closer[c] >= 0)):
+        # Tier 1 defers if an own-line opener (tier 0) sits between i and c; Tier 2 defers if any
+        # strong opener sits between i and c, or if the consecutive bare ``` run starting at c
+        # (before the next non-closer strong opener) is even so c opens a real standalone block.
+        if (tier == 1 and next_tier0[i] < c) or (tier == 2 and (next_strong[i] < c or bare_run[c] % 2 == 0)):
             i += 1
             continue
         _, le = lines[i]

@@ -23,11 +23,20 @@ def handlers(connection):
     return {'shell.exec': partial(shell_exec, connection)}
 
 
-async def shell_exec(connection, ref, params):
+def check_caller(ref, params):
+    """Refuse a malformed request, then a hosted caller: the command runs on this host. ``dispatch`` asks before it
+    restores the session or binds its profile, neither of which a hosted caller may reach."""
     command = params.get('command')
     if (set(params) - {'session_id', 'profile', 'command'} or not isinstance(ref.session_id, str)
             or not ref.session_id or not isinstance(command, str) or not command.strip()):
         raise AuthorityRefusal('invalid_params')
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal('local_worker', 'shell.exec'):
+        raise AuthorityRefusal('permission_denied', detail=refusal)
+
+
+async def shell_exec(connection, ref, params):
+    command = params['command']  # ``check_caller`` vetted the request
     from gateway.session_busy_controls import authorize
     authorize(connection, ref, params, 'session:control')
     authority = connection.authority

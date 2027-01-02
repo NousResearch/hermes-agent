@@ -389,6 +389,8 @@ HOST_FEATURES = frozenset({
     "media_delivery",             # a reply attachment named by host path
     "transcription",              # audio read and speech engines run here
     "delegation",                 # child agents started outside a tool call (/review)
+    "local_worker",               # a process started here that is told nothing of the caller's scope,
+                                  # so it serves the local profile: cli.exec, the TUI's slash worker
 })
 
 

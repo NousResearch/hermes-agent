@@ -575,6 +575,18 @@ class AuthorityConnection:
         finally:
             client_request.reset(token)
 
+    async def _adopt_cold(self, method, ref):
+        authority = self.authority
+        if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
+            cancel_turn_warmup(getattr(authority, 'runner', None))
+        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+                and ref.profile_id == getattr(authority, 'profile_id', None)
+                and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
+            # A first read of a session recovery never restored: its compression catch-up (#140060)
+            # commits in a worker here, so the handler's synchronous restore only reads.
+            from gateway.session_local_adoption import adopt_before_restore
+            await adopt_before_restore(authority, ref.session_id)
+
     async def _dispatch_checked(self, request, rid, method, params):
         from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
@@ -626,18 +638,17 @@ class AuthorityConnection:
             # key set: an unknown or missing key never reaches the handler.
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params', 'fields': problems}}}
+        if method == 'shell.exec':
+            from gateway.session_shell import check_caller
+            try:
+                check_caller(ref, params)
+            except AuthorityRefusal as exc:
+                _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+                return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                    'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         original_params = dict(params)
         contract = contract or METHODS.get(method)
-        authority = self.authority
-        if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
-            cancel_turn_warmup(getattr(authority, 'runner', None))
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
-                and ref.profile_id == getattr(authority, 'profile_id', None)
-                and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
-            # A first read of a session recovery never restored: its compression catch-up (#140060)
-            # commits in a worker here, so the handler's synchronous restore only reads.
-            from gateway.session_local_adoption import adopt_before_restore
-            await adopt_before_restore(authority, ref.session_id)
+        await self._adopt_cold(method, ref)
         handlers = self.handlers()
         try:
             from gateway.session_group_controls import GROUP_METHODS, dispatch_group_control

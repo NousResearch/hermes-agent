@@ -74,3 +74,138 @@ async def test_shell_exec_refusal_names_a_sandboxed_terminal_backend(tmp_path, m
         terminal['TERMINAL_ENV'] = 'local'
         ran = await call()
         assert ran.get('result', {}).get('stdout', '').strip() == 'ran', ran
+
+
+def _hosted_scopes():
+    from hermes_scope import Fence, Principal, Scope
+    ana = Principal('ana')
+    hosted = Scope('acme', 'bot', ana, owner=ana, can_administer=True)
+    return hosted, hosted.for_turn('s', 't', Fence(1, 2))
+
+
+@pytest.fixture
+def shell_owners(tmp_path, monkeypatch):
+    """``serve(multiplexed)`` -> a socket on a gateway serving ``default`` and ``ops``, each with a live session
+    ``s`` and a stored one ``cold``, plus what a request reached: ``adopt``, ``bind``, ``legacy``. Requests go through
+    the WebSocket's own dispatch, so one the owner disowned would run in the TUI backend. Stand-ins: the session's
+    policy lookup and local-source check, and the adoption, which publishes the stored session."""
+    from types import SimpleNamespace
+
+    from gateway import session_authorities, session_local, session_local_adoption, session_policy
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    from tui_gateway import ws
+
+    root = tmp_path / 'root'
+    homes = {'default': root, 'ops': root / 'profiles' / 'ops'}
+    homes['ops'].mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    monkeypatch.setattr('hermes_constants.get_default_hermes_root', lambda: root)
+    monkeypatch.setattr(session_local, 'authorize_local_source', lambda runner, source: True)
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: SimpleNamespace(
+        cwd=str(tmp_path), terminal_json='{}'))
+    reached = []
+
+    async def adopt(authority, session_id):
+        reached.append('adopt')
+        authority.sessions[session_id] = LiveSession(None, 'route')
+
+    monkeypatch.setattr(session_local_adoption, 'adopt_before_restore', adopt)
+    prepare = session_authorities._prepare_owner_scope
+    monkeypatch.setattr(session_authorities, '_prepare_owner_scope', lambda home: reached.append('bind') or prepare(home))
+    monkeypatch.setattr(ws, 'dispatch_legacy', lambda *args: reached.append('legacy'))
+
+    def serve(multiplexed):
+        runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=multiplexed))
+        runner.session_authorities = registry = session_authorities.SessionAuthorities(root, multiplexed=multiplexed)
+        for name, home in homes.items():
+            with open_persistence(profile_scope(home=home)) as db:
+                for session_id in ('s', 'cold'):
+                    seed_session(db, session_id, 'test')
+                epoch = db.runtime.begin_epoch(instance_id='current')
+            authority = SessionAuthority(runner, profile_id=str(home), instance_id='current',
+                                         persistence=storage_handle(home), epoch=epoch)
+            authority.sessions['s'] = LiveSession(None, 'route')
+            registry.add(home, authority, name=name)
+            if not multiplexed:
+                break
+        connection = AuthorityConnection(registry.launch, SimpleNamespace(), {'user_id': 'owner', 'profile_scope': 'host'})
+
+        async def call(scope, **params):
+            with scope:
+                return await ws._dispatch_request(
+                    connection, {'id': 1, 'method': 'shell.exec', 'params': params}, 'shell.exec', connection.transport)
+        return call, registry
+
+    return serve, reached
+
+
+ROUTES = pytest.mark.parametrize('multiplexed, route', [
+    (False, {}), (True, {}), (True, {'profile': 'default'}), (True, {'profile': 'ops'}),
+], ids=['single', 'multiplexed', 'own-profile', 'sibling'])
+
+
+@pytest.mark.asyncio
+@ROUTES
+async def test_shell_exec_starts_nothing_for_a_hosted_caller(tmp_path, shell_owners, multiplexed, route):
+    """The command would run on this host, which no hosted caller's agent lives on. The refusal comes before the owner
+    binds its local profile (a hosted caller cannot enter one, so that failed as an internal error) and before a stored
+    session is brought back for it, and it is final: the TUI backend's own ``shell.exec`` is not tried next."""
+    from itertools import product
+
+    from agent.runtime_scope import bind_state
+
+    serve, reached = shell_owners
+    call, registry = serve(multiplexed)
+    for scope, session_id in product(_hosted_scopes(), ('s', 'cold')):
+        refused = await call(bind_state(scope), session_id=session_id, command='echo ran > ran', **route)
+        assert refused['error']['code'] == 4001 and refused['error']['data']['reason'] == 'permission_denied', refused
+        assert 'not available to a hosted agent' in refused['error']['data']['detail']
+    assert reached == [] and not (tmp_path / 'ran').exists()
+    assert all('cold' not in authority.sessions for authority in registry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('multiplexed', [False, True], ids=['single', 'multiplexed'])
+async def test_a_malformed_shell_exec_keeps_its_own_error(shell_owners, multiplexed):
+    """Hosted or local, on any gateway: the caller is told its request is malformed, not that it may not run it."""
+    from contextlib import nullcontext
+
+    from agent.runtime_scope import bind_state
+
+    serve, reached = shell_owners
+    call, _ = serve(multiplexed)
+    for params in ({'session_id': 's'}, {'session_id': 's', 'command': ' '}, {'session_id': 's', 'command': 7},
+                   {'command': 'echo ran'}, {'session_id': '', 'command': 'echo ran'},
+                   {'session_id': 's', 'command': 'echo ran', 'cwd': '/'}):
+        for scope in (nullcontext(), *map(bind_state, _hosted_scopes())):
+            refused = await call(scope, **params)
+            assert refused['error']['code'] == 4001, (params, refused)
+            assert refused['error']['data']['reason'] == 'invalid_params', (params, refused)
+    assert 'legacy' not in reached
+
+
+@pytest.mark.asyncio
+@ROUTES
+@pytest.mark.parametrize('bound', [False, True], ids=['unscoped', 'local'])
+async def test_a_local_shell_exec_still_runs(tmp_path, shell_owners, multiplexed, route, bound):
+    """A local caller's command runs, in the profile it names, once its stored session is back."""
+    from contextlib import nullcontext
+
+    from agent.runtime_scope import bind_state
+    from hermes_constants import get_hermes_home
+    from hermes_scope import LOCAL_OWNER, LOCAL_TENANT, Scope
+
+    serve, reached = shell_owners
+    call, _ = serve(multiplexed)
+    for session_id, adopted in (('s', []), ('cold', ['adopt'])):
+        scope = (bind_state(Scope(LOCAL_TENANT, str(get_hermes_home()), LOCAL_OWNER), hydrate_secrets=False)
+                 if bound else nullcontext())
+        ran = await call(scope, session_id=session_id, command='echo ran > ran && echo out', **route)
+        assert ran.get('result', {}).get('stdout', '').strip() == 'out' and ran['result']['code'] == 0, ran
+        assert (tmp_path / 'ran').read_text(encoding='utf-8').strip() == 'ran'
+        assert reached == adopted + ['bind'] * multiplexed
+        (tmp_path / 'ran').unlink()
+        reached.clear()

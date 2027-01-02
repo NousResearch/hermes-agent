@@ -7,6 +7,15 @@ async function applyConnectionChange({
   stopPool,
   teardownPrimary,
   teardownSsh
+}: {
+  cancelAndWait: (scope: any) => Promise<void> | void
+  isPrimary: boolean
+  rehomePrimary?: (() => Promise<{ resumedFirstRunRemote?: boolean } | void> | void) | null
+  scope: any
+  sendApplied: () => void
+  stopPool: (scope: any) => void
+  teardownPrimary: () => Promise<void> | void
+  teardownSsh: (scope: any) => Promise<void> | void
 }) {
   await cancelAndWait(scope)
   await teardownSsh(scope)
@@ -68,12 +77,28 @@ async function resolveTerminalConnectionForSender(webContentsId, getTarget, ensu
  *  re-enters before-quit with an empty map. Without `inFlight`, Electron
  *  exits while disconnect is running and the detached serve --isolated
  *  stays at pid 1 (post-#95085 leftover on #91668: window X on Windows). */
-function sshQuitShouldBlock({ teardownDone, connectionCount, bootstrapPending, inFlight }) {
+function sshQuitShouldBlock({
+  teardownDone,
+  connectionCount,
+  bootstrapPending,
+  inFlight
+}: {
+  teardownDone: boolean
+  connectionCount: number
+  bootstrapPending: number
+  inFlight: Promise<unknown> | null
+}): boolean {
   if (teardownDone) {
     return false
   }
 
   return connectionCount > 0 || bootstrapPending > 0 || Boolean(inFlight)
+}
+
+// Cancel a state's forward. An attached gateway's targets the host it advertised (`[::1]` for an
+// IPv6 loopback); every other forward keeps cancelForward's default host.
+function cancelSshStateForward(state) {
+  return state.ssh.cancelForward(state.localPort, state.remotePort, ...(state.remoteHost ? [state.remoteHost] : []))
 }
 
 async function teardownSshState(state, { cleanupRemote }) {
@@ -88,7 +113,7 @@ async function teardownSshState(state, { cleanupRemote }) {
 
   try {
     if (state.localPort && state.remotePort) {
-      await state.ssh.cancelForward(state.localPort, state.remotePort)
+      await cancelSshStateForward(state)
     }
   } catch {
     // Best effort; closing the transport below drops any remaining forwards.
@@ -103,6 +128,7 @@ async function teardownSshState(state, { cleanupRemote }) {
 
 export {
   applyConnectionChange,
+  cancelSshStateForward,
   commitConnectionFailure,
   resolveTerminalConnection,
   resolveTerminalConnectionForSender,

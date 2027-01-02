@@ -2,12 +2,14 @@ import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
+import { useChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
 import { ModelPickerDialog } from '@/components/model-picker'
 import type { HermesGateway } from '@/hermes'
 import { resolveModelPickerOwner } from '@/lib/model-picker-owner'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { completeFlow } from '@/store/desktop-metrics'
 import {
   $activeSessionId,
   $currentModel,
@@ -17,8 +19,9 @@ import {
   $selectedStoredSessionId,
   setModelPickerOpen
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { requestForSessionProfile } from '@/store/session-request-router'
-import { $focusedRuntimeId, $focusedSessionState, $focusedStoredSessionId, $sessionTiles } from '@/store/session-states'
+import { $focusedRuntimeId, $focusedSessionState, $sessionTiles } from '@/store/session-states'
 
 interface ModelPickerOverlayProps {
   gateway?: HermesGateway
@@ -62,6 +65,12 @@ export function ModelPickerOverlay({
     sessionTiles
   })
 
+  const { route } = pickerOwner
+  const chat = useChatSetupOwner(focusedStoredSessionId, ownerConnectionId, profile)
+  const setupOwner = route ? { connectionId: route.connectionId, profile: route.profile } : chat
+  // The window's own socket would answer for the window's agent.
+  const elsewhere = chat.connectionId !== ownerConnectionId || chat.profile !== profile
+
   const requestPickerGateway = useCallback(
     <T,>(method: string, params?: Record<string, unknown>): Promise<T> =>
       requestForSessionProfile<T>(pickerOwner.route, requestGateway, method, params),
@@ -70,6 +79,7 @@ export function ModelPickerOverlay({
 
   const { selectModel: selectFocusedModel } = useModelControls({
     cacheOwnerConnectionId: pickerOwner.connectionId,
+    setupProfile: pickerOwner.route?.profile,
     cacheProfile: pickerOwner.profile,
     queryClient,
     requestGateway: requestPickerGateway
@@ -91,12 +101,17 @@ export function ModelPickerOverlay({
       currentProvider={currentProvider}
       gw={gateway}
       onOpenChange={setModelPickerOpen}
-      onSelect={selection => (pickerOwner.route ? selectFocusedModel : onSelect)({ ...selection, sessionId })}
+      onSelect={selection => {
+        completeFlow('model_picker')
+        ;(pickerOwner.route ? selectFocusedModel : onSelect)({ ...selection, sessionId })
+      }}
       open={open}
       ownerConnectionId={pickerOwner.connectionId}
       profile={pickerOwner.profile}
-      request={pickerOwner.route ? requestPickerGateway : undefined}
+      // Asked by session, which goes to the agent that owns the chat.
+      request={route || (elsewhere && sessionId) ? requestPickerGateway : undefined}
       sessionId={sessionId}
+      setupOwner={setupOwner}
     />
   )
 }

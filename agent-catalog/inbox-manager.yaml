@@ -1,0 +1,8 @@
+name: inbox-manager
+title: Email Inbox Manager
+description: "See who needs an answer today and review replies written in your voice."
+maintainer: NousResearch
+tier: official
+category: operations
+bundled: true
+version: "1.0.0"

@@ -1,4 +1,4 @@
-"""Regression tests for ``_normalize_main_model_assignment`` (POST /api/model/set).
+"""Regression tests for ``normalize_main_model_assignment`` (POST /api/model/set).
 
 Named custom providers are represented as ``custom:<name>`` slugs everywhere
 else in the codebase (``runtime_provider.py``, ``model_switch.py``), but
@@ -22,14 +22,16 @@ prefix and reassigned to openrouter, even though it isn't in
 
 from unittest.mock import patch
 
-from hermes_cli.web_server import _normalize_main_model_assignment
+import pytest
+
+from hermes_cli.model_assignment import normalize_main_model_assignment
 
 
 def _no_custom_providers_configured():
     """Patch load_config so resolve_user_provider/resolve_custom_provider
     both come up empty, forcing execution into the fallback path under
     test -- independent of whatever config.yaml happens to be on disk."""
-    return patch("hermes_cli.web_server.load_config", return_value={})
+    return patch("hermes_cli.config.load_config", return_value={})
 
 
 class TestUnresolvedNamedCustomProviderIsNotTreatedAsStrayVendorPrefix:
@@ -41,7 +43,7 @@ class TestUnresolvedNamedCustomProviderIsNotTreatedAsStrayVendorPrefix:
 
     def test_unresolved_named_custom_provider_slug_is_preserved(self):
         with _no_custom_providers_configured():
-            assert _normalize_main_model_assignment("custom:litellm", "ollama/glm-5.2") == (
+            assert normalize_main_model_assignment("custom:litellm", "ollama/glm-5.2") == (
                 "custom:litellm",
                 "ollama/glm-5.2",
             )
@@ -61,6 +63,14 @@ class TestStrayVendorPrefixFallbackStillWorks:
     """
 
     def test_known_native_provider_still_normalizes_model(self):
-        assert _normalize_main_model_assignment(
+        assert normalize_main_model_assignment(
             "anthropic", "anthropic/claude-opus-4.6"
         ) == ("anthropic", "claude-opus-4-6")
+
+
+@pytest.mark.parametrize("api, saved", [
+    ("http://127.0.0.1:11434/v1", "muse:latest"), ("https://proxy.example.com/v1", "ollama/muse:latest")])
+def test_declared_ollama_saves_the_name_its_endpoint_serves(api, saved):
+    """#175788: a proxy declared as ``ollama`` keeps the ids it really serves."""
+    with patch("hermes_cli.config.load_config", return_value={"providers": {"ollama": {"api": api}}}):
+        assert normalize_main_model_assignment("ollama", "ollama/muse:latest") == ("ollama", saved)

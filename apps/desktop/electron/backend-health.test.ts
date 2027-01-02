@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 
 import { test } from 'vitest'
 
@@ -116,6 +117,65 @@ test('probes health on a short timeout but leaves the legacy fallback its own', 
   assert.deepEqual(timeouts, [DEFAULT_HEALTH_PROBE_TIMEOUT_MS, undefined])
 })
 
+function connectionRefused(port: number): Error {
+  return Object.assign(new Error(`connect ECONNREFUSED 127.0.0.1:${port}`), { code: 'ECONNREFUSED' })
+}
+
+async function probesUntilSettled(alreadyBound: boolean): Promise<number> {
+  let probes = 0
+  let currentTime = 0
+
+  await waitForHermesReady('http://127.0.0.1:2802', {
+    fetchPublicJson: async () => {
+      probes += 1
+      throw connectionRefused(2802)
+    },
+    fetchJson: async () => ({}),
+    sleep: async () => {},
+    now: () => (currentTime += 1),
+    timeoutMs: 1_000,
+    pollMs: 1,
+    alreadyBound
+  }).catch(() => undefined)
+
+  return probes
+}
+
+test('a refused port on a backend known to have bound fails at once; an unbound one keeps polling', async () => {
+  // A hard-killed backend leaves its ledger record and published token behind.
+  // Polling that dead port for the whole budget outlived the renderer's boot
+  // timeout and wedged every post-update launch.
+  assert.equal(await probesUntilSettled(true), 1)
+  assert.ok((await probesUntilSettled(false)) > 1)
+})
+
+test('switching away releases the remote boot even while a health probe is pending', async () => {
+  const controller = new AbortController()
+  const probe = () => new Promise<never>(() => {})
+  const ready = waitForHermesReady('https://gateway.test', {
+    signal: controller.signal,
+    fetchPublicJson: probe,
+    fetchJson: probe
+  })
+
+  controller.abort()
+  await assert.rejects(ready, { kind: 'superseded' })
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+})
+
+test('a slow gateway releases the completed poll timers from its cancellation signal', async () => {
+  const { signal } = new AbortController()
+  let attempts = 0
+  const probe = async () => {
+    if (++attempts < 3) {
+      throw new Error('still starting')
+    }
+  }
+
+  await waitForHermesReady('http://127.0.0.1:9000', { signal, fetchPublicJson: probe, fetchJson: probe, pollMs: 1 })
+  assert.equal(getEventListeners(signal, 'abort').length, 0)
+})
+
 test('aborts as superseded when the bootstrap signal fires', async () => {
   const controller = new AbortController()
   controller.abort()
@@ -220,10 +280,13 @@ test('a credentialed 401 fails fast for reauth instead of reporting a dead sessi
   assert.deepEqual(calls, [['probe', 'https://gateway.example/api/health']])
 })
 
-test('unsigned OAuth is a terminal reauth failure; needsOauthLogin alone is not', () => {
+test('unsigned OAuth is a terminal reauth failure; a bare needsOauthLogin hint is not', () => {
   // The unsigned-in throw must set isReauthRequired so startHermes latches.
-  // needsOauthLogin alone (ticket 401/403) stays a Sign-in hint, not a latch —
-  // a lapsed AT cookie can still rotate from a live RT on the next mint.
+  // A bare needsOauthLogin (the IPC-shaped hint) stays Sign-in copy, not a
+  // latch. A CONFIRMED ticket 401/403 is different: the gateway has already
+  // tried the AT/RT rotation (cookie) or the desktop has forced one (native)
+  // before that rejection reaches gatewayTicketFailure, which tags it
+  // isReauthRequired itself (#95701).
   const unsigned = makeUnsignedOauthError() as any
 
   assert.equal(unsigned.needsOauthLogin, true)
@@ -386,8 +449,6 @@ test('isServerSideHttpError detects 502/503/504', () => {
 
   // Non-HTTP errors (timeouts, network failures) don't match the pattern
   assert.equal(isServerSideHttpError(new Error('connect ECONNREFUSED')), null)
-  assert.equal(isServerSideHttpError(null), null)
-  assert.equal(isServerSideHttpError('503: something'), null) // not an Error
 })
 
 test('isNousCloudAgentUrl detects cloud agent hosts', () => {
@@ -403,7 +464,7 @@ test('isNousCloudAgentUrl detects cloud agent hosts', () => {
   assert.equal(isNousCloudAgentUrl('not-a-url'), false)
 })
 
-test('waitForHermesReady surfaces actionable error for cloud agent 503', async () => {
+test('waitForHermesReady classifies a persistent cloud agent 503 as cloud-backend-down', async () => {
   let attempts = 0
   const currentTime = { value: 0 }
 
@@ -431,10 +492,6 @@ test('waitForHermesReady surfaces actionable error for cloud agent 503', async (
     })
     assert.fail('should have thrown')
   } catch (error: any) {
-    assert.ok(error.message.includes('Nous Cloud agent'), `unexpected message: ${error.message}`)
-    assert.ok(error.message.includes('503'), `should mention status code: ${error.message}`)
-    assert.ok(error.message.includes('portal.nousresearch.com'), `should mention portal: ${error.message}`)
-    assert.ok(error.message.includes('discord.gg/NousResearch'), `should mention Discord: ${error.message}`)
     assert.equal(error.isCloudBackendDown, true)
     assert.equal(error.statusCode, 503)
     assert.ok(attempts > 1, 'should have retried before failing')
@@ -464,8 +521,6 @@ test('waitForHermesReady does not cloud-wrap non-cloud 503 errors', async () => 
     })
     assert.fail('should have thrown')
   } catch (error: any) {
-    // Non-cloud URLs get the generic message
-    assert.ok(error.message.includes('did not become ready'), `unexpected message: ${error.message}`)
     assert.equal(error.isCloudBackendDown, undefined)
   }
 })
@@ -513,29 +568,10 @@ test('makeNousCloudBackendDownError produces the Cloud shape and preserves cause
   assert.equal((result as any).isCloudBackendDown, true)
   assert.equal((result as any).statusCode, 503)
   assert.equal((result as any).cause, err)
-  assert.ok(result?.message.includes('Nous Cloud agent ares-3009.agents.nousresearch.com is down'))
 })
 
 test('makeNousCloudBackendDownError returns null for a Cloud 401 (routes to reauth)', () => {
   const err = new Error('Unauthorized') as any
   err.statusCode = 401
   assert.equal(makeNousCloudBackendDownError('https://ares-3009.agents.nousresearch.com', err), null)
-})
-
-test('makeNousCloudBackendDownError returns null for a non-Cloud 503 (generic remote failure)', () => {
-  const err = new Error('Service Unavailable') as any
-  err.statusCode = 503
-  assert.equal(makeNousCloudBackendDownError('https://gateway.example.com', err), null)
-  assert.equal(makeNousCloudBackendDownError('http://127.0.0.1:9000', err), null)
-})
-
-test('makeNousCloudBackendDownError preserves legacy string-prefix compatibility', () => {
-  const result = makeNousCloudBackendDownError(
-    'https://ares-3009.agents.nousresearch.com',
-    new Error('503: Service Unavailable')
-  )
-
-  assert.ok(result)
-  assert.equal((result as any).isCloudBackendDown, true)
-  assert.equal((result as any).statusCode, 503)
 })

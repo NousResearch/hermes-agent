@@ -628,6 +628,7 @@ def _dispatch_skill(rid, params, session, name, arg):
     except Exception:
         logger.debug("skill command lookup failed", exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         return None
+    failures: list[str] = []
     try:
         # Stacked leading /skill tokens (up to 5, cli.py + gateway parity, #74705): the
         # first token matched above; consume any further leading skill tokens from `arg`,
@@ -644,12 +645,12 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "notice": notice, "display": _skill_scaffold_projection(msg)})
-        msg = sc.build_skill_invocation_message(key, user_instruction, task_id=task_id)
+        msg = sc.build_skill_invocation_message(key, user_instruction, task_id=task_id, failures=failures)
         if msg:  # UIs render `display`, never `message`.
             return _ok(rid, {
                 "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                 "display": _skill_scaffold_projection(msg)})
-        reason = sc.skill_load_error(cmds[key])
+        reason = "; ".join(failures)
     except Exception as exc:
         logger.warning("skill command %s failed", key, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         reason = str(exc) or type(exc).__name__

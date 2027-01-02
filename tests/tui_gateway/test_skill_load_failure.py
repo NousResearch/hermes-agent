@@ -37,6 +37,27 @@ def test_listed_skill_that_fails_to_load_reports_the_loader_error(dispatch, monk
     assert "not a quick" not in message
 
 
+def test_the_reason_is_the_one_of_the_failed_load_not_of_a_retry(dispatch, monkeypatch):
+    from gateway.session_commands import AuthorityRefusal, _skill_directive
+    from tools.skills_tool import skill_view
+
+    calls = []
+
+    def fails_once(*a, **k):
+        calls.append(a)
+        if len(calls) == 1:
+            raise OSError("Resource temporarily unavailable")
+        return skill_view(*a, **k)
+
+    monkeypatch.setattr("tools.skills_tool.skill_view", fails_once)
+    assert "Resource temporarily unavailable" in dispatch("demo-skill")["error"]["message"]
+    calls.clear()
+    with pytest.raises(AuthorityRefusal) as refusal:
+        _skill_directive("demo-skill", "", "route")
+    assert "Resource temporarily unavailable" in refusal.value.detail
+    assert len(calls) == 1
+
+
 def test_exception_while_building_the_skill_is_reported(dispatch, monkeypatch):
     def broken(*a, **k):
         raise NameError("name 'x' is not defined")

@@ -94,6 +94,16 @@ def test_listed_skill_that_fails_to_load_is_answered_not_sent_to_the_model(tmp_p
     assert event.text == "/local-skill do it"
 
 
+def test_the_log_has_the_reason_of_the_failed_load(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "home"
+    home.mkdir()
+    _make_local_skill(tmp_path, "local-skill", "Local body.")
+    with patch("tools.skills_tool.skill_view", side_effect=[OSError("Resource temporarily unavailable")]):
+        reply, _event = _rewrite("/local-skill do it", tmp_path, monkeypatch, home)
+    assert reply == "Failed to load skill for /local-skill"
+    assert "Resource temporarily unavailable" in caplog.text
+
+
 def test_stacked_skills_that_fail_to_render_are_answered_not_sent_to_the_model(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()

@@ -270,7 +270,7 @@ def _skill_directive(name, arg, route):
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
         REVOKED_SKILL_PREFIX, get_interactive_skill_commands, resolve_slash_key, revoked_command_notice,
-        skill_load_error, split_stacked_skill_commands,
+        split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
@@ -280,10 +280,11 @@ def _skill_directive(name, arg, route):
             return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
+    failures: list[str] = []
     try:
         stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
-        message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
-        reason = '' if message else skill_load_error(skills[key])
+        message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route, failures=failures)
+        reason = '; '.join(failures)
     except Exception as exc:
         logger.warning('Skill command %s failed', key, exc_info=True)
         message, reason = None, str(exc) or type(exc).__name__

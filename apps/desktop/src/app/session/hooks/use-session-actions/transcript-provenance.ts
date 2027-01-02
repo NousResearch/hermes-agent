@@ -85,7 +85,18 @@ export function transcriptRowContentKey(message: ChatMessage): string {
         return `${part.type}:${part.text}`
       }
       if (part.type === 'tool-call') {
-        const { storedResultRowId: _row, startsResultPage: _start, ...content } = part
+        const {
+          storedResultRowId: _row,
+          resultRowId: _address,
+          startsResultPage: _start,
+          repeatedToolCallId,
+          ...content
+        } = part
+        // Compare the original id, not the row-dependent renderer key. A real
+        // provider id can have the same spelling as a generated key.
+        if (repeatedToolCallId) {
+          content.toolCallId = repeatedToolCallId
+        }
         return JSON.stringify(content)
       }
       return JSON.stringify(part)

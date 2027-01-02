@@ -45,6 +45,8 @@ export interface TimelinePartMetadata {
   sourceRowArchived?: true
   /** Physical session the source row belongs to; a rotated compression lineage spans several. */
   sourceSessionId?: string
+  /** Original id when hydration had to disambiguate a repeated tool call for display. */
+  repeatedToolCallId?: string
   /** Physical result identity even for full responses. Never a lazy-load address. */
   storedResultRowId?: number
   /** This unpaired result is the very first row returned by the history read. */

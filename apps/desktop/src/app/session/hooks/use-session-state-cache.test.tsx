@@ -1271,7 +1271,7 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
   })
 
   it('keeps a re-sequenced cached tail hidden when compaction assigns fresh ids mid-hold (#117867)', () => {
-    const cachedCommand = (id: number) =>
+    const cachedCommand = (id: number, preview?: string) =>
       toChatMessages([
         {
           id,
@@ -1280,7 +1280,15 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
           content: '',
           tool_calls: [{ id: 'c', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }]
         },
-        { id: id + 1, role: 'tool', tool_name: 'terminal', tool_call_id: 'c', content: 'output', timestamp: 2 },
+        {
+          id: id + 1,
+          role: 'tool',
+          tool_name: 'terminal',
+          tool_call_id: 'c',
+          content: preview ?? 'output',
+          content_truncated: preview !== undefined,
+          timestamp: 2
+        },
         { id: id + 2, role: 'assistant', content: 'ok', timestamp: 3 }
       ])
     let cache!: Cache
@@ -1296,7 +1304,8 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
           messages: [
             userMessage('cached-1', 'cached prompt'),
             assistantText('cached-2', 'cached tail'),
-            ...cachedCommand(3)
+            ...cachedCommand(3, 'saved preview'),
+            ...cachedCommand(6)
           ]
         }),
         stored
@@ -1306,6 +1315,9 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
     act(() => {
       release = cache.holdSessionTranscriptView(runtime)
     })
+
+    const moved = cachedCommand(73, 'saved preview')
+    const changed = cachedCommand(79, 'updated preview')
 
     // A mid-hold compaction re-sequences the cached tail with FRESH row ids
     // while keeping the content (archive_and_compact contract: consumers that
@@ -1322,7 +1334,9 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
           messages: [
             userMessage('seq-71', 'cached prompt'),
             assistantText('seq-72', 'cached tail'),
-            ...cachedCommand(73),
+            ...moved,
+            ...cachedCommand(76),
+            ...changed,
             userMessage('live-1', 'live turn')
           ]
         }),
@@ -1332,7 +1346,10 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
 
     const ids = $messages.get().map(message => message.id)
 
-    expect(ids).toEqual(['live-1'])
+    expect(ids).toEqual([...changed.map(message => message.id), 'live-1'])
+    expect(moved.flatMap(message => message.parts)).toContainEqual(
+      expect.objectContaining({ type: 'tool-call', result: 'saved preview', resultRowId: 74 })
+    )
 
     act(() => release?.())
   })

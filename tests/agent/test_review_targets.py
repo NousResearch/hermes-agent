@@ -126,3 +126,12 @@ def test_uncommitted_works_before_the_first_commit(tmp_path, review):
     finally:
         reset_session_cwd(token)
     assert "+staged" in briefing and "untracked" in briefing
+
+
+def test_new_files_in_another_encoding_do_not_stop_the_review(repo, review):
+    """An undecodable byte grows when decoded: counting decoded text drove the remaining budget below zero."""
+    (repo / "a.txt").write_bytes(b"a" * 20_000)
+    for name in ("b.txt", "c.txt"):
+        (repo / name).write_bytes("é".encode("latin-1") * 15_000)
+    (repo / "d.txt").write_text("last-file", encoding="utf-8")
+    assert "last-file" in review("uncommitted")

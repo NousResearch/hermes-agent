@@ -105,31 +105,31 @@ def _bounded(text: str) -> str:
     return f"{text[:_PATCH_CHARS]}\n[... diff cut at {_PATCH_CHARS} characters; read the rest with git ...]"
 
 
-def _new_file(path: Path, budget: int) -> tuple[str, str]:
-    """``(note, text)`` for one untracked path. Only a regular text file is read; a link is never followed."""
+def _new_file(path: Path, budget: int) -> tuple[str, str, int]:
+    """``(note, text, bytes read)`` for one untracked path. Only a regular text file is read; a link is never followed."""
     try:
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode):
-            return "symbolic link, not followed", ""
+            return "symbolic link, not followed", "", 0
         if not stat.S_ISREG(info.st_mode):
-            return "not a regular file, not read", ""
+            return "not a regular file, not read", "", 0
         if _secret(path):
-            return "may hold credentials, contents withheld", ""
+            return "may hold credentials, contents withheld", "", 0
         with path.open("rb") as handle:
             data = handle.read(min(_NEW_FILE_BYTES, budget))
     except OSError as exc:
-        return f"could not be read: {exc.strerror}", ""
+        return f"could not be read: {exc.strerror}", "", 0
     if b"\0" in data:
-        return f"binary, {info.st_size} bytes", ""
+        return f"binary, {info.st_size} bytes", "", 0
     cut = f", first {len(data)} shown" if len(data) < info.st_size else ""
-    return f"{info.st_size} bytes{cut}", data.decode("utf-8", "replace")
+    return f"{info.st_size} bytes{cut}", data.decode("utf-8", "replace"), len(data)
 
 
 def _new_files(root: Path, names: list[str]) -> list[str]:
     lines, budget = ["New files git does not track yet:"], _NEW_FILES_BYTES
     for name in names[:_NEW_FILE_NAMES]:
-        note, text = _new_file(root / name, budget)
-        budget -= len(text.encode("utf-8"))
+        note, text, size = _new_file(root / name, budget)
+        budget -= size
         lines.append(f"--- {json.dumps(name, ensure_ascii=False)} ({note}) ---")
         if text:
             lines.append(text.rstrip("\n"))

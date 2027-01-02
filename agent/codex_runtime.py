@@ -731,6 +731,8 @@ def _codex_turn_service_tier(agent) -> str | None:
     ``/fast`` tier pinned in request_overrides, or an open ``auto``/``cold`` window), in codex's words: the
     OpenAI ``priority`` tier is codex's ``fast``. A tier codex has no word for (``ultrafast``) is not sent."""
     from agent.fast_mode import CODEX_TIER_WORDS, effective_request_overrides
+    if getattr(agent, "_active_fallback_service_tier_override", None) == "normal":
+        return None
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 

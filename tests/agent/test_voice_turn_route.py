@@ -164,6 +164,7 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
         monkeypatch.setenv("HERMES_HOME", str(home))
         agent = _agent(home, main.base_url)
         agent.reasoning_config = {"enabled": True, "effort": "high"}
+        agent._active_fallback_service_tier_override = "normal"
         agent._voice_turn_pending = True
         begin_voice_turn_route(agent, [{"role": "user", "content": "hi"}], "system")
         try:
@@ -181,6 +182,7 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
         finally:
             end_voice_turn_route(agent)
         assert _session_info(agent, {})["reasoning_effort"] == "high"
+        assert agent._active_fallback_service_tier_override == "normal"
 
 
 @pytest.mark.parametrize("concise", [True, False])
@@ -350,3 +352,60 @@ def test_a_follow_up_the_client_submits_as_spoken_is_a_voice_aside_turn(tmp_path
         ("Actually, swap Paris for Rome.", True), ("typed", None)]
     sent = [str([m for m in body["messages"] if m["role"] == "user"][-1]["content"]) for body in main.main_requests()]
     assert [VOICE_ASIDE_NOTE in c for c in sent] == [True, False]
+
+
+@pytest.mark.parametrize("prior_policy,voice_mutation", [("normal", None), (None, "normal")])
+@pytest.mark.parametrize("outcome", ["ok", "error", "cancel"])
+def test_separate_voice_route_isolates_and_restores_fallback_policy(
+    tmp_path, monkeypatch, prior_policy, voice_mutation, outcome,
+):
+    """The voice route is its own route: it never inherits the session's fallback tier policy, and the
+    session's policy (whatever the voice turn did to the live slot) comes back with the main route."""
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    with FakeLLMServer([]) as main, FakeLLMServer([]) as voice:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=(
+            "auxiliary:\n  voice_chat:\n    provider: custom\n"
+            f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: voice-fixture-key\n"
+        ))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+        agent.request_overrides = {
+            "service_tier": "priority", "speed": "fast", "extra_body": {"store": False},
+        }
+        request = [{"role": "user", "content": "spoken question"}]
+        agent._active_fallback_service_tier_override = prior_policy
+        before = agent._build_api_kwargs(request)
+        assert before.get("service_tier") == (None if prior_policy else "priority")
+        agent._voice_turn_pending = True
+
+        def voice_turn(*args, **kwargs):
+            begin_voice_turn_route(agent, request, "system")
+            assert agent.model == "voice-model"
+            assert agent._active_fallback_service_tier_override is None
+            voice_wire = agent._build_api_kwargs(request)
+            assert voice_wire["service_tier"] == "priority"
+            assert voice_wire["speed"] == "fast"
+            assert voice_wire["extra_body"]["store"] is False
+            agent._active_fallback_service_tier_override = voice_mutation
+            if outcome != "ok":
+                raise failure("fixture interruption")
+
+        if outcome == "ok":
+            try:
+                voice_turn()
+            finally:
+                end_voice_turn_route(agent)
+        else:
+            from asyncio import CancelledError
+            from agent import conversation_loop
+
+            failure = CancelledError if outcome == "cancel" else RuntimeError
+            monkeypatch.setattr(conversation_loop, "_run_conversation_turn", voice_turn)
+            with pytest.raises(failure, match="fixture interruption"):
+                conversation_loop.run_conversation(agent, "spoken question")
+        assert agent.model == "fake-model"
+        assert agent._active_fallback_service_tier_override == prior_policy
+        restored_wire = agent._build_api_kwargs(request)
+        assert restored_wire.get("service_tier") == before.get("service_tier")
+        assert restored_wire.get("speed") == before.get("speed")

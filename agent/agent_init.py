@@ -1954,8 +1954,7 @@ def init_agent(
     read_preview_callback: Callable[..., Any] | None = None, drive_preview_callback: Callable[..., Any] | None = None,
     read_window_below_callback: Callable[..., Any] | None = None, connection_callback: Callable[..., Any] | None = None,
     tour_callback: Callable[..., Any] | None = None, theme_callback: Callable[..., Any] | None = None,
-    setup_beat_callback: Callable[..., Any] | None = None,
-    step_callback: Callable[..., Any] | None = None,
+    setup_beat_callback: Callable[..., Any] | None = None, step_callback: Callable[..., Any] | None = None,
     stream_delta_callback: Callable[..., Any] | None = None, interim_assistant_callback: Callable[..., Any] | None = None,
     tool_gen_callback: Callable[..., Any] | None = None, status_callback: Callable[..., Any] | None = None,
     notice_callback: Callable[..., Any] | None = None, notice_clear_callback: Callable[..., Any] | None = None,
@@ -1975,6 +1974,7 @@ def init_agent(
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
     tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None,
+    fallback_service_tier_override: str | None = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
@@ -2050,7 +2050,7 @@ def init_agent(
     _init_turn_state(agent, run_budget_seconds)
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
-    _init_fallback_chain(agent, fallback_model)
+    _init_fallback_chain(agent, fallback_model, fallback_service_tier_override)
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
     persistence = persistence if persistence is not None else stand_in_interface(session_db)
     _init_session_state(

@@ -162,6 +162,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     if not result.success:
         raise RuntimeError(result.error_message or f"model {override['model']!r} could not be resolved")
     runtime = dict(runtime_kwargs)
+    runtime.pop('fallback_service_tier_override', None)  # explicit one-turn route
     current_provider = runtime_kwargs.get('provider') or ''
     same_provider = (result.target_provider or '').strip().lower() == current_provider.strip().lower()
     # Only a ``model_aliases`` entry with its own ``base_url`` routes away from the session, as switch_model

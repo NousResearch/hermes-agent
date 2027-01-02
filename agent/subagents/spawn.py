@@ -263,6 +263,7 @@ def _build_child_agent(
     base_prompts: Optional[dict[tuple, str]] = None,  # one fan-out's base prompts by exact input (_base_system_prompt)
     sender_id: Optional[str] = None,  # who asked, when the parent agent may be someone else's (/review)
     delegated_from: Optional[str] = None,  # the session a continued child was first delegated from
+    fallback_service_tier_override: Optional[str] = None,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -395,6 +396,7 @@ def _build_child_agent(
                     ),
                     session_db=child_session_db, persistence=child_persistence, parent_session_id=parent_sid,
                     request_overrides=request_overrides,
+                    fallback_service_tier_override=fallback_service_tier_override,
                     session_id=session_id or getattr(child_session_db, "reserved_session_id", None),
                     tool_progress_callback=child_progress_cb,
                     iteration_budget=None,  # fresh budget per subagent
@@ -577,6 +579,7 @@ def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) ->
         "override_acp_command": creds.get("command"),
         "override_acp_args": creds.get("args"),
         "override_service_tier": creds.get("service_tier"),
+        "fallback_service_tier_override": creds.get("fallback_service_tier_override"),
         "routing_cfg": routing_cfg,
     }
 

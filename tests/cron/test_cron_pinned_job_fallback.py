@@ -77,10 +77,10 @@ def _runtime(provider):
             "api_mode": "chat_completions"}
 
 
-def _run(tmp_path, job, *, primary_error=None):
+def _run(tmp_path, job, *, primary_error=None, config=_CONFIG):
     """Run *job*; the primary resolve raises *primary_error* (if any), fallback entries succeed.
     Returns ``(success, error, requested providers, AIAgent kwargs — {} when never built)``."""
-    (tmp_path / "config.yaml").write_text(_CONFIG, encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
     requested = []
 
     def resolve(**kwargs):
@@ -165,6 +165,21 @@ def test_unpinned_job_still_walks_the_global_chain_at_resolve_time(tmp_path):
     assert (success, error) == (True, None)
     assert requested == [None, "openrouter"]
     assert (agent_kwargs["provider"], agent_kwargs["model"]) == ("openrouter", "z-ai/glm-5.2")
+
+
+def test_cron_resolution_time_fallback_passes_selected_policy_into_constructor(tmp_path):
+    from tests.agent.fallback_policy_wire import first_wire_from_runtime
+
+    success, error, _, kwargs = _run(
+        tmp_path, _job(), primary_error=AuthError("No credentials stored"),
+        config=_CONFIG + "    service_tier_override: normal\n",
+    )
+    assert (success, error) == (True, None)
+    assert kwargs["fallback_model"] == [{**_CHAIN[0], "service_tier_override": "normal"}]
+    wire, snapshot = first_wire_from_runtime(kwargs)
+    assert snapshot["fallback_service_tier_override"] == "normal"
+    for section in (wire, wire["extra_body"]):
+        assert "service_tier" not in section and "speed" not in section
 
 
 def test_unpinned_job_agent_inherits_the_global_chain_mid_run(tmp_path):

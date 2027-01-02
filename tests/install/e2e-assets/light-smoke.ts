@@ -2,7 +2,8 @@
  * Fresh-install smoke for Hermes Light, which carries no agent. The gateway is a real
  * `hermes serve` this driver starts from the checkout, under its own home; the installed app
  * connects to it through the welcome screen, chats, quits, then relaunches still connected
- * and chats again. Nothing Light owns may run or contain an agent.
+ * and chats again. Nothing Light owns may run or contain an agent. The agent on the "other
+ * computer" then uses this one: every tool Light carries must run from where Light put it.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -156,6 +157,52 @@ async function verifyRemoteOnly(app: ElectronApplication, page: Page, gateway: G
   return { resources, baseUrl: gateway.url }
 }
 
+const DEVICE_TOOLS = ['python3', 'node', 'uv', 'rg', 'cua-driver']
+
+/**
+ * The agent runs a command on this computer, through the consent card, with nothing on PATH but what Light supplies:
+ * a runner has a Python, Node and Git of its own, which would hide a toolkit that is missing, unsigned or unusable.
+ */
+async function useThisComputer(page: Page, options: LightSmokeOptions): Promise<string> {
+  const posix = (file: string): string => file.replaceAll('\\', '/')
+  const script = path.join(options.work, 'device-tools.sh')
+  const report = path.join(options.out, 'light-device-tools.txt')
+  fs.writeFileSync(script, `(
+PATH=/nonexistent
+_hermes_device_tools
+python3 -c 'import sqlite3, ssl; print("python", 6 * 7)'
+node -e 'console.log("node", 6 * 7)'
+uv --version
+rg --version
+cua-driver --version
+for tool in ${DEVICE_TOOLS.join(' ')}; do echo "$tool at $(type -P "$tool")"; done
+echo finished
+) > '${posix(report)}' 2>&1
+`)
+  const composer = page.locator('[data-slot="composer-rich-input"]').first()
+  await composer.click()
+  await page.keyboard.insertText(`E2E_CALL(terminal)[${JSON.stringify({ command: `source '${posix(script)}'`, device: 'user' })}]`)
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'Allow', exact: true }).click({ timeout: 120_000 })
+  await page.screenshot({ path: path.join(options.out, 'light-device-tools.png') }).catch((): void => {})
+
+  let found = ''
+
+  // The first command waits while Light puts its tools in place; on Windows a virus scan reads every file of them.
+  for (const deadline = Date.now() + 300_000; !/^finished\r?$/m.test(found); ) {
+    if (Date.now() > deadline) { throw new Error(`The agent's command on this computer never finished: ${found || 'no output'}`) }
+    await new Promise((resolve): void => { setTimeout(resolve, 1000) })
+    found = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
+  }
+
+  const wrong = ['python 42', 'node 42', ...DEVICE_TOOLS.map((tool: string): RegExp => new RegExp(`^${tool} at .*light-tools.toolkit-`, 'm'))]
+    .filter((expected): boolean => (typeof expected === 'string' ? !found.includes(expected) : !expected.test(found)))
+
+  if (wrong.length) { throw new Error(`Light's own tools do not all run on this computer (${wrong.join(', ')}):\n${found}`) }
+
+  return found
+}
+
 async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: Gateway, mockUrl: string): Promise<void> {
   const home = path.join(options.work, 'home')
   const userData = path.join(options.work, 'user-data')
@@ -199,6 +246,8 @@ async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: 
       provenanceCommit: options['expect-commit'],
     })
 
+    const deviceTools = phase === 'installed' ? await useThisComputer(picked, options) : undefined
+
     await gracefulClose(launched)
     app = undefined
     // Light keeps its own settings here; an agent's state would mean something ran locally.
@@ -206,7 +255,7 @@ async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: 
 
     if (local.length) { throw new Error(`Hermes Light left agent state on this computer: ${local.join(', ')}`) }
 
-    fs.writeFileSync(path.join(options.out, `desktop-chat-${phase}.json`), `${JSON.stringify({ ...chat, executable: options.exe, remote }, null, 2)}\n`)
+    fs.writeFileSync(path.join(options.out, `desktop-chat-${phase}.json`), `${JSON.stringify({ ...chat, executable: options.exe, remote, deviceTools }, null, 2)}\n`)
   } catch (error) {
     await captureFailureScreens(page, options.out, phase)
     throw error

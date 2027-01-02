@@ -75,10 +75,23 @@ Deleting an agent from the Desktop app removes its setting, so a new agent creat
 name is asked again; renaming it keeps the setting. Removing a connection, or pointing it at
 another machine, removes the settings of every agent on it.
 
-**Hermes Light** asks in the same way and keeps its own answers, apart from the full Desktop app's. On
-Windows the first command after **Allow** can take a minute while Light unpacks its built-in Git. Pointing a
+**Hermes Light** asks in the same way and keeps its own answers, apart from the full Desktop app's. The first
+command after **Allow** takes longer while Light unpacks the tools it carries. Pointing a
 connection at another machine clears only the agents you allowed; the ones you turned off stay off. For a
 gateway Light has no saved connection for, nothing is saved and **Allow** covers that chat.
+
+## Tools the agent can use there
+
+Commands run with the programs already on your computer. Where you have no working Python, Node.js, uv or
+ripgrep, the agent gets the copy that comes with Hermes; yours always wins, and nothing is installed
+system-wide. The stand-ins an operating system ships (the Microsoft Store's `python3`, and macOS's
+`/usr/bin/python3` without the developer tools) do not count as your own. Git Bash on Windows and the
+computer-use driver come with Hermes too. On macOS and Linux, `git` is the system's own.
+
+**Hermes Light** carries all of these although it has no agent of its own. It puts them in its app data folder
+the first time you allow an agent, and the **Commands and computer use** row under **This computer** removes
+them again. What an agent adds to these copies with `pip` or `npm` is gone after an update that replaces them;
+a virtual environment or a project folder keeps it.
 
 ## What the agent sees
 

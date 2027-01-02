@@ -13,9 +13,8 @@ afterEach(() => {
 
 const state = (status: LightToolsState['status'], more: Partial<LightToolsState> = {}): LightToolsState => ({
   installed: [],
-  megabytes: 89,
   status,
-  tools: ['git', 'cua-driver'],
+  tools: ['git', 'toolkit'],
   ...more
 })
 
@@ -28,17 +27,17 @@ function bridge(...answers: LightToolsState[]) {
   return { authorize, setMode, tools }
 }
 
-it('names what it downloads and how much, and installing never grants access', async () => {
+it('names the tools, and installing them never grants access', async () => {
   const { authorize, setMode, tools } = bridge(
     state('missing'),
     state('failed'),
-    state('installed', { megabytes: 0 }),
+    state('installed'),
     state('missing')
   )
   render(<LightToolsSetting offer />)
   const button = (name: string) => screen.findByRole('button', { name })
   const install = await button('Install')
-  expect(screen.getByText(/Git Bash \+ cua-driver.*89 MB.*no device access/)).toBeTruthy()
+  expect(screen.getByText(/Git Bash \+ Python.*cua-driver/)).toBeTruthy()
   fireEvent.click(install)
   await screen.findByRole('alert')
   fireEvent.click(await button('Retry'))
@@ -51,19 +50,19 @@ it('names what it downloads and how much, and installing never grants access', a
   expect(setMode).not.toHaveBeenCalled()
 })
 
-it('offers nothing while access is off, but what was downloaded can still be removed', async () => {
+it('offers nothing while access is off, but what is in place can still be removed', async () => {
   bridge(state('missing'))
   const { container, unmount } = render(<LightToolsSetting offer={false} />)
   await vi.waitFor(() => expect(window.hermesDesktop!.userDevice!.tools).toHaveBeenCalled())
   expect(container.childElementCount).toBe(0)
   unmount()
-  bridge(state('installed', { megabytes: 0, tools: ['cua-driver'] }))
+  bridge(state('installed', { tools: ['toolkit'] }))
   render(<LightToolsSetting offer={false} />)
   expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
-  expect(screen.getByText('Computer use')).toBeTruthy()
+  expect(screen.getByText('Commands and computer use')).toBeTruthy()
   for (const status of ['missing', 'failed', 'cancelled'] as const) {
     cleanup()
-    bridge(state(status, { installed: ['git'], tools: ['cua-driver'] }))
+    bridge(state(status, { installed: ['git'], tools: ['toolkit'] }))
     render(<LightToolsSetting offer={false} />)
     expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
     expect(screen.getByText('Commands')).toBeTruthy()
@@ -72,7 +71,7 @@ it('offers nothing while access is off, but what was downloaded can still be rem
 })
 
 it('shows Git being unpacked as soon as access is turned on', async () => {
-  bridge(state('missing'), state('installing', { megabytes: 0, tools: ['git'] }))
+  bridge(state('missing'), state('installing', { tools: ['git'] }))
   const { rerender } = render(<LightToolsSetting offer={false} />)
   await vi.waitFor(() => expect(window.hermesDesktop!.userDevice!.tools).toHaveBeenCalled())
   rerender(<LightToolsSetting offer />)

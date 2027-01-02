@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { LightRipgrepAction } from '../../../electron/user-device/bridge-types'
+import type { LightToolsAction } from '../../../electron/user-device/bridge-types'
 
 /** One optional Light download as main reports it: undefined while loading, null when main could not be read.
  *  Read again when *trigger* changes. */
 export function useLightDownload<S extends { status: string }>(
-  act: ((action: LightRipgrepAction) => Promise<S>) | undefined,
+  act: ((action: LightToolsAction) => Promise<S>) | undefined,
   trigger?: boolean
 ) {
   const [state, setState] = useState<S | null>()
   const serial = useRef(0)
   const request = useCallback(
-    async (action: LightRipgrepAction) => {
+    async (action: LightToolsAction) => {
       if (!act) {
         return
       }

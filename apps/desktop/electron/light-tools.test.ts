@@ -1,20 +1,7 @@
-import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync
-} from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { gzipSync } from 'node:zlib'
 
-import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/app-data' } }))
@@ -42,40 +29,31 @@ vi.mock('node:fs/promises', async importOriginal => {
   }
 })
 
-import { type LightToolPin, LightTools, lightToolsDir } from './light-tools'
+import { type LightToolPin, lightToolPins, LightTools, lightToolsDir } from './light-tools'
 import type { LightToolName } from './user-device/bridge-types'
 
-function tar(files: Record<string, string>) {
-  const blocks = Object.entries(files).flatMap(([name, text]) => {
-    const body = Buffer.from(text)
-    const header = Buffer.alloc(512)
-    header.write(name)
-    header.write('0000755', 100)
-    header.write(body.length.toString(8).padStart(11, '0'), 124)
-    header.write('0', 156)
-    return [header, body, Buffer.alloc((512 - (body.length % 512)) % 512)]
-  })
-  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
-}
+const TOOLKIT = { 'python-3/bin/python3': 'python', 'toolkit.json': '{}' }
+const GIT = { 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' }
 
-const pin = (bytes: Uint8Array, url: string, version = '2.0.0'): LightToolPin => ({
-  megabytes: 30,
-  sha256: createHash('sha256').update(bytes).digest('hex'),
-  url,
-  version
-})
-const driver = tar({ 'cua-driver': 'driver', 'helpers/run.sh': 'helper' })
-const driverPin = pin(driver, 'https://example.test/cua-driver.tar.gz')
-const request = vi.fn<typeof fetch>()
+function pin(files: Record<string, string>, version = '2.0.0') {
+  const place = vi.fn<LightToolPin['place']>(async (_bundled, target, signal) => {
+    signal.throwIfAborted()
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(target, name)), { recursive: true })
+      writeFileSync(path.join(target, name), text)
+    }
+  })
+  return { bundled: '/app', place, version }
+}
 const changed = vi.fn()
 let root: string
 let present: Set<LightToolName>
 
-const tools = (pins: Partial<Record<LightToolName, LightToolPin>> = { 'cua-driver': driverPin }) =>
+const tools = (pins: Partial<Record<LightToolName, LightToolPin>> = { toolkit: pin(TOOLKIT) }) =>
   new LightTools({
     changed,
     log: () => undefined,
-    missing: () => (['git', 'cua-driver'] as const).filter(name => !present.has(name)),
+    missing: () => (['git', 'toolkit'] as const).filter(name => !present.has(name)),
     pins,
     root
   })
@@ -83,11 +61,8 @@ const tools = (pins: Partial<Record<LightToolName, LightToolPin>> = { 'cua-drive
 beforeEach(() => {
   root = path.join(mkdtempSync(path.join(tmpdir(), 'light-tools-')), 'tools')
   present = new Set()
-  vi.stubGlobal('fetch', request)
 })
 afterEach(() => {
-  vi.unstubAllGlobals()
-  request.mockReset()
   changed.mockReset()
   disk.rename = null
   disk.hold = null
@@ -95,96 +70,78 @@ afterEach(() => {
   rmSync(path.dirname(root), { force: true, recursive: true })
 })
 
-it('downloads nothing until asked, keeps nothing it could not verify, and removes only what it installed', async () => {
-  const light = tools()
-  expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
-  expect(request).not.toHaveBeenCalled()
+it('puts the tools in place once something needs them, keeps nothing that failed, and removes what it put there', async () => {
+  const toolkit = pin(TOOLKIT)
+  const light = tools({ toolkit })
+  expect(await light.act('state')).toMatchObject({ installed: [], status: 'missing', tools: ['toolkit'] })
+  expect(light.packedToolkit()).toBe(true)
+  expect(light.toolkitDir()).toBeNull()
 
-  request.mockResolvedValueOnce(new Response(Buffer.concat([driver, Buffer.alloc(1)])))
-  expect(await light.act('install')).toMatchObject({ status: 'failed', tools: ['cua-driver'] })
+  toolkit.place.mockImplementationOnce(async (_bundled, target) => writeFileSync(path.join(target, 'half'), ''))
+  expect(await light.unpackBundled()).toBe(false)
+  expect((await light.act('state')).status).toBe('failed')
+  expect(light.packedToolkit()).toBe(false)
   expect(readdirSync(root)).toEqual([])
 
-  request.mockResolvedValueOnce(new Response(driver))
-  expect(await light.act('install')).toMatchObject({ megabytes: 0, status: 'installed', tools: ['cua-driver'] })
-  const folder = path.join(root, 'cua-driver-2.0.0')
-  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
-  expect(readFileSync(path.join(folder, 'helpers', 'run.sh'), 'utf8')).toBe('helper')
-  if (process.platform !== 'win32') {
-    expect(statSync(path.join(folder, 'cua-driver')).mode & 0o111).toBeTruthy()
-  }
+  expect(await light.unpackBundled()).toBe(true)
+  expect(light.toolkitDir()).toBe(path.join(root, 'toolkit-2.0.0'))
+  expect(readFileSync(path.join(root, 'toolkit-2.0.0/python-3/bin/python3'), 'utf8')).toBe('python')
+  expect(await light.act('state')).toMatchObject({ installed: ['toolkit'], status: 'installed', tools: ['toolkit'] })
 
-  changed.mockClear()
-  expect(await tools().act('remove')).toMatchObject({ status: 'missing' })
+  expect((await light.act('remove')).status).toBe('missing')
   expect(existsSync(root)).toBe(false)
-  expect(changed).toHaveBeenCalledOnce()
+  // Removed by the user: no agent brings them back, only the user does.
+  expect(light.packedToolkit()).toBe(false)
+})
+
+it('serves the older toolkit until the new one is in, then drops it and an earlier build’s download', async () => {
+  for (const folder of ['toolkit-1.0.0', 'cua-driver-0.82.1']) {
+    mkdirSync(path.join(root, folder), { recursive: true })
+    writeFileSync(path.join(root, folder, 'toolkit.json'), '{}')
+  }
+  const light = tools()
+  expect(light.toolkitDir()).toBe(path.join(root, 'toolkit-1.0.0'))
+  expect(light.packedToolkit()).toBe(true)
+  expect(await light.unpackBundled()).toBe(true)
+  expect(readdirSync(root)).toEqual(['toolkit-2.0.0'])
 })
 
 it.skipIf(process.platform === 'win32')('never leaves half a tool where agents look for it', async () => {
   const light = tools()
-  request.mockResolvedValueOnce(new Response(driver))
   await light.act('install')
   const parent = path.dirname(root)
 
   // The folder is in use and cannot move: everything stays.
   chmodSync(parent, 0o500)
-  expect(await light.act('remove')).toMatchObject({ status: 'removeFailed', tools: ['cua-driver'] })
-  expect(readFileSync(path.join(root, 'cua-driver-2.0.0', 'cua-driver'), 'utf8')).toBe('driver')
+  expect(await light.act('remove')).toMatchObject({ status: 'removeFailed', tools: ['toolkit'] })
+  expect(light.toolkitDir()).not.toBeNull()
   chmodSync(parent, 0o700)
 
-  // One file cannot be deleted: the tool is gone, and removing again finishes the job.
-  chmodSync(path.join(root, 'cua-driver-2.0.0', 'helpers'), 0o500)
+  // One file cannot be deleted: the tools are out of use, and removing again finishes the job.
+  disk.stuck = dir => dir.endsWith('.removed') && existsSync(dir)
   expect((await light.act('remove')).status).toBe('removeFailed')
   expect(existsSync(root)).toBe(false)
-  chmodSync(path.join(`${root}.removed`, 'cua-driver-2.0.0', 'helpers'), 0o700)
+  disk.stuck = () => false
   expect((await light.act('remove')).status).toBe('missing')
   expect(readdirSync(parent)).toEqual([])
 })
 
-it('leaves a tool the computer already has alone', async () => {
-  present.add('git').add('cua-driver')
-  const light = tools({ 'cua-driver': driverPin, git: pin(driver, 'https://example.test/git.7z.exe') })
-  expect((await light.act('state')).status).toBe('none')
-  expect((await light.act('install')).status).toBe('none')
-  expect(request).not.toHaveBeenCalled()
-})
-
-it('offers an update when Light pins a newer version, and the old copy goes once the new one is in', async () => {
-  mkdirSync(path.join(root, 'cua-driver-1.9.0'), { recursive: true })
-  writeFileSync(path.join(root, 'cua-driver-1.9.0', 'cua-driver'), 'old')
-  present.add('cua-driver').add('git')
-  const light = tools()
-  expect((await light.act('state')).status).toBe('missing')
-  request.mockResolvedValueOnce(new Response('gone', { status: 404 }))
-  expect((await light.act('install')).status).toBe('failed')
-  expect(readdirSync(root)).toEqual(['cua-driver-1.9.0'])
-  request.mockResolvedValueOnce(new Response(driver))
-  expect((await light.act('install')).status).toBe('installed')
-  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
-})
-
-it('puts back a tool whose program is gone', async () => {
-  const light = tools()
-  request.mockImplementation(async () => new Response(driver))
-  await light.act('install')
-  const program = path.join(root, 'cua-driver-2.0.0', 'cua-driver')
-  rmSync(program)
-  expect((await light.act('state')).status).toBe('missing')
-  expect((await light.act('install')).status).toBe('installed')
-  expect(readFileSync(program, 'utf8')).toBe('driver')
-  expect(readdirSync(path.dirname(root))).toEqual(['tools'])
+it('leaves Git the computer already has alone', async () => {
+  present.add('git')
+  const git = pin(GIT)
+  expect((await tools({ git }).act('install')).status).toBe('none')
+  expect(git.place).not.toHaveBeenCalled()
 })
 
 it('an old version that cannot be deleted is out of the lookups first', async () => {
-  mkdirSync(path.join(root, 'cua-driver-1.9.0'), { recursive: true })
+  mkdirSync(path.join(root, 'toolkit-1.9.0'), { recursive: true })
   disk.stuck = dir => existsSync(dir) && !dir.endsWith('.partial')
-  request.mockResolvedValueOnce(new Response(driver))
   expect((await tools().act('install')).status).toBe('installed')
-  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+  expect(readdirSync(root)).toEqual(['toolkit-2.0.0'])
 })
 
 it.runIf(process.platform === 'win32')('a cancel still counts while Windows holds the new folder', async () => {
   const light = tools()
-  request.mockResolvedValueOnce(new Response(driver))
   const held = Promise.withResolvers<void>()
   disk.rename = async () => {
     disk.rename = null
@@ -198,20 +155,9 @@ it.runIf(process.platform === 'win32')('a cancel still counts while Windows hold
   expect(readdirSync(root)).toEqual([])
 })
 
-it('drops the wrapping folder of the macOS archive so its app bundle is found', async () => {
-  const bundle = 'CuaDriver.app/Contents/MacOS/cua-driver'
-  const mac = tar({ [`release-darwin/${bundle}`]: 'signed', 'release-darwin/cua-driver': 'bare' })
-  request.mockResolvedValueOnce(new Response(mac))
-  await tools({ 'cua-driver': pin(mac, 'https://example.test/mac.tar.gz') }).act('install')
-  expect(readFileSync(path.join(root, 'cua-driver-2.0.0', bundle), 'utf8')).toBe('signed')
-})
-
 it('stops counting on its packed Git once the user cancels unpacking it', async () => {
-  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
-  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
-  writeFileSync(shipped, packed)
-  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
-  expect(light.packedGit()).toMatchObject({ gaveUp: false })
+  const light = tools({ git: pin(GIT) })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
 
   const unpacking = light.unpackBundled()
   // It starts a microtask later; a cancel before that has nothing to stop.
@@ -229,47 +175,20 @@ it('stops counting on its packed Git once the user cancels unpacking it', async 
   expect((await light.act('state')).status).toBe('cancelled')
   expect(existsSync(path.join(root, 'git-2.0.0'))).toBe(false)
 
-  // Nor is Git the user removed counted on again, until something asks for it anew.
   await light.act('install')
   expect(light.packedGit()).toBeNull()
   await light.act('remove')
   expect(light.packedGit()).toMatchObject({ gaveUp: true })
-  expect(await light.unpackBundled()).toBe(true)
-
-  // The same when only the deleting failed: the folder was already moved out of use.
-  disk.stuck = dir => dir.endsWith('.removed') && existsSync(dir)
-  expect((await light.act('remove')).status).toBe('removeFailed')
-  expect(existsSync(root)).toBe(false)
-  expect(light.packedGit()).toMatchObject({ gaveUp: true })
 })
 
-it('unpacks the package this build carries when something needs it, without downloading', async () => {
-  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
-  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
-  writeFileSync(shipped, 'damaged')
-  const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
-  const light = tools({ 'cua-driver': driverPin, git })
-  expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
-  expect(light.packedGit()).toMatchObject({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
-
-  expect(await light.unpackBundled()).toBe(false)
-  // Damaged: it is no longer a shell this computer can be said to have.
-  expect(light.packedGit()).toMatchObject({ gaveUp: true })
-  expect(await light.act('state')).toMatchObject({ installed: [], status: 'failed' })
-
-  writeFileSync(shipped, packed)
-  changed.mockClear()
-  const both = Promise.all([light.unpackBundled(), light.unpackBundled()])
-  let state = await light.act('state')
-  while (state.status === 'failed') {
-    state = await light.act('state')
-  }
-  expect(state).toMatchObject({ megabytes: 0, status: 'installing', tools: ['git'] })
-  expect(await both).toEqual([true, true])
+it('unpacks everything once for agents that ask together, and brings back a program that went missing', async () => {
+  const git = pin(GIT)
+  const toolkit = pin(TOOLKIT)
+  const light = tools({ git, toolkit })
+  expect(await Promise.all([light.unpackBundled(), light.unpackBundled()])).toEqual([true, true])
+  expect(git.place).toHaveBeenCalledOnce()
+  expect(toolkit.place).toHaveBeenCalledOnce()
   expect(changed).toHaveBeenCalledOnce()
-  expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
-  expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
-  expect(light.packedGit()).toBeNull()
 
   // Commands need bash and plugins need git: losing either one brings both back.
   for (const program of [path.join('cmd', 'git.exe'), path.join('bin', 'bash.exe')]) {
@@ -277,73 +196,11 @@ it('unpacks the package this build carries when something needs it, without down
     expect(await light.unpackBundled()).toBe(true)
     expect(existsSync(path.join(root, 'git-2.0.0', program))).toBe(true)
   }
-  expect(request).not.toHaveBeenCalled()
-
-  present.add('git').add('cua-driver')
-  rmSync(root, { recursive: true })
-  expect(await light.unpackBundled()).toBe(true)
-  expect(existsSync(root)).toBe(false)
-  expect(await tools().unpackBundled()).toBe(false)
-})
-
-it('refuses a package that writes outside its folder or holds no program', async () => {
-  for (const files of [{ '../escaped': 'x', 'cua-driver.exe': 'x' }, { 'readme.txt': 'x' }]) {
-    const zip = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, Buffer.from(text)])))
-    request.mockResolvedValueOnce(new Response(Buffer.from(zip)))
-    const light = tools({ 'cua-driver': pin(zip, 'https://example.test/win.zip') })
-    expect((await light.act('install')).status).toBe('failed')
-    expect(readdirSync(root)).toEqual([])
-  }
-})
-
-it('cancels a download in flight without leaving files, and can try again', async () => {
-  const light = tools()
-  const started = Promise.withResolvers<void>()
-  request.mockImplementationOnce(async (_url, init) => {
-    started.resolve()
-    return new Promise((_resolve, reject) =>
-      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
-    )
-  })
-  const pending = light.act('install')
-  await started.promise
-  expect((await light.act('install')).status).toBe('installing')
-  expect((await light.act('cancel')).status).toBe('cancelled')
-  await pending
-  expect(readdirSync(root)).toEqual([])
-  request.mockResolvedValueOnce(new Response(driver))
-  expect((await light.act('install')).status).toBe('installed')
-  expect(request).toHaveBeenCalledTimes(2)
-})
-
-it('announces its unpacked Git at once, and holds no agent for the download that follows', async () => {
-  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
-  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
-  writeFileSync(shipped, packed)
-  const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
-  const light = tools({ git, 'cua-driver': driverPin })
-  const downloading = Promise.withResolvers<void>()
-  const response = Promise.withResolvers<Response>()
-  request.mockImplementationOnce(() => (downloading.resolve(), response.promise))
-
-  const retry = light.act('install')
-  const waiting = light.unpackBundled()
-  await downloading.promise
-  expect(changed).toHaveBeenCalledOnce()
-  expect(await waiting).toBe(true)
-  expect((await light.act('state')).status).toBe('installing')
-  // One that asks during the download has nothing to wait for either.
-  expect(await light.unpackBundled()).toBe(true)
-
-  response.resolve(new Response(driver))
-  expect((await retry).status).toBe('installed')
+  expect(await tools({}).unpackBundled()).toBe(false)
 })
 
 it('counts its Git as packed until it is announced, however slow the cleanup after it', async () => {
-  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
-  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
-  writeFileSync(shipped, packed)
-  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
+  const light = tools({ git: pin(GIT) })
   const cleaning = Promise.withResolvers<void>()
   const cleaned = Promise.withResolvers<void>()
   disk.hold = () => (existsSync(path.join(root, 'git-2.0.0')) ? (cleaning.resolve(), cleaned.promise) : undefined)
@@ -362,24 +219,18 @@ it('counts its Git as packed until it is announced, however slow the cleanup aft
   expect(light.packedGit()).toBeNull()
 })
 
-it('offers another try only once the last one has cleaned up, so the click counts', async () => {
-  const light = tools()
-  const cleaning = Promise.withResolvers<void>()
-  const cleaned = Promise.withResolvers<void>()
-  request.mockImplementationOnce(async () => {
-    disk.hold = () => (cleaning.resolve(), cleaned.promise)
-    return new Response('gone', { status: 404 })
-  })
-  const failing = light.act('install')
-  await cleaning.promise
-  expect((await light.act('state')).status).toBe('installing')
-  cleaned.resolve()
-  expect((await failing).status).toBe('failed')
-  expect((await light.act('state')).status).toBe('failed')
+it('copies the toolkit out of the app under the id its build gave it', async () => {
+  const resources = path.join(path.dirname(root), 'resources')
+  const bundled = path.join(resources, 'device-tools')
+  expect(lightToolPins('linux-x64', resources)).toEqual({})
+  mkdirSync(path.join(bundled, 'uv-1'), { recursive: true })
+  writeFileSync(path.join(bundled, 'uv-1', 'uv'), 'uv')
+  writeFileSync(path.join(bundled, 'toolkit.json'), JSON.stringify({ id: '0123456789abcdef' }))
 
-  disk.hold = null
-  request.mockResolvedValueOnce(new Response(driver))
-  expect((await light.act('install')).status).toBe('installed')
+  const light = tools(lightToolPins('linux-x64', resources))
+  expect(await light.unpackBundled()).toBe(true)
+  expect(light.toolkitDir()).toBe(path.join(root, 'toolkit-0123456789abcdef'))
+  expect(readFileSync(path.join(light.toolkitDir()!, 'uv-1', 'uv'), 'utf8')).toBe('uv')
 })
 
 it.runIf(process.platform === 'win32')('keeps the tools of an isolated run apart from the installed app', () => {

@@ -5,15 +5,9 @@
 // timeout or cancel: a script that backgrounds a job (`server &`, a nohup wrapper)
 // returns when the shell exits, and the job keeps running.
 import { type ChildProcess, spawn } from 'node:child_process'
-import { resolve } from 'node:path'
+import path, { resolve } from 'node:path'
 
-import { shellPath } from './descriptor'
-
-let deviceRipgrep: (() => string | null) | undefined
-
-export function setDeviceRipgrep(resolve: (() => string | null) | undefined): void {
-  deviceRipgrep = resolve
-}
+import { type DeviceTool, shellPath } from './descriptor'
 
 /** The last this many bytes of output are kept; earlier output is dropped and `truncated` set. */
 export const DEVICE_EXEC_OUTPUT_CAP = 1024 * 1024
@@ -40,6 +34,10 @@ export interface DeviceExecSpec {
   spawnCwd: string
   isWindows: boolean
   outputCap?: number
+  /** The cua-driver commands must run with. */
+  cuaDriver?: null | string
+  /** Used where this computer has no working copy of its own. */
+  tools?: DeviceTool[]
 }
 
 export interface DeviceExecOutcome {
@@ -54,6 +52,53 @@ export interface RunningDeviceExec {
 }
 
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+
+/**
+ * Defines and runs `_hermes_device_tools`, which puts what Hermes supplies on PATH. The user's own Python, Node, uv or
+ * rg always wins, also over a stand-in the OS put before it on PATH (Microsoft Store aliases, and macOS's
+ * /usr/bin/python3 without the developer tools, which opens an installer dialog). A backend sources its saved PATH after this, so a
+ * current one calls the function again (terminal_backends/device.py). It starts no process except on that macOS path:
+ * each one costs tens of milliseconds in Git Bash.
+ */
+export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, platform: NodeJS.Platform): string {
+  const folder = (dir: string) => quote(shellPath(dir, platform))
+  const calls = (spec.tools ?? []).map(({ commands, dir }) => `_hermes_tool ${folder(dir)} ${commands.join(' ')}`)
+
+  if (spec.cuaDriver) {
+    const dir = folder(path.dirname(spec.cuaDriver))
+    calls.push(`case "$PATH:" in ${dir}:*) ;; *) PATH=${dir}:$PATH ;; esac`)
+  }
+
+  if (!calls.length) {
+    return ''
+  }
+
+  const standIn =
+    platform === 'darwin'
+      ? '[ "$at" = /usr/bin ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1'
+      : '[[ $at = */Microsoft/WindowsApps ]]'
+
+  return `_hermes_tool() {
+  local dir=$1 rest="$PATH:" at name hidden=; shift
+  while [ -n "$rest" ]; do
+    at=\${rest%%:*}; rest=\${rest#*:}
+    [ -n "$at" ] || continue
+    for name in "$@"; do
+      [ -x "$at/$name" ] && [ ! -d "$at/$name" ] || continue
+      if ${standIn}; then hidden=1; continue; fi
+      [ -z "$hidden" ] || PATH=$at:$dir:$PATH
+      return 0
+    done
+  done
+  PATH=$dir:$PATH
+}
+_hermes_device_tools() {
+  ${calls.join('\n  ')}
+  return 0
+}
+_hermes_device_tools
+`
+}
 
 /** The script with its `cd` prefix: a missing cwd fails the command instead of running elsewhere. */
 export const scriptFor = (spec: Pick<DeviceExecSpec, 'command' | 'cwd'>) =>
@@ -130,12 +175,7 @@ function windowsExecHost(): string {
 
 export function runDeviceExec(spec: DeviceExecSpec, host?: string): RunningDeviceExec {
   const output = new TailBuffer(spec.outputCap ?? DEVICE_EXEC_OUTPUT_CAP)
-  // A device session sources a PATH snapshot. Bind just rg for this invocation, never a directory of commands.
-  const rg = deviceRipgrep?.()
-  const prefix = rg
-    ? `_hermes_rg=${quote(shellPath(rg, process.platform))}\nrg() { [ -n "\${_hermes_rg-}" ] || return 127; "$_hermes_rg" "$@"; }\n`
-    : ''
-  const args = [spec.login ? '-lc' : '-c', prefix + scriptFor(spec)]
+  const args = [spec.login ? '-lc' : '-c', toolsPrelude(spec, process.platform) + scriptFor(spec)]
 
   const executable = spec.isWindows ? (host ?? windowsExecHost()) : spec.shell
   const child = spawn(executable, spec.isWindows ? [spec.shell, ...args] : args, {

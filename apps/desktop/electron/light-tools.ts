@@ -1,51 +1,43 @@
-// Git Bash and cua-driver for Light. A Windows build carries Git's package and unpacks it once something
-// needs it; the rest is downloaded only when the user asks. Each lands in a `<name>-<version>` folder,
-// the layout the device lookups already search.
+// What a remote agent needs on this computer and Light carries: Python, Node, uv, ripgrep and cua-driver (the
+// toolkit), and Git Bash on Windows. Each is put into a `<name>-<version>` folder once something needs it.
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { copyFile, cp, mkdir, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { app } from 'electron'
-import { unzipSync } from 'fflate'
 
 import { resolveDesktopUserData } from './data-paths'
 import { isLightVariant } from './install-stamp'
-import { download, tarFiles } from './light-download'
 import { verifyChannelDownload } from './updater/channel-native'
 import type { LightToolName, LightToolsAction, LightToolsState } from './user-device/bridge-types'
-import { CUA_DRIVER_FILES } from './user-device/descriptor'
 
 export interface LightToolPin {
-  url: string
-  sha256: string
   version: string
-  /** Rounded download size, shown before the user agrees to it. */
-  megabytes: number
-  /** This build's own copy of the package: nothing to download. */
-  bundled?: string
+  /** This build's own copy. */
+  bundled: string
+  /** Puts the tool into the empty folder *target*. */
+  place: (bundled: string, target: string, signal: AbortSignal) => Promise<void>
 }
 
 type Pins = Partial<Record<LightToolName, LightToolPin>>
 
-/** Staged by scripts/bundles/desktop_prepare.py. Not named `.exe`: signing it would break its pinned hash. */
+/** Both staged by scripts/bundles/light_tools.py. Git is not named `.exe`: signing it would break its pinned hash. */
 const BUNDLED_GIT = 'portable-git.sfx'
-const MAX_DOWNLOAD = 128 * 1024 * 1024
-const MAX_EXPANDED = 384 * 1024 * 1024
-const DOWNLOAD_TIMEOUT_MS = 30 * 60_000
+const BUNDLED_TOOLKIT = 'device-tools'
+/** Names the exact tool versions, and is the last file the build writes. */
+const TOOLKIT_ID = 'toolkit.json'
 const EXTRACT_TIMEOUT_MS = 10 * 60_000
 /** What the lookups run: bash for commands, git for plugins. */
 const GIT_FILES = [path.join('bin', 'bash.exe'), path.join('cmd', 'git.exe')]
-const MEGABYTES: Record<LightToolName, Record<string, number>> = {
-  git: { 'win32-arm64': 57, 'win32-x64': 57 },
-  'cua-driver': {
-    'darwin-arm64': 70,
-    'darwin-x64': 70,
-    'linux-arm64': 28,
-    'linux-x64': 30,
-    'win32-arm64': 30,
-    'win32-x64': 32
+
+function toolkitVersion(folder: string): null | string {
+  try {
+    const { id } = JSON.parse(readFileSync(path.join(folder, TOOLKIT_ID), 'utf8')) as { id?: unknown }
+    return typeof id === 'string' && /^[a-f0-9]{16}$/.test(id) ? id : null
+  } catch {
+    return null
   }
 }
 
@@ -53,19 +45,17 @@ export function lightToolPins(
   target = `${process.platform}-${process.arch}`,
   resources = process.resourcesPath || ''
 ): Pins {
-  const packages: Record<string, { version: string; artifacts: Record<string, { url: string; sha256: string }> }> =
-    require('../../../pm/lock.json').packages
   const pins: Pins = {}
-  for (const name of ['git', 'cua-driver'] as const) {
-    const artifact = packages[name].artifacts[target]
-    const megabytes = MEGABYTES[name][target]
-    if (artifact && megabytes) {
-      pins[name] = { megabytes, sha256: artifact.sha256, url: artifact.url, version: packages[name].version }
-    }
+  const sfx = path.join(resources, BUNDLED_GIT)
+  const { version, artifacts } = require('../../../pm/lock.json').packages.git
+  const artifact: undefined | { url: string; sha256: string } = artifacts[target]
+  if (artifact && existsSync(sfx)) {
+    pins.git = { bundled: sfx, place: (from, to, signal) => placeGit(from, to, artifact, signal), version }
   }
-  const bundled = path.join(resources, BUNDLED_GIT)
-  if (pins.git && existsSync(bundled)) {
-    pins.git.bundled = bundled
+  const toolkit = path.join(resources, BUNDLED_TOOLKIT)
+  const id = toolkitVersion(toolkit)
+  if (id) {
+    pins.toolkit = { bundled: toolkit, place: placeToolkit, version: id }
   }
   return pins
 }
@@ -96,41 +86,19 @@ function selfExtract(file: string, target: string, signal: AbortSignal): Promise
   })
 }
 
-async function unpackInto(archive: string, target: string, signal: AbortSignal) {
-  if (archive.endsWith('.exe')) {
-    return selfExtract(archive, target, signal)
-  }
-  const bytes = await readFile(archive)
-  const files: { name: string; mode: number; bytes: Uint8Array }[] = []
-  if (archive.endsWith('.zip')) {
-    let expanded = 0
-    const entries = unzipSync(bytes, {
-      filter: entry => {
-        expanded += entry.originalSize
-        if (expanded > MAX_EXPANDED) {
-          throw new Error('Package too large')
-        }
-        return !entry.name.endsWith('/')
-      }
-    })
-    files.push(...Object.entries(entries).map(([name, data]) => ({ bytes: data, mode: 0o755, name })))
-  } else {
-    for await (const entry of tarFiles(bytes, MAX_EXPANDED)) {
-      files.push(entry)
-    }
-  }
-  // The macOS archive wraps everything in one versioned folder; the others do not.
-  const top = files[0]?.name.split('/')[0]
-  const wrapped = files.every(file => file.name.startsWith(`${top}/`))
-  for (const file of files) {
-    signal.throwIfAborted()
-    const out = path.join(target, wrapped ? file.name.slice(top.length + 1) : file.name)
-    if (!out.startsWith(target + path.sep)) {
-      throw new Error('Unsafe path in package')
-    }
-    await mkdir(path.dirname(out), { recursive: true })
-    await writeFile(out, file.bytes, { flag: 'wx', mode: file.mode & 0o755 })
-  }
+async function placeGit(bundled: string, target: string, pin: { url: string; sha256: string }, signal: AbortSignal) {
+  // Copied out first: other programs may not start one inside a packaged Windows app.
+  const program = `${target}.exe`
+  await copyFile(bundled, program)
+  const { size } = await stat(program)
+  await verifyChannelDownload([program], { key: pin.url, sha256: pin.sha256, size })
+  await selfExtract(program, target, signal)
+}
+
+/** Out of the app: Windows lets no other program start one inside a package, an AppImage's mount ends with the app,
+ *  and what an agent installs with pip or npm must not change a signed app. */
+async function placeToolkit(bundled: string, target: string) {
+  await cp(bundled, target, { mode: constants.COPYFILE_FICLONE, recursive: true, verbatimSymlinks: true })
 }
 
 /** A Windows antivirus scan can hold a new folder for a moment. */
@@ -150,7 +118,7 @@ async function moveInto(from: string, to: string, signal?: AbortSignal) {
 
 function hasProgram(name: LightToolName, folder: string) {
   const has = (file: string) => existsSync(path.join(folder, file))
-  return name === 'git' ? GIT_FILES.every(has) : CUA_DRIVER_FILES.some(has)
+  return name === 'git' ? GIT_FILES.every(has) : has(TOOLKIT_ID)
 }
 
 const removeTree = (dir: string) => rm(dir, { force: true, maxRetries: 10, recursive: true, retryDelay: 200 })
@@ -167,13 +135,10 @@ export interface LightToolsHost {
 
 export class LightTools {
   private status: LightToolsState['status'] | null = null
-  private percent: number | undefined
   /** The user removed the tools: they come back only when the user allows an agent or asks for them. */
   private removed = false
   private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
-  /** Settles once a running job has this build's own tools in place, before any download it goes on to. */
-  private unpacked?: PromiseWithResolvers<void>
   /** This build's own Git is being put in place: it counts as packed until `changed` has announced it. */
   private settling = false
 
@@ -210,44 +175,36 @@ export class LightTools {
 
   private state(): LightToolsState {
     const wanted = this.wanted()
-    const downloads = wanted.filter(name => !this.host.pins[name]!.bundled)
     const installed = (Object.keys(this.host.pins) as LightToolName[]).filter(name => this.owned(name).length)
-    const tools = this.active ?? (downloads.length ? downloads : wanted)
+    const tools = this.active ?? wanted
     return {
       installed,
-      megabytes: tools
-        .filter(name => downloads.includes(name))
-        .reduce((sum, name) => sum + this.host.pins[name]!.megabytes, 0),
-      percent: this.percent,
       status: this.status ?? (wanted.length ? 'missing' : installed.length ? 'installed' : 'none'),
       tools: tools.length ? tools : installed
     }
   }
 
+  /** Where agents find the toolkit, once it is in place. An older one serves until the new one is. */
+  toolkitDir(): null | string {
+    const folders = this.owned('toolkit').map(folder => path.join(this.host.root, folder))
+    const pinned = path.join(this.host.root, `toolkit-${this.host.pins.toolkit?.version}`)
+    return [pinned, ...folders].find(folder => hasProgram('toolkit', folder)) ?? null
+  }
+
   private async installOne(name: LightToolName, pin: LightToolPin, stage: string, signal: AbortSignal) {
-    const archive = path.join(stage, path.basename(new URL(pin.url).pathname))
     const target = path.join(stage, name)
     await mkdir(target, { mode: 0o700, recursive: true })
-    if (pin.bundled) {
-      // Copied out first: other programs may not start one inside a packaged Windows app.
-      await copyFile(pin.bundled, archive)
-    } else {
-      await download(archive, pin.url, signal, {
-        limit: MAX_DOWNLOAD,
-        onPercent: percent => (this.percent = percent),
-        timeoutMs: DOWNLOAD_TIMEOUT_MS
-      })
-      this.percent = undefined
-    }
-    const { size } = await stat(archive)
-    await verifyChannelDownload([archive], { key: pin.url, sha256: pin.sha256, size })
-    await unpackInto(archive, target, signal)
+    await pin.place(pin.bundled, target, signal)
     if (!hasProgram(name, target)) {
       throw new Error(`The ${name} package has no program in it`)
     }
     signal.throwIfAborted()
     const folder = `${name}-${pin.version}`
     const outdated = this.owned(name).filter(owned => owned !== folder)
+    if (name === 'toolkit') {
+      // Downloaded on request by earlier Light builds; the toolkit has it.
+      outdated.push(...this.folders().filter(old => old.startsWith('cua-driver-')))
+    }
     if (existsSync(path.join(this.host.root, folder))) {
       await this.discard(path.join(this.host.root, folder))
     }
@@ -263,30 +220,22 @@ export class LightTools {
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
     this.removed = false
-    this.unpacked = Promise.withResolvers()
     this.active = names
     try {
       for (const name of names) {
         await removeTree(stage)
-        this.settling ||= name === 'git' && Boolean(this.host.pins.git?.bundled)
+        this.settling ||= name === 'git'
         await this.installOne(name, this.host.pins[name]!, stage, signal)
-        if (this.host.pins[name]!.bundled && name !== names.at(-1)) {
-          this.settling = false
-          this.host.changed()
-          this.unpacked?.resolve()
-        }
       }
       ended = null
     } catch (error) {
       ended = signal.aborted ? 'cancelled' : 'failed'
       this.host.log(`[light-tools] install ${ended}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    this.percent = undefined
     // Another action does nothing until this job is over, so say so only then.
     await removeTree(stage).catch(() => undefined)
     this.status = ended
     this.active = undefined
-    this.unpacked = undefined
     this.settling = false
     this.host.changed()
   }
@@ -314,6 +263,17 @@ export class LightTools {
     return done
   }
 
+  /** The toolkit is still inside the app and will be put in place for the next agent that is allowed. */
+  packedToolkit(): boolean {
+    return (
+      !this.removed &&
+      this.status !== 'failed' &&
+      this.status !== 'cancelled' &&
+      Boolean(this.host.pins.toolkit) &&
+      this.wanted().includes('toolkit')
+    )
+  }
+
   /**
    * This build's own Git while it is still packed: where its bash will be, whether the user removed it or the last
    * try ended without it, and whether it is going in now (an older one it replaces may already be gone).
@@ -321,7 +281,7 @@ export class LightTools {
   packedGit(): { gaveUp: boolean; settling: boolean; shell: string } | null {
     const pin = this.host.pins.git
 
-    return pin?.bundled && (this.settling || this.wanted().includes('git'))
+    return pin && (this.settling || this.wanted().includes('git'))
       ? {
           gaveUp: this.removed || this.status === 'failed' || this.status === 'cancelled',
           settling: this.settling,
@@ -332,15 +292,14 @@ export class LightTools {
 
   /** Something needs a tool this build carries. True once every such tool is in place. */
   async unpackBundled(): Promise<boolean> {
-    const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)
     // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
     const joined = this.active ?? []
-    await (this.unpacked ? Promise.race([this.pending?.done, this.unpacked.promise]) : this.pending?.done)
-    const names = missing().filter(name => !joined.includes(name))
+    await this.pending?.done
+    const names = this.wanted().filter(name => !joined.includes(name))
     if (names.length) {
       await (this.pending?.done ?? this.run(signal => this.install(names, signal)))
     }
-    return Object.values(this.host.pins).some(pin => pin.bundled) && !missing().length
+    return Object.keys(this.host.pins).length > 0 && !this.wanted().length
   }
 
   async act(action: LightToolsAction): Promise<LightToolsState> {

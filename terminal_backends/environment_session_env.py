@@ -365,7 +365,7 @@ def _wrap_command_script(
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
     secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
-    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
+    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None, after_snapshot: str = "") -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
@@ -385,6 +385,7 @@ def _wrap_command_script(
     With *secret_src* the backend already opened the snapshot to source (its own, else the first
     ancestor's) and the script reads that open file, never a newer one published meanwhile.
     Any spelling of *declared_keys* keeps this command's own value, never the snapshot's.
+    *after_snapshot* is a line run once the saved state is back, before the command.
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
@@ -404,6 +405,8 @@ def _wrap_command_script(
     elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
+    if after_snapshot:
+        parts.append(after_snapshot)
     run = f"{_DROP_CONFIRMATION_ALIASES}; " + (_eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'")
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',

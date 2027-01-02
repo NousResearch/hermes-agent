@@ -150,25 +150,6 @@ describe('Remote execution for an SSH alias', () => {
     expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: [] })
   })
 
-  it('offers an independent tool install before Light is allowed to run anything', async () => {
-    $connectionsRegistry.set(registry)
-    $userDevice.set({ agents: {}, boundToGateway: true, descriptor })
-    const ripgrep = vi.fn(async (action: string) => ({
-      status: action === 'install' ? 'installed' : 'missing', version: '15.2.0'
-    }))
-    Object.assign(window.hermesDesktop!.userDevice!, { ripgrep })
-
-    await act(async () => {
-      render(<AgentUserDeviceSetting owner={owner} />)
-    })
-    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
-    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
-    await screen.findByRole('button', { name: 'Remove' })
-    expect(ripgrep.mock.calls.flat()).toEqual(['state', 'install'])
-    expect(setMode).not.toHaveBeenCalled()
-    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
-  })
-
   it('cannot opt in from a stale settings page after a Lite connection was removed', async () => {
     $connectionsRegistry.set({ ...registry, connections: [] })
     $userDevice.set({ agents: {}, boundToGateway: true, descriptor })

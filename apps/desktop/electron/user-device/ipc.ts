@@ -3,6 +3,7 @@
 // (with the agent each came from). Main owns the authority (see authority.ts); a mode change is broadcast
 // so every window re-declares on its remote connections.
 import fs from 'node:fs'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { app, BrowserWindow, ipcMain } from 'electron'
@@ -24,7 +25,6 @@ import type { CloudAgentRegistry } from '../cloud-agent-auth'
 import { onConnectionEvicted } from '../connection-caches'
 import type { RegistryConnection } from '../connection-registry'
 import { isLightVariant } from '../install-stamp'
-import { registerLightRipgrepIpc } from '../light-ripgrep-ipc'
 import { lightToolsDir } from '../light-tools'
 import { registerLightToolsIpc } from '../light-tools-ipc'
 import { mountFreeEnv } from '../relaunch-target'
@@ -65,24 +65,13 @@ const STRIPPED_ENV = [
   /^ELECTRON_/i
 ]
 
-export function deviceExecEnv(
-  base: NodeJS.ProcessEnv,
-  isWindows: boolean,
-  cuaDriver: null | string
-): NodeJS.ProcessEnv {
+export function deviceExecEnv(base: NodeJS.ProcessEnv, isWindows: boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
 
   for (const [key, value] of Object.entries(base)) {
     if (!STRIPPED_ENV.some(pattern => pattern.test(key))) {
       env[key] = value
     }
-  }
-
-  // Put the chosen cua-driver first on PATH so `cua-driver call ...` names it, not another copy.
-  if (cuaDriver) {
-    const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-
-    env[pathKey] = [path.dirname(cuaDriver), env[pathKey]].filter(Boolean).join(path.delimiter)
   }
 
   return applyWindowsMsysBashEnvDefaults(env, isWindows)
@@ -116,27 +105,28 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const settings = readUserDeviceSettings(settingsFile, light)
   let facts: DeviceFacts | null = null
   const isWindows = process.platform === 'win32'
-  const downloaded = lightToolsDir()
+  const lightTools = lightToolsDir()
 
   const host =
     deps.host ??
     (() =>
       realDescriptorHost({
         appVersion: app.getVersion(),
-        bundledToolsDir: deps.bundledToolsDir ?? downloaded,
+        bundledToolsDir: deps.bundledToolsDir ?? lightTools,
         findOnPath: deps.findOnPath,
         hermesToolsDirs: [
-          ...(downloaded ? [downloaded] : []),
+          ...[tools?.toolkitDir()].filter(dir => typeof dir === 'string'),
           ...hermesToolsDirs(deps.hermesHome, process.env, isWindows)
         ]
       }))
 
-  // Detection spawns sw_vers and walks tool dirs: once, on first use, and again after a Light download.
+  // Detection spawns sw_vers and walks tool dirs: once, on first use, and again when Light's tools change.
   const currentFacts = () => (facts ??= detectDeviceFacts(host(), settings.deviceId))
 
-  /** Git Bash this build still has packed counts as this computer's shell: `authorize` waits for it. */
+  /** What this build still has packed counts as this computer's own: `authorize` waits for it. */
   const descriptor = () => {
-    const found = currentFacts().descriptor
+    const known = currentFacts().descriptor
+    const found = tools?.packedToolkit() ? { ...known, computer_use: true } : known
     const packed = found.shell_available ? null : tools?.packedGit()
 
     return packed && !packed.gaveUp ? { ...found, shell: packed.shell, shell_available: true } : found
@@ -145,9 +135,11 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const authority = new UserDeviceAuthority({
     deviceId: settings.deviceId,
     execHost: () => ({
-      env: deviceExecEnv(mountFreeEnv(process.env, currentFacts().shellExecutable ?? ''), isWindows, currentFacts().cuaDriver),
+      cuaDriver: currentFacts().cuaDriver,
+      env: deviceExecEnv(mountFreeEnv(process.env, currentFacts().shellExecutable ?? ''), isWindows),
       isWindows,
-      spawnCwd: currentFacts().descriptor.home
+      spawnCwd: currentFacts().descriptor.home,
+      tools: currentFacts().tools
     }),
     agents: settings.agents,
     run: runDeviceExec,
@@ -172,19 +164,19 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }
   }
 
-  registerLightRipgrepIpc()
   const tools = registerLightToolsIpc({
     changed: () => {
       facts = null
       broadcast()
     },
     log: rememberLog,
-    missing: () => {
-      const { cuaDriver, shellExecutable } = currentFacts()
-
-      return [...(shellExecutable ? [] : ['git' as const]), ...(cuaDriver ? [] : ['cua-driver' as const])]
-    }
+    missing: () => [...(currentFacts().shellExecutable ? [] : ['git' as const]), 'toolkit']
   })
+
+  if (light) {
+    // Earlier Light builds downloaded ripgrep here on request; the toolkit has it.
+    void rm(path.join(app.getPath('userData'), 'light-ripgrep'), { force: true, recursive: true }).catch(() => undefined)
+  }
 
   const save = (agents: Record<string, UserDeviceMode>, apply: () => void) => {
     try {
@@ -392,6 +384,11 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       return waited || (packed.gaveUp && !consented)
         ? { code: DEVICE_CANNOT_RUN, message: GIT_BASH_NEEDED, ok: false }
         : unpackGit().then(() => authorize(params, rawAgent, allowed, true))
+    }
+
+    // The first agent allowed waits for its tools. If that fails, commands still run with what this computer has.
+    if (granting && !waited && tools?.packedToolkit()) {
+      return unpackGit().then(() => authorize(params, rawAgent, allowed, true))
     }
 
     return authority.authorize(params, agent, consented)

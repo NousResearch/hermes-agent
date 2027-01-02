@@ -177,6 +177,8 @@ module.exports = {
     ...(['bundled', 'store'].includes(process.env.HERMES_DESKTOP_VARIANT || '')
       ? [{ from: 'build/agent-payload', to: 'agent-payload' }]
       : []),
+    // Light puts these outside the app before a remote agent runs them (electron/light-tools.ts).
+    ...(light ? [{ from: 'build/device-tools', to: 'device-tools' }] : []),
     {
       from: 'assets/icon.ico',
       to: 'icon.ico'

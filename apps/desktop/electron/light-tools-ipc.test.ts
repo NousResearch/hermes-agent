@@ -37,32 +37,26 @@ afterEach(() => {
 })
 
 it.each([false, true])(
-  'only exposes the downloads on Light (light=%s) and never installs on launch',
+  'only exposes the tools on Light (light=%s) and never installs on launch',
   async light => {
     host.light = light
     await import('./preload')
     const device = host.expose.mock.calls.find(([key]) => key === 'hermesDesktop')![1].userDevice
     expect(host.invoke).not.toHaveBeenCalled()
     if (!light) {
-      expect(device.ripgrep).toBeUndefined()
       expect(device.tools).toBeUndefined()
       return
     }
-    expect(device.ripgrep).toBeTypeOf('function')
-    await device.ripgrep('install')
-    expect(host.invoke).toHaveBeenCalledExactlyOnceWith('hermes:light-ripgrep', 'install')
     await device.tools('state')
     expect(host.invoke).toHaveBeenLastCalledWith('hermes:light-tools', 'state')
   }
 )
 
 it.each(['bundled', 'bootstrap', 'light'])('only admits app-frame actions on Light (%s)', async payload => {
-  const network = vi.fn()
-  vi.stubGlobal('fetch', network)
   vi.stubGlobal('__HERMES_INSTALL_STAMP__', { payload })
   host.userData = mkdtempSync(path.join(tmpdir(), 'light-ipc-'))
-  const { registerLightRipgrepIpc } = await import('./light-ripgrep-ipc')
-  registerLightRipgrepIpc()
+  const { registerLightToolsIpc } = await import('./light-tools-ipc')
+  registerLightToolsIpc({ changed: vi.fn(), log: vi.fn(), missing: () => [] })
   if (payload !== 'light') {
     expect(host.handle).not.toHaveBeenCalled()
     return
@@ -70,9 +64,8 @@ it.each(['bundled', 'bootstrap', 'light'])('only admits app-frame actions on Lig
   const [channel, run] = host.handle.mock.calls[0]
   const sender = { mainFrame: {} }
   const event = { sender, senderFrame: sender.mainFrame }
-  expect(channel).toBe('hermes:light-ripgrep')
+  expect(channel).toBe('hermes:light-tools')
   await run(event, 'state')
   expect(() => run({ sender, senderFrame: {} }, 'install')).toThrow()
   expect(() => run(event, { action: 'install', url: 'https://example.invalid' })).toThrow()
-  expect(network).not.toHaveBeenCalled()
 })

@@ -41,6 +41,7 @@ const {
 /** @param {{ platform?: { nodeName: string }, arch?: string }} [context] */
 export default async function beforeBuild(context) {
   const desktop = path.join(import.meta.dirname, '..')
+  if (light) assertLightToolkit(desktop)
   if (light && context?.platform?.nodeName === 'win32') assertLightGit(desktop, `win32-${context.arch}`)
   stageMsixAssets()
   writeMsixExtensions()
@@ -54,8 +55,16 @@ export default async function beforeBuild(context) {
   return false
 }
 
+/** electron-builder only warns about a missing resource. @param {string} desktop */
+export function assertLightToolkit(desktop) {
+  const folder = path.join(desktop, 'build', 'device-tools')
+  if (!fs.existsSync(path.join(folder, 'toolkit.json'))) {
+    throw new Error(`${folder} has no tools for remote agents. Build Light with scripts/bundles/desktop.py --variant light`)
+  }
+}
+
 /**
- * electron-builder only warns about a missing resource, which would ship a Light that cannot run commands.
+ * The same for Git: without it, Light could not run commands.
  * @param {string} desktop @param {string} target
  */
 export function assertLightGit(desktop, target) {

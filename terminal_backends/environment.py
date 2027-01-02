@@ -255,6 +255,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
     # Snapshot creation timeout (override for slow cold-starts).
     _snapshot_timeout: int = 30
+    # A shell line run after the saved session state is sourced, before the command.
+    _after_snapshot: str = ""
 
     # Re-dump exported env into the snapshot after each command (see __init__).
     _persist_env: bool = True
@@ -501,6 +503,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            after_snapshot=self._after_snapshot,
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 

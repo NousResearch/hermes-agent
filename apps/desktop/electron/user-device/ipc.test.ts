@@ -78,8 +78,7 @@ describe('deviceExecEnv', () => {
         STRIPE_KEY: 'k',
         USER: 'u'
       },
-      false,
-      null
+      false
     )
 
     expect(env).toEqual({
@@ -196,13 +195,14 @@ describe('Lite device consent', () => {
     fs.rmSync(dir, { force: true, recursive: true })
   })
 
-  it('finds a downloaded tool, and stops offering it as soon as it is removed', async () => {
+  it('finds the tools it put in place, and stops offering them as soon as they are removed', async () => {
     electron.userData = path.join(dir, 'tools')
     electron.light = true
     vi.stubEnv('LOCALAPPDATA', '')
-    const folder = path.join(electron.userData, 'light-tools', 'cua-driver-0.0.1')
-    fs.mkdirSync(folder, { recursive: true })
-    fs.writeFileSync(path.join(folder, 'cua-driver'), '')
+    const folder = path.join(electron.userData, 'light-tools', 'toolkit-1')
+    fs.mkdirSync(path.join(folder, 'cua-driver-0.0.1'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'cua-driver-0.0.1', 'cua-driver'), '')
+    fs.writeFileSync(path.join(folder, 'toolkit.json'), '{}')
     const api = registerUserDeviceIpc({
       findOnPath: () => null,
       hermesHome: electron.userData,

@@ -1,15 +1,15 @@
 import { Button } from '@/components/ui/button'
 
-import type { LightRipgrepAction } from '../../../electron/user-device/bridge-types'
+import type { LightToolsAction } from '../../../electron/user-device/bridge-types'
 import { ListRow } from '../settings/primitives'
 
 /** What a download's status says, and the button that moves it on. */
-export type LightDownloadStep = [message: string, label?: string, action?: LightRipgrepAction]
+export type LightDownloadStep = [message: string, label?: string, action?: LightToolsAction]
 
 interface LightDownloadRowProps {
   description: null | string
   failed: boolean
-  onAction: (action: LightRipgrepAction) => void
+  onAction: (action: LightToolsAction) => void
   step: LightDownloadStep
   title: string
 }

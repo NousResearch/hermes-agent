@@ -168,7 +168,7 @@ def test_windows_light_carries_the_pinned_git_package_untouched(tmp_path):
     import hashlib
 
     from pm.store import Store, fetch_entry_name
-    from scripts.bundles.desktop_prepare import stage_light_git
+    from scripts.bundles.light_tools import stage_light_git
 
     package = b"portable git"
     digest = hashlib.sha256(package).hexdigest()

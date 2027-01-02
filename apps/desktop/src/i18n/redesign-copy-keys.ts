@@ -9,7 +9,6 @@ import { isRecord } from '@hermes/shared/i18n'
 
 import { agentSettingsCopy } from '@/app/agent-settings/copy'
 import { agentDirectoryCopy } from '@/app/agent-settings/directory-copy'
-import { lightRipgrepCopy } from '@/app/agent-settings/light-ripgrep-copy'
 import { lightToolsCopy } from '@/app/agent-settings/light-tools-copy'
 import { overviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { agentOverviewCopy } from '@/app/agent-settings/overview-copy'
@@ -89,7 +88,6 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   librarySelectionCopy,
   librarySourceCopy,
   libraryTextCopy,
-  lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,
   localAgentCopy,

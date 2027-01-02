@@ -363,7 +363,10 @@ export class CanonicalDesktopProtocol {
   // (owner died mid-turn). Only these rows may be acknowledged, and only with
   // the generation the authority stamped on them, never the live one.
   private unknownAdmissions = new Map<string, { session_id: string; profile: string; generation: number; held: boolean }>()
+  // The newest place of a chat's event stream that named its pending rows, and the newest that named its revision.
+  // Two maps: a read mark names only the revision, and must not hide the pending rows of an attach it overtook.
   private pendingWatermarks = new Map<string, { epoch: string; sequence: number }>()
+  private revisionWatermarks = new Map<string, { epoch: string; sequence: number }>()
   // [owner, model payload] → the owner's one-time token from a `confirmation_required` model
   // answer (a guarded target: cost / data policy / large context; nothing was written). The
   // dialog's resend (`confirm_expensive_model: true`, the legacy handshake every Desktop surface
@@ -746,16 +749,22 @@ export class CanonicalDesktopProtocol {
     return { session_id: params.session_id, admission_id: params.admission_id, execution_generation: lost.generation }
   }
 
+  // True when `watermarks` already saw a later place of this chat's event stream; otherwise this place becomes
+  // its newest. An answer or a frame that names no place (an older gateway) is never overtaken.
+  private overtaken(watermarks: Map<string, { epoch: string; sequence: number }>, owner: string, epoch: unknown, sequence: unknown): boolean {
+    if (typeof epoch !== 'string' || !epoch || typeof sequence !== 'number' || !Number.isFinite(sequence)) { return false }
+    const latest = watermarks.get(owner)
+
+    if (latest?.epoch === epoch && sequence < latest.sequence) { return true }
+    watermarks.set(owner, { epoch, sequence })
+
+    return false
+  }
+
   private reconcileUnknownAdmissions(sid: string, profile: string, pending: Array<Record<string, unknown>>, epoch: unknown, sequence: unknown): void {
     // Releasing a hold does not bump the turn's generation. Order resume answers and
     // live pending frames just as the queue does, so a replay cannot swap its action.
-    if (typeof epoch === 'string' && epoch && typeof sequence === 'number' && Number.isFinite(sequence)) {
-      const owner = canonicalSessionKey(sid, profile)
-      const latest = this.pendingWatermarks.get(owner)
-
-      if (latest?.epoch === epoch && sequence < latest.sequence) { return }
-      this.pendingWatermarks.set(owner, { epoch, sequence })
-    }
+    if (this.overtaken(this.pendingWatermarks, canonicalSessionKey(sid, profile), epoch, sequence)) { return }
 
     for (const [id, lost] of this.unknownAdmissions) {
       if (lost.session_id === sid && lost.profile === profile) { this.unknownAdmissions.delete(id) }
@@ -774,18 +783,18 @@ export class CanonicalDesktopProtocol {
   // is where a viewer learns the value its next mutation must present. N91: another viewer's
   // committed mutation broadcasts its receipt as session.updated: adopt it monotonically (a
   // replayed older receipt never rewinds) and settle this viewer's superseded retained edits.
-  private adoptEventRevision(type: string, sid: string, profile: string, payload: Record<string, unknown>): void {
+  private adoptEventRevision(type: string, sid: string, profile: string, payload: Record<string, unknown>, epoch: unknown, sequence: unknown): void {
     const owner = canonicalSessionKey(sid, profile)
     const revision = payload.revision
+    const receipt = type === 'session.updated' && (payload.session_id ?? sid) === sid
 
-    if (typeof revision !== 'number') { return }
+    if (typeof revision !== 'number' || !(receipt || type === 'session.info')) { return }
+    const overtaken = this.overtaken(this.revisionWatermarks, owner, epoch, sequence)
+    const newer = revision > (this.revisions.get(owner) ?? -1)
 
-    if (type === 'session.info') { this.revisions.set(owner, revision) }
+    if (newer || !(receipt || overtaken)) { this.revisions.set(owner, revision) }
 
-    if (type === 'session.updated' && (payload.session_id ?? sid) === sid && revision > (this.revisions.get(owner) ?? -1)) {
-      this.revisions.set(owner, revision)
-      this.retireSupersededMutations({ session_id: sid, profile }, revision)
-    }
+    if (newer && receipt) { this.retireSupersededMutations({ session_id: sid, profile }, revision) }
   }
 
   event(event: { type: string; session_id?: string; profile?: string; execution_generation?: unknown; payload?: unknown; replay_epoch?: unknown; seq?: unknown }) {
@@ -812,7 +821,7 @@ export class CanonicalDesktopProtocol {
       this.reconcileUnknownAdmissions(sid, profile, payload.pending, event.replay_epoch, event.seq)
     }
 
-    this.adoptEventRevision(event.type, sid, profile, payload)
+    this.adoptEventRevision(event.type, sid, profile, payload, event.replay_epoch, event.seq)
 
     // A pick deferred during a turn asked at the boundary (a guarded target): keep the owner's token, so
     // the user's confirmed resend of that target carries it exactly like an idle pick's confirmation.
@@ -856,12 +865,16 @@ export class CanonicalDesktopProtocol {
     return value
   }
 
-  // An exact-retry mutation receipt replays its ORIGINAL revision; never move the CAS value backwards.
+  // An exact-retry mutation receipt replays its ORIGINAL revision; never move the CAS value backwards. Nor may an
+  // attach that a newer event overtook: it answers with the snapshot it began with, and opening an unread chat also
+  // marks it read, so the next edit would present the revision from before that mark and be refused.
   private adoptRevision(params: Record<string, unknown>, value: any, mutation: boolean): void {
     if (typeof value.session_id !== 'string' || typeof value.revision !== 'number') { return }
     const owner = canonicalSessionKey(value.session_id, params.profile)
 
-    if (!mutation || value.revision >= (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, value.revision) }
+    const overtaken = !mutation && this.overtaken(this.revisionWatermarks, owner, value.replay_epoch, value.last_sequence)
+
+    if (!(mutation || overtaken) || value.revision >= (this.revisions.get(owner) ?? -1)) { this.revisions.set(owner, value.revision) }
   }
 
   private admissionReceipt(method: string, params: Record<string, unknown>, value: any): any {

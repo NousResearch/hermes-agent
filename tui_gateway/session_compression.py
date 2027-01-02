@@ -20,14 +20,36 @@ _log = logging.getLogger(__name__)
 _adopt_continuation_key: Any
 
 
+def _provider_context_length_signature(cfg: dict) -> tuple:
+    """Stable snapshot of every custom provider's ``context_length`` (per-model and entry-level), so a
+    provider-only edit that changes the resolved pin triggers the live sync. The sync consumes the pin
+    (``get_custom_provider_context_length``), so the signature must move when the providers move; secrets
+    (api_key) are deliberately excluded — only the window-relevant keys."""
+    from hermes_cli.config import get_compatible_custom_providers
+
+    out = []
+    for entry in get_compatible_custom_providers(cfg):
+        models = entry.get("models")
+        per_model = ()
+        if isinstance(models, dict):
+            per_model = tuple(sorted(
+                (str(m), (c.get("context_length") if isinstance(c, dict) else None)) for m, c in models.items()
+            ))
+        out.append((str(entry.get("name", "")), str(entry.get("base_url", "")), entry.get("context_length"), per_model))
+    return tuple(sorted(out, key=lambda x: (x[0], x[1])))
+
+
 def _tui_compression_config_signature(cfg: dict | None) -> tuple:
     """Stable snapshot of compression/context keys that must apply next turn: the messaging-gateway
-    cache-busting extract plus ``idle_compact_after_seconds``/``tail_mode`` (live-TUI-only keys)."""
+    cache-busting extract plus ``idle_compact_after_seconds``/``tail_mode`` (live-TUI-only keys) and the
+    custom providers' context lengths (the live sync re-derives the pin from them, #103410)."""
     from gateway.run import GatewayRunner
     keys = GatewayRunner._extract_cache_busting_config(cfg)
     picked = {k: v for k, v in keys.items() if k.startswith("compression.") or k == "model.context_length"}
     compression = cfg.get("compression") if isinstance(cfg, dict) and isinstance(cfg.get("compression"), dict) else {}
     picked.update({f"compression.{k}": compression.get(k) for k in ("idle_compact_after_seconds", "tail_mode")})
+    if isinstance(cfg, dict):
+        picked["custom_providers.context_lengths"] = _provider_context_length_signature(cfg)
     return tuple(sorted(picked.items()))
 
 
@@ -96,7 +118,12 @@ def _runtime_context_length_pin(agent: Any, cfg: dict) -> int | None:
     Same scoping rule as construction and the switch path: the pin describes the configured default route,
     so a session that /model-switched elsewhere must not have it re-applied on a config save. This settings
     revision is consumed once, even if a backup is still serving: the saved primary is updated without
-    giving its pin to the backup."""
+    giving its pin to the backup.
+
+    Falls back to a provider-specific pin exactly like construction (``agent_init`` #103410): a
+    ``custom_providers`` ``context_length`` for the current route still pins the ceiling when
+    ``model.context_length`` is absent. A throwing resolver keeps the last known-good pin and sets
+    ``_compression_pin_sync_failed`` so the apply retries next turn instead of latching."""
     from agent.agent_init import config_context_length_for_runtime
     primary = getattr(agent, "_primary_runtime", None)
     if getattr(agent, "_fallback_activated", False) and isinstance(primary, dict) and primary.get("model"):
@@ -106,7 +133,17 @@ def _runtime_context_length_pin(agent: Any, cfg: dict) -> int | None:
         if pin != primary.get("config_context_length"):
             primary["config_context_length"] = pin
             primary["compressor_context_length"] = pin  # None: infer on restore, not while on backup.
-    return config_context_length_for_runtime(agent, cfg)
+    from agent.compaction.context_accounting import configured_context_length_for_runtime
+    try:
+        pin = configured_context_length_for_runtime(agent, cfg)
+    except Exception:  # health: allow BLE001 -- a throwing provider resolver must not abort the live apply; the traceback is logged so the retry stays diagnosable
+        agent._compression_pin_sync_failed = True
+        _log.warning(
+            "Could not re-read custom_providers context_length for %r; keeping the existing pin",
+            getattr(agent, "model", None), exc_info=True,
+        )
+        return getattr(agent, "_config_context_length", None)
+    return pin
 
 
 def _sync_live_context_length_pin(agent: Any, cfg: dict, compressor: ContextCompressor) -> None:
@@ -156,7 +193,8 @@ def _sync_plugin_engine_live_config(agent: Any, cfg: dict, engine: Any, threshol
     pin_changed = new_ctx != compaction_config_of(agent).config_context_length
     current = getattr(engine, "model_thresholds", None)
     thresholds_changed = thresholds != (current if isinstance(current, dict) else {})
-    if pin_changed or thresholds_changed:
+    hook_pending = getattr(agent, "_compression_hook_sync_failed", False)
+    if pin_changed or thresholds_changed or hook_pending:
         if thresholds_changed:  # before update_model, which resolves the per-model threshold from it
             engine.model_thresholds = thresholds
         base_url, api_key = getattr(agent, "base_url", "") or "", getattr(agent, "api_key", "")
@@ -166,10 +204,19 @@ def _sync_plugin_engine_live_config(agent: Any, cfg: dict, engine: Any, threshol
             provider=agent.provider, custom_providers=get_compatible_custom_providers(cfg),
         ) if pin_changed else engine_policy(engine).context_length
         if window > 0:  # an engine that reports no window yet keeps the one it will resolve itself
-            engine.update_model(
-                model=agent.model, context_length=window, base_url=base_url, api_key=api_key,
-                provider=agent.provider, api_mode=getattr(agent, "api_mode", "") or "",
-            )
+            try:
+                engine.update_model(
+                    model=agent.model, context_length=window, base_url=base_url, api_key=api_key,
+                    provider=agent.provider, api_mode=getattr(agent, "api_mode", "") or "",
+                )
+            except Exception:
+                # ``model_thresholds`` was already written before the hook; leave the flag so the next
+                # turn re-calls ``update_model`` even though the values now match — a success-only latch
+                # would see matching thresholds and skip the hook forever.
+                agent._compression_hook_sync_failed = True
+                raise
+            # Consumed on the first successful forced re-call: the recovery turn can latch.
+            agent._compression_hook_sync_failed = False
     # The agent's copy only: the engine resolved its window above and keeps no Hermes pin.
     agent._config_context_length = new_ctx
 
@@ -260,13 +307,20 @@ def _sync_agent_compression_with_config(sid: str, session: dict) -> None:
     cfg = _load_cfg() or {}
     signature = _tui_compression_config_signature(cfg)
     seen = session.get("config_compression_seen")
-    session["config_compression_seen"] = signature
     if signature == seen:
         return
     try:
         _apply_live_compression_config(agent, cfg)
     except Exception as e:
-        logger.warning("Could not apply live compression config for %s: %s", sid, e)
+        logger.warning("Could not apply live compression config for %s: %s", sid, e, exc_info=True)
+    else:
+        # Latch only on success: a failed apply must retry next turn. A resolver or hook throw keeps
+        # the pin but still leaves this apply incomplete, so it must not latch either.
+        if getattr(agent, "_compression_pin_sync_failed", False) or getattr(agent, "_compression_hook_sync_failed", False):
+            agent._compression_pin_sync_failed = False
+            agent._compression_hook_sync_failed = False
+        else:
+            session["config_compression_seen"] = signature
 
 
 def _apply_pending_model_switch(sid: str, session: dict) -> None:

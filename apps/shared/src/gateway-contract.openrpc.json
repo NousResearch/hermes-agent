@@ -12976,6 +12976,21 @@
             ],
             "default": null
           },
+          "editor_mcp_failed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FailedEditorMcpServer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Editor Mcp Failed"
+          },
           "todo_state": {
             "anyOf": [
               {
@@ -21758,6 +21773,32 @@
           "status"
         ],
         "title": "FailedDelegation",
+        "type": "object"
+      },
+      "FailedEditorMcpServer": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "FailedEditorMcpServer",
         "type": "object"
       },
       "FileAttachParams": {

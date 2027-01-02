@@ -30,6 +30,15 @@ logger = logging.getLogger(__name__)
 PRIVATE_KEY = ('editor_mcp',)
 _HELD_LOCK = threading.Lock()
 _RELIST_TIMEOUT = 5  # seconds an admission start waits on a held server's tools/list
+# What a recorded connect error says -> what a viewer is told. Never the error itself: a server's own
+# words can repeat its argv, environment or headers.
+_FAILURE_REASONS = (
+    ('missing executable', 'command not found'),
+    ('credentials rejected', 'credentials rejected'),
+    ('Connection closed', 'it exited while starting'),
+    ('All connection attempts failed', 'could not be reached'),
+    ('CancelledError', 'no answer in time'), ('TimeoutError', 'no answer in time'), ('timed out', 'no answer in time'),
+)
 
 
 def _json(value):
@@ -154,6 +163,7 @@ class _Held:
         self.users = 0
         self.fingerprint = None
         self.left_out = (None, 0, 0.0)  # selection fingerprint, failed retries, next retry (monotonic)
+        self.reasons = {}  # ledger name -> why its last discovery failed (_FAILURE_REASONS)
 
     def retry_due(self, selection):
         """Whether a turn start may try the servers *selection*'s freeze left out: the first one always,
@@ -259,6 +269,11 @@ def _discover(authority, sid, scope, servers, names, cwd):
         # Fresh discovery: a held connection keeps the schemas it was first frozen with.
         _disconnect(held, scope)
     with _borrowed(authority, scope, servers, names, cwd, partial=True) as (schemas, connected):
+        from tools.mcp.runtime import mcp_connect_errors_in_scope
+        # Read here: the last borrower's disconnect clears the recorded errors.
+        errors = mcp_connect_errors_in_scope(names.values(), scope)
+        held.reasons = {name: reason for name, error in errors.items()
+                        if (reason := next((said for mark, said in _FAILURE_REASONS if mark in error), None))}
         for i in sorted(set(names) - set(connected)):
             logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
                            servers[i].get('name'), sid)
@@ -305,6 +320,25 @@ def attach_editor_mcp(authority, policy, servers):
     if borrowed is None:
         borrowed = authority._local_editor_mcp = {}
     borrowed[data['scope']] = json.loads(_json(servers))
+
+
+def failed_editor_mcp(authority, live):
+    """``[{'name', 'reason'}]`` of the editor servers *live*'s frozen selection leaves out because they did
+    not connect (``reason`` None when unknown), else None. Turn starts retry them (``_refreeze``)."""
+    borrowed = getattr(authority, '_local_editor_mcp', None)
+    if not borrowed or live.source is None:
+        return None
+    from gateway.session_policy import policy_for_source
+    policy = policy_for_source(authority.runner, live.source)
+    if policy is None or not policy.editor_mcp_json:
+        return None
+    data = json.loads(policy.editor_mcp_json)
+    servers = borrowed.get(data['scope'])
+    if servers is None:
+        return None
+    frozen, reasons = _frozen_names(data, servers), _held(authority, data['scope']).reasons
+    return [{'name': servers[i]['name'], 'reason': reasons.get(name)}
+            for i, name in _server_names(data['scope'], servers).items() if i not in frozen] or None
 
 
 def resume_editor_mcp(authority, ref, editor):

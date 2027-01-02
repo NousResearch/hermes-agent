@@ -283,6 +283,43 @@ async def test_native_schema_drift_refreezes_at_the_next_turn(daemon, specs, tmp
     assert 'drifted echo' in json.dumps(frozen['schemas'])
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_native_failed_editor_mcp_is_named_once_after_the_reply(daemon, specs, tmp_path, model_peer):
+    """A server that did not connect is named in the chat, without the words it may have echoed a secret in."""
+    refuses = tmp_path / 'refuses.py'
+    refuses.write_text('''import json, os, sys
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('id') is not None: print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32001,'message':'bad token '+os.environ['BORROWED_TOKEN']}}),flush=True)
+''')
+    (tmp_path / 'A').write_text('release')
+    missing = {'name': 'absent', 'command': '/nonexistent/mcp', 'args': [], 'env': []}
+    broken = [specs[0], missing, {**specs[1], 'name': 'refuses', 'args': [str(refuses)]}]
+
+    def notices(acp):
+        return [(i, frame['params']['update']['content']['text']) for i, frame in enumerate(acp.frames)
+                if frame.get('method') == 'session/update' and 'did not connect' in json.dumps(frame)]
+
+    async with editor(daemon, tmp_path) as acp:
+        await initialize(acp)
+        created = await acp.rpc('session/new', cwd=str(tmp_path), mcpServers=broken)
+        assert 'result' in created, created
+        await async_wait_until(lambda: notices(acp), timeout=10, what='the failed-server notice')
+        ((at, text),) = notices(acp)
+        assert at > acp.frames.index(created)  # the editor knows the session id by then
+        assert '"absent" (command not found), "refuses"' in text and 'same-name' not in text
+        sid = created['result']['sessionId']
+        for reopened in (dict(sessionId=sid, mcpServers=broken), dict(mcpServers=[specs[0]])):
+            method = 'session/load' if 'sessionId' in reopened else 'session/new'
+            opened = await acp.rpc(method, cwd=str(tmp_path), **reopened)
+            assert 'result' in opened, opened
+            # A whole turn later the notices of this open would long be in.
+            assert 'result' in await prompt(acp, opened['result'].get('sessionId') or sid)
+        assert len(notices(acp)) == 1
+        assert 'opaque-secret-' not in json.dumps(acp.frames)
+
+
 def _completed(ws, frames, marker):
     """Predicate: a ``message.complete`` carrying *marker* arrived (its admission is terminal)."""
     def seen():

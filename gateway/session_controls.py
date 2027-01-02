@@ -1116,6 +1116,7 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
+        from gateway.session_local_mcp import failed_editor_mcp
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
@@ -1146,6 +1147,7 @@ class AuthorityConnection:
                 'prompts': list(snapshot.prompts),
                 'info': {**info, 'turn_started_at': snapshot.turn_started_at},  # one read: never two answers
                 'pending_connection': pending_connection(self.authority, ref.session_id),
+                'editor_mcp_failed': failed_editor_mcp(self.authority, live),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}

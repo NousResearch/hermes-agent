@@ -239,6 +239,7 @@ def test_prompts_carry_the_gateway_wait_window_only_for_local_viewers(monkeypatc
     events = SimpleNamespace(lock=threading.RLock(), publish=lambda sid, prompt, event_type: published.append((event_type, prompt)))
     controls = PendingControls(events)
     authority = SimpleNamespace(
+        sessions={},  # no live session: nothing is unwatched, so no approval relay runs
         check_approval_generation=lambda *a: None,
         register_approval=lambda sid, gen, route, data, timeout_s=None: controls.register(sid, route, gen, data, timeout_s=timeout_s),
         register_clarify=lambda sid, gen, entry, timeout_s=None: controls.register_clarify(sid, gen, entry, timeout_s=timeout_s))

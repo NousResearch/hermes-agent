@@ -45,13 +45,13 @@
     "confirm_always": "alltid,godkänn alltid,kom ihåg"
     "confirm_cancel": "avbryt,glöm det,nej,n,neka"
   "summary":
-    "denied": "Du nekade den här {noun} och den kördes inte."
-    "timeout": "Inget svar inom {window} och {noun} kördes inte."
-    "notify_failed": "Begäran om godkännande kunde inte levereras och {noun} kördes inte."
-    "cancelled": "Godkännandefrågan drogs tillbaka eller nådde dig aldrig och {noun} kördes inte."
-    "blocked": "Den här {noun} är inte tillåten i en obevakad session och kördes inte."
-    "preapproved": "Den här chatten kör bara förhandsgodkända åtgärder. Åtgärden {noun} hoppades över."
-    "default": "Den här {noun} kördes inte."
+    "denied": "Du nekade begäran om {noun}. Ingen körning gjordes."
+    "timeout": "Inget svar inom {window}. Ingen körning av {noun} gjordes."
+    "notify_failed": "Begäran om godkännande kunde inte levereras. Ingen körning av {noun} gjordes."
+    "cancelled": "Godkännandefrågan drogs tillbaka eller nådde dig aldrig. Ingen körning av {noun} gjordes."
+    "blocked": "Körning av {noun} är inte tillåten i en obevakad session."
+    "preapproved": "Den här chatten kör bara förhandsgodkända åtgärder. Begäran om {noun} hoppades över."
+    "default": "Ingen körning av {noun} gjordes."
   "noun":
     "command": "kommando"
     "code": "kod"
@@ -156,7 +156,7 @@
     "rerun_hint": "\nBe mig köra den igen eller visa hela loggen."
     "no_credentials": "❌ Bakgrundsuppgiften kunde inte starta eftersom ingen inloggning till en AI-modell är konfigurerad.\
       \ Använd /login eller kör `hermes setup` på värden."
-    "complete_header": "✅ Bakgrundsuppgiften är klar\nPrompt: \"{preview}\"\n"
+    "complete_header": "✅ Bakgrundsuppgiften är klar\nUppmaning: \"{preview}\"\n\n"
     "no_response": "(Inget svar skapades)"
     "failed": "❌ Bakgrundsuppgiften \"{preview}\" misslyckades innan den blev klar. Skicka /bg igen för att försöka\
       \ på nytt, eller /agents för att se vad som fortfarande körs."
@@ -356,7 +356,7 @@
       "head": "{board_tag}{assignee_tag}Kanban {task_id}"
   "personality":
     "none_configured": "Inga personligheter är konfigurerade i `{path}/config.yaml`"
-    "header": "\U0001F3AD **Tillgängliga personligheter**"
+    "header": "🎭 **Tillgängliga personligheter**\n"
     "none_option": "• `none` — (ingen personlighetsöverlagring)"
     "item": "• `{name}` — {preview}"
     "usage": "\nAnvändning: `/personality <name>`"
@@ -414,7 +414,7 @@
       • **Godkänn en gång** — läs in på nytt nu\n• **Godkänn alltid** — läs in på nytt nu och visa aldrig denna\
       \ fråga igen\n• **Avbryt** — lämna MCP-verktygen oförändrade\n\n_Textalternativ: svara `/approve`, `/always`\
       \ eller `/cancel`._"
-    "header": "\U0001F504 **MCP-servrar lästes in på nytt**"
+    "header": "🔄 **MCP-servrar lästes in på nytt**\n"
     "reconnected": "♻️ Återanslutna: {names}"
     "added": "➕ Tillagda: {names}"
     "removed": "➖ Borttagna: {names}"
@@ -423,7 +423,7 @@
     "failed": "❌ Det gick inte att läsa in MCP på nytt: {error}"
     "not_connected": "⚠️ Kunde inte ansluta: {names}"
   "reload_skills":
-    "header": "\U0001F504 **Färdigheter lästes in på nytt**"
+    "header": "🔄 **Färdigheter lästes in på nytt**\n"
     "no_new": "Inga nya färdigheter hittades."
     "total": "\n\U0001F4DA {count} färdigheter tillgängliga"
     "added_header": "➕ **Tillagda färdigheter:**"
@@ -687,16 +687,7 @@
     "new_header": "Startade en ny Hermes-session i det här ämnet.\n\nTips: Öppna All Messages och skicka ett meddelande\
       \ där för parallellt arbete och ett separat ämne, i stället för att använda /new här. /new ersätter sessionen\
       \ som är kopplad till det aktuella ämnet."
-    "help": "/topic — aktivera direktmeddelandeläge för flera sessioner (en bot, många parallella chattar)\n\nAnvändning:\n\
-      \  /topic             Aktivera ämnesläget eller visa status om det redan är aktiverat\n  /topic help     \
-      \   Visa detta meddelande\n  /topic off         Inaktivera ämnesläget och rensa ämnesbindningar\n  /topic\
-      \ <id>        I ett ämne: återställ en tidigare session efter ID\n\nSå fungerar det:\n1. Kör /topic en gång\
-      \ i detta direktmeddelande. Hermes kontrollerar att\n   BotFather-inställningarna för trådar är aktiverade\
-      \ och aktiverar\n   flersessionsläget.\n2. Tryck på All Messages högst upp i boten och skicka ett meddelande.\n\
-      \   Telegram skapar ett nytt ämne för meddelandet. Varje ämne är\n   en oberoende Hermes-session (ny historik,\
-      \ ny kontext).\n3. Rot-DM:et blir en systemlobby. Skicka /topic, /status,\n   /help eller /usage där. Vanliga\
-      \ promptar hör hemma i ett ämne.\n4. /new i ett ämne återställer bara ämnets session.\n5. /topic <id> i ett\
-      \ ämne återställer en gammal session i det."
+    "help": "/topic — aktivera direktmeddelandeläge för flera sessioner (en bot, många parallella chattar)\n\nAnvändning:\n  /topic             Aktivera ämnesläget eller visa status om det redan är aktiverat\n  /topic help        Visa detta meddelande\n  /topic off         Inaktivera ämnesläget och rensa ämnesbindningar\n  /topic <id>        I ett ämne: återställ en tidigare session efter ID\n\nSå fungerar det:\n1. Kör /topic en gång i detta direktmeddelande. Hermes kontrollerar att\n   BotFather-inställningarna för trådar är aktiverade och aktiverar flersessionsläget.\n2. Tryck på All Messages högst upp i boten och skicka ett meddelande.\n   Telegram skapar ett nytt ämne för meddelandet. Varje ämne är\n   en oberoende Hermes-session (ny historik, ny kontext).\n3. Rot-DM:et blir en systemlobby. Skicka /topic, /status,\n   /help eller /usage där. Vanliga promptar hör hemma i ett ämne.\n4. /new i ett ämne återställer bara ämnets session.\n5. /topic <id> i ett ämne återställer en gammal session i det."
     "setup_image_caption": "BotFather → Bot Settings → Threads Settings"
     "no_chat_id": "Det gick inte att fastställa chatt-ID:t."
     "mode_not_enabled": "Ämnesläget för flera sessioner är inte aktiverat för den här chatten just nu."
@@ -1166,13 +1157,12 @@
     "timed_out": "Snabbkommandot överskred tidsgränsen (30 s)."
     "error": "Fel i snabbkommando: {error}"
     "no_command": "Snabbkommandot '/{command}' har inget kommando definierat."
-    "unsupported_type": "Snabbkommandot '/{command}' har en typ som inte stöds (stöds: 'exec', 'alias')."
+    "unsupported_type": "Snabbkommandot '/{command}' har en typ som inte stöds (giltiga typer: 'exec', 'alias')."
     "no_target": "Snabbkommandot '/{command}' har inget mål definierat."
   "unknown_command": "Okänt kommando `/{command}`. Skriv /help för att se vad som är tillgängligt eller skicka igen\
     \ utan inledande snedstreck för att skicka ett vanligt meddelande."
   "session":
-    "auto_reset_notice": "◐ Sessionen återställdes efter att ha stoppats. Konversationshistoriken rensades.\nAnvänd\
-      \ /resume för att bläddra bland och återställa en tidigare session."
+    "auto_reset_notice": "◐ Sessionen återställdes efter att ha stoppats. Konversationshistoriken rensades.\nAnvänd /resume för att bläddra bland och återställa en tidigare session.\n"
     "auto_reset_context_exhausted": "\n\n\U0001F504 Sessionen återställdes automatiskt — konversationen överskred\
       \ den maximala kontextstorleken och kunde inte komprimeras mer. Ditt nästa meddelande startar en ny session."
     "info_model": "◆ Modell: `{model}`"
@@ -2818,7 +2808,7 @@
     "noun_subagent": "underagent"
     "footer_confirm_stop": "Stoppa det markerade ({noun})? y bekräfta · Esc avbryt"
     "footer_confirm_stop_compact": "Stoppa? y ja · Esc avbryt"
-    "footer_steering": "Retur köar vägledning · Esc avbryter (avbryter inte körningen)"
+    "footer_steering": "Retur köar vägledning · Esc avbryter inmatningen utan att stoppa körningen"
     "footer_steering_compact": "Retur skicka · Esc avbryt"
     "footer_steer_key": " s styr"
     "footer_steer_key_long": " · s styr"
@@ -2860,7 +2850,7 @@
     "jobs_none_kept": "Inget jobb behålls. Om du godkänner nu nekas alla."
     "schedule_truncated_enlarge": "… (gör terminalen högre för att se hela jobbet)"
   "clarify":
-    "bell_context": "clarify"
+    "bell_context": "förtydligande"
     "label": "Förtydliga"
     "timed_out_locked_answers": "(förtydligandet fick tidsgränsen {timeout} s — låsta svar returnerades)"
   "mcp_sign_in":
@@ -2955,9 +2945,9 @@
     "wakeup_firing": "↻ /loop wakeup #{tick} körs …"
     "paused_interrupted": "⏸ Loopen pausades — väckningsturen avbröts. Använd /loop resume för att fortsätta eller\
       \ /loop stop för att avsluta den."
-    "remaining": "↻ Loop: {label}."
+    "remaining": "↻ Slinga: {label}."
   "plugins":
-    "none_installed": "Inga insticksmodul från användare är installerade."
+    "none_installed": "Inga insticksmoduler från användare är installerade."
     "install_hint": "Installera en insticksmodul: hermes plugins install owner/repo"
     "drop_dir_hint": "Eller lägg en katalog för ett insticksmodul i {path}"
     "bundled_available": "({count} medföljande insticksmoduler tillgängliga — se: hermes plugins list)"
@@ -3397,7 +3387,7 @@
     "export":
       "usage": "Användning: /backup export [profile] [-o output.tar.gz]"
       "exported": "✓ Exporterade '{name}' till {path}"
-      "share_hint": "Dela den: den andra användaren kör /backup import eller `hermes profile import <archive>`."
+      "share_hint": "Dela den så att den andra användaren kan köra /backup import eller `hermes profile import <archive>`."
     "import":
       "usage": "Användning: /backup import <archive.tar.gz> [--name <name>]"
       "imported": "✓ Importerade profilen '{name}' till {path}"
@@ -3553,9 +3543,9 @@
       "schedule_repeat": "Schema: {schedule} ({repeat})"
       "next_run": "Nästa körning: {value}"
       "next_run_na": "Nästa körning: ej tillgänglig"
-      "prompt": "Prompt: {prompt}"
-      "status_delivery_failed": "delivery_failed: {error}"
-      "status_error": "error: {error}"
+      "prompt": "Uppmaning: {prompt}"
+      "status_delivery_failed": "leveransen misslyckades: {error}"
+      "status_error": "fel: {error}"
       "last_run": "Senaste körning: {when} ({status})"
       "usage_add": "(._.) Användning: /cron add <schema> <prompt>"
       "need_prompt_or_skill": "(._.) Ange en prompt eller minst en färdighet"
@@ -3580,7 +3570,7 @@
     "blueprint":
       "failed": "Kommandot för Cron-plan misslyckades: {error}"
     "curator":
-      "failed": "(._.) curator: {error}"
+      "failed": "(._.) kurator: {error}"
     "kanban":
       "failed": "(._.) Kanban-fel: {error}"
     "memory":
@@ -3605,7 +3595,7 @@
       "keep_chatting": "Du kan fortsätta chatta. Resultatet visas när jobbet är klart."
       "label": "Bakgrundsjobb #{number}"
       "complete": "✅ Bakgrundsjobb #{number} klart"
-      "prompt": "Prompt: \"{preview}\""
+      "prompt": "Uppmaning: \"{preview}\""
       "title_suffix": "(bakgrundsjobb #{number})"
       "no_response": "(Inget svar genererades)"
     "side_result":
@@ -3880,16 +3870,14 @@
     "command_error": "Fel i insticksmodulmets kommando: {error}"
   "quick":
     "no_target": "Snabbkommandot '{command}' har inget mål definierat"
-    "unsupported_type": "Snabbkommandot '{command}' har en typ som inte stöds (stöds: 'exec', 'alias')"
+    "unsupported_type": "Snabbkommandot '{command}' har en typ som inte stöds (giltiga typer: 'exec', 'alias')"
     "no_command": "Snabbkommandot '{command}' har inget kommando definierat"
     "no_output": "Kommandot gav ingen utdata"
     "timed_out": "Tidsgränsen för snabbkommandot gick ut (30 s)"
     "error": "Fel i snabbkommandot: {error}"
   "reload_mcp":
     "title": "⚠️  /reload mcp, varning för ogiltigförklaring av promptcache"
-    "detail": "När MCP-servrar laddas om byggs verktygsuppsättningen om för sessionen och leverantörens promptcache\
-      \ ogiltigförklaras. Nästa meddelande skickar hela indatatokenmängden igen, vilket kan bli dyrt för modeller\
-      \ med långt sammanhang eller omfattande resonemang."
+    "detail": "När MCP-servrar laddas om byggs verktygsuppsättningen om för sessionen\noch leverantörens promptcache ogiltigförklaras.\nNästa meddelande skickar hela indatatokenmängden igen,\nvilket kan bli dyrt för modeller med långt sammanhang eller omfattande resonemang."
     "choice_once": "Godkänn en gång"
     "choice_once_hint": "ladda om nu"
     "choice_always": "Godkänn alltid"

@@ -229,25 +229,23 @@ export function defaultVisibleKeys(providers: readonly ModelOptionProvider[]): S
  *  backend's `featured_models` shortlist (one flagship per lab) for aggregator
  *  providers that would otherwise flood the default view with dozens of models;
  *  falls back to the top-N collapsed families when a provider ships no featured
- *  list. Shared by `defaultVisibleKeys` and `resolveVisibleKeys` so the
- *  expansion rule lives in exactly one place. */
-function expandProviderDefaults(
-  provider: ModelOptionProvider,
-  target: Set<string>,
-  admit: (key: string) => boolean = () => true
-): void {
+ *  list. After customization, a user-defined provider can add new models
+ *  anywhere in its list, including beyond the initial top-N cutoff. */
+function expandProviderDefaults(provider: ModelOptionProvider, target: Set<string>, known?: ReadonlySet<string>): void {
   const families = collapseModelFamilies(provider)
 
   const featured = provider.featured_models ?? []
 
   const defaults = featured.length
     ? families.filter(family => featured.includes(family.id))
-    : families.slice(0, DEFAULT_VISIBLE_PER_PROVIDER)
+    : known && provider.is_user_defined
+      ? families
+      : families.slice(0, DEFAULT_VISIBLE_PER_PROVIDER)
 
   for (const family of defaults) {
     const key = modelVisibilityKey(provider.slug, family.id)
 
-    if (admit(key)) {
+    if (!known?.has(key)) {
       target.add(key)
     }
   }
@@ -260,7 +258,7 @@ function expandProviderDefaults(
  *  emptied. Use `effectiveVisibleKeys` for display (sentinels stripped).
  *
  *  A provider the user has curated still admits models absent from `known`
- *  (they arrived after the last curation) through the same default rule, so a
+ *  (they arrived after the last curation) through `expandProviderDefaults`, so a
  *  plugin or catalog update never lands a model silently switched off. A
  *  provider the user hid outright (sentinel) stays hidden, new models included.
  *  With no snapshot yet (`known` null) nothing counts as new. */
@@ -293,7 +291,7 @@ export function resolveVisibleKeys(
     if (!hasStoredProvider) {
       expandProviderDefaults(provider, next)
     } else if (known) {
-      expandProviderDefaults(provider, next, key => !known.has(key))
+      expandProviderDefaults(provider, next, known)
     }
   }
 

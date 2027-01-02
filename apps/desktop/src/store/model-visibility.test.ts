@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   collapseModelFamilies,
+  DEFAULT_VISIBLE_PER_PROVIDER,
   defaultVisibleKeys,
   effectiveVisibleKeys,
   emptyProviderSentinelKey,
@@ -65,6 +66,23 @@ describe('model visibility', () => {
 
     // No snapshot yet (pre-upgrade store): nothing counts as new, hide choices stay verbatim.
     expect(effectiveVisibleKeys(stored, providers, null).has(modelVisibilityKey('claude-sub', 'opus'))).toBe(false)
+  })
+
+  it('admits new models beyond the default limit only for curated custom providers', () => {
+    const models = Array.from({ length: DEFAULT_VISIBLE_PER_PROVIDER }, (_, i) => `model-${i}`)
+    const refreshed = [...models, 'new-model']
+    const custom = { ...provider('custom:local', refreshed), is_user_defined: true }
+    const builtIn = provider('ollama', refreshed)
+    const providers = [custom, builtIn]
+    const known = new Set(providers.flatMap(p => models.map(id => modelVisibilityKey(p.slug, id))))
+    const stored = new Set(providers.map(p => modelVisibilityKey(p.slug, 'model-0')))
+
+    const visible = effectiveVisibleKeys(stored, providers, known)
+
+    expect(visible.has(modelVisibilityKey(custom.slug, 'new-model'))).toBe(true)
+    expect(visible.has(modelVisibilityKey(custom.slug, 'model-1'))).toBe(false)
+    expect(visible.has(modelVisibilityKey(builtIn.slug, 'new-model'))).toBe(false)
+    expect(defaultVisibleKeys([custom]).size).toBe(DEFAULT_VISIBLE_PER_PROVIDER)
   })
 
   it('preserves hidden-provider sentinel without re-adding defaults', () => {

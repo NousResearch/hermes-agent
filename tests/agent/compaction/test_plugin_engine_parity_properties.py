@@ -24,6 +24,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import hermes_cli.config as hc
+
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -37,7 +39,9 @@ from agent.context_engine import ContextEngine
 from agent.prompt_cache_lifecycle.edge import _grew_enough
 from agent.turn_overflow import _adopt_provider_context_limit
 from tui_gateway import server
-from tui_gateway.session_compression import _apply_live_compression_config
+from tui_gateway.session_compression import _apply_live_compression_config, _tui_compression_config_signature
+
+_LOCAL_ROUTE = "http://127.0.0.1:9/v1"  # a route only a test custom provider serves (no network)
 
 _EXAMPLES = settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
 
@@ -263,7 +267,8 @@ _COMPRESSION = st.dictionaries(
 
 
 def _tui_agent(engine: Any) -> SimpleNamespace:
-    return SimpleNamespace(model="m", provider="p", context_compressor=engine, compression_enabled=True,
+    # base_url mirrors a real agent: the shared configured_context_length_for_runtime reads it directly.
+    return SimpleNamespace(model="m", provider="p", base_url="", context_compressor=engine, compression_enabled=True,
                            compression_idle_compact_after_seconds=0)
 
 
@@ -272,6 +277,14 @@ def _cfg(compression: dict[str, Any] | None = None, context_length: int | None =
     if context_length is not None:
         model["context_length"] = context_length
     return {"model": model, "compression": compression or {}}
+
+
+def _cfg_with_provider_pin(base_url: str, context_length: int) -> dict[str, Any]:
+    """``_cfg`` plus a route-matching custom provider that pins the ceiling for model ``m``."""
+    cfg = _cfg()
+    cfg["custom_providers"] = [{"name": "local", "base_url": base_url,
+                                "models": {"m": {"context_length": context_length}}}]
+    return cfg
 
 
 def _idle_seconds(compression: dict[str, Any]) -> int | None:
@@ -335,11 +348,9 @@ def test_live_context_length_pin_moves_the_plugin_window_and_removal_restores_it
     plugin = ContractEngine(200_000)
     engine = _hosted(plugin, tmp_path) if hosted else plugin
     agent = _tui_agent(engine)
-    agent.base_url = "http://127.0.0.1:9/v1"
-    providers = [{"name": "local", "base_url": agent.base_url, "models": {"m": {"context_length": 128_000}}}]
-
-    cfg = _cfg(context_length=100_000)
-    cfg["model"]["base_url"], cfg["custom_providers"] = agent.base_url, providers
+    agent.base_url = _LOCAL_ROUTE
+    cfg = _cfg_with_provider_pin(agent.base_url, 128_000)
+    cfg["model"]["context_length"] = 100_000
     _apply_live_compression_config(agent, cfg)
     assert agent._config_context_length == 100_000
     assert (plugin.context_length, plugin.threshold_tokens) == (100_000, 75_000)
@@ -348,7 +359,9 @@ def test_live_context_length_pin_moves_the_plugin_window_and_removal_restores_it
 
     del cfg["model"]["context_length"]
     _apply_live_compression_config(agent, cfg)
-    assert agent._config_context_length is None
+    # The provider's context_length pins the agent exactly like construction (agent_init provider fallback),
+    # so removal of the top-level key keeps the provider-derived ceiling instead of clearing it.
+    assert agent._config_context_length == 128_000
     assert (plugin.context_length, plugin.threshold_tokens) == (128_000, 96_000)
     assert "_config_context_length" not in vars(plugin)
 
@@ -420,3 +433,104 @@ def test_live_compressor_knobs_never_reach_the_plugin(tmp_path, hosted):
     engine = _hosted(plugin, tmp_path) if hosted else plugin
     _apply_live_compression_config(_tui_agent(engine), {"compression": {"threshold_tokens": 50_000, "tail_mode": "legacy"}})
     assert vars(plugin) == before
+
+
+# --- #103410: the failed-apply latch retries instead of latching for the session ---------------------------
+
+
+class ThrowingHookEngine(ContractEngine):
+    """A contract engine whose ``update_model`` throws once, then works (a flaky plugin hook)."""
+
+    fail_next_update_model = False  # read by the base ctor's own update_model call
+
+    def update_model(self, model: str, context_length: int, base_url: str = "", api_key: str = "",
+                     provider: str = "", api_mode: str = "") -> None:
+        if self.fail_next_update_model:
+            self.fail_next_update_model = False
+            raise RuntimeError("plugin hook boom")
+        return super().update_model(model, context_length, base_url, api_key, provider, api_mode)
+
+
+def test_throwing_threshold_hook_retries_next_turn_and_restores_the_threshold(monkeypatch, caplog):
+    """A threshold-only edit whose hook throws must be retried on the next unchanged turn, and the
+    effective threshold restored — a success-only latch would see matching thresholds and skip the hook."""
+    engine = ThrowingHookEngine()
+    engine.fail_next_update_model = True
+    agent = _tui_agent(engine)
+    session = {"agent": agent, "session_key": "s-hook-retry"}
+    cfg = _cfg({"model_thresholds": {"m": 0.65}})
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+
+    with caplog.at_level(logging.WARNING):
+        cast(Any, server)._sync_agent_compression_with_config("sid", session)
+    assert session.get("config_compression_seen") is None  # not latched
+    assert engine.threshold_tokens == 75_000  # the hook never ran its recalculation (ctor default)
+    assert engine.model_thresholds == {"m": 0.65}  # written before the hook, as in _sync_plugin_engine_live_config
+    assert any("Could not apply live compression config" in r.getMessage() for r in caplog.records)
+
+    # Same config, next turn: the pending flag re-calls the hook, the threshold is restored and the
+    # consumed flag lets the recovery turn latch.
+    caplog.clear()
+    cast(Any, server)._sync_agent_compression_with_config("sid", session)
+    assert engine.threshold_tokens == 65_000  # 0.65 * 100_000
+    assert engine.update_calls == 2  # ctor call + the forced recovery re-call
+    assert session.get("config_compression_seen") is not None
+
+
+def test_throwing_custom_provider_resolver_keeps_the_pin_and_retries(monkeypatch, caplog):
+    """A throwing custom-provider resolver must keep the last known-good pin, warn, and not latch — the
+    next turn retries the resolution instead of stranding the stale ceiling."""
+    engine = ContractEngine(64_000)
+    agent = _tui_agent(engine)
+    agent.base_url = _LOCAL_ROUTE
+    agent._config_context_length = 256_000  # last known-good pin, distinct from the cfg's 512_000
+    cfg = _cfg_with_provider_pin(agent.base_url, 512_000)
+    session = {"agent": agent, "session_key": "s-resolver"}
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+
+    real_resolver = hc.get_custom_provider_context_length
+    calls = {"remaining": 1}
+
+    def _flaky(*args, **kwargs):
+        if calls["remaining"]:
+            calls["remaining"] -= 1
+            raise RuntimeError("resolver down")
+        return real_resolver(*args, **kwargs)
+
+    monkeypatch.setattr(hc, "get_custom_provider_context_length", _flaky)
+    with caplog.at_level(logging.WARNING):
+        cast(Any, server)._sync_agent_compression_with_config("sid", session)
+    assert agent._config_context_length == 256_000  # kept, not re-resolved
+    assert session.get("config_compression_seen") is None  # not latched
+    assert any("Could not re-read custom_providers context_length" in r.getMessage() for r in caplog.records)
+
+    # Next turn with the resolver healthy: the pin is re-resolved to the cfg value and the sync latches.
+    caplog.clear()
+    cast(Any, server)._sync_agent_compression_with_config("sid", session)
+    assert agent._config_context_length == 512_000
+    assert session.get("config_compression_seen") is not None
+
+
+def test_external_engine_retains_custom_provider_context_pin():
+    """No top-level ``model.context_length``, but a custom provider pins the ceiling: the live sync keeps
+    that agent pin, exactly as construction does (agent_init provider fallback)."""
+    engine = ContractEngine(120_000)
+    agent = _tui_agent(engine)
+    agent.base_url = _LOCAL_ROUTE
+    cfg = _cfg_with_provider_pin(agent.base_url, 512_000)
+
+    _apply_live_compression_config(agent, cfg)
+
+    assert agent._config_context_length == 512_000
+    assert (engine.context_length, engine.threshold_tokens) == (512_000, 384_000)  # 0.75 * 512_000
+    assert "_config_context_length" not in vars(engine)
+
+
+def test_provider_only_edit_changes_the_config_signature():
+    """A provider-only edit moves the live-sync signature, so a change that can re-derive the pin triggers
+    the sync instead of being skipped (the signature excludes provider entries was the gap)."""
+    cfg = _cfg_with_provider_pin(_LOCAL_ROUTE, 128_000)
+    before = _tui_compression_config_signature(cfg)
+    cfg["custom_providers"][0]["models"]["m"]["context_length"] = 256_000
+    after = _tui_compression_config_signature(cfg)
+    assert before != after

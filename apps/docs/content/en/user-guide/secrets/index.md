@@ -51,6 +51,8 @@ Terminal commands, `execute_code` sandboxes and [`no_agent` cron scripts](../fea
 
 The local terminal filters variables by name, not by source. A value from `.env` or a secret source under an unfiltered name can reach local commands without a declaration. This filtering is not containment (see [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.3). Docker and SSH don't inherit arbitrary host variables by default. Docker also has a separate `terminal.docker_forward_env` list. See [Environment Variable Passthrough](../security.md#environment-variable-passthrough) for the rules by backend.
 
+In a persistent local terminal session on POSIX, Hermes saves ordinary exported variables in the shell snapshot on disk. It keeps recognized secret exports, including variables from the active profile's `.env` and secret sources, in memory. Later commands in the same session can still read those values.
+
 A declared variable is forwarded with the **owning agent's** value — from that agent's `.env` or its secret sources — even when the agent is served by a multi-agent gateway or the Desktop/dashboard backend and its secrets never entered the process environment. An agent's declared value never reaches another agent's children, and the launch agent's `.env` credentials are dropped from children that run for a served agent. Standard passthrough refuses provider credentials.
 
 ## Adding your own backend

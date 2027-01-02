@@ -8,6 +8,7 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
+  $draftSavedElsewhere,
   adoptGoneSessionDraft,
   adoptNewSessionDraft,
   advanceMainDraftGeneration,
@@ -741,6 +742,28 @@ export function useComposerDraft({
   useLayoutEffect(
     () => attachmentScope.$attachments.listen(() => scheduleDraftPersistRef.current(draftRef.current)),
     [attachmentScope]
+  )
+
+  // Files another window attached, removed or sent show here too, unless this one has its own change.
+  useEffect(
+    () =>
+      $draftSavedElsewhere.listen(saved => {
+        const baseline = savedDraftRef.current
+        const live = attachmentScope.$attachments.get()
+
+        if (saved?.key !== draftKey(draftScopeRef.current) || queueEditRef.current || !isSavedDraft(baseline, baseline.text, live)) {
+          return
+        }
+
+        const { attachments } = takeSessionDraft(draftScopeRef.current)
+
+        if (!isSavedDraft(baseline, baseline.text, attachments)) {
+          savedDraftRef.current = savedDraft(baseline.text, attachments)
+          attachmentScope.$attachments.set(attachments)
+          previewRestoredImages(attachments, attachmentScope.updateIfCurrent)
+        }
+      }),
+    [attachmentScope, queueEditRef]
   )
 
   // Read the editor's current plain text into draftRef + composer state. This

@@ -387,6 +387,10 @@ if (typeof window !== 'undefined' && hasDraftStash()) {
   }
 }
 
+/** The draft another window just saved. Every window showing that chat holds its files, so a composer
+ *  that kept the old ones would save a sent file again, or drop one attached there. */
+export const $draftSavedElsewhere = atom<{ key: string } | null>(null)
+
 const draftsBySession = new Map<string, SessionDraft>(
   [...persistedDrafts]
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
@@ -513,7 +517,12 @@ function syncPersistedDrafts(local?: Omit<StashEntry, 'at'> & { key: string }): 
     const mine = persistedDrafts.get(key)
 
     if (newerEntry(theirs, mine)) {
-      applyStoredDraft(key, theirs!)
+      // This window's own save, made after it, is already in the map.
+      if (key !== local?.key) {
+        applyStoredDraft(key, theirs!)
+        $draftSavedElsewhere.set({ key })
+      }
+
       merged.set(key, theirs!)
     } else if (newerEntry(mine, theirs) && !(mine!.text === null && !theirs)) {
       merged.set(key, mine!)

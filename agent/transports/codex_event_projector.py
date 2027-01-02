@@ -11,8 +11,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+
+from agent.redact import redact_terminal_output
+
+
+def redacted_command_output(item: dict) -> str:
+    """A commandExecution item's output under the terminal tool's redaction policy. Codex ran the command
+    itself, so that tool never saw the text, and reports it as ``/bin/bash -lc '<command>'``: the policy
+    reads the inner command to tell an env dump from source code."""
+    command = item.get("command") or ""
+    if isinstance(command, list):
+        command = shlex.join(command)  # the policy reads command lines only
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = []
+    if len(argv) > 2:
+        # bash, zsh, dash, fish, pwsh, ...; the suffix also fits a Windows path that lost its backslashes.
+        program, flag = argv[0].lower().removesuffix(".exe"), argv[-2].lower()
+        if (flag in {"-c", "-lc", "-command"} and program.endswith(("sh", "powershell"))) or (
+                flag == "/c" and program.endswith("cmd")):
+            command = argv[-1]
+    return redact_terminal_output(item.get("aggregatedOutput") or "", command)
 
 
 def _deterministic_call_id(item_type: str, item_id: str) -> str:
@@ -104,7 +127,7 @@ class CodexEventProjector:
     @staticmethod
     def _command_spec(item: dict) -> tuple[str, str, dict, str]:
         args = {"command": item.get("command") or "", "cwd": item.get("cwd") or ""}
-        output = item.get("aggregatedOutput") or ""
+        output = redacted_command_output(item)
         exit_code = item.get("exitCode")
         if exit_code is not None:
             # Preserve executor status so successful marker-like output is not an interrupt.

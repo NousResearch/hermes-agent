@@ -15,6 +15,7 @@ tests can stay focused on the wire format ↔ callback contract.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -348,3 +349,44 @@ def test_native_command_secret_is_redacted_in_display_but_not_execution(monkeypa
     assert agent.tool_complete_callback.call_args.args[2]["command"].startswith("echo ")
     assert all(secret not in s for s in shown), shown
     assert item["command"] == "echo " + secret
+
+
+@pytest.mark.parametrize("command", [
+    "cat .env", "/bin/bash -lc 'cat .env'", "/usr/bin/zsh -lc env",
+    '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "cat .env"',
+    "C:\\Windows\\powershell.exe -Command 'cat .env'", ["bash", "-lc", "cat .env"], ["env"], ["cat", ".env"],
+    "'C:\\Windows\\System32\\cmd.exe' /c 'type .env'", "cmd /C set",
+])
+def test_native_command_output_follows_the_terminal_tools_redaction(monkeypatch, command):
+    """A credential a native codex command printed is masked in the progress event, the tool card and the
+    stored row, as the terminal tool masks its own output (#98753); switched off, the text stays as it was."""
+    from agent import redact
+    from agent.transports.codex_event_projector import CodexEventProjector
+
+    output = "SERVICE_API_KEY=opaque-file-value-123456789\nPORT=8080"
+    event = _item_completed({"type": "commandExecution", "id": "cmd", "command": command, "cwd": ".",
+                             "aggregatedOutput": output, "exitCode": 0})
+
+    def seen() -> list[str]:
+        agent = _make_stub_agent()
+        agent.tool_complete_callback = MagicMock(name="tool_complete_callback")
+        make_codex_app_server_event_bridge(agent)(event)
+        row = CodexEventProjector().project(event).messages[1]
+        return [agent.tool_progress_callback.call_args.kwargs["result"],
+                agent.tool_complete_callback.call_args.args[3], json.loads(row["content"])["output"]]
+
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+    assert seen() == ["SERVICE_API_KEY=***\nPORT=8080"] * 3
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", False)
+    assert seen() == [output] * 3
+
+
+@pytest.mark.parametrize("command", ["/bin/bash -lc 'cat main.py'", "cmd.exe /c 'type main.py'", "tool.exe /c set"])
+def test_native_command_output_that_is_source_code_is_kept(monkeypatch, command):
+    from agent import redact
+    from agent.codex_runtime import _codex_item_completion_payload
+
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+    source = "MAX_TOKENS = 100\nAPI_KEY = os.environ['API_KEY']\nSERVICE_API_KEY=opaque-file-value-123456789"
+    item = {"type": "commandExecution", "command": command, "aggregatedOutput": source, "exitCode": 0}
+    assert _codex_item_completion_payload(item) == (source, False)

@@ -427,7 +427,8 @@ def _codex_item_completion_payload(item: dict) -> tuple[str, bool]:
     persisted history keeps the projector's ``{exit_code, output}`` envelope instead)."""
     item_type = item.get("type") or ""
     if item_type == "commandExecution":
-        out, exit_code = item.get("aggregatedOutput") or "", item.get("exitCode")
+        from agent.transports.codex_event_projector import redacted_command_output
+        out, exit_code = redacted_command_output(item), item.get("exitCode")
         is_error = bool(exit_code is not None and exit_code != 0)
         return (f"[exit {exit_code}]\n{out}" if is_error else out), is_error
     if item_type == "fileChange":

@@ -26,7 +26,6 @@ const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted
   },
   storageMock: { get: vi.fn(), set: vi.fn() }
 }))
-
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
 
@@ -358,7 +357,9 @@ describe('roster avatar sync (#102978)', () => {
 /**
  * Rows of OTHER connections (`remoteRoster`) cannot be read through the active
  * gateway: it would answer from its own same-named profile — another machine's
- * face. Each asks its own backend, and no local art is ever pushed to it.
+ * face. Each machine is dialed ONCE over its shared inventory route (the way
+ * hydrateRemoteRoster reads profiles.list), each row by its backend profile
+ * name, and no local art is ever pushed to it.
  */
 describe('remote roster avatars', () => {
   const remoteRow = (name: string, extra: Partial<RosterRow> = {}) =>
@@ -369,6 +370,7 @@ describe('remote roster avatars', () => {
       name,
       remoteSource: true,
       route: { connectionId: 'vera', mode: 'remote', profile: name, targetProfile: name },
+      sourceReachable: true,
       sourceScoped: true,
       ...extra
     }) as RosterRow
@@ -385,7 +387,37 @@ describe('remote roster avatars', () => {
     expect(hostMock.requestProfile).toHaveBeenCalledWith(
       { connectionId: 'vera', mode: 'remote', profile: 'scout', targetProfile: 'scout' },
       'profiles.get_asset',
-      { asset: 'avatar', name: 'scout' }
+      { asset: 'avatar', name: 'scout' },
+      2000
+    )
+  })
+
+  it('two profiles of one machine share that machine\'s single route', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    // `alpha` rides the host-scoped route (targetProfile 'default'): it is the
+    // one route that can answer for siblings by profile name.
+    const hostRoute = { connectionId: 'vera', mode: 'remote', profile: 'alpha', targetProfile: 'default' }
+
+    pullServerAvatars([], [
+      remoteRow('alpha', { route: hostRoute }),
+      remoteRow('beta', { route: { connectionId: 'vera', mode: 'remote', profile: 'beta', targetProfile: 'beta' } })
+    ])
+
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(2))
+    // Both dials ride alpha's host-scoped route; each names its own backend row.
+    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
+      1,
+      hostRoute,
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'default' },
+      2000
+    )
+    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
+      2,
+      hostRoute,
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'beta' },
+      2000
     )
   })
 
@@ -428,5 +460,19 @@ describe('remote roster avatars', () => {
     pullServerAvatars([], [remoteRow('legacy')])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves an ownerless remote row alone instead of throwing mid-flight', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    // owner_removed: no connection owner. The strict dispatch resolver would
+    // throw BEFORE the fetch promise's handlers are installed and leave the
+    // row in flight forever; the passive resolver answers "no asset".
+    const orphan = remoteRow('lost', { connectionId: undefined, route: undefined })
+
+    expect(() => pullServerAvatars([], [orphan])).not.toThrow()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(hostMock.requestProfile).not.toHaveBeenCalled()
+    expect(hostMock.request).not.toHaveBeenCalled()
   })
 })

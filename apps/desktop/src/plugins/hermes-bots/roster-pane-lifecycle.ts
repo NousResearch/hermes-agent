@@ -6,6 +6,7 @@ import { $lastRoster } from './data'
 import type { useRoster } from './data'
 import { displayName } from './labels'
 import { pullServerAvatars } from './profile-ops'
+import { readyRemote } from './remote-roster'
 import { trackInboundActivity } from './roster-actions'
 import { botRosterMeta, botWorkspaceOwnerKey } from './routing'
 import { backfillMessagingProtocol } from './soul'
@@ -49,11 +50,13 @@ export function publishRosterSnapshot({
 
   // Names were already reconciled when the snapshot was fetched
   // (data.ts::fetchRosterSnapshot), for every reader, pane open or not.
-  // Rows of other connections read their art from their own backend; rows of a
-  // source that is offline or does not serve them would only dial a dead link.
+  // Rows of other connections read their art from their own backend, gated on
+  // the same readiness the remote inventory dials use (readyRemote): rows of a
+  // source that is offline, retained, or does not serve them would only dial a
+  // dead link.
   pullServerAvatars(
     activeSourceRoster,
-    roster.filter(row => row.remoteSource && !row.ghost && !row.retained && !row.unserved)
+    roster.filter(row => readyRemote(row) && !row.ghost && !row.unserved)
   )
   trackInboundActivity(roster)
   backfillMessagingProtocol(activeSourceRoster)

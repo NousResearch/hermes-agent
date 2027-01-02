@@ -29,11 +29,16 @@ import {
   saveBotMeta
 } from './data'
 import { reconcileTitle, replaysCachedMetadata } from './labels'
-import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
-import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
+import { botUnreadConnection, botUnreadKey, botUnreadProfile, readyRemote, rosterWatermarks } from './remote-roster'
+import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot, resolveBotConnectionRoute } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
 import { getPluginCtx } from './shared'
-import type { BotMeta, RosterRow } from './types'
+import type { BotMeta, ProfileRoute, RosterRow } from './types'
+
+/** Passive read budget for a remote asset dial: the SDK's RPC timeout starts
+ *  AFTER the dial, and a stuck machine must not park an avatar row in flight
+ *  (mirrors remote-roster's READ_BUDGET_MS). */
+const REMOTE_ASSET_BUDGET_MS = 2000
 
 /** The connection whose Redesign avatar record this row owns. */
 function mirrorConnectionId(bot: RosterRow): string | undefined {
@@ -189,17 +194,70 @@ interface ProfilesGetAssetResult {
 export function pullServerAvatars(roster: RosterRow[], remoteRoster: RosterRow[] = []) {
   pushLocalAvatars(roster)
   pullAvatarRows(roster, requestAssetOnActiveSource)
-  pullAvatarRows(remoteRoster, requestAssetOnOwnSource)
+
+  if (remoteRoster.length) {
+    // One verified route per machine: two profiles of one connection share
+    // the inventory socket the way hydrateRemoteRoster dials it, instead of
+    // opening a per-profile secondary per photo.
+    const machineRoutes = machineRouteIndex(remoteRoster)
+    pullAvatarRows(remoteRoster, (bot, method, params) => requestAssetOnOwnSource(bot, method, params, machineRoutes))
+  }
 }
 
-/** Asset read for a row of another connection, addressed to its own backend. An
- *  unroutable row has no backend to ask: it answers "no asset". */
-function requestAssetOnOwnSource<T>(bot: RosterRow, method: string, params: Record<string, unknown>): Promise<T> {
-  const route = botConnectionRoute(bot)
+/** The connection's dialing route, by connectionId, from the rows handed in:
+ *  ready rows only, preferring a host-scoped route (targetProfile 'default')
+ *  that can answer for siblings by profile name — the same selection
+ *  hydrateRemoteRoster makes for profiles.list. */
+function machineRouteIndex(remoteRoster: RosterRow[]): Map<string, ProfileRoute> {
+  const routes = new Map<string, ProfileRoute>()
 
-  return route
-    ? requestForBot<T>(bot, method, { ...params, name: route.profile })
-    : Promise.resolve({ found: false } as T)
+  for (const row of remoteRoster) {
+    if (!readyRemote(row) || !row.route) {
+      continue
+    }
+
+    if (!routes.has(row.route.connectionId) || row.route.targetProfile === 'default') {
+      routes.set(row.route.connectionId, row.route)
+    }
+  }
+
+  return routes
+}
+
+/** Asset read for a row of another connection, addressed to its OWN machine
+ *  over that connection's shared route. Passive lookup: the non-throwing
+ *  resolver — an owner_removed row must not escape before the fetch promise's
+ *  catch/finally handlers are installed, or the row stays in-flight forever.
+ *  An unroutable row has no backend to ask: it answers "no asset". */
+function requestAssetOnOwnSource<T>(
+  bot: RosterRow,
+  method: string,
+  params: Record<string, unknown>,
+  machineRoutes: Map<string, ProfileRoute>
+): Promise<T> {
+  if (typeof host.requestProfile !== 'function') {
+    // Older desktop shells have no remote routes at all (see routing.ts).
+    return Promise.resolve({ found: false } as T)
+  }
+
+  const rowRoute = resolveBotConnectionRoute(bot).route
+
+  if (!rowRoute) {
+    return Promise.resolve({ found: false } as T)
+  }
+
+  const route = machineRoutes.get(rowRoute.connectionId) || rowRoute
+  // The asset lives under the row's BACKEND profile name: a configured alias
+  // (profile 'moxie' -> targetProfile 'default') reads its target's art.
+  const target = rowRoute.targetProfile || rowRoute.profile
+
+  try {
+    // The SDK's own timeout bounds the dial (readRemote's budget): a stuck
+    // machine cannot park the row in flight past it.
+    return Promise.resolve(host.requestProfile<T>(route, method, { ...params, name: target }, REMOTE_ASSET_BUDGET_MS))
+  } catch (error) {
+    return Promise.reject(error)
+  }
 }
 
 type AssetRequest = (bot: RosterRow, method: string, params: Record<string, unknown>) => Promise<unknown>

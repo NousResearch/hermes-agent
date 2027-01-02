@@ -87,7 +87,10 @@ export function unavailableSource(row: RosterRow) {
   return row.retained || row.sourceError || row.sourceReachable === false
 }
 
-function readyRemote(row: RosterRow) {
+/** A remote row whose machine is answering right now. Shared with the avatar
+ *  pull: the publisher must not hand it rows whose source would only refuse
+ *  the dial. */
+export function readyRemote(row: RosterRow) {
   return row.remoteSource && row.sourceScoped && row.sourceReachable === true && !unavailableSource(row)
 }
 

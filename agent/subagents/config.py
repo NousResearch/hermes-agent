@@ -6,6 +6,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from agent.custom_entry_pool import custom_entry_for_endpoint
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
@@ -299,15 +300,15 @@ def _resolve_child_credential_pool(
 ):
     """Credential pool for the child: parent's pool (same provider), that provider's own pool, or None (child keeps
     its fixed credential). Custom endpoints all collapse to ``provider="custom"``, so they are matched by endpoint
-    identity (the ``custom:<name>`` pool key) — sharing the parent's pool across different custom endpoints would
+    identity (the entry each one resolves to) — sharing the parent's pool across different custom endpoints would
     overwrite the child's delegated base_url on lease; an unregistered custom endpoint (no custom_providers entry)
     keeps the child's fixed credential rather than inherit the parent's.
 
     Custom endpoints are a special case: every direct ``delegation.base_url`` runtime collapses to
     ``provider="custom"``, so bare provider equality would treat two *different* custom endpoints as
     interchangeable and let the child inherit the parent's pool. We therefore resolve custom runtimes by
-    endpoint identity (the ``custom:<name>`` pool key derived from the base_url) and only share the parent's
-    pool when both resolve to the *same* custom endpoint. See #7833.
+    endpoint identity (the configured entry, by requested name, else base_url) and only share the parent's
+    pool when both resolve to the *same* entry. See #7833.
 
     Named custom providers may share one gateway URL with different credentials, so the inherited
     ``requested_provider`` identity takes precedence over URL-only matching (#45763): the child must not
@@ -319,20 +320,15 @@ def _resolve_child_credential_pool(
     parent_provider = getattr(parent_agent, "provider", None) or ""
     try:
         if effective_provider == "custom":
-            from agent.credential_pool import get_custom_provider_pool_key
-            child_key = get_custom_provider_pool_key(effective_base_url, provider_name=effective_requested_provider)
-            if child_key is None:
+            child = custom_entry_for_endpoint(effective_base_url, effective_requested_provider)
+            if child is None:
                 return None
-            parent_key = get_custom_provider_pool_key(
-                getattr(parent_agent, "base_url", None), provider_name=getattr(parent_agent, "requested_provider", None),
-            )
-            if parent_pool is not None and parent_provider == "custom" and parent_key is not None and parent_key == child_key:
+            parent = custom_entry_for_endpoint(getattr(parent_agent, "base_url", None), getattr(parent_agent, "requested_provider", None))
+            # The entries themselves, not their pool keys: entries whose names differ in nothing or in "-" for " " share one.
+            if parent_pool is not None and parent_provider == "custom" and parent == child:
                 return parent_pool
-            # The entry's slug may also be a same-named built-in's pool: lease only the rows the entry
-            # owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
-            from agent.custom_entry_pool import custom_entry_for_endpoint, entry_scoped_pool
-            owner = custom_entry_for_endpoint(effective_base_url, effective_requested_provider)
-            return entry_scoped_pool(_loaded_pool(child_key), child_key, owner[1] if owner else None, effective_base_url)
+            # The entry's slug may also be a same-named built-in's pool: the scoped view below leases only the rows
+            # the entry owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
         from agent.custom_entry_pool import is_custom_runtime, load_runtime_pool
         if is_custom_runtime(effective_provider, effective_requested_provider, effective_base_url):
             # A bare slug naming a custom entry (``delegation.provider: deepseek`` with a

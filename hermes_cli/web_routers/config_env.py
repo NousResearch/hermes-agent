@@ -1184,7 +1184,9 @@ def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> tuple
     if entry is cfg.get("model"):
         key = main_endpoint_key_for(entry, saved_url)
     else:
-        key = _named_entry_probe_key(rp, {**entry, "provider_key": stored_key or entry.get("provider_key")}, saved_url)
+        # A raw ``providers:`` block may set no name and spell its address ``api``; the pool lookup reads both.
+        key = _named_entry_probe_key(rp, {**entry, "provider_key": stored_key or entry.get("provider_key"),
+                                          "name": entry.get("name") or stored_key, "base_url": saved_url}, saved_url)
     if not key or _ENV_REF_RE.fullmatch(key):
         return "", "none"
     if not same_base_url_origin(saved_url, base_url):

@@ -9,6 +9,7 @@
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.
 - ``env_split``: the GNU ``env -S`` projection.
 - ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.
+- ``package_runners``: the package a ``npx``/``uvx``/``pnpm dlx`` style command runs, for that matcher.
 - ``home_fold``: folds the user home and ``HERMES_HOME`` to ``~/`` and ``~/.hermes/``.
 - ``hermes_store``: shell-path patterns for the Hermes home and its protected stores.
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).

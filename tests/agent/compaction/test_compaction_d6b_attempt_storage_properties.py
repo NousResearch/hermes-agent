@@ -1498,6 +1498,25 @@ def test_g4_compression_lock_refresh_follows_the_holder_model() -> None:
         _G4_SLOW, max_examples=10, stateful_step_count=10))
 
 
+def test_g4_compression_lock_refresh_gives_up_when_writer_is_busy() -> None:
+    """A best-effort lease refresh must not wait for the default 20s writer patience."""
+    machine = _G4LockMachine()
+    try:
+        machine.acquire("s1", "holder-a", _G4_LIVE_TTL)
+        assert machine._db._lock.acquire(blocking=False)
+        try:
+            started = time.monotonic()
+            refreshed = machine._store.coordination.refresh_compression_lock(
+                session_id="s1", holder="holder-a", ttl_seconds=_G4_LIVE_TTL)
+            elapsed = time.monotonic() - started
+            assert refreshed is False
+            assert elapsed < 1.0
+        finally:
+            machine._db._lock.release()
+    finally:
+        machine.teardown()
+
+
 def test_g4_compression_lock_pinned_legacy_sequences() -> None:
     """The two legacy timelines, pinned: refresh extends the holder's expiry, a non-holder's refresh fails,
     a lapsed lease goes to holder-b, and holder-a's late refresh cannot resurrect it."""

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import weakref
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
@@ -81,6 +82,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         # still be running register(), and nothing it registers from then on may reach a registry.
         self._load_abandoned = False
         self._on_abandon: Callable[[], None] | None = None  # tells the plugin host, which runs a hosted load
+        # A new load gets its own context, even when it uses the same plugin key.
+        self._tool_handles: weakref.WeakValueDictionary[str, PluginRegistration] = weakref.WeakValueDictionary()
         self._staged: list[PluginRegistration] = []  # this load's staged registrations, published if it succeeds
 
     def _abandon_load(self) -> None:
@@ -575,6 +578,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         (empty: every platform, which keeps the whole toolset on everywhere — a toolset is scoped only when
         every tool in it names platforms, to their union); a tool that only works on one platform should not
         ride along elsewhere.
+        Refreshing this context's current tool retires its old handle. Disposing the new handle
+        restores the previous owner, if any.
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
@@ -605,7 +610,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             handle = self._manager._track_scoped_registration(
                 self.manifest, "tool", name, registry, registered, previous,
                 finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
+                refresh=self._tool_handles.get(name),
             )
+            self._tool_handles[name] = handle
         _facade().logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
                                " (override)" if override else "")
         return handle

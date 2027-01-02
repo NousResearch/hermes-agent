@@ -36,6 +36,26 @@ class _HangingConnect(httpx.AsyncBaseTransport):
         return None
 
 
+class _TimeoutThenOk(httpx.AsyncBaseTransport):
+    """Times out for the listed hosts (advancing the fake clock by the connect timeout), answers
+    200 for any other host."""
+
+    def __init__(self, calls, clock, failing):
+        self.calls, self.clock, self.failing = calls, clock, failing
+
+    async def handle_async_request(self, request):
+        host = request.url.host
+        connect = request.extensions["timeout"]["connect"]
+        self.calls.append((host, connect))
+        if host in self.failing:
+            self.clock.now += connect
+            raise httpx.ConnectTimeout("connect timed out", request=request)
+        return httpx.Response(200, request=request, text="ok")
+
+    async def aclose(self):
+        return None
+
+
 class _CaptureRequest:
     """Stands in for PTB's HTTPXRequest: keeps the httpx kwargs build_ptb_requests hands it."""
 
@@ -102,6 +122,31 @@ async def test_wider_seed_pool_rotates_two_seeds_per_walk_and_keeps_stock_shares
         assert [connect for _, connect in walk] == [10.0, 2.5, 2.5]
         seen.extend(expected)
     assert set(seen) == set(tnet.SEED_FALLBACK_IPS)
+
+
+@pytest.mark.asyncio
+async def test_walk_after_a_full_timeout_recovers_through_the_next_seed_window(monkeypatch):
+    """The first walk times out on seeds[0:2] and the hostname; the next request's walk rotates to
+    the next two-seed window and recovers through a seed the first walk never tried."""
+    clock = _Clock()
+    monkeypatch.setattr(tnet.time, "monotonic", clock.monotonic)
+    calls = []
+    failing = {*tnet.SEED_FALLBACK_IPS[:2], "api.telegram.org"}
+    monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", lambda **kw: _TimeoutThenOk(calls, clock, failing))
+    transport = tnet.TelegramFallbackTransport(list(tnet.SEED_FALLBACK_IPS), connect_budget=15.0)
+    request = _stock_send_request()
+
+    with pytest.raises(httpx.ConnectTimeout):
+        await transport.handle_async_request(request)
+    assert [host for host, _ in calls] == [*tnet.SEED_FALLBACK_IPS[:2], "api.telegram.org"]
+    assert sum(connect for _, connect in calls) == 15.0
+
+    calls.clear()
+    clock.now = 1000.0
+    resp = await transport.handle_async_request(request)
+    assert resp.status_code == 200
+    assert [host for host, _ in calls] == [tnet.SEED_FALLBACK_IPS[2]]
+    assert transport._sticky_ip == tnet.SEED_FALLBACK_IPS[2]
 
 
 @pytest.mark.asyncio

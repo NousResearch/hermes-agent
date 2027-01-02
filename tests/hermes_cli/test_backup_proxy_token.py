@@ -10,6 +10,8 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 
+import pytest
+
 import hermes_cli.gateway_setup_service as service_setup
 
 _TOKEN_PATHS = [
@@ -110,6 +112,39 @@ def test_import_of_an_older_backup_does_not_recreate_the_proxy_token(tmp_path, m
     assert (hermes_home / "notes.tmp").read_text() == "user note\n"
     assert (hermes_home / "profiles/work/config.yaml").read_text() == "model: work\n"
     assert [rel for rel in _TOKEN_PATHS if (hermes_home / rel).exists()] == []
+
+
+def test_skipped_members_do_not_require_an_idle_profile_for_import(tmp_path, monkeypatch):
+    """An occupied profile only blocks a restore that would actually write to it."""
+    from gateway.runtime_ownership import ProfileOwnership
+    from hermes_cli import backup
+
+    home = tmp_path / ".hermes"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(backup, "_revive_gateway_after_import", lambda *_: None)
+    archive = tmp_path / "legacy.zip"
+    args = Namespace(zipfile=str(archive), force=True)
+    busy = home / "profiles/busy"
+    owner = ProfileOwnership()
+    owner.reserve([busy])
+    try:
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("profiles/work/config.yaml", "model: restored\n")
+            zf.writestr("profiles/busy/proxy_token", "old")
+            zf.writestr("profiles/busy/gateway.lock", "old")
+        assert backup.run_import(args) is None
+        assert (home / "profiles/work/config.yaml").read_text() == "model: restored\n"
+        assert not (busy / "proxy_token").exists()
+
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr("profiles/busy/config.yaml", "model: forbidden\n")
+        with pytest.raises(SystemExit) as error:
+            backup.run_import(args)
+        assert error.value.code == 1
+        assert not (busy / "config.yaml").exists()
+    finally:
+        owner.close()
 
 
 def test_import_never_restores_the_proxy_token_through_an_external_member(tmp_path, monkeypatch, install_memory_provider):

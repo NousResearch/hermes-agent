@@ -606,18 +606,17 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
     return bad
 
 
-def _import_skipped(rel: str, root: Path = Path()) -> bool:
-    """Skip runtime and host-managed state except saved tool results. Exclude SQLite sidecars. At publication,
-    *root* also lets us check the actual destination of import state. A ``.db`` member is
-    page-restored into the live file, and a sidecar from a different image would replay a foreign
-    WAL on next open (older archives may ship these)."""
-    try:
-        parts = tuple(normalize_archive_parts(rel))
-    except ValueError:
-        return False  # A rejected traversal is still reported by the import itself.
+def _skip_import_name(parts: tuple[str, ...]) -> bool:
+    """Members never published, independent of the destination. Restoring a SQLite sidecar
+    from an older archive could replay a foreign WAL over the live database."""
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             (profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS and result_home(parts) is None) or is_proxy_token_path(parts) or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
+            parts[-1].endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
+
+
+def _import_skipped(rel: str, root: Path = Path()) -> bool:
+    parts = archive_parts_or_empty(rel)
+    return bool(parts) and (_skip_import_name(parts) or protected_destination(root.joinpath(*parts)))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
@@ -815,14 +814,14 @@ def _import_members(
     root_res = hermes_root.resolve()
     homes = {hermes_root}
     for member in members:
-        rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-        if member.startswith(_EXTERNAL_PREFIX) or is_profile_staging(parts := Path(rel).parts):
-            continue  # restored under $HOME, outside every runtime authority; a staging tree is never restored
+        parts = archive_parts_or_empty(member.removeprefix(prefix))
+        if member.startswith(_EXTERNAL_PREFIX) or not parts or _skip_import_name(parts):
+            continue  # External members restore under $HOME. Only writable members need a reservation here.
         if len(parts) >= 3 and parts[0] == "profiles":
             home = hermes_root / parts[0] / parts[1]
             if home.resolve().is_relative_to(root_res):
                 homes.add(home)
-        target = hermes_root / rel
+        target = hermes_root.joinpath(*parts)
         if target.suffix == ".db" and not sandbox_location(target, parts) and target.resolve().is_relative_to(root_res):
             homes.update([target.absolute().parent, target.resolve().parent])
     homes.update(keep_host.homes() if keep_host else ())

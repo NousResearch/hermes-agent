@@ -137,7 +137,10 @@ Public imports from `hermes_sdk` and its submodules.
 [`ContextOwner`](./context.md#context-owner), [`EngineHost`](./context.md#engine-host),
 [`MessageView`](./context.md#message-view), [`OwnerRole`](./context.md#owner-role),
 [`SnapshotValue`](./context.md#snapshot-value), [`TurnSnapshot`](./context.md#turn-snapshot),
-[`sanitize_memory_context`](./context.md#sanitize_memory_context)
+[`current_image_token_cost`](./context.md#current_image_token_cost),
+[`estimate_messages_tokens_rough`](./context.md#estimate_messages_tokens_rough),
+[`sanitize_memory_context`](./context.md#sanitize_memory_context),
+[`split_user_originated_turn`](./context.md#split_user_originated_turn)
 
 ## [Memory providers](./memory.md)
 

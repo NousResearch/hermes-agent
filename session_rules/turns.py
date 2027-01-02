@@ -810,7 +810,9 @@ def _handoff_only_content(content: Any) -> Any:
 
 
 def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
-    """Split a user row into ``(handoff_only, live_view)``; either may be None; fresh dicts."""
+    """Split a user message into ``(handoff_only, live_view)``: the compaction summary and the turn the
+    person wrote. Each is a new dict, or ``None`` if absent; nested content may still be the message's own.
+    Any other role gives ``(None, None)``."""
     if not isinstance(message, dict) or message.get("role") != "user":
         return None, None
 

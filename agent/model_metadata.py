@@ -2282,12 +2282,12 @@ def estimate_tokens_rough(text: str) -> int:
 
 
 def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int:
-    """Rough token estimate for a message list (pre-flight only). Images cost the per-image price
-    learned from provider usage (``agent.compaction.media``; flat default before calibration)
-    rather than their base64 length. ``charge_stale_thinking=False`` mirrors the tail-budget
-    walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
-    rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
-    in the same size class as the walk — otherwise reasoning-heavy sessions fire preflight forever."""
+    """Estimate the total tokens for a list of message dicts. An image counts at the current per-image cost,
+    not at the length of its base64. ``charge_stale_thinking=False`` leaves out the ``reasoning`` and
+    ``reasoning_content`` text of every assistant message but the newest.
+
+    That mirrors the tail-budget walk (``context_compressor._estimate_msg_budget_tokens``) on routes that replay
+    only the newest thinking; if the two disagree, reasoning-heavy sessions fire preflight forever."""
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
     return sum(message_token_weights(messages))

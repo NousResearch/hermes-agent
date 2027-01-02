@@ -343,6 +343,11 @@ A missing or non-mapping legacy `plugins.<id>` entry allows defaults.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and
 `hermes_sdk.memory.MemoryStore` for the history bound to a session.
+Context engines can use `split_user_originated_turn` from `hermes_sdk.context` to separate
+compaction summaries from live user turns. Use `estimate_messages_tokens_rough` and
+`current_image_token_cost` from the same module to estimate message and image budgets. With
+`plugins.isolation: host`, the cost Hermes has learned per image doesn't reach the plugin's process,
+so both use the default there.
 A terminal provider can return `HostSandbox.open(...)` from `create_environment`
 in either mode. Import it from `hermes_sdk.terminal`. A `ScriptBackend` owns live
 process handles and requires `in_process`.

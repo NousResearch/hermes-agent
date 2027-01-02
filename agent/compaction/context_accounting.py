@@ -584,7 +584,7 @@ def learned_image_token_cost(model: Any, base_url: Any) -> int:
 
 
 def current_image_token_cost() -> int:
-    """Per-image cost bound for the running turn (see :func:`image_cost_context`), else the default."""
+    """Return the estimated tokens per image bound in this execution context, or the default."""
     bound = _image_cost_var.get()
     return bound if bound is not None else DEFAULT_IMAGE_TOKEN_COST
 

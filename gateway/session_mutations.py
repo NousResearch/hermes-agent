@@ -86,9 +86,13 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                 try:
                     authority.authorize(actor, ref, 'session:read')
                 except _ReceiptRefused as exc:
-                    # Only a receipt that cannot be read back (``storage_unavailable``) leaves delete as the way out;
-                    # any other refusal (a stale epoch, a conflict) is the answer for the delete too.
-                    if operation != 'delete' or isinstance(exc, LocalSessionGone) or exc.reason != 'storage_unavailable':
+                    # Only a receipt that cannot be read back leaves delete as the way out — a
+                    # corrupt one (``storage_unavailable``) or an absent one (``receipt_missing``,
+                    # the t_f4800267 rename of the row-is-None branch; a purged chat used to arrive
+                    # here as ``storage_unavailable``). Any other refusal (a stale epoch, a conflict)
+                    # is the answer for the delete too.
+                    if (operation != 'delete' or isinstance(exc, LocalSessionGone)
+                            or exc.reason not in ('storage_unavailable', 'receipt_missing')):
                         raise
                     _require_unopenable_owner(authority, actor, ref, exc)
                     return False

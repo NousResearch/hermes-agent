@@ -95,3 +95,13 @@ def test_a_storage_interface_refusal_keeps_its_reason_and_status():
     assert conflict.status == 409 and json.loads(conflict.body)['error']['code'] == 'admission_conflict'
     busy = store_error_response(_openai_error, TransientStoreError('database is locked'))
     assert busy.status == 503 and json.loads(busy.body)['error']['code'] == 'storage_unavailable'
+
+
+def test_an_absent_receipt_is_a_terminal_409_not_a_retryable_503():
+    # receipt_missing names an absent (purged) receipt row: terminal for that resume,
+    # so it keeps the documented 409 — the retryable 503 belongs to real storage faults
+    # (storage_unavailable), which a retry can outlive.
+    absent = store_error_response(_openai_error, AuthorityRefusal('receipt_missing'))
+    assert absent.status == 409
+    assert 'Retry-After' not in absent.headers
+    assert json.loads(absent.body)['error']['code'] == 'receipt_missing'

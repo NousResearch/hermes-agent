@@ -407,7 +407,11 @@ async def test_its_owner_can_delete_a_local_chat_that_no_longer_opens(tmp_path, 
         return mutate_session(authority, actor, ref, {
             'session_id': sid, 'request_id': request_id, 'expected_revision': store.sessions.get(sid).runtime_revision,
             'expected_generation': 0, 'operation': operation, 'payload': payload})
-    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+    # The rename leg refuses on the read gate: an ABSENT receipt row (t_f4800267's rename of the
+    # row-is-None branch) names ``receipt_missing``; a receipt that exists but no longer opens
+    # (corrupt JSON, missing policy, foreign principal/route) still names ``storage_unavailable``.
+    _absent_row = case in ('row_without_receipt', 'legacy_marker_only')
+    with pytest.raises(AuthorityRefusal, match='receipt_missing' if _absent_row else 'storage_unavailable'):
         await edit(owner, 'rename', {'title': 'still broken'}, 'rename')
     with pytest.raises(AuthorityRefusal, match='permission_denied'):
         await edit(replace(owner, subject='someone-else'), 'delete', {}, 'stranger')

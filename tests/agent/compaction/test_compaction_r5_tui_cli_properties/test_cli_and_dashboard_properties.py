@@ -283,7 +283,8 @@ def _resume_paths():
 def test_resume_of_a_compressed_root_reads_the_tip_and_addresses_the_receipt_owner(compressions, path):
     """Either resume path reads the transcript from the live tip segment but keeps addressing the gateway by
     the id it owns the creation receipt for: ``authorize`` (every turn, ``/undo``, ``/rollback``) restores that
-    owner from its receipt, while the tip segment alone is still refused ``storage_unavailable``."""
+    owner from its receipt, while the tip segment alone is still refused ``receipt_missing`` (it has no
+    receipt row of its own)."""
     from rich.console import Console
 
     from cli import HermesCLI
@@ -320,7 +321,11 @@ def test_resume_of_a_compressed_root_reads_the_tip_and_addresses_the_receipt_own
         try:
             owner.authority.authorize(actor, SessionRef(owner.profile, tip), "session:control")
         except AuthorityRefusal as refused:
-            assert refused.reason == "storage_unavailable"
+            # The tip segment carries no receipt row of its own, so the refusal names the
+            # absent-receipt reason: ``receipt_missing`` (t_f4800267's rename of
+            # local_receipt's row-is-None branch), same rationale as #158487 accepting
+            # ``not_found`` for a segment's rewind refusal.
+            assert refused.reason == "receipt_missing"
         else:
             raise AssertionError("the tip segment has no receipt of its own")
 

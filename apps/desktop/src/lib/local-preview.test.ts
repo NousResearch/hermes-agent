@@ -3,12 +3,15 @@ import { pathToFileUrl } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { readDesktopFileDataUrl } = vi.hoisted(() => ({ readDesktopFileDataUrl: vi.fn() }))
+const { readDesktopFileDataUrl, readDesktopFileText } = vi.hoisted(() => ({
+  readDesktopFileDataUrl: vi.fn(),
+  readDesktopFileText: vi.fn()
+}))
 
 vi.mock('@/lib/desktop-fs', () => ({
   isDesktopFsRemoteMode: () => true,
   readDesktopFileDataUrl,
-  readDesktopFileText: vi.fn()
+  readDesktopFileText
 }))
 
 import {
@@ -519,7 +522,7 @@ describe('preview path resolution', () => {
   })
 })
 
-describe('PDF previews', () => {
+describe('binary previews', () => {
   it('classifies PDF files as PDF previews', () => {
     expect(localPreviewTarget('/tmp/spec.pdf')).toMatchObject({
       path: '/tmp/spec.pdf',
@@ -534,16 +537,15 @@ describe('PDF previews', () => {
     })
   })
 
-  it('does not UTF-8-enrich remote PDFs before loading their bytes', async () => {
+  it.each(['pdf', 'midi'])('defers remote %s reads to the binary preview', async kind => {
     vi.clearAllMocks()
     window.hermesDesktop = {
       normalizePreviewTarget: vi.fn(async () => null)
     } as never
 
-    await expect(normalizeOrLocalPreviewTarget('/remote/spec.pdf')).resolves.toMatchObject({
-      path: '/remote/spec.pdf',
-      previewKind: 'pdf'
-    })
+    const path = `/remote/spec.${kind}`
+    await expect(normalizeOrLocalPreviewTarget(path)).resolves.toMatchObject({ path, previewKind: kind })
+    expect(readDesktopFileText).not.toHaveBeenCalled()
     expect(readDesktopFileDataUrl).not.toHaveBeenCalled()
   })
 })

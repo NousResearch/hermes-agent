@@ -104,7 +104,7 @@ export interface PreviewTarget {
   /** `directory`/`missing` are typed non-previewable results from main-process
    * normalization (#101683): they never reach `openPreview` — callers branch on
    * them for the native folder action / not-found reporting instead. */
-  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
+  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'midi' | 'missing' | 'pdf' | 'text'
   renderMode?: PreviewRenderMode
   /** Tombstone set when a read/watch confirmed the file is gone. The tab stays
    *  open for the session showing an explicit "file no longer exists" state,
@@ -150,9 +150,7 @@ export interface PreviewTab {
 /** Superseded by the tab list above; cleared so it can't leak forever. */
 const LEGACY_SESSION_REGISTRY_KEY = 'hermes.desktop.sessionPreviews.v1'
 
-/** Upgrade tabs persisted by builds that classified PDFs as generic binary.
- * Without this restore-time migration, an already-open PDF keeps taking the
- * obsolete raw-binary path after Desktop itself has been upgraded. */
+/** Restore legacy PDF and MIDI tabs with their dedicated previews. */
 export function decodePreviewTabs(raw: string): PreviewTab[] {
   return parseTabList(JSON.parse(raw) as unknown)
 }

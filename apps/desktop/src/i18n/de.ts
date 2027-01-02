@@ -38,6 +38,7 @@ import { deUpdateWait } from './de_update_wait'
 import { deVersionHistory } from './de_version_history'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -73,6 +74,7 @@ export const deOverrides = {
     assignee: 'Zuständig',
     labels: 'Labels'
   },
+  midi: midiCopy['de'],
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',

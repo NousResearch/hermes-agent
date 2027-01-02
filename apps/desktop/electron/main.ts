@@ -486,6 +486,7 @@ import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { pendingSubmissionWrites, registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
+import { mimeTypeForPath, previewFileKind } from './preview-file-kind'
 import { previewFileMetadata, TEXT_PREVIEW_MAX_BYTES } from './preview-file-metadata'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
@@ -1696,30 +1697,6 @@ function nativeWindowFrameOptions(kind: WindowChromeKind): BrowserWindowConstruc
   return { frame: false }
 }
 
-const MEDIA_MIME_TYPES = {
-  '.avi': 'video/x-msvideo',
-  '.bmp': 'image/bmp',
-  '.flac': 'audio/flac',
-  '.gif': 'image/gif',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.m4a': 'audio/mp4',
-  '.mkv': 'video/x-matroska',
-  '.mov': 'video/quicktime',
-  '.mp3': 'audio/mpeg',
-  '.mp4': 'video/mp4',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/ogg; codecs=opus',
-  '.pdf': 'application/pdf',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.wav': 'audio/wav',
-  '.webm': 'video/webm',
-  '.webp': 'image/webp'
-}
-
-const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
-const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 
 const PREVIEW_LANGUAGE_BY_EXT = {
@@ -5060,12 +5037,6 @@ function fetchPublicJson(url, options: any = {}) {
   )
 }
 
-function mimeTypeForPath(filePath) {
-  const ext = path.extname(filePath || '').toLowerCase()
-
-  return MEDIA_MIME_TYPES[ext] || 'application/octet-stream'
-}
-
 function extensionForMimeType(mimeType) {
   const type = String(mimeType || '')
     .split(';')[0]
@@ -5249,10 +5220,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
 
   const mimeType = mimeTypeForPath(resolved)
   const metadata = await previewFileMetadata(resolved, mimeType, automatic)
-  const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
-  const isImage = mimeType.startsWith('image/')
-  const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : metadata.binary ? 'binary' : 'text'
+  const previewKind = previewFileKind(ext, mimeType, metadata.binary)
 
   return {
     binary: metadata.binary,
@@ -14619,7 +14587,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   try {
     return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
-      maxBytes: dataUrlReadMax.get().maxBytes,
+      maxBytes: dataUrlReadMax.get(mode?.maxBytes).maxBytes,
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
     }))

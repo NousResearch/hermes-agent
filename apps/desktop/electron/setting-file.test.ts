@@ -22,6 +22,16 @@ afterEach(() => {
   fs.rmSync(dir, { force: true, recursive: true })
 })
 
+it('bounds an individual preview without changing the saved attachment limit', () => {
+  const limit = createDataUrlReadMaxSetting(path.join(dir, 'limit.json'))
+  const mb = 1024 * 1024
+  limit.set(24)
+  expect(limit.get(16 * mb).maxBytes).toBe(16 * mb)
+  expect(limit.get().maxBytes).toBe(24 * mb)
+  limit.set(4)
+  expect(limit.get(16 * mb).maxBytes).toBe(4 * mb)
+})
+
 it.runIf(canLockFolder)('a setting that cannot be written throws and stays as saved, on disk and in memory', () => {
   const file = path.join(dir, 'setting.json')
   const limitFile = path.join(dir, 'limit.json')

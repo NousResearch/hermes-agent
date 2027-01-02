@@ -10,7 +10,7 @@ export interface DataUrlReadMaxState {
 }
 
 export interface DataUrlReadMaxSetting {
-  get: () => DataUrlReadMaxState
+  get: (requestedBytes?: unknown) => DataUrlReadMaxState
   /** Throws when the value cannot be saved; the limit in force is then still the saved one. */
   set: (maxMb: unknown) => DataUrlReadMaxState
 }
@@ -27,9 +27,9 @@ function readSavedMaxMb(configPath: string): number {
 export function createDataUrlReadMaxSetting(configPath: string): DataUrlReadMaxSetting {
   let maxMb = readSavedMaxMb(configPath)
 
-  const get = (): DataUrlReadMaxState => ({
+  const get = (requestedBytes?: unknown): DataUrlReadMaxState => ({
     defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-    maxBytes: dataUrlReadMaxBytesFromMb(maxMb),
+    maxBytes: dataUrlReadMaxBytesFromMb(maxMb, requestedBytes),
     maxMb
   })
 

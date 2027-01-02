@@ -1,5 +1,6 @@
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZhHant } from './intro-zh-hant'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhHantArtifacts } from './zh-hant_artifacts'
@@ -40,6 +41,7 @@ export const zhHantOverrides = {
     assignee: '負責人',
     labels: '標籤'
   },
+  midi: midiCopy['zh-hant'],
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
     categories: {

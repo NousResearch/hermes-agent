@@ -344,11 +344,16 @@ export async function createRemoteDir(path: string, scope?: DesktopFsSessionScop
   return result.path || path
 }
 
-export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
+export async function readDesktopFileDataUrl(
+  path: string,
+  scope?: DesktopFsSessionScope & { maxBytes?: number }
+): Promise<string> {
   const route = fsRoute(scope)
 
   if (await usesThisDisk(route, scope)) {
-    const result = await bridge().readFileDataUrl(path)
+    const result = scope?.maxBytes === undefined
+      ? await bridge().readFileDataUrl(path)
+      : await bridge().readFileDataUrl(path, { maxBytes: scope.maxBytes })
 
     if (isReadFileErrorResult(result)) {
       throwForReadErrorResult(result)

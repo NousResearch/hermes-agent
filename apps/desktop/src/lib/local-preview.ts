@@ -917,7 +917,8 @@ async function enrichPreviewTarget(
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
-    target.previewKind === 'pdf'
+    target.previewKind === 'pdf' ||
+    target.previewKind === 'midi'
   ) {
     return target
   }

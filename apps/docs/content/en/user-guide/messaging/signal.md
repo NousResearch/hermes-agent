@@ -171,6 +171,28 @@ The agent can send media files via `MEDIA:` tags in responses. The following del
 
 All outgoing media goes through Signal's standard attachment API. Unlike some platforms, Signal does not distinguish between voice messages and file attachments at the protocol level.
 
+If signal-cli runs in a separate container, it cannot open files private to
+Hermes. To send those files, mount a dedicated directory at the same absolute
+path in both containers, outside signal-cli's data directory. Set the path in
+your Hermes profile's `config.yaml`.
+
+```yaml
+platforms:
+  signal:
+    extra:
+      attachment_staging_dir: /shared/signal-attachments
+```
+
+Give Hermes write access and signal-cli read and directory traversal access.
+A read-only mount works for signal-cli. Limit access to trusted processes.
+Each copy keeps its filename in a separate temporary directory (directory
+mode `0711`, file mode `0644`) so the daemon can run as a different user.
+
+Gateway replies, scheduled deliveries and `send_message` keep copies until
+the send RPC ends, then remove them even on failure. Files already in the
+shared directory stay in place. Without this setting, Hermes sends the
+original paths.
+
 Attachment size limit: **100 MB** (both directions).
 :::warning
 **Signal servers will rate-limit attachment uploads**, the adapter uses a scheduler for multiple image sending that batches images in groups of 32 and throttles uploads to match the Signal server policy.

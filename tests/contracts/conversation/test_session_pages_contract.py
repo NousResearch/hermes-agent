@@ -195,6 +195,44 @@ def test_changes_see_a_listing_marker(backend, scope_a):
         assert _ids(store.sessions.session_list_changes(query, mark, limit=5).entries) == [sid]
 
 
+def _returned_claim(store):
+    _chat(store, "local-run", 1, "oneshot")
+    epoch = store.runtime.begin_epoch(instance_id="e")
+    store.admissions.admit(epoch=epoch, principal_id="p", session_id="local-run", request_id="r", payload={"text": "x"})
+    claimed = store.admissions.claim(epoch=epoch, session_id="local-run")
+    return "local-run", lambda: store.admissions.return_claim(
+        epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, queued_owner_epoch=epoch)
+
+
+def _late_marker(store):
+    _chat(store, "local-run", 1, "oneshot")
+    seed_admission(store, "local-run", "r", "terminal", "completed")
+    spec = NewSession(session_id=SessionId("local-run"), source="oneshot", model_config={"_branched_from": "origin"})
+    return "local-run", lambda: store.sessions.create(spec)
+
+
+def _edited_prompt(store):
+    _chat(store, "c", 1)
+    row = store.messages.read_transcript("c")[0].id
+    return "c", lambda: store.messages.set_user_message_content("c", row, "edited")
+
+
+@pytest.mark.parametrize("prepare", [_returned_claim, _late_marker, _edited_prompt])
+def test_changes_see_a_write_beside_the_listed_cells(backend, scope_a, prepare):
+    store = backend.open(scope_a)
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_oneshot_runs=True)
+    sid, write = prepare(store)
+    mark = store.sessions.session_change_mark()
+    write()
+    changes = store.sessions.session_list_changes(query, mark, limit=5)
+    assert changes.entries == store.sessions.list_sessions(query, SessionWindow(limit=None))
+    assert _ids(changes.entries) == [sid]
+    write_again = store.sessions.session_change_mark()
+    store.messages.set_user_message_content(sid, store.messages.read_transcript(sid)[0].id,
+                                            store.messages.read_transcript(sid)[0].content)
+    assert store.sessions.session_change_mark() == write_again  # CONTRACT: a write that changes nothing wakes nobody
+
+
 def test_changes_are_bounded_and_marks_checked(backend, scope_a, scope_b):
     store, other = backend.open(scope_a), backend.open(scope_b)
     mark = store.sessions.session_change_mark()

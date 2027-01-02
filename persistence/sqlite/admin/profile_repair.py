@@ -21,6 +21,7 @@ from typing import Any, Iterable, Literal, Mapping, Optional
 
 from persistence.sqlite._state.common import _id_chunks, _placeholders as _session_ids_placeholders
 from persistence import SessionId, SessionLedgered
+from persistence.sqlite.conversation._store.list_journal import journal_surviving_parents
 from persistence.conversation.sessions import MAX_TITLE_LENGTH
 from persistence.core.keys import session_key_profile
 from session_retention import emit_session_deleted
@@ -398,6 +399,7 @@ class SQLiteProfileRepairAdmin(AdminFile):
         def _do(conn) -> bool:
             if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is None:
                 return False
+            journal_surviving_parents(conn, [session_id])
             conn.execute("UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?", (session_id,))
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM session_model_usage WHERE session_id = ?", (session_id,))

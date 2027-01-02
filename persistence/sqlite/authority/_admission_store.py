@@ -327,8 +327,8 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL,"
                          "started_at=NULL WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
-        if generation == 2 and session['source'] == 'oneshot':
-            journal_generation(conn, row['target_session_id'])
+        if generation <= 2 and session['source'] == 'oneshot':
+            journal_generation(conn, row['target_session_id'], -1)
         _drop_wait(conn, admission_id, *(member['admission_id'] for member in others))
         sync_turn_clock(conn, row['target_session_id'])
         return _row(_admission(conn, admission_id))

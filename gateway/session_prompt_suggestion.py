@@ -24,9 +24,11 @@ logger = logging.getLogger(__name__)
 
 
 def retire_or_offer_at_idle(authority, ref, live) -> None:
-    """The drain's idle exit: retire the session when it is due, else offer its last turn's
-    next-prompt suggestion off-loop."""
+    """The drain's idle exit: what its other chats wait for, then retire the session when it is due, else
+    offer its last turn's next-prompt suggestion off-loop."""
+    from gateway.session_chat_messages import chat_idle
     from gateway.session_retirement import retire_at_idle
+    chat_idle(authority, ref)
     if not retire_at_idle(authority, ref, live):
         offer_after_idle(authority, ref, live)
 

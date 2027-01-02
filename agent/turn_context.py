@@ -57,6 +57,7 @@ from tools.context import set_interrupt as _set_interrupt
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
+from bots.chat_mailbox import receive_at_turn_start, settle_read
 
 logger = logging.getLogger(__name__)
 
@@ -1661,8 +1662,9 @@ def build_turn_context(
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
 
-    # Copy so the caller's list is never mutated.
+    # Copy so the caller's list is never mutated. What the user's other chats sent meanwhile comes before this prompt.
     messages = list(conversation_history) if conversation_history else []
+    receive_at_turn_start(agent, messages)
     # Repair merges adjacent user rows by rewriting the survivor's fields in place.
     agent._pre_turn_history = [dict(m) if isinstance(m, dict) and m.get("role") == "user" else m for m in messages]
     user_msg, pending_cli_message = _stage_turn_user_message(
@@ -1797,6 +1799,7 @@ def build_turn_context(
                          plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
+    settle_read(agent, messages)
 
     turn_trace_mark("prompt_built")
     return TurnContext(

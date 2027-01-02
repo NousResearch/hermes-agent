@@ -10,6 +10,9 @@ bot's canonical "Bot Chat" session on a Bot-Mode-managed install (same gate as
 re-checks that gate so a forged call returns a structured error. Delivery
 (target resolution, transports, DM files, the background runner) is
 ``bots/dm_delivery.py``.
+
+With ``gateway.chat_messages`` on, the user's ordinary private chats carry it too, with a
+``chat`` address for each other (``bots/chat_send.py``).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.system_prompt import is_bot_chat
+from bots.chat_send import description, has_tool, message_chat, schema_params
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
 from bots.roster_probe import BOT_CHAT_TITLE
 
@@ -29,6 +33,23 @@ MESSAGE_AGENT_TOOL_NAME = "message_agent"
 
 # Fan-out bound: one combined runner holds one sub-runner per target.
 FAN_OUT_MAX = 8
+
+
+def chat_message_tool_schema() -> dict:
+    """The same tool as an ordinary chat sees it: the user's other chats first, teammates by ``target``."""
+    return {"type": "function", "function": {"name": MESSAGE_AGENT_TOOL_NAME, "description": description(),
+                                             "parameters": schema_params()}}
+
+
+def schema_for(agent: Any) -> Optional[dict]:
+    """The schema *agent* carries: a Bot Chat's, an ordinary chat's when the user turned that on, or none."""
+    if message_agent_authorized(agent):
+        return message_agent_tool_schema()
+    try:
+        return chat_message_tool_schema() if has_tool(agent) else None
+    except Exception:  # pragma: no cover — must never break a turn
+        logger.debug("chat message gate failed", exc_info=True)
+        return None
 
 
 def message_agent_tool_schema() -> dict:
@@ -106,18 +127,17 @@ def message_agent_authorized(agent: Any) -> bool:
 
 
 def ensure_message_agent_tool(agent: Any) -> bool:
-    """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
+    """Inject the ``message_agent`` schema into the agent's tool list (once per turn).
     Idempotent while membership is unchanged. Drop the schema when the chat loses its title."""
     try:
-        if not getattr(agent, "_bot_mode_protocol", True):
-            return False
         tools = getattr(agent, "tools", None)
         present = bool(tools) and any(
             isinstance(t, dict) and t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME
             for t in tools
         )
-        if not message_agent_authorized(agent):
-            if present:
+        schema = schema_for(agent)
+        if schema is None:
+            if present and getattr(agent, "_bot_mode_protocol", True):
                 agent.tools = [t for t in tools if not (isinstance(t, dict) and
                                t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME)]
                 if isinstance(getattr(agent, "valid_tool_names", None), set):
@@ -126,7 +146,10 @@ def ensure_message_agent_tool(agent: Any) -> bool:
         if not present:
             if agent.tools is None:
                 agent.tools = []
-            agent.tools.append(message_agent_tool_schema())
+            agent.tools.append(schema)
+            if schema["function"]["parameters"]["properties"].get("chat"):
+                from agent.tool_snapshot import persist_agent_tool_names  # health: allow PLC0415 -- tool_snapshot loads this module lazily; only a new opted-in chat gets here
+                persist_agent_tool_names(agent)  # a later process reads this chat's answer from here
         # Success means BOTH halves hold: a tool-surface rebuild (compaction, MCP refresh)
         # can keep the schema while valid_tool_names is republished without it, and an
         # advertised-but-nondispatchable tool sends the model hunting for shellouts (#96105).
@@ -152,22 +175,38 @@ def _wants_reply(value: Any) -> bool:
     return str(value).strip().lower() not in ("false", "0", "no")
 
 
+def _yes(value: Any) -> bool:
+    return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def _seconds(value: Any) -> int:
+    try:
+        return int(float(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def message_agent_tool(target: str = "", message: str = "", task_id: Optional[str] = None, agent: Any = None,
-                       expects_reply: Any = True, cancel: str = "", constraints: str = "", expecting: str = "") -> str:
+                       expects_reply: Any = True, cancel: str = "", constraints: str = "", expecting: str = "",
+                       chat: str = "", wake: Any = False, wait_seconds: Any = 0, notify_when_done: Any = False) -> str:
     """Deliver ``message`` to ``target``'s Bot Chat (several comma-separated targets fan out),
     or withdraw the caller's own request ``cancel``. Returns a JSON ack/error.
     ``agent`` is the calling AIAgent — used for the Bot Chat gate and sender identity."""
     home = _agent_home(agent)
+    if str(chat or "").strip():
+        return message_chat(agent, str(chat), str(message or ""), wake=_yes(wake), wait_seconds=_seconds(wait_seconds),
+                            notify_when_done=_yes(notify_when_done))
     try:
         from bots.roster_probe import (
             BOT_CHAT_TITLE, NO_REPLY_MARKER, _display_name, _handle, _hermes_root, _peers,
             _profile_name as _self_profile_name, _roster, is_bot_mode_managed,
         )
 
-        if _session_title(agent) != BOT_CHAT_TITLE:
+        in_bot_chat = _session_title(agent) == BOT_CHAT_TITLE
+        if not in_bot_chat and (getattr(agent, "_turn_origin", None) or not has_tool(agent)):
             return _err("message_agent is only available in a Bot Mode 'Bot Chat' session. "
                         "This session is not one; do not retry.")
-        if not is_bot_mode_managed(home):
+        if in_bot_chat and not is_bot_mode_managed(home):
             return _err("This install is not Bot-Mode-managed (no bot roster); "
                         "message_agent is unavailable. Do not retry.")
     except Exception as exc:  # pragma: no cover — defensive

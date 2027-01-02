@@ -95,7 +95,7 @@ import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
-import { sessionCommandHandlers } from './slash-session-commands'
+import { sessionCommandHandlers, truncateRewoundMessages } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
 import { captureSubmissionDestination, destinationAfterCreate } from './submission-destination'
 import {
@@ -688,6 +688,31 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                 applyGoalStatusText(sessionId, dispatch.notice.trim())
               }
             }
+          }
+
+          // The legacy /undo (a remote gateway, no owner rewind) has already soft-deleted the turns
+          // server-side; drop them from the rendered transcript too, before the notice lands after
+          // them. The directive carries no row ids, so cut at the Nth newest user bubble. The backend
+          // clamps N to the turns it has, so an N past the rendered bubbles undid every one of them.
+          if (dispatch.type === 'prefill') {
+            const turnsBack = Math.max(Number.parseInt(arg, 10) || 1, 1)
+
+            updateSessionState(
+              sessionId,
+              state => {
+                const shown = state.messages.filter(message => message.role === 'user' && !message.hidden).length
+
+                return {
+                  ...state,
+                  messages: truncateRewoundMessages(
+                    state.messages,
+                    Number.POSITIVE_INFINITY,
+                    Math.min(turnsBack, shown)
+                  )
+                }
+              },
+              storedSessionId
+            )
           }
 
           renderDispatchNotice()

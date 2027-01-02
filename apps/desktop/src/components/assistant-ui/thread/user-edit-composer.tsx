@@ -44,6 +44,7 @@ import {
   beginComposerComposition,
   composerPlainText,
   insertComposerContentsAtCaret,
+  leavePasteToComposition,
   markEditorEmptiness,
   placeCaretEnd,
   refChipElement,
@@ -698,8 +699,16 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       return
     }
 
-    event.preventDefault()
     rememberInitialDraft()
+
+    if (composingRef.current) {
+      recordUndoPoint()
+      leavePasteToComposition(event.currentTarget)
+
+      return
+    }
+
+    event.preventDefault()
     recordUndoPoint()
 
     // Links land as `@url:` chips, same as the main composer — including

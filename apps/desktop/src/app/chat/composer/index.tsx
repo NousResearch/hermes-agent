@@ -128,6 +128,7 @@ import {
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
+  leavePasteToComposition,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -1006,6 +1007,16 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
+    // A paste big enough to become a file never touches the editor, so it may run mid-composition.
+    const attachesAsFile = Boolean(onAttachPastedText) && shouldConvertPasteToAttachment(pastedText)
+
+    if (composingRef.current && !attachesAsFile) {
+      recordUndoPoint()
+      leavePasteToComposition(event.currentTarget)
+
+      return
+    }
+
     event.preventDefault()
 
     // Pasting exactly one link while composer text is selected turns that text
@@ -1033,7 +1044,7 @@ export const ChatBar = memo(function ChatBar({
     // attachment can't be created (missing bridge, write failure) so the
     // paste is never lost; a paste rejected as too large is dropped after the
     // error toast rather than flooding the editor.
-    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+    if (onAttachPastedText && attachesAsFile) {
       const editor = event.currentTarget
       const pastedSessionKey = activeQueueSessionKeyRef.current
 

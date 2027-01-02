@@ -399,6 +399,16 @@ function atTokenBoundary(editor: HTMLElement, range: Range | null): boolean {
   return !last || /[\s\uFFFC]/.test(last)
 }
 
+/** Let the browser land a paste that arrives while an input method still holds uncommitted text.
+ *  Inserting it ourselves edits the DOM under the composition, and on Windows the input method then
+ *  commits the pasted text over the user's own words (#179701). The caller returns without
+ *  `preventDefault()`; `compositionend` flushes the result into the draft. For this one paste the
+ *  editor takes plain text, or a web page's headings, colors and pictures would land in the message. */
+export function leavePasteToComposition(editor: HTMLElement) {
+  editor.setAttribute('contenteditable', 'plaintext-only')
+  window.setTimeout(() => editor.setAttribute('contenteditable', 'true'), 0)
+}
+
 /** Insert text at the caret (replacing any selection), with any directives in
  *  it landing as chips. Pastes use this instead of `execCommand('insertText')`
  *  — Chromium's editing pipeline is ~O(n²) on large multiline blobs.

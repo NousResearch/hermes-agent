@@ -3,7 +3,8 @@
 
 Two modes:
   1) Token fill (default): open TEMPLATE, replace every {{token}} across
-     slides, tables, and notes using --values JSON ({"token": "value"}),
+     slides, tables, notes, slide masters and layouts using --values JSON
+     ({"token": "value"}),
      save to OUTPUT. Formatting of the token's run is preserved.
   2) --add-slides SPEC.json: additionally append slides built from the
      template's own layouts (referenced by layout name or index), so new
@@ -20,10 +21,13 @@ from pptx import Presentation
 
 
 def fill_tokens(prs, values):
-    from pptx_edit import replace_text  # same scripts/ directory
+    """Fill tokens on slides, tables and notes, and in master and layout text
+    (footers, brand lines), the same frames template extraction tokenizes."""
+    from pptx_edit import iter_deck_text_frames, replace_in_text_frame
     total = 0
-    for token, value in values.items():
-        total += replace_text(prs, f"{{{{{token}}}}}", str(value))
+    for _, tf in iter_deck_text_frames(prs):
+        for token, value in values.items():
+            total += replace_in_text_frame(tf, f"{{{{{token}}}}}", str(value))
     return total
 
 

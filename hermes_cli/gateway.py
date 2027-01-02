@@ -3767,6 +3767,8 @@ from hermes_cli.gateway_launchd import (
     _launchctl_kickstart_current,
     _launchd_bootstrap_and_kickstart,
     _launchd_ok,
+    LaunchdStopError,
+    _wait_for_gateway_exit,
     launchd_stop,
     _launchd_kickstart,
     _wait_for_launchd_service_pid,
@@ -3780,39 +3782,6 @@ from datetime import UTC
 
 # Cached launchd domain — probe once per process invocation.
 _resolved_launchd_domain: str | None = None
-
-
-
-def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.0) -> bool:
-    """Wait up to ``timeout`` s for the gateway (by gateway.pid, not launchd labels, so multiple
-    HERMES_HOMEs work) to exit; SIGKILL it after ``force_after`` s of graceful waiting."""
-    from gateway.status import get_process_start_time
-    deadline = time.monotonic() + timeout
-    force_deadline = (time.monotonic() + force_after) if force_after is not None else None
-    force_sent = False
-
-    while time.monotonic() < deadline:
-        pid = gateway_service_writes.running_gateway_pid()
-        if pid is None:
-            return True  # Process exited cleanly.
-
-        if force_deadline is not None and not force_sent and time.monotonic() >= force_deadline:
-            # Grace period expired — force-kill the specific PID.
-            try:
-                terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))
-                print(f"⚠ Gateway PID {pid} did not exit gracefully; sent SIGKILL")
-            except (ProcessLookupError, PermissionError, OSError):
-                return True  # Already gone or we can't touch it.
-            force_sent = True
-
-        time.sleep(0.3)
-
-    # Timed out even after force-kill.
-    remaining_pid = gateway_service_writes.running_gateway_pid()
-    if remaining_pid is not None:
-        print(f"⚠ Gateway PID {remaining_pid} still running after {timeout}s — restart may fail")
-        return False
-    return True
 
 
 def _wait_for_tcp_port_free(host: str, port: int, *, timeout: float = 10.0) -> bool:
@@ -4625,14 +4594,23 @@ def _service_backend(*, windows: bool = True) -> str | None:
     return None
 
 
-def _service_call(backend: str, verb: str, system: bool | None = False) -> None:
+def _service_call(backend: str, verb: str, system: bool | None = False) -> bool | int | None:
     """Run ``verb`` (start/stop/restart/uninstall) on ``backend``. Names resolve at call time so tests
     can monkeypatch them; only systemd takes a scope, and ``system=None`` omits it (wizard restart).
     Each systemd/launchd verb refuses a definition pinning another HERMES_HOME itself."""
     if backend == "windows":
         return getattr(_gw_windows(), verb)()
     if backend == "launchd":
-        return globals()[f"launchd_{verb}"]()
+        if verb != "stop":
+            return globals()[f"launchd_{verb}"]()
+        try:
+            stopped = launchd_stop()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            # A failed bootout is not an absent service: never fall through to a manual kill.
+            raise LaunchdStopError("Could not stop the launchd gateway") from exc
+        if stopped is False:
+            raise LaunchdStopError("Gateway did not stop")
+        return stopped
     fn = globals()[f"systemd_{verb}"]
     return fn() if system is None else fn(system=system)
 
@@ -4708,6 +4686,9 @@ def gateway_command(args):
     """Handle gateway subcommands."""
     try:
         return _gateway_command_inner(args)
+    except LaunchdStopError as e:
+        print_error(str(e))
+        sys.exit(1)
     except UserSystemdUnavailableError as e:
         # Actionable message, not a traceback, when the user D-Bus session is unreachable.
         print_error("User systemd not reachable:")
